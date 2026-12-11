@@ -1,0 +1,41 @@
+# Changelog generation for releases (git-cliff). The release workflow runs it;
+# commits follow `<type>(<scope>): <description>`, see AGENTS.md.
+
+[changelog]
+header = """
+# Changelog
+
+What changed in each Weft release, newest first.
+"""
+body = """
+
+{% if version %}\
+## {{ version | trim_start_matches(pat="v") }} - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else %}\
+## Unreleased
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits %}\
+- {% if commit.scope %}**{{ commit.scope }}**: {% endif %}{{ commit.message | upper_first }}
+{% endfor %}\
+{% endfor %}\
+"""
+trim = false
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+tag_pattern = "v[0-9]*"
+sort_commits = "oldest"
+# The HTML comments order the groups and are stripped from the output.
+commit_parsers = [
+  { message = "^feat", group = "<!-- 0 -->Features" },
+  { message = "^fix", group = "<!-- 1 -->Fixes" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^refactor", group = "<!-- 3 -->Refactoring" },
+  { message = "^docs", group = "<!-- 4 -->Documentation" },
+  # Housekeeping is not news to someone reading what changed.
+  { message = "^(chore|ci|build|style|test)", skip = true },
+]
