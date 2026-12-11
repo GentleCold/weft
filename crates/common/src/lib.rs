@@ -1,0 +1,62 @@
+//! What the hub and the daemon binaries share besides the wire types: how
+//! they start up, how they check a peer, how they open their database.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use rusqlite::Connection;
+use weft_proto::PROTOCOL_VERSION;
+
+/// The Weft release. Every crate in the workspace carries the same version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Logs to stderr at `info`, or at what `RUST_LOG` asks for.
+pub fn init_logging() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+}
+
+/// The directory a binary keeps its files in, created if missing: `chosen`,
+/// or `weft` under the user data directory.
+pub fn data_dir(chosen: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    let dir = match chosen {
+        Some(dir) => dir,
+        None => dirs::data_dir()
+            .context("no user data directory; pass --data-dir")?
+            .join("weft"),
+    };
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Opens a SQLite database tuned for one writer and frequent small writes.
+pub fn open_database(path: &Path) -> anyhow::Result<Connection> {
+    let conn = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(conn)
+}
+
+/// A random identifier: 122 random bits from the OS generator, as hex.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Checks a peer's `Hello`. Returns why it is refused, or `None` to let it in.
+pub fn refusal(protocol: u32, token: &str, expected: &str) -> Option<String> {
+    if protocol != PROTOCOL_VERSION {
+        return Some(format!(
+            "protocol mismatch: this side speaks version {PROTOCOL_VERSION} (weft {VERSION}); upgrade the older side"
+        ));
+    }
+    (!same(token, expected)).then(|| "wrong token".to_string())
+}
+
+/// Compares in constant time so the token cannot be guessed byte by byte.
+fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}

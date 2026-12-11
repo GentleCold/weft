@@ -1,0 +1,24 @@
+[package]
+name = "weftd"
+description = "Weft daemon: runs agent CLIs and turns their output into session items"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", features = ["ws"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dirs = "7.0.0"
+futures-util = "0.3.34"
+gethostname = "1.1.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+similar = "3.2.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "process", "io-util"] }
+tokio-tungstenite = "0.30.0"
+tracing = "0.1.44"
+weft-common = { path = "../common" }
+weft-proto = { path = "../proto" }
+which = "8.0.7"

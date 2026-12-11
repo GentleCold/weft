@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/proto", "crates/common", "crates/hub", "crates/daemon", "app/src-tauri"]
+# The app shell needs platform WebView libraries, so plain `cargo build` skips it.
+default-members = ["crates/proto", "crates/common", "crates/hub", "crates/daemon"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

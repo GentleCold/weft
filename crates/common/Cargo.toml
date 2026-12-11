@@ -1,0 +1,14 @@
+[package]
+name = "weft-common"
+description = "What the Weft hub and daemon binaries share besides the wire types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+dirs = "7.0.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+weft-proto = { path = "../proto" }

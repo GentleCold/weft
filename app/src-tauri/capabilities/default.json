@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the app window may do: talk to the hub and daemons, and open links.",
+  "windows": ["main"],
+  "permissions": ["core:default", "websocket:default", "opener:default"]
+}

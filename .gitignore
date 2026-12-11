@@ -5,6 +5,9 @@ target/
 node_modules/
 dist/
 
+# Tauri: generated schemas and the Android project (created in CI)
+app/src-tauri/gen/
+
 # Cloudflare Worker
 .wrangler/
 

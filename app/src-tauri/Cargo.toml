@@ -1,0 +1,18 @@
+[package]
+name = "weft-app"
+description = "Weft app shell: a window around the web client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "weft_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-websocket = "2"

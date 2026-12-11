@@ -1,0 +1,406 @@
+//! Codex, driven through `codex app-server`: JSON-RPC over stdio with threads,
+//! turns and items.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+use weft_common::VERSION;
+use weft_proto::{
+    FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, ToolKind, ToolStatus, Usage,
+};
+
+use super::rpc::{error_text, Incoming, Rpc};
+use super::{
+    clip_output, first_line, nonce, option, plan_steps, pretty, prose, shown_path, start, AgentCmd,
+    AgentEvent, Events, Launch,
+};
+
+/// An approval Codex is waiting on: the request id and what each option
+/// answers with.
+struct Pending {
+    request: Value,
+    decisions: HashMap<String, Value>,
+}
+
+struct Adapter {
+    rpc: Rpc,
+    events: Events,
+    cwd: PathBuf,
+    thread: String,
+    turn: Option<String>,
+    /// Id of the `turn/start` request in flight.
+    starting: Option<u64>,
+    /// Reasoning items that have produced text and therefore an item.
+    thoughts: HashSet<String>,
+    pending: HashMap<String, Pending>,
+    /// Makes permission item ids unique across restarts of the CLI.
+    nonce: String,
+}
+
+pub async fn run(
+    launch: Launch,
+    resume: Option<String>,
+    mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
+    events: Events,
+) -> anyhow::Result<()> {
+    let mut args = vec!["app-server".to_string()];
+    let mut env = Vec::new();
+    if let Some(provider) = &launch.provider {
+        for setting in [
+            "model_provider=\"weft\"".to_string(),
+            "model_providers.weft.name=\"Weft\"".to_string(),
+            format!("model_providers.weft.base_url=\"{}/v1\"", provider.root()),
+            "model_providers.weft.env_key=\"WEFT_PROVIDER_KEY\"".to_string(),
+            "model_providers.weft.wire_api=\"responses\"".to_string(),
+        ] {
+            args.extend(["-c".to_string(), setting]);
+        }
+        env.push(("WEFT_PROVIDER_KEY".to_string(), provider.api_key.clone()));
+    }
+    let child = start(&launch, &args, &env)?;
+    let mut rpc = Rpc::new(child, false)?;
+    rpc.call(
+        "initialize",
+        json!({ "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION } }),
+    )
+    .await?;
+    rpc.notify("initialized", Value::Null).await?;
+
+    let (approval, sandbox) = match launch.permission {
+        PermissionMode::Ask => ("untrusted", "workspace-write"),
+        PermissionMode::Auto => ("on-request", "workspace-write"),
+        PermissionMode::Full => ("never", "danger-full-access"),
+    };
+    let mut params = json!({
+        "cwd": launch.cwd,
+        "model": launch.model,
+        "approvalPolicy": approval,
+        "sandbox": sandbox,
+    });
+    let opened = match &resume {
+        Some(id) => {
+            params["threadId"] = json!(id);
+            rpc.call("thread/resume", params).await?
+        }
+        None => rpc.call("thread/start", params).await?,
+    };
+    let thread = opened["thread"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("codex did not return a thread id"))?
+        .to_string();
+    let _ = events.send(AgentEvent::CliSession(thread.clone()));
+
+    let mut adapter = Adapter {
+        rpc,
+        events,
+        cwd: launch.cwd.clone(),
+        thread,
+        turn: None,
+        starting: None,
+        thoughts: HashSet::new(),
+        pending: HashMap::new(),
+        nonce: nonce(),
+    };
+    loop {
+        tokio::select! {
+            incoming = adapter.rpc.next() => adapter.handle(incoming?).await?,
+            cmd = cmds.recv() => match cmd {
+                None => return Ok(()),
+                Some(AgentCmd::Prompt(text)) => {
+                    let params = json!({
+                        "threadId": adapter.thread,
+                        "input": [{ "type": "text", "text": text }],
+                    });
+                    adapter.starting = Some(adapter.rpc.request("turn/start", params).await?);
+                }
+                Some(AgentCmd::Interrupt) => {
+                    if let Some(turn) = &adapter.turn {
+                        let params = json!({ "threadId": adapter.thread, "turnId": turn });
+                        adapter.rpc.request("turn/interrupt", params).await?;
+                    }
+                }
+                Some(AgentCmd::Permission { item_id, option_id }) => {
+                    adapter.answer(&item_id, &option_id).await?;
+                }
+            }
+        }
+    }
+}
+
+impl Adapter {
+    async fn handle(&mut self, incoming: Incoming) -> anyhow::Result<()> {
+        match incoming {
+            Incoming::Response { id, result } => {
+                if self.starting == Some(id) {
+                    self.starting = None;
+                    match result {
+                        Ok(result) => {
+                            self.turn = result["turn"]["id"].as_str().map(str::to_string);
+                        }
+                        Err(error) => self.emit(AgentEvent::TurnEnd {
+                            error: Some(error_text(&error)),
+                        }),
+                    }
+                }
+            }
+            Incoming::Request { id, method, params } => match method.as_str() {
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                    self.approval(id, &method, &params);
+                }
+                _ => self.rpc.refuse(id, &method).await?,
+            },
+            Incoming::Notification { method, params } => self.notification(&method, &params),
+        }
+        Ok(())
+    }
+
+    fn notification(&mut self, method: &str, params: &Value) {
+        let item_id = params["itemId"].as_str().unwrap_or("");
+        let delta = params["delta"].as_str().unwrap_or("");
+        match method {
+            "turn/started" => self.turn = params["turn"]["id"].as_str().map(str::to_string),
+            "item/started" => self.item(&params["item"], false),
+            "item/completed" => self.item(&params["item"], true),
+            "item/agentMessage/delta" | "item/commandExecution/outputDelta" => {
+                self.append(item_id, delta);
+            }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                if self.thoughts.insert(item_id.to_string()) {
+                    self.emit(AgentEvent::Upsert {
+                        id: item_id.to_string(),
+                        body: prose(true),
+                    });
+                }
+                self.append(item_id, delta);
+            }
+            "item/reasoning/summaryPartAdded" => {
+                if self.thoughts.contains(item_id) {
+                    self.append(item_id, "\n\n");
+                }
+            }
+            "turn/plan/updated" => {
+                let steps = plan_steps(&params["plan"], "step");
+                self.emit(AgentEvent::Upsert {
+                    id: format!("plan-{}", params["turnId"].as_str().unwrap_or("")),
+                    body: ItemBody::Plan { steps },
+                });
+            }
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                self.emit(AgentEvent::Usage(Usage {
+                    input: usage["last"]["inputTokens"].as_u64().unwrap_or(0),
+                    output: usage["total"]["outputTokens"].as_u64().unwrap_or(0),
+                }));
+            }
+            "serverRequest/resolved" => {
+                // Codex settled an approval itself, for example on interrupt.
+                let id = self.permission_id(&params["requestId"]);
+                if self.pending.remove(&id).is_some() {
+                    self.emit(AgentEvent::chosen(&id, "cancelled"));
+                }
+            }
+            "turn/completed" => {
+                let turn = &params["turn"];
+                let error = (turn["status"] == "failed").then(|| {
+                    turn["error"]["message"]
+                        .as_str()
+                        .unwrap_or("the turn failed")
+                        .to_string()
+                });
+                self.turn = None;
+                self.emit(AgentEvent::TurnEnd { error });
+            }
+            _ => {}
+        }
+    }
+
+    /// An item started or completed. Both carry the whole item, so both
+    /// replace it.
+    fn item(&mut self, item: &Value, done: bool) {
+        let Some(id) = item["id"].as_str() else {
+            return;
+        };
+        let status = match item["status"].as_str() {
+            Some("inProgress") | None if !done => ToolStatus::Running,
+            Some("failed" | "declined") => ToolStatus::Failed,
+            _ => ToolStatus::Done,
+        };
+        let tool = |tool, title: String, detail: String, output: String, diffs| ItemBody::Tool {
+            tool,
+            title,
+            detail,
+            output: clip_output(&output),
+            status,
+            diffs,
+        };
+        let body = match item["type"].as_str().unwrap_or("") {
+            "agentMessage" | "plan" => ItemBody::Agent {
+                text: item["text"].as_str().unwrap_or("").to_string(),
+                done,
+            },
+            "reasoning" => {
+                if done && self.thoughts.contains(id) {
+                    self.emit(AgentEvent::finished(id.to_string()));
+                }
+                return;
+            }
+            "commandExecution" => {
+                let command = command_text(item);
+                tool(
+                    ToolKind::Execute,
+                    first_line(&command),
+                    command,
+                    item["aggregatedOutput"].as_str().unwrap_or("").to_string(),
+                    Vec::new(),
+                )
+            }
+            "fileChange" => {
+                let diffs: Vec<FileDiff> = item["changes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|change| FileDiff {
+                        path: shown_path(change["path"].as_str().unwrap_or(""), &self.cwd),
+                        patch: change["diff"].as_str().unwrap_or("").to_string(),
+                    })
+                    .collect();
+                let title = diffs
+                    .iter()
+                    .map(|d| d.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tool(ToolKind::Edit, title, String::new(), String::new(), diffs)
+            }
+            "mcpToolCall" => {
+                let output = match (&item["result"], &item["error"]) {
+                    (result, _) if !result.is_null() => pretty(result),
+                    (_, error) if !error.is_null() => pretty(error),
+                    _ => String::new(),
+                };
+                tool(
+                    ToolKind::Other,
+                    format!(
+                        "{}.{}",
+                        item["server"].as_str().unwrap_or(""),
+                        item["tool"].as_str().unwrap_or("")
+                    ),
+                    pretty(&item["arguments"]),
+                    output,
+                    Vec::new(),
+                )
+            }
+            "webSearch" => tool(
+                ToolKind::Fetch,
+                item["query"].as_str().unwrap_or("").to_string(),
+                String::new(),
+                String::new(),
+                Vec::new(),
+            ),
+            _ => return,
+        };
+        self.emit(AgentEvent::Upsert {
+            id: id.to_string(),
+            body,
+        });
+    }
+
+    /// Codex asks whether it may run a command or apply a patch.
+    fn approval(&mut self, request: Value, method: &str, params: &Value) {
+        let id = self.permission_id(&request);
+        let (title, detail) = if method.starts_with("item/commandExecution") {
+            let command = command_text(params);
+            (first_line(&command), command)
+        } else {
+            ("Apply file changes".to_string(), String::new())
+        };
+        let reason = params["reason"].as_str().unwrap_or("");
+        let detail = [detail.as_str(), reason]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        let offered = params["availableDecisions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| vec![json!("accept"), json!("acceptForSession"), json!("decline")]);
+        let can_decline = offered.iter().any(|d| d == "decline");
+        let mut options: Vec<PermissionOption> = Vec::new();
+        let mut decisions = HashMap::new();
+        for decision in offered {
+            // A decision is a string, or an object keyed by its name.
+            let name = match &decision {
+                Value::String(name) => name.clone(),
+                Value::Object(map) => map.keys().next().cloned().unwrap_or_default(),
+                _ => continue,
+            };
+            let choice = option(match name.as_str() {
+                "accept" => OptionStyle::Allow,
+                "acceptForSession" | "acceptWithExecpolicyAmendment" => OptionStyle::AllowAlways,
+                "decline" => OptionStyle::Deny,
+                // Cancel also stops the turn; offer it only as the sole way to say no.
+                "cancel" if !can_decline => OptionStyle::Deny,
+                _ => continue,
+            });
+            // Codex may offer two decisions of one kind; the first one stands.
+            if !decisions.contains_key(&choice.id) {
+                decisions.insert(choice.id.clone(), decision);
+                options.push(choice);
+            }
+        }
+        self.pending
+            .insert(id.clone(), Pending { request, decisions });
+        self.emit(AgentEvent::Upsert {
+            id,
+            body: ItemBody::Permission {
+                title,
+                detail,
+                options,
+                chosen: None,
+            },
+        });
+    }
+
+    async fn answer(&mut self, item_id: &str, option_id: &str) -> anyhow::Result<()> {
+        let Some(mut pending) = self.pending.remove(item_id) else {
+            return Ok(());
+        };
+        let decision = pending
+            .decisions
+            .remove(option_id)
+            .unwrap_or_else(|| json!("decline"));
+        self.emit(AgentEvent::chosen(item_id, option_id));
+        self.rpc
+            .respond(pending.request, json!({ "decision": decision }))
+            .await
+    }
+
+    fn permission_id(&self, request: &Value) -> String {
+        format!("perm-{}-{request}", self.nonce)
+    }
+
+    fn append(&self, id: &str, text: &str) {
+        if !id.is_empty() && !text.is_empty() {
+            self.emit(AgentEvent::Append {
+                id: id.to_string(),
+                text: text.to_string(),
+            });
+        }
+    }
+
+    fn emit(&self, event: AgentEvent) {
+        let _ = self.events.send(event);
+    }
+}
+
+/// The command as the user would type it, without the `bash -lc` wrapper.
+fn command_text(value: &Value) -> String {
+    match value["commandActions"].as_array().map(Vec::as_slice) {
+        Some([only]) if only["command"].is_string() => {
+            only["command"].as_str().unwrap_or("").to_string()
+        }
+        _ => value["command"].as_str().unwrap_or("").to_string(),
+    }
+}

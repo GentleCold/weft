@@ -1,0 +1,209 @@
+// The control plane: this device's pairing and the hub's view of machines,
+// bots, sessions and the provider. The hub sends a full snapshot on connect
+// and changes after it, so this store is always a copy of the hub's state.
+
+import { createStore } from "solid-js";
+
+import { wsUrl } from "../lib/address";
+import { createLink, type Link, type LinkStatus } from "../lib/link";
+import { byId, removeById, upsertById } from "../lib/list";
+import type { Bot, BotInput, ClientToHub, HubToClient, Machine, ProviderView, Session } from "../proto";
+import { loadPairing, savePairing, type Pairing } from "./pairing";
+import { closeAll, forget, type Target } from "./sessions";
+
+interface HubState {
+  /** Null until this device has been paired with a hub. */
+  pairing: Pairing | null;
+  status: LinkStatus;
+  /** Why the hub refused, when `status` is "rejected". */
+  reason: string;
+  /** True once the first snapshot has arrived. */
+  loaded: boolean;
+  machines: Machine[];
+  bots: Bot[];
+  sessions: Session[];
+  provider: ProviderView;
+}
+
+function blank(pairing: Pairing | null): HubState {
+  return {
+    pairing,
+    status: "offline",
+    reason: "",
+    loaded: false,
+    machines: [],
+    bots: [],
+    sessions: [],
+    provider: { base_url: "", key_set: false },
+  };
+}
+
+/** Back to knowing nothing about the hub, paired with `pairing`. */
+function reset(pairing: Pairing | null): void {
+  setHub((draft) => {
+    const { provider, ...rest } = blank(pairing);
+    Object.assign(draft, rest);
+    Object.assign(draft.provider, provider);
+  });
+}
+
+export const [hub, setHub] = createStore<HubState>(blank(loadPairing()));
+
+let link: Link<ClientToHub> | undefined;
+/** Requests waiting for the reply that carries their id. */
+const waiting = new Map<string, (reply: HubToClient | null) => void>();
+let requests = 0;
+
+/** Pairs this device with a hub and connects to it. */
+export function pair(pairing: Pairing): void {
+  disconnect();
+  savePairing(pairing);
+  reset(pairing);
+  connect(pairing);
+}
+
+/** Forgets the hub. */
+export function unpair(): void {
+  disconnect();
+  savePairing(null);
+  reset(null);
+}
+
+/** Connects to the hub this device was paired with earlier, if any. */
+export function resume(): void {
+  const pairing = loadPairing();
+  if (pairing && !link) connect(pairing);
+}
+
+export function saveBot(bot: BotInput): void {
+  link?.send({ type: "save_bot", bot });
+}
+
+export function deleteBot(id: string): void {
+  link?.send({ type: "delete_bot", id });
+}
+
+/** Resolves with the id of the new session. */
+export async function createSession(botId: string): Promise<string> {
+  const reply = await request((request_id) => ({ type: "create_session", request_id, bot_id: botId }));
+  if (reply.type !== "session_created") throw new Error("unexpected reply");
+  return reply.session_id;
+}
+
+export function renameSession(id: string, title: string): void {
+  link?.send({ type: "rename_session", id, title });
+}
+
+export function deleteSession(id: string): void {
+  link?.send({ type: "delete_session", id });
+}
+
+export function markRead(id: string): void {
+  link?.send({ type: "mark_read", id });
+}
+
+/** `apiKey: null` keeps the key the hub already has. */
+export function setProvider(baseUrl: string, apiKey: string | null): void {
+  link?.send({ type: "set_provider", base_url: baseUrl, api_key: apiKey });
+}
+
+/** The models the provider lists. Rejects with the hub's error text. */
+export async function listModels(): Promise<string[]> {
+  const reply = await request((request_id) => ({ type: "list_models", request_id }));
+  if (reply.type !== "models") throw new Error("unexpected reply");
+  if (reply.error) throw new Error(reply.error);
+  return reply.models;
+}
+
+/** The machine a bot runs on. */
+export function machineOf(bot: Bot | undefined): Machine | undefined {
+  return byId(hub.machines, bot?.machine_id);
+}
+
+/** Where a session's content lives, once the hub's state is known. */
+export function targetOf(sessionId: string): Target | undefined {
+  const session = byId(hub.sessions, sessionId);
+  const machine = machineOf(byId(hub.bots, session?.bot_id));
+  if (!machine || !hub.pairing) return undefined;
+  // A machine without a host of its own is the hub's machine.
+  const host = machine.host ?? hub.pairing.hub.host;
+  return { machineId: machine.id, url: wsUrl({ host, port: machine.port }), token: hub.pairing.token };
+}
+
+function connect(pairing: Pairing): void {
+  link = createLink<HubToClient, ClientToHub>({
+    url: wsUrl(pairing.hub),
+    token: pairing.token,
+    onMessage: receive,
+    onStatus: (status, reason) => {
+      if (status !== "online") abandon();
+      setHub((draft) => {
+        draft.status = status;
+        draft.reason = reason ?? "";
+      });
+    },
+  });
+}
+
+function disconnect(): void {
+  link?.close();
+  link = undefined;
+  abandon();
+  closeAll();
+}
+
+/** Fails the requests that can no longer be answered. */
+function abandon(): void {
+  for (const settle of waiting.values()) settle(null);
+  waiting.clear();
+}
+
+function request(make: (requestId: string) => ClientToHub): Promise<HubToClient> {
+  return new Promise((resolve, reject) => {
+    const id = `r${++requests}`;
+    const offline = () => reject(new Error("offline"));
+    waiting.set(id, (reply) => (reply ? resolve(reply) : offline()));
+    if (!link?.send(make(id))) {
+      waiting.delete(id);
+      offline();
+    }
+  });
+}
+
+function receive(message: HubToClient): void {
+  if ("request_id" in message) {
+    waiting.get(message.request_id)?.(message);
+    waiting.delete(message.request_id);
+    return;
+  }
+  if (message.type === "session_deleted") forget(message.id);
+  setHub((draft) => {
+    switch (message.type) {
+      case "snapshot":
+        draft.machines = message.machines;
+        draft.bots = message.bots;
+        draft.sessions = message.sessions;
+        Object.assign(draft.provider, message.provider);
+        draft.loaded = true;
+        break;
+      case "machine_changed":
+        upsertById(draft.machines, message.machine);
+        break;
+      case "bot_changed":
+        upsertById(draft.bots, message.bot);
+        break;
+      case "bot_deleted":
+        removeById(draft.bots, message.id);
+        break;
+      case "session_changed":
+        upsertById(draft.sessions, message.session);
+        break;
+      case "session_deleted":
+        removeById(draft.sessions, message.id);
+        break;
+      case "provider_changed":
+        Object.assign(draft.provider, message.provider);
+        break;
+    }
+  });
+}
