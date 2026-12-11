@@ -10,7 +10,11 @@ bots, sessions and status. See [README.md](README.md) for the components and
 [docs/design/](docs/design/) for the architecture diagram.
 
 - Default branch: `master`.
-- Status: design stage. The planned directory layout is in the README.
+- Status: 0.1.0, the first usable version: hub, daemon and app over a direct
+  connection. The relay and end-to-end encryption come in 0.2.
+- Layout: see the README. `crates/proto` holds the wire types, `crates/common`
+  what the two binaries share, `crates/hub` and `crates/daemon` the binaries,
+  `app/src` the SolidJS client and `app/src-tauri` the Tauri shell.
 
 ## First principles
 
@@ -24,11 +28,12 @@ Performance means what the user feels, not a benchmark score.
 
 1. **Respond locally first.** A tap or keypress shows feedback right away. The
    UI never waits for the network to acknowledge input.
-2. **Stream, do not batch.** Session events render as they arrive. Merging
-   events into one frame per display refresh is fine; holding them longer is
+2. **Stream, do not batch.** Session items render as they arrive. Merging
+   updates into one frame per display refresh is fine; holding them longer is
    not.
-3. **Resume from the cursor.** After a reconnect a client fetches only the
-   events it missed. It never reloads a whole session.
+3. **Resume from the last version.** After a reconnect a client fetches only
+   the items that changed after the version it holds. It reloads a whole
+   session only when the two sides disagree.
 4. **Idle costs nothing.** A session nobody is watching sends no traffic. The
    hub and the daemon use close to zero CPU when idle.
 5. **Keep the hot path short.** No blocking calls on the async runtime. The
@@ -63,20 +68,30 @@ Do not break these without updating the design docs first.
 1. **The hub is the only source of truth** for machines, bots, sessions and
    status. Clients cache this state and never own it.
 2. **Session content does not pass through the hub.** Messages, diffs and tool
-   output travel between client and daemon, end-to-end encrypted.
-3. **The relay only forwards.** It routes frames by node id. It does not parse
-   or store them.
-4. **Session processes outlive the daemon.** Restarting or upgrading `weftd`
-   does not kill running sessions.
-5. **Only adapters know a CLI's output format.** Everything else speaks the
-   session event schema.
-6. **Wire types are defined once** in `crates/proto`. TypeScript types are
-   generated from them.
+   output travel between the client and the daemon that owns the session. In
+   0.1.0 that is a direct connection guarded by the shared token; end-to-end
+   encryption arrives with the relay.
+3. **The relay only forwards** (0.2). It routes frames by node id. It does not
+   parse or store them.
+4. **Sessions outlive the daemon.** Items are stored as they change, and the
+   next prompt resumes the CLI's own session. A turn that was running when
+   `weftd` stopped is closed and marked, never left open.
+5. **Only adapters know a CLI's output format.** Everything outside
+   `crates/daemon/src/agent` speaks session items.
+6. **Wire types are defined once** in `crates/proto`. The TypeScript types and
+   protocol constants in `app/src/proto` are generated from them: after
+   changing the proto, run `cargo run -p weft-proto --bin export-ts` and
+   commit the result. Never edit `app/src/proto` by hand.
+7. **Shared code has one home.** What both binaries need goes in
+   `crates/common`; what the adapters share goes in `agent/mod.rs`; what the
+   views share goes in `app/src/lib` or `app/src/views/ui.tsx`. Do not copy a
+   helper into a second file.
 
 ## Scope
 
 - One user. No accounts, login, billing or hosted service.
-- Clients are Windows, macOS and Android. No browser UI.
+- Clients are Windows, macOS and Android. The client also runs in a browser
+  (`npm run dev`), for development only.
 - Light theme only. No dark mode for now.
 - Build what is needed now. No features or abstractions for later.
 
@@ -86,12 +101,60 @@ The UI follows the theme described in the README: white ground, near-black
 ink, 2 px ink outlines, square corners and a pastel palette. A hard offset
 shadow marks only what can be pressed. Logo files are in `docs/design/`.
 
+## Versioning
+
+- Semantic versioning, `MAJOR.MINOR.PATCH`, no pre-release suffixes.
+- One version for everything, under `[workspace.package]` in the root
+  `Cargo.toml`. Every crate and the app inherit it. Only the release workflow
+  changes it.
+- While the major version is 0, a minor release may break compatibility and a
+  patch release may not.
+- The wire protocol has its own integer, `PROTOCOL_VERSION` in `crates/proto`.
+  Raise it with every incompatible wire change. Nodes exchange it in `hello`
+  and refuse a peer that differs, so such a release means upgrading hub,
+  daemons and apps together; say so in the commit.
+- Tags are `vMAJOR.MINOR.PATCH`.
+
+## Verification
+
+There are no unit tests, by decision. A change is verified by running it:
+
+- `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, and
+  in `app/`, `npm run typecheck` and `npm run build`. CI runs the same, plus a
+  check that `app/src/proto` is current and a build of the Tauri shell.
+- For behaviour, start a hub and a daemon, run a real turn with the CLI the
+  change touches, and look at the client. Report what was run and what it
+  showed. Do not claim a change works without having run it.
+
+## Releases
+
+Run the **Release** workflow from the Actions tab with the new version. It
+
+1. sets the version, updates `CHANGELOG.md` from the commit messages
+   (git-cliff, `cliff.toml`), commits `chore(release): vX.Y.Z` and tags it;
+2. builds `weft-hub` and `weftd` for Linux, macOS and Windows, the app for
+   Windows and macOS, and the Android APK;
+3. publishes a GitHub release with those files and that version's changelog.
+
+The changelog lists `feat`, `fix`, `perf`, `refactor` and `docs` commits, so
+write commit subjects a user of Weft can read. Release from a `master` whose CI
+is green.
+
+Android signing uses the repository secrets `ANDROID_KEYSTORE_BASE64` (a
+keystore with one key, base64) and `ANDROID_KEYSTORE_PASSWORD`. Without them
+the APK is signed with a throwaway key and cannot update an installed app.
+
 ## Conventions
 
 - **Rust**: stable toolchain. `cargo fmt` and `cargo clippy -- -D warnings`
   pass before a commit.
-- **TypeScript**: strict mode.
-- **Language**: code, comments, commit messages and the README are in English.
+- **TypeScript**: strict mode. Solid 2: no reactive reads at a component's top
+  level or inside effect callbacks; use `untrack` for a deliberate one-time
+  read.
+- **Strings**: every string the app shows lives in `app/src/strings.ts`.
+- **Language**: code, comments, commit messages and `README.md` are in
+  English. `README.zh-CN.md` mirrors the README in Chinese; change both
+  together.
 - **Commits**: `<type>(<scope>): <short description>`. Scope is mandatory. The
   body lists the changes as `- ` bullets, one per change.
 - **Git**: commit, push and open pull requests only when the user asks.
