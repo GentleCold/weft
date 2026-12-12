@@ -213,6 +213,12 @@ The changelog lists `feat`, `fix`, `perf`, `refactor` and `docs` commits, so
 write commit subjects a user of Weft can read. Release from a `master` whose CI
 is green.
 
+The tag is pushed before anything is built. After a change to the workflow,
+the Tauri shell or its plugins, make a trial run first (the workflow's "Trial
+run" box, `-f dry_run=true`): it builds the same files from the commit as it
+stands, keeps them with the run for three days, and commits, tags and releases
+nothing.
+
 Android signing uses the repository secrets `ANDROID_KEYSTORE_BASE64` (a
 keystore with one key, base64) and `ANDROID_KEYSTORE_PASSWORD`. Without them
 the APK is signed with a throwaway key and cannot update an installed app.

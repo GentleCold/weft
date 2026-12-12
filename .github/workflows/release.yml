@@ -2,6 +2,10 @@ name: Release
 
 # Run from the Actions tab with the new version. It bumps the version, writes
 # the changelog, tags, builds every artifact and publishes a GitHub release.
+#
+# A trial run builds the same files from the commit as it stands and keeps
+# them with the run. It commits, tags and releases nothing, so a build that
+# fails leaves nothing behind.
 
 on:
   workflow_dispatch:
@@ -10,12 +14,18 @@ on:
         description: New version without the leading v, for example 0.1.0
         required: true
         type: string
+      dry_run:
+        description: Trial run. Build every file from the current commit and keep them with the run; no commit, tag or release
+        type: boolean
+        default: false
 
 concurrency: release
 
 env:
   CARGO_TERM_COLOR: always
   TAG: v${{ inputs.version }}
+  # What the build jobs check out: the new tag, or in a trial run the commit as it is.
+  REF: ${{ inputs.dry_run && github.sha || format('v{0}', inputs.version) }}
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -54,7 +64,9 @@ jobs:
         run: |
           git-cliff --config cliff.toml --tag "$TAG" --output CHANGELOG.md
           git-cliff --config cliff.toml --tag "$TAG" --unreleased --strip header --output "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Commit, tag and push
+        if: ${{ !inputs.dry_run }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -63,6 +75,7 @@ jobs:
           git tag "$TAG"
           git push origin HEAD "$TAG"
       - name: Open a draft release
+        if: ${{ !inputs.dry_run }}
         run: gh release create "$TAG" --draft --title "Weft $TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
   server:
@@ -85,11 +98,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.REF }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p weft-hub -p weftd
-      - name: Package and upload
+      - name: Package
+        id: package
         shell: bash
         run: |
           name="weft-server-$TAG-${{ matrix.target }}"
@@ -98,12 +112,23 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/weft-hub.exe target/release/weftd.exe "$name/"
             7z a "$name.zip" "$name"
-            gh release upload "$TAG" "$name.zip"
+            echo "file=$name.zip" >> "$GITHUB_OUTPUT"
           else
             cp target/release/weft-hub target/release/weftd "$name/"
             tar czf "$name.tar.gz" "$name"
-            gh release upload "$TAG" "$name.tar.gz"
+            echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
           fi
+      - name: Upload
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        run: gh release upload "$TAG" "${{ steps.package.outputs.file }}"
+      - name: Keep with the run
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-${{ matrix.target }}
+          path: ${{ steps.package.outputs.file }}
+          retention-days: 3
 
   desktop:
     name: App (${{ matrix.os }})
@@ -124,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.REF }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -137,8 +162,16 @@ jobs:
       - run: npx tauri build --bundles ${{ matrix.bundles }}
         working-directory: app
       - name: Upload
+        if: ${{ !inputs.dry_run }}
         shell: bash
         run: gh release upload "$TAG" ${{ matrix.files }}
+      - name: Keep with the run
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.os }}
+          path: ${{ matrix.files }}
+          retention-days: 3
 
   android:
     name: App (Android)
@@ -149,7 +182,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.REF }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -173,7 +206,7 @@ jobs:
           npx tauri android init --ci
           npx tauri icon ../docs/design/logo-app.svg
           npx tauri android build --apk --target aarch64 --ci
-      - name: Sign and upload
+      - name: Sign
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -195,10 +228,20 @@ jobs:
           "$tools/zipalign" -f -p 4 "$unsigned" aligned.apk
           "$tools/apksigner" sign --ks "$keystore" --ks-pass "pass:$KEYSTORE_PASSWORD" --out "$apk" aligned.apk
           "$tools/apksigner" verify "$apk"
-          gh release upload "$TAG" "$apk"
+      - name: Upload
+        if: ${{ !inputs.dry_run }}
+        run: gh release upload "$TAG" "Weft-$TAG-android-arm64.apk"
+      - name: Keep with the run
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-android
+          path: Weft-*-android-arm64.apk
+          retention-days: 3
 
   publish:
     name: Publish
+    if: ${{ !inputs.dry_run }}
     needs: [server, desktop, android]
     runs-on: ubuntu-latest
     permissions:
