@@ -24,7 +24,7 @@
 
 </div>
 
-![一个会话：流程图、agent 机器上的图片、公式、这一轮改过的文件，右侧是工作区面板的 Git 页](docs/screenshots/session.png)
+![一个会话：流程图、agent 机器上的图片、公式、这一轮改过的文件，右侧是工作区面板的改动页](docs/screenshots/session.png)
 
 Agent 跑在一台或多台机器上。每个客户端看到的 Bot、会话和状态完全一致，所以可以在桌面上开始一个任务，再到手机上接着做。
 

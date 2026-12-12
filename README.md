@@ -25,7 +25,7 @@ English | [简体中文](README.zh-CN.md)
 
 </div>
 
-![A session: a diagram, an image from the agent's machine, a formula, the files the turn changed, and the workspace panel on its Git tab](docs/screenshots/session.png)
+![A session: a diagram, an image from the agent's machine, a formula, the files the turn changed, and the workspace panel with the session's changes](docs/screenshots/session.png)
 
 Agents run on one or more machines. Every client shows the same bots,
 sessions and status, so you can start a task at your desk and pick it up on

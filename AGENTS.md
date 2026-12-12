@@ -202,6 +202,9 @@ quiet:
 9. **A field shows the caret, not a frame.** A text field or the message
    box gets no outline and no shadow when it takes the focus. Buttons and
    the other controls keep the ink ring for keyboard focus.
+10. **Diagrams keep Mermaid's forest theme**, drawn the classic way (set in
+    `app/src/lib/markdown.ts`). They are the one place that does not take
+    the app's palette.
 
 ## Versioning
 

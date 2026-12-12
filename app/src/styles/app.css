@@ -722,13 +722,6 @@
   max-width: 100%;
   height: auto;
 }
-/* Mermaid's own look gives way to the app's: flat, ink outlines. */
-.diagram svg * {
-  filter: none !important;
-}
-.diagram svg .node :is(rect, polygon, circle, ellipse, path) {
-  stroke-width: 1.5px !important;
-}
 .shot {
   display: block;
   max-width: min(100%, 560px);

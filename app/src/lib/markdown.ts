@@ -71,22 +71,18 @@ const katex = lazy<Katex>(async () => {
 const hljs = lazy<Hljs>(async () => (await import("highlight.js/lib/common")).default);
 const mermaid = lazy<Mermaid>(async () => {
   const library = (await import("mermaid")).default;
-  // The app's look: ink lines on pale fills. Mermaid does not read CSS
-  // variables or OKLCH, hence the hex values.
+  // Mermaid's forest theme as its older versions drew it: flat boxes that
+  // fit their text, dark outlines, and thick edges that bend smoothly. In
+  // the app's typeface.
   library.initialize({
     startOnLoad: false,
     securityLevel: "strict",
-    theme: "base",
-    themeVariables: {
-      fontFamily: "inherit",
-      fontSize: "14px",
-      primaryColor: "#fbeee4",
-      primaryBorderColor: "#1c1c1c",
-      primaryTextColor: "#1c1c1c",
-      lineColor: "#1c1c1c",
-      secondaryColor: "#e6f3e4",
-      tertiaryColor: "#f6f6f4",
-    },
+    theme: "forest",
+    look: "classic",
+    layout: "dagre",
+    flowchart: { look: "classic", curve: "basis", minNodeWidth: 0 },
+    themeVariables: { fontFamily: "inherit", fontSize: "14px" },
+    themeCSS: ".flowchart-link { stroke-width: 2px; }",
   });
   return library;
 });
