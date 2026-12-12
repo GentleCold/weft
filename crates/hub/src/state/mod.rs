@@ -2,6 +2,7 @@
 //! store, pushed to the affected daemon and broadcast to all clients.
 
 mod notices;
+mod projects;
 mod release;
 mod sessions;
 
@@ -14,14 +15,14 @@ use tokio::time::Instant;
 use weft_common::new_id;
 use weft_common::relay::Meeting;
 use weft_proto::{
-    now, Bot, BotInput, ClientToHub, HubToClient, HubToDaemon, Machine, Provider, ProviderView,
-    Session, SessionSpec, SessionState, AVATARS,
+    Bot, ClientToHub, HubToClient, HubToDaemon, Machine, Project, Provider, ProviderView, Session,
+    SessionSpec, SessionState,
 };
 
 use self::sessions::{abandon, Waiting};
 use crate::models;
 use crate::pairing;
-use crate::store::{Store, BOTS, MACHINES, SESSIONS, SETTINGS};
+use crate::store::{Store, MACHINES, SESSIONS, SETTINGS};
 
 type Reply = mpsc::UnboundedSender<HubToClient>;
 
@@ -38,6 +39,7 @@ pub struct Hub {
 #[derive(Default)]
 struct Inner {
     machines: HashMap<String, Machine>,
+    projects: HashMap<String, Project>,
     bots: HashMap<String, Bot>,
     sessions: HashMap<String, Session>,
     provider: Option<Provider>,
@@ -95,9 +97,7 @@ impl Hub {
             machine.online = false;
             inner.machines.insert(machine.id.clone(), machine);
         }
-        for bot in store.load::<Bot>(BOTS)? {
-            inner.bots.insert(bot.id.clone(), bot);
-        }
+        projects::load(&store, &mut inner)?;
         for mut session in store.load::<Session>(SESSIONS)? {
             // No daemon is connected yet, so nothing is running.
             if session.state != SessionState::Error {
@@ -166,12 +166,15 @@ impl Hub {
         let changes = self.changes.subscribe();
         let mut machines: Vec<_> = inner.machines.values().cloned().collect();
         machines.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut projects: Vec<_> = inner.projects.values().cloned().collect();
+        projects.sort_by_key(|p| p.created_at);
         let mut bots: Vec<_> = inner.bots.values().cloned().collect();
         bots.sort_by_key(|b| b.created_at);
         let mut sessions: Vec<_> = inner.sessions.values().cloned().collect();
         sessions.sort_by_key(|s| s.created_at);
         let snapshot = HubToClient::Snapshot {
             machines,
+            projects,
             bots,
             sessions,
             provider: view(&inner.provider),
@@ -220,6 +223,13 @@ impl Hub {
                 let _ = reply.send(HubToClient::Pong);
                 Ok(())
             }
+            ClientToHub::SaveProject { project, bots_from } => {
+                self.save_project(project, bots_from)
+            }
+            ClientToHub::DeleteProject { id } => {
+                self.delete_project(&id);
+                Ok(())
+            }
             ClientToHub::SaveBot { bot } => self.save_bot(bot),
             ClientToHub::DeleteBot { id } => {
                 self.delete_bot(&id);
@@ -228,18 +238,51 @@ impl Hub {
             ClientToHub::CreateSession {
                 request_id,
                 bot_id,
-                cwd,
                 worktree,
             } => {
-                self.create_session(request_id, bot_id, cwd, worktree, reply);
+                self.create_session(request_id, bot_id, worktree, reply);
+                Ok(())
+            }
+            ClientToHub::TuneSession {
+                id,
+                model,
+                effort,
+                permission,
+            } => {
+                self.tune_session(&id, model, effort, permission);
+                Ok(())
+            }
+            ClientToHub::SetSession {
+                id,
+                pinned,
+                archived,
+            } => {
+                self.update_session(&id, |s| {
+                    s.pinned = pinned.unwrap_or(s.pinned);
+                    s.archived = archived.unwrap_or(s.archived);
+                });
                 Ok(())
             }
             ClientToHub::ForkSession { request_id, id } => {
                 self.fork_session(request_id, &id, reply);
                 Ok(())
             }
+            ClientToHub::ImportSession {
+                request_id,
+                bot_id,
+                cli_session,
+                title,
+            } => {
+                self.import_session(request_id, bot_id, cli_session, title, reply);
+                Ok(())
+            }
             ClientToHub::RenameSession { id, title } => {
-                self.update_session(&id, |s| s.title = title.trim().to_string());
+                // An empty name hands the title back to the daemon.
+                let title = title.trim().to_string();
+                self.update_session(&id, |s| {
+                    s.named = !title.is_empty();
+                    s.title = title;
+                });
                 Ok(())
             }
             ClientToHub::MarkRead { id } => {
@@ -300,64 +343,6 @@ impl Hub {
         }
     }
 
-    /// Creates a bot, or changes the one `input.id` names.
-    fn save_bot(&self, input: BotInput) -> Result<(), &'static str> {
-        let mut inner = self.inner.lock().unwrap();
-        if !inner.machines.contains_key(&input.machine_id) {
-            return Err("unknown machine");
-        }
-        let existing = input.id.as_ref().and_then(|id| inner.bots.get(id));
-        let avatar = input
-            .avatar
-            .filter(|avatar| *avatar < AVATARS)
-            .or(existing.map(|b| b.avatar))
-            .unwrap_or_else(|| spare_avatar(inner.bots.values()));
-        let bot = Bot {
-            id: existing.map(|b| b.id.clone()).unwrap_or_else(new_id),
-            name: input.name,
-            // A bot's sessions live on its machine, in its CLI's format, so
-            // neither can change after creation.
-            machine_id: existing
-                .map(|b| b.machine_id.clone())
-                .unwrap_or(input.machine_id),
-            cli: existing.map(|b| b.cli).unwrap_or(input.cli),
-            cwd: input.cwd,
-            model: input.model.filter(|m| !m.trim().is_empty()),
-            permission: input.permission,
-            env: input.env,
-            avatar,
-            created_at: existing.map(|b| b.created_at).unwrap_or_else(now),
-        };
-        self.store.put(BOTS, &bot.id, &bot);
-        inner.bots.insert(bot.id.clone(), bot.clone());
-        self.push_config(&inner, &bot.machine_id);
-        self.emit(HubToClient::BotChanged { bot });
-        Ok(())
-    }
-
-    /// Deletes a bot and its sessions.
-    fn delete_bot(&self, id: &str) {
-        let mut inner = self.inner.lock().unwrap();
-        let Some(bot) = inner.bots.remove(id) else {
-            return;
-        };
-        self.store.delete(BOTS, id);
-        let gone: Vec<String> = inner
-            .sessions
-            .values()
-            .filter(|s| s.bot_id == id)
-            .map(|s| s.id.clone())
-            .collect();
-        for session_id in gone {
-            inner.sessions.remove(&session_id);
-            inner.last_event.remove(&session_id);
-            self.store.delete(SESSIONS, &session_id);
-            self.emit(HubToClient::SessionDeleted { id: session_id });
-        }
-        self.push_config(&inner, &bot.machine_id);
-        self.emit(HubToClient::BotDeleted { id: id.to_string() });
-    }
-
     /// Sets the provider. An empty address removes it; no key keeps the one
     /// already stored.
     fn set_provider(&self, base_url: String, api_key: Option<String>) {
@@ -405,12 +390,11 @@ impl Hub {
         let Some((_, tx)) = inner.daemons.get(machine_id) else {
             return;
         };
-        let bots: Vec<Bot> = inner
-            .bots
-            .values()
-            .filter(|b| b.machine_id == machine_id)
-            .cloned()
-            .collect();
+        let here = |bot: &&Bot| {
+            let project = inner.projects.get(&bot.project_id);
+            project.is_some_and(|project| project.machine_id == machine_id)
+        };
+        let bots: Vec<Bot> = inner.bots.values().filter(here).cloned().collect();
         let sessions = inner
             .sessions
             .values()
@@ -419,6 +403,9 @@ impl Hub {
                 id: s.id.clone(),
                 bot_id: s.bot_id.clone(),
                 cwd: s.cwd.clone(),
+                model: s.model.clone(),
+                effort: s.effort,
+                permission: s.permission,
                 worktree: s.worktree.clone(),
             })
             .collect();
@@ -443,19 +430,4 @@ fn view(provider: &Option<Provider>) -> ProviderView {
         },
         None => ProviderView::default(),
     }
-}
-
-/// An avatar for a new bot: one of those the fewest bots wear, picked at
-/// random, so bots stay easy to tell apart.
-fn spare_avatar<'a>(bots: impl Iterator<Item = &'a Bot>) -> u8 {
-    let mut worn = [0usize; AVATARS as usize];
-    for bot in bots {
-        worn[usize::from(bot.avatar % AVATARS)] += 1;
-    }
-    let least = worn.iter().copied().min().unwrap_or(0);
-    let spare: Vec<u8> = (0..AVATARS)
-        .filter(|avatar| worn[usize::from(*avatar)] == least)
-        .collect();
-    let roll = usize::from_str_radix(&new_id()[..8], 16).unwrap_or(0);
-    spare[roll % spare.len()]
 }

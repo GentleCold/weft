@@ -1,6 +1,7 @@
 // A connection to a hub or a daemon that keeps itself alive: it says hello,
 // reconnects with backoff, and notices a dead peer by pinging. Both peers
 // speak the same envelope (welcome / rejected / pong), so one link serves both.
+// The pings also say how long the peer takes to answer.
 
 import { PROTOCOL_VERSION } from "../proto";
 import type { Socket } from "./socket";
@@ -23,6 +24,8 @@ export interface LinkOptions<In> {
   /** Every message except the envelope ones. */
   onMessage(message: In): void;
   onStatus(status: LinkStatus, note: LinkNote): void;
+  /** How long the peer took to answer a ping, in ms: there and back. */
+  onDelay?(ms: number): void;
 }
 
 export interface Link<Out> {
@@ -48,6 +51,8 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   let retry = RETRY_MIN;
   let retryTimer: number | undefined;
   let heard = 0;
+  /** When the ping that awaits its answer was sent; 0 when none does. */
+  let pinged = 0;
 
   const connect = async () => {
     const mine = ++generation;
@@ -80,6 +85,8 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
         online = true;
         retry = RETRY_MIN;
         options.onStatus("online", { version: message.version });
+        // The first measure of the way there and back, without waiting a beat.
+        ping();
         break;
       case "rejected":
         // Retrying cannot help: the token or the version is wrong.
@@ -87,6 +94,8 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
         options.onStatus("rejected", { reason: message.reason });
         break;
       case "pong":
+        if (pinged) options.onDelay?.(Math.round(performance.now() - pinged));
+        pinged = 0;
         break;
       default:
         options.onMessage(message as In);
@@ -99,13 +108,17 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     socket?.close();
     socket = undefined;
     online = false;
+    pinged = 0;
     if (closed) return;
     options.onStatus("offline", {});
     retryTimer = window.setTimeout(connect, retry);
     retry = Math.min(retry * 2, RETRY_MAX);
   };
 
-  const ping = () => socket?.send('{"type":"ping"}');
+  const ping = () => {
+    pinged = performance.now();
+    socket?.send('{"type":"ping"}');
+  };
 
   const keepalive = window.setInterval(() => {
     if (!online) return;

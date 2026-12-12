@@ -1,11 +1,13 @@
 // The main screen: sessions on the left, beside them the ones that are open,
-// side by side, and, when asked for, the panel about the machine of the
-// one the user is in. A narrow window shows one of the three at a time.
+// side by side, then the files and diffs the viewer has open, and, when
+// asked for, the panel about the machine of the session the user is in. A
+// narrow window shows one of them at a time.
 
-import { createSignal, For, Match, Show, Switch } from "solid-js";
+import { For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { byId } from "../lib/list";
+import { followBack } from "../state/back";
 import { hub } from "../state/hub";
 import {
   asking,
@@ -17,64 +19,68 @@ import {
   resize,
   selected,
   setDialog,
-  setViewing,
+  setZoomed,
   shares,
   shown,
+  sideWidths,
   viewing,
+  zoomed,
 } from "../state/ui";
 import { t } from "../strings";
 import { BotDialog } from "./BotDialog";
 import { Chat } from "./Chat";
+import { CliSessions } from "./CliSessions";
 import { Panel } from "./Panel";
+import { ProjectDialog } from "./ProjectDialog";
+import { Search } from "./Search";
 import { SessionDialog } from "./SessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
-import { Confirm } from "./ui";
+import { Confirm, DragLine } from "./ui";
 import { Viewer } from "./Viewer";
+import { Zoom } from "./Zoom";
 
 /** The line between the pane at `at` on screen and the one to its right.
  *  Dragging it moves it, as far as both panes stay of use; a double click
  *  gives every pane the same width again. */
 function PaneLine(props: { at: number }): JSX.Element {
-  let line!: HTMLDivElement;
-  // How far from the line it was taken hold of.
-  let grip = 0;
-  const [dragging, setDragging] = createSignal(false);
-  const edge = () => line.nextElementSibling!.getBoundingClientRect().left;
-  const move = (event: PointerEvent, keep: boolean) => {
-    const left = line.previousElementSibling!.getBoundingClientRect();
-    const both = line.nextElementSibling!.getBoundingClientRect().right - left.left;
-    const least = PANE_MIN / both;
-    const part = (event.clientX - grip - left.left) / both;
-    resize(props.at, Math.min(Math.max(part, least), Math.max(least, 1 - least)), keep);
-  };
   return (
-    <div
-      ref={line}
-      class={{ "pane-line": true, dragging: dragging() }}
-      role="separator"
-      aria-orientation="vertical"
+    <DragLine
       title={t.chat.resizePane}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        grip = event.clientX - edge();
-        line.setPointerCapture(event.pointerId);
-        setDragging(true);
+      edge={(line) => line.nextElementSibling!.getBoundingClientRect().left}
+      onMove={(line, x, keep) => {
+        const left = line.previousElementSibling!.getBoundingClientRect().left;
+        const both = line.nextElementSibling!.getBoundingClientRect().right - left;
+        const least = PANE_MIN / both;
+        resize(props.at, Math.min(Math.max((x - left) / both, least), Math.max(least, 1 - least)), keep);
       }}
-      onPointerMove={(event) => line.hasPointerCapture(event.pointerId) && move(event, false)}
-      onPointerUp={(event) => line.hasPointerCapture(event.pointerId) && move(event, true)}
-      onLostPointerCapture={() => setDragging(false)}
-      onDblClick={evenPanes}
+      onReset={evenPanes}
     />
   );
 }
 
 export function Workbench(): JSX.Element {
+  followBack();
   const close = () => setDialog(null);
+  // Ctrl or Cmd with K opens the search from anywhere.
+  onSettled(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+      if (!held || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      setDialog({ kind: "search" });
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
   /** The session the panel is about: the one the user is in, while it exists. */
   const panelFor = () => (panel() ? byId(hub.sessions, selected() ?? undefined)?.id : undefined);
   return (
-    <div class={{ workbench: true, "with-panel": !!panelFor() }} data-pane={pane()}>
+    <div
+      class="workbench"
+      data-pane={pane()}
+      style={{ "--dock": `${sideWidths().dock}px`, "--panel": `${panelFor() ? sideWidths().panel : 0}px` }}
+    >
       <Sidebar />
       <div class={{ panes: true, split: shown().length > 1 }}>
         <For each={shown()}>
@@ -88,20 +94,31 @@ export function Workbench(): JSX.Element {
           )}
         </For>
       </div>
+      <Show when={viewing()}>
+        <Viewer />
+      </Show>
       <Show when={panelFor()} keyed>
         {(sessionId) => <Panel sessionId={sessionId} />}
-      </Show>
-      <Show when={hub.status !== "online" && hub.loaded}>
-        <div class="banner" role="status">
-          {t.link.hubOffline}
-        </div>
       </Show>
       <Switch>
         <Match when={dialog()?.kind === "settings"}>
           <SettingsDialog onClose={close} />
         </Match>
+        <Match when={dialog()?.kind === "local" && dialog()} keyed>
+          {(open) => open.kind === "local" && <CliSessions bot={open.bot} onClose={close} />}
+        </Match>
+        <Match when={dialog()?.kind === "search"}>
+          <Search onClose={close} />
+        </Match>
+        <Match when={dialog()?.kind === "project" && dialog()} keyed>
+          {(open) => <ProjectDialog project={open.kind === "project" ? open.project : null} onClose={close} />}
+        </Match>
         <Match when={dialog()?.kind === "bot" && dialog()} keyed>
-          {(open) => <BotDialog bot={open.kind === "bot" ? open.bot : null} onClose={close} />}
+          {(open) => (
+            <Show when={open.kind === "bot" && open}>
+              {(bot) => <BotDialog bot={bot().bot} projectId={bot().projectId} onClose={close} />}
+            </Show>
+          )}
         </Match>
         <Match when={dialog()?.kind === "session" && dialog()} keyed>
           {(open) => (
@@ -111,11 +128,11 @@ export function Workbench(): JSX.Element {
           )}
         </Match>
       </Switch>
-      <Show when={viewing()} keyed>
-        {(shown) => <Viewer viewing={shown} onClose={() => setViewing(null)} />}
-      </Show>
       <Show when={asking()} keyed>
         {(ask) => <Confirm text={ask.text} action={ask.action} onSettle={ask.settle} />}
+      </Show>
+      <Show when={zoomed()} keyed>
+        {(shown) => <Zoom zoomed={shown} onClose={() => setZoomed(null)} />}
       </Show>
     </div>
   );

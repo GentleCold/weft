@@ -5,13 +5,15 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{FileDiff, Item, SessionState, Usage};
+use crate::{Attachment, FileDiff, Item, SessionState, Usage};
 
 /// A prompt sent while a turn was running. It starts the next turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Queued {
     pub id: String,
     pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 /// A side question about a session and what came of it. The CLI answers it
@@ -51,12 +53,89 @@ pub enum Query {
     },
     /// The skills and plugins the session's CLI would load.
     Extensions,
+    /// The files the session's CLI reads before a conversation: what the
+    /// user wrote for it to follow, and what it noted for itself. Answered
+    /// with `Memory`.
+    Memory,
     /// Turns a plugin or skill on or off, where the CLI can. Answered with
     /// the new `Extensions`.
     SetExtension {
         id: String,
         enabled: bool,
     },
+    /// Hands the daemon a file for a message that is about to be sent:
+    /// `data` is its content in base64, at most `UPLOAD_LIMIT` bytes of it.
+    /// Answered with `Stored`. The session does not change until a `Prompt`
+    /// names the file; one that no message names is dropped after a day.
+    Put {
+        name: String,
+        data: String,
+    },
+    /// Looks for `text` in the files of the working directory, their names
+    /// and their lines, whatever its case. Answered with `Lines`.
+    Search {
+        text: String,
+    },
+}
+
+/// Something a client asks of a machine that is about no session. A path
+/// may begin with `~`, the home directory, which is also what a relative
+/// path is taken from.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MachineQuery {
+    /// Answered with `Reply::Dir`.
+    ListDir { path: String },
+    /// Looks for `text` in what the user and the agents wrote in the
+    /// sessions of the machine, whatever its case. Answered with
+    /// `Reply::Messages`.
+    Search { text: String },
+    /// The conversations the CLI of bot `bot_id` keeps on the machine for
+    /// the directory `cwd` that are not sessions of Weft, newest first.
+    /// Answered with `Reply::CliSessions`.
+    CliSessions { bot_id: String, cwd: String },
+    /// What session `session_id` last has to say to its user, for a notice
+    /// about it: such text reaches a device from the machine, never by way
+    /// of the hub. Answered with `Reply::Excerpt`.
+    Excerpt { session_id: String },
+}
+
+/// A conversation a CLI keeps on its machine by itself, begun in a terminal
+/// or by another program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct CliSession {
+    /// The CLI's own name for it.
+    pub id: String,
+    /// How it begins: the first line of the user's first message.
+    pub title: String,
+    /// When it last changed, in milliseconds since the Unix epoch.
+    #[ts(type = "number")]
+    pub at: u64,
+}
+
+/// A message that holds what was searched for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MessageHit {
+    pub session_id: String,
+    pub item_id: String,
+    /// Whether the user wrote it; an agent did otherwise.
+    pub user: bool,
+    /// When the message began, as `Item::at`.
+    #[ts(type = "number")]
+    pub at: u64,
+    /// The text around the first place it was found, on one line.
+    pub excerpt: String,
+}
+
+/// A line of a file that holds what was searched for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LineHit {
+    /// From the working directory.
+    pub path: String,
+    /// Counted from 1.
+    pub line: u32,
+    /// The line, or the part of a long one around what was found.
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -88,9 +167,15 @@ pub struct GitCommit {
 pub enum ExtensionKind {
     Skill,
     Plugin,
+    /// A command someone wrote for the CLI: a prompt kept in a file, called
+    /// for by its name after a slash.
+    Command,
+    /// An MCP server the CLI is set up with: `description` says where it
+    /// runs.
+    Mcp,
 }
 
-/// A skill or plugin of an agent CLI.
+/// A skill, plugin, command or MCP server of an agent CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Extension {
     /// What `SetExtension` names it by.
@@ -103,6 +188,35 @@ pub struct Extension {
     pub enabled: bool,
     /// Whether `SetExtension` works for it.
     pub switchable: bool,
+    /// The file that says what it is, for `ReadFile`: a skill's `SKILL.md`,
+    /// a plugin's readme. Empty when there is none.
+    #[serde(default)]
+    pub path: String,
+}
+
+/// Whose a memory file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryScope {
+    /// The user's, for every project.
+    User,
+    /// The project's: it lies in the working directory or above it.
+    Project,
+    /// The agent's: what it noted for itself.
+    Agent,
+}
+
+/// A file an agent CLI reads before a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MemoryFile {
+    /// Absolute, for `ReadFile`.
+    pub path: String,
+    /// The path as it is listed: from the working directory or from the
+    /// home directory (`~/…`) when the file lies under one of them.
+    pub name: String,
+    pub scope: MemoryScope,
+    #[ts(type = "number")]
+    pub size: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -132,6 +246,37 @@ pub enum Reply {
     Extensions {
         extensions: Vec<Extension>,
     },
+    /// The answer to `Query::Memory`, in the order the files are listed.
+    Memory {
+        files: Vec<MemoryFile>,
+    },
+    Stored {
+        attachment: Attachment,
+    },
+    /// The newest messages that hold what was searched for; `more` when
+    /// there are others.
+    Messages {
+        hits: Vec<MessageHit>,
+        more: bool,
+    },
+    /// The question a session waits with, or the beginning of its agent's
+    /// last answer, on one line; empty when the agent said nothing since
+    /// the user's last message.
+    Excerpt {
+        text: String,
+    },
+    /// `more` when there are older ones than are listed.
+    CliSessions {
+        sessions: Vec<CliSession>,
+        more: bool,
+    },
+    /// The files whose names hold what was searched for, and the lines
+    /// that do; `more` when either list was cut.
+    Lines {
+        files: Vec<String>,
+        lines: Vec<LineHit>,
+        more: bool,
+    },
     Failed {
         text: String,
     },
@@ -154,10 +299,20 @@ pub enum ClientToDaemon {
     Close {
         session_id: String,
     },
-    /// Starts a turn, or joins the queue when one is running.
+    /// Starts a turn, or joins the queue when one is running. The
+    /// attachments are what `Query::Put` was answered with. With a `key`,
+    /// the message or the queued prompt it becomes has the key as its id,
+    /// which tells the client it arrived, and a prompt whose key the
+    /// session already holds is not taken twice: a client that never
+    /// learnt of the arrival sends it again.
     Prompt {
         session_id: String,
         text: String,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        key: Option<String>,
     },
     Interrupt {
         session_id: String,
@@ -217,6 +372,11 @@ pub enum ClientToDaemon {
         request_id: String,
         session_id: String,
         query: Query,
+    },
+    /// Answered with `Response` carrying the same `request_id`.
+    Ask {
+        request_id: String,
+        query: MachineQuery,
     },
     /// Answered with `Pong`.
     Ping,
@@ -294,6 +454,11 @@ pub enum DaemonToClient {
     Error {
         session_id: Option<String>,
         text: String,
+        /// The key of the prompt that could not be taken, when that is
+        /// what went wrong.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        key: Option<String>,
     },
     Pong,
 }

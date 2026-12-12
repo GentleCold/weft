@@ -7,19 +7,22 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, ToolKind, ToolStatus, Usage,
+    Attachment, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, ToolKind,
+    ToolStatus, Usage,
 };
 
 use super::rpc::{error_text, Incoming, Rpc};
 use super::{
-    clip_output, diff, nonce, plan_steps, pretty, prose, start, AgentCmd, AgentEvent, Events,
-    History, Launch,
+    clip_output, diff, nonce, pictures, plan_steps, pretty, prose, start, with_files, AgentCmd,
+    AgentEvent, Events, History, Launch,
 };
 
 struct Adapter {
     rpc: Rpc,
     events: Events,
     session: String,
+    /// Whether the agent takes pictures inside a prompt.
+    pictures: bool,
     /// Id of the `session/prompt` request in flight.
     prompting: Option<u64>,
     /// The prose item chunks are being appended to, and whether it is a
@@ -63,18 +66,20 @@ pub async fn run(
     }
     let child = start(&launch, &args, &env)?;
     let mut rpc = Rpc::new(child, true)?;
-    rpc.call(
-        "initialize",
-        json!({
-            "protocolVersion": 1,
-            "clientCapabilities": {
-                "fs": { "readTextFile": false, "writeTextFile": false },
-                "terminal": false,
-            },
-            "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION },
-        }),
-    )
-    .await?;
+    let agent = rpc
+        .call(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "terminal": false,
+                },
+                "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION },
+            }),
+        )
+        .await?;
+    let takes_pictures = agent["agentCapabilities"]["promptCapabilities"]["image"] == true;
     let session = match history {
         History::Resume(id) => {
             let params = json!({ "sessionId": id, "cwd": launch.cwd, "mcpServers": [] });
@@ -82,6 +87,7 @@ pub async fn run(
             id
         }
         History::Copy(_) => anyhow::bail!("Antigravity cannot copy a conversation"),
+        History::Back(_) => anyhow::bail!("Antigravity cannot go back in a conversation"),
         History::Empty => {
             let opened = rpc
                 .call(
@@ -108,6 +114,7 @@ pub async fn run(
         rpc,
         events,
         session,
+        pictures: takes_pictures,
         prompting: None,
         open: None,
         pending: HashMap::new(),
@@ -119,11 +126,19 @@ pub async fn run(
             incoming = adapter.rpc.next() => adapter.handle(incoming?).await?,
             cmd = cmds.recv() => match cmd {
                 None => return Ok(()),
-                Some(AgentCmd::Prompt(text)) => {
-                    let params = json!({
-                        "sessionId": adapter.session,
-                        "prompt": [{ "type": "text", "text": text }],
-                    });
+                Some(AgentCmd::Prompt { text, attachments }) => {
+                    let shown = match adapter.pictures {
+                        true => pictures(&attachments).await,
+                        false => Vec::new(),
+                    };
+                    let is_shown = |file: &Attachment| shown.iter().any(|picture| picture.path == file.path);
+                    let text = with_files(&text, &attachments, is_shown);
+                    let mut prompt: Vec<Value> = shown
+                        .iter()
+                        .map(|picture| json!({ "type": "image", "mimeType": picture.mime, "data": picture.data }))
+                        .collect();
+                    prompt.push(json!({ "type": "text", "text": text }));
+                    let params = json!({ "sessionId": adapter.session, "prompt": prompt });
                     adapter.prompting = Some(adapter.rpc.request("session/prompt", params).await?);
                 }
                 Some(AgentCmd::Interrupt) => {
@@ -232,6 +247,7 @@ impl Adapter {
             }
             "usage_update" => self.emit(AgentEvent::Usage(Usage {
                 input: update["used"].as_u64().unwrap_or(0),
+                cached: 0,
                 output: 0,
             })),
             "session_info_update" => {

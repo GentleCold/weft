@@ -54,8 +54,10 @@ export function FolderIcon(props: { open?: boolean }): JSX.Element {
 
 /** A path as a name and, quieter, the directory it is in. */
 export function PathLabel(props: { path: string }): JSX.Element {
-  const name = () => baseName(props.path);
-  const dir = () => props.path.slice(0, Math.max(0, props.path.length - name().length)).replace(/[\\/]+$/, "");
+  // Git names a directory with a slash at its end.
+  const path = () => props.path.replace(/[\\/]+$/, "");
+  const name = () => baseName(path());
+  const dir = () => path().slice(0, Math.max(0, path().length - name().length)).replace(/[\\/]+$/, "");
   return (
     <span class="path-label mono">
       <span class="path-name">{name()}</span>

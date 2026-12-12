@@ -2,7 +2,7 @@
 // the agent pointed the user at.
 
 import type { FileDiff, Item } from "../proto";
-import { parseDiff } from "./diff";
+import { diffCounts } from "./diff";
 import { isImagePath, localPath } from "./paths";
 
 /** One file and every edit made to it, oldest first. */
@@ -21,7 +21,7 @@ export function collectChanges(items: readonly Item[]): FileChange[] {
     for (const diff of item.body.diffs) {
       let change = byPath.get(diff.path);
       if (!change) byPath.set(diff.path, (change = { path: diff.path, diffs: [], added: 0, removed: 0 }));
-      const { added, removed } = parseDiff(diff.patch);
+      const { added, removed } = diffCounts(diff.patch);
       change.diffs.push(diff);
       change.added += added;
       change.removed += removed;
@@ -30,14 +30,15 @@ export function collectChanges(items: readonly Item[]): FileChange[] {
   return [...byPath.values()];
 }
 
-/** The edits of each finished turn, keyed by the position of the turn's last
- *  item. The last turn counts as finished when `settled` says so. */
+/** The edits of each finished turn in `items`, keyed by the position in the
+ *  session of the turn's last item. `items` follow each other and begin where
+ *  a turn does. The last turn counts as finished when `settled` says so. */
 export function changesByTurn(items: readonly Item[], settled: boolean): Map<number, FileChange[]> {
   const turns = new Map<number, FileChange[]>();
   let start = 0;
   const close = (end: number) => {
     const changes = collectChanges(items.slice(start, end));
-    if (changes.length > 0) turns.set(end - 1, changes);
+    if (changes.length > 0) turns.set(items[end - 1].ord, changes);
     start = end;
   };
   items.forEach((item, at) => {

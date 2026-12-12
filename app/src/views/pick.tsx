@@ -4,46 +4,69 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { touch } from "../lib/device";
 import { Icon, type IconName } from "./ui";
 
-/** One thing to choose. `note` says more about it, in small type. */
+/** One thing to choose. `note` says more about it, in small type; `brief`
+ *  is what the field shows of it once chosen, where the label is too long. */
 export interface Choice<T extends string = string> {
   value: T;
   label: string;
+  brief?: string;
   note?: string;
   icon?: IconName;
 }
 
+/** A field above the list to narrow it by. */
+export interface Find {
+  text: string;
+  placeholder: string;
+  onInput: (text: string) => void;
+  onKeyDown: (event: KeyboardEvent) => void;
+}
+
 /** Where the list goes: under `anchor` and as wide, or above it when there
- *  is more room there. */
+ *  is more room there. A list wider than its anchor grows toward the middle
+ *  of the window, so it stays on screen. */
 function place(anchor: HTMLElement): Record<string, string> {
   const box = anchor.getBoundingClientRect();
   const below = window.innerHeight - box.bottom - 12;
   const above = box.top - 12;
   const up = below < 180 && above > below;
+  const fromRight = box.left + box.width / 2 > window.innerWidth / 2;
   return {
-    left: `${box.left}px`,
+    left: fromRight ? "auto" : `${box.left}px`,
+    right: fromRight ? `${window.innerWidth - box.right}px` : "auto",
     width: `${box.width}px`,
-    "max-height": `${Math.max(80, Math.min(288, up ? above : below))}px`,
+    // Under a finger the rows are taller: seven and a half of them, the half saying that there are more.
+    "max-height": `${Math.max(80, Math.min(touch ? 324 : 288, up ? above : below))}px`,
     // Above, the list's shadow falls toward the anchor: it gets room.
     ...(up ? { bottom: `${window.innerHeight - box.top + 8}px` } : { top: `${box.bottom + 4}px` }),
+    // Whatever narrows the list stays next to the anchor.
+    "flex-direction": up ? "column-reverse" : "column",
   };
 }
 
 /** The open list. It lies over everything, so nothing it stands in cuts it
  *  off, and follows `anchor` when the window or what holds the anchor moves.
- *  `active` is the choice the keyboard is at; `current` the one in force. */
+ *  `active` is the choice the keyboard is at; `current` the one in force.
+ *  With `find`, a field to narrow the list by stands next to the anchor and
+ *  takes the keyboard. */
 export function Choices<T extends string>(props: {
   anchor: HTMLElement;
   choices: Choice<T>[];
   active: number;
   current?: T;
   mono?: boolean;
+  find?: Find;
   onPick: (choice: Choice<T>) => void;
 }): JSX.Element {
   const [where, setWhere] = createSignal(place(props.anchor));
   let list!: HTMLUListElement;
+  let finder: HTMLInputElement | undefined;
   onSettled(() => {
+    // On a touch screen the keyboard stays down until the field is tapped.
+    if (!touch) finder?.focus();
     const move = (event?: Event) => event?.target !== list && setWhere(place(props.anchor));
     window.addEventListener("resize", move);
     window.addEventListener("scroll", move, true);
@@ -64,33 +87,49 @@ export function Choices<T extends string>(props: {
     },
   );
   return (
-    <ul class={{ choices: true, mono: !!props.mono }} role="listbox" ref={list} style={where()}>
-      <For each={props.choices}>
-        {(choice, at) => (
-          <li
-            role="option"
-            aria-selected={choice.value === props.current ? "true" : "false"}
-            class={{ active: at() === props.active, current: choice.value === props.current }}
-            // The field keeps the keyboard while a choice is clicked.
-            onPointerDown={(event) => event.preventDefault()}
-            onClick={(event) => {
-              // Inside a label a click would go on to the field and open it again.
-              event.preventDefault();
-              props.onPick(choice);
-            }}
-          >
-            <Show when={choice.icon}>{(name) => <Icon name={name()} />}</Show>
-            <span class="choice-label">{choice.label}</span>
-            <Show when={choice.note}>
-              <span class="choice-note">{choice.note}</span>
-            </Show>
-            <Show when={choice.value === props.current}>
-              <Icon name="check" />
-            </Show>
-          </li>
+    <div class={{ choices: true, mono: !!props.mono }} style={where()}>
+      <Show when={props.find}>
+        {(find) => (
+          <input
+            class="choices-find"
+            ref={finder}
+            value={find().text}
+            placeholder={find().placeholder}
+            autocapitalize="off"
+            spellcheck={false}
+            onInput={(event) => find().onInput(event.currentTarget.value)}
+            onKeyDown={(event) => find().onKeyDown(event)}
+          />
         )}
-      </For>
-    </ul>
+      </Show>
+      <ul role="listbox" ref={list}>
+        <For each={props.choices}>
+          {(choice, at) => (
+            <li
+              role="option"
+              aria-selected={choice.value === props.current ? "true" : "false"}
+              class={{ active: at() === props.active, current: choice.value === props.current }}
+              // The field keeps the keyboard while a choice is clicked.
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                // Inside a label a click would go on to the field and open it again.
+                event.preventDefault();
+                props.onPick(choice);
+              }}
+            >
+              <Show when={choice.icon}>{(name) => <Icon name={name()} />}</Show>
+              <span class="choice-label">{choice.label}</span>
+              <Show when={choice.note}>
+                <span class="choice-note">{choice.note}</span>
+              </Show>
+              <Show when={choice.value === props.current}>
+                <Icon name="check" />
+              </Show>
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
   );
 }
 
@@ -106,7 +145,9 @@ function shutOutside(open: () => boolean, root: () => HTMLElement, shut: () => v
 
 /** One of a list, shown as the field's text; a press opens the list. The
  *  arrow keys move in it, Enter takes, Escape leaves it. `small` is the form
- *  that stands in a line of other things. */
+ *  that stands in a line of other things. `find` puts a field over a long
+ *  list to narrow it by; `lead` is a word before the field's text that says
+ *  what is chosen here. */
 export function Select<T extends string>(props: {
   value: T;
   options: Choice<T>[];
@@ -117,19 +158,37 @@ export function Select<T extends string>(props: {
   /** What the field shows when the value is none of the options. */
   placeholder?: string;
   mono?: boolean;
+  find?: string;
+  lead?: string;
 }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const [active, setActive] = createSignal(0);
+  const [sought, setSought] = createSignal("");
   let root!: HTMLSpanElement;
   let field!: HTMLButtonElement;
   const current = () => props.options.find((option) => option.value === props.value);
+  const listed = createMemo(() => {
+    const words = sought().trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return props.options;
+    return props.options.filter((option) => words.every((word) => option.label.toLowerCase().includes(word)));
+  });
   const show = () => {
+    setSought("");
     setActive(Math.max(0, props.options.findIndex((option) => option.value === props.value)));
     setOpen(true);
   };
-  const pick = (choice: Choice<T>) => {
+  const shut = () => {
     setOpen(false);
+    // The keyboard was in the field that narrows the list.
+    if (props.find) field.focus();
+  };
+  const pick = (choice: Choice<T>) => {
+    shut();
     if (choice.value !== props.value) props.onChange(choice.value);
+  };
+  const seek = (text: string) => {
+    setSought(text);
+    setActive(0);
   };
   shutOutside(open, () => root, () => setOpen(false));
   const onKeyDown = (event: KeyboardEvent) => {
@@ -142,12 +201,12 @@ export function Select<T extends string>(props: {
     if (key === "Escape") {
       // The dialog the field stands in stays.
       event.stopPropagation();
-      setOpen(false);
+      shut();
     } else if (key === "ArrowDown" || key === "ArrowUp") {
       const step = key === "ArrowDown" ? 1 : -1;
-      setActive((at) => Math.min(Math.max(at + step, 0), props.options.length - 1));
-    } else if (key === "Enter" || key === " ") {
-      const choice = props.options[active()];
+      setActive((at) => Math.min(Math.max(at + step, 0), listed().length - 1));
+    } else if (key === "Enter" || (key === " " && !props.find)) {
+      const choice = listed()[active()];
       if (choice) pick(choice);
     } else if (key === "Tab") return setOpen(false);
     else return;
@@ -168,16 +227,24 @@ export function Select<T extends string>(props: {
         onKeyDown={onKeyDown}
       >
         <Show when={current()?.icon}>{(name) => <Icon name={name()} />}</Show>
-        <span class={{ "choice-label": true, unset: !current() }}>{current()?.label ?? props.placeholder ?? ""}</span>
+        <Show when={props.lead}>
+          <span class="select-lead">{props.lead}</span>
+        </Show>
+        <span class={{ "choice-label": true, unset: !current() }}>
+          {current()?.brief ?? current()?.label ?? props.placeholder ?? ""}
+        </span>
         <Icon name="down" />
       </button>
       <Show when={open()}>
         <Choices
           anchor={props.small ? root : field}
-          choices={props.options}
+          choices={listed()}
           active={active()}
           current={props.value}
           mono={props.mono}
+          find={
+            props.find ? { text: sought(), placeholder: props.find, onInput: seek, onKeyDown } : undefined
+          }
           onPick={pick}
         />
       </Show>
@@ -187,13 +254,17 @@ export function Select<T extends string>(props: {
 
 /** A field to type in that lists what could be typed. With `filter`, the
  *  list holds the choices that contain what is typed; without, all of them:
- *  whoever gives them has matched them already. The arrow keys move in the
- *  list, Enter and Tab take the choice they are at, Escape shuts the list. */
+ *  whoever gives them has matched them already. A field just entered lists
+ *  every choice, whatever it holds. The arrow keys move in the list, Enter
+ *  and Tab take the choice they are at, Escape shuts the list. */
 export function Combo(props: {
   value: string;
   choices: Choice[];
   onInput: (value: string) => void;
   filter?: boolean;
+  /** A choice leads to more choices, as a directory does: the list stays
+   *  open once one is taken. */
+  descend?: boolean;
   mono?: boolean;
   required?: boolean;
   placeholder?: string;
@@ -202,9 +273,12 @@ export function Combo(props: {
   // Shut by hand until the text changes again.
   const [shut, setShut] = createSignal(false);
   const [active, setActive] = createSignal(-1);
+  // Until its text is changed, the field offers every choice: one is picked
+  // more often than typed.
+  const [edited, setEdited] = createSignal(false);
   let field!: HTMLInputElement;
   const matches = createMemo(() => {
-    if (props.filter === false) return props.choices;
+    if (props.filter === false || !edited()) return props.choices;
     const typed = props.value.trim().toLowerCase();
     const found = props.choices.filter((choice) => choice.value.toLowerCase().includes(typed));
     // Nothing to suggest once the text is the one choice left.
@@ -213,11 +287,12 @@ export function Combo(props: {
   const open = () => focused() && !shut() && matches().length > 0;
   const type = (value: string) => {
     setShut(false);
+    setEdited(true);
     setActive(-1);
     props.onInput(value);
   };
   const pick = (choice: Choice) => {
-    setShut(true);
+    setShut(!props.descend);
     setActive(-1);
     props.onInput(choice.value);
   };
@@ -260,12 +335,22 @@ export function Combo(props: {
         autocapitalize="off"
         spellcheck={false}
         onInput={(event) => type(event.currentTarget.value)}
-        onFocus={() => setFocused(true)}
+        onFocus={() => {
+          setEdited(false);
+          setFocused(true);
+        }}
         onBlur={() => setFocused(false)}
         onKeyDown={onKeyDown}
       />
       <Show when={open()}>
-        <Choices anchor={field} choices={matches()} active={active()} mono={props.mono} onPick={pick} />
+        <Choices
+          anchor={field}
+          choices={matches()}
+          active={active()}
+          current={props.value}
+          mono={props.mono}
+          onPick={pick}
+        />
       </Show>
     </span>
   );

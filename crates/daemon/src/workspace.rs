@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use base64::Engine;
 use tokio::process::Command;
-use weft_proto::{DirEntry, FileDiff, GitCommit, GitFile, Reply};
+use weft_proto::{DirEntry, FileDiff, GitCommit, GitFile, Reply, UPLOAD_LIMIT};
 
-/// Larger files are described but not sent: a file travels inside one
-/// WebSocket frame, and clients cap frames at 16 MiB.
-const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+/// Larger files are described but not sent: a file travels as one message.
+/// What a client may send along with a message, it can also fetch back.
+const FILE_LIMIT: u64 = UPLOAD_LIMIT;
 /// A directory listing is cut after this many entries.
 const DIR_LIMIT: usize = 2000;
 /// A diff of one file is cut after this many bytes.
@@ -190,7 +190,7 @@ fn problem(path: &Path, error: std::io::Error) -> String {
 }
 
 /// The type of a file the app shows by its name; `None` for the rest.
-fn mime_of(path: &Path) -> Option<&'static str> {
+pub fn mime_of(path: &Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match extension.as_str() {
         "png" => "image/png",

@@ -34,7 +34,10 @@ export interface RenderOptions {
 export type ProseAction =
   | { kind: "copy"; text: string }
   | { kind: "file"; path: string }
-  | { kind: "link"; href: string };
+  | { kind: "link"; href: string }
+  /** A closer look at a picture or a diagram. */
+  | { kind: "image"; url: string; label: string }
+  | { kind: "drawing"; svg: string };
 
 const [revision, setRevision] = createSignal(0);
 const bump = () => setRevision((count) => count + 1);
@@ -203,6 +206,14 @@ marked.use({
 // sanitizer, for files on the agent's machine only.
 const FORBIDDEN = ["img", "picture", "video", "audio", "iframe", "form", "input", "button", "style"];
 
+/** A Markdown file as prose to render: the settings block a file may open
+ *  with (a skill's name and description, a rule's paths) is not Markdown, so
+ *  it is set as YAML. */
+export function fileProse(text: string): string {
+  const block = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(text);
+  return block ? `\`\`\`yaml\n${block[1]}\n\`\`\`\n\n${text.slice(block[0].length)}` : text;
+}
+
 export function renderMarkdown(text: string, options: RenderOptions): string {
   revision();
   const parsed = marked.parse(text, { async: false });
@@ -333,6 +344,10 @@ export function proseAction(event: MouseEvent): ProseAction | null {
     const code = copy.closest(".codeblock")?.querySelector("pre");
     return code ? { kind: "copy", text: code.textContent ?? "" } : null;
   }
+  const shot = target.closest("img.shot");
+  if (shot instanceof HTMLImageElement) return { kind: "image", url: shot.src, label: shot.alt };
+  const drawing = target.closest(".diagram")?.querySelector("svg");
+  if (drawing) return { kind: "drawing", svg: drawing.outerHTML };
   const file = target.closest("[data-open], [data-file]");
   if (file) {
     event.preventDefault();

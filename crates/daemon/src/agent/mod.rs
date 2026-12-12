@@ -6,24 +6,30 @@ mod acp;
 mod claude;
 mod codex;
 mod extensions;
+mod local;
+mod mcp;
+mod memory;
 mod rpc;
 mod side;
 
 pub use extensions::{list as extensions, set as set_extension};
+pub use local::{list as cli_sessions, read as cli_session};
+pub use memory::list as memory;
 pub use side::ask as side_question;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use weft_proto::{
-    Cli, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, PlanStep, Provider,
-    StepStatus, Usage,
+    Attachment, Cli, Effort, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption,
+    PlanStep, Provider, StepStatus, Usage,
 };
 
 /// Told to every CLI that takes extra instructions. The user is on another
@@ -35,12 +41,22 @@ To hand over any other file, link it the same way: [file name](/absolute/path). 
 fetches the file and shows it. Math written as $...$ or $$...$$ and ```mermaid code blocks \
 are rendered.";
 
+/// The kinds of picture every CLI takes as a picture.
+const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// A larger picture is not put inside a message: providers refuse one of
+/// more than 5 MB once it is base64. The agent is told where it lies.
+const PICTURE_LIMIT: u64 = 3_500_000;
+
 /// Tool output is kept for reading, not for replaying: 64 KiB is plenty.
 const OUTPUT_LIMIT: usize = 64 * 1024;
 
 /// What a session tells its agent.
 pub enum AgentCmd {
-    Prompt(String),
+    /// What the user said and the files sent along with it.
+    Prompt {
+        text: String,
+        attachments: Vec<Attachment>,
+    },
     Interrupt,
     /// The user's answer to the permission item `item_id`.
     Permission {
@@ -65,6 +81,13 @@ pub enum AgentEvent {
     Mark(String),
     /// Insert an item, or replace the one with the same id.
     Upsert {
+        id: String,
+        body: ItemBody,
+    },
+    /// Insert an item made inside the tool call `parent`, by a sub-agent,
+    /// or replace the one with the same id.
+    Inside {
+        parent: String,
         id: String,
         body: ItemBody,
     },
@@ -135,6 +158,7 @@ pub struct Launch {
     pub cli: Cli,
     pub cwd: PathBuf,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
     pub permission: PermissionMode,
     pub provider: Option<Provider>,
     /// Extra environment, applied after the provider's.
@@ -143,14 +167,15 @@ pub struct Launch {
 
 pub type Events = mpsc::UnboundedSender<AgentEvent>;
 
-/// A point in a CLI's own record of a conversation, to copy it from.
+/// A point in a CLI's own record of a conversation: where a copy of it
+/// ends, or where the conversation itself goes back to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {
     /// The CLI's session id.
     pub session: String,
-    /// The last thing of the conversation that is copied, by the CLI's name
+    /// The last thing of the conversation that is kept, by the CLI's name
     /// for it: a message of the agent with Claude Code, a turn with Codex.
-    /// `None` copies the conversation as it stands when the copy is made.
+    /// `None` is the conversation as it stands.
     pub at: Option<String>,
 }
 
@@ -159,6 +184,8 @@ pub enum History {
     Empty,
     /// The CLI session to go on with.
     Resume(String),
+    /// A CLI session to go on with, without what came after the point.
+    Back(Origin),
     /// A CLI session to copy. The copy is a session of its own.
     Copy(Origin),
 }
@@ -212,6 +239,65 @@ fn start(
         });
     }
     Ok(child)
+}
+
+/// Whether a CLI can be handed the attachment as a picture.
+fn is_picture(attachment: &Attachment) -> bool {
+    PICTURES.contains(&attachment.mime.as_str())
+}
+
+/// A picture that goes inside a message.
+struct Picture {
+    path: String,
+    mime: String,
+    /// Base64.
+    data: String,
+}
+
+/// The pictures among `attachments` that fit inside a message, read from
+/// where the daemon keeps them.
+async fn pictures(attachments: &[Attachment]) -> Vec<Picture> {
+    let mut read = Vec::new();
+    for attachment in attachments {
+        if !is_picture(attachment) || attachment.size > PICTURE_LIMIT {
+            continue;
+        }
+        if let Ok(bytes) = tokio::fs::read(&attachment.path).await {
+            read.push(Picture {
+                path: attachment.path.clone(),
+                mime: attachment.mime.clone(),
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+        }
+    }
+    read
+}
+
+/// The text a CLI gets for a prompt: what the user typed, then where each
+/// attached file lies, so the agent can read it or put it to use. `shown`
+/// tells the files that go along as pictures.
+fn with_files(
+    text: &str,
+    attachments: &[Attachment],
+    shown: impl Fn(&Attachment) -> bool,
+) -> String {
+    if attachments.is_empty() {
+        return text.to_string();
+    }
+    let mut said = text.trim_end().to_string();
+    if !said.is_empty() {
+        said.push_str("\n\n");
+    }
+    said.push_str("Files attached to this message:");
+    for attachment in attachments {
+        let note = if shown(attachment) {
+            " (a picture, shown in this message)"
+        } else {
+            ""
+        };
+        said.push_str(&format!("\n- {}{note}", attachment.path));
+    }
+    said
 }
 
 /// Takes the pipes of a process started by `start`.

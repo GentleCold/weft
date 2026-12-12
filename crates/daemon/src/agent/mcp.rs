@@ -1,0 +1,135 @@
+//! The MCP servers a CLI is set up with, read from the files it keeps them
+//! in. Only what a server is called, whose it is and where it runs: the
+//! arguments of a command and the headers of a request may hold secrets and
+//! never leave the machine.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use weft_proto::{Cli, Extension, ExtensionKind};
+
+use super::Launch;
+
+/// The servers of `launch`'s CLI for its directory, the user's first.
+/// Those a Claude Code plugin brings are added by `of_plugin`.
+pub async fn servers(launch: &Launch) -> Vec<Extension> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let own = |name: &str| {
+        (launch.env.get(name).cloned())
+            .or_else(|| std::env::var(name).ok())
+            .map(PathBuf::from)
+    };
+    match launch.cli {
+        Cli::Claude => {
+            // Claude Code keeps one file beside its directory, or in the
+            // directory it was told to use.
+            let dir = own("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.clone());
+            let kept = json(&dir.join(".claude.json")).await;
+            let here = &kept["projects"][launch.cwd.to_string_lossy().as_ref()];
+            let off = |name: &str| {
+                ["disabledMcpServers", "disabledMcpjsonServers"]
+                    .iter()
+                    .any(|list| names(&here[*list]).any(|each| each == name))
+            };
+            let shared = json(&launch.cwd.join(".mcp.json")).await;
+            let mut found = listed(&kept["mcpServers"], "user", &off, false);
+            found.extend(listed(&here["mcpServers"], "local", &off, false));
+            found.extend(listed(&shared["mcpServers"], "project", &off, false));
+            found
+        }
+        Cli::Codex => {
+            let dir = own("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
+            let mut found = listed(
+                &toml(&dir.join("config.toml")).await,
+                "user",
+                &|_| false,
+                false,
+            );
+            let project = toml(&launch.cwd.join(".codex/config.toml")).await;
+            found.extend(listed(&project, "project", &|_| false, false));
+            found
+        }
+        Cli::Agy => {
+            let kept = json(&home.join(".gemini/config/mcp_config.json")).await;
+            listed(&kept["mcpServers"], "user", &|_| false, true)
+        }
+    }
+}
+
+/// The servers the Claude Code plugin in `root` brings: in a file of their
+/// own, under `mcpServers` or alone, or in the plugin's manifest.
+pub async fn of_plugin(root: &Path, plugin: &str, enabled: bool) -> Vec<Extension> {
+    let file = json(&root.join(".mcp.json")).await;
+    let manifest = json(&root.join(".claude-plugin/plugin.json")).await;
+    let servers = [&file["mcpServers"], &file, &manifest["mcpServers"]]
+        .into_iter()
+        .find(|servers| servers.as_object().is_some_and(|map| !map.is_empty()));
+    servers.map_or_else(Vec::new, |servers| {
+        listed(servers, plugin, &|_| !enabled, false)
+    })
+}
+
+/// The servers in `map`, a name to its settings, as extensions from `source`.
+fn listed(
+    map: &Value,
+    source: &str,
+    off: &dyn Fn(&str) -> bool,
+    switchable: bool,
+) -> Vec<Extension> {
+    let servers = map.as_object().into_iter().flatten();
+    servers
+        .filter(|(_, server)| server.is_object())
+        .map(|(name, server)| Extension {
+            id: format!("mcp:{name}"),
+            kind: ExtensionKind::Mcp,
+            name: name.clone(),
+            description: place(server),
+            source: source.to_string(),
+            enabled: server["disabled"] != true && server["enabled"] != false && !off(name),
+            switchable,
+            path: String::new(),
+        })
+        .collect()
+}
+
+/// Where a server runs: the program it is started as, or the host it is
+/// reached at. Nothing after the program's name or the host is told.
+fn place(server: &Value) -> String {
+    let url = ["url", "serverUrl", "httpUrl"]
+        .iter()
+        .find_map(|key| server[*key].as_str());
+    match (url, server["command"].as_str()) {
+        (Some(url), _) => {
+            let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+            // A name and a password before the host stay behind too.
+            let host = host.rsplit('@').next().unwrap_or(host);
+            format!("{scheme}://{host}")
+        }
+        (None, Some(command)) => {
+            let program = Path::new(command).file_name();
+            program.map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        }
+        (None, None) => String::new(),
+    }
+}
+
+fn names(list: &Value) -> impl Iterator<Item = &str> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+/// A JSON file's content; null when there is none or it cannot be read.
+async fn json(file: &Path) -> Value {
+    let text = tokio::fs::read_to_string(file).await.unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// The `mcp_servers` table of a TOML file, as JSON; null without one.
+async fn toml(file: &Path) -> Value {
+    let text = tokio::fs::read_to_string(file).await.unwrap_or_default();
+    let parsed: Value = toml::from_str(&text).unwrap_or_default();
+    parsed["mcp_servers"].clone()
+}

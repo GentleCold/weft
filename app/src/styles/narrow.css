@@ -4,8 +4,8 @@
   .workbench {
     grid-template-columns: minmax(0, 1fr);
   }
-  .workbench.with-panel {
-    grid-template-columns: minmax(0, 1fr);
+  .workbench > :is(.side, .panes, .panel, .dock.over) {
+    grid-area: 1 / 1;
   }
   .workbench[data-pane="list"] > :is(.panes, .panel),
   .workbench[data-pane="chat"] > :is(.side, .panel),
@@ -36,19 +36,105 @@
   }
   .chat-column,
   .chat-foot {
-    padding-left: 12px;
-    padding-right: 12px;
+    padding-left: 14px;
+    padding-right: 14px;
   }
   /* The ticks stay within the margin beside the text. */
   .turn-tick {
     padding-left: 2px;
   }
   .turn-tick::before {
-    width: 4px;
+    width: 3px;
   }
   .turn-tick.near::before,
   .turn-tick.on::before {
-    width: 8px;
+    width: 6px;
+  }
+  /* A message of the user takes the width; when it was sent, and the way
+     back to before it, stand under it. */
+  .item[data-kind="user"] {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+  }
+  .item[data-kind="user"] > .user {
+    grid-area: 1 / 1 / 2 / -1;
+    justify-self: end;
+    max-width: 92%;
+  }
+  .item[data-kind="user"] > .item-act {
+    grid-area: 2 / 2;
+    align-self: center;
+    width: 24px;
+    height: 24px;
+    margin: 2px 4px 0 0;
+  }
+  .item[data-kind="user"] > .item-time {
+    grid-area: 2 / 3;
+    margin: 2px 0 0;
+  }
+  /* The way down is a button at the edge, clear of the text. */
+  .latest {
+    top: -50px;
+    left: auto;
+    right: 14px;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    transform: none;
+  }
+  /* What a tool printed keeps its lines, as a terminal would, and scrolls
+     sideways: a listing or a file broken at the edge cannot be read. */
+  .code.output {
+    white-space: pre;
+    overflow-wrap: normal;
+  }
+  /* A formula on a line of its own is set smaller, so more of them fit;
+     the rest scroll sideways. */
+  .math-block .katex {
+    font-size: 1.05em;
+  }
+  /* One column of line numbers: the new one, or the old one of a line that
+     went. */
+  .diff-line {
+    grid-template-columns: 3em 1.4em 1fr;
+  }
+  .diff-line:not([data-line="del"]) > .diff-no:first-child,
+  .diff-line[data-line="del"] > .diff-no:nth-child(2) {
+    display: none;
+  }
+  .diff-lines,
+  .viewer-code,
+  .code {
+    font-size: 12px;
+  }
+  /* What is read in the viewer runs from edge to edge. */
+  .viewer-diffs {
+    padding-inline: 0;
+  }
+  .viewer-diffs > .diff {
+    border-inline: 0;
+  }
+  .viewer-prose {
+    padding-inline: 14px;
+  }
+  .dock-head {
+    padding-left: 4px;
+  }
+  .dock-tab.on:first-child {
+    margin-left: 0;
+  }
+  .viewer-code > .viewer-gutter {
+    padding-inline: 8px 6px;
+  }
+  .viewer-code > pre {
+    padding-inline: 10px;
+  }
+  /* What a machine can run stands on a line of its own. */
+  .machines li > .grow {
+    flex-basis: 100%;
+    height: 0;
+    margin-top: -8px;
   }
   /* A dialog fills the screen, clear of the system's bars. */
   .scrim {
@@ -64,6 +150,15 @@
     width: 100%;
     border: 0;
     box-shadow: none;
+  }
+  .dialog:has(> .dialog-body > .search) {
+    height: 100%;
+  }
+  .dialog-head {
+    padding-left: 14px;
+  }
+  .dialog-body {
+    padding: 16px 14px;
   }
   /* A short question stays a box in the middle of the screen. */
   .scrim:has(> .dialog.compact) {

@@ -1,0 +1,61 @@
+/* A finger needs more room than a pointer: what is tapped is tall enough to
+   hit, and a small mark takes taps around itself. */
+
+@media (pointer: coarse) {
+  .row-line,
+  .tree-row,
+  .change {
+    min-height: 40px;
+  }
+  .menu-list button,
+  .choices li {
+    min-height: 42px;
+  }
+  .tabs button {
+    min-height: 40px;
+  }
+  /* A field a finger types in is not smaller than 16px, or a phone zooms. */
+  .search-field.panel-filter > input {
+    padding: 10px 0;
+    font-size: 16px;
+  }
+  .extension-name {
+    padding: 6px 0;
+  }
+  .steps-head,
+  .fold-head {
+    min-height: 36px;
+  }
+  .switch::after,
+  .codeblock [data-copy]::after,
+  .viewer-bar > .btn::after {
+    content: "";
+    position: absolute;
+    inset: -10px -8px;
+  }
+  .codeblock [data-copy],
+  .viewer-bar > .btn {
+    position: relative;
+  }
+  /* The corner buttons of a chosen file, large enough for a finger. */
+  .attached {
+    gap: 14px;
+    padding-top: 14px;
+  }
+  .attachment-act {
+    top: -13px;
+    right: -13px;
+    width: 28px;
+    height: 28px;
+  }
+  .attachment-act.retry {
+    bottom: -13px;
+  }
+  .attachment-file {
+    padding-right: 20px;
+  }
+  .attachment-act > .icon {
+    width: 12px;
+    height: 12px;
+  }
+}

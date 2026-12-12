@@ -58,10 +58,23 @@ A pairing code hands the token to the device that redeems it. Until it is
 used or runs out, keep the code and its QR code to yourself.
 
 The token is stored unencrypted in the app's local storage, in the hub's
-database and in the daemon's `daemon.json`. The hub's database also holds
+database and in the daemon's `daemon.json`. The app also keeps, unencrypted
+in its own storage on the device, the hub's lists, the items of the
+sessions opened there and the messages waiting to go out, until the device
+is unpaired. The hub's database also holds
 the provider key and the push address. The hub and the daemon close their
 data directory to every user but its owner each time they start.
 
 A notice carries the session's title, which is the start of its first
 message, and the bot's name. With a push address set, that much leaves your
-network for the push service. Nothing else of a session does.
+network for the push service. Nothing else of a session does: the line a
+notification quotes from the session is fetched by the device that shows
+it, from the session's machine through its own tunnel, and is not posted
+to the push address.
+
+A paired device can read the files of a session's machine, so what a CLI
+keeps there in files is within its reach. The list of MCP servers in the
+workspace panel takes less than that: a daemon reads the files a CLI keeps
+its servers in and sends each server's name and the program it is started
+as or the host it is reached at. Arguments, environment, headers and the
+rest of an address stay on the machine.

@@ -16,13 +16,25 @@ pub use session::*;
 
 /// Bumped on every incompatible wire change. Nodes exchange it in `Hello` and
 /// refuse to talk when it differs.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 pub const DEFAULT_HUB_PORT: u16 = 7717;
 pub const DEFAULT_DAEMON_PORT: u16 = 7718;
 
 /// How many bot avatars the app draws. A bot's `avatar` is below this.
 pub const AVATARS: u8 = 16;
+
+/// The largest file a client may attach to a message, in bytes. It travels
+/// as one message through the tunnel, which carries 64 MiB.
+pub const UPLOAD_LIMIT: u64 = 20 * 1024 * 1024;
+
+/// Milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Seconds since the Unix epoch.
 pub fn now() -> u64 {

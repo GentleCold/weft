@@ -12,6 +12,7 @@ use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use weft_common::relay;
 use weft_common::serve::{frame, hello};
 use weft_common::VERSION;
 use weft_proto::{ClientToDaemon, DaemonToClient};
@@ -34,6 +35,10 @@ pub fn router(server: Arc<Server>) -> Router {
 }
 
 async fn upgrade(ws: WebSocketUpgrade, State(server): State<Arc<Server>>) -> Response {
+    // A file comes as one frame: as long as a tunnel carries.
+    let ws = ws
+        .max_frame_size(relay::FRAME_MAX)
+        .max_message_size(relay::FRAME_MAX);
     ws.on_upgrade(move |socket| async move {
         if let Err(err) = serve(socket, server).await {
             tracing::debug!("client connection ended: {err:#}");
@@ -103,9 +108,25 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 }
                 None
             }
-            Ok(ClientToDaemon::Prompt { session_id, text }) => {
-                let started = node.prompt(&session_id, &text).await;
-                failure(session_id, started)
+            Ok(ClientToDaemon::Prompt {
+                session_id,
+                text,
+                attachments,
+                key,
+            }) => {
+                let started = node
+                    .prompt(&session_id, &text, &attachments, key.clone())
+                    .await;
+                failure(session_id, started).map(|error| match error {
+                    DaemonToClient::Error {
+                        session_id, text, ..
+                    } => DaemonToClient::Error {
+                        session_id,
+                        text,
+                        key,
+                    },
+                    other => other,
+                })
             }
             Ok(ClientToDaemon::Rewind {
                 session_id,
@@ -129,6 +150,16 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 });
                 None
             }
+            Ok(ClientToDaemon::Ask { request_id, query }) => {
+                let (node, out) = (node.clone(), out.clone());
+                tokio::spawn(async move {
+                    let reply = node.machine(query).await;
+                    let _ = out
+                        .send(Arc::new(DaemonToClient::Response { request_id, reply }))
+                        .await;
+                });
+                None
+            }
             // The queue outlives the session's task, so the task is started
             // when it is not running.
             Ok(ClientToDaemon::SendNow { session_id, id }) => {
@@ -145,6 +176,7 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             Err(err) => Some(DaemonToClient::Error {
                 session_id: None,
                 text: format!("bad message: {err}"),
+                key: None,
             }),
         };
         if let Some(reply) = reply {
@@ -176,6 +208,7 @@ async fn forward(
                 let error = DaemonToClient::Error {
                     session_id: Some(session_id),
                     text,
+                    key: None,
                 };
                 let _ = out.send(Arc::new(error)).await;
                 return;
@@ -246,6 +279,7 @@ fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
         | Msg::Prompt { .. }
         | Msg::Rewind { .. }
         | Msg::Request { .. }
+        | Msg::Ask { .. }
         | Msg::SendNow { .. } => return None,
     })
 }
@@ -255,5 +289,6 @@ fn failure(session_id: String, done: Result<(), String>) -> Option<DaemonToClien
     done.err().map(|text| DaemonToClient::Error {
         session_id: Some(session_id),
         text,
+        key: None,
     })
 }

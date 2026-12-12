@@ -69,6 +69,28 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A call that started a sub-agent says what the sub-agent is at. */
+.tool-title:has(+ .tool-doing) {
+  flex: 0 1 auto;
+  max-width: 60%;
+}
+.tool-doing {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What the sub-agent said and did, as the steps of a run are set. */
+.tool-made {
+  display: flex;
+  flex-direction: column;
+}
+.tool-made .md {
+  font-size: 14px;
+}
 .plus {
   color: var(--green-t);
 }

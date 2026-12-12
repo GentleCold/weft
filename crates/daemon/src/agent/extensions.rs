@@ -1,6 +1,7 @@
-//! What a CLI loads besides its built-in tools: its skills and plugins. Each
-//! CLI is asked in its own way; skills that are plain directories are read
-//! from disk.
+//! What a CLI loads besides its built-in tools: its plugins, its skills,
+//! the commands written for it and its MCP servers (in `mcp.rs`). Each CLI
+//! is asked in its own way; skills and commands that are plain files are
+//! read from disk.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -10,13 +11,15 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 use weft_proto::{Cli, Extension, ExtensionKind, Reply};
 
-use super::{clip, codex, Launch};
+use super::{claude, clip, codex, mcp, Launch};
 
 /// A CLI gets this long to list or switch its extensions.
 const LIMIT: Duration = Duration::from_secs(30);
 /// A skill states its name and description at the top of `SKILL.md`.
 const HEADER_BYTES: usize = 8 * 1024;
 const DESCRIPTION_CHARS: usize = 400;
+/// Commands may be kept in folders, this many deep.
+const COMMAND_DEPTH: usize = 2;
 
 pub async fn list(launch: &Launch) -> Result<Reply, String> {
     let listing = async {
@@ -26,9 +29,10 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
             Cli::Agy => agy(launch).await,
         }
     };
-    let extensions = tokio::time::timeout(LIMIT, listing)
+    let mut extensions = tokio::time::timeout(LIMIT, listing)
         .await
         .map_err(|_| "the CLI took too long to answer".to_string())??;
+    extensions.extend(mcp::servers(launch).await);
     Ok(Reply::Extensions { extensions })
 }
 
@@ -39,6 +43,9 @@ pub async fn set(launch: &Launch, id: &str, enabled: bool) -> Result<Reply, Stri
     match (launch.cli, kind) {
         (Cli::Claude | Cli::Agy, "plugin") => {
             run(launch, &["plugin", verb, name]).await?;
+        }
+        (Cli::Agy, "mcp") => {
+            run(launch, &["mcp", verb, name]).await?;
         }
         (Cli::Codex, "skill") => {
             let params = json!({ "path": name, "enabled": enabled });
@@ -61,6 +68,8 @@ async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
     let plugins: Vec<Value> = serde_json::from_str(&listed).unwrap_or_default();
     let mut extensions = Vec::new();
     let mut plugin_skills = Vec::new();
+    let mut plugin_commands = Vec::new();
+    let mut plugin_servers = Vec::new();
     for plugin in &plugins {
         let id = plugin["id"].as_str().unwrap_or("");
         let (name, market) = id.split_once('@').unwrap_or((id, ""));
@@ -79,14 +88,21 @@ async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
             source: market.to_string(),
             enabled,
             switchable: true,
+            path: readme(root).await,
         });
         plugin_skills.extend(skills_in(&root.join("skills"), name, enabled).await);
+        plugin_commands.extend(commands_in(&root.join("commands"), name, enabled).await);
+        plugin_servers.extend(mcp::of_plugin(root, name, enabled).await);
     }
-    if let Some(home) = dirs::home_dir() {
-        extensions.extend(skills_in(&home.join(".claude/skills"), "user", true).await);
-    }
-    extensions.extend(skills_in(&launch.cwd.join(".claude/skills"), "project", true).await);
+    let config = claude::config_dir(launch);
+    let project = launch.cwd.join(".claude");
+    extensions.extend(skills_in(&config.join("skills"), "user", true).await);
+    extensions.extend(skills_in(&project.join("skills"), "project", true).await);
     extensions.extend(plugin_skills);
+    extensions.extend(commands_in(&config.join("commands"), "user", true).await);
+    extensions.extend(commands_in(&project.join("commands"), "project", true).await);
+    extensions.extend(plugin_commands);
+    extensions.extend(plugin_servers);
     Ok(extensions)
 }
 
@@ -115,6 +131,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 source: text(&market["name"]),
                 enabled: plugin["enabled"] == true,
                 switchable: false,
+                path: String::new(),
             });
         }
     }
@@ -132,6 +149,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 source,
                 enabled: skill["enabled"] == true,
                 switchable: true,
+                path: text(&skill["path"]),
             });
         }
     }
@@ -154,6 +172,7 @@ async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
                 source: plugin["marketplace"].as_str().unwrap_or("").to_string(),
                 enabled: plugin["enabled"].as_bool().unwrap_or(true),
                 switchable: true,
+                path: String::new(),
             }
         })
         .collect();
@@ -165,6 +184,18 @@ async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
     }
     extensions.extend(skills_in(&launch.cwd.join(".agents/skills"), "project", true).await);
     Ok(extensions)
+}
+
+/// The file in a plugin's directory that says what the plugin is, if it
+/// has one.
+async fn readme(root: &Path) -> String {
+    for name in ["README.md", "readme.md", ".claude-plugin/plugin.json"] {
+        let file = root.join(name);
+        if tokio::fs::try_exists(&file).await.unwrap_or(false) {
+            return file.to_string_lossy().into_owned();
+        }
+    }
+    String::new()
 }
 
 /// Runs the CLI once with `args` and returns what it printed.
@@ -197,7 +228,8 @@ async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
         return skills;
     };
     while let Ok(Some(entry)) = reader.next_entry().await {
-        let Ok(text) = tokio::fs::read(entry.path().join("SKILL.md")).await else {
+        let file = entry.path().join("SKILL.md");
+        let Ok(text) = tokio::fs::read(&file).await else {
             continue;
         };
         let header = String::from_utf8_lossy(&text[..text.len().min(HEADER_BYTES)]).into_owned();
@@ -210,10 +242,73 @@ async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
             source: source.to_string(),
             enabled,
             switchable: false,
+            path: file.to_string_lossy().into_owned(),
         });
     }
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     skills
+}
+
+/// The commands in a directory of commands: every Markdown file, named by
+/// the file. A command says what it is for at its top, or else in its first
+/// line.
+async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
+    let mut commands = Vec::new();
+    let mut folders = vec![(dir.to_path_buf(), 0)];
+    while let Some((folder, depth)) = folders.pop() {
+        let Ok(mut reader) = tokio::fs::read_dir(&folder).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = reader.next_entry().await {
+            let file = entry.path();
+            if entry.file_type().await.is_ok_and(|kind| kind.is_dir()) {
+                if depth < COMMAND_DEPTH {
+                    folders.push((file, depth + 1));
+                }
+                continue;
+            }
+            let Some(name) = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".md"))
+            else {
+                continue;
+            };
+            let Ok(text) = tokio::fs::read(&file).await else {
+                continue;
+            };
+            let header =
+                String::from_utf8_lossy(&text[..text.len().min(HEADER_BYTES)]).into_owned();
+            let said = front_matter(&header, "description").unwrap_or_else(|| first_line(&header));
+            commands.push(Extension {
+                id: format!("command:{}", file.display()),
+                kind: ExtensionKind::Command,
+                name: name.to_string(),
+                description: describe(&said),
+                source: source.to_string(),
+                enabled,
+                switchable: false,
+                path: file.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    commands.sort_by(|a, b| a.name.cmp(&b.name));
+    commands
+}
+
+/// The first line of a file's own text, after the block at its top and
+/// without the signs of a heading.
+fn first_line(text: &str) -> String {
+    let mut lines = text.lines().peekable();
+    if lines.peek().is_some_and(|line| line.trim() == "---") {
+        lines.next();
+        lines.by_ref().find(|line| line.trim() == "---");
+    }
+    lines
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// The value of `key` in the YAML block at the top of a skill file: a plain

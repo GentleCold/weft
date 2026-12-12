@@ -60,7 +60,7 @@ const PIECE: usize = 60_000;
 /// The largest Noise message.
 const NOISE_MAX: usize = 65_535;
 /// A text frame put together from pieces may grow to this.
-const FRAME_MAX: usize = 64 << 20;
+pub const FRAME_MAX: usize = 64 << 20;
 /// The longest frame the relay may hand over: the base64 of one Noise
 /// message, with room to spare.
 const WIRE_MAX: usize = 128 << 10;
@@ -443,7 +443,11 @@ async fn serve(
         }
     };
     let local = &call.local;
-    let (inner, _) = tokio_tungstenite::connect_async(local)
+    // The listener is handed frames whole, and hands them back so.
+    let whole = WebSocketConfig::default()
+        .max_message_size(Some(FRAME_MAX))
+        .max_frame_size(Some(FRAME_MAX));
+    let (inner, _) = tokio_tungstenite::connect_async_with_config(local, Some(whole), false)
         .await
         .with_context(|| format!("cannot reach {local}"))?;
     let (mut inner_sink, mut inner_stream) = inner.split();

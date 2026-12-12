@@ -16,8 +16,8 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use weft_proto::{
-    Bot, Cli, DaemonToClient, Item, ItemBody, NoticeLevel, Provider, Queued, SessionSpec,
-    SessionState, SideNote, ToolStatus, Usage,
+    now_ms, Attachment, Bot, Cli, DaemonToClient, Item, ItemBody, NoticeLevel, Provider, Queued,
+    SessionSpec, SessionState, SideNote, ToolStatus, Usage,
 };
 
 use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin};
@@ -26,6 +26,8 @@ use crate::workspace;
 
 /// Streamed text is written to disk at most this often.
 const FLUSH_EVERY: Duration = Duration::from_millis(250);
+/// A notice about a session quotes this much of what the session says.
+const EXCERPT_CHARS: usize = 160;
 /// How often an idle session checks whether it can let go of resources.
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 /// An idle CLI process is stopped after this long; the next prompt resumes it.
@@ -61,6 +63,8 @@ pub enum Cmd {
     },
     Prompt {
         text: String,
+        attachments: Vec<Attachment>,
+        key: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     },
     Interrupt,
@@ -94,6 +98,11 @@ pub enum Cmd {
     Copy {
         target: String,
         reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// What the session last has to say to its user; see
+    /// `MachineQuery::Excerpt`.
+    Excerpt {
+        reply: oneshot::Sender<String>,
     },
     /// Goes back to before the user's message `item_id`; see
     /// `ClientToDaemon::Rewind`.
@@ -258,8 +267,13 @@ impl Session {
                     live: self.live.subscribe(),
                 });
             }
-            Cmd::Prompt { text, reply } => {
-                let _ = reply.send(self.prompt(text));
+            Cmd::Prompt {
+                text,
+                attachments,
+                key,
+                reply,
+            } => {
+                let _ = reply.send(self.prompt(text, attachments, key));
             }
             Cmd::Interrupt => self.interrupt(),
             Cmd::Permission { item_id, option_id } => {
@@ -276,7 +290,7 @@ impl Session {
                     self.urgent = Some(id);
                     self.interrupt();
                 } else if let Some(queued) = self.take_queued(&id) {
-                    self.start_or_report(queued.text);
+                    self.start_or_report(queued);
                 }
             }
             Cmd::Draft { text, origin } => {
@@ -297,6 +311,9 @@ impl Session {
                 }
             }
             Cmd::Copy { target, reply } => self.copy_to(target, reply),
+            Cmd::Excerpt { reply } => {
+                let _ = reply.send(self.excerpt());
+            }
             Cmd::Rewind { item_id, reply } => {
                 let _ = reply.send(self.rewind(&item_id));
             }
@@ -333,7 +350,7 @@ impl Session {
             .index
             .get(item_id)
             .map(|&at| (at, &self.items[at].body));
-        let Some((at, ItemBody::User { text })) = found else {
+        let Some((at, ItemBody::User { text, .. })) = found else {
             return Err("there is no such message".to_string());
         };
         let text = text.clone();
@@ -342,9 +359,22 @@ impl Session {
         };
         self.flush();
         self.agent = None;
-        self.meta.cli_session = None;
-        self.meta.mark = None;
-        self.meta.origin = point;
+        match (self.meta.cli_session.clone(), point) {
+            // The conversation itself goes back: its next turn leaves out
+            // what came after the point. A copy keeps the names of what it
+            // copied, so the point is one of this conversation too.
+            (Some(session), Some(Origin { at, .. })) => {
+                self.meta.mark = at.clone();
+                self.meta.origin = Some(Origin { session, at });
+            }
+            // Back to the empty conversation, or a fork that has not had a
+            // turn of its own.
+            (_, point) => {
+                self.meta.cli_session = None;
+                self.meta.mark = None;
+                self.meta.origin = point;
+            }
+        }
         self.items.truncate(at);
         self.index.retain(|_, held| *held < at);
         self.points.retain(|ord, _| *ord < at as u64);
@@ -393,19 +423,20 @@ impl Session {
             id: format!("notice-{seq}"),
             ord: self.items.len() as u64,
             seq,
+            at: now_ms(),
+            parent: None,
             body: ItemBody::Notice {
                 level: NoticeLevel::Info,
                 text: "forked".to_string(),
             },
         });
-        let origin = match &self.meta.cli_session {
-            Some(session) => Some(Origin {
-                session: session.clone(),
-                at: self.meta.mark.clone(),
-            }),
-            // A fork that has not had a turn: its own origin still holds.
-            None => self.meta.origin.clone(),
-        };
+        // A fork that has not had a turn, or a conversation that went
+        // back: its origin says where it stands.
+        let origin = self.meta.origin.clone().or_else(|| {
+            let session = self.meta.cli_session.clone()?;
+            let at = self.meta.mark.clone();
+            Some(Origin { session, at })
+        });
         let meta = Meta {
             origin,
             title: self.meta.title.clone(),
@@ -423,11 +454,14 @@ impl Session {
         let (answer, problem) = match self.launch() {
             Ok(launch) => {
                 // The conversation as it is now; a fork that has not had a
-                // turn has the one it began with.
+                // turn has the one it began with, and one that went back
+                // ends where it went back to.
                 let own = self.meta.cli_session.clone();
-                let from = own
-                    .map(|session| Origin { session, at: None })
-                    .or_else(|| self.meta.origin.clone());
+                let from = self
+                    .meta
+                    .origin
+                    .clone()
+                    .or_else(|| own.map(|session| Origin { session, at: None }));
                 let (answers, asked) = (self.side_answers.clone(), question.clone());
                 tokio::spawn(async move {
                     let answer = agent::side_question(&launch, from.as_ref(), &asked).await;
@@ -482,14 +516,59 @@ impl Session {
         }
     }
 
-    /// Starts a turn, or queues the prompt when one is running.
-    fn prompt(&mut self, text: String) -> Result<(), String> {
+    /// The question the session waits with, or the beginning of the agent's
+    /// last answer, on one line. Nothing when the agent has not spoken
+    /// since the user's last message.
+    fn excerpt(&self) -> String {
+        let own = self.items.iter().rev().filter(|item| item.parent.is_none());
+        let mut said = "";
+        for item in own {
+            said = match &item.body {
+                ItemBody::Agent { text, .. } if !text.trim().is_empty() => text,
+                ItemBody::Permission {
+                    title,
+                    chosen: None,
+                    ..
+                } => title,
+                ItemBody::Question {
+                    questions,
+                    answers: None,
+                } => questions.first().map_or("", |first| &first.text),
+                ItemBody::Notice {
+                    level: NoticeLevel::Error,
+                    text,
+                } => text,
+                ItemBody::User { .. } => break,
+                _ => continue,
+            };
+            break;
+        }
+        let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        agent::clip(&line, EXCERPT_CHARS)
+    }
+
+    /// Starts a turn, or queues the prompt when one is running. The message
+    /// or the queued prompt has `key` as its id; a prompt the session
+    /// already holds under its key arrived before and is not taken again.
+    fn prompt(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        key: Option<String>,
+    ) -> Result<(), String> {
+        let held = |key: &String| {
+            self.index.contains_key(key) || self.meta.queue.iter().any(|queued| &queued.id == key)
+        };
+        if key.as_ref().is_some_and(held) {
+            return Ok(());
+        }
         if !self.in_turn() {
-            return self.start_turn(text);
+            return self.start_turn(text, attachments, key);
         }
         self.meta.queue.push(Queued {
-            id: weft_common::new_id(),
+            id: key.unwrap_or_else(weft_common::new_id),
             text,
+            attachments,
         });
         self.queue_changed();
         Ok(())
@@ -513,18 +592,28 @@ impl Session {
 
     /// Starts a turn nobody is waiting on an answer for; a failure to start
     /// is shown in the session.
-    fn start_or_report(&mut self, text: String) {
-        if let Err(problem) = self.start_turn(text) {
+    fn start_or_report(&mut self, queued: Queued) {
+        if let Err(problem) = self.start_turn(queued.text, queued.attachments, Some(queued.id)) {
             self.notice(NoticeLevel::Error, problem);
             self.set_state(SessionState::Error);
         }
     }
 
-    fn start_turn(&mut self, text: String) -> Result<(), String> {
+    /// Starts a turn with a message of the user's, which has the id `id`
+    /// when it was given one before: a queued prompt keeps its own.
+    fn start_turn(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        id: Option<String>,
+    ) -> Result<(), String> {
+        // Settings that changed in the middle of the last turn count now.
+        self.drop_stale_agent();
         if self.agent.is_none() {
             let launch = self.launch()?;
             let history = match (&self.meta.cli_session, &self.meta.origin) {
-                (Some(id), _) => History::Resume(id.clone()),
+                (Some(_), Some(origin)) => History::Back(origin.clone()),
+                (Some(id), None) => History::Resume(id.clone()),
                 (None, Some(origin)) => History::Copy(origin.clone()),
                 (None, None) => History::Empty,
             };
@@ -536,12 +625,20 @@ impl Session {
             });
         }
         if self.meta.title.is_empty() {
-            self.meta.title = title_from(&text);
+            // A message that is its attachments is named after the first.
+            let said = match (text.trim(), attachments.first()) {
+                ("", Some(first)) => &first.name,
+                _ => &text,
+            };
+            self.meta.title = title_from(said);
         }
         let point = self.point();
         self.upsert(
-            format!("user-{}", self.meta.seq + 1),
-            ItemBody::User { text: text.clone() },
+            id.unwrap_or_else(|| format!("user-{}", self.meta.seq + 1)),
+            ItemBody::User {
+                text: text.clone(),
+                attachments: attachments.clone(),
+            },
         );
         if let Some(point) = point {
             let ord = self.items.len() as u64 - 1;
@@ -549,7 +646,7 @@ impl Session {
             self.points.insert(ord, point);
         }
         self.interrupted = false;
-        self.tell_agent(AgentCmd::Prompt(text));
+        self.tell_agent(AgentCmd::Prompt { text, attachments });
         self.set_state(SessionState::Running);
         Ok(())
     }
@@ -562,14 +659,21 @@ impl Session {
         self.last_active = Instant::now();
         match event {
             AgentEvent::CliSession(id) => {
+                // A conversation the session did not go on with is one the
+                // CLI began for it.
+                if self.meta.cli_session.as_deref() != Some(id.as_str()) {
+                    self.shared.store.put_started(&id);
+                }
                 self.meta.cli_session = Some(id);
-                // A fork has a conversation of its own from here on.
+                // A fork has a conversation of its own from here on, and a
+                // conversation that went back has left out what came after.
                 self.meta.origin = None;
                 self.save_meta();
             }
             // Stored when the turn ends.
             AgentEvent::Mark(mark) => self.meta.mark = Some(mark),
             AgentEvent::Upsert { id, body } => self.upsert(id, body),
+            AgentEvent::Inside { parent, id, body } => self.place(id, body, Some(parent)),
             AgentEvent::Append { id, text } => {
                 let Some(&at) = self.index.get(&id) else {
                     return;
@@ -660,7 +764,7 @@ impl Session {
         self.save_meta();
         self.set_state(state);
         if let Some(queued) = next {
-            self.start_or_report(queued.text);
+            self.start_or_report(queued);
         }
     }
 
@@ -713,15 +817,20 @@ impl Session {
         self.shared.config.borrow().sessions.contains_key(&self.id)
     }
 
-    /// Stops an idle agent whose launch settings are out of date.
+    /// Stops an idle agent whose launch settings are out of date. One in
+    /// the middle of a turn goes on; the next turn starts a new one.
     fn config_changed(&mut self) {
-        let Some(agent) = &self.agent else {
-            return;
-        };
-        if self.in_turn() {
-            return;
+        if !self.in_turn() {
+            self.drop_stale_agent();
         }
-        if self.launch().ok().as_ref() != Some(&agent.launch) {
+    }
+
+    fn drop_stale_agent(&mut self) {
+        let stale = self
+            .agent
+            .as_ref()
+            .is_some_and(|agent| self.launch().ok().as_ref() != Some(&agent.launch));
+        if stale {
             self.agent = None;
         }
     }
@@ -732,6 +841,12 @@ impl Session {
 
     /// Inserts an item or replaces the body of the one with the same id.
     fn upsert(&mut self, id: String, body: ItemBody) {
+        self.place(id, body, None);
+    }
+
+    /// Inserts an item, or replaces the body of the one with the same id.
+    /// `parent` is the tool call a new item was made inside, if it was.
+    fn place(&mut self, id: String, body: ItemBody, parent: Option<String>) {
         let at = match self.index.get(&id) {
             Some(&at) => {
                 self.items[at].body = body;
@@ -743,6 +858,8 @@ impl Session {
                     id: id.clone(),
                     ord: at as u64,
                     seq: 0,
+                    at: now_ms(),
+                    parent,
                     body,
                 });
                 self.index.insert(id, at);
@@ -818,18 +935,33 @@ impl Session {
     }
 }
 
-/// The launch settings of session `id`: its own directory, the rest from
-/// the bot it belongs to.
+/// The launch settings of session `id`: its own directory, its own model,
+/// effort and permission where it has them, the rest from the bot it
+/// belongs to.
 pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
     let spec = config.sessions.get(id).ok_or("unknown session")?;
-    let bot = config
-        .bots
-        .get(&spec.bot_id)
-        .ok_or("this session's bot no longer exists")?;
+    let unknown = |_| "this session's bot no longer exists".to_string();
+    let bot = bot_launch(config, &spec.bot_id, &spec.cwd).map_err(unknown)?;
+    Ok(Launch {
+        model: spec.model.clone().or(bot.model),
+        // A level the CLI does not take is left out.
+        effort: (spec.effort.or(bot.effort)).filter(|effort| bot.cli.efforts().contains(effort)),
+        permission: spec.permission.unwrap_or(bot.permission),
+        ..bot
+    })
+}
+
+/// The launch settings of bot `bot_id` for a session in `cwd` that has no
+/// model or effort of its own.
+pub fn bot_launch(config: &Config, bot_id: &str, cwd: &str) -> Result<Launch, String> {
+    let bot = config.bots.get(bot_id).ok_or("unknown bot")?;
     Ok(Launch {
         cli: bot.cli,
-        cwd: workspace::expand_home(&spec.cwd),
+        cwd: workspace::expand_home(cwd),
         model: bot.model.clone(),
+        effort: bot
+            .effort
+            .filter(|effort| bot.cli.efforts().contains(effort)),
         permission: bot.permission,
         provider: config.provider.clone(),
         env: bot.env.clone(),

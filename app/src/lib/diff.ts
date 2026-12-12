@@ -18,6 +18,17 @@ export interface ParsedDiff {
 
 const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
 
+/** How many lines a patch adds and removes, as `parseDiff` counts them but
+ *  without making the lines: cheap enough to ask of every diff of a session. */
+export function diffCounts(patch: string): { added: number; removed: number } {
+  const counts = { added: 0, removed: 0 };
+  for (let at = 0; at < patch.length; at = patch.indexOf("\n", at) + 1 || patch.length) {
+    if (patch[at] === "+" && !patch.startsWith("+++ ", at)) counts.added++;
+    else if (patch[at] === "-" && !patch.startsWith("--- ", at)) counts.removed++;
+  }
+  return counts;
+}
+
 export function parseDiff(patch: string): ParsedDiff {
   const parsed: ParsedDiff = { lines: [], added: 0, removed: 0 };
   let before = 1;

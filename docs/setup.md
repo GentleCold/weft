@@ -207,8 +207,9 @@ Settings → Add a device.
    provider. Every CLI is pointed at it, and the hub reads its model list
    (`GET /v1/models`) for the model field of a bot. A bot's own environment
    variables override the provider.
-2. **Bot and session.** Create a bot (machine, CLI, working directory,
-   model, permission mode), then start a session under it.
+2. **Project, bot and session.** Create a project (a machine and a
+   directory on it), add a bot to it (CLI, model, permission mode), then
+   start a session under the bot.
 3. **Notifications.** The app asks for leave to show them at the first
    message you send; settings has the same switch. For a phone, also set a
    push address there (see the [guide](guide.md#across-devices)).

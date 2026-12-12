@@ -1,5 +1,5 @@
 /* The screens, a file each. Their order here is their order in the cascade:
-   narrow windows and motion come last and overrule the rest. */
+   narrow windows, touch screens and motion come last and overrule the rest. */
 
 @import "./pairing.css";
 @import "./workbench.css";
@@ -14,5 +14,8 @@
 @import "./asking.css";
 @import "./panel.css";
 @import "./viewer.css";
+@import "./zoom.css";
+@import "./search.css";
 @import "./narrow.css";
+@import "./touch.css";
 @import "./motion.css";

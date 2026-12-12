@@ -1,49 +1,159 @@
-// A closer look, over the workbench: a file from a session's machine, or
-// diffs.
+// The viewer: the files and diffs that were opened, one of them showing,
+// each under its tab. It stands beside the sessions where the window has
+// the room and lies over them where it has not.
 
 import { createMemo, createSignal, createEffect, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { compactBytes } from "../lib/format";
 import { createLoad } from "../lib/load";
-import { highlightCode } from "../lib/markdown";
+import { fileProse, highlightCode } from "../lib/markdown";
 import { fileType } from "../lib/filetypes";
+import { byId } from "../lib/list";
 import { baseName, extension } from "../lib/paths";
 import type { FileDiff } from "../proto";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
+import { hub } from "../state/hub";
 import { query } from "../state/sessions";
-import type { Viewing } from "../state/ui";
+import {
+  closeView,
+  closeViews,
+  docked,
+  opened,
+  resizeDock,
+  setZoomed,
+  showView,
+  viewing,
+  type Viewing,
+} from "../state/ui";
 import { t } from "../strings";
 import { Diff } from "./Diff";
 import { Markdown } from "./Markdown";
 import { FileIcon } from "./fileicon";
-import { Dialog, IconButton } from "./ui";
+import { DragLine, Icon, IconButton } from "./ui";
 
 /** Text beyond this is not shown; the file can still be downloaded. */
 const TEXT_LIMIT = 400_000;
 
-export function Viewer(props: { viewing: Viewing; onClose: () => void }): JSX.Element {
-  const title = () => (props.viewing.kind === "file" ? baseName(props.viewing.path) : props.viewing.title);
+/** What a tab is called, and what it says when pointed at. */
+function nameOf(one: Viewing): { name: string; full: string } {
+  if (one.kind === "file") return { name: one.name ?? baseName(one.path), full: one.path };
+  // Diffs of one file go by the file; a commit goes by its line.
+  const file = one.kind === "diff" || one.query.kind === "git_diff";
+  return { name: file ? baseName(one.title) : one.title, full: one.title };
+}
+
+export function Viewer(): JSX.Element {
+  let tabs!: HTMLDivElement;
+  // The tab of what shows is in view among the tabs.
+  let frame = 0;
+  const reveal = () => {
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      const on = tabs.querySelector<HTMLElement>(".dock-tab.on");
+      if (!on) return;
+      const past = on.offsetLeft + on.offsetWidth - tabs.clientWidth;
+      if (on.offsetLeft < tabs.scrollLeft) tabs.scrollLeft = on.offsetLeft;
+      else if (past > tabs.scrollLeft) tabs.scrollLeft = past;
+    });
+  };
+  createEffect(viewing, reveal);
+  onSettled(() => {
+    // A viewer that lies over the sessions is left with Escape, as a dialog is.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !docked() && !document.querySelector(".scrim")) closeViews();
+    };
+    window.addEventListener("keydown", onKey);
+    const watcher = new ResizeObserver(reveal);
+    watcher.observe(tabs);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      watcher.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  });
   return (
-    <Dialog title={title()} onClose={props.onClose} wide>
-      <Switch>
-        <Match when={props.viewing.kind === "file" && props.viewing} keyed>
-          {(file) => <FileView sessionId={file.sessionId} path={file.path} />}
-        </Match>
-        <Match when={props.viewing.kind === "diff" && props.viewing} keyed>
-          {(diff) => <DiffList diffs={diff.diffs} />}
-        </Match>
-        <Match when={props.viewing.kind === "git" && props.viewing} keyed>
-          {(git) => <GitDiffs sessionId={git.sessionId} query={git.query} />}
-        </Match>
-      </Switch>
-    </Dialog>
+    <aside class={{ dock: true, over: !docked() }}>
+      <Show when={docked()}>
+        <DragLine
+          class="dock-line"
+          title={t.viewer.resize}
+          edge={(line) => line.parentElement!.getBoundingClientRect().left}
+          onMove={(line, x, keep) => {
+            const dock = line.parentElement!;
+            const from = dock.previousElementSibling!.getBoundingClientRect().left;
+            const end = dock.getBoundingClientRect().right;
+            resizeDock((end - x) / (end - from), keep);
+          }}
+          onReset={() => resizeDock(0.5, true)}
+        />
+      </Show>
+      <header class="dock-head">
+        <span class="only-narrow">
+          <IconButton icon="back" label={t.chat.back} onClick={closeViews} />
+        </span>
+        <div class="dock-tabs" role="tablist" ref={tabs}>
+          <For each={opened()}>
+            {(one) => (
+              <div
+                class={{ "dock-tab": true, on: one === viewing() }}
+                onAuxClick={(event) => event.button === 1 && closeView(one)}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={one === viewing() ? "true" : "false"}
+                  title={nameOf(one).full}
+                  onClick={() => showView(one)}
+                >
+                  <FileIcon path={nameOf(one).name} />
+                  <span class="dock-name">{nameOf(one).name}</span>
+                  <Show when={one.kind !== "file"}>
+                    <span class="dock-kind">±</span>
+                  </Show>
+                </button>
+                <button type="button" class="dock-shut" aria-label={t.common.close} onClick={() => closeView(one)}>
+                  <Icon name="close" />
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
+        <span class="not-narrow">
+          <IconButton icon="close" label={t.viewer.closeAll} onClick={closeViews} />
+        </span>
+      </header>
+      <For each={opened()}>
+        {(one) => (
+          <section class="dock-view" hidden={one !== viewing()}>
+            <Switch>
+              <Match when={one.kind === "file" && one} keyed>
+                {(file) => (
+                  <FileView
+                    sessionId={file.sessionId}
+                    path={file.path}
+                    name={file.name ?? baseName(file.path)}
+                    line={file.line}
+                  />
+                )}
+              </Match>
+              <Match when={one.kind === "diff" && one} keyed>
+                {(diff) => <DiffList diffs={diff.diffs} />}
+              </Match>
+              <Match when={one.kind === "git" && one} keyed>
+                {(git) => <GitDiffs sessionId={git.sessionId} query={git.query} />}
+              </Match>
+            </Switch>
+          </section>
+        )}
+      </For>
+    </aside>
   );
 }
 
 function DiffList(props: { diffs: FileDiff[] }): JSX.Element {
   return (
-    <div class="viewer-diffs">
+    <div class="dock-scroll viewer-diffs">
       <For each={props.diffs} fallback={<p class="hint">{t.viewer.noChanges}</p>}>
         {(diff) => <Diff diff={diff} />}
       </For>
@@ -61,23 +171,41 @@ function GitDiffs(props: { sessionId: string; query: Extract<Viewing, { kind: "g
   );
 }
 
-function FileView(props: { sessionId: string; path: string }): JSX.Element {
+function FileView(props: { sessionId: string; path: string; name: string; line?: number }): JSX.Element {
   const state = () => fileOf(props.sessionId, props.path);
   const file = () => {
     const current = state();
     return current.status === "ready" ? current.file : undefined;
   };
+  const path = () => file()?.path ?? props.path;
+  /** Where the file is: from the session's directory when it is under it. */
+  const crumbs = () => {
+    const cwd = byId(hub.sessions, props.sessionId)?.cwd;
+    const under = cwd && path().startsWith(cwd) && /^[\\/]/.test(path().slice(cwd.length));
+    return under ? path().slice(cwd.length).split(/[\\/]/).filter(Boolean) : [path()];
+  };
   return (
-    <div class="viewer-file">
+    <>
       <header class="viewer-bar">
         <FileIcon path={props.path} />
-        <code>{file()?.path ?? props.path}</code>
+        <code title={path()}>
+          <bdi>
+            <For each={crumbs().slice(0, -1)}>{(part) => <span class="viewer-crumb">{part}</span>}</For>
+            {crumbs().at(-1)}
+          </bdi>
+        </code>
         <Show when={file()}>{(loaded) => <span class="muted">{compactBytes(loaded().size)}</span>}</Show>
         <span class="grow" />
         <Show when={file()?.url}>
           {(url) => (
-            <a class="btn btn-plain" href={url()} download={baseName(props.path)}>
-              {t.viewer.download}
+            <a
+              class="icon-btn"
+              href={url()}
+              download={props.name}
+              title={t.viewer.download}
+              aria-label={t.viewer.download}
+            >
+              <Icon name="download" />
             </a>
           )}
         </Show>
@@ -91,14 +219,14 @@ function FileView(props: { sessionId: string; path: string }): JSX.Element {
           {(failed) => <p class="hint problem">{failed.status === "failed" ? failed.reason : ""}</p>}
         </Match>
         <Match when={file()} keyed>
-          {(loaded) => <FileBody file={loaded} sessionId={props.sessionId} />}
+          {(loaded) => <FileBody file={loaded} sessionId={props.sessionId} line={props.line} />}
         </Match>
       </Switch>
-    </div>
+    </>
   );
 }
 
-function FileBody(props: { file: LoadedFile; sessionId: string }): JSX.Element {
+function FileBody(props: { file: LoadedFile; sessionId: string; line?: number }): JSX.Element {
   const kind = createMemo(() => {
     const { mime, blob } = props.file;
     if (!blob) return "large";
@@ -123,37 +251,62 @@ function FileBody(props: { file: LoadedFile; sessionId: string }): JSX.Element {
     const count = text().split("\n").length - (text().endsWith("\n") ? 1 : 0);
     return Array.from({ length: Math.max(count, 1) }, (_, at) => at + 1).join("\n");
   });
+  // The line that was asked for: marked, and brought into the upper part of
+  // the viewer once the text is there. A file shown as prose has no lines.
+  let listing: HTMLDivElement | undefined;
+  createEffect(
+    () => (props.line && kind() === "text" && text() ? props.line : 0),
+    (line) => {
+      if (!line) return;
+      const frame = requestAnimationFrame(() => {
+        const mark = listing?.querySelector<HTMLElement>(".viewer-mark");
+        const room = listing?.closest<HTMLElement>(".dock-scroll");
+        if (!mark || !room) return;
+        room.scrollTop += mark.getBoundingClientRect().top - room.getBoundingClientRect().top - room.clientHeight * 0.3;
+      });
+      return () => cancelAnimationFrame(frame);
+    },
+  );
   return (
-    <Switch>
-      <Match when={kind() === "image"}>
-        <div class="viewer-image">
-          <img src={props.file.url ?? ""} alt={baseName(props.file.path)} />
-        </div>
-      </Match>
-      <Match when={kind() === "markdown"}>
-        <div class="viewer-prose">
-          <Markdown text={text()} final sessionId={props.sessionId} />
-        </div>
-      </Match>
-      <Match when={kind() === "text"}>
-        <div class="viewer-code">
-          <pre class="viewer-gutter" aria-hidden="true">
-            {numbers()}
-          </pre>
-          <pre>
-            <code innerHTML={code()} />
-          </pre>
-        </div>
-        <Show when={props.file.size > TEXT_LIMIT}>
-          <p class="hint">{t.viewer.cut}</p>
-        </Show>
-      </Match>
-      <Match when={kind() === "large"}>
-        <p class="hint">{t.viewer.tooLarge}</p>
-      </Match>
-      <Match when={kind() === "binary"}>
-        <p class="hint">{t.viewer.binary}</p>
-      </Match>
-    </Switch>
+    <div class="dock-scroll viewer-file" data-kind={kind()}>
+      <Switch>
+        <Match when={kind() === "image"}>
+          <div class="viewer-image">
+            <img
+              src={props.file.url ?? ""}
+              alt={baseName(props.file.path)}
+              onClick={() =>
+                setZoomed({ kind: "image", url: props.file.url ?? "", label: baseName(props.file.path) })
+              }
+            />
+          </div>
+        </Match>
+        <Match when={kind() === "markdown"}>
+          <div class="viewer-prose">
+            <Markdown text={fileProse(text())} final sessionId={props.sessionId} />
+          </div>
+        </Match>
+        <Match when={kind() === "text"}>
+          <div class="viewer-code" ref={listing}>
+            <pre class="viewer-gutter" aria-hidden="true">
+              {numbers()}
+            </pre>
+            <pre>
+              <code innerHTML={code()} />
+            </pre>
+            <Show when={props.line}>{(line) => <div class="viewer-mark" style={{ "--line": line() }} />}</Show>
+          </div>
+          <Show when={props.file.size > TEXT_LIMIT}>
+            <p class="hint">{t.viewer.cut}</p>
+          </Show>
+        </Match>
+        <Match when={kind() === "large"}>
+          <p class="hint">{t.viewer.tooLarge}</p>
+        </Match>
+        <Match when={kind() === "binary"}>
+          <p class="hint">{t.viewer.binary}</p>
+        </Match>
+      </Switch>
+    </div>
   );
 }

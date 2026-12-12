@@ -1,17 +1,24 @@
 // Session content: the items of the sessions on screen, kept level with the
 // daemons that own them. This module knows daemons and sessions by id only;
-// state/hub.ts says where a session lives.
+// state/hub.ts says where a session lives. What was shown is kept on the
+// device (lib/cache.ts): a session opens with what the device has and asks
+// its daemon for what came after. A message goes through the outbox
+// (outbox.ts), which holds it until the daemon is known to have it.
 
-import { createStore, reconcile } from "solid-js";
+import { createStore, reconcile, snapshot, untrack } from "solid-js";
 
+import { pruneSessions, readSession, writeSession } from "../lib/cache";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { createRequests, type Requests } from "../lib/requests";
 import type { Meeting } from "../lib/tunnel";
+import { hold, outgoingOf, release, type Outgoing } from "./outbox";
 import type {
+  Attachment,
   ClientToDaemon,
   DaemonToClient,
   Item,
   ItemBody,
+  MachineQuery,
   Query,
   Queued,
   Reply,
@@ -28,6 +35,9 @@ export type Body<K extends ItemBody["kind"]> = Extract<ItemBody, { kind: K }>;
 
 export interface SessionView {
   items: ViewItem[];
+  /** Counts what was placed in the list or taken from it; text that streams
+   *  into an item does not count. See `readAll`. */
+  rev: number;
   state: SessionState;
   usage: Usage;
   /** Prompts sent during a turn, waiting for it to end. */
@@ -36,7 +46,8 @@ export interface SessionView {
   draft: string;
   /** The side question asked with `/btw` and its answer, on whichever device. */
   side: SideNote | null;
-  /** False until the daemon has answered the first open. */
+  /** False until the view holds the session: as the device kept it, or as
+   *  the daemon answered the first open. */
   loaded: boolean;
   /** The daemon's last complaint about this session, shown until the next prompt. */
   error: string;
@@ -53,14 +64,31 @@ interface ContentState {
   views: Record<string, SessionView>;
   /** Connection status per machine id. */
   daemons: Record<string, LinkStatus>;
+  /** How long each machine takes to answer, in ms, by machine id. */
+  delays: Record<string, number>;
 }
 
-export const [content, setContent] = createStore<ContentState>({ views: {}, daemons: {} });
+export const [content, setContent] = createStore<ContentState>({ views: {}, daemons: {}, delays: {} });
+
+/** Reads a session's whole list of items, for something that is made from
+ *  all of them. Inside a computation it is done again when the list's `rev`
+ *  moves, and follows nothing else: a long session has thousands of items,
+ *  and following each one costs more than reading them all again. */
+export function readAll<T>(sessionId: string, read: (items: readonly ViewItem[]) => T): T {
+  void content.views[sessionId]?.rev;
+  return untrack(() => read(content.views[sessionId]?.items ?? []));
+}
 
 interface Daemon {
   link: Link<ClientToDaemon>;
   requests: Requests<Reply>;
+  online: boolean;
+  /** Who waits for the link to come up. */
+  waiting: Array<(online: boolean) => void>;
 }
+
+/** How long a question waits for a machine that is not connected yet. */
+const CONNECT_WAIT = 8000;
 
 /** What is known about a session besides what is shown. */
 interface Track {
@@ -75,7 +103,15 @@ interface Track {
   /** The draft typed here that the daemon does not have yet, if any. */
   unsentDraft: string | null;
   draftTimer?: number;
+  /** Settles once what the device kept of the session is in the view. */
+  restored: Promise<void>;
+  /** The positions whose items the device does not keep as they are shown. */
+  unkept: Set<number>;
+  keepTimer?: number;
 }
+
+/** What changed in a session is kept on the device this long after. */
+const KEEP_DELAY = 1000;
 
 /** A draft goes to the daemon this long after the last keystroke. */
 const DRAFT_DELAY = 400;
@@ -89,13 +125,21 @@ let frame = 0;
 function track(sessionId: string): Track {
   let held = tracks.get(sessionId);
   if (!held) {
-    held = { seq: 0, ords: new Map(), pending: new Map(), unsentDraft: null };
-    tracks.set(sessionId, held);
+    const made: Track = {
+      seq: 0,
+      ords: new Map(),
+      pending: new Map(),
+      unsentDraft: null,
+      restored: readSession(sessionId).then((kept) => kept && restore(sessionId, made, kept)),
+      unkept: new Set(),
+    };
+    tracks.set(sessionId, (held = made));
     setContent((draft) => {
       draft.views[sessionId] = {
         items: [],
+        rev: 0,
         state: "idle",
-        usage: { input: 0, output: 0 },
+        usage: { input: 0, cached: 0, output: 0 },
         queue: [],
         draft: "",
         side: null,
@@ -112,13 +156,51 @@ export function watch(sessionId: string, target: Target): void {
   const held = track(sessionId);
   held.machineId = target.machineId;
   if (daemons.has(target.machineId)) return open(sessionId);
-  const requests = createRequests<Reply>();
-  daemons.set(target.machineId, { link: connect(target, requests), requests });
+  daemonAt(target);
+}
+
+/** The connection to a machine, made when there is none. */
+function daemonAt(target: Target): Daemon {
+  let daemon = daemons.get(target.machineId);
+  if (!daemon) {
+    const made: Daemon = { link: undefined!, requests: createRequests<Reply>(), online: false, waiting: [] };
+    made.link = connect(target, made);
+    daemons.set(target.machineId, (daemon = made));
+  }
+  return daemon;
+}
+
+/** Asks a machine something that is about no session. Resolves with the
+ *  reply of kind `expect`; rejects with the daemon's complaint, or when the
+ *  machine cannot be reached. */
+export async function ask<K extends Reply["kind"]>(
+  target: Target,
+  what: MachineQuery,
+  expect: K,
+): Promise<Extract<Reply, { kind: K }>> {
+  const daemon = daemonAt(target);
+  if (!daemon.online) {
+    const online = await new Promise<boolean>((resolve) => {
+      daemon.waiting.push(resolve);
+      window.setTimeout(() => resolve(false), CONNECT_WAIT);
+    });
+    if (!online) throw new Error("offline");
+  }
+  const reply = await daemon.requests.ask((request_id) => daemon.link.send({ type: "ask", request_id, query: what }));
+  return expected(reply, expect);
+}
+
+/** The reply as the kind that was asked for; throws the daemon's complaint. */
+function expected<K extends Reply["kind"]>(reply: Reply, expect: K): Extract<Reply, { kind: K }> {
+  if (reply.kind === "failed") throw new Error(reply.text);
+  if (reply.kind !== expect) throw new Error("unexpected reply");
+  return reply as Extract<Reply, { kind: K }>;
 }
 
 export function unwatch(sessionId: string): void {
   const held = tracks.get(sessionId);
-  if (!held?.machineId) return;
+  // A session with a message on its way is watched until the message arrived.
+  if (!held?.machineId || outgoingOf(sessionId).length > 0) return;
   sendDraft(sessionId, held);
   send(sessionId, { type: "close", session_id: sessionId });
   held.machineId = undefined;
@@ -136,11 +218,24 @@ export function setDraft(sessionId: string, text: string): void {
   else sendDraft(sessionId, held);
 }
 
-/** Starts a turn, or queues the prompt behind the one that is running. False
- *  when the daemon cannot be reached right now. */
-export function prompt(sessionId: string, text: string): boolean {
+/** Starts a turn, or queues the prompt behind the one that is running, with
+ *  the files the daemon was handed for it. The message is held until the
+ *  daemon has it: while the machine is out of reach it waits, and goes out
+ *  when the machine is back. */
+export function prompt(sessionId: string, text: string, attachments: Attachment[] = []): void {
   showError(sessionId, "");
-  return send(sessionId, { type: "prompt", session_id: sessionId, text });
+  const machineId = tracks.get(sessionId)?.machineId;
+  const online = !!machineId && !!daemons.get(machineId)?.online;
+  post(hold(sessionId, text, attachments, !online));
+}
+
+/** Takes back a message that is still on its way. */
+export function withdraw(key: string): void {
+  release(key);
+}
+
+function post({ sessionId, key, text, attachments }: Outgoing): void {
+  send(sessionId, { type: "prompt", session_id: sessionId, text, attachments, key });
 }
 
 /** Goes back to before the user's message `itemId`: that message and all
@@ -200,15 +295,15 @@ export async function query<K extends Reply["kind"]>(
   const reply = await daemon.requests.ask((request_id) =>
     daemon.link.send({ type: "request", request_id, session_id: sessionId, query: what }),
   );
-  if (reply.kind === "failed") throw new Error(reply.text);
-  if (reply.kind !== expect) throw new Error("unexpected reply");
-  return reply as Extract<Reply, { kind: K }>;
+  return expected(reply, expect);
 }
 
 /** Drops everything held for a session that no longer exists. */
 export function forget(sessionId: string): void {
   unwatch(sessionId);
   tracks.delete(sessionId);
+  for (const { key } of outgoingOf(sessionId)) release(key);
+  void pruneSessions((id) => id !== sessionId);
   setContent((draft) => {
     delete draft.views[sessionId];
   });
@@ -222,26 +317,33 @@ export function closeAll(): void {
   setContent((draft) => {
     draft.views = {};
     draft.daemons = {};
+    draft.delays = {};
   });
 }
 
-function connect(target: Target, requests: Requests<Reply>): Link<ClientToDaemon> {
+function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
   const { machineId } = target;
   return createLink<DaemonToClient, ClientToDaemon>({
     meeting: target.meeting,
     onMessage: (message) => {
-      if (message.type === "response") requests.settle(message.request_id, message.reply);
+      if (message.type === "response") daemon.requests.settle(message.request_id, message.reply);
       else receive(message);
     },
     onStatus: (status) => {
       setContent((draft) => {
         draft.daemons[machineId] = status;
       });
-      if (status !== "online") return requests.abandon();
+      daemon.online = status === "online";
+      if (!daemon.online) return daemon.requests.abandon();
+      for (const resolve of daemon.waiting.splice(0)) resolve(true);
       for (const [sessionId, held] of tracks) {
         if (held.machineId === machineId) open(sessionId);
       }
     },
+    onDelay: (ms) =>
+      setContent((draft) => {
+        draft.delays[machineId] = ms;
+      }),
   });
 }
 
@@ -280,9 +382,54 @@ function setSide(sessionId: string, side: SideNote | null): void {
   });
 }
 
+/** Asks the daemon for what the view does not hold, once what the device
+ *  kept is in it. */
 function open(sessionId: string): void {
-  send(sessionId, { type: "open", session_id: sessionId, after: tracks.get(sessionId)?.seq ?? 0 });
+  const held = tracks.get(sessionId);
+  void held?.restored.then(() => {
+    if (tracks.get(sessionId) === held) send(sessionId, { type: "open", session_id: sessionId, after: held.seq });
+  });
 }
+
+/** Fills a view that holds nothing yet with what the device kept. */
+function restore(sessionId: string, held: Track, kept: { seq: number; items: Item[] }): void {
+  if (tracks.get(sessionId) !== held || held.seq > 0 || kept.items.length === 0) return;
+  place(sessionId, held, kept.items, false);
+  held.unkept.clear();
+  held.seq = kept.seq;
+  setContent((draft) => {
+    draft.views[sessionId].loaded = true;
+  });
+}
+
+/** Keeps a session on the device as it is shown, shortly after it changed. */
+function keepSoon(sessionId: string, held: Track): void {
+  held.keepTimer ??= window.setTimeout(() => keep(sessionId, held), KEEP_DELAY);
+}
+
+function keep(sessionId: string, held: Track): void {
+  window.clearTimeout(held.keepTimer);
+  held.keepTimer = undefined;
+  const shown = content.views[sessionId]?.items;
+  if (tracks.get(sessionId) !== held || !shown) return;
+  // Text that waits for a frame counts in `seq` and is not shown yet.
+  if (held.pending.size > 0) return keepSoon(sessionId, held);
+  const changed = [...held.unkept]
+    .filter((ord) => ord < shown.length)
+    .map((ord) => {
+      const { fresh: _, ...item } = snapshot(shown[ord]);
+      return item;
+    });
+  held.unkept.clear();
+  void writeSession(sessionId, held.seq, shown.length, changed);
+}
+
+/** Keeps every session now: the page may not live to see a timer. */
+function keepAll(): void {
+  for (const [sessionId, held] of tracks) if (held.keepTimer !== undefined) keep(sessionId, held);
+}
+window.addEventListener("pagehide", keepAll);
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && keepAll());
 
 function receive(message: DaemonToClient): void {
   if (!("session_id" in message) || !message.session_id) return;
@@ -315,6 +462,8 @@ function receive(message: DaemonToClient): void {
       if (held.unsentDraft !== null) sendDraft(sessionId, held);
       else showDraft(sessionId, message.draft);
       setSide(sessionId, message.side);
+      // What was sent and is not here did not arrive: it goes again.
+      for (const outgoing of outgoingOf(sessionId)) post(outgoing);
       break;
     case "side":
       setSide(sessionId, message.side);
@@ -331,9 +480,13 @@ function receive(message: DaemonToClient): void {
     case "state":
       setStatus(sessionId, message.state, message.usage);
       break;
-    case "error":
+    case "error": {
       showError(sessionId, message.text);
+      // A message the daemon would not take is back in the box, if the box is free.
+      const refused = message.key ? release(message.key) : undefined;
+      if (refused && !content.views[sessionId]?.draft) setDraft(sessionId, refused.text);
       break;
+    }
   }
 }
 
@@ -349,6 +502,7 @@ function setStatus(sessionId: string, state: SessionState, usage: Usage): void {
 }
 
 function setQueue(sessionId: string, queue: Queued[]): void {
+  for (const queued of queue) release(queued.id);
   setContent((draft) => {
     reconcile(queue, "id")(draft.views[sessionId].queue);
   });
@@ -360,6 +514,7 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): b
   let complete = true;
   setContent((draft) => {
     const shown = draft.views[sessionId].items;
+    draft.views[sessionId].rev++;
     for (const item of items) {
       if (item.ord < shown.length) {
         const current = shown[item.ord];
@@ -382,8 +537,12 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): b
       }
       held.ords.set(item.id, item.ord);
       held.seq = Math.max(held.seq, item.seq);
+      held.unkept.add(item.ord);
     }
   });
+  // A message that is here under the key it was sent with has arrived.
+  for (const item of items) if (item.body.kind === "user") release(item.id);
+  keepSoon(sessionId, held);
   return complete;
 }
 
@@ -393,8 +552,11 @@ function cut(sessionId: string, held: Track, len: number): void {
   for (const [id, ord] of held.ords) if (ord >= len) held.ords.delete(id);
   setContent((draft) => {
     const shown = draft.views[sessionId].items;
-    if (shown.length > len) shown.splice(len);
+    if (shown.length <= len) return;
+    shown.splice(len);
+    draft.views[sessionId].rev++;
   });
+  keepSoon(sessionId, held);
 }
 
 /** The view and the daemon disagree: load the session again from the start. */
@@ -402,8 +564,10 @@ function resync(sessionId: string, held: Track): void {
   held.seq = 0;
   held.ords.clear();
   held.pending.clear();
+  held.unkept.clear();
   setContent((draft) => {
     draft.views[sessionId].items = [];
+    draft.views[sessionId].rev++;
   });
   open(sessionId);
 }
@@ -422,7 +586,9 @@ function flush(sessionId: string, held: Track): void {
       const body = shown[ord]?.body;
       if (body?.kind === "agent" || body?.kind === "thought") body.text += text;
       else if (body?.kind === "tool") body.output += text;
+      held.unkept.add(ord);
     }
   });
   held.pending.clear();
+  keepSoon(sessionId, held);
 }

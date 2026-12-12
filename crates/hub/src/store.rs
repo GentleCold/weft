@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 pub const MACHINES: &str = "machines";
+pub const PROJECTS: &str = "projects";
 pub const BOTS: &str = "bots";
 pub const SESSIONS: &str = "sessions";
 pub const SETTINGS: &str = "settings";

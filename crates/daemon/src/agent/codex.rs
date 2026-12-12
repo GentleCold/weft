@@ -2,20 +2,21 @@
 //! turns and items.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    Choice, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, Question, ToolKind,
-    ToolStatus, Usage,
+    Choice, CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode,
+    PermissionOption, Question, ToolKind, ToolStatus, Usage,
 };
 
+use super::local::{title_of, Conversation, Kept, LISTED};
 use super::rpc::{error_text, Incoming, Rpc};
 use super::{
-    clip_output, first_line, nonce, option, plan_steps, pretty, prose, shown_path, start, AgentCmd,
-    AgentEvent, Events, History, Launch, Origin, BRIEFING,
+    clip_output, first_line, is_picture, nonce, option, plan_steps, pretty, prose, shown_path,
+    start, with_files, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
 };
 
 /// An approval Codex is waiting on: the request id and what each option
@@ -37,6 +38,12 @@ struct Adapter {
     cwd: PathBuf,
     thread: String,
     turn: Option<String>,
+    /// What every turn is started with, besides the prompt.
+    effort: Option<&'static str>,
+    /// The tokens the thread has written so far, and how many of them
+    /// before the running turn.
+    written: u64,
+    written_before: u64,
     /// Id of the `turn/start` request in flight.
     starting: Option<u64>,
     /// Reasoning items that have produced text and therefore an item.
@@ -93,6 +100,17 @@ pub fn copy_params(params: &mut Value, origin: &Origin) {
     }
 }
 
+/// The turn of a resumed thread that follows the turn `at`, if one does.
+fn turn_after(opened: &Value, at: Option<&str>) -> anyhow::Result<Option<String>> {
+    let Some(at) = at else { return Ok(None) };
+    let turns = opened["thread"]["turns"].as_array();
+    let mut ids = turns.into_iter().flatten().map(|turn| turn["id"].as_str());
+    if !ids.any(|id| id == Some(at)) {
+        anyhow::bail!("Codex no longer has the turn to go back to");
+    }
+    Ok(ids.next().flatten().map(str::to_string))
+}
+
 pub async fn run(
     launch: Launch,
     history: History,
@@ -120,6 +138,15 @@ pub async fn run(
             params["threadId"] = json!(id);
             rpc.call("thread/resume", params).await?
         }
+        History::Back(origin) => {
+            params["threadId"] = json!(origin.session);
+            let opened = rpc.call("thread/resume", params).await?;
+            if let Some(after) = turn_after(&opened, origin.at.as_deref())? {
+                let params = json!({ "threadId": origin.session, "beforeTurnId": after });
+                rpc.call("thread/revert", params).await?;
+            }
+            opened
+        }
         History::Copy(origin) => {
             copy_params(&mut params, origin);
             rpc.call("thread/fork", params).await?
@@ -137,6 +164,9 @@ pub async fn run(
         cwd: launch.cwd.clone(),
         thread,
         turn: None,
+        effort: launch.effort.map(|effort| effort.name()),
+        written: 0,
+        written_before: 0,
         starting: None,
         thoughts: HashSet::new(),
         pending: HashMap::new(),
@@ -148,11 +178,20 @@ pub async fn run(
             incoming = adapter.rpc.next() => adapter.handle(incoming?).await?,
             cmd = cmds.recv() => match cmd {
                 None => return Ok(()),
-                Some(AgentCmd::Prompt(text)) => {
-                    let params = json!({
-                        "threadId": adapter.thread,
-                        "input": [{ "type": "text", "text": text }],
-                    });
+                Some(AgentCmd::Prompt { text, attachments }) => {
+                    // Codex reads a picture from where it lies.
+                    let mut input: Vec<Value> = attachments
+                        .iter()
+                        .filter(|attachment| is_picture(attachment))
+                        .map(|picture| json!({ "type": "localImage", "path": picture.path }))
+                        .collect();
+                    let text = with_files(&text, &attachments, is_picture);
+                    input.push(json!({ "type": "text", "text": text }));
+                    let mut params = json!({ "threadId": adapter.thread, "input": input });
+                    if let Some(effort) = adapter.effort {
+                        params["effort"] = json!(effort);
+                    }
+                    adapter.written_before = adapter.written;
                     adapter.starting = Some(adapter.rpc.request("turn/start", params).await?);
                 }
                 Some(AgentCmd::Interrupt) => {
@@ -233,9 +272,11 @@ impl Adapter {
             }
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
+                self.written = usage["total"]["outputTokens"].as_u64().unwrap_or(0);
                 self.emit(AgentEvent::Usage(Usage {
                     input: usage["last"]["inputTokens"].as_u64().unwrap_or(0),
-                    output: usage["total"]["outputTokens"].as_u64().unwrap_or(0),
+                    cached: usage["last"]["cachedInputTokens"].as_u64().unwrap_or(0),
+                    output: self.written.saturating_sub(self.written_before),
                 }));
             }
             "serverRequest/resolved" => {
@@ -272,88 +313,19 @@ impl Adapter {
         let Some(id) = item["id"].as_str() else {
             return;
         };
-        let status = match item["status"].as_str() {
-            Some("inProgress") | None if !done => ToolStatus::Running,
-            Some("failed" | "declined") => ToolStatus::Failed,
-            _ => ToolStatus::Done,
-        };
-        let tool = |tool, title: String, detail: String, output: String, diffs| ItemBody::Tool {
-            tool,
-            title,
-            detail,
-            output: clip_output(&output),
-            status,
-            diffs,
-        };
-        let body = match item["type"].as_str().unwrap_or("") {
-            "agentMessage" | "plan" => ItemBody::Agent {
-                text: item["text"].as_str().unwrap_or("").to_string(),
-                done,
-            },
-            "reasoning" => {
-                if done && self.thoughts.contains(id) {
-                    self.emit(AgentEvent::finished(id.to_string()));
-                }
-                return;
+        // What Codex thought was streamed.
+        if item["type"] == "reasoning" {
+            if done && self.thoughts.contains(id) {
+                self.emit(AgentEvent::finished(id.to_string()));
             }
-            "commandExecution" => {
-                let command = command_text(item);
-                tool(
-                    ToolKind::Execute,
-                    first_line(&command),
-                    command,
-                    item["aggregatedOutput"].as_str().unwrap_or("").to_string(),
-                    Vec::new(),
-                )
-            }
-            "fileChange" => {
-                let diffs: Vec<FileDiff> = item["changes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|change| FileDiff {
-                        path: shown_path(change["path"].as_str().unwrap_or(""), &self.cwd),
-                        patch: change["diff"].as_str().unwrap_or("").to_string(),
-                    })
-                    .collect();
-                let title = diffs
-                    .iter()
-                    .map(|d| d.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                tool(ToolKind::Edit, title, String::new(), String::new(), diffs)
-            }
-            "mcpToolCall" => {
-                let output = match (&item["result"], &item["error"]) {
-                    (result, _) if !result.is_null() => pretty(result),
-                    (_, error) if !error.is_null() => pretty(error),
-                    _ => String::new(),
-                };
-                tool(
-                    ToolKind::Other,
-                    format!(
-                        "{}.{}",
-                        item["server"].as_str().unwrap_or(""),
-                        item["tool"].as_str().unwrap_or("")
-                    ),
-                    pretty(&item["arguments"]),
-                    output,
-                    Vec::new(),
-                )
-            }
-            "webSearch" => tool(
-                ToolKind::Fetch,
-                item["query"].as_str().unwrap_or("").to_string(),
-                String::new(),
-                String::new(),
-                Vec::new(),
-            ),
-            _ => return,
-        };
-        self.emit(AgentEvent::Upsert {
-            id: id.to_string(),
-            body,
-        });
+            return;
+        }
+        if let Some(body) = item_body(item, &self.cwd, done) {
+            self.emit(AgentEvent::Upsert {
+                id: id.to_string(),
+                body,
+            });
+        }
     }
 
     /// Codex asks whether it may run a command or apply a patch.
@@ -499,6 +471,199 @@ impl Adapter {
     fn emit(&self, event: AgentEvent) {
         let _ = self.events.send(event);
     }
+}
+
+/// The kinds of thread a person or a program began; the rest are the
+/// sub-agents of one.
+const BEGUN: [&str; 5] = ["cli", "vscode", "exec", "appServer", "unknown"];
+/// How many pages of threads are read to fill a list.
+const PAGES: usize = 5;
+
+/// The threads Codex keeps for the launch's directory, the newest first,
+/// without those in `skip`; and whether there are older ones than are
+/// listed.
+pub async fn threads(
+    launch: &Launch,
+    skip: &HashSet<String>,
+) -> anyhow::Result<(Vec<CliSession>, bool)> {
+    let mut rpc = connect(launch, &[], &[]).await?;
+    let cwd = std::fs::canonicalize(&launch.cwd).unwrap_or_else(|_| launch.cwd.clone());
+    let mut sessions = Vec::new();
+    let mut cursor = Value::Null;
+    for _ in 0..PAGES {
+        // An empty list of providers is every provider.
+        let params = json!({
+            "cwd": cwd,
+            "cursor": cursor,
+            "limit": LISTED,
+            "sortKey": "updated_at",
+            "sourceKinds": BEGUN,
+            "modelProviders": [],
+        });
+        let mut page = rpc.call("thread/list", params).await?;
+        for thread in page["data"].as_array().into_iter().flatten() {
+            let Some(id) = thread["id"].as_str().filter(|id| !skip.contains(*id)) else {
+                continue;
+            };
+            let named = thread["name"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty());
+            let title = title_of(named.or(thread["preview"].as_str()).unwrap_or(""));
+            if title.is_empty() {
+                continue;
+            }
+            if sessions.len() == LISTED {
+                return Ok((sessions, true));
+            }
+            sessions.push(CliSession {
+                id: id.to_string(),
+                title,
+                at: thread["updatedAt"].as_u64().unwrap_or(0) * 1000,
+            });
+        }
+        cursor = page["nextCursor"].take();
+        if cursor.is_null() {
+            return Ok((sessions, false));
+        }
+    }
+    Ok((sessions, true))
+}
+
+/// The thread `id` as Codex kept it.
+pub async fn thread(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
+    let mut rpc = connect(launch, &[], &[]).await?;
+    let params = json!({ "threadId": id, "includeTurns": true });
+    let read = rpc.call("thread/read", params).await?;
+    let mut items = Vec::new();
+    // The turn before the one being read: what a copy can be cut after.
+    let mut end: Option<String> = None;
+    for turn in read["thread"]["turns"].as_array().into_iter().flatten() {
+        let at = turn["startedAt"].as_u64().unwrap_or(0) * 1000;
+        for item in turn["items"].as_array().into_iter().flatten() {
+            let texts = |key: &str| -> Vec<&str> {
+                let parts = item[key].as_array().into_iter().flatten();
+                parts
+                    .filter_map(|part| part.as_str().or(part["text"].as_str()))
+                    .collect()
+            };
+            let (body, point) = match item["type"].as_str().unwrap_or("") {
+                "userMessage" => {
+                    let text = texts("content").join("\n").trim().to_string();
+                    let point = end.clone().map(|turn| Origin {
+                        session: id.to_string(),
+                        at: Some(turn),
+                    });
+                    let attachments = Vec::new();
+                    (ItemBody::User { text, attachments }, Some(point))
+                }
+                "reasoning" => {
+                    let summary = texts("summary");
+                    let thought = if summary.is_empty() {
+                        texts("content")
+                    } else {
+                        summary
+                    };
+                    let (text, done) = (thought.join("\n\n"), true);
+                    (ItemBody::Thought { text, done }, None)
+                }
+                "contextCompaction" => {
+                    let (level, text) = (NoticeLevel::Info, "Context compacted".to_string());
+                    (ItemBody::Notice { level, text }, None)
+                }
+                _ => match item_body(item, &launch.cwd, true) {
+                    Some(body) => (body, None),
+                    None => continue,
+                },
+            };
+            let empty = matches!(
+                &body,
+                ItemBody::User { text, .. } | ItemBody::Agent { text, .. } | ItemBody::Thought { text, .. }
+                    if text.trim().is_empty()
+            );
+            if !empty {
+                items.push(Kept::new(at, body, point));
+            }
+        }
+        end = turn["id"].as_str().map(str::to_string);
+    }
+    Ok(Conversation { items, end })
+}
+
+/// What a thread item other than a thought or a message of the user is
+/// shown as, `done` telling whether it is complete.
+pub(super) fn item_body(item: &Value, cwd: &Path, done: bool) -> Option<ItemBody> {
+    let status = match item["status"].as_str() {
+        Some("inProgress") | None if !done => ToolStatus::Running,
+        Some("failed" | "declined") => ToolStatus::Failed,
+        _ => ToolStatus::Done,
+    };
+    let tool = |tool, title: String, detail: String, output: String, diffs| ItemBody::Tool {
+        tool,
+        title,
+        detail,
+        output: clip_output(&output),
+        status,
+        diffs,
+    };
+    Some(match item["type"].as_str().unwrap_or("") {
+        "agentMessage" | "plan" => ItemBody::Agent {
+            text: item["text"].as_str().unwrap_or("").to_string(),
+            done,
+        },
+        "commandExecution" => {
+            let command = command_text(item);
+            tool(
+                ToolKind::Execute,
+                first_line(&command),
+                command,
+                item["aggregatedOutput"].as_str().unwrap_or("").to_string(),
+                Vec::new(),
+            )
+        }
+        "fileChange" => {
+            let diffs: Vec<FileDiff> = item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|change| FileDiff {
+                    path: shown_path(change["path"].as_str().unwrap_or(""), cwd),
+                    patch: change["diff"].as_str().unwrap_or("").to_string(),
+                })
+                .collect();
+            let title = diffs
+                .iter()
+                .map(|d| d.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            tool(ToolKind::Edit, title, String::new(), String::new(), diffs)
+        }
+        "mcpToolCall" => {
+            let output = match (&item["result"], &item["error"]) {
+                (result, _) if !result.is_null() => pretty(result),
+                (_, error) if !error.is_null() => pretty(error),
+                _ => String::new(),
+            };
+            tool(
+                ToolKind::Other,
+                format!(
+                    "{}.{}",
+                    item["server"].as_str().unwrap_or(""),
+                    item["tool"].as_str().unwrap_or("")
+                ),
+                pretty(&item["arguments"]),
+                output,
+                Vec::new(),
+            )
+        }
+        "webSearch" => tool(
+            ToolKind::Fetch,
+            item["query"].as_str().unwrap_or("").to_string(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+        ),
+        _ => return None,
+    })
 }
 
 /// The command as the user would type it, without the `bash -lc` wrapper.

@@ -1,13 +1,15 @@
 // Building blocks every screen shares.
 
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { pieces } from "../lib/find";
 import type { Cli, SessionState } from "../proto";
 import { t } from "../strings";
 
 const ICONS = {
   plus: "M10 4v12M4 10h12",
+  minus: "M4 10h12",
   sliders: "M3 6h6M13 6h4M9 4v4h4V4zM3 14h4M11 14h6M7 12v4h4v-4z",
   send: "M10 16V4M4.5 9.5L10 4l5.5 5.5",
   stop: "M5 5h10v10H5z",
@@ -20,6 +22,7 @@ const ICONS = {
   check: "M4 10.5l4 4 8-9",
   refresh: "M16.5 10a6.5 6.5 0 1 1-2.2-4.9M16.5 3v4h-4",
   file: "M6 3h6l3 3v11H6zM12 3v3h3",
+  download: "M10 3v10M5.5 8.5L10 13l4.5-4.5M4 16.5h12",
   panel: "M3 4h14v12H3zM12 4v12",
   bolt: "M11 3L5 11h4l-1 6 6-8h-4z",
   branch: "M6 7v6M14 7v1.5c0 2.5-8 1-8 4.5M4.5 3.5h3v3h-3zM12.5 3.5h3v3h-3zM4.5 13.5h3v3h-3z",
@@ -27,6 +30,11 @@ const ICONS = {
   rewind: "M8 16h4a4 4 0 0 0 0-8H4M7.5 4.5L4 8l3.5 3.5",
   more: "M3.5 9.5h1v1h-1zM9.5 9.5h1v1h-1zM15.5 9.5h1v1h-1z",
   copy: "M7 7h9v9H7zM4 13V4h9",
+  folder: "M3 5h5l2 2h7v9H3z",
+  pin: "M7.5 3h5l-.7 5 3.2 3H5l3.2-3zM10 11v6",
+  archive: "M3 4h14v4H3zM4.5 8v8h11V8M8 11.5h4",
+  search: "M8.5 14a5.5 5.5 0 1 1 0-11 5.5 5.5 0 0 1 0 11zM12.5 12.5L17 17",
+  clip: "M13.5 6.5l-6 6a1.8 1.8 0 0 0 2.5 2.5l6-6a3.3 3.3 0 0 0-4.7-4.7l-6 6a4.8 4.8 0 0 0 6.8 6.8l4.4-4.4",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -96,18 +104,20 @@ export function IconButton(props: {
   );
 }
 
-/** What else can be done with something, behind one button. A click
- *  outside or Escape shuts the list. */
-export function Menu(props: {
+/** One thing a menu offers. */
+export interface MenuItem {
   label: string;
-  items: { label: string; danger?: boolean; disabled?: boolean; onSelect: () => void }[];
-}): JSX.Element {
-  const [open, setOpen] = createSignal(false);
-  let root!: HTMLSpanElement;
-  createEffect(open, (shown) => {
-    if (!shown) return;
-    const onPointer = (event: PointerEvent) => !root.contains(event.target as Node) && setOpen(false);
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
+  danger?: boolean;
+  disabled?: boolean;
+  onSelect: () => void;
+}
+
+/** The open list of a menu, hung from `within`: a press outside of that or
+ *  Escape shuts it, and so does choosing. */
+export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; onClose: () => void }): JSX.Element {
+  onSettled(() => {
+    const onPointer = (event: PointerEvent) => !props.within().contains(event.target as Node) && props.onClose();
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && props.onClose();
     window.addEventListener("pointerdown", onPointer);
     window.addEventListener("keydown", onKey);
     return () => {
@@ -115,6 +125,34 @@ export function Menu(props: {
       window.removeEventListener("keydown", onKey);
     };
   });
+  return (
+    <ul class="menu-list" role="menu">
+      <For each={props.items}>
+        {(item) => (
+          <li>
+            <button
+              type="button"
+              role="menuitem"
+              class={{ danger: !!item.danger }}
+              disabled={item.disabled}
+              onClick={() => {
+                props.onClose();
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+}
+
+/** What else can be done with something, behind one button. */
+export function Menu(props: { label: string; items: MenuItem[] }): JSX.Element {
+  const [open, setOpen] = createSignal(false);
+  let root!: HTMLSpanElement;
   return (
     <span class="menu" ref={root}>
       <button
@@ -129,26 +167,7 @@ export function Menu(props: {
         <Icon name="more" />
       </button>
       <Show when={open()}>
-        <ul class="menu-list" role="menu">
-          <For each={props.items}>
-            {(item) => (
-              <li>
-                <button
-                  type="button"
-                  role="menuitem"
-                  class={{ danger: !!item.danger }}
-                  disabled={item.disabled}
-                  onClick={() => {
-                    setOpen(false);
-                    item.onSelect();
-                  }}
-                >
-                  {item.label}
-                </button>
-              </li>
-            )}
-          </For>
-        </ul>
+        <MenuList items={props.items} within={() => root} onClose={() => setOpen(false)} />
       </Show>
     </span>
   );
@@ -194,13 +213,49 @@ export function Segmented<T extends string>(props: {
   );
 }
 
+/** A line between two parts of the window, dragged to move it. `edge` says
+ *  where the line is, in px from the window's left; `onMove` where it is
+ *  wanted, and whether it was let go there; a double click is `onReset`. */
+export function DragLine(props: {
+  class?: string;
+  title: string;
+  edge: (line: HTMLElement) => number;
+  onMove: (line: HTMLElement, x: number, keep: boolean) => void;
+  onReset: () => void;
+}): JSX.Element {
+  let line!: HTMLDivElement;
+  // How far from the line it was taken hold of.
+  let grip = 0;
+  const [dragging, setDragging] = createSignal(false);
+  const move = (event: PointerEvent, keep: boolean) => {
+    if (line.hasPointerCapture(event.pointerId)) props.onMove(line, event.clientX - grip, keep);
+  };
+  return (
+    <div
+      ref={line}
+      class={["pane-line", props.class, { dragging: dragging() }]}
+      role="separator"
+      aria-orientation="vertical"
+      title={props.title}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        grip = event.clientX - props.edge(line);
+        line.setPointerCapture(event.pointerId);
+        setDragging(true);
+      }}
+      onPointerMove={(event) => move(event, false)}
+      onPointerUp={(event) => move(event, true)}
+      onLostPointerCapture={() => setDragging(false)}
+      onDblClick={props.onReset}
+    />
+  );
+}
+
 /** A modal panel. Escape and a click outside close it. */
 export function Dialog(props: {
   title: string;
   onClose: () => void;
   children: JSX.Element;
-  /** For content that is read rather than filled in: diffs, files. */
-  wide?: boolean;
   /** For a short question: stays a small box on a phone too. */
   compact?: boolean;
 }): JSX.Element {
@@ -216,7 +271,7 @@ export function Dialog(props: {
   return (
     <div class="scrim" ref={scrim} onClick={(event) => event.target === event.currentTarget && props.onClose()}>
       <section
-        class={{ dialog: true, wide: !!props.wide, compact: !!props.compact }}
+        class={{ dialog: true, compact: !!props.compact }}
         role="dialog"
         aria-modal="true"
         aria-label={props.title}
@@ -270,6 +325,15 @@ export function QrCode(props: { rows: string[]; label: string }): JSX.Element {
 }
 
 /** The small square that says what a session is doing. */
+/** A text with every place `needle` stands in it marked. */
+export function Marked(props: { text: string; needle: string }): JSX.Element {
+  return (
+    <For each={pieces(props.text, props.needle)}>
+      {(piece) => (piece.hit ? <mark>{piece.text}</mark> : <>{piece.text}</>)}
+    </For>
+  );
+}
+
 export function StateMark(props: { state: SessionState; unread?: boolean }): JSX.Element {
   return (
     <span

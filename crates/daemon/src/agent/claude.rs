@@ -11,13 +11,13 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 use weft_proto::{
-    Choice, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode, Question, ToolKind,
-    ToolStatus, Usage,
+    Attachment, Choice, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode, Question,
+    ToolKind, ToolStatus, Usage,
 };
 
 use super::{
-    clip_output, diff, first_line, option, pipes, plan_steps, pretty, prose, shown_path, start,
-    write_line, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
+    clip_output, diff, first_line, option, pictures, pipes, plan_steps, pretty, prose, shown_path,
+    start, with_files, write_line, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
 };
 
 /// Tools that are shown as something other than a tool card: the todo list
@@ -64,16 +64,53 @@ pub fn provider_env(launch: &Launch) -> Vec<(String, String)> {
     ]
 }
 
-/// The arguments that start Claude Code on a copy of a conversation.
-pub fn copy_args(origin: &Origin) -> Vec<String> {
-    let mut args = vec![
-        "--resume".to_string(),
-        origin.session.clone(),
-        "--fork-session".to_string(),
-    ];
+/// Claude Code's own directory.
+pub(super) fn config_dir(launch: &Launch) -> PathBuf {
+    let set = launch.env.get("CLAUDE_CONFIG_DIR").cloned();
+    set.or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
+        .map_or_else(
+            || dirs::home_dir().unwrap_or_default().join(".claude"),
+            PathBuf::from,
+        )
+}
+
+/// Where Claude Code keeps what belongs to the directory `dir`, its
+/// conversations and its notes: under its own directory, in one named
+/// after the path with every character that is no letter or digit
+/// replaced by a dash.
+pub(super) fn project_dir(launch: &Launch, dir: &Path) -> PathBuf {
+    let name: String = dir
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    config_dir(launch).join("projects").join(name)
+}
+
+/// What a slash command printed, as Markdown that keeps its lines: a line
+/// of a terminal ends where it ends, a line of Markdown runs on into the next.
+fn printed(text: &str) -> String {
+    text.lines()
+        .map(|line| format!("{}  ", line.trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The arguments that start Claude Code on a conversation as it stood at
+/// `origin`. What came after stays in Claude's file, on a branch nothing
+/// goes on with.
+fn back_args(origin: &Origin) -> Vec<String> {
+    let mut args = vec!["--resume".to_string(), origin.session.clone()];
     if let Some(at) = &origin.at {
         args.extend(["--resume-session-at".to_string(), at.clone()]);
     }
+    args
+}
+
+/// The arguments that start Claude Code on a copy of a conversation.
+pub fn copy_args(origin: &Origin) -> Vec<String> {
+    let mut args = back_args(origin);
+    args.push("--fork-session".to_string());
     args
 }
 
@@ -108,9 +145,13 @@ pub async fn run(
     if let Some(model) = &launch.model {
         args.extend(["--model".to_string(), model.clone()]);
     }
+    if let Some(effort) = launch.effort {
+        args.extend(["--effort".to_string(), effort.name().to_string()]);
+    }
     match history {
         History::Empty => {}
         History::Resume(id) => args.extend(["--resume".to_string(), id]),
+        History::Back(origin) => args.extend(back_args(&origin)),
         History::Copy(origin) => args.extend(copy_args(&origin)),
     }
     let mut child = start(&launch, &args, &provider_env(&launch))?;
@@ -143,11 +184,12 @@ pub async fn run(
             cmd = cmds.recv() => match cmd {
                 // The session is gone; dropping the child kills the process.
                 None => return Ok(()),
-                Some(AgentCmd::Prompt(text)) => {
+                Some(AgentCmd::Prompt { text, attachments }) => {
                     adapter.interrupting = false;
+                    adapter.usage.output = 0;
                     adapter.write(json!({
                         "type": "user",
-                        "message": { "role": "user", "content": text },
+                        "message": { "role": "user", "content": content(&text, &attachments).await },
                         "parent_tool_use_id": null,
                         "session_id": "",
                     })).await?;
@@ -169,8 +211,8 @@ pub async fn run(
 
 impl Adapter {
     async fn handle(&mut self, message: Value) -> anyhow::Result<()> {
-        // Messages produced inside a sub-agent stay inside its tool card.
-        if !message["parent_tool_use_id"].is_null() {
+        if let Some(parent) = message["parent_tool_use_id"].as_str() {
+            self.inside(parent, &message);
             return Ok(());
         }
         match message["type"].as_str().unwrap_or("") {
@@ -213,7 +255,7 @@ impl Adapter {
                         self.emit(AgentEvent::Upsert {
                             id: format!("local-{}-{index}", message["uuid"].as_str().unwrap_or("")),
                             body: ItemBody::Agent {
-                                text: block["text"].as_str().unwrap_or("").to_string(),
+                                text: printed(block["text"].as_str().unwrap_or("")),
                                 done: true,
                             },
                         });
@@ -259,6 +301,57 @@ impl Adapter {
         Ok(())
     }
 
+    /// A message from inside the sub-agent call `parent`: what the
+    /// sub-agent says and does is shown inside that call. These come whole,
+    /// never streamed. What the sub-agent was told is the call's input, and
+    /// its last words the call's result.
+    fn inside(&mut self, parent: &str, message: &Value) {
+        let blocks = message["message"]["content"].as_array();
+        let blocks = blocks.into_iter().flatten();
+        match message["type"].as_str().unwrap_or("") {
+            "assistant" => {
+                let uuid = message["uuid"].as_str().unwrap_or("");
+                for (index, block) in blocks.enumerate() {
+                    let text = |key: &str| block[key].as_str().unwrap_or("").to_string();
+                    let (id, done) = (format!("{uuid}-{index}"), true);
+                    let (id, body) = match block["type"].as_str().unwrap_or("") {
+                        "text" => (
+                            id,
+                            ItemBody::Agent {
+                                text: text("text"),
+                                done,
+                            },
+                        ),
+                        "thinking" => {
+                            let text = text("thinking");
+                            (id, ItemBody::Thought { text, done })
+                        }
+                        "tool_use" => match tool_body(block, &self.cwd) {
+                            Some(body) => {
+                                (block["id"].as_str().unwrap_or("tool").to_string(), body)
+                            }
+                            // A question is shown when Claude asks for the answer.
+                            None => continue,
+                        },
+                        _ => continue,
+                    };
+                    let said = matches!(&body, ItemBody::Agent { text, .. } | ItemBody::Thought { text, .. }
+                        if text.trim().is_empty());
+                    if !said {
+                        let parent = parent.to_string();
+                        self.emit(AgentEvent::Inside { parent, id, body });
+                    }
+                }
+            }
+            "user" => {
+                for block in blocks.filter(|block| block["type"] == "tool_result") {
+                    self.tool_result(block, &message["tool_use_result"]);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Partial-message events: they carry the text as it is generated.
     fn stream(&mut self, message: &Value) {
         let event = &message["event"];
@@ -275,6 +368,7 @@ impl Adapter {
                 .iter()
                 .map(|key| usage[key].as_u64().unwrap_or(0))
                 .sum();
+                self.usage.cached = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
             }
             "content_block_start" => {
                 let block = &event["content_block"];
@@ -345,77 +439,22 @@ impl Adapter {
     /// A complete tool call: the input is known now.
     fn tool_use(&mut self, block: &Value) {
         let id = block["id"].as_str().unwrap_or("tool").to_string();
-        let name = block["name"].as_str().unwrap_or("tool");
-        let input = &block["input"];
-        match name {
-            "TodoWrite" => {
-                let steps = plan_steps(&input["todos"], "content");
-                let body = ItemBody::Plan { steps };
-                return self.emit(AgentEvent::Upsert { id, body });
-            }
-            // The plan is Markdown; it reads best as a message.
-            "ExitPlanMode" => {
-                let text = input["plan"].as_str().unwrap_or("").to_string();
-                let body = ItemBody::Agent { text, done: true };
-                return self.emit(AgentEvent::Upsert { id, body });
-            }
-            // Shown when Claude asks for the answer, below.
-            "AskUserQuestion" => return,
-            _ => {}
+        // A question is shown when Claude asks for the answer, below.
+        if let Some(body) = tool_body(block, &self.cwd) {
+            self.emit(AgentEvent::Upsert { id, body });
         }
-        let (title, detail, diffs) = describe(name, input, &self.cwd);
-        self.emit(AgentEvent::Upsert {
-            id,
-            body: ItemBody::Tool {
-                tool: tool_kind(name),
-                title,
-                detail,
-                output: String::new(),
-                status: ToolStatus::Running,
-                diffs,
-            },
-        });
     }
 
-    /// A tool finished. `result` is Claude's structured account of what it
-    /// did; for an edit it holds the patch with the file's real line numbers,
-    /// which replaces the one guessed from the call.
+    /// A tool finished; `result` is Claude's structured account of what it
+    /// did.
     fn tool_result(&mut self, block: &Value, result: &Value) {
         let Some(id) = block["tool_use_id"].as_str() else {
             return;
         };
-        let applied = applied_patch(result, &self.cwd);
-        let text = match &block["content"] {
-            Value::String(text) => text.clone(),
-            Value::Array(parts) => parts
-                .iter()
-                .filter_map(|part| part["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        };
-        let failed = block["is_error"].as_bool().unwrap_or(false);
+        let outcome = Outcome::of(block, result, &self.cwd);
         self.emit(AgentEvent::Update {
             id: id.to_string(),
-            apply: Box::new(move |body| {
-                if let ItemBody::Tool {
-                    output,
-                    status,
-                    diffs,
-                    ..
-                } = body
-                {
-                    if let Some(applied) = applied {
-                        *diffs = vec![applied];
-                    }
-                    *output = clip_output(&text);
-                    *status = if failed {
-                        ToolStatus::Failed
-                    } else {
-                        ToolStatus::Done
-                    };
-                }
-            }),
+            apply: Box::new(move |body| outcome.settle(body)),
         });
     }
 
@@ -546,12 +585,114 @@ impl Adapter {
     }
 }
 
+/// What a prompt's message holds: its text, or, with attachments, the
+/// pictures and then a text that says where every file lies.
+async fn content(text: &str, attachments: &[Attachment]) -> Value {
+    if attachments.is_empty() {
+        return json!(text);
+    }
+    let shown = pictures(attachments).await;
+    let is_shown = |file: &Attachment| shown.iter().any(|picture| picture.path == file.path);
+    let text = with_files(text, attachments, is_shown);
+    let mut blocks: Vec<Value> = shown
+        .iter()
+        .map(|picture| {
+            let source =
+                json!({ "type": "base64", "media_type": picture.mime, "data": picture.data });
+            json!({ "type": "image", "source": source })
+        })
+        .collect();
+    blocks.push(json!({ "type": "text", "text": text }));
+    json!(blocks)
+}
+
+/// What a complete `tool_use` block is shown as: a tool card, the todo
+/// list as a plan, a finished plan as prose. `None` for a question, which
+/// has an item of its own.
+pub(super) fn tool_body(block: &Value, cwd: &Path) -> Option<ItemBody> {
+    let name = block["name"].as_str().unwrap_or("tool");
+    let input = &block["input"];
+    match name {
+        "TodoWrite" => {
+            let steps = plan_steps(&input["todos"], "content");
+            return Some(ItemBody::Plan { steps });
+        }
+        // The plan is Markdown; it reads best as a message.
+        "ExitPlanMode" => {
+            let text = input["plan"].as_str().unwrap_or("").to_string();
+            return Some(ItemBody::Agent { text, done: true });
+        }
+        "AskUserQuestion" => return None,
+        _ => {}
+    }
+    let (title, detail, diffs) = describe(name, input, cwd);
+    Some(ItemBody::Tool {
+        tool: tool_kind(name),
+        title,
+        detail,
+        output: String::new(),
+        status: ToolStatus::Running,
+        diffs,
+    })
+}
+
+/// How a tool call ended, from its `tool_result` block and Claude's
+/// structured account of what the tool did.
+pub(super) struct Outcome {
+    text: String,
+    failed: bool,
+    /// For an edit: the patch with the file's real line numbers, which
+    /// replaces the one guessed from the call.
+    applied: Option<FileDiff>,
+}
+
+impl Outcome {
+    pub(super) fn of(block: &Value, result: &Value, cwd: &Path) -> Self {
+        let text = match &block["content"] {
+            Value::String(text) => text.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        Self {
+            text: clip_output(&text),
+            failed: block["is_error"].as_bool().unwrap_or(false),
+            applied: applied_patch(result, cwd),
+        }
+    }
+
+    /// Closes the tool item the call is shown as.
+    pub(super) fn settle(self, body: &mut ItemBody) {
+        let ItemBody::Tool {
+            output,
+            status,
+            diffs,
+            ..
+        } = body
+        else {
+            return;
+        };
+        if let Some(applied) = self.applied {
+            *diffs = vec![applied];
+        }
+        *output = self.text;
+        *status = if self.failed {
+            ToolStatus::Failed
+        } else {
+            ToolStatus::Done
+        };
+    }
+}
+
 fn uncarded(name: &Value) -> bool {
     name.as_str().is_some_and(|name| UNCARDED.contains(&name))
 }
 
 /// The questions of an `AskUserQuestion` call.
-fn questions(input: &Value) -> Vec<Question> {
+pub(super) fn questions(input: &Value) -> Vec<Question> {
     let text = |value: &Value| value.as_str().unwrap_or("").to_string();
     input["questions"]
         .as_array()

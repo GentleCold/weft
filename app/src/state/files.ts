@@ -47,19 +47,27 @@ export function reloadFile(sessionId: string, path: string): void {
   load(sessionId, path, `${sessionId}\n${path}`);
 }
 
+/** Holds a file this device handed to the machine, as if it had been
+ *  fetched from there. */
+export function keepFile(sessionId: string, path: string, mime: string, blob: Blob): void {
+  const file = { path, mime, size: blob.size, blob, url: URL.createObjectURL(blob) };
+  put(`${sessionId}\n${path}`, { status: "ready", file });
+}
+
+function put(key: string, state: FileState): void {
+  const old = files.get(key);
+  if (old?.status === "ready" && old.file.url) URL.revokeObjectURL(old.file.url);
+  files.set(key, state);
+  setChanges((count) => count + 1);
+}
+
 function load(sessionId: string, path: string, key: string): void {
-  const put = (state: FileState) => {
-    const old = files.get(key);
-    if (old?.status === "ready" && old.file.url) URL.revokeObjectURL(old.file.url);
-    files.set(key, state);
-    setChanges((count) => count + 1);
-  };
-  put(LOADING);
+  put(key, LOADING);
   query(sessionId, { kind: "read_file", path }, "file")
     .then((reply) => {
       const blob = reply.data === null ? null : new Blob([fromBase64(reply.data)], { type: reply.mime });
       const url = blob && URL.createObjectURL(blob);
-      put({ status: "ready", file: { path: reply.path, mime: reply.mime, size: reply.size, blob, url } });
+      put(key, { status: "ready", file: { path: reply.path, mime: reply.mime, size: reply.size, blob, url } });
     })
-    .catch((error: Error) => put({ status: "failed", reason: error.message }));
+    .catch((error: Error) => put(key, { status: "failed", reason: error.message }));
 }

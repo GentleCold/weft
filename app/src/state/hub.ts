@@ -1,19 +1,35 @@
 // The control plane: this device's pairing and the hub's view of machines,
-// bots, sessions and the provider. The hub sends a full snapshot on connect
+// projects, bots, sessions and the provider. The hub sends a full snapshot on connect
 // and changes after it, so this store is always a copy of the hub's state.
+// The lists are kept on the device (lib/cache.ts), so the app starts with
+// what it last knew while the hub is still on its way.
 
-import { createStore } from "solid-js";
+import { createSignal, createStore, snapshot, untrack } from "solid-js";
 
+import { clearCache, pruneSessions, readLists, writeLists } from "../lib/cache";
 import { phone } from "../lib/device";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { byId, removeById, upsertById } from "../lib/list";
 import { dismiss, notify } from "../lib/notify";
 import { createRequests } from "../lib/requests";
 import { HUB_NODE, type Meeting, roomOf } from "../lib/tunnel";
-import type { Bot, BotInput, ClientToHub, HubToClient, Machine, ProviderView, Session } from "../proto";
+import type {
+  Bot,
+  BotInput,
+  ClientToHub,
+  HubToClient,
+  Machine,
+  PermissionMode,
+  Project,
+  ProjectInput,
+  ProviderView,
+  Session,
+} from "../proto";
 import { loadPairing, savePairing, type Pairing } from "./pairing";
+import { dropPending } from "./attachments";
+import { emptyOutbox } from "./outbox";
 import { atDevice, onPresence } from "./presence";
-import { closeAll, forget, type Target } from "./sessions";
+import { ask, closeAll, forget, type Target } from "./sessions";
 import { closePane, looking, select } from "./ui";
 
 interface HubState {
@@ -24,9 +40,13 @@ interface HubState {
   reason: string;
   /** The hub's version; "" until it has answered. */
   version: string;
-  /** True once the first snapshot has arrived. */
+  /** How long the hub takes to answer, in ms; null until it has. */
+  delay: number | null;
+  /** True once the lists are filled: by the first snapshot, or before it
+   *  with what the device kept. */
   loaded: boolean;
   machines: Machine[];
+  projects: Project[];
   bots: Bot[];
   sessions: Session[];
   provider: ProviderView;
@@ -42,8 +62,10 @@ function blank(pairing: Pairing | null): HubState {
     status: "offline",
     reason: "",
     version: "",
+    delay: null,
     loaded: false,
     machines: [],
+    projects: [],
     bots: [],
     sessions: [],
     provider: { base_url: "", key_set: false },
@@ -68,7 +90,7 @@ const requests = createRequests<HubToClient>();
 
 /** Pairs this device with a hub and connects to it. */
 export function pair(pairing: Pairing): void {
-  disconnect();
+  leave();
   savePairing(pairing);
   reset(pairing);
   connect(pairing);
@@ -76,15 +98,65 @@ export function pair(pairing: Pairing): void {
 
 /** Forgets the hub. */
 export function unpair(): void {
-  disconnect();
+  leave();
   savePairing(null);
   reset(null);
 }
 
-/** Connects to the hub this device was paired with earlier, if any. */
+/** Drops the connection to the hub and what the device kept of it. */
+function leave(): void {
+  disconnect();
+  window.clearTimeout(keepTimer);
+  emptyOutbox();
+  void clearCache();
+}
+
+/** Connects to the hub this device was paired with earlier, if any, and
+ *  shows what the device kept of it until the hub has answered. */
 export function resume(): void {
   const pairing = loadPairing();
-  if (pairing && !link) connect(pairing);
+  if (!pairing || link) return;
+  connect(pairing);
+  void readLists<Lists>().then((lists) => {
+    if (!lists || !link || untrack(() => hub.loaded)) return;
+    setHub((draft) => fill(draft, lists));
+  });
+}
+
+/** What a snapshot of the hub holds. */
+type Lists = Pick<HubState, "machines" | "projects" | "bots" | "sessions" | "provider" | "push">;
+
+function fill(draft: HubState, lists: Lists): void {
+  draft.machines = lists.machines;
+  draft.projects = lists.projects;
+  draft.bots = lists.bots;
+  draft.sessions = lists.sessions;
+  Object.assign(draft.provider, lists.provider);
+  draft.push = lists.push;
+  draft.loaded = true;
+}
+
+/** The lists are kept on the device this long after they changed. */
+const KEEP_DELAY = 1000;
+let keepTimer: number | undefined;
+
+function keepSoon(): void {
+  window.clearTimeout(keepTimer);
+  keepTimer = window.setTimeout(() => {
+    const { machines, projects, bots, sessions, provider, push } = snapshot(hub);
+    void writeLists({ machines, projects, bots, sessions, provider, push } satisfies Lists);
+  }, KEEP_DELAY);
+}
+
+/** Creates a project, or renames the one `project.id` names. A new one
+ *  starts with copies of the bots of the project `botsFrom`, if any. */
+export function saveProject(project: ProjectInput, botsFrom: string | null = null): void {
+  link?.send({ type: "save_project", project, bots_from: botsFrom });
+}
+
+/** Deletes a project with its bots and their sessions. */
+export function deleteProject(id: string): void {
+  link?.send({ type: "delete_project", id });
 }
 
 export function saveBot(bot: BotInput): void {
@@ -95,17 +167,11 @@ export function deleteBot(id: string): void {
   link?.send({ type: "delete_bot", id });
 }
 
-/** Creates a session in the bot's directory, or in `cwd`; with `worktree`,
- *  in a new git worktree on that branch. Resolves with the id of the new
- *  session; rejects with the reason there is none. */
-export function createSession(botId: string, where: { cwd?: string; worktree?: string | null } = {}): Promise<string> {
-  return sessionFrom((request_id) => ({
-    type: "create_session",
-    request_id,
-    bot_id: botId,
-    cwd: where.cwd || null,
-    worktree: where.worktree ?? null,
-  }));
+/** Creates a session in the directory of the bot's project; with
+ *  `worktree`, in a new git worktree on that branch. Resolves with the id of
+ *  the new session; rejects with the reason there is none. */
+export function createSession(botId: string, worktree: string | null = null): Promise<string> {
+  return sessionFrom((request_id) => ({ type: "create_session", request_id, bot_id: botId, worktree }));
 }
 
 /** Forks a session: a new one of the same bot that begins with a copy of
@@ -115,8 +181,46 @@ export function forkSession(id: string): Promise<string> {
   return sessionFrom((request_id) => ({ type: "fork_session", request_id, id }));
 }
 
+/** Opens a conversation the bot's CLI keeps by itself as a session of the
+ *  bot, which begins with a copy of it. Resolves with the id of the
+ *  session; rejects with the reason there is none. */
+export function importSession(botId: string, cliSession: string, title: string): Promise<string> {
+  return sessionFrom((request_id) => ({
+    type: "import_session",
+    request_id,
+    bot_id: botId,
+    cli_session: cliSession,
+    title,
+  }));
+}
+
+/** Changes a session here at once, where the hub is told: what the hub
+ *  says of the session afterwards is what counts, and it says the same
+ *  unless it never heard. */
+function change(id: string, fields: Partial<Session>, message: ClientToHub): void {
+  if (!link?.send(message)) return;
+  setHub((draft) => {
+    const session = byId(draft.sessions, id);
+    if (session) Object.assign(session, fields);
+  });
+}
+
 export function renameSession(id: string, title: string): void {
-  link?.send({ type: "rename_session", id, title });
+  change(id, { title }, { type: "rename_session", id, title });
+}
+
+/** What a bot or a session may do unasked, from the least to the most. */
+export const PERMISSIONS: PermissionMode[] = ["ask", "auto", "full"];
+
+/** Sets the model, the effort and the permission of a session's next
+ *  turns; `null` is its bot's. */
+export function tuneSession(id: string, tune: Pick<Session, "model" | "effort" | "permission">): void {
+  change(id, tune, { type: "tune_session", id, ...tune });
+}
+
+/** Pins or archives a session, or takes that back. */
+export function setSession(id: string, mark: { pinned?: boolean; archived?: boolean }): void {
+  change(id, mark, { type: "set_session", id, pinned: mark.pinned ?? null, archived: mark.archived ?? null });
 }
 
 export function deleteSession(id: string): void {
@@ -156,20 +260,42 @@ export async function newPairing(): Promise<{ code: string; qr: string[]; second
 export async function listModels(): Promise<string[]> {
   const reply = await request((request_id) => ({ type: "list_models", request_id }), "models");
   if (reply.error) throw new Error(reply.error);
+  setModels(reply.models);
   return reply.models;
 }
 
-/** The machine a bot runs on. */
+/** The provider's models as last read; empty until then. */
+export const [models, setModels] = createSignal<string[]>([]);
+let modelsAsked = false;
+
+/** Reads the provider's models once, for whoever only wants them at hand. */
+export function wantModels(): void {
+  if (modelsAsked || !untrack(() => hub.provider.key_set)) return;
+  modelsAsked = true;
+  listModels().catch(() => (modelsAsked = false));
+}
+
+/** The project a bot belongs to. */
+export function projectOf(bot: Bot | undefined): Project | undefined {
+  return byId(hub.projects, bot?.project_id);
+}
+
+/** The machine a bot runs on: its project's. */
 export function machineOf(bot: Bot | undefined): Machine | undefined {
-  return byId(hub.machines, bot?.machine_id);
+  return byId(hub.machines, projectOf(bot)?.machine_id);
+}
+
+/** Where a machine listens, once this device is paired. */
+export function targetOfMachine(machineId: string): Target | undefined {
+  if (!hub.pairing) return undefined;
+  return { machineId, meeting: meetingOf(hub.pairing, machineId) };
 }
 
 /** Where a session's content lives, once the hub's state is known. */
 export function targetOf(sessionId: string): Target | undefined {
   const session = byId(hub.sessions, sessionId);
   const machine = machineOf(byId(hub.bots, session?.bot_id));
-  if (!machine || !hub.pairing) return undefined;
-  return { machineId: machine.id, meeting: meetingOf(hub.pairing, machine.id) };
+  return machine && targetOfMachine(machine.id);
 }
 
 /** Where a node of the hub this device is paired with listens. */
@@ -188,8 +314,13 @@ function connect(pairing: Pairing): void {
         draft.status = status;
         draft.reason = note.reason ?? "";
         if (status === "online") draft.version = note.version ?? "";
+        else draft.delay = null;
       });
     },
+    onDelay: (ms) =>
+      setHub((draft) => {
+        draft.delay = ms;
+      }),
   });
 }
 
@@ -232,19 +363,33 @@ function reportPresence(): void {
 }
 onPresence(reportPresence);
 
+/** A notice waits this long for the words of its session. */
+const EXCERPT_WAIT = 2500;
+
 /** Shows the hub's notice about a session, unless the user is looking at
- *  the session, or this is a phone and the push already carries it. */
-function announce(message: Extract<HubToClient, { type: "notify" }>): void {
+ *  the session, or this is a phone and the push already carries it. The
+ *  hub knows that a session wants a look and not what it says: the notice
+ *  quotes the session where its machine answers in time. */
+async function announce(message: Extract<HubToClient, { type: "notify" }>): Promise<void> {
   const id = message.session_id;
   if (looking(id) || (message.pushed && phone)) return;
-  void notify({ tag: id, title: message.title, body: message.text, onClick: () => select(id) });
+  const target = targetOf(id);
+  const said = await Promise.race([
+    target ? ask(target, { kind: "excerpt", session_id: id }, "excerpt").then((reply) => reply.text) : "",
+    new Promise<string>((resolve) => window.setTimeout(() => resolve(""), EXCERPT_WAIT)),
+  ]).catch(() => "");
+  // Read in the meantime, here or on another device: nothing to say.
+  if (looking(id) || byId(hub.sessions, id)?.unread === false) return;
+  void notify({ tag: id, title: message.title, body: said || message.text, onClick: () => select(id) });
 }
 
 function receive(message: HubToClient): void {
   if ("request_id" in message) return requests.settle(message.request_id, message);
-  if (message.type === "notify") return announce(message);
+  if (message.type === "notify") return void announce(message);
+  if (message.type !== "release") keepSoon();
   if (message.type === "session_deleted") {
     forget(message.id);
+    dropPending(message.id);
     dismiss(message.id);
     closePane(message.id);
   }
@@ -252,16 +397,21 @@ function receive(message: HubToClient): void {
   if (message.type === "session_changed" && !message.session.unread) dismiss(message.session.id);
   setHub((draft) => {
     switch (message.type) {
-      case "snapshot":
-        draft.machines = message.machines;
-        draft.bots = message.bots;
-        draft.sessions = message.sessions;
-        Object.assign(draft.provider, message.provider);
-        draft.push = message.push;
-        draft.loaded = true;
+      case "snapshot": {
+        fill(draft, message);
+        // Sessions deleted while this device was away are not kept either.
+        const listed = new Set(message.sessions.map((session) => session.id));
+        void pruneSessions((id) => listed.has(id));
         break;
+      }
       case "machine_changed":
         upsertById(draft.machines, message.machine);
+        break;
+      case "project_changed":
+        upsertById(draft.projects, message.project);
+        break;
+      case "project_deleted":
+        removeById(draft.projects, message.id);
         break;
       case "bot_changed":
         upsertById(draft.bots, message.bot);

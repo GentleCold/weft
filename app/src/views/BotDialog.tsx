@@ -1,17 +1,15 @@
 // Create or edit a bot.
 
-import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createSignal, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { byId } from "../lib/list";
-import type { Bot, Cli, PermissionMode } from "../proto";
-import { deleteBot, hub, listModels, saveBot } from "../state/hub";
+import { EFFORTS, type Bot, type Cli, type Effort, type PermissionMode } from "../proto";
+import { deleteBot, hub, listModels, PERMISSIONS, saveBot } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
-import { Combo, Select } from "./pick";
+import { Combo } from "./pick";
 import { Button, Dialog, Field, Icon, Segmented } from "./ui";
-
-const MODES: PermissionMode[] = ["ask", "auto", "full"];
 
 /** `KEY=VALUE` lines to a map; lines without `=` are ignored. */
 function parseEnv(text: string): Record<string, string> {
@@ -29,47 +27,40 @@ function formatEnv(env: Record<string, string>): string {
     .join("\n");
 }
 
-export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.Element {
-  // The form starts from the bot as it is now, or from the first machine
-  // that is online, and does not follow later changes.
+export function BotDialog(props: { bot: Bot | null; projectId: string; onClose: () => void }): JSX.Element {
+  // The form starts from the bot as it is now and does not follow later
+  // changes. A bot works on its project's machine.
   const start = untrack(() => {
     const bot = props.bot;
-    const machine = hub.machines.find((entry) => entry.online) ?? hub.machines[0];
+    const clis = byId(hub.machines, byId(hub.projects, props.projectId)?.machine_id)?.clis ?? [];
     return {
       id: bot?.id ?? null,
+      projectId: props.projectId,
       name: bot?.name ?? "",
-      machineId: bot?.machine_id ?? machine?.id ?? "",
-      cli: bot?.cli ?? machine?.clis[0] ?? ("claude" as Cli),
-      cwd: bot?.cwd ?? "~",
+      clis: bot ? [bot.cli] : clis,
+      cli: bot?.cli ?? clis[0] ?? ("claude" as Cli),
       model: bot?.model ?? "",
+      effort: bot?.effort ?? ("auto" as const),
       // Unattended by default: a session should not stall on a prompt nobody sees.
       permission: bot?.permission ?? ("full" as PermissionMode),
       env: formatEnv(bot?.env ?? {}),
-      // The hub picks one for a new bot.
-      avatar: bot?.avatar ?? null,
       modelsKnown: hub.provider.key_set,
     };
   });
   const editing = start.id !== null;
 
   const [name, setName] = createSignal(start.name);
-  const [machineId, setMachineId] = createSignal(start.machineId);
   const [cli, setCli] = createSignal(start.cli);
-  const [cwd, setCwd] = createSignal(start.cwd);
   const [model, setModel] = createSignal(start.model);
+  const [effort, setEffort] = createSignal<Effort | "auto">(start.effort);
+  // The levels the CLI takes; none when it has no such setting.
+  const efforts = () => EFFORTS[cli()];
   const [permission, setPermission] = createSignal(start.permission);
   const [env, setEnv] = createSignal(start.env);
   // Few bots need variables of their own: the field shows once asked for.
   const [envOpen, setEnvOpen] = createSignal(start.env !== "");
   const [models, setModels] = createSignal<string[]>([]);
   const [modelsProblem, setModelsProblem] = createSignal("");
-
-  const machine = createMemo(() => byId(hub.machines, machineId()));
-  const chooseMachine = (id: string) => {
-    setMachineId(id);
-    const clis = byId(hub.machines, id)?.clis ?? [];
-    if (!clis.includes(cli()) && clis[0]) setCli(clis[0]);
-  };
 
   onSettled(() => {
     if (!start.modelsKnown) return;
@@ -82,14 +73,13 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
     event.preventDefault();
     saveBot({
       id: start.id,
-      name: name().trim(),
-      machine_id: machineId(),
+      name: name().trim() || t.cli[cli()],
+      project_id: start.projectId,
       cli: cli(),
-      cwd: cwd().trim(),
       model: model().trim() || null,
+      effort: efforts().find((level) => level === effort()) ?? null,
       permission: permission(),
       env: parseEnv(env()),
-      avatar: start.avatar,
     });
     props.onClose();
   };
@@ -102,39 +92,16 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
   return (
     <Dialog title={editing ? t.bot.edit : t.bot.create} onClose={props.onClose}>
       <form class="form" onSubmit={submit}>
-        <Field label={t.bot.name}>
-          <input value={name()} onInput={(event) => setName(event.currentTarget.value)} required />
-        </Field>
-        <Field label={t.bot.machine} hint={editing ? t.bot.fixedHint : undefined}>
-          <Select
-            value={machineId()}
-            options={hub.machines.map((entry) => ({
-              value: entry.id,
-              label: entry.name,
-              note: entry.online ? entry.os : t.settings.offline,
-            }))}
-            onChange={chooseMachine}
-            disabled={editing}
-            placeholder={t.settings.noMachines}
-          />
-        </Field>
-        <Field label={t.bot.cli}>
+        <Field label={t.bot.cli} hint={editing ? t.bot.fixedHint : undefined}>
           <Segmented
             value={cli()}
-            options={(machine()?.clis ?? [cli()]).map((value) => ({ value, label: t.cli[value] }))}
+            options={start.clis.map((value) => ({ value, label: t.cli[value] }))}
             onChange={setCli}
             disabled={editing}
           />
         </Field>
-        <Field label={t.bot.cwd} hint={t.bot.cwdHint}>
-          <input
-            class="mono"
-            value={cwd()}
-            onInput={(event) => setCwd(event.currentTarget.value)}
-            autocapitalize="off"
-            spellcheck={false}
-            required
-          />
+        <Field label={t.bot.name}>
+          <input value={name()} placeholder={t.cli[cli()]} onInput={(event) => setName(event.currentTarget.value)} />
         </Field>
         <Field
           label={t.bot.model}
@@ -142,10 +109,19 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
         >
           <Combo value={model()} choices={models().map((id) => ({ value: id, label: id }))} onInput={setModel} mono />
         </Field>
+        <Show when={efforts().length > 0}>
+          <Field label={t.bot.effort} hint={t.bot.effortHint}>
+            <Segmented
+              value={effort()}
+              options={(["auto", ...efforts()] as const).map((value) => ({ value, label: t.effort[value] }))}
+              onChange={setEffort}
+            />
+          </Field>
+        </Show>
         <Field label={t.bot.permission} hint={t.permission[permission()].hint}>
           <Segmented
             value={permission()}
-            options={MODES.map((value) => ({ value, label: t.permission[value].label }))}
+            options={PERMISSIONS.map((value) => ({ value, label: t.permission[value].label }))}
             onChange={setPermission}
           />
         </Field>
@@ -176,7 +152,7 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
           </Show>
           <span class="grow" />
           <Button onClick={props.onClose}>{t.common.cancel}</Button>
-          <Button kind="primary" type="submit" disabled={!machineId()}>
+          <Button kind="primary" type="submit" disabled={start.clis.length === 0}>
             {t.bot.save}
           </Button>
         </footer>

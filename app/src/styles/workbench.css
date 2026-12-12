@@ -1,16 +1,33 @@
-/* The workbench: the sidebar and the panes beside it. */
+/* The workbench: the list, the sessions, the viewer and the panel, each in
+   a column of its own. state/ui.ts gives the widths of the last two: 0 for
+   one that is not there. */
 
 .workbench {
   display: grid;
-  grid-template-columns: 332px minmax(0, 1fr);
+  grid-template-columns: 332px minmax(0, 1fr) var(--dock, 0px) var(--panel, 0px);
+  grid-template-rows: minmax(0, 1fr);
   height: 100dvh;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
-.workbench.with-panel {
-  grid-template-columns: 332px minmax(0, 1fr) minmax(300px, 26vw);
+.workbench > .side {
+  grid-area: 1 / 1;
 }
-/* The sessions that are open, side by side. state/ui.ts knows the widths
-   above: it shows as many panes as fit. */
+.workbench > .panes {
+  grid-area: 1 / 2;
+}
+.workbench > .dock {
+  grid-area: 1 / 3;
+}
+/* Without a column of its own the viewer lies over the sessions. */
+.workbench > .dock.over {
+  grid-area: 1 / 2;
+  z-index: 5;
+}
+.workbench > .panel {
+  grid-area: 1 / 4;
+}
+/* The sessions that are open, side by side: state/ui.ts shows as many
+   panes as fit. */
 .panes {
   display: flex;
   min-width: 0;
@@ -69,19 +86,6 @@
 }
 .only-narrow {
   display: none;
-}
-.banner {
-  position: fixed;
-  top: calc(8px + env(safe-area-inset-top));
-  left: 50%;
-  z-index: 10;
-  transform: translateX(-50%);
-  padding: 3px 14px;
-  border: var(--line);
-  background: var(--yellow);
-  font-size: 13px;
-  font-weight: 700;
-  white-space: nowrap;
 }
 .hint {
   display: flex;

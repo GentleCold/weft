@@ -85,13 +85,29 @@ pub struct Question {
     pub multi: bool,
 }
 
+/// A file the user sent along with a message. The daemon keeps it on the
+/// session's machine, for the agent to read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Attachment {
+    /// The file's name on the device it came from.
+    pub name: String,
+    pub mime: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Where the daemon keeps it: an absolute path on the session's machine.
+    pub path: String,
+}
+
 /// What a session is made of. A session is an ordered list of items; an item
 /// changes in place while the agent streams into it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ItemBody {
     User {
+        /// May be empty when the message is its attachments.
         text: String,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
     },
     /// Agent prose, as Markdown.
     Agent {
@@ -144,13 +160,31 @@ pub struct Item {
     /// that has seen `seq` N needs exactly the items with `seq > N`.
     #[ts(type = "number")]
     pub seq: u64,
+    /// When the item began, in milliseconds since the Unix epoch; 0 when
+    /// that was not kept.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub at: u64,
+    /// The tool call the item was made inside, by that call's item id:
+    /// what a sub-agent said and did. Such an item is shown inside the
+    /// call, not in the line of the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent: Option<String>,
     pub body: ItemBody,
 }
 
+/// What the session's last turn cost, as far as its CLI says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Usage {
+    /// The tokens the model last read: how long the conversation is.
     #[ts(type = "number")]
     pub input: u64,
+    /// How many of `input` the provider had kept from an earlier request.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub cached: u64,
+    /// The tokens the model wrote in the turn.
     #[ts(type = "number")]
     pub output: u64,
 }

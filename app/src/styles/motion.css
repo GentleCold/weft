@@ -41,14 +41,38 @@
   .send:not(:disabled):active {
     transform: scale(0.92);
   }
-  .panel {
+  .panel,
+  .dock {
     animation: slide-in 0.18s ease-out;
+  }
+  /* A viewer that lies over the sessions comes up as a dialog does. */
+  .dock.over {
+    animation: rise 0.16s ease-out;
+  }
+  .dock-tab {
+    animation: fade 0.14s ease-out;
+    transition:
+      background-color 0.1s ease,
+      color 0.1s ease;
+  }
+  .dock-view {
+    animation: fade 0.1s ease-out;
+  }
+  .latest {
+    animation: fade 0.16s ease-out;
+  }
+  .found-row,
+  .found-line {
+    transition: background-color 0.1s ease;
   }
   .turn-card {
     animation: fade 0.1s ease-out;
   }
   .fold-head > .icon:first-child,
-  .steps-head > .icon {
+  .steps-head > .icon,
+  .project-fold > .icon:first-child,
+  .row-shelf > .icon,
+  .tree-row > .icon {
     transition: transform 0.12s ease;
   }
   .fold-body {
@@ -69,6 +93,9 @@
   }
   .composer-box {
     transition: box-shadow 0.1s ease;
+  }
+  .attachment.waiting::after {
+    animation: shimmer 1.2s linear infinite;
   }
 }
 @keyframes arrive {

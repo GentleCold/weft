@@ -1,16 +1,18 @@
 // What is on screen: the sessions side by side, the part a narrow window
-// shows, and the open dialog.
+// shows, what the viewer has open, and the open dialog.
 
 import { createSignal } from "solid-js";
 
-import type { Bot, FileDiff, Query } from "../proto";
+import type { Bot, FileDiff, Project, Query } from "../proto";
 import { present } from "./presence";
 
 /** A narrow window shows one part at a time. */
 export const [pane, setPane] = createSignal<"list" | "chat" | "panel">("list");
 
 const narrowWindow = window.matchMedia("(max-width: 760px)");
-const [narrow, setNarrow] = createSignal(narrowWindow.matches);
+const [narrowNow, setNarrow] = createSignal(narrowWindow.matches);
+/** Whether the window is narrow: a phone, or a window made small. */
+export const narrow = narrowNow;
 narrowWindow.addEventListener("change", () => setNarrow(narrowWindow.matches));
 
 const [width, setWidth] = createSignal(window.innerWidth);
@@ -61,16 +63,35 @@ export const selected = (): string | null => layout().panes[layout().focus] ?? n
 /** How many panes there are, on screen or not. */
 export const paneCount = (): number => layout().panes.length;
 
-// The widths the workbench gives the list and the panel in workbench.css, and the
-// least a pane is of use at.
+// The width of the list in workbench.css, and the least a pane, the panel
+// and the viewer are of use at.
 const LIST_WIDTH = 332;
-const panelWidth = () => Math.max(300, 0.26 * width());
+const PANEL_MIN = 300;
+const DOCK_MIN = 420;
 export const PANE_MIN = 380;
+
+/** Whether the viewer has a place beside the panes. Where it has none it
+ *  lies over them. */
+function docks(withPanel: boolean): boolean {
+  return !narrow() && width() - LIST_WIDTH - (withPanel ? PANEL_MIN : 0) >= PANE_MIN + DOCK_MIN;
+}
+
+/** The widths the panel and the viewer take beside the panes, 0 for what
+ *  is not there. The panel gives way to the viewer, down to its least. */
+function beside(withPanel: boolean): { panel: number; dock: number } {
+  const rest = width() - LIST_WIDTH;
+  const wanted = withPanel ? Math.max(PANEL_MIN, 0.26 * width()) : 0;
+  if (!viewing() || !docks(withPanel)) return { panel: wanted, dock: 0 };
+  const panel = withPanel ? Math.max(PANEL_MIN, Math.min(wanted, rest - PANE_MIN - DOCK_MIN)) : 0;
+  const dock = Math.max(DOCK_MIN, Math.min(dockShare() * (rest - panel), rest - panel - PANE_MIN));
+  return { panel, dock };
+}
 
 /** How many panes the window has room for. */
 function room(withPanel: boolean): number {
   if (narrow()) return 1;
-  return Math.max(1, Math.floor((width() - LIST_WIDTH - (withPanel ? panelWidth() : 0)) / PANE_MIN));
+  const taken = beside(withPanel);
+  return Math.max(1, Math.floor((width() - LIST_WIDTH - taken.panel - taken.dock) / PANE_MIN));
 }
 
 /** Where the panes on screen start and end among all of them: as many as
@@ -161,7 +182,7 @@ export function focusPane(sessionId: string | null): void {
 
 const PANEL_KEY = "weft.panel";
 
-export const PANEL_TABS = ["changes", "files", "tree", "git", "extensions"] as const;
+export const PANEL_TABS = ["changes", "files", "tree", "git", "extensions", "memory"] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 
 /** The tab of the side panel about the session the user is in, or null while it is shut. */
@@ -176,23 +197,143 @@ export function showPanel(tab: PanelTab | null): void {
   setPane(tab ? "panel" : "chat");
 }
 
-/** What the viewer shows over the workbench: a file from a session's
- *  machine, diffs already in hand, or diffs git is asked for. */
+/** Something the viewer has open: a file from a session's machine (under
+ *  `name`, where it is kept under another; at `line`, where one was asked
+ *  for), diffs already in hand, or diffs git is asked for. */
 export type Viewing =
-  | { kind: "file"; sessionId: string; path: string }
+  | { kind: "file"; sessionId: string; path: string; name?: string; line?: number }
   | { kind: "diff"; title: string; diffs: FileDiff[] }
   | { kind: "git"; sessionId: string; title: string; query: Query };
 
-export const [viewing, setViewing] = createSignal<Viewing | null>(null);
+/** The viewer keeps this many open; the one opened first makes room. */
+const MOST_OPEN = 12;
+
+/** What the viewer has open, in the order it was opened, and the one that
+ *  shows. As they are; the signals follow them. */
+let open: Viewing[] = [];
+let current: Viewing | null = null;
+const [openedNow, setOpened] = createSignal<Viewing[]>([]);
+const [viewingNow, setViewingNow] = createSignal<Viewing | null>(null);
+
+export const opened = openedNow;
+/** What the viewer shows, or null while nothing is open. */
+export const viewing = viewingNow;
+
+function show(list: Viewing[], shown: Viewing | null): void {
+  open = list;
+  current = shown;
+  setOpened(list);
+  setViewingNow(shown);
+}
+
+/** Two of these are the same thing to look at. */
+function same(a: Viewing, b: Viewing): boolean {
+  if (a.kind === "file") return b.kind === "file" && a.sessionId === b.sessionId && a.path === b.path;
+  if (a.kind === "diff") return b.kind === "diff" && a.title === b.title;
+  return b.kind === "git" && a.sessionId === b.sessionId && a.title === b.title;
+}
+
+/** Shows something in the viewer. What is open already shows where it was
+ *  left, unless it is asked for anew: a file at a line, diffs that changed. */
+export function view(next: Viewing): void {
+  const had = open.find((one) => same(one, next));
+  if (!had) return show([...open.slice(open.length < MOST_OPEN ? 0 : 1), next], next);
+  const changed = "diffs" in next && "diffs" in had && next.diffs !== had.diffs;
+  const anew = next.kind === "file" ? next.line !== undefined : changed;
+  if (anew) show(open.map((one) => (one === had ? next : one)), next);
+  else show(open, had);
+}
+
+/** Shows one of what the viewer has open. */
+export function showView(one: Viewing): void {
+  show(open, one);
+}
+
+/** Shuts one of what the viewer has open; its neighbour shows instead. */
+export function closeView(one: Viewing): void {
+  const at = open.indexOf(one);
+  if (at < 0) return;
+  const rest = open.filter((each) => each !== one);
+  show(rest, current === one ? (rest[Math.min(at, rest.length - 1)] ?? null) : current);
+}
+
+/** Shuts the viewer. */
+export function closeViews(): void {
+  show([], null);
+}
+
+const DOCK_KEY = "weft.dock";
+
+/** The part of the room between the list and the panel the viewer takes. */
+const [dockShare, setDockShare] = createSignal(Number(localStorage.getItem(DOCK_KEY)) || 0.5);
+
+/** Gives the viewer `part` of that room; `keep` once the line is let go. */
+export function resizeDock(part: number, keep: boolean): void {
+  const share = Math.min(Math.max(part, 0.1), 0.9);
+  setDockShare(share);
+  if (keep) localStorage.setItem(DOCK_KEY, String(share));
+}
+
+/** Whether the viewer stands beside the panes; else it lies over them. */
+export const docked = (): boolean => docks(panel() !== null);
+
+/** The widths of the viewer and the panel beside the panes, in px. */
+export const sideWidths = (): { panel: number; dock: number } => beside(panel() !== null);
+
+/** A picture or a diagram, looked at closely over everything else. */
+export type Zoomed = { kind: "image"; url: string; label: string } | { kind: "drawing"; svg: string };
+
+export const [zoomed, setZoomed] = createSignal<Zoomed | null>(null);
+
+const FOLDED_KEY = "weft.folded";
+
+function keptFolded(): string[] {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "");
+    if (Array.isArray(kept)) return kept.filter((id) => typeof id === "string");
+  } catch {
+    // Nothing kept, or not in this form.
+  }
+  return [];
+}
+
+/** The projects whose bots the list on this device hides. */
+let foldedNow = keptFolded();
+const [folded, setFolded] = createSignal(foldedNow);
+
+export const isFolded = (projectId: string): boolean => folded().includes(projectId);
+
+/** Hides a project's bots in the list, or shows them again. */
+export function fold(projectId: string): void {
+  foldedNow = foldedNow.includes(projectId)
+    ? foldedNow.filter((id) => id !== projectId)
+    : [...foldedNow, projectId];
+  setFolded(foldedNow);
+  localStorage.setItem(FOLDED_KEY, JSON.stringify(foldedNow));
+}
 
 export type Dialog =
   | { kind: "settings" }
-  | { kind: "bot"; bot: Bot | null }
-  /** A new session of `bot`, somewhere chosen. */
+  | { kind: "project"; project: Project | null }
+  /** A bot of the project `projectId`: `bot`, or a new one. */
+  | { kind: "bot"; bot: Bot | null; projectId: string }
+  /** A new session of `bot` in a worktree of its own. */
   | { kind: "session"; bot: Bot }
+  | { kind: "local"; bot: Bot }
+  | { kind: "search" }
   | null;
 
 export const [dialog, setDialog] = createSignal<Dialog>(null);
+
+/** A message the user asked to be taken to. The pane of its session
+ *  scrolls to it, marks it for a moment and clears this. */
+export const [sought, setSought] = createSignal<{ sessionId: string; itemId: string } | null>(null);
+
+/** Shows a session at one of its messages. */
+export function seek(sessionId: string, itemId: string): void {
+  select(sessionId);
+  setSought({ sessionId, itemId });
+}
 
 /** A question that waits for a yes or a no before something is undone for good. */
 export interface Asking {

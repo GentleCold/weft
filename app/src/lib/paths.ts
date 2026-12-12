@@ -5,9 +5,17 @@
 export function localPath(href: string): string | null {
   if (!href || href.startsWith("#")) return null;
   if (href.startsWith("file://")) return decode(href.slice("file://".length));
-  // A drive letter is a Windows path; any other scheme is not a file.
-  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) return null;
+  // A drive letter is a Windows path, and a number after the colon the line
+  // of a file (`main.rs:12`); any other scheme is not a file.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href) && !/^[^:]+:\d+(:\d+)?$/.test(href)) return null;
   return decode(href);
+}
+
+/** A path as an agent names a place in a file, `src/main.rs:12` or
+ *  `src/main.rs#L12`, taken apart: the file and the line, if one is named. */
+export function placeOf(path: string): { path: string; line?: number } {
+  const place = /^(.+?)(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(path);
+  return place ? { path: place[1], line: Number(place[2] ?? place[3]) } : { path };
 }
 
 /** The last part of a path. */

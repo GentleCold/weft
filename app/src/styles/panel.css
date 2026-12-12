@@ -76,6 +76,10 @@
 .tree-row.open > .icon {
   transform: rotate(90deg);
 }
+/* The file the viewer shows. */
+.tree-row.on {
+  background: var(--hl);
+}
 /* A file stands under the folders' marks, not under their chevrons. */
 .tree-gap {
   width: 14px;
@@ -144,6 +148,17 @@
   height: 100%;
   object-fit: cover;
 }
+/* Looks for a row by what it says: the field of a search, at the panel's size. */
+.search-field.panel-filter {
+  gap: 8px;
+  margin-top: -6px;
+  padding: 0 10px;
+  border-bottom: var(--line);
+}
+.search-field.panel-filter > input {
+  padding: 7px 0;
+  font-size: 13.5px;
+}
 .extensions li {
   padding: 6px 10px;
   border-bottom: 1px solid var(--soft);
@@ -156,12 +171,30 @@
   align-items: center;
   gap: 8px;
 }
-.extension-head strong {
+.extension-head > strong,
+.extension-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A name that opens what the extension says of itself. */
+.extension-name {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--soft);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+@media (hover: hover) {
+  .extension-name:hover {
+    text-decoration-color: var(--ink);
+  }
 }
 .extension-source {
   max-width: 45%;

@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{Bot, BotInput, Cli, Machine, Provider, ProviderView, Session, SessionState};
+use crate::{
+    Bot, BotInput, Cli, Effort, Machine, PermissionMode, Project, ProjectInput, Provider,
+    ProviderView, Session, SessionState,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -24,20 +27,30 @@ pub enum ClientToHub {
     NewPairing {
         request_id: String,
     },
+    /// Creates a project or renames one. `bots_from` names a project whose
+    /// bots a new project starts with, as copies.
+    SaveProject {
+        project: ProjectInput,
+        bots_from: Option<String>,
+    },
+    /// Deletes a project with its bots and their sessions.
+    DeleteProject {
+        id: String,
+    },
     SaveBot {
         bot: BotInput,
     },
     DeleteBot {
         id: String,
     },
-    /// Answered with `SessionCreated` carrying the same `request_id`.
-    /// `cwd: None` is the bot's directory. `worktree` names a branch: the
-    /// machine checks it out in a new git worktree of the repository `cwd`
-    /// is in, creating the branch if needed, and the session works there.
+    /// Answered with `SessionCreated` carrying the same `request_id`. The
+    /// session works in its project's directory. `worktree` names a branch:
+    /// the machine checks it out in a new git worktree of the repository
+    /// that directory is in, creating the branch if needed, and the session
+    /// works there.
     CreateSession {
         request_id: String,
         bot_id: String,
-        cwd: Option<String>,
         worktree: Option<String>,
     },
     /// Makes a new session of the same bot, in the same directory, that
@@ -48,12 +61,38 @@ pub enum ClientToHub {
         request_id: String,
         id: String,
     },
+    /// Makes a new session of bot `bot_id` that goes on with `cli_session`,
+    /// a conversation the bot's CLI keeps on the machine by itself (see
+    /// `MachineQuery::CliSessions`), under `title`. Answered with
+    /// `SessionCreated` carrying the same `request_id`.
+    ImportSession {
+        request_id: String,
+        bot_id: String,
+        cli_session: String,
+        title: String,
+    },
     RenameSession {
         id: String,
         title: String,
     },
     DeleteSession {
         id: String,
+    },
+    /// Pins or archives a session, or takes that back. `None` leaves the
+    /// mark as it is.
+    SetSession {
+        id: String,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+    },
+    /// Sets the model, the effort and the permission of a session's next
+    /// turns; `None` is its bot's.
+    TuneSession {
+        id: String,
+        model: Option<String>,
+        effort: Option<Effort>,
+        #[serde(default)]
+        permission: Option<PermissionMode>,
     },
     MarkRead {
         id: String,
@@ -104,6 +143,7 @@ pub enum HubToClient {
     /// Full state, sent once after `Welcome`. Changes follow as they happen.
     Snapshot {
         machines: Vec<Machine>,
+        projects: Vec<Project>,
         bots: Vec<Bot>,
         sessions: Vec<Session>,
         provider: ProviderView,
@@ -112,6 +152,12 @@ pub enum HubToClient {
     },
     MachineChanged {
         machine: Machine,
+    },
+    ProjectChanged {
+        project: Project,
+    },
+    ProjectDeleted {
+        id: String,
     },
     BotChanged {
         bot: Bot,
@@ -205,7 +251,8 @@ pub enum DaemonToHub {
         cwd: Option<String>,
         error: Option<String>,
     },
-    /// The answer to `CopySession`: `error` says why there is no copy.
+    /// The answer to `CopySession` and to `ImportSession`: `error` says why
+    /// there is no copy.
     SessionCopied {
         request_id: String,
         error: Option<String>,
@@ -218,6 +265,11 @@ pub struct SessionSpec {
     pub id: String,
     pub bot_id: String,
     pub cwd: String,
+    /// See `Session::model`, `Session::effort` and `Session::permission`.
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    #[serde(default)]
+    pub permission: Option<PermissionMode>,
     /// See `Session::worktree`. The machine removes the worktree when the
     /// session is deleted and nothing uncommitted is left in it.
     pub worktree: Option<String>,
@@ -253,5 +305,17 @@ pub enum HubToDaemon {
         request_id: String,
         source: String,
         target: String,
+    },
+    /// Store what the CLI of bot `bot_id` keeps of its own conversation
+    /// `cli_session`, begun in `cwd`, as the session `target`, which the
+    /// hub lists once it is stored. Answered with `SessionCopied` carrying
+    /// the same `request_id`.
+    ImportSession {
+        request_id: String,
+        bot_id: String,
+        cwd: String,
+        cli_session: String,
+        target: String,
+        title: String,
     },
 }

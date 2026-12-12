@@ -27,7 +27,11 @@ What does not work yet, and what has not been tested.
   survives: its items are stored, and the next prompt resumes the CLI's own
   session.
 - Antigravity (ACP) has no questions, no side questions, no forks and no
-  going back, and is not told how to hand over files.
+  going back, no thinking effort to set, and is not told how to hand over
+  files. It reports the length of the conversation, not cached or written
+  tokens.
+- The share of cached tokens is what the provider reports; one that reports
+  none shows none.
 - A session cannot be forked in the middle of a turn, or while its machine
   is offline. A fork of a session whose turns all ran on an earlier version
   copies the CLI's conversation as it stands when the fork gets its first
@@ -37,10 +41,42 @@ What does not work yet, and what has not been tested.
   version, which kept no record of where the conversation stood.
 - Only the phone app scans a QR code; a desktop takes the code as text.
 - A phone shows one pane.
-- You cannot attach images or files to a message yet.
+- Going back to before a message returns its text to the message box, not
+  its attachments.
 - Deleting a session while its machine's daemon is not running leaves the
   session's worktree on disk.
-- A file larger than 8 MiB is not transferred to the client.
+- A file larger than 20 MiB is not transferred, to the client or from it.
+- The search of messages covers what you and the agents wrote, not what
+  tools printed, and only the machines that are online. It names the 100
+  newest messages, the search of code 200 lines.
+- The CLI's own sessions are listed for the project's directory as the
+  CLI names it, the 100 newest; Antigravity's are not read. A session
+  opened from one shows the text of the messages, not the pictures sent
+  with them, and what a sub-agent did only as the call that started it.
+  What is said in the terminal after it was opened reaches the agent but
+  not the session's list: delete the session and open the conversation
+  again to read it anew.
+  Whether the CLI can go on from a conversation begun under another
+  provider is up to that provider.
+- What a sub-agent does is shown for Claude Code. A sub-agent of Codex or
+  Antigravity shows as the one call that started it.
+- The memory tab lists the files a CLI reads by where they are kept, not
+  by asking the CLI which of them it loaded. Antigravity's are listed by
+  the names it is known to look for.
+- Of the commands written for a CLI, Claude Code's are listed and offered
+  in the message box. Codex's saved prompts are not: its terminal expands
+  them, and Weft does not talk to Codex through its terminal.
+- A message that waits for its machine goes out while its session is on
+  screen, or the next time it is opened: the app does not go through
+  sessions on its own to send what waits in them.
+- What a device keeps of its sessions has no encryption of its own beyond
+  what the system gives the app's storage, and the search does not look in
+  it while a machine is out of reach.
+- The browser's own page search does not find text in the turns of a long
+  session that are not on the page. The search (Ctrl K) does.
+- How scrolling up a long session feels under a finger, with the page
+  added to while it moves, has only been run in a desktop browser at a
+  phone's screen size.
 - The Android app keeps no connection once the system freezes it, so on a
   phone the push address is what tells you about a session. Only ntfy's
   format is supported.

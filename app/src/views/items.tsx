@@ -4,14 +4,16 @@ import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import type { FileChange } from "../lib/changes";
-import { parseDiff } from "../lib/diff";
+import { diffCounts } from "../lib/diff";
 import { sourceHtml } from "../lib/source";
-import type { Run } from "../lib/steps";
-import type { ItemBody } from "../proto";
+import { briefOf, type Run } from "../lib/steps";
+import type { Attachment, ItemBody } from "../proto";
 import { answer, answerQuestion, type Body, type ViewItem } from "../state/sessions";
-import { setViewing } from "../state/ui";
+import { view } from "../state/ui";
+import { clockTime } from "../lib/format";
 import { t } from "../strings";
 import { Permission, Questions } from "./asking";
+import { SentFiles } from "./attachments";
 import { ChangeList } from "./changes";
 import { Delta, Diff } from "./Diff";
 import { Markdown } from "./Markdown";
@@ -19,12 +21,14 @@ import { Icon } from "./ui";
 
 /** One item. `folded` says the item is a step of a run that reads as one
  *  line: `"in"` shows it under that line, `"away"` keeps it out of sight.
- *  `onRewind` is there for a message of the user that the session can go
- *  back to before. */
+ *  `inside` gives what was made inside a call, by a sub-agent. `onRewind`
+ *  is there for a message of the user that the session can go back to
+ *  before. */
 export function ItemView(props: {
   item: ViewItem;
   sessionId: string;
   folded?: "in" | "away";
+  inside?: (id: string) => ViewItem[] | undefined;
   onRewind?: () => void;
 }): JSX.Element {
   /** The body when it is of `kind`, for a `Match` to narrow on. */
@@ -38,12 +42,28 @@ export function ItemView(props: {
       hidden={props.folded === "away"}
     >
       <Switch>
-        <Match when={as("user")}>{(body) => <UserMessage text={body().text} onRewind={props.onRewind} />}</Match>
+        <Match when={as("user")}>
+          {(body) => (
+            <UserMessage
+              text={body().text}
+              attachments={body().attachments}
+              sessionId={props.sessionId}
+              at={props.item.at}
+              onRewind={props.onRewind}
+            />
+          )}
+        </Match>
         <Match when={as("agent")}>
           {(body) => <Markdown text={body().text} final={body().done} sessionId={props.sessionId} />}
         </Match>
         <Match when={as("thought")}>{(body) => <Thought body={body()} />}</Match>
-        <Match when={as("tool")}>{(body) => <Tool body={body()} />}</Match>
+        <Match when={as("tool")}>
+          {(body) => (
+            <Tool body={body()} made={props.inside?.(props.item.id)}>
+              {(made) => <ItemView item={made} sessionId={props.sessionId} folded="in" inside={props.inside} />}
+            </Tool>
+          )}
+        </Match>
         <Match when={as("plan")}>{(body) => <Plan body={body()} />}</Match>
         <Match when={as("permission")}>
           {(body) => (
@@ -80,7 +100,13 @@ export function ItemView(props: {
 /** What the user said. With `onRewind`, a button beside it goes back to
  *  before it; the button shows under the pointer, or once a finger has
  *  tapped the message. */
-function UserMessage(props: { text: string; onRewind?: () => void }): JSX.Element {
+function UserMessage(props: {
+  text: string;
+  attachments: Attachment[];
+  sessionId: string;
+  at: number;
+  onRewind?: () => void;
+}): JSX.Element {
   const [tapped, setTapped] = createSignal(false);
   return (
     <>
@@ -95,11 +121,21 @@ function UserMessage(props: { text: string; onRewind?: () => void }): JSX.Elemen
           <Icon name="rewind" />
         </button>
       </Show>
-      <div
-        class="user"
-        onPointerUp={(event) => event.pointerType !== "mouse" && setTapped((was) => !was)}
-        innerHTML={sourceHtml(props.text)}
-      />
+      <Show when={props.at}>
+        {(at) => (
+          <time class="item-time" title={t.chat.sentAt(new Date(at()).toLocaleString())}>
+            {clockTime(at())}
+          </time>
+        )}
+      </Show>
+      <div class="user" onPointerUp={(event) => event.pointerType !== "mouse" && setTapped((was) => !was)}>
+        <Show when={props.attachments.length > 0}>
+          <SentFiles sessionId={props.sessionId} attachments={props.attachments} />
+        </Show>
+        <Show when={props.text}>
+          <div innerHTML={sourceHtml(props.text)} />
+        </Show>
+      </div>
       <UserMark />
     </>
   );
@@ -209,12 +245,23 @@ function Thought(props: { body: Body<"thought"> }): JSX.Element {
 }
 
 /** A tool call: the colour says what kind. Only a call that still runs or
- *  that failed carries a mark at the end; done is the ordinary case. */
-function Tool(props: { body: Body<"tool"> }): JSX.Element {
+ *  that failed carries a mark at the end; done is the ordinary case. A call
+ *  that started a sub-agent holds what the sub-agent said and did, `made`,
+ *  each shown by `children`; while it runs, its line says what the
+ *  sub-agent is at. */
+function Tool(props: {
+  body: Body<"tool">;
+  made?: ViewItem[];
+  children?: (made: ViewItem) => JSX.Element;
+}): JSX.Element {
+  const doing = () => {
+    const last = props.made?.at(-1);
+    return last && props.body.status === "running" ? briefOf(last) : "";
+  };
   const delta = createMemo(() => {
     const total = { added: 0, removed: 0 };
     for (const diff of props.body.diffs) {
-      const { added, removed } = parseDiff(diff.patch);
+      const { added, removed } = diffCounts(diff.patch);
       total.added += added;
       total.removed += removed;
     }
@@ -238,6 +285,7 @@ function Tool(props: { body: Body<"tool"> }): JSX.Element {
       head={
         <>
           <code class="tool-title">{props.body.title}</code>
+          <Show when={doing()}>{(what) => <span class="tool-doing">{what()}</span>}</Show>
           <Show when={props.body.diffs.length > 0}>
             <Delta added={delta().added} removed={delta().removed} />
           </Show>
@@ -253,8 +301,13 @@ function Tool(props: { body: Body<"tool"> }): JSX.Element {
     >
       <Show when={input()}>{(text) => <pre class="code">{text()}</pre>}</Show>
       <For each={props.body.diffs}>
-        {(diff) => <Diff diff={diff} onOpen={() => setViewing({ kind: "diff", title: diff.path, diffs: [diff] })} />}
+        {(diff) => <Diff diff={diff} onOpen={() => view({ kind: "diff", title: diff.path, diffs: [diff] })} />}
       </For>
+      <Show when={props.made}>
+        <div class="tool-made">
+          <For each={props.made}>{(made) => props.children?.(made)}</For>
+        </div>
+      </Show>
       <Show when={props.body.output}>
         <pre class="code output">{props.body.output}</pre>
       </Show>

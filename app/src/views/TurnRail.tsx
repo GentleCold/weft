@@ -1,44 +1,55 @@
 // The user's messages as ticks down the left edge of a session: where the
 // reader is, what each message said, and a way to get to it.
 
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import type { ViewItem } from "../state/sessions";
 import { t } from "../strings";
 
-const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+/** The rail has room for this many ticks. */
+const TICKS = 40;
 
-/** One tick per message of the user, the one in view longer. A tick under
- *  the pointer shows its message and how the answer starts; a click goes
- *  there. A finger slides along the rail instead: the card follows it, and
- *  lifting it goes to the message it shows. `list` is what scrolls: each
- *  message in it carries its id as `data-id`. `onJump` is told before the
- *  list is moved. */
+/** One tick per message of the user, the one in view longer; of a session
+ *  with more messages than the rail has room for, the ones around the one
+ *  in view. A tick under the pointer shows its message and how the answer
+ *  starts; a click goes there. A finger slides along the rail instead: the
+ *  card follows it, and lifting it goes to the message it shows. `list` is
+ *  what scrolls: the messages on its page carry their ids as `data-id`,
+ *  and the ones not on it come before those. `onGo` takes the list to a
+ *  message. */
 export function TurnRail(props: {
   turns: ViewItem[];
   list: () => HTMLElement;
   answer: (turn: ViewItem) => string;
-  onJump: () => void;
+  onGo: (turn: ViewItem) => void;
 }): JSX.Element {
   const [active, setActive] = createSignal(0);
+  const first = createMemo(() => Math.max(0, Math.min(active() - TICKS / 2, props.turns.length - TICKS)));
+  const ticks = createMemo(() => props.turns.slice(first(), first() + TICKS));
   const [hover, setHover] = createSignal<number | null>(null);
   const [cardTop, setCardTop] = createSignal(0);
   let rail!: HTMLElement;
   let card: HTMLDivElement | undefined;
-  const text = (turn: ViewItem) => (turn.body.kind === "user" ? turn.body.text : "");
-  const node = (turn: ViewItem) => props.list().querySelector<HTMLElement>(`[data-id="${CSS.escape(turn.id)}"]`);
-
+  // A message that is its attachments goes by their names.
+  const text = (turn: ViewItem) => {
+    if (turn.body.kind !== "user") return "";
+    return turn.body.text || turn.body.attachments.map((file) => file.name).join(", ");
+  };
   // The message in view: the last one that has reached the top of the list,
   // so the one whose answer is being read. At the very end it is the last.
   const find = () => {
     const list = props.list();
     const box = list.getBoundingClientRect();
     const line = box.top + Math.max(32, box.height * 0.08);
+    const shown = new Map<string, HTMLElement>();
+    for (const node of list.querySelectorAll<HTMLElement>('.item[data-kind="user"]')) shown.set(node.dataset.id!, node);
     let at = 0;
+    let reached = false;
     props.turns.forEach((turn, index) => {
-      const shown = node(turn);
-      if (shown && shown.getBoundingClientRect().top <= line) at = index;
+      const node = shown.get(turn.id);
+      if (node) reached = true;
+      if (node ? node.getBoundingClientRect().top <= line : !reached) at = index;
     });
     if (list.scrollHeight - list.scrollTop - list.clientHeight < 4) at = props.turns.length - 1;
     setActive(at);
@@ -53,10 +64,14 @@ export function TurnRail(props: {
   onSettled(() => {
     const list = props.list();
     list.addEventListener("scroll", later, { passive: true });
-    window.addEventListener("resize", later);
+    // What is in view also changes without a scroll: an answer grows, a
+    // step folds, the window is resized.
+    const watcher = new ResizeObserver(later);
+    watcher.observe(list);
+    watcher.observe(list.firstElementChild!);
     return () => {
       list.removeEventListener("scroll", later);
-      window.removeEventListener("resize", later);
+      watcher.disconnect();
       cancelAnimationFrame(frame);
     };
   });
@@ -75,15 +90,6 @@ export function TurnRail(props: {
     setCardTop(Math.max(8, Math.min(center - height / 2, pane.clientHeight - height - 8)));
   });
 
-  const go = (turn: ViewItem) => {
-    const shown = node(turn);
-    if (!shown) return;
-    const list = props.list();
-    props.onJump();
-    const top = list.scrollTop + shown.getBoundingClientRect().top - list.getBoundingClientRect().top - 12;
-    list.scrollTo({ top, behavior: calm.matches ? "auto" : "smooth" });
-  };
-
   // The tick a finger is at, or null once it has slid off the rail to the
   // side: that is how a touch is taken back.
   const under = (event: PointerEvent): number | null => {
@@ -93,6 +99,10 @@ export function TurnRail(props: {
     return at < 0 ? ticks.length - 1 : at;
   };
   const sliding = (event: PointerEvent) => event.pointerType !== "mouse" && rail.hasPointerCapture(event.pointerId);
+  // True from a finger's touch on. Lifting it goes to a message, and the
+  // click the browser makes of the same touch must not go again: the ticks
+  // have moved under the finger by then.
+  let fingered = false;
 
   return (
     <>
@@ -101,7 +111,8 @@ export function TurnRail(props: {
         ref={rail}
         aria-label={t.chat.turns}
         onPointerDown={(event) => {
-          if (event.pointerType === "mouse") return;
+          fingered = event.pointerType !== "mouse";
+          if (!fingered) return;
           rail.setPointerCapture(event.pointerId);
           setHover(under(event));
         }}
@@ -111,25 +122,25 @@ export function TurnRail(props: {
           const at = under(event);
           rail.releasePointerCapture(event.pointerId);
           setHover(null);
-          if (at !== null) go(props.turns[at]);
+          if (at !== null) props.onGo(ticks()[at]);
         }}
         onPointerCancel={() => setHover(null)}
         onPointerLeave={() => setHover(null)}
       >
-        <For each={props.turns}>
+        <For each={ticks()}>
           {(turn, at) => (
             <button
               type="button"
               tabindex="-1"
-              class={{ "turn-tick": true, on: at() === active(), near: at() === hover() }}
+              class={{ "turn-tick": true, on: at() === active() - first(), near: at() === hover() }}
               aria-label={text(turn)}
               onPointerEnter={(event) => event.pointerType === "mouse" && setHover(at())}
-              onClick={() => go(turn)}
+              onClick={() => fingered || props.onGo(turn)}
             />
           )}
         </For>
       </nav>
-      <Show when={hover() !== null && props.turns[hover()!]}>
+      <Show when={hover() !== null && ticks()[hover()!]}>
         {(turn) => (
           <div class="turn-card" ref={card} style={{ top: `${cardTop()}px` }} aria-hidden="true">
             <strong>{text(turn())}</strong>

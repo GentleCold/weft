@@ -1,5 +1,6 @@
 // The panel beside a session: what the agent changed, the files it handed
-// over, the working directory, git, and the CLI's skills and plugins.
+// over, the working directory, git, the CLI's skills and plugins (in
+// Extensions.tsx), and the files it reads before a conversation.
 
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -8,12 +9,13 @@ import { collectChanges, sharedFiles, type SharedFile } from "../lib/changes";
 import { compactBytes, relativeTime } from "../lib/format";
 import { createLoad, type Load } from "../lib/load";
 import { baseName } from "../lib/paths";
-import type { DirEntry, Extension } from "../proto";
+import type { DirEntry, MemoryFile } from "../proto";
 import { fileOf } from "../state/files";
-import { content, query } from "../state/sessions";
-import { panel, PANEL_TABS, setViewing, showPanel, type PanelTab } from "../state/ui";
+import { content, query, readAll } from "../state/sessions";
+import { panel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
 import { ChangeList } from "./changes";
+import { Extensions } from "./Extensions";
 import { FileIcon, FolderIcon, PathLabel } from "./fileicon";
 import { Icon, IconButton } from "./ui";
 
@@ -63,6 +65,9 @@ export function Panel(props: { sessionId: string }): JSX.Element {
           <Match when={tab() === "extensions"}>
             <Extensions sessionId={sessionId} />
           </Match>
+          <Match when={tab() === "memory"}>
+            <Memory sessionId={sessionId} />
+          </Match>
         </Switch>
       </div>
     </aside>
@@ -90,7 +95,7 @@ function Waiting(props: { load: Load<unknown> }): JSX.Element {
 }
 
 function Changes(props: { sessionId: string }): JSX.Element {
-  const changes = createMemo(() => collectChanges(content.views[props.sessionId]?.items ?? []));
+  const changes = createMemo(() => readAll(props.sessionId, collectChanges));
   return (
     <Show when={changes().length > 0} fallback={<p class="hint">{t.panel.noChanges}</p>}>
       <ChangeList changes={changes()} />
@@ -99,8 +104,8 @@ function Changes(props: { sessionId: string }): JSX.Element {
 }
 
 function Shared(props: { sessionId: string }): JSX.Element {
-  const files = createMemo(() => sharedFiles(content.views[props.sessionId]?.items ?? []));
-  const open = (file: SharedFile) => setViewing({ kind: "file", sessionId: props.sessionId, path: file.path });
+  const files = createMemo(() => readAll(props.sessionId, sharedFiles));
+  const open = (file: SharedFile) => view({ kind: "file", sessionId: props.sessionId, path: file.path });
   return (
     <Show when={files().length > 0} fallback={<p class="hint">{t.panel.noFiles}</p>}>
       <div class="shared">
@@ -128,7 +133,9 @@ function Shared(props: { sessionId: string }): JSX.Element {
               <button type="button" class="row-line" title={file.path} onClick={() => open(file)}>
                 <FileIcon path={file.path} />
                 <span class="row-name">{file.label || baseName(file.path)}</span>
-                <span class="muted row-note">{baseName(file.path)}</span>
+                <Show when={file.label && file.label !== baseName(file.path)}>
+                  <span class="muted row-note">{baseName(file.path)}</span>
+                </Show>
               </button>
             </li>
           )}
@@ -172,6 +179,11 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
   // Git's own store is not something to browse.
   const shown = (entries: DirEntry[]) => entries.filter((entry) => !(entry.dir && entry.name === ".git"));
   const child = (entry: DirEntry) => `${listing.data()?.path ?? props.path}/${entry.name}`;
+  // The file the viewer shows is marked in the tree.
+  const showing = (path: string) => {
+    const now = viewing();
+    return now?.kind === "file" && now.sessionId === props.sessionId && now.path === path;
+  };
   const indent = (depth: number) => ({ "padding-left": `${8 + depth * 14}px` });
   // A line down from the directory's chevron, beside what is in it.
   const guide = (depth: number) => ({ "--guide": `${8 + (depth - 1) * 14 + 6}px` });
@@ -204,12 +216,12 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
                     fallback={
                       <button
                         type="button"
-                        class="tree-row"
+                        class={{ "tree-row": true, on: showing(child(entry())) }}
                         style={indent(props.depth)}
-                        onClick={() => setViewing({ kind: "file", sessionId: props.sessionId, path: child(entry()) })}
+                        onClick={() => view({ kind: "file", sessionId: props.sessionId, path: child(entry()) })}
                       >
                         <span class="tree-gap" />
-                      <FileIcon path={entry().name} />
+                        <FileIcon path={entry().name} />
                         <span class="row-name">{entry().name}</span>
                         <span class="muted row-note">{compactBytes(entry().size)}</span>
                       </button>
@@ -235,8 +247,8 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
 function Git(props: { sessionId: string }): JSX.Element {
   const status = createLoad(() => query(props.sessionId, { kind: "git_status" }, "git"));
   useFresh(props.sessionId, status);
-  const view = (title: string, what: Parameters<typeof query>[1]) =>
-    setViewing({ kind: "git", sessionId: props.sessionId, title, query: what });
+  const diffs = (title: string, what: Parameters<typeof query>[1]) =>
+    view({ kind: "git", sessionId: props.sessionId, title, query: what });
   return (
     <Show when={status.data()} fallback={<Waiting load={status} />}>
       {(git) => (
@@ -255,9 +267,11 @@ function Git(props: { sessionId: string }): JSX.Element {
                     type="button"
                     class="row-line"
                     title={file().path}
-                    onClick={() => view(file().path, { kind: "git_diff", path: file().path })}
+                    onClick={() => diffs(file().path, { kind: "git_diff", path: file().path })}
                   >
-                    <FileIcon path={file().path} />
+                    <Show when={/[\\/]$/.test(file().path)} fallback={<FileIcon path={file().path} />}>
+                      <FolderIcon />
+                    </Show>
                     <PathLabel path={file().path} />
                     <span class="git-status" data-status={file().status.trim()[0]}>
                       {file().status.trim() === "??" ? "U" : file().status.trim()}
@@ -281,7 +295,7 @@ function Git(props: { sessionId: string }): JSX.Element {
                     class="row-line"
                     title={commit().subject}
                     onClick={() =>
-                      view(`${commit().hash} ${commit().subject}`, { kind: "git_show", commit: commit().hash })
+                      diffs(`${commit().hash} ${commit().subject}`, { kind: "git_show", commit: commit().hash })
                     }
                   >
                     <code class="muted">{commit().hash}</code>
@@ -298,78 +312,43 @@ function Git(props: { sessionId: string }): JSX.Element {
   );
 }
 
-function Extensions(props: { sessionId: string }): JSX.Element {
-  const [list, setList] = createSignal<Extension[]>();
-  const [problem, setProblem] = createSignal("");
-  const [switching, setSwitching] = createSignal("");
-  const take = (reply: Promise<{ extensions: Extension[] }>) =>
-    reply
-      .then((answer) => setList(answer.extensions))
-      .catch((error: Error) => setProblem(error.message))
-      .finally(() => setSwitching(""));
-  onSettled(() => {
-    take(query(props.sessionId, { kind: "extensions" }, "extensions"));
-  });
-  const flip = (extension: Extension) => {
-    setSwitching(extension.id);
-    setProblem("");
-    take(
-      query(props.sessionId, { kind: "set_extension", id: extension.id, enabled: !extension.enabled }, "extensions"),
-    );
-  };
-  const group = (kind: Extension["kind"]) => (list() ?? []).filter((extension) => extension.kind === kind);
+/** The files the session's CLI reads before a conversation, by whose they
+ *  are. A click reads one. */
+function Memory(props: { sessionId: string }): JSX.Element {
+  const listing = createLoad(() => query(props.sessionId, { kind: "memory" }, "memory"));
+  useFresh(props.sessionId, listing);
+  const of = (scope: MemoryFile["scope"]) => (listing.data()?.files ?? []).filter((file) => file.scope === scope);
   return (
-    <Show when={list()} fallback={<p class={{ hint: true, problem: !!problem() }}>{problem() || t.chat.loading}</p>}>
-      <Show when={problem()}>
-        <p class="hint problem">{problem()}</p>
-      </Show>
-      <For each={["plugin", "skill"] as const}>
-        {(kind) => (
-          <>
-            <h3 class="panel-title">
-              {t.panel.extensionKinds[kind]} · {group(kind).length}
-            </h3>
-            <ul class="extensions">
-              <For each={group(kind)} keyed={(extension) => extension.id} fallback={<p class="hint">{t.panel.none}</p>}>
-                {(extension) => (
-                  <li class={{ off: !extension().enabled }}>
-                    <div class="extension-head">
-                      <strong title={extension().name}>{extension().name}</strong>
-                      {/* Where it comes from, unless that is its own name. */}
-                      <Show when={extension().source && extension().source !== extension().name}>
-                        <span class="extension-source">{extension().source}</span>
-                      </Show>
-                      <Show
-                        when={extension().switchable}
-                        fallback={
-                          <Show when={!extension().enabled}>
-                            <span class="muted">{t.panel.off}</span>
-                          </Show>
-                        }
-                      >
+    <Show when={listing.data()} fallback={<Waiting load={listing} />}>
+      {(memory) => (
+        <Show when={memory().files.length > 0} fallback={<p class="hint">{t.panel.noMemory}</p>}>
+          <For each={(["user", "project", "agent"] as const).filter((scope) => of(scope).length > 0)}>
+            {(scope) => (
+              <>
+                <h3 class="panel-title">{t.panel.memoryScopes[scope]}</h3>
+                <ul class="rows">
+                  <For each={of(scope)} keyed={(file) => file.path}>
+                    {(file) => (
+                      <li>
                         <button
                           type="button"
-                          role="switch"
-                          class={{ switch: true, on: extension().enabled }}
-                          aria-checked={extension().enabled ? "true" : "false"}
-                          aria-label={extension().name}
-                          disabled={switching() !== ""}
-                          onClick={() => flip(extension())}
+                          class="row-line"
+                          title={file().path}
+                          onClick={() => view({ kind: "file", sessionId: props.sessionId, path: file().path })}
                         >
-                          <i />
+                          <FileIcon path={file().path} />
+                          <PathLabel path={file().name} />
+                          <span class="muted row-note">{compactBytes(file().size)}</span>
                         </button>
-                      </Show>
-                    </div>
-                    <Show when={extension().description}>
-                      <p class="muted">{extension().description}</p>
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </>
-        )}
-      </For>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </>
+            )}
+          </For>
+        </Show>
+      )}
     </Show>
   );
 }

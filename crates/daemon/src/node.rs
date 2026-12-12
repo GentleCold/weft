@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
-use weft_proto::{Bot, Provider, Query, Reply, SessionSpec};
+use weft_proto::{Attachment, Bot, Item, MachineQuery, Provider, Query, Reply, SessionSpec};
 
 use crate::agent;
+use crate::search::{self, Needle};
 use crate::session::{self, Cmd, Config, Opened, Shared, Status};
-use crate::store::Store;
+use crate::store::{Meta, Points, Store};
+use crate::uploads::Uploads;
 use crate::workspace;
 use crate::worktree;
 
@@ -19,6 +21,7 @@ const NEW_SESSION_WAIT: Duration = Duration::from_secs(3);
 
 pub struct Node {
     shared: Shared,
+    uploads: Uploads,
     config: watch::Sender<Arc<Config>>,
     /// Running session tasks. A task ends on its own when idle, so an entry
     /// may be closed; it is replaced on next use.
@@ -26,7 +29,7 @@ pub struct Node {
 }
 
 impl Node {
-    pub fn new(store: Store, status: mpsc::UnboundedSender<Status>) -> Self {
+    pub fn new(store: Store, uploads: Uploads, status: mpsc::UnboundedSender<Status>) -> Self {
         let (config, receiver) = watch::channel(Arc::new(Config::default()));
         Self {
             shared: Shared {
@@ -34,6 +37,7 @@ impl Node {
                 config: receiver,
                 status,
             },
+            uploads,
             config,
             live: Mutex::new(HashMap::new()),
         }
@@ -90,11 +94,21 @@ impl Node {
         self.ask(id, |reply| Cmd::Open { after, reply }).await
     }
 
-    /// Starts a turn, or queues the prompt behind the running one. Fails
-    /// when the agent cannot start.
-    pub async fn prompt(&self, id: &str, text: &str) -> Result<(), String> {
+    /// Starts a turn, or queues the prompt behind the running one; see
+    /// `ClientToDaemon::Prompt` for `key`. Fails when the agent cannot
+    /// start, or when an attachment is not a file the daemon was handed.
+    pub async fn prompt(
+        &self,
+        id: &str,
+        text: &str,
+        attachments: &[Attachment],
+        key: Option<String>,
+    ) -> Result<(), String> {
+        self.uploads.check(attachments).await?;
         self.ask(id, |reply| Cmd::Prompt {
             text: text.to_string(),
+            attachments: attachments.to_vec(),
+            key: key.clone(),
             reply,
         })
         .await?
@@ -109,6 +123,54 @@ impl Node {
             reply,
         })
         .await?
+    }
+
+    /// Stores what the CLI of bot `bot_id` keeps of its own conversation
+    /// `cli_session`, begun in `cwd`, as the session `target`: its items,
+    /// and the conversation as the one the session's next turn goes on
+    /// with.
+    pub async fn import(
+        &self,
+        bot_id: &str,
+        cwd: &str,
+        cli_session: &str,
+        target: String,
+        title: String,
+    ) -> Result<(), String> {
+        let launch = session::bot_launch(&self.config.borrow(), bot_id, cwd)?;
+        let read = agent::cli_session(&launch, cli_session).await?;
+        let mut points = Points::new();
+        let items: Vec<Item> = read
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(ord, kept)| {
+                let ord = ord as u64;
+                if let Some(point) = kept.point {
+                    points.insert(ord, point);
+                }
+                Item {
+                    id: format!("kept-{ord}"),
+                    ord,
+                    seq: ord + 1,
+                    at: kept.at,
+                    parent: None,
+                    body: kept.body,
+                }
+            })
+            .collect();
+        // The session goes on with the conversation itself, not a copy.
+        let meta = Meta {
+            cli_session: Some(cli_session.to_string()),
+            mark: read.end,
+            title,
+            seq: items.len() as u64,
+            ..Meta::default()
+        };
+        let (done, stored) = oneshot::channel();
+        self.shared.store.import(target, items, points, meta, done);
+        let lost = |_| "the conversation could not be stored".to_string();
+        stored.await.map_err(lost)?
     }
 
     /// Goes back to before one of the user's messages; see `Cmd::Rewind`.
@@ -136,11 +198,51 @@ impl Node {
             Query::GitDiff { path } => workspace::git_diff(cwd, &path).await,
             Query::GitShow { commit } => workspace::git_show(cwd, &commit).await,
             Query::Extensions => agent::extensions(&launch).await,
+            Query::Memory => agent::memory(&launch).await,
             Query::SetExtension { id, enabled } => {
                 agent::set_extension(&launch, &id, enabled).await
             }
+            Query::Put { name, data } => self.uploads.put(&name, &data).await,
+            Query::Search { text } => search::lines(cwd, &text).await,
         };
         result.unwrap_or_else(|text| Reply::Failed { text })
+    }
+
+    /// Answers a question about this machine that is about no session.
+    /// Paths are taken from the home directory.
+    pub async fn machine(&self, query: MachineQuery) -> Reply {
+        let result = match query {
+            MachineQuery::ListDir { path } => {
+                let home = dirs::home_dir().unwrap_or_default();
+                workspace::list_dir(&home, &path).await
+            }
+            MachineQuery::Search { text } => match Needle::new(&text) {
+                Some(needle) => self
+                    .shared
+                    .store
+                    .search(needle)
+                    .await
+                    .map(|(hits, more)| Reply::Messages { hits, more })
+                    .map_err(|error| format!("cannot search the sessions: {error}")),
+                None => Err("type two characters or more".to_string()),
+            },
+            MachineQuery::CliSessions { bot_id, cwd } => self.cli_sessions(&bot_id, &cwd).await,
+            MachineQuery::Excerpt { session_id } => self
+                .ask(&session_id, |reply| Cmd::Excerpt { reply })
+                .await
+                .map(|text| Reply::Excerpt { text }),
+        };
+        result.unwrap_or_else(|text| Reply::Failed { text })
+    }
+
+    /// The conversations the CLI of bot `bot_id` keeps for `cwd` that it
+    /// did not begin for a session of Weft.
+    async fn cli_sessions(&self, bot_id: &str, cwd: &str) -> Result<Reply, String> {
+        let launch = session::bot_launch(&self.config.borrow(), bot_id, cwd)?;
+        let taken = self.shared.store.taken().await;
+        let taken = taken.map_err(|error| format!("cannot read the sessions: {error}"))?;
+        let (sessions, more) = agent::cli_sessions(&launch, taken).await?;
+        Ok(Reply::CliSessions { sessions, more })
     }
 
     /// Sends a command that only matters to a session whose task is

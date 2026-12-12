@@ -1,4 +1,4 @@
-/* The sidebar: bots and their sessions. */
+/* The sidebar: projects, their bots and the bots' sessions. */
 
 .side {
   display: flex;
@@ -18,48 +18,139 @@
   font-size: 17px;
   flex: none;
 }
+/* The hub's delay: small beside the name, marked when it is felt. */
+.side-delay {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.side-delay.slow {
+  padding: 0 5px;
+  border: 1.5px solid var(--ink);
+  background: var(--yellow-soft);
+  color: var(--ink);
+}
 .side-list {
   flex: 1;
   overflow-y: auto;
   padding-bottom: 24px;
 }
-.bot {
-  border-bottom: 1px solid var(--soft);
-  padding-bottom: 6px;
+.project {
+  border-bottom: var(--line);
+  padding-bottom: 4px;
 }
-.bot-head {
+.project-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 10px 6px 4px 14px;
+  padding-right: 6px;
+  background: var(--tint);
 }
-.bot-head .icon-btn {
-  width: 30px;
-}
-.bot-name {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  line-height: 1.35;
-}
-.bot-meta {
+.project-fold {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1;
   min-width: 0;
+  height: 40px;
+  padding: 0 4px 0 8px;
+  border: 0;
+  background: none;
+  text-align: left;
 }
-.bot-meta .muted {
+.project-fold > .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.project-fold > .icon:first-child {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+.project-fold.open > .icon:first-child,
+.row-shelf.open > .icon {
+  transform: rotate(90deg);
+}
+.project-name,
+.project-where,
+.bot-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.project-where {
+  flex: 0 1 auto;
+  min-width: 24px;
+}
+.project-head .icon-btn,
+.bot-head .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+.project-empty {
+  padding: 2px 14px 10px 32px;
+}
+.bot {
+  padding-bottom: 4px;
+}
+.bot-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 2px 14px;
+}
+.bot-head > .menu {
+  margin-right: -6px;
+}
 .bot-empty {
-  padding: 2px 14px 6px;
+  padding: 2px 14px 6px 46px;
+}
+/* The archived sessions of a bot, behind one line. */
+.row-shelf {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 12px 4px 31px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+}
+.row-shelf > .icon {
+  width: 10px;
+  height: 10px;
+}
+.row.shelved .row-title {
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .project-fold > .icon:first-child,
+  .row-shelf > .icon {
+    transition: transform 0.12s ease-out;
+  }
+}
+@media (hover: hover) {
+  .project-fold:hover,
+  .row-shelf:hover {
+    background: var(--hl-soft);
+  }
 }
 .row {
   position: relative;
   display: flex;
+}
+/* The row whose menu is open. */
+.row.pressed {
+  background: var(--hl-soft);
+}
+.row > .menu-list {
+  right: 8px;
 }
 .row-main {
   display: flex;
@@ -67,15 +158,10 @@
   gap: 8px;
   flex: 1;
   min-width: 0;
-  padding: 6px 12px 6px calc(14px + var(--depth, 0) * 14px);
+  padding: 6px 12px 6px calc(28px + var(--depth, 0) * 14px);
   border: 0;
   background: none;
   text-align: left;
-}
-@media (hover: hover) {
-  .row:hover {
-    background: var(--hl-soft);
-  }
 }
 /* A fork hangs from the row it was copied from. */
 .row-elbow {
@@ -86,12 +172,20 @@
   border-bottom: 1.5px solid var(--muted);
   flex: none;
 }
-/* Deletes the session: where the time stands, while the row is pointed at. */
-.row-act {
+/* Pin, archive, delete: where the time stands, while the row is pointed
+   at. They take the row's ground, so what lies under them does not show. */
+.row-acts {
   position: absolute;
-  top: 50%;
-  right: 6px;
+  top: 0;
+  right: 0;
+  bottom: 0;
   display: none;
+  align-items: center;
+  padding: 0 6px 0 4px;
+  background: inherit;
+}
+.row-act {
+  display: grid;
   place-items: center;
   width: 26px;
   height: 26px;
@@ -99,7 +193,6 @@
   border: 2px solid transparent;
   background: none;
   color: var(--muted);
-  transform: translateY(-50%);
 }
 .row-act > .icon {
   width: 15px;
@@ -107,22 +200,11 @@
 }
 .row-act:focus-visible {
   border-color: var(--ink);
-  background: var(--red-soft);
+  background: var(--paper);
   color: var(--ink);
 }
-@media (hover: hover) {
-  .row-act:hover {
-    border-color: var(--ink);
-    background: var(--red-soft);
-    color: var(--ink);
-  }
-  .row:hover > .row-act,
-  .row-act:focus-visible {
-    display: grid;
-  }
-  .row:hover .row-time {
-    visibility: hidden;
-  }
+.row-act.danger:focus-visible {
+  background: var(--red-soft);
 }
 .row.current {
   background: var(--hl);
@@ -130,6 +212,23 @@
 /* On screen in a pane the user is not in. */
 .row.beside {
   background: var(--hl-soft);
+}
+@media (hover: hover) {
+  .row:not(.current):hover {
+    background: var(--hl-soft);
+  }
+  .row-act:hover {
+    border-color: var(--ink);
+    background: var(--paper);
+    color: var(--ink);
+  }
+  .row-act.danger:hover {
+    background: var(--red-soft);
+  }
+  .row:hover > .row-acts,
+  .row:focus-within > .row-acts {
+    display: flex;
+  }
 }
 .row-title {
   flex: 1;

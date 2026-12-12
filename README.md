@@ -50,10 +50,18 @@ In a session:
 - Put sessions side by side in panes.
 - Read Markdown, highlighted code, math and Mermaid diagrams; every edit is
   a diff, and every turn lists the files it changed.
-- See the images and files the agent refers to on its machine.
-- Give a session a directory or a git worktree of its own.
+- See the images and files the agent refers to on its machine, and send
+  it pictures and files with a message.
+- Group bots by project, a directory on a machine. Pin and archive
+  sessions, or give one a git worktree of its own.
 - Look into the workspace: changed files, the directory tree, git status
-  and commits, the CLI's skills and plugins.
+  and commits, the CLI's skills, plugins and commands, and the instruction
+  and memory files it reads.
+- Watch a sub-agent of Claude Code work, inside the call that started it.
+- Search what was said in every session, and the code of a project; a
+  result opens at its message or its line.
+- Go on with a conversation begun in a terminal: a bot opens the sessions
+  its CLI keeps by itself.
 
 Across devices:
 
@@ -62,6 +70,10 @@ Across devices:
 - A session counts as read only once someone has looked at it.
 - The device you are at notifies you, and all of them when you are at
   none; a push address reaches a phone whose system froze the app.
+- A slow or broken link stays out of the way: a device shows what it kept
+  of the lists and of the sessions opened on it before anything answers, a
+  message sent while a machine is out of reach goes out when it is back,
+  and a session of thousands of items opens like a short one.
 
 [docs/guide.md](docs/guide.md) says how each of these behaves.
 
@@ -76,8 +88,9 @@ Across devices:
 | App | Windows, macOS, Android | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
 | Relay (`relay/`) | your Cloudflare account | TypeScript: a Worker with one Durable Object | Where the app, the hub and the daemons meet. Joins two connections and passes what they send, which it cannot read. |
 
-A bot is a machine plus a CLI plus a default directory and launch options
-(model, permission mode, environment). A bot can have any number of sessions.
+A project is a directory on a machine. A bot is a CLI plus launch options
+(model, permission mode, environment) in a project; a project can have
+several bots, and a bot any number of sessions.
 
 The hub carries the control plane only. Session content travels between the
 client and the daemon that owns the session. Every item has a position and a

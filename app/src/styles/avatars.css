@@ -1,4 +1,4 @@
-/* Avatars: a tile of shapes. */
+/* Avatars: a face on a tile. */
 
 .avatar {
   display: block;
@@ -11,18 +11,22 @@
   margin-right: 8px;
 }
 .avatar-paper,
-.avatar-tile,
 .avatar-ink {
   stroke: var(--ink);
   stroke-width: 2.6;
   stroke-linejoin: round;
 }
-.avatar-paper {
+.avatar-paper,
+.avatar-light {
   fill: var(--paper);
-}
-.avatar-tile {
-  fill: var(--tile);
 }
 .avatar-ink {
   fill: var(--ink);
+}
+.avatar-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }

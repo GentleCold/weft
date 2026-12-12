@@ -1,16 +1,16 @@
-//! Sessions: how one is created, forked, changed by its machine's reports
-//! and deleted.
+//! Sessions: how one is created, forked, taken over from a CLI, changed by
+//! its machine's reports and deleted.
 
 use std::sync::Arc;
 
 use weft_common::new_id;
-use weft_proto::{now, HubToClient, HubToDaemon, Session, SessionState};
+use weft_proto::{now, Effort, HubToClient, HubToDaemon, PermissionMode, Session, SessionState};
 
 use super::{Hub, Inner, Reply};
 use crate::store::SESSIONS;
 
 /// A session a client asked for that is created once its machine has done
-/// its part: made the worktree, or copied the session this one forks.
+/// its part: made the worktree, or copied the conversation it begins with.
 pub(super) struct Waiting {
     machine_id: String,
     /// The session as it will be. The directory of a worktree comes with
@@ -35,9 +35,8 @@ impl Hub {
             let owner = inner
                 .sessions
                 .get(id)
-                .and_then(|s| inner.bots.get(&s.bot_id))
-                .map(|b| b.machine_id.as_str());
-            if owner != Some(machine_id) {
+                .and_then(|s| inner.machine_of(&s.bot_id));
+            if owner.as_deref() != Some(machine_id) {
                 return;
             }
         }
@@ -56,7 +55,7 @@ impl Hub {
                 s.state = state;
                 s.updated_at = now();
             }
-            if let Some(title) = title {
+            if let (Some(title), false) = (title, s.named) {
                 s.title = title;
             }
         });
@@ -129,26 +128,25 @@ impl Hub {
     }
 
     /// Creates an empty session for a bot and answers `reply` with its id.
-    /// It works in `cwd`, or in the bot's directory. With `worktree`, the
-    /// bot's machine first checks that branch out in a worktree of its own,
-    /// and the session is created when the machine has answered.
+    /// It works in the directory of the bot's project. With `worktree`, the
+    /// project's machine first checks that branch out in a worktree of its
+    /// own, and the session is created when the machine has answered.
     pub(super) fn create_session(
         &self,
         request_id: String,
         bot_id: String,
-        cwd: Option<String>,
         worktree: Option<String>,
         reply: &Reply,
     ) {
         let mut inner = self.inner.lock().unwrap();
-        let Some(bot) = inner.bots.get(&bot_id) else {
+        let project = inner
+            .bots
+            .get(&bot_id)
+            .and_then(|bot| inner.projects.get(&bot.project_id));
+        let Some(project) = project else {
             return answer(reply, request_id, Err("unknown bot".to_string()));
         };
-        let machine_id = bot.machine_id.clone();
-        let cwd = cwd
-            .map(|cwd| cwd.trim().to_string())
-            .filter(|cwd| !cwd.is_empty())
-            .unwrap_or_else(|| bot.cwd.clone());
+        let (machine_id, cwd) = (project.machine_id.clone(), project.cwd.clone());
         let Some(branch) = worktree.map(|branch| branch.trim().to_string()) else {
             let id = self.add_session(&mut inner, new_session(bot_id, cwd, None));
             return answer(reply, request_id, Ok(id));
@@ -183,7 +181,7 @@ impl Hub {
         let Some(source) = inner.sessions.get(id).cloned() else {
             return answer(reply, request_id, Err("unknown session".to_string()));
         };
-        let Some(machine_id) = inner.bots.get(&source.bot_id).map(|b| b.machine_id.clone()) else {
+        let Some(machine_id) = inner.machine_of(&source.bot_id) else {
             return answer(reply, request_id, Err("unknown bot".to_string()));
         };
         let Some((_, daemon)) = inner.daemons.get(&machine_id) else {
@@ -195,6 +193,10 @@ impl Hub {
         let session = Session {
             forked_from: Some(source.id),
             title: source.title,
+            named: source.named,
+            model: source.model,
+            effort: source.effort,
+            permission: source.permission,
             ..new_session(source.bot_id, source.cwd, source.worktree)
         };
         let asked = new_id();
@@ -214,13 +216,64 @@ impl Hub {
         );
     }
 
+    /// Creates a session of bot `bot_id` that goes on with `cli_session`,
+    /// a conversation the bot's CLI keeps on the machine by itself, and
+    /// answers `reply` with its id. It is created when the machine has
+    /// stored what was said in it.
+    pub(super) fn import_session(
+        &self,
+        request_id: String,
+        bot_id: String,
+        cli_session: String,
+        title: String,
+        reply: &Reply,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let project = inner
+            .bots
+            .get(&bot_id)
+            .and_then(|bot| inner.projects.get(&bot.project_id));
+        let Some(project) = project else {
+            return answer(reply, request_id, Err("unknown bot".to_string()));
+        };
+        let (machine_id, cwd) = (project.machine_id.clone(), project.cwd.clone());
+        let Some((_, daemon)) = inner.daemons.get(&machine_id) else {
+            let problem = "the machine is offline; it has to be online to open its CLI's sessions";
+            return answer(reply, request_id, Err(problem.to_string()));
+        };
+        let title = title.trim().to_string();
+        let session = Session {
+            title: title.clone(),
+            ..new_session(bot_id.clone(), cwd.clone(), None)
+        };
+        let asked = new_id();
+        let _ = daemon.send(HubToDaemon::ImportSession {
+            request_id: asked.clone(),
+            bot_id,
+            cwd,
+            cli_session,
+            target: session.id.clone(),
+            title,
+        });
+        inner.waiting.insert(
+            asked,
+            Waiting {
+                machine_id,
+                session,
+                request_id,
+                reply: reply.clone(),
+            },
+        );
+    }
+
     /// Adds a session and tells its machine and every client.
     fn add_session(&self, inner: &mut Inner, session: Session) -> String {
-        let machine_id = inner.bots[&session.bot_id].machine_id.clone();
         let id = session.id.clone();
         self.store.put(SESSIONS, &id, &session);
         inner.sessions.insert(id.clone(), session.clone());
-        self.push_config(inner, &machine_id);
+        if let Some(machine_id) = inner.machine_of(&session.bot_id) {
+            self.push_config(inner, &machine_id);
+        }
         self.emit(HubToClient::SessionChanged { session });
         id
     }
@@ -232,14 +285,35 @@ impl Hub {
         };
         inner.last_event.remove(id);
         self.store.delete(SESSIONS, id);
-        if let Some(machine_id) = inner
-            .bots
-            .get(&session.bot_id)
-            .map(|b| b.machine_id.clone())
-        {
+        if let Some(machine_id) = inner.machine_of(&session.bot_id) {
             self.push_config(&inner, &machine_id);
         }
         self.emit(HubToClient::SessionDeleted { id: id.to_string() });
+    }
+
+    /// Sets the model, effort and permission of a session's next turns and
+    /// tells its machine.
+    pub(super) fn tune_session(
+        &self,
+        id: &str,
+        model: Option<String>,
+        effort: Option<Effort>,
+        permission: Option<PermissionMode>,
+    ) {
+        let model = model.filter(|model| !model.trim().is_empty());
+        self.update_session(id, |session| {
+            session.model = model;
+            session.effort = effort;
+            session.permission = permission;
+        });
+        let inner = self.inner.lock().unwrap();
+        let machine_id = inner
+            .sessions
+            .get(id)
+            .and_then(|session| inner.machine_of(&session.bot_id));
+        if let Some(machine_id) = machine_id {
+            self.push_config(&inner, &machine_id);
+        }
     }
 
     pub(super) fn update_session(&self, id: &str, change: impl FnOnce(&mut Session)) {
@@ -247,20 +321,9 @@ impl Hub {
         let Some(session) = inner.sessions.get_mut(id) else {
             return;
         };
-        let before = (
-            session.title.clone(),
-            session.state,
-            session.unread,
-            session.updated_at,
-        );
+        let before = session.clone();
         change(session);
-        let after = (
-            session.title.clone(),
-            session.state,
-            session.unread,
-            session.updated_at,
-        );
-        if before == after {
+        if *session == before {
             return;
         }
         let session = session.clone();
@@ -278,6 +341,12 @@ fn new_session(bot_id: String, cwd: String, worktree: Option<String>) -> Session
         worktree,
         forked_from: None,
         title: String::new(),
+        named: false,
+        pinned: false,
+        archived: false,
+        model: None,
+        effort: None,
+        permission: None,
         state: SessionState::Idle,
         unread: false,
         created_at: now(),
@@ -285,7 +354,7 @@ fn new_session(bot_id: String, cwd: String, worktree: Option<String>) -> Session
     }
 }
 
-/// Answers a client's `CreateSession` or `ForkSession`.
+/// Answers a client's `CreateSession`, `ForkSession` or `ImportSession`.
 fn answer(reply: &Reply, request_id: String, made: Result<String, String>) {
     let (session_id, error) = match made {
         Ok(id) => (Some(id), None),

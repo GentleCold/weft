@@ -1,0 +1,83 @@
+/* A picture or a diagram looked at closely: it lies over everything, on a
+   sheet of its own that is moved and sized by hand. */
+
+.zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  /* Nearly opaque: what lies under it would read as part of the picture. */
+  background: color-mix(in oklch, var(--tint) 94%, transparent);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.zoom:active {
+  cursor: grabbing;
+}
+.zoom-body {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: var(--line);
+  background: var(--paper);
+  box-shadow: 6px 6px 0 var(--ink);
+  box-sizing: content-box;
+  visibility: hidden;
+  will-change: transform;
+}
+.zoom-body.ready {
+  visibility: visible;
+}
+.zoom-body > img,
+.zoom-body > svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  pointer-events: none;
+}
+/* The size and the way out: one strip, clear of the system's bar. */
+.zoom-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  display: flex;
+  border: var(--line);
+  background: var(--paper);
+  box-shadow: 4px 4px 0 var(--ink);
+  transform: translateX(-50%);
+  cursor: default;
+}
+.zoom-bar > button {
+  display: grid;
+  place-items: center;
+  min-width: 40px;
+  height: 38px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  font: 700 13px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.zoom-bar > button + button {
+  border-left: var(--line);
+}
+.zoom-bar > .zoom-figure {
+  min-width: 62px;
+}
+.zoom-bar .icon {
+  width: 16px;
+  height: 16px;
+}
+@media (hover: hover) {
+  .zoom-bar > button:hover {
+    background: var(--hl-soft);
+  }
+}
+/* What opens the closer look. */
+.md .shot,
+.md .diagram,
+.viewer-image img {
+  cursor: zoom-in;
+}

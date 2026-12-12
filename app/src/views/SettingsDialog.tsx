@@ -4,12 +4,13 @@
 import { createSignal, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { reasonOf } from "../lib/format";
+import { delayText, reasonOf } from "../lib/format";
 import { openExternal } from "../lib/markdown";
 import { allowed } from "../lib/notify";
 import { bareRelay } from "../lib/tunnel";
 import { install, updates } from "../lib/update";
 import { hub, listModels, newPairing, setProvider, setPush, testPush, unpair } from "../state/hub";
+import { content } from "../state/sessions";
 import { confirm } from "../state/ui";
 import { appUpdate, behind, ownVersion } from "../state/update";
 import { t } from "../strings";
@@ -181,6 +182,11 @@ function MachinesSection(): JSX.Element {
               <strong>{machine.name}</strong>
               <span class={{ chip: true, "chip-on": machine.online, "chip-off": !machine.online }}>
                 {machine.online ? t.settings.online : t.settings.offline}
+                {/* Known for the machines this device talks to. */}
+                <Show when={machine.online && content.delays[machine.id] !== undefined}>
+                  {" · "}
+                  {delayText(content.delays[machine.id])}
+                </Show>
               </span>
               <span class="muted">
                 {machine.os} · weftd {machine.version}
@@ -245,6 +251,11 @@ function HubSection(): JSX.Element {
       <h3>{t.settings.hub}</h3>
       <div class="form-foot">
         <code>{bareRelay(hub.pairing?.relay ?? "")}</code>
+        <Show when={hub.delay !== null}>
+          <span class="chip chip-on" title={t.link.hubDelay}>
+            {delayText(hub.delay!)}
+          </span>
+        </Show>
         <span class="grow" />
         <Button onClick={addDevice}>{t.settings.addDevice}</Button>
         <Button kind="danger" onClick={leave}>

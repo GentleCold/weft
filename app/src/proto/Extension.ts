@@ -2,7 +2,7 @@
 import type { ExtensionKind } from "./ExtensionKind";
 
 /**
- * A skill or plugin of an agent CLI.
+ * A skill, plugin, command or MCP server of an agent CLI.
  */
 export type Extension = { 
 /**
@@ -16,4 +16,9 @@ source: string, enabled: boolean,
 /**
  * Whether `SetExtension` works for it.
  */
-switchable: boolean, };
+switchable: boolean, 
+/**
+ * The file that says what it is, for `ReadFile`: a skill's `SKILL.md`,
+ * a plugin's readme. Empty when there is none.
+ */
+path: string, };

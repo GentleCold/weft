@@ -10,4 +10,15 @@ ord: number,
  * Version: the session-wide counter at the item's last change. A client
  * that has seen `seq` N needs exactly the items with `seq > N`.
  */
-seq: number, body: ItemBody, };
+seq: number, 
+/**
+ * When the item began, in milliseconds since the Unix epoch; 0 when
+ * that was not kept.
+ */
+at: number, 
+/**
+ * The tool call the item was made inside, by that call's item id:
+ * what a sub-agent said and did. Such an item is shown inside the
+ * call, not in the line of the conversation.
+ */
+parent?: string, body: ItemBody, };

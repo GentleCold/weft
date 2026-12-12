@@ -1,51 +1,207 @@
-/* The viewer: one file, opened from a message or the panel. */
+/* The viewer: the files and diffs that are open, each under its tab. */
 
+.dock {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--paper);
+}
+/* The line the viewer is made wider or narrower with lies on its left edge. */
+.dock-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+.dock-head {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  padding: 0 4px 0 2px;
+  border-bottom: var(--line);
+  background: var(--bar);
+  flex: none;
+}
+.dock-tabs {
+  position: relative;
+  display: flex;
+  align-self: stretch;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+/* A tab: what it shows, and the cross that shuts it. The one that shows is
+   of the paper under it. */
+.dock-tab {
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: 230px;
+  border-right: 1px solid var(--soft);
+  color: var(--muted);
+}
+.dock-tab > button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.dock-tab > [role="tab"] {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 4px 0 12px;
+  font-size: 13.5px;
+}
+.dock-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dock-kind {
+  font: 700 12px var(--mono);
+  color: var(--link);
+}
+.dock-shut {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  padding: 0;
+  flex: none;
+}
+.dock-shut > .icon {
+  width: 12px;
+  height: 12px;
+}
+.dock-tab.on {
+  margin-bottom: -2px;
+  border-inline: var(--line);
+  border-bottom: 2px solid var(--paper);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 700;
+}
+.dock-tab.on:first-child {
+  margin-left: -2px;
+}
+.dock-tab:not(.on) > .dock-shut {
+  visibility: hidden;
+}
+@media (hover: hover) {
+  .dock-tab:not(.on):hover {
+    background: var(--hl-soft);
+    color: var(--ink);
+  }
+  .dock-tab:hover > .dock-shut {
+    visibility: visible;
+  }
+  .dock-shut:hover {
+    background: var(--hl);
+  }
+}
+/* What a tab shows: a bar about it, where it has one, over what scrolls. */
+.dock-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.dock-view[hidden] {
+  display: none;
+}
+.dock-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.viewer-diffs {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+}
+.viewer-diffs > * {
+  flex: none;
+}
 .viewer-bar {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: -6px 0 10px;
+  min-height: 34px;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--soft);
   font-size: 13px;
+  flex: none;
 }
+/* A path too long for the bar loses its start: the end says which file. */
 .viewer-bar code {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+}
+.viewer-bar code > bdi {
+  direction: ltr;
+}
+/* The directories on the way to the file. */
+.viewer-crumb {
+  color: var(--muted);
+}
+.viewer-crumb::after {
+  content: "›";
+  margin: 0 5px;
+}
+.viewer-bar > .muted {
+  white-space: nowrap;
+  flex: none;
 }
 .viewer-image {
   display: grid;
   place-items: center;
+  min-height: 100%;
   padding: 12px;
-  border: var(--line);
   background:
     repeating-conic-gradient(var(--tint) 0% 25%, var(--paper) 0% 50%) 0 0 / 20px 20px;
 }
 .viewer-image img {
   max-width: 100%;
 }
-.viewer-bar > .btn {
-  --lift: 2px;
-  padding: 1px 10px;
-  font-size: 12.5px;
+.viewer-bar > .icon-btn {
+  width: 30px;
+  height: 30px;
+  color: inherit;
 }
 .viewer-bar > .file-icon {
   margin-right: -4px;
 }
-/* The text of a file, the numbers of its lines beside it. */
+/* The text of a file, the numbers of its lines beside it: the numbers
+   stay where they are while a long line is scrolled to its end. */
 .viewer-code {
   display: flex;
-  border: var(--line);
-  background: var(--paper);
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
   font: 500 12.5px/1.6 var(--mono);
 }
 .viewer-code > pre {
   flex: 1;
-  min-width: 0;
   margin: 0;
   padding: 10px 14px;
-  overflow-x: auto;
   font: inherit;
 }
 .viewer-code > .viewer-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
   flex: none;
   padding: 10px 10px 10px 12px;
   border-right: 1px solid var(--soft);
@@ -57,8 +213,24 @@
   user-select: none;
 }
 .viewer-prose {
-  padding: 4px 2px;
+  max-width: 860px;
+  padding: 14px 18px 24px;
 }
 .hint.problem {
   color: var(--red-t);
+}
+/* The line that was asked for, across the numbers and the text. */
+.viewer-code {
+  position: relative;
+}
+.viewer-mark {
+  position: absolute;
+  top: calc(10px + (var(--line) - 1) * 1.6em);
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: 1.6em;
+  background: var(--hl);
+  mix-blend-mode: multiply;
+  pointer-events: none;
 }

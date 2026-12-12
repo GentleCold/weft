@@ -1,175 +1,180 @@
-// The avatars of bots. Sixteen tiles drawn to one rule: a pale ground from
-// the palette and a pattern laid over it in white, the ground's own colour
-// and ink, every shape outlined in ink. No two tiles share a pattern.
+// The avatars of bots. Sixteen faces drawn to one rule: a square head in a
+// pale colour from the palette, eyes and a mouth in ink, and here and there
+// a part in white with an ink outline. Small enough to be told apart at the
+// size of a line of text. No two faces are alike.
 
 import { For } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-/** What fills a shape: white, the tile's own colour, or ink. */
-type Fill = "paper" | "tile" | "ink";
+/** How a shape is drawn: white, or ink, each with an ink outline; white
+ *  with none, for a light on something dark; or a line of ink. */
+type Fill = "paper" | "ink" | "light" | "line";
 
-interface Pattern {
+interface Face {
   /** A palette colour, as the name of its CSS variable. */
   tile: string;
-  /** The shapes, bottom first. A shape may run past the tile's edge. */
+  /** The shapes, bottom first, in a square of 48. A shape may run past its edge. */
   shapes: [fill: Fill, d: string][];
 }
 
 /** A full circle as a path. */
 const disc = (cx: number, cy: number, r: number) =>
   `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0z`;
-const discs = (cy: number, r: number, ...cx: number[]) => cx.map((x) => disc(x, cy, r)).join("");
+/** Circles of one size on one line. */
+const dots = (cy: number, r: number, ...cx: number[]) => cx.map((x) => disc(x, cy, r)).join("");
+const box = (x: number, y: number, w: number, h: number) => `M${x} ${y}h${w}v${h}h${-w}z`;
+/** A mouth in the middle, `w` wide: curved down by `d`, or straight. */
+const smile = (y: number, w = 14, d = 6) => `M${24 - w / 2} ${y}q${w / 2} ${d} ${w} 0`;
+const flat = (y: number, w = 12) => `M${24 - w / 2} ${y}h${w}`;
 
-const PATTERNS: Pattern[] = [
-  // Quarter rounds from the four corners.
+const FACES: Face[] = [
+  // Two dots and a smile.
   {
     tile: "sky",
     shapes: [
-      ["paper", discs(0, 21, 0, 48) + discs(48, 21, 0, 48)],
-      ["ink", disc(24, 24, 4)],
+      ["ink", dots(20, 4, 15, 33)],
+      ["line", smile(31)],
     ],
   },
-  // A checker.
+  // A visor with square eyes.
   {
     tile: "yellow",
     shapes: [
-      ["paper", "M-4-4h20v20H-4zM32-4h20v20H32zM-4 32h20v20H-4zM32 32h20v20H32z"],
-      ["ink", "M16 16h16v16H16z"],
+      ["paper", box(7, 12, 34, 14)],
+      ["ink", box(14, 16, 6, 6) + box(28, 16, 6, 6)],
+      ["line", flat(35)],
     ],
   },
-  // A pinwheel.
-  { tile: "green", shapes: [["paper", "M-4-4h28v28zM52-4v28H24zM52 52H24V24zM-4 52V24h28z"]] },
-  // A target.
-  {
-    tile: "pink",
-    shapes: [
-      ["paper", disc(24, 24, 19)],
-      ["tile", disc(24, 24, 12)],
-      ["ink", disc(24, 24, 4.5)],
-    ],
-  },
-  // Twill.
-  {
-    tile: "violet",
-    shapes: [["paper", "M17-4h14L-4 31V17zM45-4h14L-4 59V45zM73-4h14L-4 87V73z"]],
-  },
-  // Scales.
-  {
-    tile: "teal",
-    shapes: [
-      ["paper", discs(52, 12, 0, 24, 48)],
-      ["tile", discs(40, 12, -12, 12, 36, 60)],
-      ["paper", discs(28, 12, 0, 24, 48)],
-      ["tile", discs(16, 12, -12, 12, 36, 60)],
-      ["paper", discs(4, 12, 0, 24, 48)],
-      ["tile", discs(-8, 12, -12, 12, 36, 60)],
-    ],
-  },
-  // Chevrons.
-  {
-    tile: "orange",
-    shapes: [
-      [
-        "paper",
-        [-18, 6, 30]
-          .map((y) => `M-12 ${y}l12 12 12-12 12 12 12-12 12 12 12-12v12l-12 12-12-12-12 12-12-12-12 12-12-12z`)
-          .join(""),
-      ],
-    ],
-  },
-  // Diamonds.
-  {
-    tile: "red",
-    shapes: [
-      ["paper", "M24 5l19 19-19 19L5 24zM0-10L10 0 0 10-10 0zM48-10L58 0 48 10 38 0zM0 38l10 10L0 58l-10-10z"],
-      ["paper", "M48 38l10 10-10 10-10-10z"],
-      ["ink", "M24 17l7 7-7 7-7-7z"],
-    ],
-  },
-  // A rainbow from one corner.
+  // One eye and a grille.
   {
     tile: "green",
     shapes: [
-      ["paper", disc(0, 48, 43)],
-      ["tile", disc(0, 48, 30)],
-      ["paper", disc(0, 48, 17)],
+      ["paper", disc(24, 19, 10)],
+      ["ink", disc(24, 19, 4)],
+      ["line", "M17 33v7M24 33v7M31 33v7"],
     ],
   },
-  // Dots.
-  {
-    tile: "sky",
-    shapes: [
-      ["paper", discs(12, 8, 12, 36) + discs(36, 8, 12, 36)],
-      ["ink", disc(24, 24, 4.5)],
-    ],
-  },
-  // Squares, one in another.
-  {
-    tile: "violet",
-    shapes: [
-      ["paper", "M6 6h36v36H6z"],
-      ["tile", "M14 14h20v20H14z"],
-      ["ink", "M21 21h6v6h-6z"],
-    ],
-  },
-  // Four petals.
-  {
-    tile: "yellow",
-    shapes: [
-      [
-        "paper",
-        "M24 24C24 12 16 5 5 5 5 16 12 24 24 24zM24 24C24 12 32 5 43 5 43 16 36 24 24 24z" +
-          "M24 24C24 36 32 43 43 43 43 32 36 24 24 24zM24 24C24 36 16 43 5 43 5 32 12 24 24 24z",
-      ],
-      ["ink", disc(24, 24, 3.5)],
-    ],
-  },
-  // An hourglass.
+  // Asleep.
   {
     tile: "pink",
     shapes: [
-      ["paper", "M-4-4h56L24 24zM-4 52h56L24 24z"],
-      ["ink", disc(9, 24, 3.5) + disc(39, 24, 3.5)],
+      ["line", "M9 21q5 5 10 0M29 21q5 5 10 0"],
+      ["ink", disc(24, 34, 3)],
     ],
   },
-  // Steps, and a sun over them.
+  // Round glasses.
+  {
+    tile: "violet",
+    shapes: [
+      ["paper", dots(20, 7.5, 14, 34)],
+      ["ink", dots(20, 2.6, 14, 34)],
+      ["line", flat(36, 10)],
+    ],
+  },
+  // Square eyes and a zigzag.
   {
     tile: "teal",
     shapes: [
-      ["paper", "M-4 52V36h16V24h12V12h12V-4h16v56z"],
-      ["ink", disc(12, 12, 5)],
+      ["ink", box(10, 14, 9, 9) + box(29, 14, 9, 9)],
+      ["line", "M11 36l6.5-5 6.5 5 6.5-5 6.5 5"],
     ],
   },
-  // Bricks.
+  // A wink.
   {
     tile: "orange",
     shapes: [
-      ["paper", "M3 4h18v10H3zM27 4h18v10H27zM-9 19H9v10H-9zM15 19h18v10H15zM39 19h18v10H39z"],
-      ["paper", "M3 34h18v10H3zM27 34h18v10H27z"],
+      ["ink", disc(15, 20, 4)],
+      ["line", "M28 20h10" + smile(31)],
     ],
   },
-  // Waves.
+  // Square glasses.
   {
     tile: "red",
     shapes: [
-      ["paper", [9, 29].map((y) => `M-4 ${y}q12-10 24 0t24 0 24 0v10q-12-10-24 0t-24 0-24 0z`).join("")],
+      ["paper", box(6, 13, 15, 13) + box(27, 13, 15, 13)],
+      ["ink", box(11, 17, 5, 5) + box(32, 17, 5, 5)],
+      ["line", "M21 19h6" + smile(34, 10, 4)],
+    ],
+  },
+  // Teeth.
+  {
+    tile: "green",
+    shapes: [
+      ["ink", dots(18, 4, 14, 34)],
+      ["paper", box(12, 29, 24, 10)],
+      ["line", "M20 29v10M28 29v10"],
+    ],
+  },
+  // A mask over the lower half.
+  {
+    tile: "sky",
+    shapes: [
+      ["paper", box(-4, 27, 56, 26)],
+      ["ink", dots(17, 4, 15, 33)],
+      ["line", flat(37, 14)],
+    ],
+  },
+  // Plus signs for eyes.
+  { tile: "violet", shapes: [["line", "M10 20h10M15 15v10M28 20h10M33 15v10" + smile(33, 12, 5)]] },
+  // A dark visor with two lights.
+  {
+    tile: "yellow",
+    shapes: [
+      ["ink", box(7, 13, 34, 12)],
+      ["light", dots(19, 3, 15, 33)],
+      ["line", smile(32, 12, 5)],
+    ],
+  },
+  // A cap.
+  {
+    tile: "pink",
+    shapes: [
+      ["paper", box(-4, -4, 56, 16)],
+      ["ink", dots(23, 4, 15, 33)],
+      ["line", smile(33, 12, 5)],
+    ],
+  },
+  // Tall eyes and a round mouth.
+  {
+    tile: "teal",
+    shapes: [
+      ["ink", box(13, 12, 5, 12) + box(30, 12, 5, 12)],
+      ["paper", disc(24, 35, 4.5)],
+    ],
+  },
+  // Two halves.
+  {
+    tile: "orange",
+    shapes: [
+      ["paper", box(-4, -4, 28, 56)],
+      ["ink", dots(20, 4, 14, 34)],
+      ["line", flat(34, 16)],
+    ],
+  },
+  // A screen with a face on it.
+  {
+    tile: "red",
+    shapes: [
+      ["paper", box(7, 8, 34, 25)],
+      ["ink", dots(18, 3.2, 17, 31) + dots(40, 2.2, 18, 30)],
+      ["line", smile(24, 10, 4)],
     ],
   },
 ];
 
 /** A bot's avatar. `index` beyond the set wraps around. */
 export function Avatar(props: { index: number; size?: number }): JSX.Element {
-  const pattern = () => PATTERNS[props.index % PATTERNS.length];
+  const face = () => FACES[props.index % FACES.length];
   return (
     <svg
       class="avatar"
       viewBox="0 0 48 48"
       width={props.size ?? 28}
       height={props.size ?? 28}
-      style={{ "--tile": `var(--${pattern().tile})` }}
+      style={{ "--tile": `var(--${face().tile})` }}
       aria-hidden="true"
     >
-      <For each={pattern().shapes}>{([fill, d]) => <path class={`avatar-${fill}`} d={d} />}</For>
+      <For each={face().shapes}>{([fill, d]) => <path class={`avatar-${fill}`} d={d} />}</For>
     </svg>
   );
 }

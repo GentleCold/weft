@@ -6,9 +6,11 @@
 mod agent;
 mod hub_link;
 mod node;
+mod search;
 mod server;
 mod session;
 mod store;
+mod uploads;
 mod workspace;
 mod worktree;
 
@@ -109,9 +111,12 @@ async fn main() -> anyhow::Result<()> {
         .name
         .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
 
-    let store = store::Store::open(&data_dir.join("daemon.db"))?;
+    // Agents are told where an attached file lies, whatever directory they
+    // work in.
+    let uploads = uploads::Uploads::new(std::path::absolute(data_dir.join("uploads"))?);
+    let store = store::Store::open(&data_dir.join("daemon.db"), uploads.clone())?;
     let (status_tx, status_rx) = mpsc::unbounded_channel();
-    let node = Arc::new(node::Node::new(store, status_tx));
+    let node = Arc::new(node::Node::new(store, uploads, status_tx));
     let meeting = Meeting::new(&saved.relay, &saved.token);
     // Whoever comes through the relay holds the token.
     let key = relay::psk(&saved.token);

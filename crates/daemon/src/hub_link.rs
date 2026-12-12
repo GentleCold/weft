@@ -146,6 +146,14 @@ async fn connection(
                             let _ = answer.send(DaemonToHub::SessionCopied { request_id, error });
                         });
                     }
+                    Ok(HubToDaemon::ImportSession { request_id, bot_id, cwd, cli_session, target, title }) => {
+                        // Reading a long conversation takes a while; the link keeps serving.
+                        let (node, answer) = (node.clone(), answer.clone());
+                        tokio::spawn(async move {
+                            let error = node.import(&bot_id, &cwd, &cli_session, target, title).await.err();
+                            let _ = answer.send(DaemonToHub::SessionCopied { request_id, error });
+                        });
+                    }
                     Err(err) => tracing::debug!("ignored a hub message: {err}"),
                 }
             }

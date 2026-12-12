@@ -6,13 +6,14 @@ import type { JSX } from "@solidjs/web";
 
 import { changesByTurn } from "../lib/changes";
 import { touch } from "../lib/device";
-import { compactNumber, reasonOf } from "../lib/format";
+import { clockTime, compactNumber, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
 import { byId } from "../lib/list";
 import { briefPath } from "../lib/paths";
-import { type Run, stepRuns } from "../lib/steps";
+import { insideCalls, type Run, stepRuns } from "../lib/steps";
 import type { Session } from "../proto";
-import { forkSession, hub, machineOf, markRead, renameSession, targetOf } from "../state/hub";
+import { attach } from "../state/attachments";
+import { forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
 import { content, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
 import {
   canSplit,
@@ -25,14 +26,17 @@ import {
   select,
   selected,
   setPane,
+  setSought,
   showPanel,
   shown,
+  sought,
   split,
 } from "../state/ui";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
 import { Composer } from "./Composer";
 import { ItemView, StepsHead, TurnChanges } from "./items";
+import { createPage } from "./page";
 import { removeSession } from "./session";
 import { TurnRail } from "./TurnRail";
 import { Icon, IconButton, Menu, StateMark, Weave } from "./ui";
@@ -66,16 +70,34 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
   // The panel's button stands at the end of the last bar on screen.
   const last = () => shown().at(-1) === id;
   let root!: HTMLElement;
+  // Files dragged over a session are dropped into its next message.
+  const [dropping, setDropping] = createSignal(false);
+  const carried = (event: DragEvent) => (id && event.dataTransfer?.types.includes("Files") ? id : null);
+  const onDragOver = (event: DragEvent) => {
+    if (!carried(event)) return;
+    event.preventDefault();
+    setDropping(true);
+  };
+  const onDrop = (event: DragEvent) => {
+    const into = carried(event);
+    if (!into) return;
+    event.preventDefault();
+    setDropping(false);
+    attach(into, event.dataTransfer?.files);
+  };
   // The keyboard follows the user into the pane.
   createEffect(focused, (now) => {
     if (!now || touch || root.contains(document.activeElement)) return;
-    root.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+    root.querySelector<HTMLElement>(".composer .cm-content")?.focus();
   });
   return (
     <main
       ref={root}
-      class={{ chat: true, focused: focused() }}
+      class={{ chat: true, focused: focused(), dropping: dropping() }}
       style={{ "flex-grow": props.share }}
+      onDragOver={onDragOver}
+      onDragLeave={(event) => root.contains(event.relatedTarget as Node | null) || setDropping(false)}
+      onDrop={onDrop}
       onPointerDown={(event) => fromToggle(event) || focusPane(id)}
       onFocusIn={(event) => fromToggle(event) || focusPane(id)}
     >
@@ -133,41 +155,39 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
     },
   );
 
+  const page = createPage(id);
   let list!: HTMLDivElement;
-  // The view follows new output only while the reader is at the bottom.
-  let pinned = true;
-  const [away, setAway] = createSignal(false);
-  const toBottom = () => {
-    pinned = true;
-    setAway(false);
-    list.scrollTop = list.scrollHeight;
-  };
-  const onScroll = () => {
-    pinned = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
-    setAway(!pinned);
-  };
   // Opening a step is reading it: the view stays on it instead of following
   // the bottom, and says where it stands once the step has unfolded.
   const onClick = (event: MouseEvent) => {
     if (!(event.target as Element).closest(".fold-head, .steps-head")) return;
-    pinned = false;
-    requestAnimationFrame(() => requestAnimationFrame(onScroll));
+    page.hold();
+    requestAnimationFrame(() => requestAnimationFrame(page.onScroll));
   };
-  onSettled(() => {
-    toBottom();
-    // Whatever moves the bottom keeps it in view: new output, an answer
-    // picked in a form, a picture that loads, the queue growing under the list.
-    const watcher = new ResizeObserver(() => {
-      if (pinned) list.scrollTop = list.scrollHeight;
-    });
-    watcher.observe(list);
-    watcher.observe(list.firstElementChild!);
-    return () => watcher.disconnect();
-  });
+  onSettled(() => page.watch(list));
+
+  // A message the user asked for, once the session is here: brought to the
+  // upper part of the list and marked for a moment.
+  createEffect(
+    () => (sought()?.sessionId === id && view()?.loaded ? sought()!.itemId : null),
+    (itemId) => {
+      if (!itemId) return;
+      const frame = requestAnimationFrame(() => {
+        setSought(null);
+        page.bring(itemId, (found) => {
+          const top = found.getBoundingClientRect().top - list.getBoundingClientRect().top;
+          list.scrollTop += top - list.clientHeight * 0.2;
+          found.classList.add("sought");
+          window.setTimeout(() => found.classList.remove("sought"), 2200);
+        });
+      });
+      return () => cancelAnimationFrame(frame);
+    },
+  );
 
   const busy = () => view()?.state === "running" || view()?.state === "needs_input";
   // What each finished turn changed, shown under the turn's last item.
-  const changes = createMemo(() => changesByTurn(view()?.items ?? [], !busy()));
+  const changes = createMemo(() => changesByTurn(page.shown(), !busy() || !page.attached()));
   /** Whether the item at `ord` opens the agent's side of a turn. */
   const leads = (ord: number) => {
     const items = view()?.items ?? [];
@@ -177,11 +197,20 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   // A run of steps reads as one line once the agent has moved on; the run
   // it is still adding to shows its steps. A click on the line overrides
   // either, kept by the id of the run's first item.
-  const runs = createMemo(() => stepRuns(view()?.items ?? []));
+  const runs = createMemo(() => stepRuns(page.shown()));
+  // What sub-agents said and did, shown inside the calls that started them.
+  const inside = createMemo(() => insideCalls(page.shown()));
+  const madeIn = (id: string) => inside().get(id);
+  /** The position of the last item in the line of the conversation. */
+  const lastOwn = createMemo(() => {
+    const items = view()?.items ?? [];
+    let at = items.length - 1;
+    while (at >= 0 && items[at].parent) at--;
+    return at;
+  });
   const [toggled, setToggled] = createSignal<Record<string, boolean>>({});
   const runKey = (run: Run) => view()?.items[run.start]?.id ?? "";
-  const runOpen = (run: Run) =>
-    toggled()[runKey(run)] ?? (view()?.state === "running" && run.end === (view()?.items.length ?? 0) - 1);
+  const runOpen = (run: Run) => toggled()[runKey(run)] ?? (view()?.state === "running" && run.end === lastOwn());
   /** The run that reads as one line and starts at `ord`. A lone step shows as itself. */
   const runFrom = (ord: number) => {
     const run = runs().get(ord);
@@ -193,16 +222,13 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
     return runOpen(run) ? "in" : "away";
   };
 
-  // The user's own messages: the rail beside the list shows them, and the
-  // session can go back to before one.
-  const turns = createMemo(() => (view()?.items ?? []).filter((item) => item.body.kind === "user"));
   /** How the agent's answer to a message starts. */
   const answerTo = (turn: ViewItem) => {
     const items = view()?.items ?? [];
     for (let at = turn.ord + 1; at < items.length; at++) {
-      const body = items[at].body;
+      const { body, parent } = items[at];
       if (body.kind === "user") break;
-      if (body.kind === "agent" && body.text.trim()) return body.text.trim().slice(0, 240);
+      if (body.kind === "agent" && !parent && body.text.trim()) return body.text.trim().slice(0, 240);
     }
     return "";
   };
@@ -221,15 +247,22 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   // The turn that ended last: what the agent said in it, to copy, and
   // whether there is one to stand a line under.
   const lastTurn = createMemo(() => {
+    // Shown once the turn is over: while it runs, every word the agent adds
+    // would have it made again.
+    if (busy()) return { any: false, text: "", took: 0 };
     const items = view()?.items ?? [];
     const said: string[] = [];
     let at = items.length - 1;
     for (; at >= 0 && items[at].body.kind !== "user"; at--) {
-      const body = items[at].body;
-      if (body.kind === "agent" && body.text.trim()) said.unshift(body.text.trim());
+      const { body, parent } = items[at];
+      if (body.kind === "agent" && !parent && body.text.trim()) said.unshift(body.text.trim());
     }
-    return { any: at < items.length - 1, text: said.join("\n\n") };
+    // From the message that asked to the last thing the turn left.
+    const took = at >= 0 ? items[items.length - 1].at - items[at].at : 0;
+    return { any: at < items.length - 1, text: said.join("\n\n"), took };
   });
+  /** What the last request read and wrote, once the CLI has said. */
+  const usage = () => (view()?.usage.input ? view()?.usage : undefined);
   /** Whether the agent is at work on a message it has not answered yet. */
   const awaited = () => busy() && (view()?.items.at(-1)?.body.kind ?? "user") === "user";
   const [copied, setCopied] = createSignal(false);
@@ -290,6 +323,14 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
           label={t.chat.more}
           items={[
             { label: t.chat.rename, onSelect: () => setRenaming(true) },
+            {
+              label: props.session.pinned ? t.side.unpin : t.side.pin,
+              onSelect: () => setSession(id, { pinned: !props.session.pinned }),
+            },
+            {
+              label: props.session.archived ? t.side.unarchive : t.side.archive,
+              onSelect: () => setSession(id, { archived: !props.session.archived }),
+            },
             ...(canSplit() ? [{ label: t.chat.split, onSelect: () => split(id) }] : []),
             ...(paneCount() > 1 ? [{ label: t.chat.closePane, onSelect: () => closePane(id) }] : []),
             { label: t.chat.delete, danger: true, onSelect: () => removeSession(props.session) },
@@ -301,10 +342,10 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
       </header>
 
       <div class="chat-body">
-        <div class="chat-list" ref={list} onScroll={onScroll} onClick={onClick}>
+        <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick}>
           <div class="chat-column">
             <Show when={view()?.loaded} fallback={<p class="hint">{t.chat.loading}</p>}>
-              <For each={view()!.items} fallback={<p class="hint">{t.chat.emptySession}</p>}>
+              <For each={page.shown()} fallback={<p class="hint">{t.chat.emptySession}</p>}>
                 {(item) => (
                   <>
                     <Show when={leads(item.ord) && bot()}>
@@ -312,6 +353,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                         <div class="speaker">
                           <Avatar index={current().avatar} size={24} />
                           <strong>{current().name}</strong>
+                          <Show when={item.at}>{(at) => <time class="item-time">{clockTime(at())}</time>}</Show>
                         </div>
                       )}
                     </Show>
@@ -327,83 +369,109 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                         />
                       )}
                     </Show>
-                    <ItemView
-                      item={item}
-                      sessionId={id}
-                      folded={folded(item.ord)}
-                      onRewind={item.body.kind === "user" && canRewind() ? () => goBack(item.id) : undefined}
-                    />
+                    <Show when={!item.parent}>
+                      <ItemView
+                        item={item}
+                        sessionId={id}
+                        folded={folded(item.ord)}
+                        inside={madeIn}
+                        onRewind={item.body.kind === "user" && canRewind() ? () => goBack(item.id) : undefined}
+                      />
+                    </Show>
                     <Show when={changes().get(item.ord)}>{(changed) => <TurnChanges changes={changed()} />}</Show>
                   </>
                 )}
               </For>
             </Show>
-            {/* The agent has the word before it has said anything. */}
-            <Show when={awaited() && bot()}>
-              {(current) => (
-                <div class="speaker fresh">
-                  <Avatar index={current().avatar} size={24} />
-                  <strong>{current().name}</strong>
-                </div>
-              )}
-            </Show>
-            {/* Under the turn that ended last: what it ran on, and what can be done with it. */}
-            <Show when={!busy() && view()?.loaded && lastTurn().any}>
-              <footer class="turn-foot">
-                <Show when={lastTurn().text}>
-                  <button
-                    type="button"
-                    class="foot-act"
-                    title={t.chat.copyAnswer}
-                    aria-label={t.chat.copyAnswer}
-                    onClick={copy}
+            {/* What stands under the end of the session, where the page reaches it. */}
+            <Show when={page.attached()}>
+              {/* The agent has the word before it has said anything. */}
+              <Show when={awaited() && bot()}>
+                {(current) => (
+                  <div class="speaker fresh">
+                    <Avatar index={current().avatar} size={24} />
+                    <strong>{current().name}</strong>
+                  </div>
+                )}
+              </Show>
+              {/* Under the turn that ended last: what it ran on, and what can be done with it. */}
+              <Show when={!busy() && view()?.loaded && lastTurn().any}>
+                <footer class="turn-foot">
+                  <Show when={lastTurn().text}>
+                    <button
+                      type="button"
+                      class="foot-act"
+                      title={t.chat.copyAnswer}
+                      aria-label={t.chat.copyAnswer}
+                      onClick={copy}
+                    >
+                      <Icon name={copied() ? "check" : "copy"} />
+                    </button>
+                  </Show>
+                  {/* Antigravity cannot copy a conversation. */}
+                  <Show when={bot()?.cli !== "agy"}>
+                    <button
+                      type="button"
+                      class="foot-act"
+                      title={t.chat.forkHere}
+                      aria-label={t.chat.forkHere}
+                      onClick={fork}
+                    >
+                      <Icon name="fork" />
+                    </button>
+                  </Show>
+                  <span
+                    class="foot-facts"
+                    title={usage() && t.chat.usageHint(usage()!.input, usage()!.cached, usage()!.output)}
                   >
-                    <Icon name={copied() ? "check" : "copy"} />
-                  </button>
-                </Show>
-                {/* Antigravity cannot copy a conversation. */}
-                <Show when={bot()?.cli !== "agy"}>
-                  <button
-                    type="button"
-                    class="foot-act"
-                    title={t.chat.forkHere}
-                    aria-label={t.chat.forkHere}
-                    onClick={fork}
-                  >
-                    <Icon name="fork" />
-                  </button>
-                </Show>
-                <span class="foot-fact mono">{bot()?.model || t.chat.defaultModel}</span>
-                <Show when={view()?.usage.input}>
-                  {(tokens) => <span class="foot-fact">{t.chat.context(compactNumber(tokens()))}</span>}
-                </Show>
-              </footer>
+                    <Show when={lastTurn().took >= 1000}>
+                      <span class="foot-fact">{t.chat.took(spanText(lastTurn().took))}</span>
+                    </Show>
+                    <Show when={usage()}>
+                      {(used) => (
+                        <>
+                          <span class="foot-fact">{t.chat.context(compactNumber(used().input))}</span>
+                          <Show when={used().cached > 0}>
+                            <span class="foot-fact">
+                              {t.chat.cached(Math.round((100 * used().cached) / used().input))}
+                            </span>
+                          </Show>
+                          <Show when={used().output > 0}>
+                            <span class="foot-fact">{t.chat.written(compactNumber(used().output))}</span>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  </span>
+                </footer>
+              </Show>
+              <Switch>
+                <Match when={view()?.state === "running"}>
+                  <p class="activity">
+                    <Weave busy />
+                    <span class="shimmer">{t.chat.running}</span>
+                  </p>
+                </Match>
+                <Match when={view()?.state === "needs_input"}>
+                  <p class="activity">
+                    <StateMark state="needs_input" />
+                    {t.chat.needsInput}
+                  </p>
+                </Match>
+              </Switch>
             </Show>
-            <Switch>
-              <Match when={view()?.state === "running"}>
-                <p class="activity">
-                  <Weave busy />
-                  <span class="shimmer">{t.chat.running}</span>
-                </p>
-              </Match>
-              <Match when={view()?.state === "needs_input"}>
-                <p class="activity">
-                  <StateMark state="needs_input" />
-                  {t.chat.needsInput}
-                </p>
-              </Match>
-            </Switch>
           </div>
         </div>
-        <Show when={turns().length > 1}>
-          <TurnRail turns={turns()} list={() => list} answer={answerTo} onJump={() => (pinned = false)} />
+        <Show when={page.turns().length > 1}>
+          <TurnRail turns={page.turns()} list={() => list} answer={answerTo} onGo={page.toTurn} />
         </Show>
       </div>
 
       <div class="chat-foot">
-        <Show when={away()}>
-          <button type="button" class="latest" onClick={toBottom}>
-            {t.chat.latest}
+        <Show when={page.away()}>
+          <button type="button" class="latest" title={t.chat.latest} onClick={page.toEnd}>
+            <Icon name="down" />
+            <span class="not-narrow">{t.chat.latest}</span>
           </button>
         </Show>
         <Switch>
@@ -419,10 +487,13 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
         <Composer
           sessionId={id}
           cli={bot()?.cli ?? "claude"}
+          session={props.session}
+          bot={bot()}
           focus={untrack(() => props.focused)}
           busy={busy()}
-          disabled={!machine()?.online || daemon() !== "online"}
           queue={view()?.queue ?? []}
+          // Whoever sends a message wants to see what comes of it.
+          onSend={page.toEnd}
         />
       </div>
     </>

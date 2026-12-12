@@ -54,4 +54,4 @@ things lift on hover and sink when pressed. Motion is disabled under
 Code, commands, paths, branches and model ids are set in
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (OFL-1.1), which ships
 with the app so they look the same on every device, without ligatures. A
-bot's avatar is one of 16 pattern tiles in the palette's colours.
+bot's avatar is one of 16 faces on a tile in the palette's colours.

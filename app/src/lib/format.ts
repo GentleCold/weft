@@ -12,6 +12,17 @@ export function relativeTime(at: number, now: number = Date.now() / 1000): strin
   return `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+/** When something happened, as a clock reads: "14:05" today, "12-03 14:05"
+ *  this year, the year before it otherwise. `at` is in milliseconds. */
+export function clockTime(at: number, now: Date = new Date()): string {
+  const date = new Date(at);
+  const two = (value: number) => String(value).padStart(2, "0");
+  const time = `${two(date.getHours())}:${two(date.getMinutes())}`;
+  if (date.toDateString() === now.toDateString()) return time;
+  const day = `${two(date.getMonth() + 1)}-${two(date.getDate())} ${time}`;
+  return date.getFullYear() === now.getFullYear() ? day : `${date.getFullYear()}-${day}`;
+}
+
 /** What went wrong, in words: an error's message, or whatever else was thrown. */
 export function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -22,6 +33,19 @@ export function compactNumber(value: number): string {
   if (value < 1000) return String(value);
   if (value < 1_000_000) return `${(value / 1000).toFixed(1)}k`;
   return `${(value / 1_000_000).toFixed(1)}M`;
+}
+
+/** How long an answer took: 38 → "38 ms", 1240 → "1.2 s". */
+export function delayText(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+/** How long a turn ran: 12 000 → "12 秒", 133 000 → "2 分 13 秒", then hours and minutes. */
+export function spanText(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return t.time.spanSeconds(seconds);
+  if (seconds < 3600) return t.time.spanMinutes(Math.floor(seconds / 60), seconds % 60);
+  return t.time.spanHours(Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60));
 }
 
 /** 900 → "900 B", 2048 → "2.0 KB", 5 242 880 → "5.0 MB". */
