@@ -89,16 +89,19 @@ struct Waiting {
     reply: Reply,
 }
 
+/// Gives the hub a new token, which shuts out whatever holds the old one.
+pub fn new_token(store: &Store) -> anyhow::Result<String> {
+    // Two ids: 244 random bits.
+    let token = format!("{}{}", new_id(), new_id());
+    store.put_now(SETTINGS, "token", &token)?;
+    Ok(token)
+}
+
 impl Hub {
     pub fn load(store: Store) -> anyhow::Result<Self> {
         let token = match store.get::<String>(SETTINGS, "token")? {
             Some(token) => token,
-            None => {
-                // Two ids: 244 random bits.
-                let token = format!("{}{}", new_id(), new_id());
-                store.put_now(SETTINGS, "token", &token)?;
-                token
-            }
+            None => new_token(&store)?,
         };
         let relay = store.get::<String>(SETTINGS, "relay")?;
         let meeting = relay.map(|relay| Meeting::new(&relay, &token));

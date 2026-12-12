@@ -61,7 +61,13 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     /// Print the token that daemons use to join, then exit.
-    Token,
+    Token {
+        /// Replace the token with a new one first, which shuts out every
+        /// daemon and device that holds the old one, a lost device among
+        /// them.
+        #[arg(long)]
+        new: bool,
+    },
     /// Print a pairing code, as text and as a QR code, that lets one more
     /// device join, then exit.
     Pair,
@@ -78,10 +84,17 @@ async fn main() -> anyhow::Result<()> {
     if let (Some(given), None) = (&args.relay, &args.command) {
         store.put_now(SETTINGS, "relay", &relay::address(given)?)?;
     }
+    if let Some(Command::Token { new: true }) = args.command {
+        state::new_token(&store)?;
+        eprintln!(
+            "This is a new token. Restart the hub, then join every daemon again with \
+             `weftd --token <token>` and pair every device again."
+        );
+    }
     let hub = Arc::new(Hub::load(store.clone())?);
 
     match args.command {
-        Some(Command::Token) => {
+        Some(Command::Token { .. }) => {
             println!("{}", hub.token());
             return Ok(());
         }
