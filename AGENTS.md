@@ -272,6 +272,10 @@ the APK is signed with a throwaway key and cannot update an installed app.
 - **Language**: code, comments, commit messages and `README.md` are in
   English. `README.zh-CN.md` mirrors the README in Chinese; change both
   together.
+- **Setup steps live in three places**: "Getting started" in both READMEs
+  and `docs/agent-setup.md`, which gives an agent the same steps with a
+  check after each and quotes the programs' messages. Change them
+  together, and update the quotes when a message changes.
 - **Pictures in the docs**: `docs/screenshots` holds captures of a real
   session in a throwaway project; retake them when a change alters what
   they show. `docs/design/architecture.png` is a capture of

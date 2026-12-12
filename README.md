@@ -153,6 +153,9 @@ The diagram is a capture of `docs/design/architecture.html`.
 ## Getting started
 
 Download from the [releases](../../releases), or build from source (below).
+To have an agent do the setup, give it
+[docs/agent-setup.md](docs/agent-setup.md): the same steps, written for an
+agent, with a check after each one.
 The hub, the daemons and the apps of one release speak the same protocol
 version, so install and upgrade them together; a side that speaks another
 version is refused, with a message that says so.
@@ -412,6 +415,7 @@ crates/daemon    weftd: sessions, store, client server, workspace queries,
 app/src          the SolidJS client
 app/src-tauri    the Tauri 2 shell
 relay            the relay, a Cloudflare Worker
+docs/agent-setup.md  the setup steps, written for an agent
 docs/design      the architecture diagram and its source, logo
 docs/screenshots the pictures in this README
 ```

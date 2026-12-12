@@ -81,7 +81,7 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
 
 ## 开始使用
 
-从 [releases](../../releases) 下载，或者从源码构建（见下文）。同一个版本的 Hub、daemon 和 App 说同一个协议版本，所以要一起安装、一起升级；协议版本不同的一方会被拒绝，并提示升级。
+从 [releases](../../releases) 下载，或者从源码构建（见下文）。想让 agent 代为安装，把 [docs/agent-setup.md](docs/agent-setup.md) 交给它：步骤相同，是写给 agent 看的，每一步后面都有检查方法。同一个版本的 Hub、daemon 和 App 说同一个协议版本，所以要一起安装、一起升级；协议版本不同的一方会被拒绝，并提示升级。
 
 | 文件 | 内容 | 说明 |
 | --- | --- | --- |
@@ -252,6 +252,7 @@ crates/daemon    weftd：会话、存储、面向客户端的服务、工作区�
 app/src          SolidJS 客户端
 app/src-tauri    Tauri 2 外壳
 relay            中转，一个 Cloudflare Worker
+docs/agent-setup.md  写给 agent 的安装步骤
 docs/design      架构图及其源文件、logo
 docs/screenshots README 用的截图
 ```
