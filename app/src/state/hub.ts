@@ -30,6 +30,8 @@ interface HubState {
   provider: ProviderView;
   /** Where the hub posts a notice when the user is at no device; "" for nowhere. */
   push: string;
+  /** The newest release of Weft, once the hub has learnt of it. */
+  release: { version: string; page: string; apk: string } | null;
 }
 
 function blank(pairing: Pairing | null): HubState {
@@ -44,6 +46,7 @@ function blank(pairing: Pairing | null): HubState {
     sessions: [],
     provider: { base_url: "", key_set: false },
     push: "",
+    release: null,
   };
 }
 
@@ -273,6 +276,9 @@ function receive(message: HubToClient): void {
         break;
       case "push_changed":
         draft.push = message.push;
+        break;
+      case "release":
+        draft.release = { version: message.version, page: message.page, apk: message.apk };
         break;
     }
   });

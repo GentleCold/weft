@@ -195,6 +195,20 @@ textarea {
   border-color: var(--ink);
   background: var(--hl-soft);
 }
+/* Something behind the button is new. */
+.icon-btn.marked {
+  position: relative;
+}
+.icon-btn.marked::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--ink);
+  background: var(--green);
+}
 
 /* ------------------------------------------------------------ menus */
 .menu {
@@ -259,6 +273,9 @@ textarea {
   background: var(--green);
   font-family: var(--mono);
   font-weight: 600;
+}
+.chip-new {
+  background: var(--green);
 }
 .chip-off {
   background: var(--paper);

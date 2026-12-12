@@ -4,11 +4,13 @@
 import { createSignal, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { openExternal } from "../lib/markdown";
 import { allowed } from "../lib/notify";
 import { bareRelay } from "../lib/tunnel";
-import { appVersion } from "../lib/version";
+import { install, updates } from "../lib/update";
 import { hub, listModels, newPairing, setProvider, setPush, testPush, unpair } from "../state/hub";
 import { confirm } from "../state/ui";
+import { appUpdate, behind, ownVersion } from "../state/update";
 import { t } from "../strings";
 import { JoinCommand } from "./JoinCommand";
 import { Button, CliChip, Dialog, Field, QrCode } from "./ui";
@@ -49,8 +51,20 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
   };
   // The command for one more machine, in view while there is none.
   const [joining, setJoining] = createSignal(untrack(() => hub.machines.length === 0));
-  const [version, setVersion] = createSignal("");
-  void appVersion().then(setVersion);
+  // How much of the new version has been downloaded, from 0 to 1; null
+  // while none is being fetched.
+  const [fetched, setFetched] = createSignal<number | null>(null);
+  const [updateProblem, setUpdateProblem] = createSignal("");
+  const update = async () => {
+    setUpdateProblem("");
+    setFetched(0);
+    try {
+      if (!(await install(setFetched))) setUpdateProblem(t.update.nothing);
+    } catch (error) {
+      setUpdateProblem(t.update.failed(error instanceof Error ? error.message : String(error)));
+    }
+    setFetched(null);
+  };
 
   // Whether this device may show notifications; null until the system said.
   const [notices, setNotices] = createSignal<boolean | null>(null);
@@ -200,8 +214,51 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
             {t.settings.unpair}
           </Button>
         </div>
-        <Show when={t.settings.versions(hub.version, version())}>
+        <Show when={t.settings.versions(hub.version, ownVersion())}>
           {(text) => <p class="muted">{text()}</p>}
+        </Show>
+        <Show when={appUpdate()}>
+          {(release) => (
+            <>
+              <div class="form-foot">
+                <span class="chip chip-new">{t.update.available(release().version)}</span>
+                <span class="grow" />
+                <Show
+                  when={updates === "self"}
+                  fallback={
+                    <Button kind="primary" onClick={() => openExternal(release().apk)}>
+                      {t.update.download}
+                    </Button>
+                  }
+                >
+                  <Button kind="primary" onClick={update} disabled={fetched() !== null}>
+                    {fetched() === null ? t.update.install : t.update.fetching(Math.round((fetched() ?? 0) * 100))}
+                  </Button>
+                </Show>
+              </div>
+              <Show when={updates === "package"}>
+                <p class="muted">{t.update.downloadHint}</p>
+              </Show>
+              <Show when={updateProblem()}>
+                {(text) => (
+                  <div class="form-foot">
+                    <p class="problem">{text()}</p>
+                    <span class="grow" />
+                    <Button onClick={() => openExternal(release().page)}>{t.update.page}</Button>
+                  </div>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
+        <Show when={behind().length > 0}>
+          <p class="muted">
+            {t.update.behind(
+              behind().map((entry) => `${entry.name} ${entry.version}`),
+              hub.release?.version ?? "",
+            )}
+          </p>
+          <pre class="command">{[...new Set(behind().map((entry) => entry.command))].join("\n")}</pre>
         </Show>
         <Show when={invite()}>
           {(made) => (

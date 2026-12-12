@@ -8,6 +8,7 @@ import { byId } from "../lib/list";
 import type { Bot, Session } from "../proto";
 import { createSession, hub, machineOf } from "../state/hub";
 import { select, selected, setDialog, shown, split } from "../state/ui";
+import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
 import { JoinCommand } from "./JoinCommand";
@@ -21,7 +22,12 @@ export function Sidebar(): JSX.Element {
         <strong>Weft</strong>
         <span class="grow" />
         <IconButton icon="plus" label={t.side.newBot} onClick={() => setDialog({ kind: "bot", bot: null })} />
-        <IconButton icon="sliders" label={t.side.settings} onClick={() => setDialog({ kind: "settings" })} />
+        <IconButton
+          icon="sliders"
+          label={t.side.settings}
+          mark={appUpdate() || behind().length > 0 ? t.update.mark : undefined}
+          onClick={() => setDialog({ kind: "settings" })}
+        />
       </header>
       <div class="side-list">
         <Show when={hub.loaded} fallback={<p class="hint">{t.link.connecting}</p>}>

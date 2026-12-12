@@ -71,10 +71,23 @@ export function Button(props: {
   );
 }
 
-/** A square button that shows only an icon; `label` names it. */
-export function IconButton(props: { icon: IconName; label: string; onClick: () => void }): JSX.Element {
+/** A square button that shows only an icon; `label` names it. `mark` puts
+ *  a dot on it and says what the dot means. */
+export function IconButton(props: {
+  icon: IconName;
+  label: string;
+  mark?: string;
+  onClick: () => void;
+}): JSX.Element {
+  const label = () => (props.mark ? `${props.label} · ${props.mark}` : props.label);
   return (
-    <button type="button" class="icon-btn" title={props.label} aria-label={props.label} onClick={() => props.onClick()}>
+    <button
+      type="button"
+      class={{ "icon-btn": true, marked: !!props.mark }}
+      title={label()}
+      aria-label={label()}
+      onClick={() => props.onClick()}
+    >
       <Icon name={props.icon} />
     </button>
   );

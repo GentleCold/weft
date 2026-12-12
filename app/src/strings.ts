@@ -217,6 +217,19 @@ export const t = {
     online: "在线",
     offline: "离线",
   },
+  update: {
+    mark: "有新版本",
+    available: (version: string) => `新版本 ${version}`,
+    install: "更新并重启",
+    fetching: (percent: number) => `正在下载 ${percent}%`,
+    download: "下载安装包",
+    downloadHint: "下载完成后点开安装包，系统会覆盖安装，配对和设置都保留。",
+    nothing: "这个版本里没有这个平台的安装包。",
+    failed: (reason: string) => `没有更新成功：${reason}`,
+    page: "打开发布页",
+    behind: (who: string[], version: string) =>
+      `${who.join("、")} 还不是 ${version}。在它们所在的机器上运行下面的命令，然后重启 Hub 和 daemon。同一个目录里的两个程序会一起更新。`,
+  },
   common: {
     cancel: "取消",
     close: "关闭",
