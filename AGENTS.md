@@ -10,11 +10,12 @@ bots, sessions and status. See [README.md](README.md) for the components and
 [docs/design/](docs/design/) for the architecture diagram and its source.
 
 - Default branch: `master`.
-- Status: 0.1.0, the first usable version: hub, daemon and app over a direct
-  connection. The relay and end-to-end encryption come in 0.2.
+- Status: 0.1.0 is released: hub, daemon and app over a direct connection.
+  `master` adds the relay and end-to-end encryption through it, for 0.2.0.
 - Layout: see the README. `crates/proto` holds the wire types, `crates/common`
   what the two binaries share, `crates/hub` and `crates/daemon` the binaries,
-  `app/src` the SolidJS client and `app/src-tauri` the Tauri shell.
+  `app/src` the SolidJS client, `app/src-tauri` the Tauri shell and `relay`
+  the relay, a Cloudflare Worker.
 
 ## First principles
 
@@ -71,11 +72,12 @@ Do not break these without updating the design docs first.
 1. **The hub is the only source of truth** for machines, bots, sessions and
    status. Clients cache this state and never own it.
 2. **Session content does not pass through the hub.** Messages, diffs and tool
-   output travel between the client and the daemon that owns the session. In
-   0.1.0 that is a direct connection guarded by the shared token; end-to-end
-   encryption arrives with the relay.
-3. **The relay only forwards** (0.2). It routes frames by node id. It does not
-   parse or store them.
+   output travel between the client and the daemon that owns the session. A
+   direct connection is guarded by the shared token; one through the relay
+   is encrypted end to end as well.
+3. **The relay only forwards.** It joins two WebSockets by room and node id
+   and passes their frames on as they are. It does not parse or store them
+   and holds no key.
 4. **Sessions outlive the daemon.** Items are stored as they change, and the
    next prompt resumes the CLI's own session. A turn that was running when
    `weftd` stopped is closed and marked, never left open.
@@ -127,6 +129,16 @@ Do not break these without updating the design docs first.
     the secrets in its database, so `weft-hub pair` and the running hub
     share them. `crates/hub/src/pairing.rs` writes the code and
     `app/src/lib/pairing.ts` reads it: change the format in both.
+13. **A tunnel stands in for a connection.** Direct comes first; the relay
+    is where two sides meet when no address answers. A tunnel ends at the
+    node's own listener (`relay::listen` pipes it to the local `/ws`), so
+    nothing above the socket knows which route it took. The tunnel's format
+    (the Noise handshake, the flag byte, the piece size) is written in
+    `crates/common/src/relay.rs` and read in `app/src/lib/tunnel.ts` and
+    `noise.ts`: change it in both. The relay's paths (`listen`, `connect`,
+    `accept`) are a contract with every released hub, daemon and app, and
+    each user deploys the relay on their own, so a change to them counts as
+    an incompatible wire change.
 
 ## Scope
 
@@ -192,12 +204,17 @@ quiet:
 
 There are no unit tests, by decision. A change is verified by running it:
 
-- `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, and
-  in `app/`, `npm run typecheck` and `npm run build`. CI runs the same, plus a
-  check that `app/src/proto` is current and a build of the Tauri shell.
+- `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, in
+  `app/`, `npm run typecheck` and `npm run build`, and in `relay/`,
+  `npm run typecheck`. CI runs the same, plus a check that `app/src/proto`
+  is current and a build of the Tauri shell.
 - For behaviour, start a hub and a daemon, run a real turn with the CLI the
   change touches, and look at the client. Report what was run and what it
   showed. Do not claim a change works without having run it.
+- For the relay, `npx wrangler dev` in `relay/` runs it on this machine.
+  Start the hub with `--relay ws://127.0.0.1:<port>` (a bare address means
+  `wss://`), and a daemon with `--relay` and no `--hub` to have a machine
+  that only the relay reaches.
 
 ## Releases
 
@@ -218,6 +235,9 @@ the Tauri shell or its plugins, make a trial run first (the workflow's "Trial
 run" box, `-f dry_run=true`): it builds the same files from the commit as it
 stands, keeps them with the run for three days, and commits, tags and releases
 nothing.
+
+The relay is not part of a release. Whoever uses one deploys `relay/` to
+their own Cloudflare account (`npx wrangler deploy`).
 
 Android signing uses the repository secrets `ANDROID_KEYSTORE_BASE64` (a
 keystore with one key, base64) and `ANDROID_KEYSTORE_PASSWORD`. Without them

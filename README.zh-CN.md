@@ -18,7 +18,8 @@
 [多端同步](#多端同步) ·
 [组成](#组成) ·
 [开始使用](#开始使用) ·
-[限制](#010-的限制) ·
+[跨网络](#跨网络) ·
+[限制](#限制) ·
 [从源码构建](#从源码构建)
 
 </div>
@@ -61,19 +62,22 @@ Agent 跑在一台或多台机器上。每个客户端看到的 Bot、会话和�
 
 ## 组成
 
-![架构：App 向 Hub 取状态，向各台 daemon 取会话内容](docs/design/architecture.png)
+![架构：App 向 Hub 取状态，向各台 daemon 取会话内容，直连或经中转](docs/design/architecture.png)
 
 | 部分 | 运行位置 | 技术 | 职责 |
 | --- | --- | --- | --- |
 | Hub（`weft-hub`） | 一台常开的机器 | Rust：tokio、axum、SQLite | 机器、Bot、会话、状态和供应地址的唯一事实来源。客户端连上后先收到一份快照，之后收到变更。会话需要提醒时，由它决定通知哪台设备。 |
 | Daemon（`weftd`） | 每台跑 agent 的机器 | Rust：tokio、axum、SQLite | 以结构化模式启动 agent CLI，把它们的行为转成会话条目，存储并提供给客户端。 |
 | App | Windows、macOS、Android | Tauri 2 外壳 + SolidJS 客户端 | 把会话实时显示成消息、步骤（思考和工具调用）、diff、计划、提问和权限确认。 |
+| 中转（`relay/`），可选 | 你自己的 Cloudflare 账号 | TypeScript：一个 Worker 加一个 Durable Object | 把互相连不上的两端接起来，原样转发它们发的内容，自己读不了。 |
 
 Bot = 一台机器 + 一个 CLI + 默认目录和启动参数（模型、权限模式、环境变量）。一个 Bot 下可以有任意多个会话。
 
 Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon 之间直接传输。每个条目都有位置和版本号，客户端重连后只请求自己持有的最新版本之后的变化。
 
-架构图由 `docs/design/architecture.html` 截图得到。Relay 用于客户端无法直连的机器，计划在 0.2 实现。
+有地址能连通时，连接直接走这个地址。都连不通、而 Hub 配了中转时，两端改在中转上碰头（见[跨网络](#跨网络)），其余不变。
+
+架构图由 `docs/design/architecture.html` 截图得到。
 
 ## 开始使用
 
@@ -120,6 +124,34 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
 6. **通知。** 发出第一条消息时，App 会请求通知权限；设置里也有同一个开关。手机上还要在设置里填一个推送地址（见[多端同步](#多端同步)）。
 
 其余选项（监听地址、数据目录、机器的显示名和对外地址）见 `weft-hub --help` 和 `weftd --help`。
+
+### 跨网络
+
+到这里为止，每台设备都要能按地址连到 Hub 和每台机器，也就是大家在同一个局域网或同一个 Tailscale 内网里。配了中转就不需要了。中转是 `relay/` 里的一个很小的 Cloudflare Worker，Hub 和每台 daemon 各保持一条到它的连接。设备或机器按地址连不上对方时，就在中转上和对方碰头。经过中转的内容是端到端加密的，密钥中转拿不到。直连仍然先试，能通就用直连。
+
+1. **部署中转**，只做一次，部署到你自己的 Cloudflare 账号。一个人用，免费套餐足够。
+
+   ```
+   cd relay && npm ci
+   npx wrangler login
+   npx wrangler deploy
+   ```
+
+   `wrangler deploy` 会打印中转的地址 `weft-relay.<你的账号>.workers.dev`。想用托管在 Cloudflare 上的自有域名，部署前在 `relay/wrangler.jsonc` 里加上 `"routes": [{ "pattern": "relay.example.com", "custom_domain": true }]`。
+
+2. **告诉 Hub。** 用 `weft-hub --relay <中转地址>` 启动（用 systemd 的话写在 `ExecStart` 那一行）。Hub 会记住中转；`--relay ""` 让它忘掉。
+
+3. **机器。** 能直连 Hub 的 daemon 会从 Hub 那里得知中转，什么都不用做。连不上 Hub 的机器经中转加入：
+
+   ```
+   weftd --relay <中转地址> --token <令牌>
+   ```
+
+   设置 →「添加机器」里的命令也带着中转。
+
+4. **设备。** 配对方式不变。配了中转的 Hub 生成的配对码里还带着中转的位置，所以长度大约是原来的四倍：扫码或者粘贴。之前配对过的设备，下次直连到 Hub 时会得知中转。
+
+设备经中转连到的 Hub 和机器，在设置里标着「经中转」。
 
 ### 保持运行
 
@@ -170,18 +202,25 @@ Daemon 启动时在自己的 `PATH` 里找 CLI，它启动的 CLI 继承它的�
 
 新建 Bot 默认是完全放行，这样会话不会卡在没人看到的确认上。
 
-## 0.1.0 的网络与安全
+## 网络与安全
 
-连接是明文 `ws://`，只靠一个共享令牌保护。只在你信任的网络里运行 Weft，例如 Tailscale 内网或家里的局域网。不要把 7717 和 7718 端口暴露到公网。
+直连是明文 `ws://`，只靠一个共享令牌保护。7717 和 7718 端口只留在你信任的网络里，例如 Tailscale 内网或家里的局域网，不要暴露到公网。跨网络访问用中转。
+
+经中转的连接是端到端加密的（Noise `NNpsk0`，X25519、ChaCha20-Poly1305、SHA-256）。密钥来自令牌；设备配对时来自配对码里的密钥。拿不出这两者之一的隧道，Hub 和 daemon 会拒绝。中转两样都没有，也不存任何东西。它能看到的是：连上来的 IP 地址、房间名（由令牌算出）、房间里各节点的名字，以及它们发送的时间和数据量。
+
+房间名对见过配对码的人不是秘密：配了中转的 Hub 生成的配对码里带着它。只凭房间名，可以在房间里顶替 Hub 或某台机器的位置，让别人暂时无法经中转连到它，直到它把位置抢回来；读不到也伪造不了任何内容。
 
 兑换配对码的设备会拿到令牌。配对码在用掉或过期之前，不要把它和它的二维码给别人看。
 
-令牌以明文保存在 App 的本地存储和 daemon 的 `daemon.json`（仅属主可读）里。Hub 的数据库里保存着供应方密钥和推送地址。Relay 和端到端加密计划在 0.2 实现。
+令牌以明文保存在 App 的本地存储和 daemon 的 `daemon.json`（仅属主可读）里。Hub 的数据库里保存着供应方密钥和推送地址。
 
 提醒里带有会话标题（第一条消息的开头）和 Bot 的名字。填了推送地址后，这两项会离开你的网络发给推送服务，会话的其他内容不会。
 
-## 0.1.0 的限制
+## 限制
 
+- 中转目前只在部署之前的这一侧跑过：`wrangler dev` 起的本地中转、Linux 上的 Hub 和 daemon、浏览器里的客户端。部署后的中转、经中转时会话慢多少，以及 Windows、macOS、Android App 走这条路，都还没有测过。
+- 已经走中转的连接会一直走中转，直到它断开重连，即使这期间直连已经能通。
+- 有些网络连不上 `workers.dev` 的地址，这时请给中转绑定自己的域名。
 - Daemon 重启会中断正在进行的那一轮。会话本身不丢：条目已落盘，下一条消息会恢复 CLI 自己的会话。
 - Antigravity（ACP）没有提问、旁问、分叉和回溯，也收不到“如何交付文件”的说明。
 - 会话正在进行一轮时不能分叉，它所在的机器离线时也不能。如果一个会话的每一轮都是在旧版本上跑的，它的分叉拿到的是“分叉收到第一条消息时”CLI 里的对话。
@@ -207,6 +246,8 @@ cargo build --release              # target/release 下的 weft-hub 和 weftd
 cd app && npm ci
 npm run dev                        # 在浏览器里跑客户端，仅用于开发
 npx tauri build                    # 当前平台的桌面 App
+cd ../relay && npm ci
+npx wrangler dev                   # 在本机跑中转，仅用于开发
 ```
 
 Tauri 外壳需要平台的 WebView 库（[前置条件](https://tauri.app/start/prerequisites/)），仓库根目录的 `cargo build` 会跳过它。
@@ -220,6 +261,7 @@ crates/hub       weft-hub
 crates/daemon    weftd：会话、存储、面向客户端的服务、工作区查询、CLI 适配器
 app/src          SolidJS 客户端
 app/src-tauri    Tauri 2 外壳
+relay            中转，一个 Cloudflare Worker
 docs/design      架构图及其源文件、logo
 docs/screenshots README 用的截图
 ```
