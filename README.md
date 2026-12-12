@@ -145,8 +145,19 @@ machines the client cannot reach directly, is planned for 0.2.
 
 ## Getting started
 
-Download the server binaries and the app from the
-[releases](../../releases), or build them from source (below).
+Download from the [releases](../../releases), or build from source (below).
+The hub, the daemons and the apps of one release speak the same protocol
+version, so install and upgrade them together; a side that speaks another
+version is refused, with a message that says so.
+
+| File | Holds | Notes |
+| --- | --- | --- |
+| `weft-server-…-x86_64-unknown-linux-gnu.tar.gz` | hub and daemon, Linux x86_64 | needs glibc 2.35 or newer (Ubuntu 22.04) |
+| `weft-server-…-aarch64-apple-darwin.tar.gz` | hub and daemon, macOS on Apple Silicon | if macOS refuses to start them, run `xattr -c weft-hub weftd` |
+| `weft-server-…-x86_64-pc-windows-msvc.zip` | hub and daemon, Windows x86_64 | |
+| `Weft_…-setup.exe` | app, Windows | not signed: SmartScreen asks once, "More info" → "Run anyway" |
+| `Weft_….dmg` | app, macOS on Apple Silicon | not notarized: after installing, run `xattr -cr /Applications/Weft.app` once |
+| `Weft-…-android-arm64.apk` | app, Android (arm64) | allow the browser or file manager to install apps when it asks |
 
 1. **Hub.** On the machine that stays on:
 
@@ -166,7 +177,9 @@ Download the server binaries and the app from the
 
    The daemon listens on port 7718 and offers the CLIs it finds on `PATH`
    (`claude`, `codex`, `agy`). It remembers the hub and the token, so later
-   runs are just `weftd`.
+   runs are just `weftd`. For the next machine, a paired app has the command
+   ready: Settings → "添加机器" (add a machine) shows it with the hub's
+   address filled in and copies it with the token.
 
 3. **App.** On the hub's machine:
 
@@ -177,10 +190,12 @@ Download the server binaries and the app from the
    It prints a pairing code, as text and as a QR code. Open the app and
    type the code, or scan it with the phone app. The code says where the
    hub is and lets one device in, once, within ten minutes. `weft-hub pair`
-   picks the address this machine is reached at on its network; when other
-   devices know it by another one (a Tailscale name, say), pass
-   `--address <host[:port]>`. A paired device makes the code for the next
-   one: Settings → "添加设备" (add a device).
+   picks the address this machine is reached at on its network and says
+   which one it took, along with the others the machine has; when devices
+   know it by another one (a Tailscale name, say), pass
+   `--address <host[:port]>`. If the hub listens on another port, give
+   `--listen` to `weft-hub pair` as well. A paired device makes the code
+   for the next one: Settings → "添加设备" (add a device).
 
 4. **Provider.** In settings, enter the address and key of your model
    provider. Every CLI is pointed at it, and the hub reads its model list
@@ -199,6 +214,49 @@ Download the server binaries and the app from the
 `weft-hub --help` and `weftd --help` list the remaining options (listen
 address, data directory, the name and address a machine is shown and reached
 by).
+
+### Keeping them running
+
+Both are plain foreground programs; any supervisor will do. With systemd,
+as user units in `~/.config/systemd/user/`:
+
+```ini
+# weft-hub.service
+[Unit]
+Description=Weft hub
+
+[Service]
+ExecStart=%h/.local/bin/weft-hub
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```ini
+# weftd.service
+[Unit]
+Description=Weft daemon
+
+[Service]
+# What `echo $PATH` prints in the terminal where the CLIs work.
+Environment=PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/weftd
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```
+systemctl --user enable --now weft-hub weftd
+loginctl enable-linger "$USER"     # keep them running while you are logged out
+```
+
+The daemon looks for the CLIs on its `PATH` when it starts, and the CLIs it
+runs inherit its environment. A service does not get the `PATH` of your
+shell, which is why the unit sets it. Run `weftd --hub … --token …` once by
+hand before enabling the unit, so the hub and the token are remembered.
 
 ### Permission modes
 
@@ -255,8 +313,12 @@ network for the push service. Nothing else of a session does.
   format is supported.
 - A notification on Windows and macOS does not open its session when
   clicked, and stays after the session was read on another device.
-- The macOS app is not notarized. After installing, run
-  `xattr -cr /Applications/Weft.app` once.
+- The hub and the daemon have only been run on Linux so far. Their macOS
+  and Windows builds, and the daemon's handling of the CLIs there, are
+  untested.
+- The macOS app is not notarized and the Windows installer is not signed
+  (see [Getting started](#getting-started)). There is no build for Intel
+  Macs.
 - Without a signing key in the repository secrets, each Android release is
   signed with a new key and cannot update an installed app (see
   [AGENTS.md](AGENTS.md), Releases).

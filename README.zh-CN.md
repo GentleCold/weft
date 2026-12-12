@@ -77,7 +77,16 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
 
 ## 开始使用
 
-从 [releases](../../releases) 下载服务端二进制和 App，或者从源码构建（见下文）。
+从 [releases](../../releases) 下载，或者从源码构建（见下文）。同一个版本的 Hub、daemon 和 App 说同一个协议版本，所以要一起安装、一起升级；协议版本不同的一方会被拒绝，并提示升级。
+
+| 文件 | 内容 | 说明 |
+| --- | --- | --- |
+| `weft-server-…-x86_64-unknown-linux-gnu.tar.gz` | Hub 和 daemon，Linux x86_64 | 需要 glibc 2.35 或更新（Ubuntu 22.04） |
+| `weft-server-…-aarch64-apple-darwin.tar.gz` | Hub 和 daemon，Apple Silicon 的 macOS | macOS 不让运行时，执行 `xattr -c weft-hub weftd` |
+| `weft-server-…-x86_64-pc-windows-msvc.zip` | Hub 和 daemon，Windows x86_64 | |
+| `Weft_…-setup.exe` | App，Windows | 没有签名：SmartScreen 会拦一次，点「更多信息」→「仍要运行」 |
+| `Weft_….dmg` | App，Apple Silicon 的 macOS | 没有公证：安装后执行一次 `xattr -cr /Applications/Weft.app` |
+| `Weft-…-android-arm64.apk` | App，Android（arm64） | 系统询问时，允许浏览器或文件管理器安装应用 |
 
 1. **Hub。** 在常开的那台机器上：
 
@@ -94,7 +103,7 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
    weftd --hub <Hub 主机> --token <令牌>
    ```
 
-   Daemon 监听 7718 端口，并提供它在 `PATH` 里找到的 CLI（`claude`、`codex`、`agy`）。Hub 地址和令牌会被记住，之后直接运行 `weftd` 即可。
+   Daemon 监听 7718 端口，并提供它在 `PATH` 里找到的 CLI（`claude`、`codex`、`agy`）。Hub 地址和令牌会被记住，之后直接运行 `weftd` 即可。再加机器时，已配对的 App 里有现成的命令：设置 →「添加机器」会显示填好 Hub 地址的命令，复制时带上令牌。
 
 3. **App。** 在 Hub 所在的机器上：
 
@@ -102,7 +111,7 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
    weft-hub pair
    ```
 
-   它会打印一个配对码，同时给出文字和二维码。打开 App 输入配对码，或者用手机 App 扫码。配对码里带着 Hub 的地址，只能让一台设备加入一次，十分钟内有效。`weft-hub pair` 默认用这台机器在局域网里的地址；别的设备要用另一个地址访问它时（例如 Tailscale 的名字），加上 `--address <主机[:端口]>`。已经配对的设备可以给下一台设备生成配对码：设置 →「添加设备」。
+   它会打印一个配对码，同时给出文字和二维码。打开 App 输入配对码，或者用手机 App 扫码。配对码里带着 Hub 的地址，只能让一台设备加入一次，十分钟内有效。`weft-hub pair` 默认用这台机器在局域网里的地址，并说明选了哪一个、这台机器还有哪些地址；别的设备要用另一个地址访问它时（例如 Tailscale 的名字），加上 `--address <主机[:端口]>`。Hub 监听的不是默认端口时，`weft-hub pair` 也要带上同样的 `--listen`。已经配对的设备可以给下一台设备生成配对码：设置 →「添加设备」。
 
 4. **供应地址。** 在设置里填模型供应方的地址和密钥。所有 CLI 都会指向它，Hub 会读取它的模型列表（`GET /v1/models`），供 Bot 的模型一栏选择。Bot 自己的环境变量优先于全局供应地址。
 
@@ -111,6 +120,45 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
 6. **通知。** 发出第一条消息时，App 会请求通知权限；设置里也有同一个开关。手机上还要在设置里填一个推送地址（见[多端同步](#多端同步)）。
 
 其余选项（监听地址、数据目录、机器的显示名和对外地址）见 `weft-hub --help` 和 `weftd --help`。
+
+### 保持运行
+
+两个程序都是普通的前台程序，用什么方式托管都可以。用 systemd 的话，在 `~/.config/systemd/user/` 里放两个用户单元：
+
+```ini
+# weft-hub.service
+[Unit]
+Description=Weft hub
+
+[Service]
+ExecStart=%h/.local/bin/weft-hub
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```ini
+# weftd.service
+[Unit]
+Description=Weft daemon
+
+[Service]
+# 在能正常使用 CLI 的终端里执行 echo $PATH，把输出填在这里。
+Environment=PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/weftd
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```
+systemctl --user enable --now weft-hub weftd
+loginctl enable-linger "$USER"     # 退出登录后也继续运行
+```
+
+Daemon 启动时在自己的 `PATH` 里找 CLI，它启动的 CLI 继承它的环境。服务拿不到你的 shell 里的 `PATH`，所以要在单元里写明。启用单元之前，先手动运行一次 `weftd --hub … --token …`，让它记住 Hub 和令牌。
 
 ### 权限模式
 
@@ -145,7 +193,8 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
 - 超过 8 MiB 的文件不会传到客户端。
 - Android 上的 App 被系统冻结后不再保持连接，所以手机上要靠推送地址收提醒。推送只支持 ntfy 的格式。
 - Windows 和 macOS 上的通知点击后不会打开对应的会话；会话在别的设备上已读后，通知也不会自动消失。
-- macOS 版没有公证。安装后执行一次 `xattr -cr /Applications/Weft.app`。
+- Hub 和 daemon 目前只在 Linux 上实际跑过。它们的 macOS 和 Windows 构建，以及 daemon 在这两个系统上启动 CLI 的部分，都没有测过。
+- macOS 版没有公证，Windows 安装包没有签名（见[开始使用](#开始使用)）。没有 Intel Mac 的构建。
 - 仓库 secrets 里没有签名密钥时，每次发布的 Android 包用新密钥签名，无法覆盖安装（见 [AGENTS.md](AGENTS.md) 的 Releases 一节）。
 - 只有浅色主题，界面文字只有中文。
 
