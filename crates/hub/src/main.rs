@@ -2,6 +2,7 @@
 //! status. Clients and daemons each keep one WebSocket to it.
 
 mod models;
+mod push;
 mod state;
 mod store;
 
@@ -131,36 +132,42 @@ async fn serve_client(mut socket: WebSocket, hub: Arc<Hub>) -> anyhow::Result<()
     .await?;
     let (snapshot, mut changes) = hub.subscribe();
     send(&mut socket, &snapshot).await?;
-    // Replies meant for this client only.
+    // What is meant for this client only: replies and notices.
     let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<HubToClient>();
-    loop {
-        tokio::select! {
-            frame = socket.recv() => {
-                let text = match frame {
-                    Some(Ok(Message::Text(text))) => text,
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Ok(()),
-                    Some(Ok(_)) => continue,
-                };
-                match serde_json::from_str::<ClientToHub>(&text) {
-                    Ok(msg) => hub.handle_client(msg, &reply_tx),
-                    Err(err) => {
-                        let _ = reply_tx.send(HubToClient::Error { text: format!("bad message: {err}") });
+    let client = hub.client_connected(reply_tx.clone());
+    let result = async {
+        loop {
+            tokio::select! {
+                frame = socket.recv() => {
+                    let text = match frame {
+                        Some(Ok(Message::Text(text))) => text,
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Ok(()),
+                        Some(Ok(_)) => continue,
+                    };
+                    match serde_json::from_str::<ClientToHub>(&text) {
+                        Ok(msg) => hub.handle_client(client, msg, &reply_tx),
+                        Err(err) => {
+                            let _ = reply_tx.send(HubToClient::Error { text: format!("bad message: {err}") });
+                        }
                     }
                 }
+                change = changes.recv() => match change {
+                    Ok(msg) => send(&mut socket, &*msg).await?,
+                    // This client fell behind; a fresh snapshot brings it level.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let (snapshot, fresh) = hub.subscribe();
+                        changes = fresh;
+                        send(&mut socket, &snapshot).await?;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                },
+                Some(msg) = reply_rx.recv() => send(&mut socket, &msg).await?,
             }
-            change = changes.recv() => match change {
-                Ok(msg) => send(&mut socket, &*msg).await?,
-                // This client fell behind; a fresh snapshot brings it level.
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let (snapshot, fresh) = hub.subscribe();
-                    changes = fresh;
-                    send(&mut socket, &snapshot).await?;
-                }
-                Err(broadcast::error::RecvError::Closed) => return Ok(()),
-            },
-            Some(msg) = reply_rx.recv() => send(&mut socket, &msg).await?,
         }
     }
+    .await;
+    hub.client_disconnected(client);
+    result
 }
 
 async fn serve_daemon(
@@ -216,8 +223,17 @@ async fn serve_daemon(
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Ok(()),
                         Some(Ok(_)) => continue,
                     };
-                    if let Ok(DaemonToHub::SessionStatus { id, state, title }) = serde_json::from_str(&text) {
-                        hub.session_status(&machine_id, &id, state, title);
+                    match serde_json::from_str(&text) {
+                        Ok(DaemonToHub::SessionStatus { id, state, title }) => {
+                            hub.session_status(&machine_id, &id, state, title);
+                        }
+                        Ok(DaemonToHub::WorktreeMade { request_id, cwd, error }) => {
+                            hub.worktree_made(&machine_id, &request_id, cwd, error);
+                        }
+                        Ok(DaemonToHub::SessionCopied { request_id, error }) => {
+                            hub.session_copied(&machine_id, &request_id, error);
+                        }
+                        _ => {}
                     }
                 }
                 Some(msg) = rx.recv() => send(&mut socket, &msg).await?,

@@ -5,12 +5,18 @@
 mod acp;
 mod claude;
 mod codex;
+mod extensions;
 mod rpc;
+mod side;
+
+pub use extensions::{list as extensions, set as set_extension};
+pub use side::ask as side_question;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -19,6 +25,15 @@ use weft_proto::{
     Cli, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, PlanStep, Provider,
     StepStatus, Usage,
 };
+
+/// Told to every CLI that takes extra instructions. The user is on another
+/// device, so a file reaches them only when the reply points at it.
+const BRIEFING: &str = "You are running inside Weft, a remote workbench. The user reads your \
+replies on another device and cannot open files on this machine. To show an image, put it in \
+your reply as a Markdown image with its absolute path: ![what it shows](/absolute/path.png). \
+To hand over any other file, link it the same way: [file name](/absolute/path). The app \
+fetches the file and shows it. Math written as $...$ or $$...$$ and ```mermaid code blocks \
+are rendered.";
 
 /// Tool output is kept for reading, not for replaying: 64 KiB is plenty.
 const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -32,6 +47,12 @@ pub enum AgentCmd {
         item_id: String,
         option_id: String,
     },
+    /// The user's answers to the question item `item_id`, one per question;
+    /// empty when the user dismissed it.
+    Answer {
+        item_id: String,
+        answers: Vec<String>,
+    },
 }
 
 /// What an agent tells its session. Item ids are chosen by the adapter and
@@ -39,6 +60,9 @@ pub enum AgentCmd {
 pub enum AgentEvent {
     /// The CLI's own session id, needed to resume after a restart.
     CliSession(String),
+    /// How far the CLI's record of the conversation has come; see
+    /// `Origin::at`.
+    Mark(String),
     /// Insert an item, or replace the one with the same id.
     Upsert {
         id: String,
@@ -91,6 +115,17 @@ impl AgentEvent {
             }),
         }
     }
+    /// Records the answers to the question item `item_id`.
+    fn answered(item_id: &str, given: Vec<String>) -> Self {
+        Self::Update {
+            id: item_id.to_string(),
+            apply: Box::new(move |body| {
+                if let ItemBody::Question { answers, .. } = body {
+                    *answers = Some(given);
+                }
+            }),
+        }
+    }
 }
 
 /// Everything that decides how a CLI is started for a session. An agent keeps
@@ -108,20 +143,35 @@ pub struct Launch {
 
 pub type Events = mpsc::UnboundedSender<AgentEvent>;
 
-/// Starts the CLI and returns the channel that drives it. `resume` is the CLI
-/// session to continue, if there is one. The agent stops when the returned
-/// sender is dropped.
-pub fn spawn(
-    launch: Launch,
-    resume: Option<String>,
-    events: Events,
-) -> mpsc::UnboundedSender<AgentCmd> {
+/// A point in a CLI's own record of a conversation, to copy it from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The CLI's session id.
+    pub session: String,
+    /// The last thing of the conversation that is copied, by the CLI's name
+    /// for it: a message of the agent with Claude Code, a turn with Codex.
+    /// `None` copies the conversation as it stands when the copy is made.
+    pub at: Option<String>,
+}
+
+/// The conversation a CLI starts with.
+pub enum History {
+    Empty,
+    /// The CLI session to go on with.
+    Resume(String),
+    /// A CLI session to copy. The copy is a session of its own.
+    Copy(Origin),
+}
+
+/// Starts the CLI and returns the channel that drives it. The agent stops
+/// when the returned sender is dropped.
+pub fn spawn(launch: Launch, history: History, events: Events) -> mpsc::UnboundedSender<AgentCmd> {
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let result = match launch.cli {
-            Cli::Claude => claude::run(launch, resume, rx, events.clone()).await,
-            Cli::Codex => codex::run(launch, resume, rx, events.clone()).await,
-            Cli::Agy => acp::run(launch, resume, rx, events.clone()).await,
+            Cli::Claude => claude::run(launch, history, rx, events.clone()).await,
+            Cli::Codex => codex::run(launch, history, rx, events.clone()).await,
+            Cli::Agy => acp::run(launch, history, rx, events.clone()).await,
         };
         let _ = events.send(AgentEvent::Exited {
             error: result.err().map(|err| format!("{err:#}")),

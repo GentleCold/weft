@@ -13,7 +13,7 @@ use weft_proto::{
 use super::rpc::{error_text, Incoming, Rpc};
 use super::{
     clip_output, diff, nonce, plan_steps, pretty, prose, start, AgentCmd, AgentEvent, Events,
-    Launch,
+    History, Launch,
 };
 
 struct Adapter {
@@ -35,7 +35,7 @@ struct Adapter {
 
 pub async fn run(
     launch: Launch,
-    resume: Option<String>,
+    history: History,
     mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
     events: Events,
 ) -> anyhow::Result<()> {
@@ -75,13 +75,14 @@ pub async fn run(
         }),
     )
     .await?;
-    let session = match resume {
-        Some(id) => {
+    let session = match history {
+        History::Resume(id) => {
             let params = json!({ "sessionId": id, "cwd": launch.cwd, "mcpServers": [] });
             rpc.call("session/resume", params).await?;
             id
         }
-        None => {
+        History::Copy(_) => anyhow::bail!("Antigravity cannot copy a conversation"),
+        History::Empty => {
             let opened = rpc
                 .call(
                     "session/new",
@@ -136,6 +137,8 @@ pub async fn run(
                         adapter.rpc.respond(request, outcome).await?;
                     }
                 }
+                // The protocol has no questions, so there is nothing to answer.
+                Some(AgentCmd::Answer { .. }) => {}
             }
         }
     }

@@ -1,0 +1,74 @@
+// What a session's items say about files: the edits tools made and the files
+// the agent pointed the user at.
+
+import type { FileDiff, Item } from "../proto";
+import { parseDiff } from "./diff";
+import { isImagePath, localPath } from "./paths";
+
+/** One file and every edit made to it, oldest first. */
+export interface FileChange {
+  path: string;
+  diffs: FileDiff[];
+  added: number;
+  removed: number;
+}
+
+/** The files the tools in `items` edited, in the order they were first touched. */
+export function collectChanges(items: readonly Item[]): FileChange[] {
+  const byPath = new Map<string, FileChange>();
+  for (const item of items) {
+    if (item.body.kind !== "tool") continue;
+    for (const diff of item.body.diffs) {
+      let change = byPath.get(diff.path);
+      if (!change) byPath.set(diff.path, (change = { path: diff.path, diffs: [], added: 0, removed: 0 }));
+      const { added, removed } = parseDiff(diff.patch);
+      change.diffs.push(diff);
+      change.added += added;
+      change.removed += removed;
+    }
+  }
+  return [...byPath.values()];
+}
+
+/** The edits of each finished turn, keyed by the position of the turn's last
+ *  item. The last turn counts as finished when `settled` says so. */
+export function changesByTurn(items: readonly Item[], settled: boolean): Map<number, FileChange[]> {
+  const turns = new Map<number, FileChange[]>();
+  let start = 0;
+  const close = (end: number) => {
+    const changes = collectChanges(items.slice(start, end));
+    if (changes.length > 0) turns.set(end - 1, changes);
+    start = end;
+  };
+  items.forEach((item, at) => {
+    if (item.body.kind === "user" && at > start) close(at);
+  });
+  if (settled && items.length > start) close(items.length);
+  return turns;
+}
+
+/** A file the agent handed over in a message. */
+export interface SharedFile {
+  path: string;
+  /** What the agent called it. */
+  label: string;
+  image: boolean;
+}
+
+const LINK = /(!?)\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g;
+
+/** The local images and files linked from the agent messages in `items`,
+ *  newest first, each path once. */
+export function sharedFiles(items: readonly Item[]): SharedFile[] {
+  const seen = new Map<string, SharedFile>();
+  for (const item of items) {
+    if (item.body.kind !== "agent") continue;
+    for (const [, bang, label, href] of item.body.text.matchAll(LINK)) {
+      const path = localPath(href);
+      if (!path) continue;
+      seen.delete(path);
+      seen.set(path, { path, label, image: bang === "!" || isImagePath(path) });
+    }
+  }
+  return [...seen.values()].reverse();
+}

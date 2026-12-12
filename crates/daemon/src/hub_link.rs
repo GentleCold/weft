@@ -15,6 +15,8 @@ use weft_proto::{Cli, DaemonToHub, HubToDaemon, SessionState, PROTOCOL_VERSION};
 
 use crate::node::Node;
 use crate::session::Status;
+use crate::workspace;
+use crate::worktree;
 
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// The hub answers every ping, so this much silence means the link is dead.
@@ -64,7 +66,7 @@ pub async fn run(identity: Identity, node: Arc<Node>, mut status: mpsc::Unbounde
 
 async fn connection(
     identity: &Identity,
-    node: &Node,
+    node: &Arc<Node>,
     status: &mut mpsc::UnboundedReceiver<Status>,
     last: &mut HashMap<String, Status>,
 ) -> anyhow::Result<()> {
@@ -90,6 +92,8 @@ async fn connection(
     // Status goes out only after the first configuration: the hub ignores
     // reports for sessions it has not assigned to this machine.
     let mut synced = false;
+    // Answers to the hub's requests, from the tasks that work on them.
+    let (answer, mut answers) = mpsc::unbounded_channel::<DaemonToHub>();
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
     loop {
@@ -131,9 +135,30 @@ async fn connection(
                             sink.send(report).await?;
                         }
                     }
+                    Ok(HubToDaemon::MakeWorktree { request_id, cwd, branch }) => {
+                        // A checkout takes a while; the link keeps serving.
+                        let answer = answer.clone();
+                        tokio::spawn(async move {
+                            let made = worktree::make(&workspace::expand_home(&cwd), &branch).await;
+                            let (cwd, error) = match made {
+                                Ok(cwd) => (Some(cwd), None),
+                                Err(error) => (None, Some(error)),
+                            };
+                            let _ = answer.send(DaemonToHub::WorktreeMade { request_id, cwd, error });
+                        });
+                    }
+                    Ok(HubToDaemon::CopySession { request_id, source, target }) => {
+                        // The copy waits for the disk; the link keeps serving.
+                        let (node, answer) = (node.clone(), answer.clone());
+                        tokio::spawn(async move {
+                            let error = node.copy(&source, &target).await.err();
+                            let _ = answer.send(DaemonToHub::SessionCopied { request_id, error });
+                        });
+                    }
                     Err(err) => tracing::debug!("ignored a hub message: {err}"),
                 }
             }
+            Some(made) = answers.recv() => sink.send(frame(&made)?).await?,
             Some(report) = status.recv() => {
                 if synced {
                     sink.send(status_frame(&report)?).await?;

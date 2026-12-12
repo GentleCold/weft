@@ -7,7 +7,7 @@ Guidelines for AI coding agents working in this repository.
 Weft is a personal workbench for coding agents. Agents run on one or more
 machines; Windows, macOS and Android clients drive them and show the same
 bots, sessions and status. See [README.md](README.md) for the components and
-[docs/design/](docs/design/) for the architecture diagram.
+[docs/design/](docs/design/) for the architecture diagram and its source.
 
 - Default branch: `master`.
 - Status: 0.1.0, the first usable version: hub, daemon and app over a direct
@@ -46,8 +46,10 @@ Performance means what the user feels, not a benchmark score.
 1. **One step to join.** Adding a machine is one command. Adding a device is
    one pairing step.
 2. **Same state everywhere.** Bots, sessions, status and unread marks are
-   identical on every device. Window layout, font size and scroll position
-   stay per device.
+   identical on every device, and so is what belongs to a session: its
+   items, queue, side question and the draft in its message box. Window
+   layout (the panes and which session each shows), font size and scroll
+   position stay per device.
 3. **Sessions survive.** A daemon restart, a dropped network or a closed
    client does not end a session.
 4. **Defaults over settings.** Pick one good default before adding an option.
@@ -86,6 +88,35 @@ Do not break these without updating the design docs first.
    `crates/common`; what the adapters share goes in `agent/mod.rs`; what the
    views share goes in `app/src/lib` or `app/src/views/ui.tsx`. Do not copy a
    helper into a second file.
+8. **A command changes a session, a query does not.** Prompts, answers, the
+   queue, the draft and side questions are `ClientToDaemon` commands handled
+   by the session's task, which stores what they change and tells every
+   device. Files, git and extensions are a `Query`, answered by the daemon
+   beside the session (`workspace.rs`, `agent/extensions.rs`) without
+   touching it. A side question is answered by a copy of the conversation
+   (`agent/side.rs`) and never becomes an item. A fork is copied by its
+   source's task: the items go over in one store write, and the hub lists
+   the new session only once the daemon has answered. The CLI's own
+   conversation is copied at the fork's first turn, from the point the
+   source had reached (`Meta.mark`) when it was forked.
+9. **Agent output is untrusted.** `app/src/lib/markdown.ts` sanitizes the
+   parsed Markdown first. Math, diagrams, highlighted code and images from
+   the agent's machine are added after the sanitizer, from escaped text.
+   Images from the web are never loaded.
+10. **A session keeps its directory.** `Session.cwd` is set when the session
+    is created and never changes: the CLI keeps its own session by
+    directory. A bot's directory is only the default for new sessions.
+    Worktrees are made and removed by the daemon (`worktree.rs`), always
+    under `.weft/worktrees` of the repository, and one with uncommitted
+    changes is never removed.
+
+11. **The hub decides who is notified.** A client reports only whether
+    someone is at it (`Presence`) and shows what a `Notify` carries. Which
+    states want a look, the wait before a notice, which devices count as in
+    use and the push are in `crates/hub/src/state.rs`; the wording of a
+    notice and the push format are in `crates/hub/src/push.rs`. A session is
+    marked read only by a device someone is at (`looking` in
+    `app/src/state/ui.ts`).
 
 ## Scope
 
@@ -100,6 +131,27 @@ Do not break these without updating the design docs first.
 The UI follows the theme described in the README: white ground, near-black
 ink, 2 px ink outlines, square corners and a pastel palette. A hard offset
 shadow marks only what can be pressed. Logo files are in `docs/design/`.
+
+A session is read far more often than it is operated, so the screen stays
+quiet:
+
+1. **Steps read as one line.** The thoughts, tool calls and answered
+   permission requests of a turn show while the agent works and fold into
+   one line once it has moved on. What needs the user (an open permission
+   request, a question, a failure count) is never folded away.
+2. **A step is a line, not a box.** An outline is for what stands on its
+   own: the user's message, a form, a diff, the message box. Inside a step,
+   output gets a hairline.
+3. **One mark per fact.** A state is shown once. The ordinary case (a step
+   that finished, a session that is idle and read) has no mark.
+4. **One menu per header.** Actions used rarely (rename, delete, new session
+   elsewhere, edit bot) live in the ⋯ menu; a header keeps at most one other
+   button beside it.
+5. **Questions are asked in the app.** Use `confirm()` from `state/ui.ts`,
+   never `window.confirm` or `window.prompt`. Text is edited where it shows.
+6. **Panes hide, they do not close.** `state/ui.ts` keeps the panes of this
+   device and shows as many as the window fits, the user's among them. A
+   session shows in at most one pane. Only the user closes a pane.
 
 ## Versioning
 
@@ -148,13 +200,26 @@ the APK is signed with a throwaway key and cannot update an installed app.
 
 - **Rust**: stable toolchain. `cargo fmt` and `cargo clippy -- -D warnings`
   pass before a commit.
-- **TypeScript**: strict mode. Solid 2: no reactive reads at a component's top
-  level or inside effect callbacks; use `untrack` for a deliberate one-time
-  read.
-- **Strings**: every string the app shows lives in `app/src/strings.ts`.
+- **TypeScript**: strict mode, formatted by hand at 120 columns; there is no
+  prettier. Solid 2: no reactive reads at a component's top level or inside
+  effect callbacks; use `untrack` for a deliberate one-time read. A write to
+  a signal or store takes effect later, so code never reads back what it
+  just wrote: it keeps the value in a plain variable.
+- **Strings**: every string the app shows lives in `app/src/strings.ts`. The
+  one exception is the text of a notice, which the hub writes
+  (`crates/hub/src/push.rs`) because a push reaches a phone without the app.
+- **Large libraries** (KaTeX, highlight.js, Mermaid) load on first use, with
+  a dynamic `import()`. They stay out of the main bundle.
 - **Language**: code, comments, commit messages and `README.md` are in
   English. `README.zh-CN.md` mirrors the README in Chinese; change both
   together.
+- **Pictures in the docs**: `docs/screenshots` holds captures of a real
+  session in a throwaway project; retake them when a change alters what
+  they show. `docs/design/architecture.png` is a capture of
+  `architecture.html` at 1200 px, twice the density; edit the HTML, never
+  the PNG. Neither may show a real path, address, token or model list.
+- **Chinese prose is not hard-wrapped.** A line break inside a paragraph
+  renders as a space between two characters.
 - **Commits**: `<type>(<scope>): <short description>`. Scope is mandatory. The
   body lists the changes as `- ` bullets, one per change.
 - **Git**: commit, push and open pull requests only when the user asks.

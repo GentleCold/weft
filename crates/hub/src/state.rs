@@ -3,18 +3,29 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc};
+use tokio::time::Instant;
 use weft_common::new_id;
 use weft_proto::{
     now, Bot, BotInput, ClientToHub, HubToClient, HubToDaemon, Machine, Provider, ProviderView,
-    Session, SessionSpec, SessionState,
+    Session, SessionSpec, SessionState, AVATARS,
 };
 
 use crate::models;
+use crate::push::{self, Notice};
 use crate::store::{Store, BOTS, MACHINES, SESSIONS, SETTINGS};
 
 type Reply = mpsc::UnboundedSender<HubToClient>;
+
+/// A device says it is in use every 20 seconds; one that has not for this
+/// long is taken as left.
+const PRESENCE_LEASE: Duration = Duration::from_secs(50);
+/// How long a session that wants a look waits before anyone is told: a
+/// device that shows it reads it in this time, and a turn that only ended to
+/// start the next queued prompt has moved on.
+const NOTIFY_GRACE: Duration = Duration::from_millis(1500);
 
 pub struct Hub {
     store: Store,
@@ -29,9 +40,47 @@ struct Inner {
     bots: HashMap<String, Bot>,
     sessions: HashMap<String, Session>,
     provider: Option<Provider>,
+    /// Where a notice is posted when the user is at no device.
+    push: Option<String>,
+    /// Counts the state changes daemons report, and says which one each
+    /// session saw last. A notice is about one of them and is dropped when
+    /// the session has changed again.
+    events: u64,
+    last_event: HashMap<String, u64>,
+    /// Connected clients by the id of their connection.
+    clients: HashMap<u64, Client>,
     /// Connected daemons by machine id, each with the id of its connection.
     daemons: HashMap<String, (u64, mpsc::UnboundedSender<HubToDaemon>)>,
+    /// The last id given to a connection, of a client or of a daemon.
     next_link: u64,
+    /// Sessions that wait for their machine to make a worktree or to copy
+    /// the session they fork, by the id of the request sent to it.
+    waiting: HashMap<String, Waiting>,
+}
+
+/// A connected device.
+struct Client {
+    reply: Reply,
+    /// Until when the user counts as being at it.
+    present_until: Option<Instant>,
+}
+
+impl Client {
+    fn present(&self, now: Instant) -> bool {
+        self.present_until.is_some_and(|until| until > now)
+    }
+}
+
+/// A session a client asked for that is created once its machine has done
+/// its part: made the worktree, or copied the session this one forks.
+struct Waiting {
+    machine_id: String,
+    /// The session as it will be. The directory of a worktree comes with
+    /// the machine's answer.
+    session: Session,
+    /// The client's own id for its request, and where the answer goes.
+    request_id: String,
+    reply: Reply,
 }
 
 impl Hub {
@@ -47,6 +96,7 @@ impl Hub {
         };
         let mut inner = Inner {
             provider: store.get(SETTINGS, "provider")?,
+            push: store.get(SETTINGS, "push")?,
             ..Inner::default()
         };
         for mut machine in store.load::<Machine>(MACHINES)? {
@@ -60,6 +110,12 @@ impl Hub {
             // No daemon is connected yet, so nothing is running.
             if session.state != SessionState::Error {
                 session.state = SessionState::Idle;
+            }
+            // Stored before sessions had a directory of their own.
+            if session.cwd.is_empty() {
+                if let Some(bot) = inner.bots.get(&session.bot_id) {
+                    session.cwd = bot.cwd.clone();
+                }
             }
             inner.sessions.insert(session.id.clone(), session);
         }
@@ -92,13 +148,45 @@ impl Hub {
             bots,
             sessions,
             provider: view(&inner.provider),
+            push: inner.push.clone().unwrap_or_default(),
         };
         (snapshot, changes)
     }
 
-    pub fn handle_client(self: &Arc<Self>, msg: ClientToHub, reply: &Reply) {
+    /// Registers a client connection and returns its id. `reply` carries
+    /// what is meant for this client alone.
+    pub fn client_connected(&self, reply: Reply) -> u64 {
+        let mut inner = self.inner.lock().unwrap();
+        inner.next_link += 1;
+        let id = inner.next_link;
+        inner.clients.insert(
+            id,
+            Client {
+                reply,
+                present_until: None,
+            },
+        );
+        id
+    }
+
+    pub fn client_disconnected(&self, id: u64) {
+        self.inner.lock().unwrap().clients.remove(&id);
+    }
+
+    pub fn handle_client(self: &Arc<Self>, client: u64, msg: ClientToHub, reply: &Reply) {
         let result = match msg {
             ClientToHub::Hello { .. } => Ok(()),
+            ClientToHub::Presence { present } => {
+                if let Some(client) = self.inner.lock().unwrap().clients.get_mut(&client) {
+                    client.present_until = present.then(|| Instant::now() + PRESENCE_LEASE);
+                }
+                Ok(())
+            }
+            ClientToHub::SetPush { url } => self.set_push(url),
+            ClientToHub::TestPush { request_id } => {
+                self.test_push(request_id, reply.clone());
+                Ok(())
+            }
             ClientToHub::Ping => {
                 let _ = reply.send(HubToClient::Pong);
                 Ok(())
@@ -108,13 +196,18 @@ impl Hub {
                 self.delete_bot(&id);
                 Ok(())
             }
-            ClientToHub::CreateSession { request_id, bot_id } => {
-                self.create_session(bot_id).map(|session_id| {
-                    let _ = reply.send(HubToClient::SessionCreated {
-                        request_id,
-                        session_id,
-                    });
-                })
+            ClientToHub::CreateSession {
+                request_id,
+                bot_id,
+                cwd,
+                worktree,
+            } => {
+                self.create_session(request_id, bot_id, cwd, worktree, reply);
+                Ok(())
+            }
+            ClientToHub::ForkSession { request_id, id } => {
+                self.fork_session(request_id, &id, reply);
+                Ok(())
             }
             ClientToHub::RenameSession { id, title } => {
                 self.update_session(&id, |s| s.title = title.trim().to_string());
@@ -155,6 +248,7 @@ impl Hub {
         let link = inner.next_link;
         // A reconnect replaces the old connection; dropping its sender ends it.
         inner.daemons.insert(machine.id.clone(), (link, tx));
+        abandon(&mut inner, &machine.id);
         self.store.put(MACHINES, &machine.id, &machine);
         inner.machines.insert(machine.id.clone(), machine.clone());
         self.push_config(&inner, &machine.id);
@@ -169,6 +263,7 @@ impl Hub {
             return;
         }
         inner.daemons.remove(machine_id);
+        abandon(&mut inner, machine_id);
         if let Some(machine) = inner.machines.get_mut(machine_id) {
             machine.online = false;
             let machine = machine.clone();
@@ -178,7 +273,7 @@ impl Hub {
 
     /// Applies a status report from a daemon.
     pub fn session_status(
-        &self,
+        self: &Arc<Self>,
         machine_id: &str,
         id: &str,
         state: SessionState,
@@ -195,14 +290,17 @@ impl Hub {
                 return;
             }
         }
+        let (mut moved, mut wants_look) = (false, false);
         self.update_session(id, |s| {
             if s.state != state {
+                moved = true;
                 // A turn that ends, fails or stops to ask is worth a look. A
                 // daemon that reconnects and reports idle is not.
                 let was_busy = matches!(s.state, SessionState::Running | SessionState::NeedsInput);
                 let needs_look = matches!(state, SessionState::NeedsInput | SessionState::Error);
                 if needs_look || (was_busy && state == SessionState::Idle) {
                     s.unread = true;
+                    wants_look = true;
                 }
                 s.state = state;
                 s.updated_at = now();
@@ -211,6 +309,118 @@ impl Hub {
                 s.title = title;
             }
         });
+        if !moved {
+            return;
+        }
+        let event = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.events += 1;
+            let event = inner.events;
+            inner.last_event.insert(id.to_string(), event);
+            event
+        };
+        if wants_look {
+            let (hub, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move {
+                tokio::time::sleep(NOTIFY_GRACE).await;
+                hub.notify(&id, event);
+            });
+        }
+    }
+
+    /// Tells the user about the state a session reached with `event`,
+    /// unless the session was read or has moved on since. The devices the
+    /// user is at are told; when there is none, every device is, and the
+    /// notice goes to the push address.
+    fn notify(&self, id: &str, event: u64) {
+        let inner = self.inner.lock().unwrap();
+        let Some(session) = inner.sessions.get(id) else {
+            return;
+        };
+        if !session.unread || inner.last_event.get(id) != Some(&event) {
+            return;
+        }
+        let state = session.state;
+        let bot = inner.bots.get(&session.bot_id);
+        let bot = bot.map(|bot| bot.name.as_str()).unwrap_or_default();
+        let Some(notice) = Notice::about(&session.title, bot, state) else {
+            return;
+        };
+        let now = Instant::now();
+        let anyone = inner.clients.values().any(|client| client.present(now));
+        let push = (!anyone).then(|| inner.push.clone()).flatten();
+        for client in inner
+            .clients
+            .values()
+            .filter(|client| !anyone || client.present(now))
+        {
+            let _ = client.reply.send(HubToClient::Notify {
+                session_id: id.to_string(),
+                title: notice.title.clone(),
+                text: notice.text.clone(),
+                pushed: push.is_some(),
+            });
+        }
+        if let Some(url) = push {
+            tokio::spawn(async move {
+                if let Err(problem) = push::post(&url, &notice).await {
+                    tracing::warn!("push failed: {problem}");
+                }
+            });
+        }
+    }
+
+    /// A machine's answer about the worktree a new session waits for.
+    pub fn worktree_made(
+        &self,
+        machine_id: &str,
+        request_id: &str,
+        cwd: Option<String>,
+        error: Option<String>,
+    ) {
+        let made = cwd.ok_or_else(|| error.unwrap_or_else(|| "no worktree was made".to_string()));
+        self.machine_answered(machine_id, request_id, made.map(Some));
+    }
+
+    /// A machine's answer about the copy a fork waits for.
+    pub fn session_copied(&self, machine_id: &str, request_id: &str, error: Option<String>) {
+        self.machine_answered(machine_id, request_id, error.map_or(Ok(None), Err));
+    }
+
+    /// Creates the session that waited for a machine's answer to
+    /// `request_id`, or tells the client why there is none. `done` carries
+    /// the directory the machine put the session in, if it chose one.
+    fn machine_answered(
+        &self,
+        machine_id: &str,
+        request_id: &str,
+        done: Result<Option<String>, String>,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let asked = inner
+            .waiting
+            .get(request_id)
+            .is_some_and(|waiting| waiting.machine_id == machine_id);
+        if !asked {
+            return;
+        }
+        let Some(mut waiting) = inner.waiting.remove(request_id) else {
+            return;
+        };
+        let made = match done {
+            // The bot may have been deleted while the machine worked.
+            Ok(_) if !inner.bots.contains_key(&waiting.session.bot_id) => {
+                Err("unknown bot".to_string())
+            }
+            Ok(cwd) => {
+                if let Some(cwd) = cwd {
+                    waiting.session.cwd = cwd;
+                }
+                Ok(self.add_session(&mut inner, waiting.session))
+            }
+            Err(problem) => Err(problem),
+        };
+        answer(&waiting.reply, waiting.request_id, made);
     }
 
     /// Creates a bot, or changes the one `input.id` names.
@@ -220,6 +430,11 @@ impl Hub {
             return Err("unknown machine");
         }
         let existing = input.id.as_ref().and_then(|id| inner.bots.get(id));
+        let avatar = input
+            .avatar
+            .filter(|avatar| *avatar < AVATARS)
+            .or(existing.map(|b| b.avatar))
+            .unwrap_or_else(|| spare_avatar(inner.bots.values()));
         let bot = Bot {
             id: existing.map(|b| b.id.clone()).unwrap_or_else(new_id),
             name: input.name,
@@ -233,6 +448,7 @@ impl Hub {
             model: input.model.filter(|m| !m.trim().is_empty()),
             permission: input.permission,
             env: input.env,
+            avatar,
             created_at: existing.map(|b| b.created_at).unwrap_or_else(now),
         };
         self.store.put(BOTS, &bot.id, &bot);
@@ -257,6 +473,7 @@ impl Hub {
             .collect();
         for session_id in gone {
             inner.sessions.remove(&session_id);
+            inner.last_event.remove(&session_id);
             self.store.delete(SESSIONS, &session_id);
             self.emit(HubToClient::SessionDeleted { id: session_id });
         }
@@ -264,29 +481,101 @@ impl Hub {
         self.emit(HubToClient::BotDeleted { id: id.to_string() });
     }
 
-    /// Creates an empty session for a bot and returns its id.
-    fn create_session(&self, bot_id: String) -> Result<String, &'static str> {
+    /// Creates an empty session for a bot and answers `reply` with its id.
+    /// It works in `cwd`, or in the bot's directory. With `worktree`, the
+    /// bot's machine first checks that branch out in a worktree of its own,
+    /// and the session is created when the machine has answered.
+    fn create_session(
+        &self,
+        request_id: String,
+        bot_id: String,
+        cwd: Option<String>,
+        worktree: Option<String>,
+        reply: &Reply,
+    ) {
         let mut inner = self.inner.lock().unwrap();
-        let machine_id = inner
-            .bots
-            .get(&bot_id)
-            .map(|b| b.machine_id.clone())
-            .ok_or("unknown bot")?;
-        let session = Session {
-            id: new_id(),
-            bot_id,
-            title: String::new(),
-            state: SessionState::Idle,
-            unread: false,
-            created_at: now(),
-            updated_at: now(),
+        let Some(bot) = inner.bots.get(&bot_id) else {
+            return answer(reply, request_id, Err("unknown bot".to_string()));
         };
+        let machine_id = bot.machine_id.clone();
+        let cwd = cwd
+            .map(|cwd| cwd.trim().to_string())
+            .filter(|cwd| !cwd.is_empty())
+            .unwrap_or_else(|| bot.cwd.clone());
+        let Some(branch) = worktree.map(|branch| branch.trim().to_string()) else {
+            let id = self.add_session(&mut inner, new_session(bot_id, cwd, None));
+            return answer(reply, request_id, Ok(id));
+        };
+        let Some((_, daemon)) = inner.daemons.get(&machine_id) else {
+            let problem = "the machine is offline; it has to be online to make a worktree";
+            return answer(reply, request_id, Err(problem.to_string()));
+        };
+        let asked = new_id();
+        let _ = daemon.send(HubToDaemon::MakeWorktree {
+            request_id: asked.clone(),
+            cwd: cwd.clone(),
+            branch: branch.clone(),
+        });
+        inner.waiting.insert(
+            asked,
+            Waiting {
+                machine_id,
+                session: new_session(bot_id, cwd, Some(branch)),
+                request_id,
+                reply: reply.clone(),
+            },
+        );
+    }
+
+    /// Forks session `id` and answers `reply` with the id of the fork: a
+    /// session of the same bot in the same directory, under the same title.
+    /// It is created when the machine has copied the conversation, which
+    /// the machine refuses in the middle of a turn.
+    fn fork_session(&self, request_id: String, id: &str, reply: &Reply) {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(source) = inner.sessions.get(id).cloned() else {
+            return answer(reply, request_id, Err("unknown session".to_string()));
+        };
+        let Some(machine_id) = inner.bots.get(&source.bot_id).map(|b| b.machine_id.clone()) else {
+            return answer(reply, request_id, Err("unknown bot".to_string()));
+        };
+        let Some((_, daemon)) = inner.daemons.get(&machine_id) else {
+            let problem = "the machine is offline; it has to be online to fork a session";
+            return answer(reply, request_id, Err(problem.to_string()));
+        };
+        // A fork in a worktree shares it: the last of the two to be deleted
+        // takes the worktree with it.
+        let session = Session {
+            forked_from: Some(source.id),
+            title: source.title,
+            ..new_session(source.bot_id, source.cwd, source.worktree)
+        };
+        let asked = new_id();
+        let _ = daemon.send(HubToDaemon::CopySession {
+            request_id: asked.clone(),
+            source: id.to_string(),
+            target: session.id.clone(),
+        });
+        inner.waiting.insert(
+            asked,
+            Waiting {
+                machine_id,
+                session,
+                request_id,
+                reply: reply.clone(),
+            },
+        );
+    }
+
+    /// Adds a session and tells its machine and every client.
+    fn add_session(&self, inner: &mut Inner, session: Session) -> String {
+        let machine_id = inner.bots[&session.bot_id].machine_id.clone();
         let id = session.id.clone();
         self.store.put(SESSIONS, &id, &session);
         inner.sessions.insert(id.clone(), session.clone());
-        self.push_config(&inner, &machine_id);
+        self.push_config(inner, &machine_id);
         self.emit(HubToClient::SessionChanged { session });
-        Ok(id)
+        id
     }
 
     fn delete_session(&self, id: &str) {
@@ -294,6 +583,7 @@ impl Hub {
         let Some(session) = inner.sessions.remove(id) else {
             return;
         };
+        inner.last_event.remove(id);
         self.store.delete(SESSIONS, id);
         if let Some(machine_id) = inner
             .bots
@@ -325,6 +615,35 @@ impl Hub {
         }
         self.emit(HubToClient::ProviderChanged {
             provider: view(&inner.provider),
+        });
+    }
+
+    /// Sets the push address. An empty one turns the push off.
+    fn set_push(&self, url: String) -> Result<(), &'static str> {
+        let url = url.trim().to_string();
+        if !url.is_empty() && !push::is_address(&url) {
+            return Err("the push address has to start with http:// or https://");
+        }
+        let mut inner = self.inner.lock().unwrap();
+        inner.push = (!url.is_empty()).then_some(url.clone());
+        match &inner.push {
+            Some(url) => self.store.put(SETTINGS, "push", url),
+            None => self.store.delete(SETTINGS, "push"),
+        }
+        self.emit(HubToClient::PushChanged { push: url });
+        Ok(())
+    }
+
+    /// Posts a test notice to the push address and answers `reply` with how
+    /// it went.
+    fn test_push(&self, request_id: String, reply: Reply) {
+        let url = self.inner.lock().unwrap().push.clone();
+        tokio::spawn(async move {
+            let error = match url {
+                None => Some("no push address is set".to_string()),
+                Some(url) => push::post(&url, &Notice::test()).await.err(),
+            };
+            let _ = reply.send(HubToClient::PushTested { request_id, error });
         });
     }
 
@@ -391,6 +710,8 @@ impl Hub {
             .map(|s| SessionSpec {
                 id: s.id.clone(),
                 bot_id: s.bot_id.clone(),
+                cwd: s.cwd.clone(),
+                worktree: s.worktree.clone(),
             })
             .collect();
         let _ = tx.send(HubToDaemon::Config {
@@ -406,6 +727,52 @@ impl Hub {
     }
 }
 
+/// A session that has not had a turn.
+fn new_session(bot_id: String, cwd: String, worktree: Option<String>) -> Session {
+    Session {
+        id: new_id(),
+        bot_id,
+        cwd,
+        worktree,
+        forked_from: None,
+        title: String::new(),
+        state: SessionState::Idle,
+        unread: false,
+        created_at: now(),
+        updated_at: now(),
+    }
+}
+
+/// Answers a client's `CreateSession` or `ForkSession`.
+fn answer(reply: &Reply, request_id: String, made: Result<String, String>) {
+    let (session_id, error) = match made {
+        Ok(id) => (Some(id), None),
+        Err(error) => (None, Some(error)),
+    };
+    let _ = reply.send(HubToClient::SessionCreated {
+        request_id,
+        session_id,
+        error,
+    });
+}
+
+/// Fails the sessions that wait for a machine whose connection is gone: its
+/// answer cannot arrive any more.
+fn abandon(inner: &mut Inner, machine_id: &str) {
+    let lost: Vec<String> = inner
+        .waiting
+        .iter()
+        .filter(|(_, waiting)| waiting.machine_id == machine_id)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in lost {
+        if let Some(waiting) = inner.waiting.remove(&id) {
+            let problem = "the machine went offline before it answered";
+            answer(&waiting.reply, waiting.request_id, Err(problem.to_string()));
+        }
+    }
+}
+
 fn view(provider: &Option<Provider>) -> ProviderView {
     match provider {
         Some(p) => ProviderView {
@@ -414,4 +781,19 @@ fn view(provider: &Option<Provider>) -> ProviderView {
         },
         None => ProviderView::default(),
     }
+}
+
+/// An avatar for a new bot: one of those the fewest bots wear, picked at
+/// random, so bots stay easy to tell apart.
+fn spare_avatar<'a>(bots: impl Iterator<Item = &'a Bot>) -> u8 {
+    let mut worn = [0usize; AVATARS as usize];
+    for bot in bots {
+        worn[usize::from(bot.avatar % AVATARS)] += 1;
+    }
+    let least = worn.iter().copied().min().unwrap_or(0);
+    let spare: Vec<u8> = (0..AVATARS)
+        .filter(|avatar| worn[usize::from(*avatar)] == least)
+        .collect();
+    let roll = usize::from_str_radix(&new_id()[..8], 16).unwrap_or(0);
+    spare[roll % spare.len()]
 }

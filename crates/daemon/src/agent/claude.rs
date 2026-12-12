@@ -1,6 +1,7 @@
 //! Claude Code, driven through `--input-format stream-json` and
 //! `--output-format stream-json`. Permission prompts arrive as
-//! `control_request` messages because of `--permission-prompt-tool stdio`.
+//! `control_request` messages because of `--permission-prompt-tool stdio`;
+//! so do the questions of `AskUserQuestion` and the plan of `ExitPlanMode`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,12 +10,19 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
-use weft_proto::{FileDiff, ItemBody, OptionStyle, PermissionMode, ToolKind, ToolStatus, Usage};
+use weft_proto::{
+    Choice, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode, Question, ToolKind,
+    ToolStatus, Usage,
+};
 
 use super::{
     clip_output, diff, first_line, option, pipes, plan_steps, pretty, prose, shown_path, start,
-    write_line, AgentCmd, AgentEvent, Events, Launch,
+    write_line, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
 };
+
+/// Tools that are shown as something other than a tool card: the todo list
+/// as a plan, a question as a form, a finished plan as prose.
+const UNCARDED: [&str; 3] = ["TodoWrite", "AskUserQuestion", "ExitPlanMode"];
 
 /// A permission request Claude is waiting on.
 struct Pending {
@@ -42,9 +50,36 @@ struct Adapter {
     requests: u64,
 }
 
+/// The environment that points Claude Code at the provider.
+pub fn provider_env(launch: &Launch) -> Vec<(String, String)> {
+    let Some(provider) = &launch.provider else {
+        return Vec::new();
+    };
+    vec![
+        (
+            "ANTHROPIC_BASE_URL".to_string(),
+            provider.root().to_string(),
+        ),
+        ("ANTHROPIC_AUTH_TOKEN".to_string(), provider.api_key.clone()),
+    ]
+}
+
+/// The arguments that start Claude Code on a copy of a conversation.
+pub fn copy_args(origin: &Origin) -> Vec<String> {
+    let mut args = vec![
+        "--resume".to_string(),
+        origin.session.clone(),
+        "--fork-session".to_string(),
+    ];
+    if let Some(at) = &origin.at {
+        args.extend(["--resume-session-at".to_string(), at.clone()]);
+    }
+    args
+}
+
 pub async fn run(
     launch: Launch,
-    resume: Option<String>,
+    history: History,
     mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
     events: Events,
 ) -> anyhow::Result<()> {
@@ -63,9 +98,8 @@ pub async fn run(
         "--include-partial-messages",
         "--permission-prompt-tool",
         "stdio",
-        // Answering it needs a form the app does not have yet.
-        "--disallowedTools",
-        "AskUserQuestion",
+        "--append-system-prompt",
+        BRIEFING,
         "--permission-mode",
         mode,
     ]
@@ -74,18 +108,12 @@ pub async fn run(
     if let Some(model) = &launch.model {
         args.extend(["--model".to_string(), model.clone()]);
     }
-    if let Some(id) = resume {
-        args.extend(["--resume".to_string(), id]);
+    match history {
+        History::Empty => {}
+        History::Resume(id) => args.extend(["--resume".to_string(), id]),
+        History::Copy(origin) => args.extend(copy_args(&origin)),
     }
-    let mut env = Vec::new();
-    if let Some(provider) = &launch.provider {
-        env.push((
-            "ANTHROPIC_BASE_URL".to_string(),
-            provider.root().to_string(),
-        ));
-        env.push(("ANTHROPIC_AUTH_TOKEN".to_string(), provider.api_key.clone()));
-    }
-    let mut child = start(&launch, &args, &env)?;
+    let mut child = start(&launch, &args, &provider_env(&launch))?;
     let (stdin, stdout) = pipes(&mut child)?;
     let mut lines = BufReader::new(stdout).lines();
     let mut adapter = Adapter {
@@ -131,6 +159,9 @@ pub async fn run(
                 Some(AgentCmd::Permission { item_id, option_id }) => {
                     adapter.answer(&item_id, &option_id).await?;
                 }
+                Some(AgentCmd::Answer { item_id, answers }) => {
+                    adapter.reply(&item_id, answers).await?;
+                }
             }
         }
     }
@@ -148,15 +179,44 @@ impl Adapter {
                     self.emit(AgentEvent::CliSession(id.to_string()));
                 }
             }
+            "system" if message["subtype"] == "compact_boundary" => {
+                let tokens = |key: &str| message["compact_metadata"][key].as_u64().unwrap_or(0);
+                self.emit(AgentEvent::Upsert {
+                    id: format!("compact-{}", message["uuid"].as_str().unwrap_or("")),
+                    body: ItemBody::Notice {
+                        level: NoticeLevel::Info,
+                        text: format!(
+                            "Context compacted: {} → {} tokens",
+                            tokens("pre_tokens"),
+                            tokens("post_tokens")
+                        ),
+                    },
+                });
+            }
             "stream_event" => self.stream(&message),
             "assistant" => {
-                for block in message["message"]["content"]
+                if let Some(uuid) = message["uuid"].as_str() {
+                    self.emit(AgentEvent::Mark(uuid.to_string()));
+                }
+                // What a slash command printed comes as a whole message that
+                // no model wrote, so it was never streamed.
+                let local = message["message"]["model"] == "<synthetic>";
+                for (index, block) in message["message"]["content"]
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .enumerate()
                 {
                     if block["type"] == "tool_use" {
                         self.tool_use(block);
+                    } else if local && block["type"] == "text" {
+                        self.emit(AgentEvent::Upsert {
+                            id: format!("local-{}-{index}", message["uuid"].as_str().unwrap_or("")),
+                            body: ItemBody::Agent {
+                                text: block["text"].as_str().unwrap_or("").to_string(),
+                                done: true,
+                            },
+                        });
                     }
                 }
             }
@@ -167,7 +227,7 @@ impl Adapter {
                     .flatten()
                 {
                     if block["type"] == "tool_result" {
-                        self.tool_result(block);
+                        self.tool_result(block, &message["tool_use_result"]);
                     }
                 }
             }
@@ -175,7 +235,9 @@ impl Adapter {
             "control_cancel_request" => {
                 if let Some(id) = message["request_id"].as_str() {
                     self.pending.remove(id);
+                    // The request was a permission prompt or a question.
                     self.emit(AgentEvent::chosen(id, "cancelled"));
+                    self.emit(AgentEvent::answered(id, Vec::new()));
                 }
             }
             "result" => {
@@ -225,7 +287,7 @@ impl Adapter {
                     }
                     // Shown at once, so a long input does not look like a stall.
                     // The input follows in the complete message.
-                    "tool_use" if block["name"] != "TodoWrite" => self.emit(AgentEvent::Upsert {
+                    "tool_use" if !uncarded(&block["name"]) => self.emit(AgentEvent::Upsert {
                         id: block["id"].as_str().unwrap_or("tool").to_string(),
                         body: ItemBody::Tool {
                             tool: tool_kind(block["name"].as_str().unwrap_or("")),
@@ -285,13 +347,21 @@ impl Adapter {
         let id = block["id"].as_str().unwrap_or("tool").to_string();
         let name = block["name"].as_str().unwrap_or("tool");
         let input = &block["input"];
-        if name == "TodoWrite" {
-            let steps = plan_steps(&input["todos"], "content");
-            self.emit(AgentEvent::Upsert {
-                id,
-                body: ItemBody::Plan { steps },
-            });
-            return;
+        match name {
+            "TodoWrite" => {
+                let steps = plan_steps(&input["todos"], "content");
+                let body = ItemBody::Plan { steps };
+                return self.emit(AgentEvent::Upsert { id, body });
+            }
+            // The plan is Markdown; it reads best as a message.
+            "ExitPlanMode" => {
+                let text = input["plan"].as_str().unwrap_or("").to_string();
+                let body = ItemBody::Agent { text, done: true };
+                return self.emit(AgentEvent::Upsert { id, body });
+            }
+            // Shown when Claude asks for the answer, below.
+            "AskUserQuestion" => return,
+            _ => {}
         }
         let (title, detail, diffs) = describe(name, input, &self.cwd);
         self.emit(AgentEvent::Upsert {
@@ -307,10 +377,14 @@ impl Adapter {
         });
     }
 
-    fn tool_result(&mut self, block: &Value) {
+    /// A tool finished. `result` is Claude's structured account of what it
+    /// did; for an edit it holds the patch with the file's real line numbers,
+    /// which replaces the one guessed from the call.
+    fn tool_result(&mut self, block: &Value, result: &Value) {
         let Some(id) = block["tool_use_id"].as_str() else {
             return;
         };
+        let applied = applied_patch(result, &self.cwd);
         let text = match &block["content"] {
             Value::String(text) => text.clone(),
             Value::Array(parts) => parts
@@ -324,7 +398,16 @@ impl Adapter {
         self.emit(AgentEvent::Update {
             id: id.to_string(),
             apply: Box::new(move |body| {
-                if let ItemBody::Tool { output, status, .. } = body {
+                if let ItemBody::Tool {
+                    output,
+                    status,
+                    diffs,
+                    ..
+                } = body
+                {
+                    if let Some(applied) = applied {
+                        *diffs = vec![applied];
+                    }
                     *output = clip_output(&text);
                     *status = if failed {
                         ToolStatus::Failed
@@ -346,8 +429,32 @@ impl Adapter {
             return;
         }
         let name = request["tool_name"].as_str().unwrap_or("tool");
-        let (title, detail, _) = describe(name, &request["input"], &self.cwd);
         let suggestions = request["permission_suggestions"].clone();
+        if name == "AskUserQuestion" {
+            let questions = questions(&request["input"]);
+            self.pending.insert(
+                id.to_string(),
+                Pending {
+                    input: request["input"].clone(),
+                    suggestions,
+                },
+            );
+            return self.emit(AgentEvent::Upsert {
+                id: id.to_string(),
+                body: ItemBody::Question {
+                    questions,
+                    answers: None,
+                },
+            });
+        }
+        let (title, detail) = match name {
+            // The plan itself is already on screen.
+            "ExitPlanMode" => (String::new(), String::new()),
+            _ => {
+                let (title, detail, _) = describe(name, &request["input"], &self.cwd);
+                (format!(": {title}"), detail)
+            }
+        };
         let mut options = vec![option(OptionStyle::Allow)];
         if suggestions.as_array().is_some_and(|s| !s.is_empty()) {
             options.push(option(OptionStyle::AllowAlways));
@@ -363,7 +470,7 @@ impl Adapter {
         self.emit(AgentEvent::Upsert {
             id: id.to_string(),
             body: ItemBody::Permission {
-                title: format!("{name}: {title}"),
+                title: format!("{name}{title}"),
                 detail,
                 options,
                 chosen: None,
@@ -392,6 +499,35 @@ impl Adapter {
         .await
     }
 
+    /// Hands Claude the answers to an `AskUserQuestion`, keyed by question.
+    async fn reply(&mut self, request_id: &str, answers: Vec<String>) -> anyhow::Result<()> {
+        let Some(mut pending) = self.pending.remove(request_id) else {
+            return Ok(());
+        };
+        let response = if answers.is_empty() {
+            json!({ "behavior": "deny", "message": "The user dismissed the questions." })
+        } else {
+            let by_question: serde_json::Map<String, Value> = pending.input["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .zip(&answers)
+                .map(|(question, answer)| {
+                    let text = question["question"].as_str().unwrap_or("").to_string();
+                    (text, json!(answer))
+                })
+                .collect();
+            pending.input["answers"] = Value::Object(by_question);
+            json!({ "behavior": "allow", "updatedInput": pending.input })
+        };
+        self.emit(AgentEvent::answered(request_id, answers));
+        self.write(json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": response },
+        }))
+        .await
+    }
+
     async fn control(&mut self, request: Value) -> anyhow::Result<()> {
         self.requests += 1;
         let request_id = format!("weft-{}", self.requests);
@@ -408,6 +544,58 @@ impl Adapter {
     fn emit(&self, event: AgentEvent) {
         let _ = self.events.send(event);
     }
+}
+
+fn uncarded(name: &Value) -> bool {
+    name.as_str().is_some_and(|name| UNCARDED.contains(&name))
+}
+
+/// The questions of an `AskUserQuestion` call.
+fn questions(input: &Value) -> Vec<Question> {
+    let text = |value: &Value| value.as_str().unwrap_or("").to_string();
+    input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|question| Question {
+            header: text(&question["header"]),
+            text: text(&question["question"]),
+            options: question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|option| Choice {
+                    label: text(&option["label"]),
+                    description: text(&option["description"]),
+                })
+                .collect(),
+            multi: question["multiSelect"].as_bool().unwrap_or(false),
+        })
+        .collect()
+}
+
+/// The patch Claude applied to a file, from an edit's structured result.
+fn applied_patch(result: &Value, cwd: &Path) -> Option<FileDiff> {
+    let hunks = result["structuredPatch"].as_array()?;
+    let mut patch = String::new();
+    for hunk in hunks {
+        let number = |key: &str| hunk[key].as_u64().unwrap_or(0);
+        patch.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            number("oldStart"),
+            number("oldLines"),
+            number("newStart"),
+            number("newLines")
+        ));
+        for line in hunk["lines"].as_array().into_iter().flatten() {
+            patch.push_str(line.as_str().unwrap_or(""));
+            patch.push('\n');
+        }
+    }
+    (!patch.is_empty()).then(|| FileDiff {
+        path: shown_path(result["filePath"].as_str().unwrap_or(""), cwd),
+        patch,
+    })
 }
 
 fn tool_kind(name: &str) -> ToolKind {

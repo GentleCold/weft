@@ -1,20 +1,28 @@
 //! One task per live session. It owns the session's items, starts the agent
 //! CLI when a prompt arrives, applies what the agent reports, stores it and
 //! broadcasts it to the clients that have the session open.
+//!
+//! Beside its items a session keeps what belongs to it but is no part of the
+//! conversation: the queue, the draft of the message box and a side question.
+//!
+//! Prompts that arrive during a turn wait in a queue. When a turn ends well
+//! the oldest one starts the next turn. After an error or a stop the queue
+//! stays as it is, for the user to send or drop.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use weft_proto::{
-    Bot, DaemonToClient, Item, ItemBody, NoticeLevel, Provider, SessionState, ToolStatus, Usage,
+    Bot, Cli, DaemonToClient, Item, ItemBody, NoticeLevel, Provider, Queued, SessionSpec,
+    SessionState, SideNote, ToolStatus, Usage,
 };
 
-use crate::agent::{self, AgentCmd, AgentEvent, Launch};
+use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin};
 use crate::store::{Meta, Store};
+use crate::workspace;
 
 /// Streamed text is written to disk at most this often.
 const FLUSH_EVERY: Duration = Duration::from_millis(250);
@@ -27,8 +35,7 @@ const AGENT_IDLE: Duration = Duration::from_secs(20 * 60);
 #[derive(Default)]
 pub struct Config {
     pub bots: HashMap<String, Bot>,
-    /// Session id to bot id.
-    pub sessions: HashMap<String, String>,
+    pub sessions: HashMap<String, SessionSpec>,
     pub provider: Option<Provider>,
 }
 
@@ -61,13 +68,47 @@ pub enum Cmd {
         item_id: String,
         option_id: String,
     },
+    Answer {
+        item_id: String,
+        answers: Vec<String>,
+    },
+    Unqueue {
+        id: String,
+    },
+    SendNow {
+        id: String,
+    },
+    /// The unsent text of the message box, as the device `origin` has it.
+    Draft {
+        text: String,
+        origin: String,
+    },
+    /// Asks a side question, replacing the one the session shows.
+    Side {
+        text: String,
+    },
+    DismissSide,
+    /// Stores a copy of the session as it stands under the id `target`: a
+    /// fork. `reply` hears of it once the copy is on disk, or why there is
+    /// none: a session is not copied in the middle of a turn.
+    Copy {
+        target: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
+
+/// A side question that came back from the CLI: the question and its answer,
+/// or why there is none.
+type SideAnswer = (String, Result<String, String>);
 
 /// The answer to `Cmd::Open`: what the client is missing, plus live updates.
 pub struct Opened {
     pub items: Vec<Item>,
     pub state: SessionState,
     pub usage: Usage,
+    pub queue: Vec<Queued>,
+    pub draft: String,
+    pub side: Option<SideNote>,
     pub live: broadcast::Receiver<Arc<DaemonToClient>>,
 }
 
@@ -93,6 +134,11 @@ struct Session {
     dirty: HashSet<usize>,
     flush_at: Option<Instant>,
     interrupted: bool,
+    /// The queued prompt that starts the next turn whatever way this one
+    /// ends: the user asked to send it now.
+    urgent: Option<String>,
+    /// Where the answer to a side question comes back to this task.
+    side_answers: mpsc::UnboundedSender<SideAnswer>,
     last_active: Instant,
 }
 
@@ -114,6 +160,7 @@ pub fn spawn(id: String, shared: Shared) -> mpsc::UnboundedSender<Cmd> {
             .enumerate()
             .map(|(at, item)| (item.id.clone(), at))
             .collect();
+        let (side_answers, answered) = mpsc::unbounded_channel();
         let mut session = Session {
             id,
             shared,
@@ -126,16 +173,22 @@ pub fn spawn(id: String, shared: Shared) -> mpsc::UnboundedSender<Cmd> {
             dirty: HashSet::new(),
             flush_at: None,
             interrupted: false,
+            urgent: None,
+            side_answers,
             last_active: Instant::now(),
         };
         session.recover();
-        session.run(rx).await;
+        session.run(rx, answered).await;
     });
     tx
 }
 
 impl Session {
-    async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>) {
+    async fn run(
+        mut self,
+        mut cmds: mpsc::UnboundedReceiver<Cmd>,
+        mut side_answers: mpsc::UnboundedReceiver<SideAnswer>,
+    ) {
         let mut config = self.shared.config.clone();
         loop {
             let wake = self.flush_at.unwrap_or_else(|| Instant::now() + IDLE_CHECK);
@@ -145,6 +198,7 @@ impl Session {
                     None => break,
                 },
                 Some(event) = next_event(&mut self.agent) => self.agent_event(event),
+                Some((question, answer)) = side_answers.recv() => self.side_answered(&question, answer),
                 changed = config.changed() => {
                     if changed.is_err() || !self.exists() {
                         break;
@@ -185,36 +239,218 @@ impl Session {
                     items,
                     state: self.state,
                     usage: self.meta.usage,
+                    queue: self.meta.queue.clone(),
+                    draft: self.meta.draft.clone(),
+                    side: self.meta.side.clone(),
                     live: self.live.subscribe(),
                 });
             }
             Cmd::Prompt { text, reply } => {
                 let _ = reply.send(self.prompt(text));
             }
-            Cmd::Interrupt => {
-                if let (true, Some(agent)) = (self.in_turn(), &self.agent) {
-                    self.interrupted = true;
-                    let _ = agent.tx.send(AgentCmd::Interrupt);
-                }
-            }
+            Cmd::Interrupt => self.interrupt(),
             Cmd::Permission { item_id, option_id } => {
-                if let Some(agent) = &self.agent {
-                    let _ = agent.tx.send(AgentCmd::Permission { item_id, option_id });
+                self.tell_agent(AgentCmd::Permission { item_id, option_id });
+            }
+            Cmd::Answer { item_id, answers } => {
+                self.tell_agent(AgentCmd::Answer { item_id, answers });
+            }
+            Cmd::Unqueue { id } => {
+                self.take_queued(&id);
+            }
+            Cmd::SendNow { id } => {
+                if self.in_turn() {
+                    self.urgent = Some(id);
+                    self.interrupt();
+                } else if let Some(queued) = self.take_queued(&id) {
+                    self.start_or_report(queued.text);
                 }
             }
+            Cmd::Draft { text, origin } => {
+                if self.meta.draft != text {
+                    self.meta.draft = text.clone();
+                    self.save_meta();
+                    self.send(DaemonToClient::Draft {
+                        session_id: self.id.clone(),
+                        text,
+                        origin,
+                    });
+                }
+            }
+            Cmd::Side { text } => self.ask_side(text),
+            Cmd::DismissSide => {
+                if self.meta.side.take().is_some() {
+                    self.side_changed();
+                }
+            }
+            Cmd::Copy { target, reply } => self.copy_to(target, reply),
         }
     }
 
-    fn prompt(&mut self, text: String) -> Result<(), String> {
-        if self.in_turn() {
-            return Err("a turn is already running".to_string());
+    /// Stores the fork `target`: this session's items with a line under
+    /// them that says so, its title, and the point its CLI conversation
+    /// has come to, which the fork's first turn starts from.
+    fn copy_to(&mut self, target: String, reply: oneshot::Sender<Result<(), String>>) {
+        let refusal = match self.launch() {
+            _ if self.in_turn() => Some("the session is in the middle of a turn".to_string()),
+            Ok(launch) if launch.cli == Cli::Agy => {
+                Some("Antigravity cannot copy a conversation".to_string())
+            }
+            Ok(_) => None,
+            Err(problem) => Some(problem),
+        };
+        if let Some(problem) = refusal {
+            let _ = reply.send(Err(problem));
+            return;
         }
+        self.flush();
+        let seq = self.meta.seq + 1;
+        // A fork that is forked before its first turn already ends in it.
+        let marked = self.items.last().is_none_or(
+            |item| matches!(&item.body, ItemBody::Notice { text, .. } if text == "forked"),
+        );
+        let line = (!marked).then(|| Item {
+            id: format!("notice-{seq}"),
+            ord: self.items.len() as u64,
+            seq,
+            body: ItemBody::Notice {
+                level: NoticeLevel::Info,
+                text: "forked".to_string(),
+            },
+        });
+        let origin = match &self.meta.cli_session {
+            Some(session) => Some(Origin {
+                session: session.clone(),
+                at: self.meta.mark.clone(),
+            }),
+            // A fork that has not had a turn: its own origin still holds.
+            None => self.meta.origin.clone(),
+        };
+        let meta = Meta {
+            origin,
+            title: self.meta.title.clone(),
+            seq,
+            usage: self.meta.usage,
+            ..Meta::default()
+        };
+        self.shared.store.copy(&self.id, target, line, meta, reply);
+    }
+
+    /// Shows the side question and has the CLI answer it beside this task,
+    /// from a copy of the conversation as it is now.
+    fn ask_side(&mut self, question: String) {
+        let failed = |problem: String| (None, problem);
+        let (answer, problem) = match self.launch() {
+            Ok(launch) => {
+                // The conversation as it is now; a fork that has not had a
+                // turn has the one it began with.
+                let own = self.meta.cli_session.clone();
+                let from = own
+                    .map(|session| Origin { session, at: None })
+                    .or_else(|| self.meta.origin.clone());
+                let (answers, asked) = (self.side_answers.clone(), question.clone());
+                tokio::spawn(async move {
+                    let answer = agent::side_question(&launch, from.as_ref(), &asked).await;
+                    let _ = answers.send((asked, answer));
+                });
+                (None, String::new())
+            }
+            Err(problem) => failed(problem),
+        };
+        self.meta.side = Some(SideNote {
+            question,
+            answer,
+            problem,
+        });
+        self.side_changed();
+    }
+
+    /// Fills in the answer, unless the question was replaced or dismissed
+    /// while the CLI worked.
+    fn side_answered(&mut self, question: &str, answer: Result<String, String>) {
+        let Some(side) = &mut self.meta.side else {
+            return;
+        };
+        if side.question != question || side.answer.is_some() || !side.problem.is_empty() {
+            return;
+        }
+        match answer {
+            Ok(text) => side.answer = Some(text),
+            Err(problem) => side.problem = problem,
+        }
+        self.side_changed();
+    }
+
+    fn side_changed(&mut self) {
+        self.save_meta();
+        self.send(DaemonToClient::Side {
+            session_id: self.id.clone(),
+            side: self.meta.side.clone(),
+        });
+    }
+
+    fn tell_agent(&self, cmd: AgentCmd) {
+        if let Some(agent) = &self.agent {
+            let _ = agent.tx.send(cmd);
+        }
+    }
+
+    fn interrupt(&mut self) {
+        if self.in_turn() {
+            self.interrupted = true;
+            self.tell_agent(AgentCmd::Interrupt);
+        }
+    }
+
+    /// Starts a turn, or queues the prompt when one is running.
+    fn prompt(&mut self, text: String) -> Result<(), String> {
+        if !self.in_turn() {
+            return self.start_turn(text);
+        }
+        self.meta.queue.push(Queued {
+            id: weft_common::new_id(),
+            text,
+        });
+        self.queue_changed();
+        Ok(())
+    }
+
+    /// Removes a prompt from the queue and returns it.
+    fn take_queued(&mut self, id: &str) -> Option<Queued> {
+        let at = self.meta.queue.iter().position(|queued| queued.id == id)?;
+        let queued = self.meta.queue.remove(at);
+        self.queue_changed();
+        Some(queued)
+    }
+
+    fn queue_changed(&mut self) {
+        self.save_meta();
+        self.send(DaemonToClient::Queue {
+            session_id: self.id.clone(),
+            queue: self.meta.queue.clone(),
+        });
+    }
+
+    /// Starts a turn nobody is waiting on an answer for; a failure to start
+    /// is shown in the session.
+    fn start_or_report(&mut self, text: String) {
+        if let Err(problem) = self.start_turn(text) {
+            self.notice(NoticeLevel::Error, problem);
+            self.set_state(SessionState::Error);
+        }
+    }
+
+    fn start_turn(&mut self, text: String) -> Result<(), String> {
         if self.agent.is_none() {
             let launch = self.launch()?;
-            let resume = self.meta.cli_session.clone();
+            let history = match (&self.meta.cli_session, &self.meta.origin) {
+                (Some(id), _) => History::Resume(id.clone()),
+                (None, Some(origin)) => History::Copy(origin.clone()),
+                (None, None) => History::Empty,
+            };
             let (events_tx, events) = mpsc::unbounded_channel();
             self.agent = Some(Agent {
-                tx: agent::spawn(launch.clone(), resume, events_tx),
+                tx: agent::spawn(launch.clone(), history, events_tx),
                 events,
                 launch,
             });
@@ -227,29 +463,13 @@ impl Session {
             ItemBody::User { text: text.clone() },
         );
         self.interrupted = false;
-        if let Some(agent) = &self.agent {
-            let _ = agent.tx.send(AgentCmd::Prompt(text));
-        }
+        self.tell_agent(AgentCmd::Prompt(text));
         self.set_state(SessionState::Running);
         Ok(())
     }
 
-    /// Builds the launch settings from the bot this session belongs to.
     fn launch(&self) -> Result<Launch, String> {
-        let config = self.shared.config.borrow();
-        let bot = config
-            .sessions
-            .get(&self.id)
-            .and_then(|bot_id| config.bots.get(bot_id))
-            .ok_or("this session's bot no longer exists")?;
-        Ok(Launch {
-            cli: bot.cli,
-            cwd: expand_home(&bot.cwd),
-            model: bot.model.clone(),
-            permission: bot.permission,
-            provider: config.provider.clone(),
-            env: bot.env.clone(),
-        })
+        launch(&self.shared.config.borrow(), &self.id)
     }
 
     fn agent_event(&mut self, event: AgentEvent) {
@@ -257,8 +477,12 @@ impl Session {
         match event {
             AgentEvent::CliSession(id) => {
                 self.meta.cli_session = Some(id);
+                // A fork has a conversation of its own from here on.
+                self.meta.origin = None;
                 self.save_meta();
             }
+            // Stored when the turn ends.
+            AgentEvent::Mark(mark) => self.meta.mark = Some(mark),
             AgentEvent::Upsert { id, body } => self.upsert(id, body),
             AgentEvent::Append { id, text } => {
                 let Some(&at) = self.index.get(&id) else {
@@ -305,14 +529,16 @@ impl Session {
                 }
             }
         }
-        // A turn waits for the user exactly while a permission item is open.
+        // A turn waits for the user exactly while a permission request or a
+        // question is open.
         if self.in_turn() {
-            let waiting = self
-                .items
-                .iter()
-                .rev()
-                .take(64)
-                .any(|item| matches!(&item.body, ItemBody::Permission { chosen: None, .. }));
+            let waiting = self.items.iter().rev().take(64).any(|item| {
+                matches!(
+                    &item.body,
+                    ItemBody::Permission { chosen: None, .. }
+                        | ItemBody::Question { answers: None, .. }
+                )
+            });
             let state = if waiting {
                 SessionState::NeedsInput
             } else {
@@ -324,9 +550,19 @@ impl Session {
 
     fn turn_end(&mut self, error: Option<String>) {
         self.settle();
-        if std::mem::take(&mut self.interrupted) {
+        let interrupted = std::mem::take(&mut self.interrupted);
+        if interrupted {
             self.notice(NoticeLevel::Info, "interrupted".to_string());
         }
+        let next = match self.urgent.take() {
+            Some(id) => self.take_queued(&id),
+            None if error.is_none() && !interrupted && !self.meta.queue.is_empty() => {
+                let queued = self.meta.queue.remove(0);
+                self.queue_changed();
+                Some(queued)
+            }
+            None => None,
+        };
         let state = match error {
             Some(text) => {
                 self.notice(NoticeLevel::Error, text);
@@ -337,10 +573,13 @@ impl Session {
         self.flush();
         self.save_meta();
         self.set_state(state);
+        if let Some(queued) = next {
+            self.start_or_report(queued.text);
+        }
     }
 
-    /// Closes everything a turn left open: streaming prose, running tools and
-    /// unanswered permission requests.
+    /// Closes everything a turn left open: streaming prose, running tools,
+    /// unanswered permission requests and questions.
     fn settle(&mut self) {
         let open: Vec<usize> = self
             .items
@@ -354,6 +593,7 @@ impl Session {
                 ItemBody::Agent { done, .. } | ItemBody::Thought { done, .. } => *done = true,
                 ItemBody::Tool { status, .. } => *status = ToolStatus::Failed,
                 ItemBody::Permission { chosen, .. } => *chosen = Some("cancelled".to_string()),
+                ItemBody::Question { answers, .. } => *answers = Some(Vec::new()),
                 _ => {}
             }
             self.touch(at);
@@ -372,6 +612,13 @@ impl Session {
             self.settle();
             self.notice(NoticeLevel::Warn, "daemon_restarted".to_string());
             self.save_meta();
+        }
+        // The CLI that was answering a side question is gone with the task.
+        if let Some(side) = &mut self.meta.side {
+            if side.answer.is_none() && side.problem.is_empty() {
+                side.problem = "the daemon restarted before the answer came".to_string();
+                self.save_meta();
+            }
         }
     }
 
@@ -485,6 +732,24 @@ impl Session {
     }
 }
 
+/// The launch settings of session `id`: its own directory, the rest from
+/// the bot it belongs to.
+pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
+    let spec = config.sessions.get(id).ok_or("unknown session")?;
+    let bot = config
+        .bots
+        .get(&spec.bot_id)
+        .ok_or("this session's bot no longer exists")?;
+    Ok(Launch {
+        cli: bot.cli,
+        cwd: workspace::expand_home(&spec.cwd),
+        model: bot.model.clone(),
+        permission: bot.permission,
+        provider: config.provider.clone(),
+        env: bot.env.clone(),
+    })
+}
+
 /// Waits for the agent's next event; never resolves when there is no agent.
 async fn next_event(agent: &mut Option<Agent>) -> Option<AgentEvent> {
     match agent {
@@ -503,6 +768,7 @@ fn is_open(body: &ItemBody) -> bool {
                 ..
             }
             | ItemBody::Permission { chosen: None, .. }
+            | ItemBody::Question { answers: None, .. }
     )
 }
 
@@ -518,11 +784,4 @@ fn title_from(prompt: &str) -> String {
         title.push('…');
     }
     title
-}
-
-fn expand_home(path: &str) -> PathBuf {
-    match (path.strip_prefix('~'), dirs::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest.trim_start_matches(['/', '\\'])),
-        _ => PathBuf::from(path),
-    }
 }

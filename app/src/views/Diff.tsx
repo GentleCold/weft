@@ -1,0 +1,47 @@
+// One file's changes: old and new line numbers, a mark, the line.
+
+import { createMemo, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+
+import { parseDiff } from "../lib/diff";
+import type { FileDiff } from "../proto";
+
+const MARKS = { add: "+", del: "−", same: "", hunk: "" } as const;
+
+/** `+3 −1` for a set of diffs. */
+export function Delta(props: { added: number; removed: number }): JSX.Element {
+  return (
+    <span class="delta">
+      <b class="plus">+{props.added}</b>
+      <b class="minus">−{props.removed}</b>
+    </span>
+  );
+}
+
+export function Diff(props: { diff: FileDiff; onOpen?: () => void }): JSX.Element {
+  const parsed = createMemo(() => parseDiff(props.diff.patch));
+  return (
+    <figure class="diff">
+      <figcaption>
+        <Show when={props.onOpen} fallback={<span class="diff-path">{props.diff.path}</span>}>
+          <button type="button" class="diff-path" onClick={() => props.onOpen?.()}>
+            {props.diff.path}
+          </button>
+        </Show>
+        <Delta added={parsed().added} removed={parsed().removed} />
+      </figcaption>
+      <div class="diff-lines">
+        <For each={parsed().lines} fallback={<p class="diff-empty">{props.diff.patch || "∅"}</p>}>
+          {(line) => (
+            <div class="diff-line" data-line={line.kind}>
+              <span class="diff-no">{line.before}</span>
+              <span class="diff-no">{line.after}</span>
+              <span class="diff-mark">{MARKS[line.kind]}</span>
+              <span class="diff-text">{line.kind === "hunk" ? line.text || "⋯" : line.text || " "}</span>
+            </div>
+          )}
+        </For>
+      </div>
+    </figure>
+  );
+}

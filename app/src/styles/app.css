@@ -38,9 +38,29 @@
 /* ------------------------------------------------------------ workbench */
 .workbench {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-columns: 332px minmax(0, 1fr);
   height: 100dvh;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.workbench.with-panel {
+  grid-template-columns: 332px minmax(0, 1fr) minmax(300px, 26vw);
+}
+/* The sessions that are open, side by side. state/ui.ts knows the widths
+   above: it shows as many panes as fit. */
+.panes {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.panes > .chat {
+  flex: 1 1 0;
+}
+.panes > .chat + .chat {
+  border-left: var(--line);
+}
+/* Of several panes, the one the user is in keeps the colour of its bar. */
+.panes.split > .chat:not(.focused) > .chat-head {
+  background: var(--tint);
 }
 .only-narrow {
   display: none;
@@ -111,6 +131,9 @@
   gap: 2px;
   padding: 10px 6px 4px 14px;
 }
+.bot-head .icon-btn {
+  width: 30px;
+}
 .bot-name {
   display: flex;
   flex-direction: column;
@@ -148,6 +171,10 @@
 .row.current {
   background: var(--hl);
 }
+/* On screen in a pane the user is not in. */
+.row.beside {
+  background: var(--hl-soft);
+}
 .row-title {
   flex: 1;
   overflow: hidden;
@@ -157,10 +184,25 @@
 .row.unread .row-title {
   font-weight: 700;
 }
+/* A session at rest and read needs no mark; the room it leaves keeps the
+   titles in line. */
+.row .state-mark[data-state="idle"]:not(.unread) {
+  visibility: hidden;
+}
 .row-time {
   color: var(--muted);
   font-size: 12px;
   flex: none;
+}
+/* A session that works in a worktree of its own. */
+.row-branch {
+  display: inline-grid;
+  color: var(--muted);
+  flex: none;
+}
+.row-branch .icon {
+  width: 14px;
+  height: 14px;
 }
 
 /* ------------------------------------------------------------ chat */
@@ -175,7 +217,7 @@
   place-content: center;
   justify-items: center;
   gap: 12px;
-  height: 100%;
+  flex: 1;
   color: var(--muted);
 }
 .chat-empty .weave {
@@ -208,7 +250,30 @@
 .chat-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+/* When the title bar is short of room, the bot and machine names give way. */
+.chat-meta > * {
+  flex: none;
+}
+.chat-who {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Where the session works. */
+.chat-dir {
+  font: 12px var(--mono);
+}
+.title-input {
+  width: min(420px, 100%);
+  height: 24px;
+  margin-left: -8px;
+  padding: 0 6px;
+  font-weight: 700;
 }
 .chat-list {
   flex: 1;
@@ -254,6 +319,58 @@
   font-size: 13.5px;
   font-weight: 600;
 }
+.side-note {
+  margin-bottom: 8px;
+  border: var(--line);
+  background: var(--paper);
+}
+.side-note > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 0 10px;
+  border-bottom: 1px solid var(--soft);
+  background: var(--yellow-soft);
+  font-size: 13.5px;
+}
+.side-note > header .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+.side-note > .md,
+.side-note > .hint {
+  max-height: 40vh;
+  margin: 0;
+  padding: 8px 12px;
+  overflow-y: auto;
+}
+/* The queue sits on the message box and reads as part of it. */
+.queue {
+  border: var(--line);
+  border-bottom: 0;
+  background: var(--tint);
+}
+.queue li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 0 10px;
+  font-size: 13.5px;
+}
+.queue li + li {
+  border-top: 1px solid var(--soft);
+}
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queue .icon-btn {
+  width: 28px;
+  height: 28px;
+}
 .composer-box {
   display: flex;
   align-items: flex-end;
@@ -284,17 +401,69 @@
   flex: none;
 }
 .send.stop {
+  margin-right: 0;
   background: var(--red);
+}
+.send:disabled {
+  background: var(--stone);
+  opacity: 0.6;
 }
 
 /* ------------------------------------------------------------ items */
 .item {
   margin-top: 14px;
 }
+.item[data-kind="user"] {
+  display: flex;
+  justify-content: flex-end;
+}
+.speaker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 20px 0 6px;
+  font-size: 13.5px;
+}
+.speaker + .steps-head,
+.speaker + .item {
+  margin-top: 0;
+}
+
+/* A run of steps as one line, and the steps under it once it is opened. */
+.steps-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  margin-top: 14px;
+  padding: 0 8px 0 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13.5px;
+  text-align: left;
+}
+.steps-head:hover {
+  color: var(--ink);
+}
+.steps-head > .icon {
+  width: 14px;
+  height: 14px;
+}
+.steps-head.open > .icon {
+  transform: rotate(90deg);
+}
+.steps-head > .minus {
+  font-weight: 600;
+}
+.item.nested {
+  margin: 0 0 0 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--soft);
+}
 .user {
   width: fit-content;
-  max-width: 88%;
-  margin-left: auto;
+  max-width: 82%;
   padding: 7px 14px;
   border: var(--line);
   background: var(--hl-soft);
@@ -356,6 +525,116 @@
   background: none;
   font-size: inherit;
 }
+.codeblock {
+  border: var(--line);
+}
+.codeblock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1px 4px 1px 12px;
+  border-bottom: 1px solid var(--soft);
+  background: var(--tint);
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+.codeblock-head button {
+  padding: 1px 8px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: 12px var(--sans);
+}
+.codeblock-head button:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.codeblock pre {
+  border: 0;
+  background: var(--paper);
+}
+.math-block {
+  overflow-x: auto;
+  padding: 4px 0;
+}
+.diagram {
+  padding: 12px;
+  border: var(--line);
+  overflow-x: auto;
+  text-align: center;
+}
+.diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+/* Mermaid's own look gives way to the app's: flat, ink outlines. */
+.diagram svg * {
+  filter: none !important;
+}
+.diagram svg .node :is(rect, polygon, circle, ellipse, path) {
+  stroke-width: 1.5px !important;
+}
+.shot {
+  display: block;
+  max-width: min(100%, 560px);
+  max-height: 420px;
+  border: var(--line);
+  cursor: zoom-in;
+}
+.shot-note {
+  display: inline-block;
+  padding: 2px 10px;
+  border: 1.5px dashed var(--ink);
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: none;
+}
+.md a[data-file="link"]:not(.shot-note) {
+  padding: 1px 6px;
+  border: 1.5px solid var(--ink);
+  background: var(--yellow-soft);
+  font-size: 0.93em;
+  text-decoration: none;
+}
+.md a[data-file="link"]:not(.shot-note):hover {
+  background: var(--yellow);
+}
+
+/* Highlighted code: the palette's dark text tones, nothing loud. */
+.hljs-comment,
+.hljs-quote {
+  color: var(--muted);
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-built_in,
+.hljs-type {
+  color: oklch(45% 0.15 290);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: var(--green-t);
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-deletion {
+  color: var(--red-t);
+}
+.hljs-title,
+.hljs-section,
+.hljs-attr,
+.hljs-attribute {
+  color: oklch(45% 0.12 240);
+}
+.hljs-meta,
+.hljs-variable,
+.hljs-template-variable {
+  color: var(--link);
+}
+
 .md blockquote {
   margin: 0;
   padding-left: 12px;
@@ -398,8 +677,8 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 34px;
-  padding: 4px 10px 4px 6px;
+  min-height: 30px;
+  padding: 2px 8px 2px 6px;
   border: 0;
   background: none;
   text-align: left;
@@ -417,15 +696,20 @@
   flex-direction: column;
   gap: 10px;
 }
-.tool {
-  border: var(--line);
+/* A step is a line, not a box: the hover reaches a little past the text. */
+.tool > .fold-head {
+  width: calc(100% + 6px);
+  margin-left: -6px;
 }
 .tool > .fold-head:hover {
   background: var(--hl-soft);
 }
 .tool > .fold-body {
-  padding: 10px;
-  border-top: var(--line);
+  padding: 4px 0 10px 18px;
+}
+/* What a step printed sits inside the step: a hairline box, not an ink one. */
+.tool > .fold-body .code {
+  border: 1px solid var(--soft);
 }
 .tool-kind {
   width: 10px;
@@ -455,10 +739,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.tool-delta {
-  font: 700 12px var(--mono);
-  flex: none;
 }
 .plus {
   color: var(--green-t);
@@ -492,10 +772,21 @@
   overflow-y: auto;
 }
 .thought > .fold-head {
-  width: auto;
   padding-left: 0;
   color: var(--muted);
   font-size: 13.5px;
+}
+/* Closed, a thought is its first line; open, the word and the whole text. */
+.thought-brief {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thought.open .thought-brief,
+.thought:not(.open) .thought-label:has(+ .thought-brief) {
+  display: none;
 }
 .thought-text {
   padding-left: 12px;
@@ -505,31 +796,153 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Inside a run the run's rule already marks the text off. */
+.item.nested .thought-text {
+  padding: 0 0 6px 18px;
+  border-left: 0;
+}
 
+/* A file's changes: two columns of line numbers, a mark, the line. */
+.diff {
+  border: var(--line);
+  background: var(--paper);
+}
+.diff + .diff {
+  margin-top: 10px;
+}
 .diff figcaption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border-bottom: var(--line);
+  background: var(--tint);
   font: 700 12.5px var(--mono);
-  margin-bottom: 4px;
+}
+.diff-path {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
   overflow-wrap: anywhere;
 }
-.diff pre {
-  border: var(--line);
+button.diff-path:hover {
+  text-decoration: underline;
+}
+.diff-lines {
   overflow-x: auto;
-  line-height: 1.55;
+  font: 12.5px/1.6 var(--mono);
 }
-.diff span {
-  display: block;
+.diff-line {
+  display: grid;
+  grid-template-columns: 3.4em 3.4em 1.6em 1fr;
   min-width: fit-content;
-  padding: 0 10px;
 }
-.diff [data-line="add"] {
+.diff-no {
+  padding-right: 8px;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+  opacity: 0.75;
+}
+.diff-mark {
+  font-weight: 700;
+  text-align: center;
+  user-select: none;
+}
+.diff-text {
+  padding-right: 12px;
+  white-space: pre;
+}
+.diff-line[data-line="add"] {
   background: var(--green-soft);
 }
-.diff [data-line="del"] {
+.diff-line[data-line="add"] .diff-mark {
+  color: var(--green-t);
+}
+.diff-line[data-line="del"] {
   background: var(--red-soft);
 }
-.diff [data-line="hunk"] {
+.diff-line[data-line="del"] .diff-mark {
+  color: var(--red-t);
+}
+.diff-line[data-line="hunk"] {
+  border-block: 1px solid var(--soft);
   background: var(--tint);
   color: var(--muted);
+}
+.diff-line[data-line="hunk"]:first-child {
+  border-top: 0;
+}
+.diff-empty {
+  padding: 8px 12px;
+  color: var(--muted);
+}
+.delta {
+  display: inline-flex;
+  gap: 6px;
+  font: 700 12px var(--mono);
+  flex: none;
+}
+
+/* Edited files, as a list to open from */
+.changes,
+.rows,
+.extensions,
+.queue {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.change,
+.row-line,
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+}
+.change:hover,
+.row-line:hover,
+.tree-row:hover {
+  background: var(--hl-soft);
+}
+.change code,
+.row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change code {
+  font-size: 12.5px;
+}
+.row-note {
+  font-size: 12px;
+  flex: none;
+}
+.turn-changes {
+  margin-top: 14px;
+  border: var(--line);
+}
+.turn-changes > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--soft);
+  color: var(--muted);
+  font-size: 12.5px;
 }
 
 .plan {
@@ -578,6 +991,23 @@
   font-size: 13.5px;
   overflow-wrap: anywhere;
 }
+/* Answered, among the steps it belongs to: one quiet line, the answer first. */
+.item.nested .permission {
+  flex-wrap: nowrap;
+  padding: 4px 0 4px 18px;
+  color: var(--muted);
+}
+.item.nested .permission > strong {
+  min-width: 0;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item.nested .permission > .muted {
+  order: -1;
+  flex: none;
+}
 .permission.open {
   flex-direction: column;
   align-items: stretch;
@@ -607,14 +1037,368 @@
   gap: 8px;
 }
 
+/* ------------------------------------------------------------ avatars */
+.avatar {
+  display: block;
+  border: 2px solid var(--ink);
+  flex: none;
+}
+.bot-head > .avatar,
+.chat-head > .avatar {
+  margin-right: 8px;
+}
+.avatar-shape {
+  fill: var(--paper);
+  stroke: var(--ink);
+  stroke-width: 2.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.avatar-face {
+  fill: var(--ink);
+}
+.avatar-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.avatar-eye {
+  fill: var(--paper);
+  stroke: var(--ink);
+  stroke-width: 2.2;
+}
+.avatar-picker {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+}
+.avatar-picker button {
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  border: 2px solid transparent;
+  background: none;
+}
+.avatar-picker button:hover {
+  background: var(--hl-soft);
+}
+.avatar-picker button.on {
+  border-color: var(--ink);
+  background: var(--hl);
+}
+
+/* ------------------------------------------------------------ questions */
+.questions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 12px;
+  border: var(--line);
+}
+.questions.open {
+  padding: 12px 14px;
+  background: var(--yellow-soft);
+}
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.question legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 8px;
+  font-weight: 700;
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
+  padding: 5px 12px;
+  border: var(--line);
+  background: var(--paper);
+  font: inherit;
+  text-align: left;
+}
+.choice .muted {
+  font-size: 12.5px;
+}
+.choice:hover {
+  background: var(--hl-soft);
+}
+.choice.on {
+  background: var(--hl);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.question input {
+  padding: 6px 10px;
+  border: var(--line);
+  background: var(--paper);
+  font: inherit;
+}
+.answers {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+  font-size: 13.5px;
+}
+.answers dt {
+  color: var(--muted);
+}
+.answers dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------ panel */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: var(--line);
+  background: var(--tint);
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  padding: 0 4px 0 8px;
+  border-bottom: var(--line);
+  background: var(--bar);
+  flex: none;
+}
+.tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+}
+.tabs button {
+  padding: 0 9px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  font: inherit;
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+.tabs button:hover {
+  background: var(--hl-soft);
+}
+.tabs button.on {
+  border-bottom-color: var(--ink);
+  font-weight: 700;
+}
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0;
+  overflow-y: auto;
+  font-size: 13.5px;
+}
+.panel-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 4px 10px;
+}
+.panel-title {
+  margin: 12px 10px 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+.row-line .icon,
+.tree-row .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.tree-row.open > .icon {
+  transform: rotate(90deg);
+}
+.git-status {
+  width: 2.2em;
+  font: 700 12px var(--mono);
+  text-align: center;
+  flex: none;
+}
+.git-status[data-status="M"],
+.git-status[data-status="R"] {
+  color: var(--link);
+}
+.git-status[data-status="A"],
+.git-status[data-status="?"] {
+  color: var(--green-t);
+}
+.git-status[data-status="D"],
+.git-status[data-status="U"] {
+  color: var(--red-t);
+}
+.shared {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  padding: 4px 10px 10px;
+}
+.shared:empty {
+  display: none;
+}
+.thumb {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  padding: 0;
+  border: var(--line);
+  background: var(--paper);
+  font-size: 12px;
+  overflow: hidden;
+}
+.thumb:hover {
+  box-shadow: 3px 3px 0 var(--ink);
+}
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.extensions li {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--soft);
+}
+.extensions li.off strong {
+  color: var(--muted);
+}
+.extension-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.extension-head strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.extension-source {
+  max-width: 45%;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+.extensions p {
+  display: -webkit-box;
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  padding: 0;
+  border: var(--line);
+  background: var(--stone);
+  flex: none;
+}
+.switch i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  background: var(--ink);
+}
+.switch.on {
+  background: var(--green);
+}
+.switch.on i {
+  left: 16px;
+}
+.switch:disabled {
+  opacity: 0.5;
+}
+
+/* ------------------------------------------------------------ viewer */
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -6px 0 10px;
+  font-size: 13px;
+}
+.viewer-bar code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.viewer-image {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  border: var(--line);
+  background:
+    repeating-conic-gradient(var(--tint) 0% 25%, var(--paper) 0% 50%) 0 0 / 20px 20px;
+}
+.viewer-image img {
+  max-width: 100%;
+}
+.viewer-code {
+  margin: 0;
+  padding: 10px 14px;
+  border: var(--line);
+  background: var(--paper);
+  overflow-x: auto;
+  font: 12.5px/1.6 var(--mono);
+}
+.viewer-prose {
+  padding: 4px 2px;
+}
+.hint.problem {
+  color: var(--red-t);
+}
+
 /* ------------------------------------------------------------ narrow windows */
 @media (max-width: 760px) {
   .workbench {
     grid-template-columns: minmax(0, 1fr);
   }
-  .workbench[data-pane="list"] .chat,
-  .workbench[data-pane="chat"] .side {
+  .workbench.with-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workbench[data-pane="list"] > :is(.panes, .panel),
+  .workbench[data-pane="chat"] > :is(.side, .panel),
+  .workbench[data-pane="panel"] > :is(.side, .panes) {
     display: none;
+  }
+  .panel {
+    border-left: 0;
+  }
+  .not-narrow {
+    display: none;
+  }
+  .avatar-picker {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
   }
   .side {
     border-right: 0;
@@ -625,6 +1409,12 @@
   .chat-head {
     padding-left: 4px;
   }
+  /* A phone's title bar has room for who and which branch, not for where
+     and how much context. */
+  .chat-dir,
+  .chat-context {
+    display: none;
+  }
   .chat-column,
   .chat-foot {
     padding-left: 12px;
@@ -634,10 +1424,15 @@
     padding: 0;
     place-items: stretch;
   }
-  .dialog {
+  .dialog:not(.compact) {
     width: 100%;
     border: 0;
     box-shadow: none;
+  }
+  /* A short question stays a box in the middle of the screen. */
+  .scrim:has(> .dialog.compact) {
+    padding: 16px;
+    place-items: center;
   }
 }
 
@@ -646,7 +1441,8 @@
   .item.fresh {
     animation: rise 0.18s ease-out;
   }
-  .fold-head > .icon:first-child {
+  .fold-head > .icon:first-child,
+  .steps-head > .icon {
     transition: transform 0.12s ease;
   }
   .fold-body {

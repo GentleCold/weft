@@ -8,6 +8,8 @@ mod node;
 mod server;
 mod session;
 mod store;
+mod workspace;
+mod worktree;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};

@@ -176,9 +176,49 @@ textarea {
   background: none;
   flex: none;
 }
-.icon-btn:hover {
+.icon-btn:hover,
+.icon-btn.on {
   border-color: var(--ink);
   background: var(--hl-soft);
+}
+
+/* ------------------------------------------------------------ menus */
+.menu {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.menu-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 8;
+  min-width: 150px;
+  margin: 0;
+  padding: 4px 0;
+  border: var(--line);
+  background: var(--paper);
+  box-shadow: 4px 4px 0 var(--ink);
+  list-style: none;
+}
+.menu-list button {
+  display: block;
+  width: 100%;
+  padding: 6px 14px;
+  border: 0;
+  background: none;
+  font-size: 14px;
+  text-align: left;
+  white-space: nowrap;
+}
+.menu-list button:hover:not(:disabled) {
+  background: var(--hl-soft);
+}
+.menu-list button:disabled {
+  color: var(--muted);
+}
+.menu-list button.danger {
+  color: var(--red-t);
 }
 
 /* ------------------------------------------------------------ small marks */
@@ -200,6 +240,11 @@ textarea {
 }
 .chip[data-cli="agy"] {
   background: var(--pink);
+}
+.chip-branch {
+  background: var(--green);
+  font-family: var(--mono);
+  font-weight: 600;
 }
 .chip-off {
   background: var(--paper);
@@ -287,6 +332,15 @@ textarea {
   flex-wrap: wrap;
   gap: 10px;
 }
+/* The parts of a dialog that holds several things, ruled apart. */
+.section > h3 {
+  margin-top: 0;
+}
+.section + .section {
+  margin-top: 4px;
+  padding-top: 18px;
+  border-top: 1px solid var(--soft);
+}
 .segmented {
   display: flex;
   border: var(--line);
@@ -314,6 +368,8 @@ textarea {
   inset: 0;
   z-index: 20;
   display: grid;
+  /* One row as tall as the window, so a long dialog scrolls inside itself. */
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
   padding: 12px;
   background: var(--scrim);
@@ -326,6 +382,12 @@ textarea {
   border: var(--line);
   background: var(--paper);
   box-shadow: 6px 6px 0 var(--ink);
+}
+.dialog.wide {
+  width: min(980px, 100%);
+}
+.dialog.compact {
+  width: min(420px, 100%);
 }
 .dialog-head {
   display: flex;

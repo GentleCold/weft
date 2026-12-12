@@ -5,4 +5,8 @@ import type { PermissionMode } from "./PermissionMode";
 /**
  * What a client sends to create or edit a bot. `id: None` creates one.
  */
-export type BotInput = { id: string | null, name: string, machine_id: string, cli: Cli, cwd: string, model: string | null, permission: PermissionMode, env: { [key in string]: string }, };
+export type BotInput = { id: string | null, name: string, machine_id: string, cli: Cli, cwd: string, model: string | null, permission: PermissionMode, env: { [key in string]: string }, 
+/**
+ * `None` lets the hub pick one for a new bot and keeps an existing one.
+ */
+avatar: number | null, };

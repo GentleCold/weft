@@ -18,3 +18,10 @@ export function compactNumber(value: number): string {
   if (value < 1_000_000) return `${(value / 1000).toFixed(1)}k`;
   return `${(value / 1_000_000).toFixed(1)}M`;
 }
+
+/** 900 → "900 B", 2048 → "2.0 KB", 5 242 880 → "5.0 MB". */
+export function compactBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}

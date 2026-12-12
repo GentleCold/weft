@@ -3,6 +3,7 @@ import type { FileDiff } from "./FileDiff";
 import type { NoticeLevel } from "./NoticeLevel";
 import type { PermissionOption } from "./PermissionOption";
 import type { PlanStep } from "./PlanStep";
+import type { Question } from "./Question";
 import type { ToolKind } from "./ToolKind";
 import type { ToolStatus } from "./ToolStatus";
 
@@ -22,4 +23,9 @@ detail: string, output: string, status: ToolStatus, diffs: Array<FileDiff>, } | 
 /**
  * The option the user picked; `None` while the request is open.
  */
-chosen: string | null, } | { "kind": "notice", level: NoticeLevel, text: string, };
+chosen: string | null, } | { "kind": "question", questions: Array<Question>, 
+/**
+ * One answer per question, in order; `None` while the agent waits.
+ * Empty when the questions were dismissed.
+ */
+answers: Array<string> | null, } | { "kind": "notice", level: NoticeLevel, text: string, };

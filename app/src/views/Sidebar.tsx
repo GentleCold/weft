@@ -4,11 +4,13 @@ import { createMemo, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { relativeTime } from "../lib/format";
+import { byId } from "../lib/list";
 import type { Bot, Session } from "../proto";
 import { createSession, hub, machineOf } from "../state/hub";
-import { select, selected, setDialog } from "../state/ui";
+import { select, selected, setDialog, shown, split } from "../state/ui";
 import { t } from "../strings";
-import { Button, CliChip, IconButton, StateMark, Weave } from "./ui";
+import { Avatar } from "./avatar";
+import { Button, CliChip, Icon, IconButton, Menu, StateMark, Weave } from "./ui";
 
 export function Sidebar(): JSX.Element {
   return (
@@ -58,6 +60,7 @@ function BotGroup(props: { bot: Bot }): JSX.Element {
   return (
     <section class="bot">
       <header class="bot-head">
+        <Avatar index={props.bot.avatar} size={32} />
         <div class="bot-name">
           <strong>{props.bot.name}</strong>
           <span class="bot-meta">
@@ -68,7 +71,13 @@ function BotGroup(props: { bot: Bot }): JSX.Element {
             </Show>
           </span>
         </div>
-        <IconButton icon="edit" label={t.side.editBot} onClick={() => setDialog({ kind: "bot", bot: props.bot })} />
+        <Menu
+          label={t.side.more}
+          items={[
+            { label: t.side.newSessionIn, onSelect: () => setDialog({ kind: "session", bot: props.bot }) },
+            { label: t.side.editBot, onSelect: () => setDialog({ kind: "bot", bot: props.bot }) },
+          ]}
+        />
         <IconButton icon="plus" label={t.side.newSession} onClick={start} />
       </header>
       <For each={sessions()} fallback={<p class="muted bot-empty">{t.side.noSessions}</p>}>
@@ -78,15 +87,45 @@ function BotGroup(props: { bot: Bot }): JSX.Element {
   );
 }
 
+/** A click shows the session in the pane the user is in; with Ctrl or
+ *  Command held, in a new pane beside it. */
+/** What a fork's mark says: which session it began as a copy of, while that one exists. */
+function forkTitle(sourceId: string): string {
+  const source = byId(hub.sessions, sourceId);
+  return source ? t.side.forkOf(source.title || t.side.untitled) : t.side.fork;
+}
+
 function SessionRow(props: { session: Session }): JSX.Element {
+  const current = () => selected() === props.session.id;
   return (
     <button
       type="button"
-      class={{ row: true, current: selected() === props.session.id, unread: props.session.unread }}
-      onClick={() => select(props.session.id)}
+      class={{
+        row: true,
+        current: current(),
+        beside: !current() && shown().includes(props.session.id),
+        unread: props.session.unread,
+      }}
+      onClick={(event) =>
+        event.ctrlKey || event.metaKey ? split(selected(), props.session.id) : select(props.session.id)
+      }
     >
       <StateMark state={props.session.state} unread={props.session.unread} />
       <span class="row-title">{props.session.title || t.side.untitled}</span>
+      <Show when={props.session.forked_from}>
+        {(source) => (
+          <span class="row-branch" title={forkTitle(source())}>
+            <Icon name="fork" />
+          </span>
+        )}
+      </Show>
+      <Show when={props.session.worktree}>
+        {(branch) => (
+          <span class="row-branch" title={t.side.worktree(branch())}>
+            <Icon name="branch" />
+          </span>
+        )}
+      </Show>
       <span class="row-time">{relativeTime(props.session.updated_at)}</span>
     </button>
   );

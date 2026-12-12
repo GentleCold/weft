@@ -1,33 +1,77 @@
-# Weft
+<div align="center">
 
-<img src="docs/design/logo.svg" width="96" alt="Weft logo">
+<img src="docs/design/logo.svg" width="112" alt="Weft logo">
+
+# Weft
 
 **换设备，不换会话。**
 
+一个自用的编程 agent 工作台：Claude Code、Codex 和 Antigravity，在 Windows、macOS、Android 上驱动。
+
 [English](README.md) | 简体中文
 
-一个自用的编程 agent 工作台。Agent（Claude Code、Codex、Antigravity）跑在一台或多台机器上，
-Windows、macOS、Android 客户端都能驱动它们，每个客户端看到的 Bot、会话和状态完全一致。
+![平台：Windows、macOS、Android](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Android-88d0f5?style=flat-square&labelColor=1c1c1c)
+![技术：Rust、Tauri 2、SolidJS](https://img.shields.io/badge/built%20with-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20SolidJS-fabfe0?style=flat-square&labelColor=1c1c1c)
+![许可：Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-fdedae?style=flat-square&labelColor=1c1c1c)
 
-名字的由来：织布机上经线固定不动，纬线（weft）在其间穿梭。这里机器和 agent 留在原地，
-你从任意设备在它们之间来回。
+[会话里能做什么](#会话里能做什么) ·
+[多端同步](#多端同步) ·
+[组成](#组成) ·
+[开始使用](#开始使用) ·
+[限制](#010-的限制) ·
+[从源码构建](#从源码构建)
+
+</div>
+
+![一个会话：流程图、agent 机器上的图片、公式、这一轮改过的文件，右侧是工作区面板的 Git 页](docs/screenshots/session.png)
+
+Agent 跑在一台或多台机器上。每个客户端看到的 Bot、会话和状态完全一致，所以可以在桌面上开始一个任务，再到手机上接着做。
+
+名字的由来：织布机上经线固定不动，纬线（weft）在其间穿梭。这里机器和 agent 留在原地，你从任意设备在它们之间来回。
+
+## 会话里能做什么
+
+<p align="center">
+  <img src="docs/screenshots/question.png" width="41%" alt="Agent 提问，会话有自己的工作树；排队的消息等在输入框上方">
+  <img src="docs/screenshots/diff.png" width="41%" alt="这一轮改过的文件的 diff">
+  <img src="docs/screenshots/phone.png" width="12.8%" alt="手机上的同一个会话">
+</p>
+
+- **排队。** Agent 工作时发出的消息排在输入框上方。这一轮正常结束后，最早的那条自动开始下一轮。排队的消息可以撤回，也可以立即发送（会中断当前这一轮）。一轮失败或被停止后，队列等你处理。
+- **提问。** Agent 提问时（Claude Code 的 `AskUserQuestion`、Codex 的用户输入请求），会话里出现表单：选选项，或者自己填。
+- **旁问。** `/btw <问题>` 向对话的一份副本提问。回答显示在输入框上方，每台设备都能看到，直到你关掉它；不打断正在进行的这一轮，也不进入对话记录。支持 Claude Code 和 Codex。
+- **分叉。** 会话 ⋯ 菜单里的「分叉」会在同一个 Bot 下建一个新会话，开头是当前对话的一份副本。之后两个会话各走各的，谁也不知道对方后来说了什么。分叉出来的会话在同一个目录里工作；原会话有工作树的话，两者共用。支持 Claude Code 和 Codex。
+- **分屏。** 同一个菜单里的「向右分屏」在会话右边开一栏，接着在列表里点哪个会话，就显示在这一栏里。按住 Ctrl（macOS 上是 ⌘）点列表里的会话，直接在新的一栏里打开。窗口放得下几栏就显示几栏，放不下的先收起来，窗口变宽后再回来；工作区面板跟着你所在的那一栏。分屏布局只属于这台设备。
+- **斜杠命令。** 消息如果是 CLI 自己的斜杠命令（如 `/compact`、`/context`），会原样交给 CLI。Claude Code 的输出会显示在会话里。
+- **渲染。** Markdown、代码高亮、数学公式（`$..$`、`$$..$$`）和 Mermaid 图。
+- **步骤。** 一轮里的思考和工具调用在 Agent 工作时逐条显示；它往下走之后收成一行（如「执行 2 · 编辑 1」，失败的另外计数），点一下再展开。
+- **图片和文件。** Agent 用绝对路径引用它机器上的文件时，图片直接显示，其他文件在查看器里打开，可以下载。网络图片只显示成链接。
+- **改动。** 文件编辑显示带行号的 diff。每一轮结束后列出这一轮改过的文件。
+- **目录和工作树。** 会话默认在 Bot 的目录里开始，也可以另外指定一个目录，创建后不再更换。还可以给会话单独建一个 git 工作树：机器把一个分支检出到仓库的 `.weft/worktrees/` 下，同一个仓库的几个会话可以同时改动、互不干扰。删除会话时，工作树里没有未提交的改动就一并删除，分支上没有未合并的提交也一并删除。
+- **工作区面板**（标题栏右侧的按钮）：这个会话改过的文件、Agent 交付的图片和文件、目录树、git 状态和最近提交（可看 diff），以及 CLI 加载的技能和插件。Claude Code 和 Antigravity 的插件、Codex 的技能可以在这里开关。
+
+## 多端同步
+
+- **状态一致。** Bot、会话、状态和未读标记来自 Hub。会话的条目、排队的消息、旁问，以及输入框里打了一半的文字来自它的 daemon。每台设备看到的都一样：在桌面上打了半句话，可以到手机上接着打完。
+- **看到才算已读。** 会话的一轮结束、出错，或者在等你回应时，会被标成未读，直到有人看到它。“看到”要同时满足三条：屏幕上是这个会话，窗口在最前面，最近两分钟内碰过这台设备（触摸或按键）。窗口开着但人不在，不算已读。
+- **通知。** 由 Hub 决定哪台设备提醒你。你正在用某台设备时，只有这台设备弹通知；如果你正看着这个会话，就不弹。所有设备都没人用时，每台设备都弹。一轮结束后紧接着开始下一条排队消息的，不提醒。
+- **推送地址。** 手机系统可能会冻结 App，被冻结的 App 收不到任何消息。在设置里填了推送地址后，所有设备都没人用时，Hub 还会把提醒发到这个地址。格式是 [ntfy](https://ntfy.sh) 的（一个 `POST`，正文是提醒内容，标题放在 `Title` 头里），所以 ntfy 主题的地址可以直接用：在手机的 ntfy App 里订阅这个主题即可。知道主题名的人都能读到提醒，主题名请用一长串随机字符。
 
 ## 组成
 
+![架构：App 向 Hub 取状态，向各台 daemon 取会话内容](docs/design/architecture.png)
+
 | 部分 | 运行位置 | 技术 | 职责 |
 | --- | --- | --- | --- |
-| Hub（`weft-hub`） | 一台常开的机器 | Rust：tokio、axum、SQLite | 机器、Bot、会话、状态和供应地址的唯一事实来源。客户端连上后先收到一份快照，之后收到变更。 |
+| Hub（`weft-hub`） | 一台常开的机器 | Rust：tokio、axum、SQLite | 机器、Bot、会话、状态和供应地址的唯一事实来源。客户端连上后先收到一份快照，之后收到变更。会话需要提醒时，由它决定通知哪台设备。 |
 | Daemon（`weftd`） | 每台跑 agent 的机器 | Rust：tokio、axum、SQLite | 以结构化模式启动 agent CLI，把它们的行为转成会话条目，存储并提供给客户端。 |
-| App | Windows、macOS、Android | Tauri 2 外壳 + SolidJS 客户端 | 把会话实时显示成消息、思考、工具卡片、diff、计划和权限确认。 |
+| App | Windows、macOS、Android | Tauri 2 外壳 + SolidJS 客户端 | 把会话实时显示成消息、步骤（思考和工具调用）、diff、计划、提问和权限确认。 |
 
-Bot = 一台机器 + 一个 CLI + 工作目录和启动参数（模型、权限模式、环境变量）。一个 Bot
-下可以有任意多个会话。
+Bot = 一台机器 + 一个 CLI + 默认目录和启动参数（模型、权限模式、环境变量）。一个 Bot 下可以有任意多个会话。
 
-Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon 之间直接传输。每个条目都有
-位置和版本号，客户端重连后只请求自己持有的最新版本之后的变化。
+Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon 之间直接传输。每个条目都有位置和版本号，客户端重连后只请求自己持有的最新版本之后的变化。
 
-架构图见 [docs/design/architecture.png](docs/design/architecture.png)（源文件
-`docs/design/architecture.html`）。图中的 relay 计划在 0.2 实现。
+架构图由 `docs/design/architecture.html` 截图得到。Relay 用于客户端无法直连的机器，计划在 0.2 实现。
 
 ## 开始使用
 
@@ -48,20 +92,17 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
    weftd --hub <Hub 主机> --token <令牌>
    ```
 
-   Daemon 监听 7718 端口，并提供它在 `PATH` 里找到的 CLI（`claude`、`codex`、
-   `agy`）。Hub 地址和令牌会被记住，之后直接运行 `weftd` 即可。
+   Daemon 监听 7718 端口，并提供它在 `PATH` 里找到的 CLI（`claude`、`codex`、`agy`）。Hub 地址和令牌会被记住，之后直接运行 `weftd` 即可。
 
 3. **App。** 打开后填入 Hub 地址和令牌。
 
-4. **供应地址。** 在设置里填模型供应方的地址和密钥。所有 CLI 都会指向它，Hub 会读取
-   它的模型列表（`GET /v1/models`），供 Bot 的模型一栏选择。Bot 自己的环境变量优先于
-   全局供应地址。
+4. **供应地址。** 在设置里填模型供应方的地址和密钥。所有 CLI 都会指向它，Hub 会读取它的模型列表（`GET /v1/models`），供 Bot 的模型一栏选择。Bot 自己的环境变量优先于全局供应地址。
 
-5. **Bot 和会话。** 新建 Bot（机器、CLI、工作目录、模型、权限模式），然后在它下面
-   新建会话。
+5. **Bot 和会话。** 新建 Bot（机器、CLI、工作目录、模型、权限模式），然后在它下面新建会话。Bot 的 ⋯ 菜单可以在别的目录或新的工作树里开会话。新 Bot 会从 16 个头像里分到用得最少的一个，也可以自己选。
 
-其余选项（监听地址、数据目录、机器的显示名和对外地址）见 `weft-hub --help` 和
-`weftd --help`。
+6. **通知。** 发出第一条消息时，App 会请求通知权限；设置里也有同一个开关。手机上还要在设置里填一个推送地址（见[多端同步](#多端同步)）。
+
+其余选项（监听地址、数据目录、机器的显示名和对外地址）见 `weft-hub --help` 和 `weftd --help`。
 
 ### 权限模式
 
@@ -71,24 +112,30 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
 | 自动编辑 | 编辑放行，其余询问 | 按需询问，写入限于工作区 | 编辑放行 |
 | 完全放行 | 从不询问 | 从不询问，无沙箱 | 从不询问 |
 
+新建 Bot 默认是完全放行，这样会话不会卡在没人看到的确认上。
+
 ## 0.1.0 的网络与安全
 
-连接是明文 `ws://`，只靠一个共享令牌保护。只在你信任的网络里运行 Weft，例如
-Tailscale 内网或家里的局域网。不要把 7717 和 7718 端口暴露到公网。
+连接是明文 `ws://`，只靠一个共享令牌保护。只在你信任的网络里运行 Weft，例如 Tailscale 内网或家里的局域网。不要把 7717 和 7718 端口暴露到公网。
 
-令牌以明文保存在 App 的本地存储和 daemon 的 `daemon.json`（仅属主可读）里。Hub 的
-数据库里保存着供应方密钥。Relay 和端到端加密计划在 0.2 实现。
+令牌以明文保存在 App 的本地存储和 daemon 的 `daemon.json`（仅属主可读）里。Hub 的数据库里保存着供应方密钥和推送地址。Relay 和端到端加密计划在 0.2 实现。
+
+提醒里带有会话标题（第一条消息的开头）和 Bot 的名字。填了推送地址后，这两项会离开你的网络发给推送服务，会话的其他内容不会。
 
 ## 0.1.0 的限制
 
-- Daemon 重启会中断正在进行的那一轮。会话本身不丢：条目已落盘，下一条消息会恢复
-  CLI 自己的会话。
-- Claude Code 的提问工具（`AskUserQuestion`）被关闭，App 还没有对应的表单。
-- Agent 输出里的图片不显示。
+- Daemon 重启会中断正在进行的那一轮。会话本身不丢：条目已落盘，下一条消息会恢复 CLI 自己的会话。
+- Antigravity（ACP）没有提问、旁问和分叉，也收不到“如何交付文件”的说明。
+- 会话正在进行一轮时不能分叉，它所在的机器离线时也不能。如果一个会话的每一轮都是在旧版本上跑的，它的分叉拿到的是“分叉收到第一条消息时”CLI 里的对话。
+- 各栏等宽，不能拖动调整。手机上只显示一栏。
+- 发消息时还不能附带图片或文件。
+- 删除会话时那台机器的 daemon 没在运行的话，会话的工作树会留在磁盘上。
+- 超过 8 MiB 的文件不会传到客户端。
+- Android 上的 App 被系统冻结后不再保持连接，所以手机上要靠推送地址收提醒。推送只支持 ntfy 的格式。
+- Windows 和 macOS 上的通知点击后不会打开对应的会话；会话在别的设备上已读后，通知也不会自动消失。
 - macOS 版没有公证。安装后执行一次 `xattr -cr /Applications/Weft.app`。
-- 仓库 secrets 里没有签名密钥时，每次发布的 Android 包用新密钥签名，无法覆盖安装
-  （见 [AGENTS.md](AGENTS.md) 的 Releases 一节）。
-- 只有浅色主题。
+- 仓库 secrets 里没有签名密钥时，每次发布的 Android 包用新密钥签名，无法覆盖安装（见 [AGENTS.md](AGENTS.md) 的 Releases 一节）。
+- 只有浅色主题，界面文字只有中文。
 
 ## 从源码构建
 
@@ -101,8 +148,7 @@ npm run dev                        # 在浏览器里跑客户端，仅用于开�
 npx tauri build                    # 当前平台的桌面 App
 ```
 
-Tauri 外壳需要平台的 WebView 库（[前置条件](https://tauri.app/start/prerequisites/)），
-仓库根目录的 `cargo build` 会跳过它。
+Tauri 外壳需要平台的 WebView 库（[前置条件](https://tauri.app/start/prerequisites/)），仓库根目录的 `cargo build` 会跳过它。
 
 ## 目录
 
@@ -110,17 +156,16 @@ Tauri 外壳需要平台的 WebView 库（[前置条件](https://tauri.app/start
 crates/proto     协议类型和常量，生成 app/src/proto
 crates/common    两个二进制共用的部分：启动、握手、数据库
 crates/hub       weft-hub
-crates/daemon    weftd：会话、存储、面向客户端的服务、CLI 适配器
+crates/daemon    weftd：会话、存储、面向客户端的服务、工作区查询、CLI 适配器
 app/src          SolidJS 客户端
 app/src-tauri    Tauri 2 外壳
-docs/design      设计说明、架构图、logo
+docs/design      架构图及其源文件、logo
+docs/screenshots README 用的截图
 ```
 
 ## 界面风格
 
-界面沿用知识库站点的主题：白底、近黑墨色文字、2 px 墨色描边、直角、OKLCH 粉彩色板、
-中文优先的无衬线字体。只有可以按下的东西带硬朗的偏移阴影，悬停时抬起、按下时下沉。
-系统开启 `prefers-reduced-motion` 时不播放动效。
+界面沿用知识库站点的主题：白底、近黑墨色文字、2 px 墨色描边、直角、OKLCH 粉彩色板、中文优先的无衬线字体。只有可以按下的东西带硬朗的偏移阴影，悬停时抬起、按下时下沉。系统开启 `prefers-reduced-motion` 时不播放动效。
 
 ## 许可
 
@@ -128,5 +173,4 @@ docs/design      设计说明、架构图、logo
 
 ## 范围
 
-一个人自用，没有账号和登录。性能和易用性优先，由此得出的规则以及版本、发布方式见
-[AGENTS.md](AGENTS.md)。
+一个人自用，没有账号和登录。性能和易用性优先，由此得出的规则以及版本、发布方式见 [AGENTS.md](AGENTS.md)。

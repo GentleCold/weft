@@ -1,6 +1,6 @@
 // Building blocks every screen shares.
 
-import { For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import type { Cli, SessionState } from "../proto";
@@ -18,6 +18,13 @@ const ICONS = {
   trash: "M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10",
   close: "M5 5l10 10M15 5L5 15",
   check: "M4 10.5l4 4 8-9",
+  refresh: "M16 10a6 6 0 1 1-1.8-4.3M16 4v3.5h-3.5",
+  file: "M6 3h6l3 3v11H6zM12 3v3h3",
+  panel: "M3 4h14v12H3zM12 4v12",
+  bolt: "M11 3L5 11h4l-1 6 6-8h-4z",
+  branch: "M6 7v6M14 7v1.5c0 2.5-8 1-8 4.5M4.5 3.5h3v3h-3zM12.5 3.5h3v3h-3zM4.5 13.5h3v3h-3z",
+  fork: "M10 17v-6M10 11L5 7V3M10 11l5-4V3",
+  more: "M3.5 9.5h1v1h-1zM9.5 9.5h1v1h-1zM15.5 9.5h1v1h-1z",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -72,6 +79,64 @@ export function IconButton(props: { icon: IconName; label: string; onClick: () =
   );
 }
 
+/** What else can be done with something, behind one button. A click
+ *  outside or Escape shuts the list. */
+export function Menu(props: {
+  label: string;
+  items: { label: string; danger?: boolean; disabled?: boolean; onSelect: () => void }[];
+}): JSX.Element {
+  const [open, setOpen] = createSignal(false);
+  let root!: HTMLSpanElement;
+  createEffect(open, (shown) => {
+    if (!shown) return;
+    const onPointer = (event: PointerEvent) => !root.contains(event.target as Node) && setOpen(false);
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
+    window.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  });
+  return (
+    <span class="menu" ref={root}>
+      <button
+        type="button"
+        class={{ "icon-btn": true, on: open() }}
+        title={props.label}
+        aria-label={props.label}
+        aria-haspopup="menu"
+        aria-expanded={open() ? "true" : "false"}
+        onClick={() => setOpen((was) => !was)}
+      >
+        <Icon name="more" />
+      </button>
+      <Show when={open()}>
+        <ul class="menu-list" role="menu">
+          <For each={props.items}>
+            {(item) => (
+              <li>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class={{ danger: !!item.danger }}
+                  disabled={item.disabled}
+                  onClick={() => {
+                    setOpen(false);
+                    item.onSelect();
+                  }}
+                >
+                  {item.label}
+                </button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </span>
+  );
+}
+
 /** A labelled form control with an optional hint under it. */
 export function Field(props: { label: string; hint?: string; children: JSX.Element }): JSX.Element {
   return (
@@ -113,15 +178,32 @@ export function Segmented<T extends string>(props: {
 }
 
 /** A modal panel. Escape and a click outside close it. */
-export function Dialog(props: { title: string; onClose: () => void; children: JSX.Element }): JSX.Element {
+export function Dialog(props: {
+  title: string;
+  onClose: () => void;
+  children: JSX.Element;
+  /** For content that is read rather than filled in: diffs, files. */
+  wide?: boolean;
+  /** For a short question: stays a small box on a phone too. */
+  compact?: boolean;
+}): JSX.Element {
+  let scrim!: HTMLDivElement;
   onSettled(() => {
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && props.onClose();
+    // Of several open dialogs, Escape closes the one on top.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && scrim === [...document.querySelectorAll(".scrim")].at(-1)) props.onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
   return (
-    <div class="scrim" onClick={(event) => event.target === event.currentTarget && props.onClose()}>
-      <section class="dialog" role="dialog" aria-modal="true" aria-label={props.title}>
+    <div class="scrim" ref={scrim} onClick={(event) => event.target === event.currentTarget && props.onClose()}>
+      <section
+        class={{ dialog: true, wide: !!props.wide, compact: !!props.compact }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.title}
+      >
         <header class="dialog-head">
           <h2>{props.title}</h2>
           <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
@@ -129,6 +211,23 @@ export function Dialog(props: { title: string; onClose: () => void; children: JS
         <div class="dialog-body">{props.children}</div>
       </section>
     </div>
+  );
+}
+
+/** Asks before something that cannot be undone. `action` names the deed
+ *  and is the button that does it. */
+export function Confirm(props: { text: string; action: string; onSettle: (yes: boolean) => void }): JSX.Element {
+  return (
+    <Dialog title={props.action} onClose={() => props.onSettle(false)} compact>
+      <p>{props.text}</p>
+      <footer class="form-foot">
+        <span class="grow" />
+        <Button onClick={() => props.onSettle(false)}>{t.common.cancel}</Button>
+        <Button kind="danger" onClick={() => props.onSettle(true)}>
+          {props.action}
+        </Button>
+      </footer>
+    </Dialog>
   );
 }
 

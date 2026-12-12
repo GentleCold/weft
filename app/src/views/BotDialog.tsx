@@ -6,7 +6,9 @@ import type { JSX } from "@solidjs/web";
 import type { Bot, Cli, PermissionMode } from "../proto";
 import { byId } from "../lib/list";
 import { deleteBot, hub, listModels, saveBot } from "../state/hub";
+import { confirm } from "../state/ui";
 import { t } from "../strings";
+import { AvatarPicker } from "./avatar";
 import { Button, Dialog, Field, Segmented } from "./ui";
 
 const MODES: PermissionMode[] = ["ask", "auto", "full"];
@@ -43,6 +45,7 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
       // Unattended by default: a session should not stall on a prompt nobody sees.
       permission: bot?.permission ?? ("full" as PermissionMode),
       env: formatEnv(bot?.env ?? {}),
+      avatar: bot?.avatar ?? null,
       modelsKnown: hub.provider.key_set,
     };
   });
@@ -55,6 +58,7 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
   const [model, setModel] = createSignal(start.model);
   const [permission, setPermission] = createSignal(start.permission);
   const [env, setEnv] = createSignal(start.env);
+  const [avatar, setAvatar] = createSignal<number | null>(start.avatar);
   const [models, setModels] = createSignal<string[]>([]);
   const [modelsProblem, setModelsProblem] = createSignal("");
 
@@ -83,11 +87,12 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
       model: model().trim() || null,
       permission: permission(),
       env: parseEnv(env()),
+      avatar: avatar(),
     });
     props.onClose();
   };
-  const remove = () => {
-    if (!start.id || !window.confirm(t.bot.deleteConfirm)) return;
+  const remove = async () => {
+    if (!start.id || !(await confirm(t.bot.deleteConfirm, t.bot.delete))) return;
     deleteBot(start.id);
     props.onClose();
   };
@@ -97,6 +102,9 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
       <form class="form" onSubmit={submit}>
         <Field label={t.bot.name}>
           <input value={name()} onInput={(event) => setName(event.currentTarget.value)} required />
+        </Field>
+        <Field label={t.bot.avatar} hint={avatar() === null ? t.bot.avatarHint : undefined}>
+          <AvatarPicker value={avatar()} onChange={setAvatar} />
         </Field>
         <Field label={t.bot.machine} hint={editing ? t.bot.fixedHint : undefined}>
           <select value={machineId()} disabled={editing} onChange={(event) => chooseMachine(event.currentTarget.value)}>
@@ -127,7 +135,10 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
             required
           />
         </Field>
-        <Field label={t.bot.model} hint={modelsProblem() || (models().length > 0 ? t.bot.modelsCaveat : t.bot.modelHint)}>
+        <Field
+          label={t.bot.model}
+          hint={modelsProblem() || (models().length > 0 ? t.bot.modelsCaveat : t.bot.modelHint)}
+        >
           <input
             value={model()}
             onInput={(event) => setModel(event.currentTarget.value)}

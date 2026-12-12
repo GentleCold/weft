@@ -128,6 +128,53 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 server.node.permission(&session_id, item_id, option_id);
                 None
             }
+            Ok(ClientToDaemon::Answer {
+                session_id,
+                item_id,
+                answers,
+            }) => {
+                server.node.answer(&session_id, item_id, answers);
+                None
+            }
+            Ok(ClientToDaemon::Unqueue { session_id, id }) => {
+                server.node.unqueue(&session_id, id);
+                None
+            }
+            Ok(ClientToDaemon::SendNow { session_id, id }) => {
+                server.node.send_now(&session_id, id);
+                None
+            }
+            Ok(ClientToDaemon::Draft {
+                session_id,
+                text,
+                origin,
+            }) => {
+                server.node.draft(&session_id, text, origin);
+                None
+            }
+            Ok(ClientToDaemon::Side { session_id, text }) => {
+                server.node.side(&session_id, text);
+                None
+            }
+            Ok(ClientToDaemon::DismissSide { session_id }) => {
+                server.node.dismiss_side(&session_id);
+                None
+            }
+            Ok(ClientToDaemon::Request {
+                request_id,
+                session_id,
+                query,
+            }) => {
+                // A query may take a while; the connection keeps serving.
+                let (node, out) = (server.node.clone(), out.clone());
+                tokio::spawn(async move {
+                    let reply = node.query(&session_id, query).await;
+                    let _ = out
+                        .send(Arc::new(DaemonToClient::Response { request_id, reply }))
+                        .await;
+                });
+                None
+            }
             Err(err) => Some(DaemonToClient::Error {
                 session_id: None,
                 text: format!("bad message: {err}"),
@@ -177,6 +224,9 @@ async fn forward(
             items: opened.items,
             state: opened.state,
             usage: opened.usage,
+            queue: opened.queue,
+            draft: opened.draft,
+            side: opened.side,
         };
         if out.send(Arc::new(message)).await.is_err() {
             return;

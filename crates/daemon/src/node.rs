@@ -6,10 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
-use weft_proto::{Bot, Provider, SessionSpec};
+use weft_proto::{Bot, Provider, Query, Reply, SessionSpec};
 
+use crate::agent;
 use crate::session::{self, Cmd, Config, Opened, Shared, Status};
 use crate::store::Store;
+use crate::workspace;
+use crate::worktree;
 
 /// How long a request for a session the hub has not listed yet may wait.
 const NEW_SESSION_WAIT: Duration = Duration::from_secs(3);
@@ -37,7 +40,8 @@ impl Node {
     }
 
     /// Replaces the configuration with what the hub sent. Sessions that were
-    /// known and are no longer listed have been deleted: their data goes too.
+    /// known and are no longer listed have been deleted: their data goes too,
+    /// and so does a worktree that was made for one, if it is clean.
     /// Stored sessions the hub never listed in this run are left alone, so
     /// pointing the daemon at another hub cannot wipe history.
     pub fn apply_config(
@@ -50,20 +54,29 @@ impl Node {
             bots: bots.into_iter().map(|bot| (bot.id.clone(), bot)).collect(),
             sessions: sessions
                 .into_iter()
-                .map(|spec| (spec.id, spec.bot_id))
+                .map(|spec| (spec.id.clone(), spec))
                 .collect(),
             provider,
         });
         let previous = self.config.send_replace(next.clone());
         let mut live = self.live.lock().unwrap();
-        for id in previous
+        for (id, spec) in previous
             .sessions
-            .keys()
-            .filter(|id| !next.sessions.contains_key(*id))
+            .iter()
+            .filter(|(id, _)| !next.sessions.contains_key(*id))
         {
             // A running task sees the change, stops and deletes as well.
             live.remove(id);
             self.shared.store.delete(id);
+            if let Some(branch) = &spec.worktree {
+                let others = next
+                    .sessions
+                    .values()
+                    .map(|other| workspace::expand_home(&other.cwd))
+                    .collect();
+                let cwd = workspace::expand_home(&spec.cwd);
+                tokio::spawn(worktree::remove(cwd, branch.clone(), others));
+            }
         }
     }
 
@@ -77,7 +90,8 @@ impl Node {
         self.ask(id, |reply| Cmd::Open { after, reply }).await
     }
 
-    /// Starts a turn. Fails when one is running or the agent cannot start.
+    /// Starts a turn, or queues the prompt behind the running one. Fails
+    /// when the agent cannot start.
     pub async fn prompt(&self, id: &str, text: &str) -> Result<(), String> {
         self.ask(id, |reply| Cmd::Prompt {
             text: text.to_string(),
@@ -92,6 +106,66 @@ impl Node {
 
     pub fn permission(&self, id: &str, item_id: String, option_id: String) {
         self.tell(id, Cmd::Permission { item_id, option_id });
+    }
+
+    pub fn answer(&self, id: &str, item_id: String, answers: Vec<String>) {
+        self.tell(id, Cmd::Answer { item_id, answers });
+    }
+
+    pub fn unqueue(&self, id: &str, queued_id: String) {
+        self.tell(id, Cmd::Unqueue { id: queued_id });
+    }
+
+    /// Sends a queued prompt at once. The queue outlives the session task,
+    /// so the task is started when needed.
+    pub fn send_now(&self, id: &str, queued_id: String) {
+        let _ = self.task(id).send(Cmd::SendNow { id: queued_id });
+    }
+
+    pub fn draft(&self, id: &str, text: String, origin: String) {
+        self.tell(id, Cmd::Draft { text, origin });
+    }
+
+    pub fn side(&self, id: &str, text: String) {
+        self.tell(id, Cmd::Side { text });
+    }
+
+    pub fn dismiss_side(&self, id: &str) {
+        self.tell(id, Cmd::DismissSide);
+    }
+
+    /// Stores a copy of session `source` under the id `target`; see
+    /// `Cmd::Copy`.
+    pub async fn copy(&self, source: &str, target: &str) -> Result<(), String> {
+        let target = target.to_string();
+        self.ask(source, |reply| Cmd::Copy {
+            target: target.clone(),
+            reply,
+        })
+        .await?
+    }
+
+    /// Answers a client's query about a session's machine, from the session's
+    /// working directory.
+    pub async fn query(&self, id: &str, query: Query) -> Reply {
+        let launch = session::launch(&self.config.borrow(), id);
+        let launch = match launch {
+            Ok(launch) => launch,
+            Err(text) => return Reply::Failed { text },
+        };
+        let cwd = &launch.cwd;
+        let result = match query {
+            Query::ReadFile { path } => workspace::read_file(cwd, &path).await,
+            Query::ListDir { path } => workspace::list_dir(cwd, &path).await,
+            Query::GitStatus => workspace::git_status(cwd).await,
+            Query::GitDiff { path } => workspace::git_diff(cwd, &path).await,
+            Query::GitShow { commit } => workspace::git_show(cwd, &commit).await,
+            Query::Extensions => agent::extensions(&launch).await,
+            Query::SetExtension { id, enabled } => {
+                agent::set_extension(&launch, &id, enabled).await
+            }
+        };
+        result.unwrap_or_else(|text| Reply::Failed { text })
     }
 
     /// Sends a command that only matters to a session that is running.

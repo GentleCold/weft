@@ -1,28 +1,129 @@
-# Weft
+<div align="center">
 
-<img src="docs/design/logo.svg" width="96" alt="Weft logo">
+<img src="docs/design/logo.svg" width="112" alt="Weft logo">
+
+# Weft
 
 **Switch devices, not sessions.**
 
+A personal workbench for coding agents: Claude Code, Codex and Antigravity,
+driven from Windows, macOS and Android.
+
 English | [简体中文](README.zh-CN.md)
 
-A personal workbench for coding agents. Agents (Claude Code, Codex, Antigravity) run on
-one or more machines; Windows, macOS and Android clients drive them, and every
-client shows the same bots, sessions and status.
+![Platforms: Windows, macOS, Android](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Android-88d0f5?style=flat-square&labelColor=1c1c1c)
+![Built with Rust, Tauri 2 and SolidJS](https://img.shields.io/badge/built%20with-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20SolidJS-fabfe0?style=flat-square&labelColor=1c1c1c)
+![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-fdedae?style=flat-square&labelColor=1c1c1c)
+
+[In a session](#in-a-session) ·
+[Across devices](#across-devices) ·
+[How it fits together](#how-it-fits-together) ·
+[Getting started](#getting-started) ·
+[Limits](#limits-of-010) ·
+[Building](#building-from-source)
+
+</div>
+
+![A session: a diagram, an image from the agent's machine, a formula, the files the turn changed, and the workspace panel on its Git tab](docs/screenshots/session.png)
+
+Agents run on one or more machines. Every client shows the same bots,
+sessions and status, so you can start a task at your desk and pick it up on
+your phone.
 
 The name: on a loom the warp threads stay fixed and the weft travels across
 them. Here the machines and agents stay put, and you move across them from any
 device.
 
-## Components
+## In a session
+
+<p align="center">
+  <img src="docs/screenshots/question.png" width="41%" alt="The agent asks, in a session with a worktree of its own; a queued message waits above the message box">
+  <img src="docs/screenshots/diff.png" width="41%" alt="The diff of a file the turn changed">
+  <img src="docs/screenshots/phone.png" width="12.8%" alt="The same session on a phone">
+</p>
+
+- **Queue.** A message sent while the agent works waits in a queue above the
+  message box. When the turn ends well, the oldest queued message starts the
+  next one. A queued message can be withdrawn, or sent at once, which stops
+  the running turn. After a failed or stopped turn the queue waits for you.
+- **Questions.** When the agent asks (Claude Code's `AskUserQuestion`,
+  Codex's user-input request), the session shows a form: pick options or
+  type an answer.
+- **Side questions.** `/btw <question>` asks a copy of the conversation. The
+  answer appears above the message box, on every device, until you dismiss
+  it; the running turn is not interrupted and the conversation keeps no
+  record of it. Claude Code and Codex.
+- **Forks.** "分叉" (fork) in a session's ⋯ menu makes a second session of
+  the same bot that starts with a copy of the conversation as it stands.
+  From there the two go their own ways: neither hears what the other is
+  told. The fork works in the same directory, and in the same worktree if
+  the session has one. Claude Code and Codex.
+- **Side by side.** "向右分屏" (split right) in the same menu opens a pane
+  beside the session; the next session you pick in the list fills it.
+  Ctrl+click (⌘+click) on a session opens it in a pane of its own. The
+  window shows as many panes as fit and brings the rest back when it
+  widens; the workspace panel follows the pane you are in. The layout
+  belongs to the device.
+- **Slash commands.** A message that is a slash command of the CLI, such as
+  `/compact` or `/context`, is passed to it. Claude Code's output is shown
+  in the session.
+- **Rendering.** Markdown, highlighted code, math (`$..$`, `$$..$$`) and
+  Mermaid diagrams.
+- **Steps.** The thoughts and tool calls of a turn show while the agent
+  works. Once it has moved on they read as one line, such as "执行 2 · 编辑
+  1" (2 commands run, 1 edit), with the failed ones counted; a click opens
+  them again.
+- **Images and files.** When the agent refers to a file on its machine by
+  absolute path, an image is shown in place and any other file opens in a
+  viewer, with a download button. Images from the web are shown as links.
+- **Changes.** A file edit shows its diff with line numbers. Each finished
+  turn lists the files it changed.
+- **Directories and worktrees.** A session starts in its bot's directory, or
+  in one you name, and stays there. It can also get a git worktree of its
+  own: the machine checks a branch out under `.weft/worktrees/` in the
+  repository, so several sessions can change one repository at the same
+  time. Deleting the session removes the worktree if nothing in it is
+  uncommitted, and the branch if nothing on it is unmerged.
+- **Workspace panel** (the button at the right of the title bar):
+  the files the session changed, the images and files the agent handed over,
+  the directory tree, git status and recent commits with their diffs, and
+  the skills and plugins the CLI loads. Plugins of Claude Code and
+  Antigravity and skills of Codex can be switched on and off there.
+
+## Across devices
+
+- **Same state.** Bots, sessions, status and unread marks come from the hub.
+  A session's items, its queue, its side question and the text typed into
+  its message box come from its daemon. Every device shows them alike: type
+  half a message at your desk and finish it on your phone.
+- **Read means seen.** A session whose turn ended, failed or waits for your
+  answer is marked unread until someone looks at it. Looking takes the
+  session on screen, the window in front and a touch or keypress within the
+  last two minutes. A window left open with nobody at it reads nothing.
+- **Notifications.** The hub decides which device tells you about such a
+  session. While you are at a device, only that device shows a notification,
+  and none if the session is the one you are looking at. While you are at no
+  device, every device shows one. A turn that ends only to start the next
+  queued message raises nothing.
+- **Push address.** A phone's system may freeze the app, and a frozen app
+  hears nothing. With a push address set in settings, the hub also posts the
+  notice there while you are at no device. It speaks
+  [ntfy](https://ntfy.sh)'s format (a `POST` with the text as the body and
+  the title in a `Title` header), so the address of an ntfy topic works as
+  it is: subscribe to the topic in the ntfy app on the phone. Whoever knows
+  the topic can read the notices, so give it a long random name.
+
+## How it fits together
+
+![Architecture: the app talks to the hub for state and to each daemon for session content](docs/design/architecture.png)
 
 | Part | Runs on | Built with | Role |
 | --- | --- | --- | --- |
-| Hub (`weft-hub`) | one always-on machine | Rust: tokio, axum, SQLite | Source of truth for machines, bots, sessions, status and the provider. Sends each client a snapshot, then changes. |
+| Hub (`weft-hub`) | one always-on machine | Rust: tokio, axum, SQLite | Source of truth for machines, bots, sessions, status and the provider. Sends each client a snapshot, then changes, and decides which device is told about a session. |
 | Daemon (`weftd`) | every machine that runs agents | Rust: tokio, axum, SQLite | Starts the agent CLIs in their structured mode, turns what they do into session items, stores the items and serves them to clients. |
-| App | Windows, macOS, Android | Tauri 2 shell, SolidJS client | Shows a session as messages, thoughts, tool cards, diffs, plans and permission prompts, live. |
+| App | Windows, macOS, Android | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
 
-A bot is a machine plus a CLI plus a working directory and launch options
+A bot is a machine plus a CLI plus a default directory and launch options
 (model, permission mode, environment). A bot can have any number of sessions.
 
 The hub carries the control plane only. Session content travels between the
@@ -30,9 +131,8 @@ client and the daemon that owns the session. Every item has a position and a
 version, so a client that reconnects asks for what changed after the last
 version it holds.
 
-See [docs/design/architecture.png](docs/design/architecture.png) for the
-diagram (source: `docs/design/architecture.html`). The relay in the diagram is
-planned for 0.2.
+The diagram is a capture of `docs/design/architecture.html`. A relay, for
+machines the client cannot reach directly, is planned for 0.2.
 
 ## Getting started
 
@@ -67,7 +167,13 @@ Download the server binaries and the app from the
    variables override the provider.
 
 5. **Bot and session.** Create a bot (machine, CLI, working directory, model,
-   permission mode), then start a session under it.
+   permission mode), then start a session under it. The ⋯ menu of a bot
+   starts one in another directory or in a new worktree. A new bot gets
+   one of 16 avatars, the least used one; you can pick another.
+
+6. **Notifications.** The app asks for leave to show them at the first
+   message you send; settings has the same switch. For a phone, also set a
+   push address there (see [Across devices](#across-devices)).
 
 `weft-hub --help` and `weftd --help` list the remaining options (listen
 address, data directory, the name and address a machine is shown and reached
@@ -81,6 +187,9 @@ by).
 | Auto edit | edits allowed, the rest asks | asks on request, writes limited to the workspace | edits allowed |
 | Full | never asks | never asks, no sandbox | never asks |
 
+New bots default to Full, so a session does not stall on a prompt nobody
+sees.
+
 ## Network and security in 0.1.0
 
 Connections are plain `ws://`, guarded by the one shared token. Run Weft only
@@ -89,22 +198,40 @@ expose ports 7717 and 7718 to the internet.
 
 The token is stored unencrypted in the app's local storage and in the
 daemon's `daemon.json` (readable by its owner only). The hub's database holds
-the provider key. The relay and end-to-end encryption are planned for 0.2.
+the provider key and the push address. The relay and end-to-end encryption
+are planned for 0.2.
+
+A notice carries the session's title, which is the start of its first
+message, and the bot's name. With a push address set, that much leaves your
+network for the push service. Nothing else of a session does.
 
 ## Limits of 0.1.0
 
 - A daemon restart ends the turn that was running. The session itself
   survives: its items are stored, and the next prompt resumes the CLI's own
   session.
-- Claude Code's question tool (`AskUserQuestion`) is turned off; the app has
-  no form for it yet.
-- Images in agent output are not shown.
+- Antigravity (ACP) has no questions, no side questions and no forks, and is
+  not told how to hand over files.
+- A session cannot be forked in the middle of a turn, or while its machine
+  is offline. A fork of a session whose turns all ran on an earlier version
+  copies the CLI's conversation as it stands when the fork gets its first
+  message.
+- Panes share the width equally and cannot be resized. A phone shows one.
+- You cannot attach images or files to a message yet.
+- Deleting a session while its machine's daemon is not running leaves the
+  session's worktree on disk.
+- A file larger than 8 MiB is not transferred to the client.
+- The Android app keeps no connection once the system freezes it, so on a
+  phone the push address is what tells you about a session. Only ntfy's
+  format is supported.
+- A notification on Windows and macOS does not open its session when
+  clicked, and stays after the session was read on another device.
 - The macOS app is not notarized. After installing, run
   `xattr -cr /Applications/Weft.app` once.
 - Without a signing key in the repository secrets, each Android release is
   signed with a new key and cannot update an installed app (see
   [AGENTS.md](AGENTS.md), Releases).
-- Light theme only.
+- Light theme only, and the interface text is Chinese.
 
 ## Building from source
 
@@ -127,10 +254,12 @@ repository root skips it.
 crates/proto     wire types and protocol constants; generates app/src/proto
 crates/common    what the two binaries share: startup, handshake, database
 crates/hub       weft-hub
-crates/daemon    weftd: sessions, store, client server, CLI adapters
+crates/daemon    weftd: sessions, store, client server, workspace queries,
+                 CLI adapters
 app/src          the SolidJS client
 app/src-tauri    the Tauri 2 shell
-docs/design      design notes, diagram, logo
+docs/design      the architecture diagram and its source, logo
+docs/screenshots the pictures in this README
 ```
 
 ## UI style

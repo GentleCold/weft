@@ -7,9 +7,12 @@ import { createStore } from "solid-js";
 import { wsUrl } from "../lib/address";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { byId, removeById, upsertById } from "../lib/list";
+import { dismiss, notify, phone } from "../lib/notify";
+import { createRequests } from "../lib/requests";
 import type { Bot, BotInput, ClientToHub, HubToClient, Machine, ProviderView, Session } from "../proto";
 import { loadPairing, savePairing, type Pairing } from "./pairing";
 import { closeAll, forget, type Target } from "./sessions";
+import { atDevice, closePane, looking, onPresence, select } from "./ui";
 
 interface HubState {
   /** Null until this device has been paired with a hub. */
@@ -23,6 +26,8 @@ interface HubState {
   bots: Bot[];
   sessions: Session[];
   provider: ProviderView;
+  /** Where the hub posts a notice when the user is at no device; "" for nowhere. */
+  push: string;
 }
 
 function blank(pairing: Pairing | null): HubState {
@@ -35,6 +40,7 @@ function blank(pairing: Pairing | null): HubState {
     bots: [],
     sessions: [],
     provider: { base_url: "", key_set: false },
+    push: "",
   };
 }
 
@@ -50,9 +56,7 @@ function reset(pairing: Pairing | null): void {
 export const [hub, setHub] = createStore<HubState>(blank(loadPairing()));
 
 let link: Link<ClientToHub> | undefined;
-/** Requests waiting for the reply that carries their id. */
-const waiting = new Map<string, (reply: HubToClient | null) => void>();
-let requests = 0;
+const requests = createRequests<HubToClient>();
 
 /** Pairs this device with a hub and connects to it. */
 export function pair(pairing: Pairing): void {
@@ -83,10 +87,32 @@ export function deleteBot(id: string): void {
   link?.send({ type: "delete_bot", id });
 }
 
-/** Resolves with the id of the new session. */
-export async function createSession(botId: string): Promise<string> {
-  const reply = await request((request_id) => ({ type: "create_session", request_id, bot_id: botId }));
+/** Creates a session in the bot's directory, or in `cwd`; with `worktree`,
+ *  in a new git worktree on that branch. Resolves with the id of the new
+ *  session; rejects with the reason there is none. */
+export async function createSession(
+  botId: string,
+  where: { cwd?: string; worktree?: string | null } = {},
+): Promise<string> {
+  const reply = await request((request_id) => ({
+    type: "create_session",
+    request_id,
+    bot_id: botId,
+    cwd: where.cwd || null,
+    worktree: where.worktree ?? null,
+  }));
   if (reply.type !== "session_created") throw new Error("unexpected reply");
+  if (!reply.session_id) throw new Error(reply.error ?? "no session was created");
+  return reply.session_id;
+}
+
+/** Forks a session: a new one of the same bot that begins with a copy of
+ *  the conversation as it stands. Resolves with the id of the fork; rejects
+ *  with the reason there is none. */
+export async function forkSession(id: string): Promise<string> {
+  const reply = await request((request_id) => ({ type: "fork_session", request_id, id }));
+  if (reply.type !== "session_created") throw new Error("unexpected reply");
+  if (!reply.session_id) throw new Error(reply.error ?? "no session was created");
   return reply.session_id;
 }
 
@@ -105,6 +131,18 @@ export function markRead(id: string): void {
 /** `apiKey: null` keeps the key the hub already has. */
 export function setProvider(baseUrl: string, apiKey: string | null): void {
   link?.send({ type: "set_provider", base_url: baseUrl, api_key: apiKey });
+}
+
+/** Sets the push address; an empty one turns the push off. */
+export function setPush(url: string): void {
+  link?.send({ type: "set_push", url });
+}
+
+/** Posts a test notice to the push address. Rejects with what went wrong. */
+export async function testPush(): Promise<void> {
+  const reply = await request((request_id) => ({ type: "test_push", request_id }));
+  if (reply.type !== "push_tested") throw new Error("unexpected reply");
+  if (reply.error) throw new Error(reply.error);
 }
 
 /** The models the provider lists. Rejects with the hub's error text. */
@@ -136,7 +174,8 @@ function connect(pairing: Pairing): void {
     token: pairing.token,
     onMessage: receive,
     onStatus: (status, reason) => {
-      if (status !== "online") abandon();
+      if (status === "online") reportPresence();
+      else requests.abandon();
       setHub((draft) => {
         draft.status = status;
         draft.reason = reason ?? "";
@@ -148,35 +187,46 @@ function connect(pairing: Pairing): void {
 function disconnect(): void {
   link?.close();
   link = undefined;
-  abandon();
+  requests.abandon();
   closeAll();
 }
 
-/** Fails the requests that can no longer be answered. */
-function abandon(): void {
-  for (const settle of waiting.values()) settle(null);
-  waiting.clear();
+function request(make: (requestId: string) => ClientToHub): Promise<HubToClient> {
+  return requests.ask((id) => link?.send(make(id)) ?? false);
 }
 
-function request(make: (requestId: string) => ClientToHub): Promise<HubToClient> {
-  return new Promise((resolve, reject) => {
-    const id = `r${++requests}`;
-    const offline = () => reject(new Error("offline"));
-    waiting.set(id, (reply) => (reply ? resolve(reply) : offline()));
-    if (!link?.send(make(id))) {
-      waiting.delete(id);
-      offline();
-    }
-  });
+/** How often a device in use says so again; the hub forgets it after 50 s. */
+const PRESENCE_EVERY = 20_000;
+let presenceBeat: number | undefined;
+
+/** Tells the hub whether the user is at this device, and keeps saying so
+ *  while they are. The hub notifies the devices in use. */
+function reportPresence(): void {
+  window.clearInterval(presenceBeat);
+  const say = () => link?.send({ type: "presence", present: atDevice() });
+  say();
+  if (atDevice()) presenceBeat = window.setInterval(say, PRESENCE_EVERY);
+}
+onPresence(reportPresence);
+
+/** Shows the hub's notice about a session, unless the user is looking at
+ *  the session, or this is a phone and the push already carries it. */
+function announce(message: Extract<HubToClient, { type: "notify" }>): void {
+  const id = message.session_id;
+  if (looking(id) || (message.pushed && phone)) return;
+  void notify({ tag: id, title: message.title, body: message.text, onClick: () => select(id) });
 }
 
 function receive(message: HubToClient): void {
-  if ("request_id" in message) {
-    waiting.get(message.request_id)?.(message);
-    waiting.delete(message.request_id);
-    return;
+  if ("request_id" in message) return requests.settle(message.request_id, message);
+  if (message.type === "notify") return announce(message);
+  if (message.type === "session_deleted") {
+    forget(message.id);
+    dismiss(message.id);
+    closePane(message.id);
   }
-  if (message.type === "session_deleted") forget(message.id);
+  // A session read on any device needs no notification on this one.
+  if (message.type === "session_changed" && !message.session.unread) dismiss(message.session.id);
   setHub((draft) => {
     switch (message.type) {
       case "snapshot":
@@ -184,6 +234,7 @@ function receive(message: HubToClient): void {
         draft.bots = message.bots;
         draft.sessions = message.sessions;
         Object.assign(draft.provider, message.provider);
+        draft.push = message.push;
         draft.loaded = true;
         break;
       case "machine_changed":
@@ -203,6 +254,9 @@ function receive(message: HubToClient): void {
         break;
       case "provider_changed":
         Object.assign(draft.provider, message.provider);
+        break;
+      case "push_changed":
+        draft.push = message.push;
         break;
     }
   });

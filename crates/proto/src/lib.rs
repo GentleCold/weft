@@ -16,6 +16,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_HUB_PORT: u16 = 7717;
 pub const DEFAULT_DAEMON_PORT: u16 = 7718;
 
+/// How many bot avatars the app draws. A bot's `avatar` is below this.
+pub const AVATARS: u8 = 16;
+
 // ---------------------------------------------------------------- model ----
 
 /// An agent CLI the daemon knows how to drive.
@@ -59,7 +62,7 @@ pub enum SessionState {
     #[default]
     Idle,
     Running,
-    /// Waiting for the user to answer a permission request.
+    /// Waiting for the user to answer a permission request or a question.
     NeedsInput,
     Error,
 }
@@ -86,12 +89,16 @@ pub struct Bot {
     pub name: String,
     pub machine_id: String,
     pub cli: Cli,
+    /// The directory a new session starts in, unless it names another.
     pub cwd: String,
     pub model: Option<String>,
     pub permission: PermissionMode,
     /// Extra environment variables for the CLI process. They win over the
     /// variables derived from the global provider.
     pub env: BTreeMap<String, String>,
+    /// Which of the app's `AVATARS` pictures stands for this bot.
+    #[serde(default)]
+    pub avatar: u8,
     #[ts(type = "number")]
     pub created_at: u64,
 }
@@ -107,12 +114,26 @@ pub struct BotInput {
     pub model: Option<String>,
     pub permission: PermissionMode,
     pub env: BTreeMap<String, String>,
+    /// `None` lets the hub pick one for a new bot and keeps an existing one.
+    pub avatar: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Session {
     pub id: String,
     pub bot_id: String,
+    /// The directory the session works in, on its bot's machine. Set when
+    /// the session is created and never changed: the CLI keeps its own
+    /// session by directory.
+    #[serde(default)]
+    pub cwd: String,
+    /// The branch of the git worktree that was made for this session, when
+    /// one was. `cwd` is then inside that worktree.
+    #[serde(default)]
+    pub worktree: Option<String>,
+    /// The session this one began as a copy of, when it is a fork.
+    #[serde(default)]
+    pub forked_from: Option<String>,
     pub title: String,
     pub state: SessionState,
     /// Set when a turn ends or needs input; cleared when any device reads it.
@@ -163,9 +184,22 @@ pub enum ClientToHub {
         id: String,
     },
     /// Answered with `SessionCreated` carrying the same `request_id`.
+    /// `cwd: None` is the bot's directory. `worktree` names a branch: the
+    /// machine checks it out in a new git worktree of the repository `cwd`
+    /// is in, creating the branch if needed, and the session works there.
     CreateSession {
         request_id: String,
         bot_id: String,
+        cwd: Option<String>,
+        worktree: Option<String>,
+    },
+    /// Makes a new session of the same bot, in the same directory, that
+    /// begins with a copy of session `id` as it stands. The two go their
+    /// own ways from there. Answered with `SessionCreated` carrying the
+    /// same `request_id`.
+    ForkSession {
+        request_id: String,
+        id: String,
     },
     RenameSession {
         id: String,
@@ -184,6 +218,22 @@ pub enum ClientToHub {
     },
     /// Answered with `Models` carrying the same `request_id`.
     ListModels {
+        request_id: String,
+    },
+    /// Whether the user is at this device: the app is in front and was
+    /// touched lately. Sent when it changes and repeated while true, so a
+    /// device that falls silent counts as left.
+    Presence {
+        present: bool,
+    },
+    /// Sets the address the hub posts a notice to when the user is at no
+    /// device. Empty turns the push off.
+    SetPush {
+        url: String,
+    },
+    /// Posts a test notice to the push address. Answered with `PushTested`
+    /// carrying the same `request_id`.
+    TestPush {
         request_id: String,
     },
     /// Answered with `Pong`. Lets a client notice a dead connection.
@@ -206,6 +256,8 @@ pub enum HubToClient {
         bots: Vec<Bot>,
         sessions: Vec<Session>,
         provider: ProviderView,
+        /// The push address; empty when there is none.
+        push: String,
     },
     MachineChanged {
         machine: Machine,
@@ -225,9 +277,28 @@ pub enum HubToClient {
     ProviderChanged {
         provider: ProviderView,
     },
+    PushChanged {
+        push: String,
+    },
+    /// A session wants a look: its turn ended or failed, or it waits for an
+    /// answer, and no device has read it since. Sent to the devices the user
+    /// is at, or to all of them when the user is at none. `pushed` says the
+    /// notice also went to the push address.
+    Notify {
+        session_id: String,
+        title: String,
+        text: String,
+        pushed: bool,
+    },
+    PushTested {
+        request_id: String,
+        error: Option<String>,
+    },
+    /// One of `session_id` and `error` is set.
     SessionCreated {
         request_id: String,
-        session_id: String,
+        session_id: Option<String>,
+        error: Option<String>,
     },
     Models {
         request_id: String,
@@ -262,6 +333,18 @@ pub enum DaemonToHub {
         state: SessionState,
         title: Option<String>,
     },
+    /// The answer to `MakeWorktree`: the directory the session should work
+    /// in, or why there is none.
+    WorktreeMade {
+        request_id: String,
+        cwd: Option<String>,
+        error: Option<String>,
+    },
+    /// The answer to `CopySession`: `error` says why there is no copy.
+    SessionCopied {
+        request_id: String,
+        error: Option<String>,
+    },
 }
 
 /// A session as the daemon needs it.
@@ -269,6 +352,10 @@ pub enum DaemonToHub {
 pub struct SessionSpec {
     pub id: String,
     pub bot_id: String,
+    pub cwd: String,
+    /// See `Session::worktree`. The machine removes the worktree when the
+    /// session is deleted and nothing uncommitted is left in it.
+    pub worktree: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,6 +373,21 @@ pub enum HubToDaemon {
         bots: Vec<Bot>,
         sessions: Vec<SessionSpec>,
         provider: Option<Provider>,
+    },
+    /// Check out `branch` in a new worktree of the repository `cwd` is in.
+    /// Answered with `WorktreeMade` carrying the same `request_id`.
+    MakeWorktree {
+        request_id: String,
+        cwd: String,
+        branch: String,
+    },
+    /// Store a copy of session `source` as it stands under the id `target`,
+    /// which the hub lists once the copy exists. Answered with
+    /// `SessionCopied` carrying the same `request_id`.
+    CopySession {
+        request_id: String,
+        source: String,
+        target: String,
     },
 }
 
@@ -354,6 +456,25 @@ pub enum NoticeLevel {
     Error,
 }
 
+/// One answer the agent offers to a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}
+
+/// Something the agent asks the user in the middle of a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Question {
+    /// A word or two naming what the question is about.
+    pub header: String,
+    pub text: String,
+    /// May be empty: then the answer is free text.
+    pub options: Vec<Choice>,
+    /// Whether several options may be picked.
+    pub multi: bool,
+}
+
 /// What a session is made of. A session is an ordered list of items; an item
 /// changes in place while the agent streams into it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -391,6 +512,12 @@ pub enum ItemBody {
         /// The option the user picked; `None` while the request is open.
         chosen: Option<String>,
     },
+    Question {
+        questions: Vec<Question>,
+        /// One answer per question, in order; `None` while the agent waits.
+        /// Empty when the questions were dismissed.
+        answers: Option<Vec<String>>,
+    },
     Notice {
         level: NoticeLevel,
         text: String,
@@ -418,6 +545,136 @@ pub struct Usage {
     pub output: u64,
 }
 
+/// A prompt sent while a turn was running. It starts the next turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Queued {
+    pub id: String,
+    pub text: String,
+}
+
+/// A side question about a session and what came of it. The CLI answers it
+/// from a copy of the conversation so far, without tools; the session's
+/// items never show it and its turns do not wait for it. A session has one
+/// at a time, the same on every device, until it is dismissed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SideNote {
+    pub question: String,
+    /// Markdown. `None` while the CLI is answering, or when it failed.
+    pub answer: Option<String>,
+    /// Why there is no answer; empty unless the CLI failed.
+    pub problem: String,
+}
+
+/// Something a client asks of the machine a session runs on without taking
+/// part in the session. Relative paths are taken from the session's working
+/// directory.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Query {
+    ReadFile {
+        path: String,
+    },
+    ListDir {
+        path: String,
+    },
+    /// Branch, changed files and recent commits of the working directory.
+    GitStatus,
+    /// The uncommitted changes to one file.
+    GitDiff {
+        path: String,
+    },
+    /// What one commit changed.
+    GitShow {
+        commit: String,
+    },
+    /// The skills and plugins the session's CLI would load.
+    Extensions,
+    /// Turns a plugin or skill on or off, where the CLI can. Answered with
+    /// the new `Extensions`.
+    SetExtension {
+        id: String,
+        enabled: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DirEntry {
+    pub name: String,
+    pub dir: bool,
+    #[ts(type = "number")]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GitFile {
+    pub path: String,
+    /// The two status letters of `git status --porcelain`.
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GitCommit {
+    pub hash: String,
+    pub subject: String,
+    /// Seconds since the Unix epoch.
+    #[ts(type = "number")]
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionKind {
+    Skill,
+    Plugin,
+}
+
+/// A skill or plugin of an agent CLI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Extension {
+    /// What `SetExtension` names it by.
+    pub id: String,
+    pub kind: ExtensionKind,
+    pub name: String,
+    pub description: String,
+    /// Where it comes from: `user`, `project`, or the plugin that brings it.
+    pub source: String,
+    pub enabled: bool,
+    /// Whether `SetExtension` works for it.
+    pub switchable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reply {
+    File {
+        /// The absolute path that was read.
+        path: String,
+        mime: String,
+        #[ts(type = "number")]
+        size: u64,
+        /// Base64. `None` when the file is larger than the daemon sends.
+        data: Option<String>,
+    },
+    Dir {
+        path: String,
+        entries: Vec<DirEntry>,
+    },
+    Git {
+        branch: String,
+        files: Vec<GitFile>,
+        commits: Vec<GitCommit>,
+    },
+    Diff {
+        diffs: Vec<FileDiff>,
+    },
+    Extensions {
+        extensions: Vec<Extension>,
+    },
+    Failed {
+        text: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToDaemon {
@@ -435,6 +692,7 @@ pub enum ClientToDaemon {
     Close {
         session_id: String,
     },
+    /// Starts a turn, or joins the queue when one is running.
     Prompt {
         session_id: String,
         text: String,
@@ -446,6 +704,48 @@ pub enum ClientToDaemon {
         session_id: String,
         item_id: String,
         option_id: String,
+    },
+    /// Answers the question item `item_id`: one answer per question. An
+    /// empty list dismisses the questions.
+    Answer {
+        session_id: String,
+        item_id: String,
+        answers: Vec<String>,
+    },
+    /// Takes a prompt out of the queue.
+    Unqueue {
+        session_id: String,
+        id: String,
+    },
+    /// Sends a queued prompt at once: the running turn is interrupted and
+    /// the prompt starts the next one.
+    SendNow {
+        session_id: String,
+        id: String,
+    },
+    /// What is typed in the session's message box and not sent yet. The
+    /// daemon keeps it and passes it on, so another device can go on with
+    /// it. `origin` names the device that typed it.
+    Draft {
+        session_id: String,
+        text: String,
+        origin: String,
+    },
+    /// Asks a side question; see `SideNote`. It replaces the one the session
+    /// shows.
+    Side {
+        session_id: String,
+        text: String,
+    },
+    /// Takes the side question and its answer away.
+    DismissSide {
+        session_id: String,
+    },
+    /// Answered with `Response` carrying the same `request_id`.
+    Request {
+        request_id: String,
+        session_id: String,
+        query: Query,
     },
     /// Answered with `Pong`.
     Ping,
@@ -466,6 +766,30 @@ pub enum DaemonToClient {
         items: Vec<Item>,
         state: SessionState,
         usage: Usage,
+        queue: Vec<Queued>,
+        draft: String,
+        side: Option<SideNote>,
+    },
+    /// The session's side question changed: asked, answered or dismissed.
+    Side {
+        session_id: String,
+        side: Option<SideNote>,
+    },
+    /// The unsent text of the message box changed on the device `origin`,
+    /// which ignores this echo of its own typing.
+    Draft {
+        session_id: String,
+        text: String,
+        origin: String,
+    },
+    /// The prompts waiting for the running turn to end, in order.
+    Queue {
+        session_id: String,
+        queue: Vec<Queued>,
+    },
+    Response {
+        request_id: String,
+        reply: Reply,
     },
     /// Insert the item, or replace the one with the same id.
     Upsert {

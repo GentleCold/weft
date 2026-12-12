@@ -8,13 +8,14 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, ToolKind, ToolStatus, Usage,
+    Choice, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, Question, ToolKind,
+    ToolStatus, Usage,
 };
 
 use super::rpc::{error_text, Incoming, Rpc};
 use super::{
     clip_output, first_line, nonce, option, plan_steps, pretty, prose, shown_path, start, AgentCmd,
-    AgentEvent, Events, Launch,
+    AgentEvent, Events, History, Launch, Origin, BRIEFING,
 };
 
 /// An approval Codex is waiting on: the request id and what each option
@@ -22,6 +23,12 @@ use super::{
 struct Pending {
     request: Value,
     decisions: HashMap<String, Value>,
+}
+
+/// Questions Codex is waiting on: the request id and the id of each question.
+struct Asked {
+    request: Value,
+    ids: Vec<String>,
 }
 
 struct Adapter {
@@ -35,17 +42,33 @@ struct Adapter {
     /// Reasoning items that have produced text and therefore an item.
     thoughts: HashSet<String>,
     pending: HashMap<String, Pending>,
-    /// Makes permission item ids unique across restarts of the CLI.
+    asked: HashMap<String, Asked>,
+    /// Makes the ids of permission and question items unique across
+    /// restarts of the CLI.
     nonce: String,
 }
 
-pub async fn run(
-    launch: Launch,
-    resume: Option<String>,
-    mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
-    events: Events,
-) -> anyhow::Result<()> {
-    let mut args = vec!["app-server".to_string()];
+/// Starts `codex app-server` and completes the handshake.
+pub async fn connect(
+    launch: &Launch,
+    args: &[String],
+    env: &[(String, String)],
+) -> anyhow::Result<Rpc> {
+    let mut all = vec!["app-server".to_string()];
+    all.extend_from_slice(args);
+    let mut rpc = Rpc::new(start(launch, &all, env)?, false)?;
+    rpc.call(
+        "initialize",
+        json!({ "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION } }),
+    )
+    .await?;
+    rpc.notify("initialized", Value::Null).await?;
+    Ok(rpc)
+}
+
+/// The arguments and environment that point Codex at the provider.
+pub fn provider_settings(launch: &Launch) -> (Vec<String>, Vec<(String, String)>) {
+    let mut args = Vec::new();
     let mut env = Vec::new();
     if let Some(provider) = &launch.provider {
         for setting in [
@@ -59,14 +82,25 @@ pub async fn run(
         }
         env.push(("WEFT_PROVIDER_KEY".to_string(), provider.api_key.clone()));
     }
-    let child = start(&launch, &args, &env)?;
-    let mut rpc = Rpc::new(child, false)?;
-    rpc.call(
-        "initialize",
-        json!({ "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION } }),
-    )
-    .await?;
-    rpc.notify("initialized", Value::Null).await?;
+    (args, env)
+}
+
+/// Adds what makes `thread/fork` copy the conversation up to `origin`.
+pub fn copy_params(params: &mut Value, origin: &Origin) {
+    params["threadId"] = json!(origin.session);
+    if let Some(at) = &origin.at {
+        params["lastTurnId"] = json!(at);
+    }
+}
+
+pub async fn run(
+    launch: Launch,
+    history: History,
+    mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
+    events: Events,
+) -> anyhow::Result<()> {
+    let (args, env) = provider_settings(&launch);
+    let mut rpc = connect(&launch, &args, &env).await?;
 
     let (approval, sandbox) = match launch.permission {
         PermissionMode::Ask => ("untrusted", "workspace-write"),
@@ -78,13 +112,18 @@ pub async fn run(
         "model": launch.model,
         "approvalPolicy": approval,
         "sandbox": sandbox,
+        "developerInstructions": BRIEFING,
     });
-    let opened = match &resume {
-        Some(id) => {
+    let opened = match &history {
+        History::Empty => rpc.call("thread/start", params).await?,
+        History::Resume(id) => {
             params["threadId"] = json!(id);
             rpc.call("thread/resume", params).await?
         }
-        None => rpc.call("thread/start", params).await?,
+        History::Copy(origin) => {
+            copy_params(&mut params, origin);
+            rpc.call("thread/fork", params).await?
+        }
     };
     let thread = opened["thread"]["id"]
         .as_str()
@@ -101,6 +140,7 @@ pub async fn run(
         starting: None,
         thoughts: HashSet::new(),
         pending: HashMap::new(),
+        asked: HashMap::new(),
         nonce: nonce(),
     };
     loop {
@@ -123,6 +163,9 @@ pub async fn run(
                 }
                 Some(AgentCmd::Permission { item_id, option_id }) => {
                     adapter.answer(&item_id, &option_id).await?;
+                }
+                Some(AgentCmd::Answer { item_id, answers }) => {
+                    adapter.reply(&item_id, answers).await?;
                 }
             }
         }
@@ -149,6 +192,7 @@ impl Adapter {
                 "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                     self.approval(id, &method, &params);
                 }
+                "item/tool/requestUserInput" => self.ask(id, &params),
                 _ => self.rpc.refuse(id, &method).await?,
             },
             Incoming::Notification { method, params } => self.notification(&method, &params),
@@ -195,10 +239,13 @@ impl Adapter {
                 }));
             }
             "serverRequest/resolved" => {
-                // Codex settled an approval itself, for example on interrupt.
-                let id = self.permission_id(&params["requestId"]);
+                // Codex settled a request itself, for example on interrupt.
+                let id = self.request_id(&params["requestId"]);
                 if self.pending.remove(&id).is_some() {
                     self.emit(AgentEvent::chosen(&id, "cancelled"));
+                }
+                if self.asked.remove(&id).is_some() {
+                    self.emit(AgentEvent::answered(&id, Vec::new()));
                 }
             }
             "turn/completed" => {
@@ -210,6 +257,9 @@ impl Adapter {
                         .to_string()
                 });
                 self.turn = None;
+                if let Some(id) = turn["id"].as_str() {
+                    self.emit(AgentEvent::Mark(id.to_string()));
+                }
                 self.emit(AgentEvent::TurnEnd { error });
             }
             _ => {}
@@ -308,7 +358,7 @@ impl Adapter {
 
     /// Codex asks whether it may run a command or apply a patch.
     fn approval(&mut self, request: Value, method: &str, params: &Value) {
-        let id = self.permission_id(&request);
+        let id = self.request_id(&request);
         let (title, detail) = if method.starts_with("item/commandExecution") {
             let command = command_text(params);
             (first_line(&command), command)
@@ -377,7 +427,63 @@ impl Adapter {
             .await
     }
 
-    fn permission_id(&self, request: &Value) -> String {
+    /// Codex asks the user something in the middle of a turn.
+    fn ask(&mut self, request: Value, params: &Value) {
+        let id = self.request_id(&request);
+        let text = |value: &Value| value.as_str().unwrap_or("").to_string();
+        let asked: Vec<&Value> = params["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect();
+        let questions = asked
+            .iter()
+            .map(|question| Question {
+                header: text(&question["header"]),
+                text: text(&question["question"]),
+                options: question["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|option| Choice {
+                        label: text(&option["label"]),
+                        description: text(&option["description"]),
+                    })
+                    .collect(),
+                multi: false,
+            })
+            .collect();
+        let ids = asked.iter().map(|question| text(&question["id"])).collect();
+        self.asked.insert(id.clone(), Asked { request, ids });
+        self.emit(AgentEvent::Upsert {
+            id,
+            body: ItemBody::Question {
+                questions,
+                answers: None,
+            },
+        });
+    }
+
+    /// Hands Codex the answers, keyed by question id. No answers at all
+    /// tells it the user dismissed the questions.
+    async fn reply(&mut self, item_id: &str, answers: Vec<String>) -> anyhow::Result<()> {
+        let Some(asked) = self.asked.remove(item_id) else {
+            return Ok(());
+        };
+        let by_id: serde_json::Map<String, Value> = asked
+            .ids
+            .into_iter()
+            .zip(&answers)
+            .map(|(id, answer)| (id, json!({ "answers": [answer] })))
+            .collect();
+        self.emit(AgentEvent::answered(item_id, answers));
+        self.rpc
+            .respond(asked.request, json!({ "answers": by_id }))
+            .await
+    }
+
+    /// The item id for a request Codex made: an approval or a question.
+    fn request_id(&self, request: &Value) -> String {
         format!("perm-{}-{request}", self.nonce)
     }
 

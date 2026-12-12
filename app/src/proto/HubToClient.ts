@@ -4,4 +4,8 @@ import type { Machine } from "./Machine";
 import type { ProviderView } from "./ProviderView";
 import type { Session } from "./Session";
 
-export type HubToClient = { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "snapshot", machines: Array<Machine>, bots: Array<Bot>, sessions: Array<Session>, provider: ProviderView, } | { "type": "machine_changed", machine: Machine, } | { "type": "bot_changed", bot: Bot, } | { "type": "bot_deleted", id: string, } | { "type": "session_changed", session: Session, } | { "type": "session_deleted", id: string, } | { "type": "provider_changed", provider: ProviderView, } | { "type": "session_created", request_id: string, session_id: string, } | { "type": "models", request_id: string, models: Array<string>, error: string | null, } | { "type": "error", text: string, } | { "type": "pong" };
+export type HubToClient = { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "snapshot", machines: Array<Machine>, bots: Array<Bot>, sessions: Array<Session>, provider: ProviderView, 
+/**
+ * The push address; empty when there is none.
+ */
+push: string, } | { "type": "machine_changed", machine: Machine, } | { "type": "bot_changed", bot: Bot, } | { "type": "bot_deleted", id: string, } | { "type": "session_changed", session: Session, } | { "type": "session_deleted", id: string, } | { "type": "provider_changed", provider: ProviderView, } | { "type": "push_changed", push: string, } | { "type": "notify", session_id: string, title: string, text: string, pushed: boolean, } | { "type": "push_tested", request_id: string, error: string | null, } | { "type": "session_created", request_id: string, session_id: string | null, error: string | null, } | { "type": "models", request_id: string, models: Array<string>, error: string | null, } | { "type": "error", text: string, } | { "type": "pong" };

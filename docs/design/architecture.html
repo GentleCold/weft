@@ -1,306 +1,150 @@
 <!doctype html>
-<html lang="zh-CN">
+<!-- Source of architecture.png. Open it in a browser 1200 px wide and capture
+     the page at twice the density. It shows 0.1.0: direct connections, no relay. -->
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<title>Weft architecture</title>
 <style>
-  :root { --ink:#111; --line:#98a1b3; --ctl:#2457d6; --data:#d4621c;
-          --c-client:#eef4ff; --c-relay:#fff3dc; --c-hub:#e8f6ee; --c-mach:#f4ecfb; --ok:#1e9e57; --wait:#e0a100; }
-  * { box-sizing:border-box; }
-  body { margin:0; padding:34px 40px 36px; width:1800px; background:#fff; color:var(--ink);
-         font:15px/1.5 "Noto Sans CJK SC", sans-serif; }
-  h1 { font-size:26px; margin:0 0 18px; }
-  h2 { font-size:18px; margin:26px 0 10px; padding-left:10px; border-left:5px solid var(--ink); }
-  .canvas { position:relative; width:1720px; height:700px; }
-  svg.wires { position:absolute; left:0; top:0; width:1720px; height:700px; pointer-events:none; z-index:5; }
-  .box { position:absolute; border:1.8px solid var(--line); border-radius:14px; padding:12px 16px; }
-  .ttl { font-size:18px; font-weight:700; margin-bottom:6px; }
-  .chip { display:inline-block; border:1.2px solid var(--line); border-radius:999px; padding:0 9px; margin:0 4px 4px 0;
-          font-size:12.5px; font-weight:700; background:#fff; line-height:1.7; white-space:nowrap; }
-  .chip.rs { border-color:#b5541a; color:#111; background:#fdeee2; }
-  .chip.ts { border-color:#2b62b8; background:#e6effd; }
-  .lbl { position:absolute; font-size:14px; font-weight:700; white-space:nowrap; z-index:6; }
-  .legend { position:absolute; left:520px; top:0; font-size:14.5px; }
-  .legend div { margin-bottom:6px; padding-left:46px; position:relative; white-space:nowrap; }
-  .legend i { position:absolute; left:0; top:10px; width:36px; border-top:4px solid; }
+  :root {
+    --ink: #1c1c1c; --muted: #6b6965; --paper: #fff; --tint: #f6f6f4; --bar: #f5ebe2;
+    --sky: #88d0f5; --pink: #fabfe0; --red: #f7aca5; --yellow: #fdedae; --green: #b5e3b3;
+    --teal: #b9efe6; --violet: #c9c0f5; --orange: #fbc37e;
+    --control: #2b62b8; --data: #c2542a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 1200px; padding: 28px 30px 30px; background: var(--paper); color: var(--ink);
+         font: 15px/1.5 "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif; }
+  code, .mono { font: 13px/1.5 "Noto Sans Mono", "DejaVu Sans Mono", monospace; }
+  .stage { position: relative; width: 1140px; height: 566px; }
+  .box { position: absolute; border: 2px solid var(--ink); background: var(--paper); }
+  .head { display: flex; align-items: baseline; gap: 10px; padding: 7px 14px; border-bottom: 2px solid var(--ink);
+          background: var(--bar); font-weight: 700; font-size: 17px; }
+  .head small { font-weight: 400; font-size: 13.5px; color: var(--muted); }
+  .head .port { margin-left: auto; }
+  .body { padding: 12px 14px; }
+  .chip { display: inline-block; border: 2px solid var(--ink); padding: 0 8px; margin: 0 6px 6px 0; font-size: 13px;
+          font-weight: 700; line-height: 1.65; white-space: nowrap; }
+  .note { font-size: 13.5px; color: var(--muted); margin: 2px 0 0; }
+  .label { font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted);
+           margin: 0 0 6px; }
+  .label:not(:first-child) { margin-top: 10px; }
 
-  /* app window mock */
-  .win { border:1.6px solid #6c7486; border-radius:9px; overflow:hidden; background:#fff; }
-  .win .bar { height:26px; background:#dfe4ee; display:flex; align-items:center; padding:0 9px; font-size:12.5px; font-weight:700; gap:5px; }
-  .win .bar s { width:9px; height:9px; border-radius:50%; background:#9aa3b5; display:inline-block; }
-  .win .body { display:grid; grid-template-columns:126px 1fr 92px; height:238px; }
-  .side { background:#f5f7fb; border-right:1.2px solid #cfd5e1; padding:7px 8px; font-size:12.5px; line-height:1.75; }
-  .side b { display:block; margin-top:2px; }
-  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; }
-  .sel { background:#dbe6ff; border-radius:5px; padding:0 4px; margin:0 -4px; }
-  .term { background:#1b2030; color:#e9ecf4; font:12px/1.6 "DejaVu Sans Mono", monospace; padding:8px 10px; position:relative; }
-  .term .in { position:absolute; left:8px; right:8px; bottom:8px; border:1.2px solid #7f8aa5; border-radius:5px; padding:1px 7px; color:#aab3c8; }
-  .diff { border-left:1.2px solid #cfd5e1; padding:7px 8px; font-size:12px; }
-  .diff u { display:block; height:7px; border-radius:2px; margin:5px 0; text-decoration:none; }
-  .g { background:#7fd39a; } .r { background:#f09a9a; } .n { background:#dfe3ea; }
-  .layer { display:flex; align-items:center; gap:8px; border:1.4px solid var(--line); border-radius:8px; background:#fff; padding:5px 10px 1px; margin-top:7px; font-size:13.5px; }
-  .layer b { width:118px; flex:none; margin-bottom:4px; }
-  .mini { position:absolute; width:226px; }
-  .mini .body { grid-template-columns:62px 1fr 48px; height:86px; }
-  .mini .side, .mini .diff { padding:5px 6px; font-size:11px; line-height:1.6; }
+  /* The client: three devices, one state. */
+  .devices { display: grid; grid-template-columns: 1fr 1fr 0.62fr; gap: 10px; align-items: end; }
+  .device { border: 2px solid var(--ink); }
+  .device b { display: block; padding: 1px 8px; border-bottom: 2px solid var(--ink); background: var(--tint); font-size: 12.5px; }
+  .screen { display: grid; grid-template-columns: 34% 1fr; height: 74px; }
+  .phone .screen { grid-template-columns: 1fr; height: 104px; }
+  .screen i { display: block; height: 7px; margin: 7px 7px 0; background: var(--ink); opacity: 0.16; }
+  .screen .list { border-right: 2px solid var(--ink); background: var(--tint); }
+  .screen .list i:first-child { background: var(--orange); opacity: 1; }
+  .screen .chat i:nth-child(2) { width: 54%; background: var(--teal); opacity: 1; }
+  .screen .chat i:nth-child(4) { width: 70%; background: var(--green); opacity: 1; }
 
-  .phone { position:absolute; width:116px; height:184px; border:2.2px solid #6c7486; border-radius:15px; overflow:hidden; background:#1b2030; display:flex; flex-direction:column; }
-  .pbar { background:#dfe4ee; font-size:11.5px; font-weight:700; text-align:center; line-height:21px; }
-  .pterm { flex:1; color:#e9ecf4; font:10.5px/1.65 "DejaVu Sans Mono", monospace; padding:5px 7px; }
-  .pkeys { display:flex; gap:3px; padding:3px 4px; background:#2a3145; }
-  .pkeys span { flex:1; background:#566080; color:#fff; font:700 9px "DejaVu Sans Mono", monospace; text-align:center; border-radius:3px; line-height:16px; }
-  .pin { margin:5px; border:1px solid #7f8aa5; border-radius:4px; color:#aab3c8; font-size:10.5px; padding:0 6px; }
-  .chat { background:#fff; padding:7px 9px; font-size:12px; line-height:1.5; display:flex; flex-direction:column; gap:5px; position:relative; }
-  .me { align-self:flex-end; background:#dbe6ff; border-radius:10px 10px 2px 10px; padding:1px 9px; }
-  .ai { align-self:flex-start; }
-  .card { border:1.2px solid var(--line); border-radius:7px; padding:1px 8px; background:#f6f7fa; font-size:11.5px; display:flex; align-items:center; gap:6px; white-space:nowrap; }
-  .card .pm { margin-left:auto; font-weight:700; }
-  .okd { width:9px; height:9px; border-radius:50%; background:var(--ok); flex:none; }
-  .spin { width:10px; height:10px; border-radius:50%; border:2.2px solid #c9d2e6; border-top-color:var(--ctl); flex:none; }
-  .ask { border:1.4px solid var(--wait); background:#fff8e1; border-radius:7px; padding:2px 8px; font-size:11.5px; display:flex; align-items:center; gap:5px; white-space:nowrap; }
-  .btn { border-radius:5px; padding:0 8px; font-weight:700; font-size:11px; background:#111; color:#fff; }
-  .btn.g { background:#fff; color:#111; border:1.2px solid #6c7486; }
-  .chat .in { margin-top:auto; border:1.2px solid #7f8aa5; border-radius:6px; padding:1px 8px; color:#7b8499; }
-  .plan { border-left:1.2px solid #cfd5e1; padding:7px 8px; font-size:11.5px; line-height:1.7; }
-  .plan u { display:block; height:6px; border-radius:2px; margin:4px 0; text-decoration:none; }
-  .cb { display:inline-block; width:9px; height:9px; border:1.4px solid #5b6477; border-radius:2px; margin-right:5px; }
-  .cb.on { background:#5b6477; }
-  .stile { width:79px; height:58px; background:#fff; border:1.5px solid #5b6477; border-radius:7px; font-size:12.5px; font-weight:700; padding:4px 7px; position:relative; }
-  .stile small { position:absolute; left:7px; bottom:4px; font:700 10.5px "DejaVu Sans Mono", monospace; }
-  .stile i { position:absolute; right:7px; top:8px; width:9px; height:9px; border-radius:50%; }
-  .proto { font-size:12px; margin-top:3px; }
-  .proto code { font:700 11.5px "DejaVu Sans Mono", monospace; background:#eceff5; border-radius:4px; padding:0 5px; }
-  /* hub */
-  .log { display:grid; grid-template-columns:repeat(8, 46px); gap:5px; }
-  .log span { height:40px; border:1.4px solid #5d9c78; background:#fff; border-radius:6px; display:flex; align-items:center; justify-content:center; font:700 13px "DejaVu Sans Mono", monospace; }
-  .log span.new { background:#bfe8cf; }
-  .cur { display:grid; grid-template-columns:repeat(8, 46px); gap:5px; margin-top:2px; font-size:12.5px; font-weight:700; text-align:center; line-height:1.3; }
-  .cur em { font-style:normal; white-space:nowrap; }
-  .cur em::before { content:"▲"; display:block; font-size:11px; }
+  /* A machine: the daemon and the CLIs it starts. */
+  .rows { display: grid; gap: 8px; }
+  .row { display: grid; grid-template-columns: 112px 1fr; align-items: center; border: 2px solid var(--ink); }
+  .row > b { align-self: stretch; display: grid; align-content: center; padding: 6px 10px; border-right: 2px solid var(--ink);
+             background: var(--tint); font-size: 13.5px; }
+  .row > span { padding: 6px 10px; font-size: 13.5px; }
+  .clis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  .cli { border: 2px solid var(--ink); padding: 6px 10px 7px; }
+  .cli b { display: block; font-size: 14px; }
+  .cli span { font-size: 12.5px; color: var(--muted); }
+  .stack { position: absolute; border: 2px solid var(--ink); background: var(--paper); }
 
-  /* machine */
-  .runners { display:grid; grid-template-columns:repeat(3, 1fr); gap:12px; margin-top:6px; }
-  .runner { background:#fff; border:1.5px solid var(--line); border-radius:10px; padding:8px 10px 10px; }
-  .runner .h { font-weight:700; font-size:14px; display:flex; justify-content:space-between; align-items:center; }
-  .cli { background:#111; color:#fff; border-radius:5px; padding:0 8px; font:700 12.5px "DejaVu Sans Mono", monospace; line-height:1.7; }
-  .sess { display:flex; gap:7px; margin-top:8px; }
-  .tty { width:82px; height:60px; background:#1b2030; border-radius:6px; color:#e9ecf4; font:700 13px "DejaVu Sans Mono", monospace; padding:5px 7px; position:relative; }
-  .tty::after { content:"PTY"; position:absolute; right:5px; bottom:3px; font-size:10.5px; color:#9fb0d8; }
-  .tty i { position:absolute; left:7px; bottom:5px; width:9px; height:9px; border-radius:50%; }
-  .note { font-size:13.5px; margin-top:10px; }
+  /* Wires. */
+  svg { position: absolute; inset: 0; width: 1140px; height: 566px; overflow: visible; pointer-events: none; }
+  .wire { fill: none; stroke-width: 3; }
+  .tag { position: absolute; font-size: 13.5px; line-height: 1.4; background: var(--paper); padding: 2px 6px; }
+  .tag b { display: block; }
+  .control { color: var(--control); }
+  .data { color: var(--data); }
 
-  /* lane diagram */
-  .lanes { position:relative; display:grid; grid-template-columns:520px 300px 1fr; border:1.8px solid var(--line); border-radius:12px; overflow:hidden; }
-  .zone { padding:8px 14px 12px; }
-  .zone h4 { margin:0 0 8px; font-size:14.5px; }
-  .z1 { background:var(--c-client); } .z2 { background:var(--c-relay); } .z3 { background:var(--c-mach); }
-  .lane { display:flex; align-items:center; gap:6px; height:52px; }
-  .lane.rev { flex-direction:row-reverse; }
-  .z1 .lane { justify-content:flex-end; } .z1 .lane.rev { justify-content:flex-start; }
-  .z3 .lane { justify-content:flex-start; } .z3 .lane.rev { justify-content:flex-end; }
-  .z2 .lane { justify-content:center; }
-  .st { border:1.5px solid #5b6477; background:#fff; border-radius:8px; padding:5px 11px; font-size:13.5px; font-weight:700; white-space:nowrap; text-align:center; line-height:1.3; }
-  .st small { display:block; font-weight:400; font-size:11.5px; }
-  .st.k { background:#1b2030; color:#fff; border-color:#1b2030; }
-  .st.e { border-color:var(--data); background:#fdeee2; }
-  .ar { font:700 20px "DejaVu Sans", sans-serif; }
-  .ar.i { color:var(--data); }
-  .tag { position:absolute; left:-2px; font-size:12.5px; font-weight:700; background:#111; color:#fff; padding:1px 9px; border-radius:0 6px 6px 0; }
-
-  .two { display:grid; grid-template-columns:1fr 1fr; gap:22px; }
-  .panel { border:1.8px solid var(--line); border-radius:12px; padding:12px 16px 14px; }
-  .row { display:flex; align-items:center; gap:7px; margin-top:10px; }
-  .row > b { width:104px; flex:none; font-size:13.5px; }
-  .fr { border:1.5px solid #5b6477; border-radius:6px; padding:4px 10px; font-size:13px; font-weight:700; background:#fff; white-space:nowrap; }
-  .fr.snap { background:#1b2030; color:#fff; border-color:#1b2030; }
-  .fr.drop { color:#8a8f9c; border-style:dashed; text-decoration:line-through; background:#f3f4f7; }
-  .states { display:grid; grid-template-columns:1fr 34px 1fr 34px 1fr; align-items:center; margin-top:8px; }
-  .state { text-align:center; }
-  .dm { display:inline-block; border:1.8px solid #5b6477; border-radius:8px; padding:4px 16px; font-weight:700; font-size:13.5px; background:#fff; }
-  .dm.off { border-style:dashed; color:#8a8f9c; background:#f3f4f7; }
-  .stem { width:0; height:16px; border-left:2px solid #5b6477; margin:0 auto; }
-  .stem.off { border-left:2px dashed #b9bec9; }
-  .kids { display:flex; justify-content:center; gap:6px; }
-  .kid { width:48px; height:34px; background:#1b2030; border-radius:5px; color:#fff; font:700 11.5px "DejaVu Sans Mono", monospace; display:flex; align-items:center; justify-content:center; }
-  .cap { font-size:13px; margin-top:6px; }
-
-  .stack { display:grid; grid-template-columns:150px 1fr; gap:8px 12px; align-items:start; border:1.8px solid var(--line); border-radius:12px; padding:12px 16px 8px; }
-  .stack > b { font-size:14.5px; padding-top:1px; }
-  .stack span.grp { font-size:13.5px; margin-right:14px; white-space:nowrap; display:inline-block; }
+  .legend { display: flex; gap: 26px; margin-top: 18px; font-size: 13.5px; }
+  .legend span { display: inline-flex; align-items: center; gap: 8px; }
+  .legend i { width: 34px; border-top: 3px solid; }
 </style>
 </head>
 <body>
-<h1>多端同步的 Agent 工作台：架构图（会话式渲染）</h1>
-
-<div class="canvas">
-  <svg class="wires" viewBox="0 0 1720 700">
+<div class="stage">
+  <svg viewBox="0 0 1140 566">
     <defs>
-      <marker id="ab" markerUnits="userSpaceOnUse" markerWidth="15" markerHeight="12" refX="14" refY="6" orient="auto-start-reverse"><path d="M0,0 L15,6 L0,12 z" fill="#2457d6"/></marker>
-      <marker id="ao" markerUnits="userSpaceOnUse" markerWidth="15" markerHeight="12" refX="14" refY="6" orient="auto-start-reverse"><path d="M0,0 L15,6 L0,12 z" fill="#d4621c"/></marker>
-      <g id="lock"><circle r="17" fill="#fff" stroke="#d4621c" stroke-width="1.6"/><rect x="-8" y="-3" width="16" height="12" rx="2" fill="#d4621c"/><path d="M-5,-3 v-4 a5,5 0 0 1 10,0 v4" fill="none" stroke="#d4621c" stroke-width="2.6"/></g>
+      <marker id="control" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0L10 5L0 10z" fill="#2b62b8"/>
+      </marker>
+      <marker id="data" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0L10 5L0 10z" fill="#c2542a"/>
+      </marker>
+      <marker id="ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0L10 5L0 10z" fill="#1c1c1c"/>
+      </marker>
     </defs>
-    <!-- cloud -->
-    <path d="M 660 350 a 45 45 0 0 1 10 -88 a 60 60 0 0 1 112 -22 a 50 50 0 0 1 88 30 a 42 42 0 0 1 -5 80 z" fill="#fff3dc" stroke="#98a1b3" stroke-width="1.8"/>
-    <!-- db cylinder -->
-    <g transform="translate(1600,150)" stroke="#5d9c78" stroke-width="1.8" fill="#fff">
-      <path d="M-48,-30 v62 a48,14 0 0 0 96,0 v-62"/><ellipse cx="0" cy="-30" rx="48" ry="14"/>
-      <path d="M-48,-8 a48,14 0 0 0 96,0" fill="none"/><path d="M-48,14 a48,14 0 0 0 96,0" fill="none"/>
-    </g>
-    <g fill="none" stroke-width="3.4">
-      <line x1="492" y1="215" x2="634" y2="285" stroke="#2457d6" marker-start="url(#ab)" marker-end="url(#ab)"/>
-      <line x1="492" y1="330" x2="640" y2="330" stroke="#d4621c" marker-start="url(#ao)" marker-end="url(#ao)"/>
-      <line x1="906" y1="262" x2="1046" y2="180" stroke="#2457d6" marker-start="url(#ab)" marker-end="url(#ab)"/>
-      <line x1="906" y1="322" x2="1046" y2="450" stroke="#d4621c" marker-start="url(#ao)" marker-end="url(#ao)"/>
-      <line x1="1300" y1="293" x2="1300" y2="327" stroke="#2457d6" marker-start="url(#ab)" marker-end="url(#ab)"/>
-      <line x1="492" y1="590" x2="1046" y2="590" stroke="#d4621c" stroke-dasharray="11 8" marker-start="url(#ao)" marker-end="url(#ao)"/>
-    </g>
-    <use href="#lock" x="566" y="330"/>
-    <use href="#lock" x="976" y="386"/>
-    <use href="#lock" x="770" y="590"/>
+    <!-- app to hub -->
+    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M190 250V84H434"/>
+    <!-- hub to daemon -->
+    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M860 152V250"/>
+    <!-- app to daemon -->
+    <path class="wire" stroke="#c2542a" marker-start="url(#data)" marker-end="url(#data)" d="M384 410H598"/>
+    <!-- CLIs to the provider -->
+    <path class="wire" stroke="#1c1c1c" stroke-dasharray="6 5" marker-end="url(#ink)" d="M598 490H562"/>
   </svg>
 
-  <div class="legend">
-    <div><i style="border-color:var(--ctl)"></i><b>控制面</b>：bot、会话、状态。经 Hub 同步到所有客户端</div>
-    <div><i style="border-color:var(--data)"></i><b>数据面</b>：会话事件、diff。客户端直接对 runner，全程加密</div>
-  </div>
+  <!-- Hub -->
+  <section class="box" style="left:440px; top:0; width:700px; height:150px;">
+    <div class="head" style="background:var(--green)">Hub <small>weft-hub · one always-on machine</small><small class="port mono">:7717</small></div>
+    <div class="body">
+      <p class="label">The only source of truth for</p>
+      <span class="chip">machines</span><span class="chip">bots</span><span class="chip">sessions</span><span class="chip">status · unread</span><span class="chip">provider</span><span class="chip">notices</span>
+      <p class="note">SQLite. Sends every client one snapshot, then each change. No session content passes through it.</p>
+    </div>
+  </section>
 
-  <!-- client -->
-  <div class="box" style="left:0; top:30px; width:490px; height:414px; background:var(--c-client)">
-    <div class="ttl">客户端 = 一个 Tauri 2 应用</div>
-    <div class="win">
-      <div class="bar"><s></s><s></s><s></s>&nbsp;Windows</div>
-      <div class="body">
-        <div class="side">
-          <b>claude · 服务器</b>
-          <div class="sel"><span class="dot" style="background:var(--ok)"></span>会话 1</div>
-          <div><span class="dot" style="background:var(--wait)"></span>会话 2</div>
-          <b>codex · Mac</b>
-          <div><span class="dot" style="background:#b8bfcc"></span>会话 1</div>
-          <b>agy · 服务器</b>
-          <div><span class="dot" style="background:var(--ok)"></span>会话 1</div>
-        </div>
-        <div class="chat">
-          <div class="me">修一下这个 bug</div>
-          <div class="ai">找到了，问题在 server.rs。</div>
-          <div class="card"><span class="okd"></span>读取 server.rs</div>
-          <div class="card"><span class="okd"></span>修改 server.rs<span class="pm">+12 −3</span></div>
-          <div class="card"><span class="spin"></span>运行 cargo test…</div>
-          <div class="ask">允许 git push？<span class="btn">允许</span><span class="btn g">拒绝</span></div>
-          <div class="in">输入…</div>
-        </div>
-        <div class="plan"><b>计划</b><br><span class="cb on"></span>定位<br><span class="cb on"></span>修改<br><span class="cb"></span>测试<br><b>diff</b><u class="r" style="width:64%"></u><u class="g" style="width:88%"></u><u class="g" style="width:52%"></u><u class="n" style="width:70%"></u></div>
+  <!-- App -->
+  <section class="box" style="left:0; top:252px; width:382px; height:284px;">
+    <div class="head" style="background:var(--sky)">App <small>Tauri 2 shell · SolidJS client</small></div>
+    <div class="body">
+      <div class="devices">
+        <div class="device"><b>Windows</b><div class="screen"><div class="list"><i></i><i></i><i></i></div><div class="chat"><i></i><i></i><i></i><i></i></div></div></div>
+        <div class="device"><b>macOS</b><div class="screen"><div class="list"><i></i><i></i><i></i></div><div class="chat"><i></i><i></i><i></i><i></i></div></div></div>
+        <div class="device phone"><b>Android</b><div class="screen"><div class="chat"><i></i><i></i><i></i><i></i><i></i></div></div></div>
+      </div>
+      <p class="note" style="margin-top:12px">Every device shows the same bots, sessions and status. A session renders as messages, thoughts,
+        tool cards, diffs, plans, questions and permission prompts.</p>
+    </div>
+  </section>
+
+  <!-- Machines -->
+  <div class="stack" style="left:612px; top:264px; width:540px; height:284px;"></div>
+  <div class="stack" style="left:606px; top:258px; width:540px; height:284px;"></div>
+  <section class="box" style="left:600px; top:252px; width:540px; height:284px;">
+    <div class="head" style="background:var(--pink)">Daemon <small>weftd · every machine that runs agents</small><small class="port mono">:7718</small></div>
+    <div class="body">
+      <div class="rows">
+        <div class="row"><b>Sessions</b><span>one task per session: turns, queue, draft, side question</span></div>
+        <div class="row"><b>Store</b><span>SQLite; every item has a position and a version</span></div>
+        <div class="row"><b>Workspace</b><span>files, git and worktrees, skills and plugins</span></div>
+      </div>
+      <div class="clis">
+        <div class="cli" style="background:var(--orange)"><b>Claude Code</b><span class="mono">stream-json</span></div>
+        <div class="cli" style="background:var(--teal)"><b>Codex</b><span class="mono">app-server</span></div>
+        <div class="cli" style="background:var(--violet)"><b>Antigravity</b><span class="mono">ACP</span></div>
       </div>
     </div>
-    <div class="layer"><b>界面层 WebView</b><span><span class="chip ts">SolidJS</span><span class="chip ts">流式 Markdown</span><span class="chip ts">CodeMirror</span></span></div>
-    <div class="layer"><b>内核层 Rust</b><span><span class="chip rs">连接</span><span class="chip rs">加解密</span><span class="chip rs">本地缓存</span></span></div>
-  </div>
+  </section>
 
-  <div class="mini win" style="left:30px; top:488px">
-    <div class="bar"><s></s><s></s><s></s>&nbsp;macOS</div>
-    <div class="body">
-      <div class="side"><div class="sel"><span class="dot" style="background:var(--ok)"></span>1</div><div><span class="dot" style="background:var(--wait)"></span>2</div><div><span class="dot" style="background:#b8bfcc"></span>1</div></div>
-      <div class="chat" style="padding:5px 6px; font-size:10px; gap:3px"><div class="me">修一下这个 bug</div><div class="card" style="font-size:10px"><span class="okd"></span>修改 server.rs</div><div class="card" style="font-size:10px"><span class="spin"></span>cargo test…</div></div>
-      <div class="plan" style="padding:5px 6px"><u class="r" style="width:64%"></u><u class="g" style="width:88%"></u><u class="g" style="width:52%"></u><u class="n" style="width:70%"></u></div>
-    </div>
-  </div>
-  <div class="phone" style="left:306px; top:452px; background:#fff">
-    <div class="pbar">Android</div>
-    <div class="chat" style="flex:1; padding:5px 6px; font-size:10px; gap:4px"><div class="me">修一下这个 bug</div><div class="card" style="font-size:10px"><span class="okd"></span>修改 server.rs</div><div class="card" style="font-size:10px"><span class="spin"></span>cargo test…</div><div class="in" style="font-size:10px">输入…</div></div>
-  </div>
-  <div class="lbl" style="left:10px; top:640px; width:470px; text-align:center">同一套代码，Windows、macOS、Android 看到同一份状态</div>
-  <div class="lbl" style="left:10px; top:668px; width:470px; text-align:center; font-weight:400; font-size:13px"><span class="dot" style="background:var(--ok)"></span>在跑　<span class="dot" style="background:var(--wait)"></span>等你输入　<span class="dot" style="background:#b8bfcc"></span>空闲</div>
+  <!-- Provider -->
+  <section class="box" style="left:420px; top:470px; width:140px; height:40px; border-style:dashed; display:grid; place-content:center; font-weight:700; font-size:13.5px;">Model provider</section>
 
-  <!-- relay -->
-  <div class="lbl" style="left:670px; top:262px; width:200px; text-align:center; font-size:19px">中转</div>
-  <div class="lbl" style="left:650px; top:296px; width:240px; text-align:center"><span class="chip ts">Cloudflare Worker</span></div>
-  <div class="lbl" style="left:640px; top:362px; width:260px; text-align:center; font-weight:400">只转发密文，不解析，不存储</div>
-  <div class="lbl" style="left:556px; top:210px; color:var(--ctl)">控制面</div>
-  <div class="lbl" style="left:504px; top:352px; color:var(--data)">数据面</div>
-  <div class="lbl" style="left:560px; top:548px; color:var(--data)">能直达就不走中转：Tailscale、校园 VPN、同机</div>
-  <div class="lbl" style="left:1316px; top:299px; color:var(--ctl)">会话状态</div>
-
-  <!-- hub -->
-  <div class="box" style="left:1050px; top:20px; width:670px; height:270px; background:var(--c-hub)">
-    <div class="ttl">Hub · 实验室服务器 <span class="chip rs">Rust</span><span class="chip rs">axum</span><span class="chip rs">SQLite</span></div>
-    <div style="font-weight:700; font-size:14px; margin:6px 0 5px">事件日志（只追加）</div>
-    <div class="log"><span>101</span><span>102</span><span>103</span><span>104</span><span>105</span><span>106</span><span>107</span><span class="new">108</span></div>
-    <div class="cur"><em style="grid-column:5">Mac</em><em style="grid-column:8">Windows</em></div>
-    <div class="note" style="margin-top:8px">每个客户端记一个游标。Mac 断线停在 105，<br>重连后补 106–108，就和 Windows 一致了。</div>
-    <div style="position:absolute; left:502px; top:192px; width:98px; text-align:center; font-weight:700; font-size:13.5px; margin-left:0">设备 · bot<br>会话 · 状态</div>
-  </div>
-
-  <!-- machine -->
-  <div class="box" style="left:1050px; top:330px; width:650px; height:270px; background:var(--c-mach); box-shadow:10px 10px 0 -1.8px var(--c-mach), 10px 10px 0 0 var(--line), 20px 20px 0 -1.8px var(--c-mach), 20px 20px 0 0 var(--line)">
-    <div class="ttl">机器 × N · 每台一个守护进程 <span class="chip rs">Rust</span></div>
-    <div><span class="chip rs">tokio</span><span class="chip rs">每个会话一份事件日志</span><span class="chip">git</span></div>
-    <div class="runners">
-      <div class="runner"><div class="h">runner = bot A<span class="cli">claude</span></div><div class="proto">接入 <code>stream-json</code></div>
-        <div class="sess"><div class="stile">会话 1<i style="background:var(--ok)"></i><small>#108</small></div><div class="stile">会话 2<i style="background:var(--wait)"></i><small>#41</small></div></div></div>
-      <div class="runner"><div class="h">runner = bot B<span class="cli">codex</span></div><div class="proto">接入 <code>app-server</code></div>
-        <div class="sess"><div class="stile">会话 1<i style="background:#b8bfcc"></i><small>#230</small></div></div></div>
-      <div class="runner"><div class="h">runner = bot C<span class="cli">agy</span></div><div class="proto">接入 <code>acp</code></div>
-        <div class="sess"><div class="stile">会话 1<i style="background:var(--ok)"></i><small>#17</small></div><div class="stile" style="border-style:dashed; font-weight:400">+ 新会话</div></div></div>
-    </div>
-    <div class="note">runner 用各 CLI 的结构化模式启动它，把输出统一成同一种事件。<br>每个会话一个进程、一份带编号的事件日志（# 后是最新编号）。</div>
-  </div>
+  <div class="tag control" style="left:204px; top:112px;"><b>Control plane</b>one snapshot, then changes</div>
+  <div class="tag control" style="left:874px; top:178px;"><b>Control plane</b>registers, reports session state</div>
+  <div class="tag data" style="left:394px; top:296px; width:196px;"><b>Session content</b>items stream as they change; a reconnect fetches only what changed since</div>
+  <div class="tag" style="left:392px; top:514px; width:196px; text-align:center; color:var(--muted);">every CLI is pointed at it</div>
 </div>
-
-<h2>发一条消息之后</h2><div class="lanes">
-  <div class="zone z1"><h4>客户端</h4>
-    <div class="lane"><span class="st">输入框，整条发送</span><span class="ar i">→</span><span class="st e">加密</span><span class="ar i">→</span></div>
-    <div class="lane rev"><span class="st">渲染成气泡和卡片<small>带过渡动效</small></span><span class="ar">←</span><span class="st">按编号合并</span><span class="ar">←</span><span class="st e">解密</span><span class="ar">←</span></div>
-  </div>
-  <div class="zone z2"><h4>中转</h4>
-    <div class="lane"><span class="st">原样转发</span><span class="ar i">→</span></div>
-    <div class="lane rev"><span class="ar">←</span><span class="st">原样转发</span></div>
-  </div>
-  <div class="zone z3"><h4>机器</h4>
-    <div class="lane"><span class="st e">解密</span><span class="ar i">→</span><span class="st">runner</span><span class="ar i">→</span><span class="st k">claude / codex / agy</span></div>
-    <div class="lane rev"><span class="st k">文本 · 工具调用 · diff · 待确认</span><span class="ar">←</span><span class="st">统一成事件</span><span class="ar">←</span><span class="st">写入会话日志<small>递增编号</small></span><span class="ar">←</span><span class="st">合帧<small>约 30 ms</small></span><span class="ar">←</span><span class="st e">加密</span><span class="ar">←</span></div>
-  </div>
-  <div class="tag" style="top:46px">输入</div>
-  <div class="tag" style="top:98px">输出</div>
-</div>
-
-<div class="two" style="margin-top:22px">
-  <div class="panel">
-    <div class="ttl" style="font-size:16px">接入和重连：按编号补事件</div>
-    <div class="row"><b>新客户端接入</b><span class="fr snap">最近一屏事件</span><span class="ar">→</span><span class="fr">实时事件</span><span class="fr">实时事件</span><span class="ar">→</span><span style="font-size:13px">更早的上翻时再取</span></div>
-    <div class="row"><b>断线重连</b><span class="fr drop">#1 – #96 已有</span><span class="ar">→</span><span class="fr">#97</span><span class="fr">#98</span><span class="fr">…</span><span class="fr">#108</span><span class="ar">→</span><span style="font-size:13px">只补缺的</span></div>
-    <div class="row"><b>没人在看</b><span class="fr drop">不发送</span><span style="font-size:13px">只写 runner 本地的会话日志</span></div>
-  </div>
-  <div class="panel">
-    <div class="ttl" style="font-size:16px">守护进程重启，会话不死</div>
-    <div class="states">
-      <div class="state"><span class="dm">守护进程</span><div class="stem"></div><div class="kids"><span class="kid">会话</span><span class="kid">会话</span><span class="kid">会话</span></div><div class="cap">正常</div></div>
-      <span class="ar">→</span>
-      <div class="state"><span class="dm off">升级 / 崩溃</span><div class="stem off"></div><div class="kids"><span class="kid">会话</span><span class="kid">会话</span><span class="kid">会话</span></div><div class="cap">会话进程照常运行</div></div>
-      <span class="ar">→</span>
-      <div class="state"><span class="dm">守护进程</span><div class="stem"></div><div class="kids"><span class="kid">会话</span><span class="kid">会话</span><span class="kid">会话</span></div><div class="cap">重新接管</div></div>
-    </div>
-  </div>
-</div>
-
-<h2>选型一览</h2>
-<div class="stack">
-  <b>Rust</b>
-  <div>
-    <span class="grp">Hub <span class="chip rs">tokio</span><span class="chip rs">axum</span><span class="chip rs">rusqlite</span></span>
-    <span class="grp">守护进程 <span class="chip rs">tokio</span><span class="chip rs">rusqlite</span></span>
-    <span class="grp">客户端内核 <span class="chip rs">Tauri 2：Windows / macOS / Android</span><span class="chip rs">tokio-tungstenite</span><span class="chip rs">aes-gcm</span></span>
-  </div>
-  <b>TypeScript</b>
-  <div>
-    <span class="grp">客户端界面 <span class="chip ts">SolidJS</span><span class="chip ts">Vite</span><span class="chip ts">流式 Markdown</span><span class="chip ts">CodeMirror 6 merge</span><span class="chip ts">xterm.js 只用于命令输出</span></span>
-    <span class="grp">中转 <span class="chip ts">Workers + Durable Objects</span></span>
-  </div>
-  <b>Agent 接入</b>
-  <div>
-    <span class="chip">claude：stream-json 输入输出</span><span class="chip">codex：app-server</span><span class="chip">agy：acp</span><span class="chip">内部事件格式参照 ACP</span>
-  </div>
-  <b>协议</b>
-  <div>
-    <span class="chip">每个节点一条 WebSocket，多路复用</span><span class="chip">控制消息 MessagePack</span><span class="chip">会话事件带递增编号</span><span class="chip">设备身份 Ed25519</span><span class="chip">端到端 AES-256-GCM</span>
-  </div>
+<div class="legend">
+  <span class="control"><i></i>control plane, through the hub</span>
+  <span class="data"><i></i>session content, client to daemon directly</span>
 </div>
 </body>
 </html>

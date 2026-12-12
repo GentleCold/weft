@@ -1,0 +1,131 @@
+//! Git worktrees for sessions. A session that asks for one gets its own
+//! checkout of the repository, on its own branch, so several sessions can
+//! change the same repository at once. The checkouts live inside the
+//! repository, under `.weft/worktrees`, hidden from `git status` by the
+//! repository's own exclude file.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::workspace::git;
+
+/// Where the worktrees of a repository go, from its top directory.
+const HOME: [&str; 2] = [".weft", "worktrees"];
+/// The exclude pattern that hides them.
+const EXCLUDE: &str = ".weft/";
+const QUICK: Duration = Duration::from_secs(15);
+/// Checking out a large repository takes a while.
+const CHECKOUT: Duration = Duration::from_secs(180);
+
+/// Checks out `branch` in a new worktree of the repository `cwd` is in,
+/// creating the branch from the commit `cwd` is on when it does not exist.
+/// Returns the directory in the worktree that corresponds to `cwd`.
+pub async fn make(cwd: &Path, branch: &str) -> Result<String, String> {
+    if !cwd.is_dir() {
+        return Err(format!("directory {} does not exist", cwd.display()));
+    }
+    // Also rules out a name git would read as an option.
+    git(cwd, &["check-ref-format", "--branch", branch], QUICK)
+        .await
+        .map_err(|_| format!("\"{branch}\" is not a valid branch name"))?;
+    let top = line(cwd, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|_| {
+            let shown = cwd.display();
+            format!("{shown} is not inside a git repository; a worktree needs one")
+        })?;
+    let top = PathBuf::from(top);
+    let prefix = line(cwd, &["rev-parse", "--show-prefix"]).await?;
+    let root = top
+        .join(HOME[0])
+        .join(HOME[1])
+        .join(branch.replace('/', "-"));
+    if root.exists() {
+        return Err(format!(
+            "{} already exists; pick another branch name",
+            root.display()
+        ));
+    }
+    hide(cwd).await;
+    let at = root.to_string_lossy();
+    let head = format!("refs/heads/{branch}");
+    let exists = git(cwd, &["rev-parse", "--verify", "--quiet", &head], QUICK)
+        .await
+        .is_ok();
+    let add: &[&str] = if exists {
+        &["worktree", "add", &at, branch]
+    } else {
+        &["worktree", "add", "-b", branch, &at]
+    };
+    git(cwd, add, CHECKOUT).await?;
+    // `cwd` may be a directory below the top of its checkout.
+    let inside = if prefix.is_empty() {
+        root
+    } else {
+        root.join(prefix.trim_end_matches('/'))
+    };
+    Ok(inside.to_string_lossy().into_owned())
+}
+
+/// Removes the worktree a deleted session worked in, and its branch when
+/// that holds nothing unmerged. A worktree with uncommitted changes stays,
+/// and so does one that a session in `others` still works in.
+pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
+    let Ok(top) = line(&cwd, &["rev-parse", "--show-toplevel"]).await else {
+        return;
+    };
+    let top = PathBuf::from(top);
+    // Only ever a checkout this module made.
+    let made_here = top
+        .parent()
+        .is_some_and(|parent| parent.ends_with(HOME.iter().collect::<PathBuf>()));
+    if !made_here || others.iter().any(|other| other.starts_with(&top)) {
+        return;
+    }
+    let shown = top.display();
+    match git(&top, &["status", "--porcelain"], QUICK).await {
+        Ok(changes) if changes.is_empty() => {}
+        _ => return tracing::info!("kept worktree {shown}: it has uncommitted changes"),
+    }
+    let Ok(common) = line(&top, &["rev-parse", "--git-common-dir"]).await else {
+        return;
+    };
+    let at = top.to_string_lossy();
+    if let Err(problem) = git(&top, &["worktree", "remove", &at], CHECKOUT).await {
+        return tracing::warn!("kept worktree {shown}: {problem}");
+    }
+    tracing::info!("removed worktree {shown}");
+    // `-d` refuses a branch with commits that are not merged anywhere.
+    if let Err(problem) = git(Path::new(&common), &["branch", "-d", &branch], QUICK).await {
+        tracing::info!("kept branch {branch}: {problem}");
+    }
+}
+
+/// Adds the worktrees' directory to the repository's exclude file, so the
+/// main checkout does not report it as untracked.
+async fn hide(cwd: &Path) {
+    let Ok(common) = line(cwd, &["rev-parse", "--git-common-dir"]).await else {
+        return;
+    };
+    // Relative when `cwd` is in the main checkout.
+    let info = cwd.join(common).join("info");
+    let file = info.join("exclude");
+    let known = tokio::fs::read_to_string(&file).await.unwrap_or_default();
+    if known.lines().any(|pattern| pattern.trim() == EXCLUDE) {
+        return;
+    }
+    let gap = if known.is_empty() || known.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let _ = tokio::fs::create_dir_all(&info).await;
+    if let Err(error) = tokio::fs::write(&file, format!("{known}{gap}{EXCLUDE}\n")).await {
+        tracing::warn!("cannot write {}: {error}", file.display());
+    }
+}
+
+/// What a git command printed, without the line end.
+async fn line(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    Ok(git(cwd, args, QUICK).await?.trim_end().to_string())
+}
