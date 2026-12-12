@@ -121,8 +121,8 @@ pub async fn update() -> anyhow::Result<()> {
         replace(&dir.join(file), &program, &latest)?;
     }
     println!(
-        "Updated {} in {} to Weft {latest}. Restart what is running to use it; with the \
-         units of the README: systemctl --user restart weft-hub weftd",
+        "Updated {} in {} to Weft {latest}. Restart what is running to use it; under \
+         systemd: systemctl --user restart weft-hub weftd",
         files.join(" and "),
         dir.display()
     );

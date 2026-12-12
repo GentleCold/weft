@@ -6,13 +6,14 @@ Guidelines for AI coding agents working in this repository.
 
 Weft is a personal workbench for coding agents. Agents run on one or more
 machines; Windows, macOS and Android clients drive them and show the same
-bots, sessions and status. See [README.md](README.md) for the components and
+bots, sessions and status. See [README.md](README.md) for the components,
+[docs/](docs/) for the guide, setup, security and limits, and
 [docs/design/](docs/design/) for the architecture diagram and its source.
 
 - Default branch: `master`.
 - Status: 0.1.0 is the first release: hub, daemon and app meet through the
   relay, and every connection is encrypted from end to end.
-- Layout: see the README. `crates/proto` holds the wire types, `crates/common`
+- Layout: see `docs/development.md`. `crates/proto` holds the wire types, `crates/common`
   what the two binaries share, `crates/hub` and `crates/daemon` the binaries,
   `app/src` the SolidJS client, `app/src-tauri` the Tauri shell and `relay`
   the relay, a Cloudflare Worker.
@@ -156,7 +157,12 @@ Do not break these without updating the design docs first.
     then a caller gets small frames, ten seconds and one of a bounded
     number of places, and a newer caller pushes out the oldest (the limits
     are constants in `relay.rs`). Keep whatever is reachable before the
-    handshake this small.
+    handshake this small. A request to the relay itself costs its owner a
+    part of the plan's allowance whatever the answer is, so the only place
+    to refuse a stranger for free is in front of it: `Meeting::fence` in
+    `relay.rs` writes the Cloudflare rule that lets through only paths in
+    the hub's room (`weft-hub fence`). It follows the relay's paths; change
+    them together.
 15. **The hub says which release is the newest; nothing replaces itself
     unasked.** The hub asks when a device connects or says someone is at
     it, at most once an hour (`look_for_release` in
@@ -181,7 +187,7 @@ Do not break these without updating the design docs first.
 
 ## UI
 
-The UI follows the theme described in the README: white ground, near-black
+The UI follows the theme described in `docs/development.md`: white ground, near-black
 ink, 2 px ink outlines, square corners and a pastel palette. A hard offset
 shadow marks only what can be pressed. Logo files are in `docs/design/`.
 
@@ -304,13 +310,19 @@ again by hand. The release workflow turns the signing on
   (`crates/hub/src/push.rs`) because a push reaches a phone without the app.
 - **Large libraries** (KaTeX, highlight.js, Mermaid) load on first use, with
   a dynamic `import()`. They stay out of the main bundle.
-- **Language**: code, comments, commit messages and `README.md` are in
-  English. `README.zh-CN.md` mirrors the README in Chinese; change both
-  together.
-- **Setup steps live in three places**: "Getting started" in both READMEs
-  and `docs/agent-setup.md`, which gives an agent the same steps with a
-  check after each and quotes the programs' messages. Change them
-  together, and update the quotes when a message changes.
+- **Language**: code, comments, commit messages, `README.md` and `docs/`
+  are in English. `README.zh-CN.md` and `docs/zh-CN/` mirror them in
+  Chinese; change both together. The English pages carry no Chinese: they
+  name the app's buttons by what they mean.
+- **The README stays short**: what Weft is, how it fits together, the
+  commands of a quick start and where the rest is. How a feature behaves
+  goes in `docs/guide.md`, a step or an error message in `docs/setup.md`,
+  what is protected in `docs/security.md`, what is missing or untested in
+  `docs/limits.md`, building and the layout in `docs/development.md`.
+- **Setup steps live in `docs/setup.md`**, written for a person and an
+  agent alike: every step has a check, and the programs' messages are
+  quoted. Update the quotes when a message changes, and the README's quick
+  start when a command does.
 - **Pictures in the docs**: `docs/screenshots` holds captures of a real
   session in a throwaway project; retake them when a change alters what
   they show. `docs/design/architecture.png` is a capture of
@@ -319,7 +331,11 @@ again by hand. The release workflow turns the signing on
 - **Chinese prose is not hard-wrapped.** A line break inside a paragraph
   renders as a space between two characters.
 - **Commits**: `<type>(<scope>): <short description>`. Scope is mandatory. The
-  body lists the changes as `- ` bullets, one per change.
+  body lists the changes as `- ` bullets, one per change. A commit is one
+  piece of work that a user of Weft would name: a feature, a fix, a
+  refactor. A small change does not get a commit of its own: it goes into
+  the commit of the work it belongs to, and follow-ups to work that is not
+  pushed yet are folded into its commit.
 - **Git**: commit, push and open pull requests only when the user asks.
 
 ## The repository is public
