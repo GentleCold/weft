@@ -248,16 +248,17 @@ jobs:
         working-directory: app
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          # The app's crates are compiled twice in this step. A trial run
-          # logs why cargo takes them for changed the second time.
+          # The app's crates are compiled twice in this step. In a trial run
+          # cargo says why it takes them for changed the second time.
+          verbose=""
           if [ "${{ inputs.dry_run }}" = true ]; then
-            export CARGO_LOG=cargo::core::compiler::fingerprint=info
+            verbose="-vv"
           fi
           # The Android project is generated, not kept in the repository.
           # Only the target that is built is installed, above.
           npx tauri android init --ci --skip-targets-install
           npx tauri icon ../docs/design/logo-app.svg
-          npx tauri android build --apk --target aarch64 --ci
+          npx tauri android build --apk --target aarch64 --ci $verbose
       - name: Sign
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
