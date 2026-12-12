@@ -152,8 +152,9 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
   const listing = createLoad(() => query(props.sessionId, { kind: "list_dir", path: props.path }, "dir"));
   if (root) useFresh(props.sessionId, listing);
   const toggle = () => {
-    setOpen((was) => !was);
-    if (open() && !listing.data()) listing.reload();
+    const now = !open();
+    setOpen(now);
+    if (now && !listing.data()) listing.reload();
   };
   const child = (entry: DirEntry) => `${listing.data()?.path ?? props.path}/${entry.name}`;
   const indent = (depth: number) => ({ "padding-left": `${8 + depth * 14}px` });

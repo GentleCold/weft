@@ -12,6 +12,7 @@ export const t = {
     joining: "配对中…",
     badCode: "这不是一个完整的配对码，请核对后再试。",
     unreachable: (relay: string) => `经中转 ${relay} 连不上 Hub。请确认 Hub 在运行，并且这台设备能访问这个中转。`,
+    spent: "这个配对码用过了，或者已经过期。请换一个新的：在已配对的设备上打开「设置 → 添加设备」，或在 Hub 所在的机器上运行 weft-hub pair。",
     rejected: (reason: string) => `Hub 拒绝了：${reason}`,
   },
   link: {

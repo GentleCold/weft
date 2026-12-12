@@ -5,7 +5,7 @@
 import { PROTOCOL_VERSION } from "../proto";
 import { hex } from "./bytes";
 import type { Socket } from "./socket";
-import { HUB_NODE, openTunnel } from "./tunnel";
+import { HUB_NODE, openTunnel, WrongSecret } from "./tunnel";
 
 export interface PairingCode {
   /** The relay the hub listens in: `wss://host`. */
@@ -14,8 +14,9 @@ export interface PairingCode {
   secret: string;
 }
 
-/** How a try to join with a code went. */
-export type Joined = { token: string } | { refused: string } | { unreachable: true };
+/** How a try to join with a code went. `spent` says the hub is there and no
+ *  longer knows the code: it was used, or its ten minutes are over. */
+export type Joined = { token: string } | { refused: string } | { spent: true } | { unreachable: true };
 
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /** The hub answers at once; this long without a word means it is not there.
@@ -73,7 +74,7 @@ export function join(code: PairingCode): Promise<Joined> {
         socket = opened;
         socket.send(JSON.stringify({ type: "pair", protocol: PROTOCOL_VERSION, code: code.secret }));
       },
-      () => settle({ unreachable: true }),
+      (error) => settle(error instanceof WrongSecret ? { spent: true } : { unreachable: true }),
     );
   });
 }

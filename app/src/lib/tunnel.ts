@@ -47,14 +47,19 @@ export function bareRelay(url: string): string {
   return url.replace(/^wss:\/\//, "");
 }
 
+/** The other end is there and does not take this secret. */
+export class WrongSecret extends Error {}
+
 /** Resolves once the other end has shown it holds the secret; rejects when
- *  it is not listening, does not answer in time, or holds another one. */
+ *  it is not listening or does not answer in time, and with `WrongSecret`
+ *  when it holds another one. */
 export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const handshake = startHandshake(tunnelKey(meeting.secret), `weft relay 1\n${meeting.room}/${meeting.node}`);
     let socket: Socket | undefined;
     let locks: { send: Lock; receive: Lock } | undefined;
     let said = false;
+    let late = false;
     // The pieces so far of a text frame that is still arriving.
     let pieces: Uint8Array[] = [];
     let held = 0;
@@ -62,9 +67,15 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
       window.clearTimeout(timer);
       socket?.close();
       if (locks) events.onClose();
+      // The other end took the tunnel and then let go of it: it could not
+      // read what was said under this secret.
+      else if (said && !late) reject(new WrongSecret("the other end holds another secret"));
       else reject(new Error("cannot connect through the relay"));
     };
-    const timer = window.setTimeout(fail, HANDSHAKE_LIMIT);
+    const timer = window.setTimeout(() => {
+      late = true;
+      fail();
+    }, HANDSHAKE_LIMIT);
     const seal = (flag: number, piece: Uint8Array) => {
       const plain = new Uint8Array(piece.length + 1);
       plain[0] = flag;

@@ -25,6 +25,7 @@ export function Pair(): JSX.Element {
     setJoining(false);
     if ("token" in joined) return pair({ relay: read.relay, token: joined.token });
     if ("refused" in joined) setProblem(t.pair.rejected(joined.refused));
+    else if ("spent" in joined) setProblem(t.pair.spent);
     else setProblem(t.pair.unreachable(bareRelay(read.relay)));
   };
   const scan = async () => {
