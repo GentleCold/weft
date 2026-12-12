@@ -36,11 +36,15 @@
   --line: 2px solid var(--ink);
   --sans: "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system,
     "Segoe UI", sans-serif;
-  --mono: "JetBrains Mono", "SF Mono", Menlo, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace;
+  /* The first is bundled with the app, so code looks the same on every device. */
+  --mono: "JetBrains Mono Variable", "SF Mono", Menlo, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace;
 }
 
 * {
   box-sizing: border-box;
+  /* Text reads as it was typed: -> and == stay two characters. A font
+     shorthand resets this, so it is set on every element and cannot be undone. */
+  font-variant-ligatures: none !important;
   scrollbar-width: thin;
   scrollbar-color: var(--soft) transparent;
 }
@@ -83,7 +87,7 @@ code,
 pre {
   font-family: var(--mono);
   font-size: 0.87em;
-  font-variant-ligatures: none;
+  font-weight: 500;
 }
 button,
 input,
@@ -118,6 +122,11 @@ textarea {
   font-size: 0.87em;
 }
 
+/* Text that is code where it stands among prose: a command, a path, a model's id. */
+.mono {
+  font-family: var(--mono);
+  font-size: 0.87em;
+}
 .muted {
   color: var(--muted);
   font-size: 13px;

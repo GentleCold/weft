@@ -79,6 +79,7 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
         <p class="muted">{t.settings.providerHint}</p>
         <Field label={t.settings.baseUrl} hint={t.settings.baseUrlHint}>
           <input
+            class="mono"
             value={baseUrl()}
             onInput={(event) => setBaseUrl(event.currentTarget.value)}
             inputmode="url"
@@ -129,6 +130,7 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
         </Show>
         <Field label={t.settings.push} hint={t.settings.pushHint}>
           <input
+            class="mono"
             value={pushUrl()}
             onInput={(event) => setPushUrl(event.currentTarget.value)}
             inputmode="url"

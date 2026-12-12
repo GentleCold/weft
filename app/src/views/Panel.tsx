@@ -211,7 +211,7 @@ function Git(props: { sessionId: string }): JSX.Element {
       {(git) => (
         <>
           <header class="panel-line">
-            <span class="chip">{git().branch || "HEAD"}</span>
+            <span class="chip chip-branch">{git().branch || "HEAD"}</span>
             <span class="muted">{t.panel.changed(git().files.length)}</span>
             <span class="grow" />
             <IconButton icon="refresh" label={t.viewer.reload} onClick={status.reload} />

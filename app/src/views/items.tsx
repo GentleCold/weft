@@ -268,14 +268,14 @@ function Permission(props: { body: Body<"permission">; onChoose: (optionId: stri
       when={props.body.chosen === null}
       fallback={
         <div class="permission">
-          <strong>{props.body.title}</strong>
+          <strong class="mono">{props.body.title}</strong>
           <span class="muted">{chosen() ? t.item.chosen(label(chosen()!)) : t.item.cancelled}</span>
         </div>
       }
     >
       <div class="ask">
         <div class="ask-head">
-          <strong class="ask-text">{props.body.title}</strong>
+          <strong class="ask-text mono">{props.body.title}</strong>
         </div>
         {/* A title that states the command in full needs no second copy of it. */}
         <Show when={props.body.detail && !props.body.title.includes(props.body.detail)}>

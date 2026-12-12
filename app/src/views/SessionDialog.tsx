@@ -48,6 +48,7 @@ export function SessionDialog(props: { bot: Bot; onClose: () => void }): JSX.Ele
       <form class="form" onSubmit={submit}>
         <Field label={t.session.cwd} hint={t.session.cwdHint}>
           <input
+            class="mono"
             value={cwd()}
             onInput={(event) => setCwd(event.currentTarget.value)}
             autocapitalize="off"
@@ -68,6 +69,7 @@ export function SessionDialog(props: { bot: Bot; onClose: () => void }): JSX.Ele
         <Show when={place() === "worktree"}>
           <Field label={t.session.branch} hint={t.session.branchHint}>
             <input
+              class="mono"
               value={branch()}
               onInput={(event) => setBranch(event.currentTarget.value)}
               autocapitalize="off"

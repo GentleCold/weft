@@ -128,6 +128,7 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
         </Field>
         <Field label={t.bot.cwd} hint={t.bot.cwdHint}>
           <input
+            class="mono"
             value={cwd()}
             onInput={(event) => setCwd(event.currentTarget.value)}
             autocapitalize="off"
@@ -140,6 +141,7 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
           hint={modelsProblem() || (models().length > 0 ? t.bot.modelsCaveat : t.bot.modelHint)}
         >
           <input
+            class="mono"
             value={model()}
             onInput={(event) => setModel(event.currentTarget.value)}
             list="bot-models"

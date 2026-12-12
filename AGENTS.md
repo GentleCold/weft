@@ -167,6 +167,12 @@ quiet:
 6. **Panes hide, they do not close.** `state/ui.ts` keeps the panes of this
    device and shows as many as the window fits, the user's among them. A
    session shows in at most one pane. Only the user closes a pane.
+7. **Code is set in the mono font.** What is code where it stands (a
+   command, a path, a branch, a model's id, an address) takes `var(--mono)`:
+   a `<code>`, or the class `mono` on other elements and on the fields they
+   are typed into. The font ships with the app; do not name another first.
+8. **Avatars are patterns.** A bot's avatar is a tile of shapes in white,
+   the tile's colour and ink, outlined in ink: no faces, no figures.
 
 ## Versioning
 

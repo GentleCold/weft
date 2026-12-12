@@ -991,7 +991,7 @@ button.diff-path:hover {
 }
 .diff-lines {
   overflow-x: auto;
-  font: 12.5px/1.6 var(--mono);
+  font: 500 12.5px/1.6 var(--mono);
 }
 .diff-line {
   display: grid;
@@ -1082,6 +1082,9 @@ button.diff-path:hover {
 }
 .change code {
   font-size: 12.5px;
+}
+.tree-row .row-name {
+  font: 500 12.5px var(--mono);
 }
 .row-note {
   font-size: 12px;
@@ -1183,6 +1186,7 @@ button.diff-path:hover {
 /* ------------------------------------------------------------ avatars */
 .avatar {
   display: block;
+  background: var(--tile);
   border: 2px solid var(--ink);
   flex: none;
 }
@@ -1190,26 +1194,21 @@ button.diff-path:hover {
 .chat-head > .avatar {
   margin-right: 8px;
 }
-.avatar-shape {
-  fill: var(--paper);
+.avatar-paper,
+.avatar-tile,
+.avatar-ink {
   stroke: var(--ink);
   stroke-width: 2.6;
   stroke-linejoin: round;
-  stroke-linecap: round;
 }
-.avatar-face {
-  fill: var(--ink);
-}
-.avatar-line {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 2.2;
-  stroke-linecap: round;
-}
-.avatar-eye {
+.avatar-paper {
   fill: var(--paper);
-  stroke: var(--ink);
-  stroke-width: 2.2;
+}
+.avatar-tile {
+  fill: var(--tile);
+}
+.avatar-ink {
+  fill: var(--ink);
 }
 .avatar-picker {
   display: grid;
@@ -1563,7 +1562,7 @@ button.ask-row.on:hover {
   border: var(--line);
   background: var(--paper);
   overflow-x: auto;
-  font: 12.5px/1.6 var(--mono);
+  font: 500 12.5px/1.6 var(--mono);
 }
 .viewer-prose {
   padding: 4px 2px;
