@@ -5824,6 +5824,7 @@ dependencies = [
 name = "weft-app"
 version = "0.1.1"
 dependencies = [
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-barcode-scanner",
