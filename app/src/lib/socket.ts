@@ -1,6 +1,7 @@
 // One WebSocket connection carrying text frames. In the Tauri shell the
-// socket lives in Rust (the WebSocket plugin), which keeps plain ws:// usable
-// on every platform; in a browser, during development, it is the page's own.
+// socket lives in Rust (the WebSocket plugin), so it does not depend on what
+// each platform's WebView allows; in a browser, during development, it is
+// the page's own.
 
 export interface Socket {
   send(text: string): void;

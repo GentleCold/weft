@@ -3,8 +3,8 @@
 // speak the same envelope (welcome / rejected / pong), so one link serves both.
 
 import { PROTOCOL_VERSION } from "../proto";
-import { openRoute, type Route } from "./route";
 import type { Socket } from "./socket";
+import { type Meeting, openTunnel } from "./tunnel";
 
 export type LinkStatus = "connecting" | "online" | "offline" | "rejected";
 
@@ -14,17 +14,12 @@ export interface LinkNote {
   reason?: string;
   /** With "online": the peer's version. */
   version?: string;
-  /** With "online": true when the connection goes through the relay. */
-  relayed?: boolean;
-  /** With "online", from a hub: the relay it listens in, null for none. */
-  relay?: string | null;
 }
 
 export interface LinkOptions<In> {
-  /** Where the peer is, asked anew before every connection. */
-  route(): Route;
-  /** The shared secret, sent in the first frame. */
-  token: string;
+  /** Where the peer listens in the relay. Its secret is the token, which
+   *  is also sent in the first frame. */
+  meeting: Meeting;
   /** Every message except the envelope ones. */
   onMessage(message: In): void;
   onStatus(status: LinkStatus, note: LinkNote): void;
@@ -53,22 +48,20 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   let retry = RETRY_MIN;
   let retryTimer: number | undefined;
   let heard = 0;
-  let relayed = false;
 
   const connect = async () => {
     const mine = ++generation;
     window.clearTimeout(retryTimer);
     options.onStatus("connecting", {});
     try {
-      const opened = await openRoute(options.route(), {
+      const opened = await openTunnel(options.meeting, {
         onText: (text) => mine === generation && receive(text),
         onClose: () => mine === generation && lost(),
       });
-      if (mine !== generation) return opened.socket.close();
-      socket = opened.socket;
-      relayed = opened.relayed;
+      if (mine !== generation) return opened.close();
+      socket = opened;
       heard = Date.now();
-      socket.send(JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, token: options.token }));
+      socket.send(JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, token: options.meeting.secret }));
     } catch {
       if (mine === generation) lost();
     }
@@ -76,7 +69,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   const receive = (text: string) => {
     heard = Date.now();
-    let message: { type: string; reason?: string; version?: string; relay?: string | null };
+    let message: { type: string; reason?: string; version?: string };
     try {
       message = JSON.parse(text);
     } catch {
@@ -86,7 +79,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
       case "welcome":
         online = true;
         retry = RETRY_MIN;
-        options.onStatus("online", { version: message.version, relayed, relay: message.relay ?? null });
+        options.onStatus("online", { version: message.version });
         break;
       case "rejected":
         // Retrying cannot help: the token or the version is wrong.

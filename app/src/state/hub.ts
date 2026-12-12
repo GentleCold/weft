@@ -4,12 +4,10 @@
 
 import { createStore } from "solid-js";
 
-import { wsUrl } from "../lib/address";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { byId, removeById, upsertById } from "../lib/list";
 import { dismiss, notify, phone } from "../lib/notify";
 import { createRequests } from "../lib/requests";
-import type { Route } from "../lib/route";
 import { HUB_NODE, type Meeting, roomOf } from "../lib/tunnel";
 import type { Bot, BotInput, ClientToHub, HubToClient, Machine, ProviderView, Session } from "../proto";
 import { loadPairing, savePairing, type Pairing } from "./pairing";
@@ -24,8 +22,6 @@ interface HubState {
   reason: string;
   /** The hub's version; "" until it has answered. */
   version: string;
-  /** True while the hub is reached through the relay. */
-  relayed: boolean;
   /** True once the first snapshot has arrived. */
   loaded: boolean;
   machines: Machine[];
@@ -42,7 +38,6 @@ function blank(pairing: Pairing | null): HubState {
     status: "offline",
     reason: "",
     version: "",
-    relayed: false,
     loaded: false,
     machines: [],
     bots: [],
@@ -157,9 +152,7 @@ export async function testPush(): Promise<void> {
  *  says the same, one string of 0 and 1 per row. Rejects with the reason
  *  there is none. */
 export async function newPairing(): Promise<{ code: string; qr: string[]; seconds: number }> {
-  const at = hub.pairing?.hub;
-  if (!at) throw new Error("not paired");
-  const reply = await request((request_id) => ({ type: "new_pairing", request_id, host: at.host, port: at.port }));
+  const reply = await request((request_id) => ({ type: "new_pairing", request_id }));
   if (reply.type !== "pairing_code") throw new Error("unexpected reply");
   if (reply.error) throw new Error(reply.error);
   return reply;
@@ -183,27 +176,17 @@ export function targetOf(sessionId: string): Target | undefined {
   const session = byId(hub.sessions, sessionId);
   const machine = machineOf(byId(hub.bots, session?.bot_id));
   if (!machine || !hub.pairing) return undefined;
-  // A machine without a host of its own is the hub's machine, unless it
-  // reaches the hub through the relay: then nobody knows an address of it.
-  const host = machine.host ?? (machine.relayed ? undefined : hub.pairing.hub.host);
-  const route: Route = {
-    direct: host ? wsUrl({ host, port: machine.port }) : undefined,
-    relay: meetingOf(hub.pairing, machine.id),
-  };
-  return { machineId: machine.id, route, token: hub.pairing.token };
+  return { machineId: machine.id, meeting: meetingOf(hub.pairing, machine.id) };
 }
 
-/** How the relay knows a node of the hub this device is paired with. */
-function meetingOf(pairing: Pairing, node: string): Meeting | undefined {
-  if (!pairing.relay) return undefined;
+/** Where a node of the hub this device is paired with listens. */
+function meetingOf(pairing: Pairing, node: string): Meeting {
   return { url: pairing.relay, room: roomOf(pairing.token), node, secret: pairing.token };
 }
 
 function connect(pairing: Pairing): void {
   link = createLink<HubToClient, ClientToHub>({
-    // The pairing as it is now: the hub may have named a relay since.
-    route: () => ({ direct: wsUrl(pairing.hub), relay: meetingOf(hub.pairing ?? pairing, HUB_NODE) }),
-    token: pairing.token,
+    meeting: meetingOf(pairing, HUB_NODE),
     onMessage: receive,
     onStatus: (status, note) => {
       if (status === "online") reportPresence();
@@ -211,15 +194,7 @@ function connect(pairing: Pairing): void {
       setHub((draft) => {
         draft.status = status;
         draft.reason = note.reason ?? "";
-        if (status !== "online") return;
-        draft.version = note.version ?? "";
-        draft.relayed = note.relayed ?? false;
-        // The hub says which relay it listens in; that is where this device
-        // looks for it, and for its machines, when their addresses fail.
-        const relay = note.relay ?? undefined;
-        if (!draft.pairing || draft.pairing.relay === relay) return;
-        draft.pairing.relay = relay;
-        savePairing({ ...draft.pairing });
+        if (status === "online") draft.version = note.version ?? "";
       });
     },
   });

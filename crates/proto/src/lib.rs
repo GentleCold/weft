@@ -11,7 +11,7 @@ use ts_rs::TS;
 
 /// Bumped on every incompatible wire change. Nodes exchange it in `Hello` and
 /// refuse to talk when it differs.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 pub const DEFAULT_HUB_PORT: u16 = 7717;
 pub const DEFAULT_DAEMON_PORT: u16 = 7718;
@@ -73,18 +73,9 @@ pub struct Machine {
     pub id: String,
     pub name: String,
     pub os: String,
-    /// Address clients use to reach the daemon. `None` means the daemon is on
-    /// the hub's own host, so clients reuse the hub host they already know.
-    pub host: Option<String>,
-    pub port: u16,
     pub clis: Vec<Cli>,
     pub version: String,
     pub online: bool,
-    /// The daemon reaches the hub through the relay, so the hub has seen no
-    /// address of it. Without a `host`, clients reach it through the relay
-    /// only.
-    #[serde(default)]
-    pub relayed: bool,
 }
 
 /// A bot: one CLI on one machine with a default directory and launch options.
@@ -189,14 +180,10 @@ pub enum ClientToHub {
         protocol: u32,
         code: String,
     },
-    /// Asks for a pairing code that lets one more device join. `host` and
-    /// `port` are where this device reaches the hub; the code carries them
-    /// to the next one. Answered with `PairingCode` carrying the same
-    /// `request_id`.
+    /// Asks for a pairing code that lets one more device join. Answered
+    /// with `PairingCode` carrying the same `request_id`.
     NewPairing {
         request_id: String,
-        host: String,
-        port: u16,
     },
     SaveBot {
         bot: BotInput,
@@ -266,10 +253,6 @@ pub enum ClientToHub {
 pub enum HubToClient {
     Welcome {
         version: String,
-        /// The relay the hub and its machines listen in, when there is one:
-        /// where a client finds them when it cannot reach them directly.
-        #[serde(default)]
-        relay: Option<String>,
     },
     /// Sent instead of `Welcome`; the connection closes after it.
     Rejected {
@@ -361,14 +344,8 @@ pub enum DaemonToHub {
         machine_id: String,
         name: String,
         os: String,
-        /// Overrides the address the hub observed, when set.
-        host: Option<String>,
-        port: u16,
         clis: Vec<Cli>,
         version: String,
-        /// This connection comes through the relay.
-        #[serde(default)]
-        relayed: bool,
     },
     SessionStatus {
         id: String,
@@ -405,10 +382,6 @@ pub struct SessionSpec {
 pub enum HubToDaemon {
     Welcome {
         version: String,
-        /// The relay the hub listens in, when there is one. The daemon
-        /// listens there too from now on.
-        #[serde(default)]
-        relay: Option<String>,
     },
     Rejected {
         reason: String,

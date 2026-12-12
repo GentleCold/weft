@@ -4,11 +4,10 @@
 import { createSignal, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { bareRelay } from "../lib/address";
 import { allowed } from "../lib/notify";
+import { bareRelay } from "../lib/tunnel";
 import { appVersion } from "../lib/version";
 import { hub, listModels, newPairing, setProvider, setPush, testPush, unpair } from "../state/hub";
-import { content } from "../state/sessions";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
 import { JoinCommand } from "./JoinCommand";
@@ -48,10 +47,6 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
       setInviteProblem(t.settings.addDeviceFailed(error instanceof Error ? error.message : String(error)));
     }
   };
-  // A device on the hub's own machine knows the hub by an address no other
-  // device can use. With a relay the code leads there all the same.
-  const local = () => !hub.pairing?.relay && ["127.0.0.1", "localhost", "::1"].includes(hub.pairing?.hub.host ?? "");
-
   // The command for one more machine, in view while there is none.
   const [joining, setJoining] = createSignal(untrack(() => hub.machines.length === 0));
   const [version, setVersion] = createSignal("");
@@ -172,9 +167,6 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
                 <span class={{ chip: true, "chip-off": !machine.online }}>
                   {machine.online ? t.settings.online : t.settings.offline}
                 </span>
-                <Show when={machine.online && content.relayed[machine.id]}>
-                  <span class="chip">{t.settings.relayed}</span>
-                </Show>
                 <span class="muted">
                   {machine.os} · weftd {machine.version}
                 </span>
@@ -201,25 +193,13 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
       <section class="form section">
         <h3>{t.settings.hub}</h3>
         <div class="form-foot">
-          <code>
-            {hub.pairing?.hub.host}:{hub.pairing?.hub.port}
-          </code>
-          <Show when={hub.relayed}>
-            <span class="chip">{t.settings.relayed}</span>
-          </Show>
+          <code>{bareRelay(hub.pairing?.relay ?? "")}</code>
           <span class="grow" />
           <Button onClick={addDevice}>{t.settings.addDevice}</Button>
           <Button kind="danger" onClick={leave}>
             {t.settings.unpair}
           </Button>
         </div>
-        <Show when={bareRelay(hub.pairing?.relay)}>
-          {(relay) => (
-            <p class="muted">
-              {t.settings.relay} <code>{relay()}</code>
-            </p>
-          )}
-        </Show>
         <Show when={t.settings.versions(hub.version, version())}>
           {(text) => <p class="muted">{text()}</p>}
         </Show>
@@ -230,9 +210,6 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
               <div class="invite-text">
                 <code class="invite-code">{made().code}</code>
                 <p class="muted">{t.settings.addDeviceHint(Math.round(made().seconds / 60))}</p>
-                <Show when={local()}>
-                  <p class="problem">{t.settings.addDeviceLocal}</p>
-                </Show>
               </div>
             </div>
           )}

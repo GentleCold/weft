@@ -1,7 +1,7 @@
-// A connection through the relay, for a hub or a machine this device cannot
-// reach directly. The relay (`relay/src/index.ts`) pairs this socket with
-// one the other end opens and passes frames between them. What they say is
-// locked from end to end (`noise.ts`), so the relay reads none of it.
+// A connection to the hub or to a machine. Every one goes through the relay
+// (`relay/src/index.ts`), which pairs this socket with one the other end
+// opens and passes frames between them. What they say is locked from end to
+// end (`noise.ts`), so the relay reads none of it.
 // `crates/common/src/relay.rs` is the other end and says how frames look.
 
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -13,7 +13,7 @@ import { openSocket, type Socket, type SocketEvents } from "./socket";
 export interface Meeting {
   /** The relay: `wss://host`. */
   url: string;
-  /** The room a hub and its machines meet in. */
+  /** The room the hub and its machines listen in. */
   room: string;
   /** The name it listens under: `hub`, or a machine's id. */
   node: string;
@@ -31,11 +31,20 @@ const PONG = 3;
 const PIECE = 60_000;
 /** The other end gets this long to take the tunnel and shake hands. */
 const HANDSHAKE_LIMIT = 10_000;
+/** A text frame put together from pieces may grow to this. */
+const FRAME_MAX = 64 << 20;
 const utf8 = new TextEncoder();
 
-/** The room of the hub with this token. */
+/** The room of the hub with this token: the start of the hash of the key
+ *  its nodes show the relay to listen there. */
 export function roomOf(token: string): string {
-  return hex(sha256(utf8.encode(`weft relay room\n${token}`)).subarray(0, 8));
+  return hex(sha256(sha256(utf8.encode(`weft relay listen\n${token}`))).subarray(0, 16));
+}
+
+/** A relay as it is shown and typed: without `wss://`, which is what every
+ *  relay but one on a developer's machine starts with. */
+export function bareRelay(url: string): string {
+  return url.replace(/^wss:\/\//, "");
 }
 
 export function hex(bytes: Uint8Array): string {
@@ -46,12 +55,13 @@ export function hex(bytes: Uint8Array): string {
  *  it is not listening, does not answer in time, or holds another one. */
 export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Socket> {
   return new Promise((resolve, reject) => {
-    const handshake = startHandshake(tunnelKey(meeting.secret));
+    const handshake = startHandshake(tunnelKey(meeting.secret), `weft relay 1\n${meeting.room}/${meeting.node}`);
     let socket: Socket | undefined;
     let locks: { send: Lock; receive: Lock } | undefined;
     let said = false;
     // The pieces so far of a text frame that is still arriving.
     let pieces: Uint8Array[] = [];
+    let held = 0;
     const fail = () => {
       window.clearTimeout(timer);
       socket?.close();
@@ -91,10 +101,12 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
       if (flag === PING) return seal(PONG, new Uint8Array());
       if (flag !== LAST && flag !== MORE) return;
       pieces.push(piece);
+      held += piece.length;
+      if (held > FRAME_MAX) return fail();
       if (flag === MORE) return;
-      const whole = new Uint8Array(pieces.reduce((length, piece) => length + piece.length, 0));
+      const whole = new Uint8Array(held);
       pieces.reduce((at, piece) => (whole.set(piece, at), at + piece.length), 0);
-      pieces = [];
+      [pieces, held] = [[], 0];
       events.onText(new TextDecoder().decode(whole));
     };
     openSocket(`${meeting.url}/${meeting.room}/connect/${meeting.node}`, {

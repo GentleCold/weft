@@ -1,19 +1,16 @@
-// A pairing code: where the hub is, and a secret the hub trades for its
-// token once. A hub that listens in a relay makes a longer code that also
-// says where the relay is. `crates/hub/src/pairing.rs` writes the codes and
+// A pairing code: the relay, the hub's room in it, and a secret the hub
+// trades for its token once. `crates/hub/src/pairing.rs` writes the code and
 // says how.
 
 import { PROTOCOL_VERSION } from "../proto";
-import { type Address, wsUrl } from "./address";
-import { openRoute } from "./route";
 import type { Socket } from "./socket";
-import { hex, HUB_NODE } from "./tunnel";
+import { hex, HUB_NODE, openTunnel } from "./tunnel";
 
 export interface PairingCode {
-  hub: Address;
+  /** The relay the hub listens in: `wss://host`. */
+  relay: string;
+  room: string;
   secret: string;
-  /** The relay the hub listens in and its room there, when the code names one. */
-  relay?: { url: string; room: string };
 }
 
 /** How a try to join with a code went. */
@@ -21,7 +18,7 @@ export type Joined = { token: string } | { refused: string } | { unreachable: tr
 
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /** The hub answers at once; this long without a word means it is not there.
- *  Longer than a route takes to give up, so that a late connection is not left open. */
+ *  Longer than a tunnel takes to give up, so that a late one is not left open. */
 const ANSWER_LIMIT = 15_000;
 
 /** Reads a typed, pasted or scanned code. Null when it is not one: a
@@ -42,45 +39,17 @@ export function readCode(text: string): PairingCode | null {
     held &= (1 << bits) - 1;
   }
   const sum = bytes.pop();
-  const check = (seed: number) => sum === bytes.reduce((so, byte) => (so * 31 + byte) & 255, seed);
-  if (bytes.length >= 9 && check(0x5a)) return readPlain(bytes);
-  if (bytes.length >= 23 && check(0xa5)) return readRelayed(bytes);
-  return null;
-}
-
-/** The code of a hub without a relay: secret, port, host. */
-function readPlain(bytes: number[]): PairingCode | null {
-  const port = bytes[5] * 256 + bytes[6];
-  const rest = bytes.slice(7);
-  // A name follows a zero byte; anything else is the four bytes of an IPv4 address.
-  const host = rest[0] === 0 ? text(rest.slice(1)) : rest.join(".");
-  if (!host || port === 0 || (rest[0] !== 0 && rest.length !== 4)) return null;
-  return { hub: { host, port }, secret: hex(Uint8Array.from(bytes.slice(0, 5))) };
-}
-
-/** The code of a hub that listens in a relay: secret, port, host, room, relay. */
-function readRelayed(bytes: number[]): PairingCode | null {
-  const port = bytes[10] * 256 + bytes[11];
-  // The four bytes of an IPv4 address follow a zero byte; a name follows its length.
-  const named = bytes[12];
-  const hostEnd = 13 + (named || 4);
-  const host = named ? text(bytes.slice(13, hostEnd)) : bytes.slice(13, hostEnd).join(".");
-  const room = bytes.slice(hostEnd, hostEnd + 8);
-  const relay = text(bytes.slice(hostEnd + 8));
-  if (!host || port === 0 || room.length !== 8 || !relay) return null;
+  if (bytes.length < 27 || sum !== bytes.reduce((so, byte) => (so * 31 + byte) & 255, 0xa5)) return null;
+  const relay = new TextDecoder().decode(Uint8Array.from(bytes.slice(26)));
   return {
-    hub: { host, port },
+    relay: relay.startsWith("ws://") ? relay : `wss://${relay}`,
+    room: hex(Uint8Array.from(bytes.slice(10, 26))),
     secret: hex(Uint8Array.from(bytes.slice(0, 10))),
-    relay: { url: relay.startsWith("ws://") ? relay : `wss://${relay}`, room: hex(Uint8Array.from(room)) },
   };
 }
 
-function text(bytes: number[]): string {
-  return new TextDecoder().decode(Uint8Array.from(bytes));
-}
-
-/** Shows the hub the secret of a code and hears what it says. A hub that
- *  does not answer at its address is asked through the relay the code names. */
+/** Opens a tunnel to the hub that is locked with the code's secret, shows
+ *  the secret and hears what the hub says. */
 export function join(code: PairingCode): Promise<Joined> {
   return new Promise((resolve) => {
     let socket: Socket | undefined;
@@ -98,10 +67,9 @@ export function join(code: PairingCode): Promise<Joined> {
       },
       onClose: () => settle({ unreachable: true }),
     };
-    const relay = code.relay && { ...code.relay, node: HUB_NODE, secret: code.secret };
-    openRoute({ direct: wsUrl(code.hub), relay }, events).then(
+    openTunnel({ url: code.relay, room: code.room, node: HUB_NODE, secret: code.secret }, events).then(
       (opened) => {
-        socket = opened.socket;
+        socket = opened;
         socket.send(JSON.stringify({ type: "pair", protocol: PROTOCOL_VERSION, code: code.secret }));
       },
       () => settle({ unreachable: true }),

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyhow::Context;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use weft_common::new_id;
@@ -32,7 +33,8 @@ const NOTIFY_GRACE: Duration = Duration::from_millis(1500);
 pub struct Hub {
     store: Store,
     token: String,
-    /// Where the hub listens in a relay, when it does.
+    /// The relay the hub listens in and its room there; none until the hub
+    /// has been started with a relay once.
     meeting: Option<Meeting>,
     inner: Mutex<Inner>,
     changes: broadcast::Sender<Arc<HubToClient>>,
@@ -139,9 +141,11 @@ impl Hub {
         &self.token
     }
 
-    /// The relay and the room the hub listens in, when it does.
-    pub fn meeting(&self) -> Option<&Meeting> {
-        self.meeting.as_ref()
+    /// The relay the hub listens in and its room there.
+    pub fn meeting(&self) -> anyhow::Result<&Meeting> {
+        self.meeting
+            .as_ref()
+            .context("this hub has no relay yet: start it with --relay <address of your relay>")
     }
 
     /// Uses up a pairing code. True when its secret was good.
@@ -151,12 +155,12 @@ impl Hub {
         matches!(redeemed.await, Ok(Ok(true)))
     }
 
-    /// Makes a pairing code for the hub as devices reach it at `host:port`
-    /// and answers `reply` with it.
-    fn new_pairing(&self, request_id: String, host: String, port: u16, reply: Reply) {
-        let (store, meeting) = (self.store.clone(), self.meeting.clone());
+    /// Makes a pairing code and answers `reply` with it.
+    fn new_pairing(&self, request_id: String, reply: Reply) {
+        let (store, meeting) = (self.store.clone(), self.meeting().cloned());
         tokio::task::spawn_blocking(move || {
-            let made = pairing::create(&store, &host, port, meeting.as_ref())
+            let made = meeting
+                .and_then(|meeting| pairing::create(&store, &meeting))
                 .and_then(|code| Ok((pairing::qr_rows(&code)?, code)));
             let _ = reply.send(match made {
                 Ok((qr, code)) => HubToClient::PairingCode {
@@ -221,12 +225,8 @@ impl Hub {
     pub fn handle_client(self: &Arc<Self>, client: u64, msg: ClientToHub, reply: &Reply) {
         let result = match msg {
             ClientToHub::Hello { .. } | ClientToHub::Pair { .. } => Ok(()),
-            ClientToHub::NewPairing {
-                request_id,
-                host,
-                port,
-            } => {
-                self.new_pairing(request_id, host, port, reply.clone());
+            ClientToHub::NewPairing { request_id } => {
+                self.new_pairing(request_id, reply.clone());
                 Ok(())
             }
             ClientToHub::Presence { present } => {

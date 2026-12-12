@@ -9,7 +9,6 @@ import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 const NAME = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
-const PROLOGUE = "weft relay 1";
 const utf8 = new TextEncoder();
 
 /** One direction of a tunnel after the handshake. Messages go through in
@@ -32,7 +31,9 @@ export function tunnelKey(secret: string): Uint8Array {
   return sha256(utf8.encode(`weft relay psk\n${secret}`));
 }
 
-export function startHandshake(psk: Uint8Array): Handshake {
+/** `prologue` is what both ends say the tunnel is for; an end that says
+ *  otherwise does not get through. */
+export function startHandshake(psk: Uint8Array, prologue: string): Handshake {
   // The names follow the Noise specification: `h` is the hash of all that
   // was said, `ck` the chaining key, `k` the key of the moment.
   let h: Uint8Array = sha256(utf8.encode(NAME));
@@ -40,7 +41,7 @@ export function startHandshake(psk: Uint8Array): Handshake {
   let k: Uint8Array;
   const mixHash = (data: Uint8Array) => (h = sha256(join(h, data)));
   const mixKey = (material: Uint8Array) => ([ck, k] = hkdf(ck, material));
-  mixHash(utf8.encode(PROLOGUE));
+  mixHash(utf8.encode(prologue));
 
   // -> psk, e
   const [chained, hashed, key] = hkdf(ck, psk);

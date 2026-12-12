@@ -1,11 +1,12 @@
-// First run: join a hub with a pairing code, typed, pasted or read with the
-// camera. The code says where the hub is and lets this device in once.
+// First run: join a hub with a pairing code, pasted or read with the camera.
+// The code says where the hub listens and lets this device in once.
 
 import { createSignal, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { join, readCode } from "../lib/pairing";
 import { canScan, scanQr } from "../lib/scan";
+import { bareRelay } from "../lib/tunnel";
 import { hub, pair } from "../state/hub";
 import { t } from "../strings";
 import { Button, Field, Weave } from "./ui";
@@ -22,10 +23,9 @@ export function Pair(): JSX.Element {
     setJoining(true);
     const joined = await join(read);
     setJoining(false);
-    if ("token" in joined) return pair({ hub: read.hub, token: joined.token, relay: read.relay?.url });
-    const address = `${read.hub.host}:${read.hub.port}`;
+    if ("token" in joined) return pair({ relay: read.relay, token: joined.token });
     if ("refused" in joined) setProblem(t.pair.rejected(joined.refused));
-    else setProblem(read.relay ? t.pair.unreachableRelayed(address) : t.pair.unreachable(address));
+    else setProblem(t.pair.unreachable(bareRelay(read.relay)));
   };
   const scan = async () => {
     const seen = await scanQr();
@@ -52,7 +52,7 @@ export function Pair(): JSX.Element {
           <input
             class="pair-code"
             value={code()}
-            placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
+            placeholder="XXXXX-XXXXX-XXXXX-…"
             onInput={(event) => setCode(event.currentTarget.value)}
             autocapitalize="characters"
             autocomplete="off"

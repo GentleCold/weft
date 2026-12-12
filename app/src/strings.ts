@@ -11,8 +11,7 @@ export const t = {
     submit: "配对",
     joining: "配对中…",
     badCode: "这不是一个完整的配对码，请核对后再试。",
-    unreachable: (address: string) => `连不上 ${address} 上的 Hub。请确认这台设备能访问到它。`,
-    unreachableRelayed: (address: string) => `连不上 Hub：${address} 没有回应，经中转也没有连上。请确认 Hub 在运行。`,
+    unreachable: (relay: string) => `经中转 ${relay} 连不上 Hub。请确认 Hub 在运行，并且这台设备能访问这个中转。`,
     rejected: (reason: string) => `Hub 拒绝了：${reason}`,
   },
   link: {
@@ -41,7 +40,6 @@ export const t = {
     copy: "复制命令",
     copied: "已复制",
     secret: "复制到的命令里带着令牌，它是这个 Hub 的钥匙，不要发给别人。",
-    local: "这台设备是用本机地址连的 Hub。别的机器要把地址换成它们能访问到的那个。",
   },
   chat: {
     empty: "选择一个会话，或者新建一个。",
@@ -211,17 +209,13 @@ export const t = {
       [hubVersion && `Hub ${hubVersion}`, app && `这台设备 ${app}`].filter(Boolean).join(" · "),
     addDevice: "添加设备",
     addDeviceHint: (minutes: number) =>
-      `在新设备上打开 Weft，扫这个码，或者输入配对码。只能用一次，${minutes} 分钟内有效。`,
-    addDeviceLocal:
-      "这台设备是用本机地址连的 Hub，别的设备用不了这个码。请在 Hub 所在的机器上运行 weft-hub pair --address <别的设备能访问的地址>。",
+      `在新设备上打开 Weft，扫这个码，或者粘贴配对码。只能用一次，${minutes} 分钟内有效。`,
     addDeviceFailed: (reason: string) => `没有生成配对码：${reason}`,
     qr: "配对二维码",
     unpair: "解除配对",
     unpairConfirm: "这台设备会忘掉这个 Hub，之后要重新配对。",
     online: "在线",
     offline: "离线",
-    relayed: "经中转",
-    relay: "中转",
   },
   common: {
     cancel: "取消",

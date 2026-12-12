@@ -1,12 +1,9 @@
 // The hub this device is paired with, kept in local storage.
 
-import type { Address } from "../lib/address";
-
 export interface Pairing {
-  hub: Address;
+  /** The relay the hub and its machines listen in: `wss://host`. */
+  relay: string;
   token: string;
-  /** The relay the hub listens in, when it has said so: `wss://host`. */
-  relay?: string;
 }
 
 const KEY = "weft.pairing";
@@ -14,7 +11,7 @@ const KEY = "weft.pairing";
 export function loadPairing(): Pairing | null {
   try {
     const stored = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    return stored?.hub?.host && stored.token ? stored : null;
+    return stored?.relay && stored.token ? { relay: stored.relay, token: stored.token } : null;
   } catch {
     return null;
   }

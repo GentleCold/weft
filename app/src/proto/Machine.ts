@@ -4,15 +4,4 @@ import type { Cli } from "./Cli";
 /**
  * A machine that runs a daemon.
  */
-export type Machine = { id: string, name: string, os: string, 
-/**
- * Address clients use to reach the daemon. `None` means the daemon is on
- * the hub's own host, so clients reuse the hub host they already know.
- */
-host: string | null, port: number, clis: Array<Cli>, version: string, online: boolean, 
-/**
- * The daemon reaches the hub through the relay, so the hub has seen no
- * address of it. Without a `host`, clients reach it through the relay
- * only.
- */
-relayed: boolean, };
+export type Machine = { id: string, name: string, os: string, clis: Array<Cli>, version: string, online: boolean, };

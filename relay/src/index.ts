@@ -1,10 +1,10 @@
-// The Weft relay: a meeting point for a client and a machine that cannot
-// reach each other directly. It pairs two WebSockets and passes frames
-// between them unread. What the frames say is encrypted between the two
-// ends (crates/common/src/relay.rs, app/src/lib/tunnel.ts); the relay holds
-// no key and stores nothing.
+// The Weft relay: where a device, the hub and the machines meet, since they
+// do not reach each other directly. It pairs two WebSockets and passes
+// frames between them unread. What the frames say is encrypted between the
+// two ends (crates/common/src/relay.rs, app/src/lib/tunnel.ts); the relay
+// holds no key to it and stores nothing.
 //
-// One room per hub, named by a hash of the hub's token. In a room:
+// One room per hub. In a room:
 //
 //   /<room>/listen/<node>    a hub or a daemon waits to be called. It hears
 //                            `open:<tunnel>` for every caller, and `pong`
@@ -16,6 +16,12 @@
 //
 // After `ready`, every frame of one side goes to the other as it is, and
 // when one side closes the other is closed.
+//
+// Only the hub and its machines may wait in a room. They show a key in the
+// `x-weft-key` header, made from the hub's token, and the room's name is
+// the start of the key's hash: the relay checks one against the other and
+// keeps nothing. A caller needs the room's name only, which a pairing code
+// carries; whether it may talk to the node is settled between the two.
 
 import { DurableObject } from "cloudflare:workers";
 
@@ -26,8 +32,17 @@ interface Env {
 /** What a socket is, kept with it so it survives the room's sleep. */
 type Side = { role: "node"; name: string } | { role: "caller" | "callee"; tunnel: string };
 
-const PATH = /^\/([0-9a-f]{16})\/(listen|connect|accept)\/([0-9A-Za-z-]{1,64})$/;
+const PATH = /^\/([0-9a-f]{32})\/(listen|connect|accept)\/([0-9A-Za-z-]{1,64})$/;
 const OPEN = 1;
+
+/** True when the request shows the key that the room is named after. */
+async function holdsKey(request: Request, room: string): Promise<boolean> {
+  const key = request.headers.get("x-weft-key") ?? "";
+  if (!/^[0-9a-f]{64}$/.test(key)) return false;
+  const bytes = Uint8Array.from(key.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(hash.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("") === room;
+}
 
 export default {
   async fetch(request, env): Promise<Response> {
@@ -36,6 +51,9 @@ export default {
     const path = PATH.exec(pathname);
     if (!path) return new Response("not found\n", { status: 404 });
     if (request.headers.get("Upgrade") !== "websocket") return new Response("expected a WebSocket\n", { status: 426 });
+    if (path[2] !== "connect" && !(await holdsKey(request, path[1]))) {
+      return new Response("this room takes another key\n", { status: 403 });
+    }
     return env.ROOMS.getByName(path[1]).fetch(request);
   },
 } satisfies ExportedHandler<Env>;

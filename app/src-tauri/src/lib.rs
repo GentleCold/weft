@@ -1,6 +1,6 @@
 //! The Weft app shell: a window around the web client in `app/src`. The
-//! client's sockets live here, in the WebSocket plugin, so plain `ws://`
-//! works on every platform; links open in the system browser, a session
+//! client's sockets live here, in the WebSocket plugin, so they do not
+//! depend on what each platform's WebView allows; links open in the system browser, a session
 //! that wants a look raises a system notification, and a phone reads a
 //! pairing code with its camera.
 
