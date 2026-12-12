@@ -199,6 +199,9 @@ quiet:
    are typed into. The font ships with the app; do not name another first.
 8. **Avatars are patterns.** A bot's avatar is a tile of shapes in white,
    the tile's colour and ink, outlined in ink: no faces, no figures.
+9. **A field shows the caret, not a frame.** A text field or the message
+   box gets no outline and no shadow when it takes the focus. Buttons and
+   the other controls keep the ink ring for keyboard focus.
 
 ## Versioning
 

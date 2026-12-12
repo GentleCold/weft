@@ -107,6 +107,11 @@ button:disabled {
   outline: 2.5px solid var(--ink);
   outline-offset: 2px;
 }
+/* A field to type in shows the caret; it gets no frame on top of its border. */
+input:focus-visible,
+textarea:focus-visible {
+  outline: 0;
+}
 input,
 select,
 textarea {

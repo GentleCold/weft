@@ -486,15 +486,11 @@
   border: var(--line);
   background: var(--paper);
 }
-.composer-box:focus-within {
-  box-shadow: 4px 4px 0 var(--ink);
-}
 .composer-box textarea {
   flex: 1;
   max-height: 40dvh;
   padding: 10px 12px;
   border: 0;
-  outline: 0;
   resize: none;
   font: inherit;
 }
@@ -1320,7 +1316,6 @@ button.ask-row.on:hover {
   min-width: 0;
   padding: 0;
   border: 0;
-  outline: 0;
   background: none;
 }
 .ask-detail {
