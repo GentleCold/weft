@@ -134,7 +134,10 @@ Do not break these without updating the design docs first.
     route: the hub and the daemons listen on `127.0.0.1` only, and a tunnel
     ends at the node's own listener (`relay::listen` pipes it to the local
     `/ws`), so nothing above the socket knows about the relay. Nothing on
-    the wire carries an address of a hub or a machine. The room, the listen
+    the wire carries an address of a hub or a machine. The socket to the
+    relay goes straight or through the HTTP proxy that the environment
+    names (`crates/common/src/proxy.rs`); a relay on this machine is always
+    reached straight, which the test relay counts on. The room, the listen
     key and the tunnel's format (the Noise handshake and its prologue, the
     flag byte, the piece size) are written in `crates/common/src/relay.rs`
     and read in `app/src/lib/tunnel.ts` and `noise.ts`; the relay checks

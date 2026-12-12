@@ -276,7 +276,9 @@ The daemon looks for the CLIs on its `PATH` when it starts, and the CLIs it
 runs inherit its environment. A service does not get the `PATH` of your
 shell, which is why the unit sets it. Run `weft-hub --relay …` and
 `weftd --relay … --token …` once by hand before enabling the units, so the
-relay and the token are remembered.
+relay and the token are remembered. Where the way to the relay is a proxy,
+both units also need `Environment=HTTPS_PROXY=http://host:port` (see
+[Network and security](#network-and-security)).
 
 ### Permission modes
 
@@ -302,6 +304,14 @@ The relay holds no key and stores nothing. It sees the IP addresses that
 connect, the name of the room (derived from the token), the names of the
 nodes in it, and when and how much they send. Whoever runs it can cut
 connections; they can read and forge nothing.
+
+The hub and the daemon go to the relay straight, or through an HTTP proxy
+when their environment names one: `HTTPS_PROXY=http://host:port`.
+`ALL_PROXY` counts as well, and `NO_PROXY` lists the hosts to reach
+straight. The proxy is asked for a tunnel to the relay, so it sees the
+relay's address and what the relay would see, and no more. A SOCKS proxy
+is not supported. The CLIs that the daemon starts inherit these variables:
+name in `NO_PROXY` what they should reach straight.
 
 Only a holder of the token can listen in a room: the relay asks for a key
 derived from the token and checks it against the room's name. A pairing
@@ -343,10 +353,13 @@ network for the push service. Nothing else of a session does.
   back.
 - Every frame takes the way through the nearest Cloudflare location, also
   between a hub and a daemon on the same machine.
-- The relay has only been run on this side of a deployment: with
-  `wrangler dev`, the hub and daemons on Linux, and the client in a
-  browser. A deployed relay, how much it adds to each message, and the
-  Windows, macOS and Android apps through it are untested.
+- A deployed relay has been run with the hub and a daemon on Linux and the
+  client in a browser. How much it adds to each message has not been
+  measured, and the Windows, macOS and Android apps through it are
+  untested.
+- The app does not use the system's proxy settings. Its device needs a
+  route to the relay, or a proxy that takes all of the device's traffic
+  (a VPN, or TUN mode).
 - A daemon restart ends the turn that was running. The session itself
   survives: its items are stored, and the next prompt resumes the CLI's own
   session.

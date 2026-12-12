@@ -43,6 +43,8 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::proxy;
+
 /// The name the hub listens under.
 pub const HUB_NODE: &str = "hub";
 
@@ -490,8 +492,9 @@ async fn answer(
     anyhow::bail!("the caller holds another secret")
 }
 
-/// Opens a socket to the relay, showing `key` when the node listens or
-/// takes a tunnel.
+/// Opens a socket to the relay, straight or through the proxy that the
+/// environment names, showing `key` when the node listens or takes a
+/// tunnel.
 async fn connect(url: &str, key: Option<&str>) -> anyhow::Result<Socket> {
     // Several TLS providers may be linked in; say which one once.
     static PROVIDER: Once = Once::new();
@@ -508,18 +511,37 @@ async fn connect(url: &str, key: Option<&str>) -> anyhow::Result<Socket> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(WIRE_MAX))
         .max_frame_size(Some(WIRE_MAX));
-    let opening = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+    let secure = request.uri().scheme_str() == Some("wss");
+    let host = request
+        .uri()
+        .host()
+        .context("the relay's address has no host")?
+        .to_string();
+    let port = request
+        .uri()
+        .port_u16()
+        .unwrap_or(if secure { 443 } else { 80 });
+    let opening = async {
+        let stream = proxy::open(secure, &host, port)
+            .await
+            .context("cannot reach the relay")?;
+        match tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), None)
+            .await
+        {
+            Ok((socket, _)) => Ok(socket),
+            // The relay's word for a node that is not there, or a tunnel
+            // that is gone.
+            Err(Error::Http(response)) if response.status() == StatusCode::NOT_FOUND => {
+                anyhow::bail!("the other end is not listening in the relay")
+            }
+            Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN => {
+                anyhow::bail!("the relay does not take this hub's key for its room")
+            }
+            Err(err) => Err(err).context("cannot reach the relay"),
+        }
+    };
     match tokio::time::timeout(CONNECT_LIMIT, opening).await {
-        Ok(Ok((socket, _))) => Ok(socket),
-        // The relay's word for a node that is not there, or a tunnel that
-        // is gone.
-        Ok(Err(Error::Http(response))) if response.status() == StatusCode::NOT_FOUND => {
-            anyhow::bail!("the other end is not listening in the relay")
-        }
-        Ok(Err(Error::Http(response))) if response.status() == StatusCode::FORBIDDEN => {
-            anyhow::bail!("the relay does not take this hub's key for its room")
-        }
-        Ok(Err(err)) => Err(err).context("cannot reach the relay"),
+        Ok(result) => result,
         Err(_) => anyhow::bail!("the relay did not answer"),
     }
 }

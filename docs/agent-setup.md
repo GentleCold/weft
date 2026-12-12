@@ -16,8 +16,8 @@ where the two differ, the README is right and this file is out of date.
 
 The hub, the daemons and the apps reach each other only through the relay.
 Nothing listens on the network, so there is no port to open and no firewall
-rule to add. Each machine needs an outbound route to the relay on port 443.
-Neither program reads `HTTPS_PROXY`.
+rule to add. Each machine needs a way out to the relay on port 443: a
+direct route, or an HTTP proxy (see step 3).
 
 ## Ask first
 
@@ -107,6 +107,14 @@ weft-hub --relay <relay address>
 
 It remembers the relay, so later runs are just `weft-hub`.
 
+- **Behind a proxy.** If `curl -s https://<relay address>/` works only with
+  a proxy, start the hub and the daemon with that proxy in their
+  environment: `HTTPS_PROXY=http://host:port`. It has to be an HTTP proxy;
+  SOCKS is not supported. The log then says
+  `going to the relay through the proxy at host:port`. The CLIs that the
+  daemon starts inherit the variable, so ask the user whether their model
+  provider should go through the proxy too; if not, name its host in
+  `NO_PROXY`.
 - **Check**: its log has a line from `weft_common::relay` that says
   `listening in the relay at wss://<relay address>`, and no
   `relay link lost` after it. `curl -s http://127.0.0.1:7717/health` prints
@@ -150,6 +158,9 @@ loginctl enable-linger "$USER"
 
 - The daemon's unit must set `PATH`: put there what `echo $PATH` prints in
   the shell where the CLIs work.
+- Behind a proxy, both units need
+  `Environment=HTTPS_PROXY=http://host:port`, and the daemon's `NO_PROXY`
+  if you set one.
 - Stop the copies you started by hand before enabling the units.
 - **Check**: `systemctl --user is-active weft-hub weftd` prints `active`
   twice, and `journalctl --user -u weftd -n 20` shows
@@ -184,7 +195,9 @@ What is left is the user's, in the app:
 | --- | --- | --- |
 | `this hub has no relay yet` | the hub was never started with `--relay` | start it once with `--relay <relay address>` |
 | `first run: pass --relay … and --token …` | the daemon has no relay or no token yet | give both once |
-| `cannot reach the relay`, `the relay did not answer` | no route to the relay from this machine | check `curl -s https://<relay address>/`; fix the network or the address |
+| `cannot reach the relay`, `the relay did not answer` | no route to the relay from this machine | check `curl -s https://<relay address>/`; fix the network or the address, or set `HTTPS_PROXY` if it works only through a proxy |
+| `cannot reach the proxy at …`, `the proxy at … refused the tunnel` | the proxy in `HTTPS_PROXY` is down, or does not let this through | check `curl -s -x http://host:port https://<relay address>/`; fix the proxy or the variable |
+| `… is not an http:// proxy; it is left out` | the variable names a SOCKS proxy | give the proxy's HTTP port instead |
 | `the other end is not listening in the relay` | the hub is down, uses another relay, or has another token than this daemon | check the hub's log; compare the relay addresses; if the token was replaced, `weftd --token <token>` once |
 | `protocol mismatch … upgrade the older side` | two releases are mixed | install one release everywhere |
 | the app says the pairing code was used or ran out | a code works once, for ten minutes | `weft-hub pair` again |
