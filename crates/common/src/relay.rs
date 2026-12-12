@@ -108,6 +108,21 @@ impl Meeting {
         format!("{}/{}/{verb}/{name}", self.relay, self.room)
     }
 
+    /// The Cloudflare rule that fences the relay: what a custom rule of the
+    /// relay's domain, with the action Block, has to match. It names every
+    /// request to the relay's host whose path is not in this room, so
+    /// whoever does not know the room is turned away before the request
+    /// reaches the relay, where it would count against the plan.
+    pub fn fence(&self) -> String {
+        let host = self.relay.split_once("://").map_or("", |(_, rest)| rest);
+        let host = host.split(['/', ':']).next().unwrap_or_default();
+        format!(
+            r#"(lower(http.host) eq "{}" and not starts_with(http.request.uri.path, "/{}/"))"#,
+            host.to_ascii_lowercase(),
+            self.room
+        )
+    }
+
     /// What both ends of a tunnel to `node` mix into the handshake.
     fn prologue(&self, node: &str) -> Vec<u8> {
         format!("weft relay 1\n{}/{node}", self.room).into_bytes()
@@ -535,7 +550,11 @@ async fn connect(url: &str, key: Option<&str>) -> anyhow::Result<Socket> {
                 anyhow::bail!("the other end is not listening in the relay")
             }
             Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN => {
-                anyhow::bail!("the relay does not take this hub's key for its room")
+                anyhow::bail!(
+                    "the relay refused this hub's room. If a Cloudflare rule fences the \
+                     relay, it was made for another token: `weft-hub fence` prints the \
+                     rule for this one"
+                )
             }
             Err(err) => Err(err).context("cannot reach the relay"),
         }

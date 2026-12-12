@@ -55,6 +55,10 @@ enum Command {
     /// Print a pairing code, as text and as a QR code, that lets one more
     /// device join, then exit.
     Pair,
+    /// Print the Cloudflare rule that keeps whoever does not know this
+    /// hub's room away from the relay, then exit. It changes with the
+    /// token.
+    Fence,
     /// Replace the Weft programs in this program's directory, `weft-hub`
     /// and `weftd`, with those of the newest release, then exit.
     Update,
@@ -78,7 +82,8 @@ async fn main() -> anyhow::Result<()> {
         state::new_token(&store)?;
         eprintln!(
             "This is a new token. Restart the hub, then join every daemon again with \
-             `weftd --token <token>` and pair every device again."
+             `weftd --token <token>` and pair every device again. If a Cloudflare rule \
+             fences the relay, give it the expression that `weft-hub fence` prints now."
         );
     }
     let hub = Arc::new(Hub::load(store.clone())?);
@@ -89,6 +94,16 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some(Command::Pair) => return print_pairing(&store, hub.meeting()?),
+        Some(Command::Fence) => {
+            println!("{}", hub.meeting()?.fence());
+            eprintln!(
+                "Add it in Cloudflare as a custom rule of the relay's domain, with the \
+                 action Block. A request that does not name this hub's room is then \
+                 turned away before it reaches the relay. The rule holds until the \
+                 token is replaced."
+            );
+            return Ok(());
+        }
         Some(Command::Update) | None => {}
     }
     let meeting = hub.meeting()?.clone();
