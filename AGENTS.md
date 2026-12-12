@@ -294,5 +294,23 @@ the APK is signed with a throwaway key and cannot update an installed app.
 - **Commits**: `<type>(<scope>): <short description>`. Scope is mandatory. The
   body lists the changes as `- ` bullets, one per change.
 - **Git**: commit, push and open pull requests only when the user asks.
-- **Secrets and private paths**: never commit tokens, pairing links, machine
-  addresses or machine-specific paths.
+
+## The repository is public
+
+Anyone can read what is pushed, and it stays in the history: the source, the
+commit messages, issues and pull requests, release notes, and the log of
+every workflow run.
+
+1. **Nothing private goes in**, in any of those places: no token, key or
+   password, no pairing code or link, no address of a real relay, hub,
+   machine or model provider, no domain or e-mail address of a person, no
+   path of a real machine, no model list of a real provider.
+2. **Examples use made-up values**: `relay.example.com`, `host:port`,
+   `<token>`.
+3. **What a workflow needs to keep secret is a repository secret.** It is
+   never a file in the repository, and no step prints it.
+4. **Look before a push.** Read the diff and the commit messages for the
+   above. Pictures count: a screenshot shows paths, addresses and names.
+5. **If something got out, say so at once.** Deleting it in a later commit
+   does not take it back: the secret has to be replaced, and the history
+   rewritten if the user wants it gone.
