@@ -57,9 +57,10 @@ so is anything else on `127.0.0.1`. The token still guards both.
 A pairing code hands the token to the device that redeems it. Until it is
 used or runs out, keep the code and its QR code to yourself.
 
-The token is stored unencrypted in the app's local storage and in the
-daemon's `daemon.json` (readable by its owner only). The hub's database holds
-the provider key and the push address.
+The token is stored unencrypted in the app's local storage, in the hub's
+database and in the daemon's `daemon.json`. The hub's database also holds
+the provider key and the push address. The hub and the daemon close their
+data directory to every user but its owner each time they start.
 
 A notice carries the session's title, which is the start of its first
 message, and the bot's name. With a push address set, that much leaves your

@@ -122,7 +122,7 @@ written so that you can hand it to an agent and have it do the setup.
 
 ## Documentation
 
-| | |
+| Page | What it covers |
 | --- | --- |
 | [Guide](docs/guide.md) | what a session can do, how devices stay in step, permission modes |
 | [Setup](docs/setup.md) | installing, pairing, services, updating, troubleshooting |

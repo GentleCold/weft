@@ -30,8 +30,8 @@ pub fn init_logging() {
         .init();
 }
 
-/// The directory a binary keeps its files in, created if missing: `chosen`,
-/// or `weft` under the user data directory.
+/// The directory a binary keeps its files in, created if missing and closed
+/// to other users: `chosen`, or `weft` under the user data directory.
 pub fn data_dir(chosen: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     let dir = match chosen {
         Some(dir) => dir,
@@ -40,6 +40,14 @@ pub fn data_dir(chosen: Option<PathBuf>) -> anyhow::Result<PathBuf> {
             .join("weft"),
     };
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    // The databases hold the token and the provider's key: on a machine
+    // other people log into, nobody else gets to read them.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("cannot close {} to other users", dir.display()))?;
+    }
     Ok(dir)
 }
 
