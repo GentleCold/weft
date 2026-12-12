@@ -5,13 +5,14 @@ import type { Cli, OptionStyle, PermissionMode, SessionState, ToolKind } from ".
 export const t = {
   slogan: "换设备，不换会话。",
   pair: {
-    address: "Hub 地址",
-    addressHint: "主机名或 IP，可带端口，例如 192.168.1.10:7717",
-    token: "配对令牌",
-    tokenHint: "在 Hub 所在机器上运行 weft-hub token 获得",
-    submit: "连接",
-    badAddress: "地址格式不对",
-    rejected: (reason: string) => `Hub 拒绝了连接：${reason}`,
+    code: "配对码",
+    codeHint: "在已配对的设备上打开「设置 → 添加设备」得到。第一台设备：在 Hub 所在的机器上运行 weft-hub pair。",
+    scan: "扫码",
+    submit: "配对",
+    joining: "配对中…",
+    badCode: "这不是一个完整的配对码，请核对后再试。",
+    unreachable: (address: string) => `连不上 ${address} 上的 Hub。请确认这台设备能访问到它。`,
+    rejected: (reason: string) => `Hub 拒绝了：${reason}`,
   },
   link: {
     connecting: "连接中…",
@@ -59,6 +60,11 @@ export const t = {
     rename: "重命名",
     fork: "分叉",
     forkFailed: (reason: string) => `没有分叉成功：${reason}`,
+    rewind: "回溯",
+    rewindHere: "回溯到这条消息之前",
+    rewindConfirm:
+      "这条消息和它之后的内容会从会话里删除，Agent 也不再记得，不能恢复。消息的文字会放回输入框。Agent 改过的文件不会还原。",
+    turns: "你发过的消息",
     split: "向右分屏",
     closePane: "关闭这一栏",
     newPane: "新的一栏",
@@ -82,8 +88,10 @@ export const t = {
       string
     >,
     failed: (count: number) => `${count} 步失败`,
-    other: "其他（自己填写）",
-    yourAnswer: "你的回答",
+    other: "其他，自己填写…",
+    yourAnswer: "你的回答…",
+    multi: "可多选",
+    answered: (done: number, total: number) => `已答 ${done}/${total}`,
     submit: "提交",
     skip: "跳过",
     skipped: "已跳过提问",
@@ -94,9 +102,10 @@ export const t = {
     tooLarge: "文件过大，未传输",
     /** What a permission option does, by its style. */
     options: { allow: "允许", allow_always: "始终允许", deny: "拒绝" } as Record<OptionStyle, string>,
+    /** Names the mark where a fork left its source; the mark itself is an icon. */
+    forkPoint: "分叉点",
     notices: {
       interrupted: "已中断",
-      forked: "从这里分叉",
       daemon_restarted: "守护进程重启过，这一轮被中断",
     } as Record<string, string>,
   },
@@ -189,8 +198,15 @@ export const t = {
     pushFailed: (reason: string) => `没有发出去：${reason}`,
     machines: "机器",
     hub: "Hub",
+    addDevice: "添加设备",
+    addDeviceHint: (minutes: number) =>
+      `在新设备上打开 Weft，扫这个码，或者输入配对码。只能用一次，${minutes} 分钟内有效。`,
+    addDeviceLocal:
+      "这台设备是用本机地址连的 Hub，别的设备用不了这个码。请在 Hub 所在的机器上运行 weft-hub pair --address <别的设备能访问的地址>。",
+    addDeviceFailed: (reason: string) => `没有生成配对码：${reason}`,
+    qr: "配对二维码",
     unpair: "解除配对",
-    unpairConfirm: "这台设备会忘掉 Hub 的地址和令牌，之后要重新配对。",
+    unpairConfirm: "这台设备会忘掉这个 Hub，之后要重新配对。",
     online: "在线",
     offline: "离线",
   },

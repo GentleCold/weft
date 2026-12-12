@@ -44,7 +44,8 @@ Performance means what the user feels, not a benchmark score.
 ### Ease of use
 
 1. **One step to join.** Adding a machine is one command. Adding a device is
-   one pairing step.
+   one pairing step: a code to scan or to type. Nobody types an address or
+   a token into the app.
 2. **Same state everywhere.** Bots, sessions, status and unread marks are
    identical on every device, and so is what belongs to a session: its
    items, queue, side question and the draft in its message box. Window
@@ -98,7 +99,11 @@ Do not break these without updating the design docs first.
    source's task: the items go over in one store write, and the hub lists
    the new session only once the daemon has answered. The CLI's own
    conversation is copied at the fork's first turn, from the point the
-   source had reached (`Meta.mark`) when it was forked.
+   source had reached (`Meta.mark`) when it was forked. Going back is the
+   same copy from an earlier point: every message of the user is stored
+   with the point the conversation had reached before it (`items.point`),
+   and `Rewind` cuts the items from that message on and makes its point the
+   session's origin.
 9. **Agent output is untrusted.** `app/src/lib/markdown.ts` sanitizes the
    parsed Markdown first. Math, diagrams, highlighted code and images from
    the agent's machine are added after the sanitizer, from escaped text.
@@ -117,6 +122,11 @@ Do not break these without updating the design docs first.
     notice and the push format are in `crates/hub/src/push.rs`. A session is
     marked read only by a device someone is at (`looking` in
     `app/src/state/ui.ts`).
+12. **A pairing code works once.** It carries where the hub is and a secret
+    the hub trades for the token, once, within ten minutes. The hub keeps
+    the secrets in its database, so `weft-hub pair` and the running hub
+    share them. `crates/hub/src/pairing.rs` writes the code and
+    `app/src/lib/pairing.ts` reads it: change the format in both.
 
 ## Scope
 
@@ -143,12 +153,17 @@ quiet:
    own: the user's message, a form, a diff, the message box. Inside a step,
    output gets a hairline.
 3. **One mark per fact.** A state is shown once. The ordinary case (a step
-   that finished, a session that is idle and read) has no mark.
+   that finished, a session that is idle and read) has no mark. Where an
+   icon says it, no sentence repeats it: the point of a fork is a mark, the
+   icon's name is its tooltip.
 4. **One menu per header.** Actions used rarely (rename, delete, new session
    elsewhere, edit bot) live in the ⋯ menu; a header keeps at most one other
    button beside it.
 5. **Questions are asked in the app.** Use `confirm()` from `state/ui.ts`,
    never `window.confirm` or `window.prompt`. Text is edited where it shows.
+   What the agent asks, a permission request or a question form, is one
+   card built from the `.ask` parts: a band that says what is asked, the
+   answers one a line, the buttons. Answered, it is a quiet line.
 6. **Panes hide, they do not close.** `state/ui.ts` keeps the panes of this
    device and shows as many as the window fits, the user's among them. A
    session shows in at most one pane. Only the user closes a pane.

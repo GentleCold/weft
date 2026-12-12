@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -12,6 +12,7 @@ pub const MACHINES: &str = "machines";
 pub const BOTS: &str = "bots";
 pub const SESSIONS: &str = "sessions";
 pub const SETTINGS: &str = "settings";
+pub const PAIRINGS: &str = "pairings";
 
 const PUT: &str = "INSERT INTO records (kind, id, body) VALUES (?1, ?2, ?3)
                    ON CONFLICT (kind, id) DO UPDATE SET body = excluded.body";
@@ -60,7 +61,27 @@ impl Store {
         }
     }
 
-    /// Writes one record synchronously. Used at startup only.
+    /// Removes one record and returns it. Blocks: call it off the async
+    /// runtime.
+    pub fn take<T: DeserializeOwned>(&self, kind: &str, id: &str) -> anyhow::Result<Option<T>> {
+        let body = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "DELETE FROM records WHERE kind = ?1 AND id = ?2 RETURNING body",
+                [kind, id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(match body {
+            Some(body) => Some(serde_json::from_str(&body)?),
+            None => None,
+        })
+    }
+
+    /// Writes one record synchronously. Blocks: call it at startup or off
+    /// the async runtime.
     pub fn put_now<T: Serialize>(&self, kind: &str, id: &str, value: &T) -> anyhow::Result<()> {
         let body = serde_json::to_string(value)?;
         self.conn

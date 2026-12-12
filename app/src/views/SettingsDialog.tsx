@@ -5,10 +5,10 @@ import { createSignal, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { allowed } from "../lib/notify";
-import { hub, listModels, setProvider, setPush, testPush, unpair } from "../state/hub";
+import { hub, listModels, newPairing, setProvider, setPush, testPush, unpair } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
-import { Button, CliChip, Dialog, Field } from "./ui";
+import { Button, CliChip, Dialog, Field, QrCode } from "./ui";
 
 export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
   const [baseUrl, setBaseUrl] = createSignal(untrack(() => hub.provider.base_url));
@@ -31,6 +31,21 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
   const leave = async () => {
     if (await confirm(t.settings.unpairConfirm, t.settings.unpair)) unpair();
   };
+  // The code that lets one more device in, shown until it runs out.
+  const [invite, setInvite] = createSignal<{ code: string; qr: string[]; seconds: number } | null>(null);
+  const [inviteProblem, setInviteProblem] = createSignal("");
+  const addDevice = async () => {
+    setInviteProblem("");
+    try {
+      const made = await newPairing();
+      setInvite(made);
+      window.setTimeout(() => invite() === made && setInvite(null), made.seconds * 1000);
+    } catch (error) {
+      setInviteProblem(t.settings.addDeviceFailed(error instanceof Error ? error.message : String(error)));
+    }
+  };
+  // A device on the hub's own machine knows the hub by an address no other device can use.
+  const local = () => ["127.0.0.1", "localhost", "::1"].includes(hub.pairing?.hub.host ?? "");
 
   // Whether this device may show notifications; null until the system said.
   const [notices, setNotices] = createSignal<boolean | null>(null);
@@ -163,10 +178,26 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
             {hub.pairing?.hub.host}:{hub.pairing?.hub.port}
           </code>
           <span class="grow" />
+          <Button onClick={addDevice}>{t.settings.addDevice}</Button>
           <Button kind="danger" onClick={leave}>
             {t.settings.unpair}
           </Button>
         </div>
+        <Show when={invite()}>
+          {(made) => (
+            <div class="invite">
+              <QrCode rows={made().qr} label={t.settings.qr} />
+              <div class="invite-text">
+                <code class="invite-code">{made().code}</code>
+                <p class="muted">{t.settings.addDeviceHint(Math.round(made().seconds / 60))}</p>
+                <Show when={local()}>
+                  <p class="problem">{t.settings.addDeviceLocal}</p>
+                </Show>
+              </div>
+            </div>
+          )}
+        </Show>
+        <Show when={inviteProblem()}>{(text) => <p class="problem">{text()}</p>}</Show>
       </section>
     </Dialog>
   );

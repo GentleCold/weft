@@ -1,62 +1,79 @@
-// First run: point this device at a hub.
+// First run: join a hub with a pairing code, typed, pasted or read with the
+// camera. The code says where the hub is and lets this device in once.
 
-import { createSignal, Show, untrack } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { parseAddress } from "../lib/address";
+import { join, readCode } from "../lib/pairing";
+import { canScan, scanQr } from "../lib/scan";
 import { hub, pair } from "../state/hub";
 import { t } from "../strings";
 import { Button, Field, Weave } from "./ui";
 
 export function Pair(): JSX.Element {
-  // After a refused pairing the address is kept, so only the token is retyped.
-  const [address, setAddress] = createSignal(
-    untrack(() => (hub.pairing ? `${hub.pairing.hub.host}:${hub.pairing.hub.port}` : "")),
-  );
-  const [token, setToken] = createSignal("");
+  const [code, setCode] = createSignal("");
   const [problem, setProblem] = createSignal("");
+  const [joining, setJoining] = createSignal(false);
 
-  const submit = (event: SubmitEvent) => {
-    event.preventDefault();
-    const parsed = parseAddress(address());
-    if (!parsed) return setProblem(t.pair.badAddress);
+  const use = async (text: string) => {
+    const read = readCode(text);
+    if (!read) return setProblem(t.pair.badCode);
     setProblem("");
-    pair({ hub: parsed, token: token().trim() });
+    setJoining(true);
+    const joined = await join(read);
+    setJoining(false);
+    if ("token" in joined) return pair({ hub: read.hub, token: joined.token });
+    setProblem(
+      "refused" in joined ? t.pair.rejected(joined.refused) : t.pair.unreachable(`${read.hub.host}:${read.hub.port}`),
+    );
+  };
+  const scan = async () => {
+    const seen = await scanQr();
+    if (!seen) return;
+    setCode(seen);
+    void use(seen);
   };
 
   return (
     <main class="pair">
-      <form class="pair-card" onSubmit={submit}>
+      <form
+        class="pair-card"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void use(code());
+        }}
+      >
         <div class="pair-brand">
           <Weave />
           <h1>Weft</h1>
         </div>
         <p class="pair-slogan">{t.slogan}</p>
-        <Field label={t.pair.address} hint={t.pair.addressHint}>
+        <Field label={t.pair.code} hint={t.pair.codeHint}>
           <input
-            value={address()}
-            onInput={(event) => setAddress(event.currentTarget.value)}
-            autocapitalize="off"
+            class="pair-code"
+            value={code()}
+            placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
+            onInput={(event) => setCode(event.currentTarget.value)}
+            autocapitalize="characters"
             autocomplete="off"
             spellcheck={false}
-            required
-          />
-        </Field>
-        <Field label={t.pair.token} hint={t.pair.tokenHint}>
-          <input
-            type="password"
-            value={token()}
-            onInput={(event) => setToken(event.currentTarget.value)}
-            autocomplete="off"
             required
           />
         </Field>
         <Show when={problem() || (hub.status === "rejected" && t.pair.rejected(hub.reason))}>
           {(text) => <p class="problem">{text()}</p>}
         </Show>
-        <Button kind="primary" type="submit">
-          {t.pair.submit}
-        </Button>
+        <div class="form-foot">
+          <Show when={canScan}>
+            <Button onClick={scan} disabled={joining()}>
+              {t.pair.scan}
+            </Button>
+          </Show>
+          <span class="grow" />
+          <Button kind="primary" type="submit" disabled={joining()}>
+            {joining() ? t.pair.joining : t.pair.submit}
+          </Button>
+        </div>
       </form>
     </main>
   );

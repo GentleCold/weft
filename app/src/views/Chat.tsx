@@ -12,7 +12,7 @@ import { briefPath } from "../lib/paths";
 import { type Run, stepRuns } from "../lib/steps";
 import type { Session } from "../proto";
 import { deleteSession, forkSession, hub, machineOf, markRead, renameSession, targetOf } from "../state/hub";
-import { content, unwatch, watch } from "../state/sessions";
+import { content, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
 import {
   canSplit,
   closePane,
@@ -31,6 +31,7 @@ import { t } from "../strings";
 import { Avatar } from "./avatar";
 import { Composer } from "./Composer";
 import { ItemView, StepsHead, TurnChanges } from "./items";
+import { TurnRail } from "./TurnRail";
 import { IconButton, Menu, StateMark, Weave } from "./ui";
 
 const touch = window.matchMedia("(pointer: coarse)").matches;
@@ -173,6 +174,26 @@ function SessionPane(props: { session: Session; focused: boolean; entering: () =
     return runOpen(run) ? "in" : "away";
   };
 
+  // The user's own messages: the rail beside the list shows them, and the
+  // session can go back to before one.
+  const turns = createMemo(() => (view()?.items ?? []).filter((item) => item.body.kind === "user"));
+  /** How the agent's answer to a message starts. */
+  const answerTo = (turn: ViewItem) => {
+    const items = view()?.items ?? [];
+    for (let at = turn.ord + 1; at < items.length; at++) {
+      const body = items[at].body;
+      if (body.kind === "user") break;
+      if (body.kind === "agent" && body.text.trim()) return body.text.trim().slice(0, 240);
+    }
+    return "";
+  };
+  // Antigravity cannot go back in a conversation, and no session can in the
+  // middle of a turn.
+  const canRewind = () => bot()?.cli !== "agy" && !busy();
+  const goBack = async (itemId: string) => {
+    if (await confirm(t.chat.rewindConfirm, t.chat.rewind)) rewind(id, itemId);
+  };
+
   const [renaming, setRenaming] = createSignal(false);
   const rename = (title: string | null) => {
     setRenaming(false);
@@ -248,53 +269,63 @@ function SessionPane(props: { session: Session; focused: boolean; entering: () =
         />
       </header>
 
-      <div class="chat-list" ref={list} onScroll={onScroll} onClick={onClick}>
-        <div class="chat-column">
-          <Show when={view()?.loaded} fallback={<p class="hint">{t.chat.loading}</p>}>
-            <For each={view()!.items} fallback={<p class="hint">{t.chat.emptySession}</p>}>
-              {(item) => (
-                <>
-                  <Show when={leads(item.ord) && bot()}>
-                    {(current) => (
-                      <div class="speaker">
-                        <Avatar index={current().avatar} size={24} />
-                        <strong>{current().name}</strong>
-                      </div>
-                    )}
-                  </Show>
-                  <Show when={runFrom(item.ord)}>
-                    {(run) => (
-                      <StepsHead
-                        run={run()}
-                        open={runOpen(run())}
-                        onToggle={() => {
-                          const [key, next] = [runKey(run()), !runOpen(run())];
-                          setToggled((all) => ({ ...all, [key]: next }));
-                        }}
-                      />
-                    )}
-                  </Show>
-                  <ItemView item={item} sessionId={id} folded={folded(item.ord)} />
-                  <Show when={changes().get(item.ord)}>{(changed) => <TurnChanges changes={changed()} />}</Show>
-                </>
-              )}
-            </For>
-          </Show>
-          <Switch>
-            <Match when={view()?.state === "running"}>
-              <p class="activity">
-                <Weave busy />
-                {t.chat.running}
-              </p>
-            </Match>
-            <Match when={view()?.state === "needs_input"}>
-              <p class="activity">
-                <StateMark state="needs_input" />
-                {t.chat.needsInput}
-              </p>
-            </Match>
-          </Switch>
+      <div class="chat-body">
+        <div class="chat-list" ref={list} onScroll={onScroll} onClick={onClick}>
+          <div class="chat-column">
+            <Show when={view()?.loaded} fallback={<p class="hint">{t.chat.loading}</p>}>
+              <For each={view()!.items} fallback={<p class="hint">{t.chat.emptySession}</p>}>
+                {(item) => (
+                  <>
+                    <Show when={leads(item.ord) && bot()}>
+                      {(current) => (
+                        <div class="speaker">
+                          <Avatar index={current().avatar} size={24} />
+                          <strong>{current().name}</strong>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={runFrom(item.ord)}>
+                      {(run) => (
+                        <StepsHead
+                          run={run()}
+                          open={runOpen(run())}
+                          onToggle={() => {
+                            const [key, next] = [runKey(run()), !runOpen(run())];
+                            setToggled((all) => ({ ...all, [key]: next }));
+                          }}
+                        />
+                      )}
+                    </Show>
+                    <ItemView
+                      item={item}
+                      sessionId={id}
+                      folded={folded(item.ord)}
+                      onRewind={item.body.kind === "user" && canRewind() ? () => goBack(item.id) : undefined}
+                    />
+                    <Show when={changes().get(item.ord)}>{(changed) => <TurnChanges changes={changed()} />}</Show>
+                  </>
+                )}
+              </For>
+            </Show>
+            <Switch>
+              <Match when={view()?.state === "running"}>
+                <p class="activity">
+                  <Weave busy />
+                  {t.chat.running}
+                </p>
+              </Match>
+              <Match when={view()?.state === "needs_input"}>
+                <p class="activity">
+                  <StateMark state="needs_input" />
+                  {t.chat.needsInput}
+                </p>
+              </Match>
+            </Switch>
+          </div>
         </div>
+        <Show when={turns().length > 1}>
+          <TurnRail turns={turns()} list={() => list} answer={answerTo} onJump={() => (pinned = false)} />
+        </Show>
       </div>
 
       <div class="chat-foot">

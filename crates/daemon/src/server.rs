@@ -160,6 +160,18 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 server.node.dismiss_side(&session_id);
                 None
             }
+            Ok(ClientToDaemon::Rewind {
+                session_id,
+                item_id,
+            }) => server
+                .node
+                .rewind(&session_id, &item_id)
+                .await
+                .err()
+                .map(|text| DaemonToClient::Error {
+                    session_id: Some(session_id),
+                    text,
+                }),
             Ok(ClientToDaemon::Request {
                 request_id,
                 session_id,
@@ -227,6 +239,7 @@ async fn forward(
             queue: opened.queue,
             draft: opened.draft,
             side: opened.side,
+            len: opened.len,
         };
         if out.send(Arc::new(message)).await.is_err() {
             return;

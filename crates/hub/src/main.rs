@@ -2,11 +2,12 @@
 //! status. Clients and daemons each keep one WebSocket to it.
 
 mod models;
+mod pairing;
 mod push;
 mod state;
 mod store;
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,9 @@ use axum::Router;
 use clap::{Parser, Subcommand};
 use tokio::sync::{broadcast, mpsc};
 use weft_common::VERSION;
-use weft_proto::{ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, DEFAULT_HUB_PORT};
+use weft_proto::{
+    ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, DEFAULT_HUB_PORT, PROTOCOL_VERSION,
+};
 
 use crate::state::Hub;
 
@@ -28,6 +31,9 @@ use crate::state::Hub;
 const HELLO_LIMIT: Duration = Duration::from_secs(10);
 /// A daemon pings every 20 seconds; a link silent for this long is dead.
 const DAEMON_SILENCE_LIMIT: Duration = Duration::from_secs(60);
+/// A device that showed a bad pairing code waits this long to hear so,
+/// which makes guessing codes slow.
+const BAD_CODE_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(name = "weft-hub", version, about = "Weft hub")]
@@ -45,8 +51,17 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print the token that clients and daemons use to join, then exit.
+    /// Print the token that daemons use to join, then exit.
     Token,
+    /// Print a pairing code, as text and as a QR code, that lets one more
+    /// device join, then exit.
+    Pair {
+        /// Where devices reach this hub: HOST or HOST:PORT. Defaults to
+        /// this machine's address on its network and the port the hub
+        /// listens on.
+        #[arg(long)]
+        address: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -55,11 +70,15 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let data_dir = weft_common::data_dir(args.data_dir)?;
     let store = store::Store::open(&data_dir.join("hub.db"))?;
-    let hub = Arc::new(Hub::load(store)?);
+    let hub = Arc::new(Hub::load(store.clone())?);
 
-    if let Some(Command::Token) = args.command {
-        println!("{}", hub.token());
-        return Ok(());
+    match args.command {
+        Some(Command::Token) => {
+            println!("{}", hub.token());
+            return Ok(());
+        }
+        Some(Command::Pair { address }) => return print_pairing(&store, address, &args.listen),
+        None => {}
     }
 
     let app = Router::new()
@@ -70,7 +89,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot listen on {}", args.listen))?;
     tracing::info!(
-        "weft-hub {VERSION} listening on {}; run `weft-hub token` to get the join token",
+        "weft-hub {VERSION} listening on {}; run `weft-hub pair` to add a device",
         args.listen
     );
     axum::serve(
@@ -82,6 +101,47 @@ async fn main() -> anyhow::Result<()> {
     })
     .await?;
     Ok(())
+}
+
+/// Makes a pairing code for the hub at `address`, or at this machine's own
+/// address and the port of `listen`, and prints it.
+fn print_pairing(
+    store: &store::Store,
+    address: Option<String>,
+    listen: &str,
+) -> anyhow::Result<()> {
+    let listen_port = listen.rsplit(':').next().and_then(|port| port.parse().ok());
+    let (host, port) = match address.as_deref().map(|given| given.rsplit_once(':')) {
+        Some(Some((host, port))) => (
+            host.to_string(),
+            port.parse().context("the port is not a number")?,
+        ),
+        Some(None) => (
+            address.unwrap_or_default(),
+            listen_port.unwrap_or(DEFAULT_HUB_PORT),
+        ),
+        None => (
+            own_address().context("cannot tell this machine's address; pass --address")?,
+            listen_port.unwrap_or(DEFAULT_HUB_PORT),
+        ),
+    };
+    let code = pairing::create(store, &host, port)?;
+    println!("{}", pairing::qr_text(&code)?);
+    println!("Pairing code: {code}");
+    println!(
+        "It leads to the hub at {host}:{port}. Scan it in the Weft app or type it there; \
+         it works once, within {} minutes.",
+        pairing::LIFETIME / 60
+    );
+    Ok(())
+}
+
+/// The address this machine has on the network its traffic leaves by.
+/// Nothing is sent: connecting a UDP socket only picks the route.
+fn own_address() -> Option<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    Some(socket.local_addr().ok()?.ip().to_string())
 }
 
 async fn upgrade(
@@ -96,9 +156,9 @@ async fn upgrade(
     })
 }
 
-/// The first frame decides what the peer is: a client or a daemon. Both
-/// `Hello` messages carry `protocol` and `token`, so they are checked before
-/// the frame is parsed as either.
+/// The first frame decides what the peer is: a device that wants to pair, a
+/// client or a daemon. Both `Hello` messages carry `protocol` and `token`,
+/// so they are checked before the frame is parsed as either.
 async fn serve(mut socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) -> anyhow::Result<()> {
     let first = match tokio::time::timeout(HELLO_LIMIT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(text)))) => text,
@@ -109,6 +169,10 @@ async fn serve(mut socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) -> anyhow
         .as_u64()
         .and_then(|version| u32::try_from(version).ok())
         .unwrap_or(0);
+    if hello["type"] == "pair" {
+        let secret = hello["code"].as_str().unwrap_or("").to_string();
+        return pair_device(socket, hub, protocol, secret).await;
+    }
     let token = hello["token"].as_str().unwrap_or("");
     if let Some(reason) = weft_common::refusal(protocol, token, hub.token()) {
         // Both rejection types serialize the same way.
@@ -120,6 +184,30 @@ async fn serve(mut socket: WebSocket, peer: SocketAddr, hub: Arc<Hub>) -> anyhow
     } else {
         serve_client(socket, hub).await
     }
+}
+
+/// Hands the token to a device that shows the secret of a pairing code.
+async fn pair_device(
+    mut socket: WebSocket,
+    hub: Arc<Hub>,
+    protocol: u32,
+    secret: String,
+) -> anyhow::Result<()> {
+    let reason = if protocol != PROTOCOL_VERSION {
+        weft_common::refusal(protocol, "", "")
+    } else if hub.redeem_pairing(secret).await {
+        None
+    } else {
+        tokio::time::sleep(BAD_CODE_WAIT).await;
+        Some("this pairing code was used already or has run out; make a new one".to_string())
+    };
+    let answer = match reason {
+        Some(reason) => HubToClient::Rejected { reason },
+        None => HubToClient::Paired {
+            token: hub.token().to_string(),
+        },
+    };
+    send(&mut socket, &answer).await
 }
 
 async fn serve_client(mut socket: WebSocket, hub: Arc<Hub>) -> anyhow::Result<()> {

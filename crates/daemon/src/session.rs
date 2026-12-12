@@ -21,7 +21,7 @@ use weft_proto::{
 };
 
 use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin};
-use crate::store::{Meta, Store};
+use crate::store::{Meta, Points, Store};
 use crate::workspace;
 
 /// Streamed text is written to disk at most this often.
@@ -95,6 +95,12 @@ pub enum Cmd {
         target: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Goes back to before the user's message `item_id`; see
+    /// `ClientToDaemon::Rewind`.
+    Rewind {
+        item_id: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 /// A side question that came back from the CLI: the question and its answer,
@@ -109,6 +115,8 @@ pub struct Opened {
     pub queue: Vec<Queued>,
     pub draft: String,
     pub side: Option<SideNote>,
+    /// How many items the session has.
+    pub len: u64,
     pub live: broadcast::Receiver<Arc<DaemonToClient>>,
 }
 
@@ -126,6 +134,9 @@ struct Session {
     items: Vec<Item>,
     /// Item id to position in `items`.
     index: HashMap<String, usize>,
+    /// Where the CLI's conversation stood before each of the user's
+    /// messages.
+    points: Points,
     meta: Meta,
     state: SessionState,
     live: broadcast::Sender<Arc<DaemonToClient>>,
@@ -148,7 +159,7 @@ struct Session {
 pub fn spawn(id: String, shared: Shared) -> mpsc::UnboundedSender<Cmd> {
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let (meta, items) = match shared.store.load(&id).await {
+        let (meta, items, points) = match shared.store.load(&id).await {
             Ok(loaded) => loaded,
             Err(err) => {
                 tracing::error!("cannot load session {id}: {err:#}");
@@ -166,6 +177,7 @@ pub fn spawn(id: String, shared: Shared) -> mpsc::UnboundedSender<Cmd> {
             shared,
             items,
             index,
+            points,
             meta,
             state: SessionState::Idle,
             live: broadcast::channel(1024).0,
@@ -242,6 +254,7 @@ impl Session {
                     queue: self.meta.queue.clone(),
                     draft: self.meta.draft.clone(),
                     side: self.meta.side.clone(),
+                    len: self.items.len() as u64,
                     live: self.live.subscribe(),
                 });
             }
@@ -284,7 +297,74 @@ impl Session {
                 }
             }
             Cmd::Copy { target, reply } => self.copy_to(target, reply),
+            Cmd::Rewind { item_id, reply } => {
+                let _ = reply.send(self.rewind(&item_id));
+            }
         }
+    }
+
+    /// Where the CLI's conversation stands, as something a turn can start
+    /// from: `Some(None)` for the empty conversation, `None` when it
+    /// cannot be told exactly (the CLI has said nothing to mark it by).
+    fn point(&self) -> Option<Option<Origin>> {
+        match (&self.meta.cli_session, &self.meta.origin) {
+            (Some(session), _) => self.meta.mark.clone().map(|at| {
+                Some(Origin {
+                    session: session.clone(),
+                    at: Some(at),
+                })
+            }),
+            (None, Some(origin)) => origin.at.is_some().then(|| Some(origin.clone())),
+            (None, None) => Some(None),
+        }
+    }
+
+    /// Goes back to before the user's message `item_id`: drops it and what
+    /// follows, hands its text back to an empty message box, and has the
+    /// next turn start from the CLI's conversation as it stood then.
+    fn rewind(&mut self, item_id: &str) -> Result<(), String> {
+        if self.in_turn() {
+            return Err("the session is in the middle of a turn".to_string());
+        }
+        if self.launch()?.cli == Cli::Agy {
+            return Err("Antigravity cannot go back in a conversation".to_string());
+        }
+        let found = self
+            .index
+            .get(item_id)
+            .map(|&at| (at, &self.items[at].body));
+        let Some((at, ItemBody::User { text })) = found else {
+            return Err("there is no such message".to_string());
+        };
+        let text = text.clone();
+        let Some(point) = self.points.get(&(at as u64)).cloned() else {
+            return Err("this message is from before Weft could go back to one".to_string());
+        };
+        self.flush();
+        self.agent = None;
+        self.meta.cli_session = None;
+        self.meta.mark = None;
+        self.meta.origin = point;
+        self.items.truncate(at);
+        self.index.retain(|_, held| *held < at);
+        self.points.retain(|ord, _| *ord < at as u64);
+        self.shared.store.cut(&self.id, at as u64);
+        self.send(DaemonToClient::Cut {
+            session_id: self.id.clone(),
+            len: at as u64,
+        });
+        // What is being typed is newer than the message; it stays.
+        if self.meta.draft.is_empty() {
+            self.meta.draft = text.clone();
+            self.send(DaemonToClient::Draft {
+                session_id: self.id.clone(),
+                text,
+                origin: String::new(),
+            });
+        }
+        self.save_meta();
+        self.set_state(SessionState::Idle);
+        Ok(())
     }
 
     /// Stores the fork `target`: this session's items with a line under
@@ -458,10 +538,16 @@ impl Session {
         if self.meta.title.is_empty() {
             self.meta.title = title_from(&text);
         }
+        let point = self.point();
         self.upsert(
             format!("user-{}", self.meta.seq + 1),
             ItemBody::User { text: text.clone() },
         );
+        if let Some(point) = point {
+            let ord = self.items.len() as u64 - 1;
+            self.shared.store.put_point(&self.id, ord, &point);
+            self.points.insert(ord, point);
+        }
         self.interrupted = false;
         self.tell_agent(AgentCmd::Prompt(text));
         self.set_state(SessionState::Running);

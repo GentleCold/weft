@@ -58,6 +58,15 @@ device.
   From there the two go their own ways: neither hears what the other is
   told. The fork works in the same directory, and in the same worktree if
   the session has one. Claude Code and Codex.
+- **Going back.** The arrow beside one of your messages (under the pointer,
+  or after a tap on the message) takes the session back to before it: that
+  message and everything after it leave the session and the CLI's
+  conversation, and its text returns to the message box. Files the agent
+  changed stay as they are. Claude Code and Codex.
+- **Your messages at the side.** Once a session holds two of your messages,
+  ticks run down the left edge of the conversation, one per message, the
+  one in view longer. A tick under the pointer shows its message and how
+  the answer starts; a click goes there.
 - **Side by side.** "向右分屏" (split right) in the same menu opens a pane
   beside the session; the next session you pick in the list fills it.
   Ctrl+click (⌘+click) on a session opens it in a pane of its own. The
@@ -147,7 +156,7 @@ Download the server binaries and the app from the
    ```
 
    The hub listens on port 7717. `weft-hub token` prints the token that
-   daemons and clients join with.
+   daemons join with.
 
 2. **Daemon.** On every machine that should run agents:
 
@@ -159,7 +168,19 @@ Download the server binaries and the app from the
    (`claude`, `codex`, `agy`). It remembers the hub and the token, so later
    runs are just `weftd`.
 
-3. **App.** Open it, enter the hub address and the token.
+3. **App.** On the hub's machine:
+
+   ```
+   weft-hub pair
+   ```
+
+   It prints a pairing code, as text and as a QR code. Open the app and
+   type the code, or scan it with the phone app. The code says where the
+   hub is and lets one device in, once, within ten minutes. `weft-hub pair`
+   picks the address this machine is reached at on its network; when other
+   devices know it by another one (a Tailscale name, say), pass
+   `--address <host[:port]>`. A paired device makes the code for the next
+   one: Settings → "添加设备" (add a device).
 
 4. **Provider.** In settings, enter the address and key of your model
    provider. Every CLI is pointed at it, and the hub reads its model list
@@ -196,6 +217,9 @@ Connections are plain `ws://`, guarded by the one shared token. Run Weft only
 inside a network you trust, such as a Tailscale tailnet or a home LAN. Do not
 expose ports 7717 and 7718 to the internet.
 
+A pairing code hands the token to the device that redeems it. Until it is
+used or runs out, keep the code and its QR code to yourself.
+
 The token is stored unencrypted in the app's local storage and in the
 daemon's `daemon.json` (readable by its owner only). The hub's database holds
 the provider key and the push address. The relay and end-to-end encryption
@@ -210,13 +234,18 @@ network for the push service. Nothing else of a session does.
 - A daemon restart ends the turn that was running. The session itself
   survives: its items are stored, and the next prompt resumes the CLI's own
   session.
-- Antigravity (ACP) has no questions, no side questions and no forks, and is
-  not told how to hand over files.
+- Antigravity (ACP) has no questions, no side questions, no forks and no
+  going back, and is not told how to hand over files.
 - A session cannot be forked in the middle of a turn, or while its machine
   is offline. A fork of a session whose turns all ran on an earlier version
   copies the CLI's conversation as it stands when the fork gets its first
   message.
-- Panes share the width equally and cannot be resized. A phone shows one.
+- Going back does not undo what the agent did to files. A session cannot go
+  back in the middle of a turn, nor to before a message sent on an earlier
+  version, which kept no record of where the conversation stood.
+- Only the phone app scans a QR code; a desktop takes the code as text.
+- Panes share the width equally and cannot be resized. A phone shows one,
+  and no ticks at the side.
 - You cannot attach images or files to a message yet.
 - Deleting a session while its machine's daemon is not running leaves the
   session's worktree on disk.

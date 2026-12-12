@@ -18,8 +18,15 @@ import { Icon } from "./ui";
 type Body<K extends ItemBody["kind"]> = Extract<ItemBody, { kind: K }>;
 
 /** One item. `folded` says the item is a step of a run that reads as one
- *  line: `"in"` shows it under that line, `"away"` keeps it out of sight. */
-export function ItemView(props: { item: ViewItem; sessionId: string; folded?: "in" | "away" }): JSX.Element {
+ *  line: `"in"` shows it under that line, `"away"` keeps it out of sight.
+ *  `onRewind` is there for a message of the user that the session can go
+ *  back to before. */
+export function ItemView(props: {
+  item: ViewItem;
+  sessionId: string;
+  folded?: "in" | "away";
+  onRewind?: () => void;
+}): JSX.Element {
   /** The body when it is of `kind`, for a `Match` to narrow on. */
   const as = <K extends ItemBody["kind"]>(kind: K) =>
     props.item.body.kind === kind ? (props.item.body as Body<K>) : undefined;
@@ -27,10 +34,11 @@ export function ItemView(props: { item: ViewItem; sessionId: string; folded?: "i
     <div
       class={{ item: true, fresh: props.item.fresh, nested: !!props.folded }}
       data-kind={props.item.body.kind}
+      data-id={props.item.id}
       hidden={props.folded === "away"}
     >
       <Switch>
-        <Match when={as("user")}>{(body) => <div class="user">{body().text}</div>}</Match>
+        <Match when={as("user")}>{(body) => <UserMessage text={body().text} onRewind={props.onRewind} />}</Match>
         <Match when={as("agent")}>
           {(body) => <Markdown text={body().text} final={body().done} sessionId={props.sessionId} />}
         </Match>
@@ -49,13 +57,48 @@ export function ItemView(props: { item: ViewItem; sessionId: string; folded?: "i
         </Match>
         <Match when={as("notice")}>
           {(body) => (
-            <p class="notice" data-level={body().level}>
-              {t.item.notices[body().text] ?? body().text}
-            </p>
+            <Show
+              when={body().text !== "forked"}
+              fallback={
+                // Where a fork left its source: a mark, not a sentence.
+                <p class="fork-mark" role="separator" title={t.item.forkPoint} aria-label={t.item.forkPoint}>
+                  <Icon name="fork" />
+                </p>
+              }
+            >
+              <p class="notice" data-level={body().level}>
+                {t.item.notices[body().text] ?? body().text}
+              </p>
+            </Show>
           )}
         </Match>
       </Switch>
     </div>
+  );
+}
+
+/** What the user said. With `onRewind`, a button beside it goes back to
+ *  before it; the button shows under the pointer, or once a finger has
+ *  tapped the message. */
+function UserMessage(props: { text: string; onRewind?: () => void }): JSX.Element {
+  const [tapped, setTapped] = createSignal(false);
+  return (
+    <>
+      <Show when={props.onRewind}>
+        <button
+          type="button"
+          class={{ "item-act": true, on: tapped() }}
+          title={t.chat.rewindHere}
+          aria-label={t.chat.rewindHere}
+          onClick={() => props.onRewind?.()}
+        >
+          <Icon name="rewind" />
+        </button>
+      </Show>
+      <div class="user" onPointerUp={(event) => event.pointerType !== "mouse" && setTapped((was) => !was)}>
+        {props.text}
+      </div>
+    </>
   );
 }
 
@@ -210,6 +253,8 @@ function Plan(props: { body: Body<"plan"> }): JSX.Element {
   );
 }
 
+/** A request for leave. Open, it is a card: what is asked, the command or
+ *  the change in question, the answers. Answered, it is one quiet line. */
 function Permission(props: { body: Body<"permission">; onChoose: (optionId: string) => void }): JSX.Element {
   const chosen = () => props.body.options.find((option) => option.id === props.body.chosen);
   // Options are named by what they do. When two do the same, the agent's
@@ -219,16 +264,24 @@ function Permission(props: { body: Body<"permission">; onChoose: (optionId: stri
       ? option.label
       : t.item.options[option.style];
   return (
-    <div class={{ permission: true, open: props.body.chosen === null }}>
-      <strong>{props.body.title}</strong>
-      <Show
-        when={props.body.chosen === null}
-        fallback={<span class="muted">{chosen() ? t.item.chosen(label(chosen()!)) : t.item.cancelled}</span>}
-      >
-        <Show when={props.body.detail}>
-          <pre class="code">{props.body.detail}</pre>
+    <Show
+      when={props.body.chosen === null}
+      fallback={
+        <div class="permission">
+          <strong>{props.body.title}</strong>
+          <span class="muted">{chosen() ? t.item.chosen(label(chosen()!)) : t.item.cancelled}</span>
+        </div>
+      }
+    >
+      <div class="ask">
+        <div class="ask-head">
+          <strong class="ask-text">{props.body.title}</strong>
+        </div>
+        {/* A title that states the command in full needs no second copy of it. */}
+        <Show when={props.body.detail && !props.body.title.includes(props.body.detail)}>
+          <pre class="code ask-detail">{props.body.detail}</pre>
         </Show>
-        <div class="permission-options">
+        <div class="ask-foot">
           <For each={props.body.options}>
             {(option) => (
               <button type="button" class="btn" data-style={option.style} onClick={() => props.onChoose(option.id)}>
@@ -237,13 +290,15 @@ function Permission(props: { body: Body<"permission">; onChoose: (optionId: stri
             )}
           </For>
         </div>
-      </Show>
-    </div>
+      </div>
+    </Show>
   );
 }
 
 /** Questions from the agent. Each takes one of the offered answers, several
- *  where the agent allows it, or the user's own words. */
+ *  where the agent allows it, or the user's own words. Open, they are one
+ *  card: per question a band that asks, then one answer a line. Answered,
+ *  they are quiet lines. */
 function Questions(props: { body: Body<"question">; onAnswer: (answers: string[]) => void }): JSX.Element {
   const count = untrack(() => props.body.questions.length);
   const [picked, setPicked] = createSignal<string[][]>(Array.from({ length: count }, () => []));
@@ -262,70 +317,82 @@ function Questions(props: { body: Body<"question">; onAnswer: (answers: string[]
     return [...picked()[at], own].filter(Boolean).join(", ");
   };
   const answers = () => props.body.questions.map((_, at) => answerTo(at));
+  const done = () => answers().filter(Boolean).length;
   return (
-    <div class={{ questions: true, open: props.body.answers === null }}>
-      <Show
-        when={props.body.answers === null}
-        fallback={
-          <Show when={props.body.answers?.length} fallback={<span class="muted">{t.item.skipped}</span>}>
-            <dl class="answers">
-              <For each={props.body.questions}>
-                {(question, at) => (
-                  <>
-                    <dt>{question.header || question.text}</dt>
-                    <dd>{props.body.answers?.[at()]}</dd>
-                  </>
-                )}
-              </For>
-            </dl>
-          </Show>
-        }
-      >
+    <Show
+      when={props.body.answers === null}
+      fallback={
+        <Show when={props.body.answers?.length} fallback={<p class="answers muted">{t.item.skipped}</p>}>
+          <div class="answers">
+            <For each={props.body.questions}>
+              {(question, at) => (
+                <p>
+                  <span class="muted">{question.header || question.text}</span>
+                  <strong>{props.body.answers?.[at()]}</strong>
+                </p>
+              )}
+            </For>
+          </div>
+        </Show>
+      }
+    >
+      <div class="ask">
         <For each={props.body.questions}>
           {(question, at) => (
-            <fieldset class="question">
-              <legend>
+            <div class="ask-question" role="group" aria-label={question.text}>
+              <div class="ask-head">
                 <Show when={question.header}>
                   <span class="chip">{question.header}</span>
                 </Show>
-                {question.text}
-              </legend>
-              <div class="choices">
-                <For each={question.options}>
-                  {(option) => (
+                <strong class="ask-text">{question.text}</strong>
+                <Show when={question.multi}>
+                  <span class="muted">{t.item.multi}</span>
+                </Show>
+              </div>
+              <For each={question.options}>
+                {(option) => {
+                  const on = () => picked()[at()].includes(option.label) && !(typed()[at()].trim() && !question.multi);
+                  return (
                     <button
                       type="button"
-                      class={{
-                        choice: true,
-                        on: picked()[at()].includes(option.label) && !(typed()[at()] && !question.multi),
-                      }}
+                      class={{ "ask-row": true, on: on() }}
+                      aria-pressed={on() ? "true" : "false"}
                       onClick={() => {
                         pick(at(), option.label, question.multi);
                         if (!question.multi) setTyped((all) => replace(all, at(), ""));
                       }}
                     >
-                      <strong>{option.label}</strong>
-                      <Show when={option.description}>
-                        <span class="muted">{option.description}</span>
-                      </Show>
+                      <AskMark multi={question.multi} />
+                      <span class="ask-label">
+                        <strong>{option.label}</strong>
+                        <Show when={option.description}>
+                          <span class="muted">{option.description}</span>
+                        </Show>
+                      </span>
                     </button>
-                  )}
-                </For>
-              </div>
-              <input
-                value={typed()[at()]}
-                placeholder={question.options.length > 0 ? t.item.other : t.item.yourAnswer}
-                onInput={(event) => setTyped((all) => replace(all, at(), event.currentTarget.value))}
-              />
-            </fieldset>
+                  );
+                }}
+              </For>
+              <label class={{ "ask-row": true, "ask-own": true, on: !!typed()[at()].trim() }}>
+                <Show when={question.options.length > 0}>
+                  <AskMark multi={question.multi} />
+                </Show>
+                <input
+                  value={typed()[at()]}
+                  placeholder={question.options.length > 0 ? t.item.other : t.item.yourAnswer}
+                  aria-label={question.options.length > 0 ? t.item.other : t.item.yourAnswer}
+                  onInput={(event) => setTyped((all) => replace(all, at(), event.currentTarget.value))}
+                />
+              </label>
+            </div>
           )}
         </For>
-        <div class="permission-options">
+        <div class="ask-foot">
           <button
             type="button"
             class="btn"
             data-style="allow"
-            disabled={!answers().every(Boolean)}
+            disabled={done() < count}
             onClick={() => props.onAnswer(answers())}
           >
             {t.item.submit}
@@ -333,8 +400,24 @@ function Questions(props: { body: Body<"question">; onAnswer: (answers: string[]
           <button type="button" class="btn" onClick={() => props.onAnswer([])}>
             {t.item.skip}
           </button>
+          <Show when={count > 1}>
+            <span class="grow" />
+            <span class="muted">{t.item.answered(done(), count)}</span>
+          </Show>
         </div>
+      </div>
+    </Show>
+  );
+}
+
+/** The box in front of an answer: a square that fills for the one answer, a
+ *  tick for each of several. */
+function AskMark(props: { multi: boolean }): JSX.Element {
+  return (
+    <span class={{ "ask-mark": true, multi: props.multi }}>
+      <Show when={props.multi}>
+        <Icon name="check" />
       </Show>
-    </div>
+    </span>
   );
 }

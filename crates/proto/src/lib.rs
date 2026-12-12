@@ -11,7 +11,7 @@ use ts_rs::TS;
 
 /// Bumped on every incompatible wire change. Nodes exchange it in `Hello` and
 /// refuse to talk when it differs.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub const DEFAULT_HUB_PORT: u16 = 7717;
 pub const DEFAULT_DAEMON_PORT: u16 = 7718;
@@ -177,6 +177,22 @@ pub enum ClientToHub {
         protocol: u32,
         token: String,
     },
+    /// The first frame of a device that is not paired yet, in place of
+    /// `Hello`: `code` is the secret a pairing code carries. Answered with
+    /// `Paired` or `Rejected`; the connection closes after either.
+    Pair {
+        protocol: u32,
+        code: String,
+    },
+    /// Asks for a pairing code that lets one more device join. `host` and
+    /// `port` are where this device reaches the hub; the code carries them
+    /// to the next one. Answered with `PairingCode` carrying the same
+    /// `request_id`.
+    NewPairing {
+        request_id: String,
+        host: String,
+        port: u16,
+    },
     SaveBot {
         bot: BotInput,
     },
@@ -250,6 +266,10 @@ pub enum HubToClient {
     Rejected {
         reason: String,
     },
+    /// The answer to `Pair`: the token to say `Hello` with from now on.
+    Paired {
+        token: String,
+    },
     /// Full state, sent once after `Welcome`. Changes follow as they happen.
     Snapshot {
         machines: Vec<Machine>,
@@ -292,6 +312,16 @@ pub enum HubToClient {
     },
     PushTested {
         request_id: String,
+        error: Option<String>,
+    },
+    /// A code that pairs one more device, once, within `seconds`. `qr` is
+    /// the same code as a QR code: one string per row, `1` for a dark
+    /// module. `error` says why there is no code.
+    PairingCode {
+        request_id: String,
+        code: String,
+        qr: Vec<String>,
+        seconds: u32,
         error: Option<String>,
     },
     /// One of `session_id` and `error` is set.
@@ -741,6 +771,15 @@ pub enum ClientToDaemon {
     DismissSide {
         session_id: String,
     },
+    /// Goes back to before the user's message `item_id`: that message and
+    /// everything after it leave the session and the CLI's conversation,
+    /// and its text returns to the message box when the box is empty.
+    /// Files the agent changed since stay as they are. Refused in the
+    /// middle of a turn; the refusal comes as an `Error`.
+    Rewind {
+        session_id: String,
+        item_id: String,
+    },
     /// Answered with `Response` carrying the same `request_id`.
     Request {
         request_id: String,
@@ -769,6 +808,16 @@ pub enum DaemonToClient {
         queue: Vec<Queued>,
         draft: String,
         side: Option<SideNote>,
+        /// How many items the session has. A client that holds more drops
+        /// the rest: the session was rewound while it was away.
+        #[ts(type = "number")]
+        len: u64,
+    },
+    /// The session was rewound: the items from position `len` on are gone.
+    Cut {
+        session_id: String,
+        #[ts(type = "number")]
+        len: u64,
     },
     /// The session's side question changed: asked, answered or dismissed.
     Side {

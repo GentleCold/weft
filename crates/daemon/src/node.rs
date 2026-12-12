@@ -145,6 +145,15 @@ impl Node {
         .await?
     }
 
+    /// Goes back to before one of the user's messages; see `Cmd::Rewind`.
+    pub async fn rewind(&self, id: &str, item_id: &str) -> Result<(), String> {
+        self.ask(id, |reply| Cmd::Rewind {
+            item_id: item_id.to_string(),
+            reply,
+        })
+        .await?
+    }
+
     /// Answers a client's query about a session's machine, from the session's
     /// working directory.
     pub async fn query(&self, id: &str, query: Query) -> Reply {

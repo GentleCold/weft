@@ -24,6 +24,7 @@ const ICONS = {
   bolt: "M11 3L5 11h4l-1 6 6-8h-4z",
   branch: "M6 7v6M14 7v1.5c0 2.5-8 1-8 4.5M4.5 3.5h3v3h-3zM12.5 3.5h3v3h-3zM4.5 13.5h3v3h-3z",
   fork: "M10 17v-6M10 11L5 7V3M10 11l5-4V3",
+  rewind: "M8 16h4a4 4 0 0 0 0-8H4M7.5 4.5L4 8l3.5 3.5",
   more: "M3.5 9.5h1v1h-1zM9.5 9.5h1v1h-1zM15.5 9.5h1v1h-1z",
 } as const;
 
@@ -228,6 +229,27 @@ export function Confirm(props: { text: string; action: string; onSettle: (yes: b
         </Button>
       </footer>
     </Dialog>
+  );
+}
+
+/** A QR code from its rows: one string per row, `1` for a dark module. */
+export function QrCode(props: { rows: string[]; label: string }): JSX.Element {
+  const dark = () =>
+    props.rows
+      .map((row, y) => [...row].map((module, x) => (module === "1" ? `M${x} ${y}h1v1h-1z` : "")).join(""))
+      .join("");
+  // Four modules of white around the code, as a reader expects.
+  const side = () => props.rows.length + 8;
+  return (
+    <svg
+      class="qr"
+      viewBox={`-4 -4 ${side()} ${side()}`}
+      shape-rendering="crispEdges"
+      role="img"
+      aria-label={props.label}
+    >
+      <path d={dark()} />
+    </svg>
   );
 }
 

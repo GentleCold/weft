@@ -145,6 +145,18 @@ export async function testPush(): Promise<void> {
   if (reply.error) throw new Error(reply.error);
 }
 
+/** A code that lets one more device join this hub, and the QR code that
+ *  says the same, one string of 0 and 1 per row. Rejects with the reason
+ *  there is none. */
+export async function newPairing(): Promise<{ code: string; qr: string[]; seconds: number }> {
+  const at = hub.pairing?.hub;
+  if (!at) throw new Error("not paired");
+  const reply = await request((request_id) => ({ type: "new_pairing", request_id, host: at.host, port: at.port }));
+  if (reply.type !== "pairing_code") throw new Error("unexpected reply");
+  if (reply.error) throw new Error(reply.error);
+  return reply;
+}
+
 /** The models the provider lists. Rejects with the hub's error text. */
 export async function listModels(): Promise<string[]> {
   const reply = await request((request_id) => ({ type: "list_models", request_id }));

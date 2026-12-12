@@ -152,6 +152,16 @@ export function prompt(sessionId: string, text: string): boolean {
   return send(sessionId, { type: "prompt", session_id: sessionId, text });
 }
 
+/** Goes back to before the user's message `itemId`: that message and all
+ *  after it leave the session, and the agent no longer knows of them. The
+ *  daemon says so when it cannot. False when it cannot be reached right now. */
+export function rewind(sessionId: string, itemId: string): boolean {
+  setContent((draft) => {
+    draft.views[sessionId].error = "";
+  });
+  return send(sessionId, { type: "rewind", session_id: sessionId, item_id: itemId });
+}
+
 export function interrupt(sessionId: string): void {
   send(sessionId, { type: "interrupt", session_id: sessionId });
 }
@@ -297,7 +307,12 @@ function receive(message: DaemonToClient): void {
     case "upsert":
       if (!place(sessionId, held, [message.item], true)) resync(sessionId, held);
       break;
+    case "cut":
+      cut(sessionId, held, message.len);
+      break;
     case "opened":
+      // The session was rewound while this device was away.
+      cut(sessionId, held, message.len);
       if (!place(sessionId, held, message.items, false)) resync(sessionId, held);
       setStatus(sessionId, message.state, message.usage);
       setQueue(sessionId, message.queue);
@@ -355,11 +370,17 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): b
     for (const item of items) {
       if (item.ord < shown.length) {
         const current = shown[item.ord];
-        current.seq = item.seq;
-        // Same kind: write only the fields that changed, so only what shows
-        // them is redrawn.
-        if (current.body.kind === item.body.kind) reconcile(item.body, null)(current.body);
-        else current.body = item.body;
+        if (current.id !== item.id) {
+          // Another item took this place after the session was rewound.
+          held.ords.delete(current.id);
+          shown[item.ord] = { ...item, fresh };
+        } else {
+          current.seq = item.seq;
+          // Same kind: write only the fields that changed, so only what
+          // shows them is redrawn.
+          if (current.body.kind === item.body.kind) reconcile(item.body, null)(current.body);
+          else current.body = item.body;
+        }
       } else if (item.ord === shown.length) {
         shown.push({ ...item, fresh });
       } else {
@@ -371,6 +392,16 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): b
     }
   });
   return complete;
+}
+
+/** Drops the items from position `len` on: the session went back to before them. */
+function cut(sessionId: string, held: Track, len: number): void {
+  flush(sessionId, held);
+  for (const [id, ord] of held.ords) if (ord >= len) held.ords.delete(id);
+  setContent((draft) => {
+    const shown = draft.views[sessionId].items;
+    if (shown.length > len) shown.splice(len);
+  });
 }
 
 /** The view and the daemon disagree: load the session again from the start. */

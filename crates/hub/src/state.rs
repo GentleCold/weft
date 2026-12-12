@@ -14,6 +14,7 @@ use weft_proto::{
 };
 
 use crate::models;
+use crate::pairing;
 use crate::push::{self, Notice};
 use crate::store::{Store, BOTS, MACHINES, SESSIONS, SETTINGS};
 
@@ -132,6 +133,39 @@ impl Hub {
         &self.token
     }
 
+    /// Uses up a pairing code. True when its secret was good.
+    pub async fn redeem_pairing(&self, secret: String) -> bool {
+        let store = self.store.clone();
+        let redeemed = tokio::task::spawn_blocking(move || pairing::redeem(&store, &secret));
+        matches!(redeemed.await, Ok(Ok(true)))
+    }
+
+    /// Makes a pairing code for the hub as devices reach it at `host:port`
+    /// and answers `reply` with it.
+    fn new_pairing(&self, request_id: String, host: String, port: u16, reply: Reply) {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let made = pairing::create(&store, &host, port)
+                .and_then(|code| Ok((pairing::qr_rows(&code)?, code)));
+            let _ = reply.send(match made {
+                Ok((qr, code)) => HubToClient::PairingCode {
+                    request_id,
+                    code,
+                    qr,
+                    seconds: pairing::LIFETIME,
+                    error: None,
+                },
+                Err(err) => HubToClient::PairingCode {
+                    request_id,
+                    code: String::new(),
+                    qr: Vec::new(),
+                    seconds: 0,
+                    error: Some(format!("{err:#}")),
+                },
+            });
+        });
+    }
+
     /// Returns the full state and a receiver for every change after it.
     pub fn subscribe(&self) -> (HubToClient, broadcast::Receiver<Arc<HubToClient>>) {
         let inner = self.inner.lock().unwrap();
@@ -175,7 +209,15 @@ impl Hub {
 
     pub fn handle_client(self: &Arc<Self>, client: u64, msg: ClientToHub, reply: &Reply) {
         let result = match msg {
-            ClientToHub::Hello { .. } => Ok(()),
+            ClientToHub::Hello { .. } | ClientToHub::Pair { .. } => Ok(()),
+            ClientToHub::NewPairing {
+                request_id,
+                host,
+                port,
+            } => {
+                self.new_pairing(request_id, host, port, reply.clone());
+                Ok(())
+            }
             ClientToHub::Presence { present } => {
                 if let Some(client) = self.inner.lock().unwrap().clients.get_mut(&client) {
                     client.present_until = present.then(|| Instant::now() + PRESENCE_LEASE);
