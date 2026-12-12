@@ -865,9 +865,5 @@ fn title_from(prompt: &str) -> String {
         .find(|line| !line.trim().is_empty())
         .unwrap_or("")
         .trim();
-    let mut title: String = line.chars().take(48).collect();
-    if line.chars().count() > 48 {
-        title.push('…');
-    }
-    title
+    agent::clip(line, 48)
 }

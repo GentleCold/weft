@@ -58,10 +58,8 @@ pub fn is_address(url: &str) -> bool {
 /// Posts `notice` to the push address. The error never names the address:
 /// with ntfy the topic in it is the only secret.
 pub async fn post(url: &str, notice: &Notice) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|err| err.to_string())?;
+    let client =
+        weft_common::http_client(Duration::from_secs(15)).map_err(|err| err.to_string())?;
     // RFC 2047, so a title in any script survives an HTTP header.
     let title = base64::engine::general_purpose::STANDARD.encode(&notice.title);
     let response = client

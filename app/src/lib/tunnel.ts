@@ -6,6 +6,7 @@
 
 import { sha256 } from "@noble/hashes/sha2.js";
 
+import { fromBase64, hex, toBase64, utf8 } from "./bytes";
 import { type Lock, startHandshake, tunnelKey } from "./noise";
 import { openSocket, type Socket, type SocketEvents } from "./socket";
 
@@ -33,7 +34,6 @@ const PIECE = 60_000;
 const HANDSHAKE_LIMIT = 10_000;
 /** A text frame put together from pieces may grow to this. */
 const FRAME_MAX = 64 << 20;
-const utf8 = new TextEncoder();
 
 /** The room of the hub with this token: the start of the hash of the key
  *  its nodes show the relay to listen there. */
@@ -45,10 +45,6 @@ export function roomOf(token: string): string {
  *  relay but one on a developer's machine starts with. */
 export function bareRelay(url: string): string {
   return url.replace(/^wss:\/\//, "");
-}
-
-export function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /** Resolves once the other end has shown it holds the secret; rejects when
@@ -121,16 +117,4 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
       onClose: fail,
     }).then((opened) => (socket = opened), fail);
   });
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  }
-  return btoa(binary);
-}
-
-function fromBase64(text: string): Uint8Array {
-  return Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0));
 }

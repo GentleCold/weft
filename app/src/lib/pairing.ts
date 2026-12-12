@@ -3,8 +3,9 @@
 // says how.
 
 import { PROTOCOL_VERSION } from "../proto";
+import { hex } from "./bytes";
 import type { Socket } from "./socket";
-import { hex, HUB_NODE, openTunnel } from "./tunnel";
+import { HUB_NODE, openTunnel } from "./tunnel";
 
 export interface PairingCode {
   /** The relay the hub listens in: `wss://host`. */

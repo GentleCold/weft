@@ -3,23 +3,22 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::Response;
-use axum::routing::{any, get};
+use axum::routing::any;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use weft_common::serve::{frame, hello};
 use weft_common::VERSION;
 use weft_proto::{ClientToDaemon, DaemonToClient};
 
 use crate::node::Node;
+use crate::session::Cmd;
 
-/// A client gets this long to say hello.
-const HELLO_LIMIT: Duration = Duration::from_secs(10);
 /// Messages waiting for a slow client. When it is full the session
 /// subscription falls behind and catches up with one `Opened`, so a slow
 /// client costs bounded memory.
@@ -31,10 +30,7 @@ pub struct Server {
 }
 
 pub fn router(server: Arc<Server>) -> Router {
-    Router::new()
-        .route("/ws", any(upgrade))
-        .route("/health", get(|| async { "ok" }))
-        .with_state(server)
+    Router::new().route("/ws", any(upgrade)).with_state(server)
 }
 
 async fn upgrade(ws: WebSocketUpgrade, State(server): State<Arc<Server>>) -> Response {
@@ -46,9 +42,8 @@ async fn upgrade(ws: WebSocketUpgrade, State(server): State<Arc<Server>>) -> Res
 }
 
 async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()> {
-    let first = match tokio::time::timeout(HELLO_LIMIT, socket.recv()).await {
-        Ok(Some(Ok(Message::Text(text)))) => text,
-        _ => return Ok(()),
+    let Some(first) = hello(&mut socket).await else {
+        return Ok(());
     };
     let reason = match serde_json::from_str::<ClientToDaemon>(&first) {
         Ok(ClientToDaemon::Hello { protocol, token }) => {
@@ -70,7 +65,7 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     let (out, mut outbox) = mpsc::channel::<Arc<DaemonToClient>>(OUTBOX);
     let writer = tokio::spawn(async move {
         while let Some(message) = outbox.recv().await {
-            let Ok(message) = frame(&message) else {
+            let Ok(message) = frame(&*message) else {
                 continue;
             };
             if sink.send(message).await.is_err() {
@@ -86,12 +81,13 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             Message::Close(_) => break,
             _ => continue,
         };
+        let node = &server.node;
         let reply = match serde_json::from_str::<ClientToDaemon>(&text) {
             Ok(ClientToDaemon::Hello { .. }) => None,
             Ok(ClientToDaemon::Ping) => Some(DaemonToClient::Pong),
             Ok(ClientToDaemon::Open { session_id, after }) => {
                 let task = tokio::spawn(forward(
-                    server.node.clone(),
+                    node.clone(),
                     session_id.clone(),
                     after,
                     out.clone(),
@@ -107,84 +103,43 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 }
                 None
             }
-            Ok(ClientToDaemon::Prompt { session_id, text }) => server
-                .node
-                .prompt(&session_id, &text)
-                .await
-                .err()
-                .map(|text| DaemonToClient::Error {
-                    session_id: Some(session_id),
-                    text,
-                }),
-            Ok(ClientToDaemon::Interrupt { session_id }) => {
-                server.node.interrupt(&session_id);
-                None
-            }
-            Ok(ClientToDaemon::Permission {
-                session_id,
-                item_id,
-                option_id,
-            }) => {
-                server.node.permission(&session_id, item_id, option_id);
-                None
-            }
-            Ok(ClientToDaemon::Answer {
-                session_id,
-                item_id,
-                answers,
-            }) => {
-                server.node.answer(&session_id, item_id, answers);
-                None
-            }
-            Ok(ClientToDaemon::Unqueue { session_id, id }) => {
-                server.node.unqueue(&session_id, id);
-                None
-            }
-            Ok(ClientToDaemon::SendNow { session_id, id }) => {
-                server.node.send_now(&session_id, id);
-                None
-            }
-            Ok(ClientToDaemon::Draft {
-                session_id,
-                text,
-                origin,
-            }) => {
-                server.node.draft(&session_id, text, origin);
-                None
-            }
-            Ok(ClientToDaemon::Side { session_id, text }) => {
-                server.node.side(&session_id, text);
-                None
-            }
-            Ok(ClientToDaemon::DismissSide { session_id }) => {
-                server.node.dismiss_side(&session_id);
-                None
+            Ok(ClientToDaemon::Prompt { session_id, text }) => {
+                let started = node.prompt(&session_id, &text).await;
+                failure(session_id, started)
             }
             Ok(ClientToDaemon::Rewind {
                 session_id,
                 item_id,
-            }) => server
-                .node
-                .rewind(&session_id, &item_id)
-                .await
-                .err()
-                .map(|text| DaemonToClient::Error {
-                    session_id: Some(session_id),
-                    text,
-                }),
+            }) => {
+                let went_back = node.rewind(&session_id, &item_id).await;
+                failure(session_id, went_back)
+            }
             Ok(ClientToDaemon::Request {
                 request_id,
                 session_id,
                 query,
             }) => {
                 // A query may take a while; the connection keeps serving.
-                let (node, out) = (server.node.clone(), out.clone());
+                let (node, out) = (node.clone(), out.clone());
                 tokio::spawn(async move {
                     let reply = node.query(&session_id, query).await;
                     let _ = out
                         .send(Arc::new(DaemonToClient::Response { request_id, reply }))
                         .await;
                 });
+                None
+            }
+            // The queue outlives the session's task, so the task is started
+            // when it is not running.
+            Ok(ClientToDaemon::SendNow { session_id, id }) => {
+                node.wake(&session_id, Cmd::SendNow { id });
+                None
+            }
+            // The rest only matters to a session whose task is running.
+            Ok(other) => {
+                if let Some((session_id, cmd)) = command(other) {
+                    node.tell(&session_id, cmd);
+                }
                 None
             }
             Err(err) => Some(DaemonToClient::Error {
@@ -260,6 +215,45 @@ async fn forward(
     }
 }
 
-fn frame(message: &DaemonToClient) -> anyhow::Result<Message> {
-    Ok(Message::Text(serde_json::to_string(message)?.into()))
+/// The session and the command for its task that a client's message stands
+/// for, when the message is nothing more than that command.
+fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
+    use ClientToDaemon as Msg;
+    Some(match message {
+        Msg::Interrupt { session_id } => (session_id, Cmd::Interrupt),
+        Msg::Permission {
+            session_id,
+            item_id,
+            option_id,
+        } => (session_id, Cmd::Permission { item_id, option_id }),
+        Msg::Answer {
+            session_id,
+            item_id,
+            answers,
+        } => (session_id, Cmd::Answer { item_id, answers }),
+        Msg::Unqueue { session_id, id } => (session_id, Cmd::Unqueue { id }),
+        Msg::Draft {
+            session_id,
+            text,
+            origin,
+        } => (session_id, Cmd::Draft { text, origin }),
+        Msg::Side { session_id, text } => (session_id, Cmd::Side { text }),
+        Msg::DismissSide { session_id } => (session_id, Cmd::DismissSide),
+        Msg::Hello { .. }
+        | Msg::Ping
+        | Msg::Open { .. }
+        | Msg::Close { .. }
+        | Msg::Prompt { .. }
+        | Msg::Rewind { .. }
+        | Msg::Request { .. }
+        | Msg::SendNow { .. } => return None,
+    })
+}
+
+/// What a client hears when a command for session `session_id` failed.
+fn failure(session_id: String, done: Result<(), String>) -> Option<DaemonToClient> {
+    done.err().map(|text| DaemonToClient::Error {
+        session_id: Some(session_id),
+        text,
+    })
 }

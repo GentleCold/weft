@@ -3,6 +3,8 @@
 // each platform's WebView allows; in a browser, during development, it is
 // the page's own.
 
+import { inTauri } from "./device";
+
 export interface Socket {
   send(text: string): void;
   close(): void;
@@ -13,8 +15,6 @@ export interface SocketEvents {
   /** Called once, when the connection ends for any reason but `close()`. */
   onClose(): void;
 }
-
-export const inTauri = "__TAURI_INTERNALS__" in window;
 
 /** Resolves once the connection is open; rejects when it cannot be opened. */
 export function openSocket(url: string, events: SocketEvents): Promise<Socket> {

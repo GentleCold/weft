@@ -1,0 +1,38 @@
+/* The viewer: one file, opened from a message or the panel. */
+
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -6px 0 10px;
+  font-size: 13px;
+}
+.viewer-bar code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.viewer-image {
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  border: var(--line);
+  background:
+    repeating-conic-gradient(var(--tint) 0% 25%, var(--paper) 0% 50%) 0 0 / 20px 20px;
+}
+.viewer-image img {
+  max-width: 100%;
+}
+.viewer-code {
+  margin: 0;
+  padding: 10px 14px;
+  border: var(--line);
+  background: var(--paper);
+  overflow-x: auto;
+  font: 500 12.5px/1.6 var(--mono);
+}
+.viewer-prose {
+  padding: 4px 2px;
+}
+.hint.problem {
+  color: var(--red-t);
+}

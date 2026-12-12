@@ -124,26 +124,13 @@ async fn main() -> anyhow::Result<()> {
     };
     tokio::spawn(hub_link::run(identity, node.clone(), status_rx));
 
-    let app = server::router(Arc::new(server::Server {
+    let router = server::router(Arc::new(server::Server {
         node,
         token: saved.token,
     }));
-    let listener = tokio::net::TcpListener::bind(args.listen)
-        .await
-        .with_context(|| format!("cannot listen on {}", args.listen))?;
-    tracing::info!("weftd {VERSION} listening in the relay at {}", saved.relay);
-    tokio::spawn(relay::listen(
-        meeting,
-        saved.machine_id.clone(),
-        relay::local_url(listener.local_addr()?),
-        move || vec![key],
-    ));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
-    Ok(())
+    tracing::info!("weftd {VERSION}");
+    let keys = move || vec![key];
+    weft_common::serve::serve(args.listen, router, meeting, saved.machine_id, keys).await
 }
 
 /// Writes `daemon.json`, readable by its owner only: it holds the token.

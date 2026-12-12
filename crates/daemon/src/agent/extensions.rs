@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 use weft_proto::{Cli, Extension, ExtensionKind, Reply};
 
-use super::{codex, Launch};
+use super::{clip, codex, Launch};
 
 /// A CLI gets this long to list or switch its extensions.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -75,7 +75,7 @@ async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
             id: format!("plugin:{id}"),
             kind: ExtensionKind::Plugin,
             name: name.to_string(),
-            description: clip(manifest["description"].as_str().unwrap_or("")),
+            description: describe(manifest["description"].as_str().unwrap_or("")),
             source: market.to_string(),
             enabled,
             switchable: true,
@@ -111,7 +111,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 id: format!("plugin:{}", text(&plugin["id"])),
                 kind: ExtensionKind::Plugin,
                 name: text(&plugin["name"]),
-                description: clip(&text(&plugin["interface"]["shortDescription"])),
+                description: describe(&text(&plugin["interface"]["shortDescription"])),
                 source: text(&market["name"]),
                 enabled: plugin["enabled"] == true,
                 switchable: false,
@@ -128,7 +128,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 id: format!("skill:{}", text(&skill["path"])),
                 kind: ExtensionKind::Skill,
                 name: text(&skill["name"]),
-                description: clip(&text(&skill["description"])),
+                description: describe(&text(&skill["description"])),
                 source,
                 enabled: skill["enabled"] == true,
                 switchable: true,
@@ -150,7 +150,7 @@ async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
                 id: format!("plugin:{name}"),
                 kind: ExtensionKind::Plugin,
                 name: name.to_string(),
-                description: clip(plugin["description"].as_str().unwrap_or("")),
+                description: describe(plugin["description"].as_str().unwrap_or("")),
                 source: plugin["marketplace"].as_str().unwrap_or("").to_string(),
                 enabled: plugin["enabled"].as_bool().unwrap_or(true),
                 switchable: true,
@@ -206,7 +206,7 @@ async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
             id: format!("skill:{}", entry.path().display()),
             kind: ExtensionKind::Skill,
             name: front_matter(&header, "name").unwrap_or(folder),
-            description: clip(&front_matter(&header, "description").unwrap_or_default()),
+            description: describe(&front_matter(&header, "description").unwrap_or_default()),
             source: source.to_string(),
             enabled,
             switchable: false,
@@ -243,11 +243,7 @@ fn front_matter(text: &str, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-fn clip(text: &str) -> String {
-    if text.chars().count() <= DESCRIPTION_CHARS {
-        return text.to_string();
-    }
-    let mut clipped: String = text.chars().take(DESCRIPTION_CHARS).collect();
-    clipped.push('…');
-    clipped
+/// A description as the panel shows it: its beginning.
+fn describe(text: &str) -> String {
+    clip(text, DESCRIPTION_CHARS)
 }

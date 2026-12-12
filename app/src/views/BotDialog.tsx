@@ -3,8 +3,8 @@
 import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import type { Bot, Cli, PermissionMode } from "../proto";
 import { byId } from "../lib/list";
+import type { Bot, Cli, PermissionMode } from "../proto";
 import { deleteBot, hub, listModels, saveBot } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";

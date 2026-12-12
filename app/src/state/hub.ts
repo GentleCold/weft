@@ -4,15 +4,17 @@
 
 import { createStore } from "solid-js";
 
+import { phone } from "../lib/device";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { byId, removeById, upsertById } from "../lib/list";
-import { dismiss, notify, phone } from "../lib/notify";
+import { dismiss, notify } from "../lib/notify";
 import { createRequests } from "../lib/requests";
 import { HUB_NODE, type Meeting, roomOf } from "../lib/tunnel";
 import type { Bot, BotInput, ClientToHub, HubToClient, Machine, ProviderView, Session } from "../proto";
 import { loadPairing, savePairing, type Pairing } from "./pairing";
+import { atDevice, onPresence } from "./presence";
 import { closeAll, forget, type Target } from "./sessions";
-import { atDevice, closePane, looking, onPresence, select } from "./ui";
+import { closePane, looking, select } from "./ui";
 
 interface HubState {
   /** Null until this device has been paired with a hub. */
@@ -96,30 +98,21 @@ export function deleteBot(id: string): void {
 /** Creates a session in the bot's directory, or in `cwd`; with `worktree`,
  *  in a new git worktree on that branch. Resolves with the id of the new
  *  session; rejects with the reason there is none. */
-export async function createSession(
-  botId: string,
-  where: { cwd?: string; worktree?: string | null } = {},
-): Promise<string> {
-  const reply = await request((request_id) => ({
+export function createSession(botId: string, where: { cwd?: string; worktree?: string | null } = {}): Promise<string> {
+  return sessionFrom((request_id) => ({
     type: "create_session",
     request_id,
     bot_id: botId,
     cwd: where.cwd || null,
     worktree: where.worktree ?? null,
   }));
-  if (reply.type !== "session_created") throw new Error("unexpected reply");
-  if (!reply.session_id) throw new Error(reply.error ?? "no session was created");
-  return reply.session_id;
 }
 
 /** Forks a session: a new one of the same bot that begins with a copy of
  *  the conversation as it stands. Resolves with the id of the fork; rejects
  *  with the reason there is none. */
-export async function forkSession(id: string): Promise<string> {
-  const reply = await request((request_id) => ({ type: "fork_session", request_id, id }));
-  if (reply.type !== "session_created") throw new Error("unexpected reply");
-  if (!reply.session_id) throw new Error(reply.error ?? "no session was created");
-  return reply.session_id;
+export function forkSession(id: string): Promise<string> {
+  return sessionFrom((request_id) => ({ type: "fork_session", request_id, id }));
 }
 
 export function renameSession(id: string, title: string): void {
@@ -146,8 +139,7 @@ export function setPush(url: string): void {
 
 /** Posts a test notice to the push address. Rejects with what went wrong. */
 export async function testPush(): Promise<void> {
-  const reply = await request((request_id) => ({ type: "test_push", request_id }));
-  if (reply.type !== "push_tested") throw new Error("unexpected reply");
+  const reply = await request((request_id) => ({ type: "test_push", request_id }), "push_tested");
   if (reply.error) throw new Error(reply.error);
 }
 
@@ -155,16 +147,14 @@ export async function testPush(): Promise<void> {
  *  says the same, one string of 0 and 1 per row. Rejects with the reason
  *  there is none. */
 export async function newPairing(): Promise<{ code: string; qr: string[]; seconds: number }> {
-  const reply = await request((request_id) => ({ type: "new_pairing", request_id }));
-  if (reply.type !== "pairing_code") throw new Error("unexpected reply");
+  const reply = await request((request_id) => ({ type: "new_pairing", request_id }), "pairing_code");
   if (reply.error) throw new Error(reply.error);
   return reply;
 }
 
 /** The models the provider lists. Rejects with the hub's error text. */
 export async function listModels(): Promise<string[]> {
-  const reply = await request((request_id) => ({ type: "list_models", request_id }));
-  if (reply.type !== "models") throw new Error("unexpected reply");
+  const reply = await request((request_id) => ({ type: "list_models", request_id }), "models");
   if (reply.error) throw new Error(reply.error);
   return reply.models;
 }
@@ -210,8 +200,22 @@ function disconnect(): void {
   closeAll();
 }
 
-function request(make: (requestId: string) => ClientToHub): Promise<HubToClient> {
-  return requests.ask((id) => link?.send(make(id)) ?? false);
+/** Asks the hub and resolves with its reply, which is of type `expect`.
+ *  Rejects when the hub cannot be reached. */
+async function request<K extends HubToClient["type"]>(
+  make: (requestId: string) => ClientToHub,
+  expect: K,
+): Promise<Extract<HubToClient, { type: K }>> {
+  const reply = await requests.ask((id) => link?.send(make(id)) ?? false);
+  if (reply.type !== expect) throw new Error("unexpected reply");
+  return reply as Extract<HubToClient, { type: K }>;
+}
+
+/** The id of the session a request made; rejects with the reason there is none. */
+async function sessionFrom(make: (requestId: string) => ClientToHub): Promise<string> {
+  const reply = await request(make, "session_created");
+  if (!reply.session_id) throw new Error(reply.error ?? "no session was created");
+  return reply.session_id;
 }
 
 /** How often a device in use says so again; the hub forgets it after 50 s. */

@@ -10,10 +10,7 @@ use weft_proto::Provider;
 /// with a chat-style endpoint, which drops image, audio and embedding models.
 pub async fn list(provider: &Provider) -> anyhow::Result<Vec<String>> {
     let url = format!("{}/v1/models", provider.root());
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()?;
-    let response = client
+    let response = weft_common::http_client(Duration::from_secs(20))?
         .get(&url)
         .bearer_auth(&provider.api_key)
         .send()

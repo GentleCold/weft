@@ -1,12 +1,14 @@
 //! What the hub and the daemon binaries share besides the wire types: how
-//! they start up, how they check a peer, how they open their database, how
-//! they reach the relay and how they learn of a new release.
+//! they start up, how they serve and check a peer, how they open their
+//! database, how they reach the relay and how they learn of a new release.
 
 mod proxy;
 pub mod relay;
 pub mod release;
+pub mod serve;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Context;
 use rusqlite::Connection;
@@ -54,14 +56,29 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+/// A client for requests over HTTP that gives up after `limit`. It goes
+/// through the proxy the environment names, like the way to the relay.
+pub fn http_client(limit: Duration) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(limit)
+        .user_agent(format!("weft/{VERSION}"))
+        .build()
+}
+
 /// Checks a peer's `Hello`. Returns why it is refused, or `None` to let it in.
 pub fn refusal(protocol: u32, token: &str, expected: &str) -> Option<String> {
-    if protocol != PROTOCOL_VERSION {
-        return Some(format!(
-            "protocol mismatch: this side speaks version {PROTOCOL_VERSION} (weft {VERSION}); upgrade the older side"
-        ));
-    }
-    (!same(token, expected)).then(|| "wrong token".to_string())
+    wrong_protocol(protocol).or_else(|| (!same(token, expected)).then(|| "wrong token".to_string()))
+}
+
+/// Why a peer that speaks `protocol` is refused, or `None` when it speaks
+/// this side's version.
+pub fn wrong_protocol(protocol: u32) -> Option<String> {
+    (protocol != PROTOCOL_VERSION).then(|| {
+        format!(
+            "protocol mismatch: this side speaks version {PROTOCOL_VERSION} (weft {VERSION}); \
+             upgrade the older side"
+        )
+    })
 }
 
 /// Compares in constant time so the token cannot be guessed byte by byte.

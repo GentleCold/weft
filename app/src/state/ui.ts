@@ -1,9 +1,10 @@
 // What is on screen: the sessions side by side, the part a narrow window
-// shows, and the open dialog. Also whether anyone is in front of it.
+// shows, and the open dialog.
 
 import { createSignal } from "solid-js";
 
 import type { Bot, FileDiff, Query } from "../proto";
+import { present } from "./presence";
 
 /** A narrow window shows one part at a time. */
 export const [pane, setPane] = createSignal<"list" | "chat" | "panel">("list");
@@ -52,7 +53,7 @@ export const selected = (): string | null => layout().panes[layout().focus] ?? n
 /** How many panes there are, on screen or not. */
 export const paneCount = (): number => layout().panes.length;
 
-// The widths the workbench gives the list and the panel in app.css, and the
+// The widths the workbench gives the list and the panel in workbench.css, and the
 // least a pane is of use at.
 const LIST_WIDTH = 332;
 const panelWidth = () => Math.max(300, 0.26 * width());
@@ -172,61 +173,6 @@ export function confirm(text: string, action: string): Promise<boolean> {
     setAsking({ text, action, settle });
   });
 }
-
-/** The user still counts as being here this long after the last touch. */
-const IDLE_AFTER = 120_000;
-
-/** True while the user is at this device: the app is in front, has the
- *  focus and was touched lately. An open window alone does not count, or a
- *  session would be read by an empty chair. */
-export const [present, setPresent] = createSignal(false);
-
-const presenceListeners: (() => void)[] = [];
-/** Calls `listener` whenever the user arrives at or leaves this device. */
-export function onPresence(listener: () => void): void {
-  presenceListeners.push(listener);
-}
-
-let focused = document.hasFocus();
-let touched = Date.now();
-let here = false;
-let idleTimer: number | undefined;
-
-/** `present` as a plain value, right even in the moment it changes. */
-export const atDevice = (): boolean => here;
-
-function checkPresence(): void {
-  const rest = touched + IDLE_AFTER - Date.now();
-  const now = document.visibilityState === "visible" && focused && rest > 0;
-  window.clearTimeout(idleTimer);
-  if (now) idleTimer = window.setTimeout(checkPresence, rest);
-  if (now === here) return;
-  here = now;
-  setPresent(now);
-  for (const listener of presenceListeners) listener();
-}
-
-/** The user did something in the app, which also proves it has the focus. */
-function touch(): void {
-  touched = Date.now();
-  focused = true;
-  if (!here) checkPresence();
-}
-
-for (const event of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) {
-  window.addEventListener(event, touch, { passive: true, capture: true });
-}
-window.addEventListener("focus", touch);
-window.addEventListener("blur", () => {
-  focused = false;
-  checkPresence();
-});
-// Coming to the front is something the user did; going to the back ends it.
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") touch();
-  else checkPresence();
-});
-checkPresence();
 
 /** Whether the user is looking at this session right now. */
 export function looking(sessionId: string): boolean {

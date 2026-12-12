@@ -259,10 +259,10 @@ Tauri 外壳需要平台的 WebView 库（[前置条件](https://tauri.app/start
 
 ```
 crates/proto     协议类型和常量，生成 app/src/proto
-crates/common    两个二进制共用的部分：启动、握手、数据库
-crates/hub       weft-hub
+crates/common    两个二进制共用的部分：启动、经中转的隧道、隧道落到的本机监听、版本发布、数据库
+crates/hub       weft-hub：状态、存储、面向各端的服务
 crates/daemon    weftd：会话、存储、面向客户端的服务、工作区查询、CLI 适配器
-app/src          SolidJS 客户端
+app/src          SolidJS 客户端：lib（无状态）、state（各个 store）、views、styles（每屏一个文件）
 app/src-tauri    Tauri 2 外壳
 relay            中转，一个 Cloudflare Worker
 docs/agent-setup.md  写给 agent 的安装步骤

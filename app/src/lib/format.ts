@@ -12,6 +12,11 @@ export function relativeTime(at: number, now: number = Date.now() / 1000): strin
   return `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+/** What went wrong, in words: an error's message, or whatever else was thrown. */
+export function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** 950 → "950", 12 345 → "12.3k", 1 234 567 → "1.2M". */
 export function compactNumber(value: number): string {
   if (value < 1000) return String(value);

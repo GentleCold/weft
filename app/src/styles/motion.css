@@ -1,0 +1,45 @@
+/* Motion, for those who have not asked for less of it. */
+
+@media (prefers-reduced-motion: no-preference) {
+  .item.fresh {
+    animation: rise 0.18s ease-out;
+  }
+  .fold-head > .icon:first-child,
+  .steps-head > .icon {
+    transition: transform 0.12s ease;
+  }
+  .fold-body {
+    animation: fade 0.14s ease-out;
+  }
+  .md.streaming > :last-child::after {
+    animation: blink 1s steps(2, start) infinite;
+  }
+  .tool-status[data-status="running"]::after {
+    animation: spin 0.9s linear infinite;
+  }
+  .shimmer {
+    background: linear-gradient(90deg, var(--muted) 35%, var(--ink) 50%, var(--muted) 65%) 0 0 / 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: shimmer 1.6s linear infinite;
+  }
+  .composer-box {
+    transition: box-shadow 0.1s ease;
+  }
+}
+@keyframes blink {
+  to {
+    visibility: hidden;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}

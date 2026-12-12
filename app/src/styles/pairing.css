@@ -1,0 +1,74 @@
+/* Pairing: the first screen of a device that knows no hub yet. */
+
+.pair {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding: 16px;
+  background: var(--tint);
+}
+.pair-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(400px, 100%);
+  padding: 26px;
+  border: var(--line);
+  background: var(--paper);
+  box-shadow: 6px 6px 0 var(--ink);
+}
+.pair-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pair-brand .weave {
+  width: 44px;
+  height: 44px;
+}
+.pair-brand h1 {
+  font-size: 30px;
+  line-height: 1;
+}
+.pair-slogan {
+  font-weight: 700;
+}
+.pair-code {
+  font: 700 16px var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.pair-code::placeholder {
+  font-weight: 400;
+}
+/* The code that lets one more device in, to scan or to type. */
+.invite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.qr {
+  width: 172px;
+  height: 172px;
+  border: var(--line);
+  background: var(--paper);
+  flex: none;
+}
+.qr path {
+  fill: var(--ink);
+}
+.invite-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.invite-code {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  user-select: all;
+  overflow-wrap: anywhere;
+}

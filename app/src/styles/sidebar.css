@@ -1,0 +1,108 @@
+/* The sidebar: bots and their sessions. */
+
+.side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: var(--line);
+  background: var(--tint);
+}
+.side-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 8px 0 14px;
+  border-bottom: var(--line);
+  background: var(--bar);
+  font-size: 17px;
+  flex: none;
+}
+.side-list {
+  flex: 1;
+  overflow-y: auto;
+  padding-bottom: 24px;
+}
+.bot {
+  border-bottom: 1px solid var(--soft);
+  padding-bottom: 6px;
+}
+.bot-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 6px 4px 14px;
+}
+.bot-head .icon-btn {
+  width: 30px;
+}
+.bot-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+.bot-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bot-meta .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-empty {
+  padding: 2px 14px 6px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 12px 6px 14px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.row:hover {
+  background: var(--hl-soft);
+}
+.row.current {
+  background: var(--hl);
+}
+/* On screen in a pane the user is not in. */
+.row.beside {
+  background: var(--hl-soft);
+}
+.row-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row.unread .row-title {
+  font-weight: 700;
+}
+/* A session at rest and read needs no mark; the room it leaves keeps the
+   titles in line. */
+.row .state-mark[data-state="idle"]:not(.unread) {
+  visibility: hidden;
+}
+.row-time {
+  color: var(--muted);
+  font-size: 12px;
+  flex: none;
+}
+/* A session that works in a worktree of its own. */
+.row-branch {
+  display: inline-grid;
+  color: var(--muted);
+  flex: none;
+}
+.row-branch .icon {
+  width: 14px;
+  height: 14px;
+}

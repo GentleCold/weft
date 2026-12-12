@@ -11,6 +11,7 @@ import type {
   ClientToDaemon,
   DaemonToClient,
   Item,
+  ItemBody,
   Query,
   Queued,
   Reply,
@@ -21,6 +22,9 @@ import type {
 
 /** An item as shown. `fresh` marks one that arrived live, so it animates in. */
 export type ViewItem = Item & { fresh: boolean };
+
+/** The body of an item of kind `K`. */
+export type Body<K extends ItemBody["kind"]> = Extract<ItemBody, { kind: K }>;
 
 export interface SessionView {
   items: ViewItem[];
@@ -124,9 +128,7 @@ export function unwatch(sessionId: string): void {
  *  daemon shortly after, where the other devices get it from. */
 export function setDraft(sessionId: string, text: string): void {
   const held = track(sessionId);
-  setContent((draft) => {
-    draft.views[sessionId].draft = text;
-  });
+  showDraft(sessionId, text);
   held.unsentDraft = text;
   window.clearTimeout(held.draftTimer);
   // An emptied box means the text was sent or dropped: say so right away.
@@ -137,9 +139,7 @@ export function setDraft(sessionId: string, text: string): void {
 /** Starts a turn, or queues the prompt behind the one that is running. False
  *  when the daemon cannot be reached right now. */
 export function prompt(sessionId: string, text: string): boolean {
-  setContent((draft) => {
-    draft.views[sessionId].error = "";
-  });
+  showError(sessionId, "");
   return send(sessionId, { type: "prompt", session_id: sessionId, text });
 }
 
@@ -147,9 +147,7 @@ export function prompt(sessionId: string, text: string): boolean {
  *  after it leave the session, and the agent no longer knows of them. The
  *  daemon says so when it cannot. False when it cannot be reached right now. */
 export function rewind(sessionId: string, itemId: string): boolean {
-  setContent((draft) => {
-    draft.views[sessionId].error = "";
-  });
+  showError(sessionId, "");
   return send(sessionId, { type: "rewind", session_id: sessionId, item_id: itemId });
 }
 
@@ -266,6 +264,13 @@ function showDraft(sessionId: string, text: string): void {
   });
 }
 
+/** The daemon's complaint about a session, or none once the user acts again. */
+function showError(sessionId: string, text: string): void {
+  setContent((draft) => {
+    draft.views[sessionId].error = text;
+  });
+}
+
 function setSide(sessionId: string, side: SideNote | null): void {
   setContent((draft) => {
     const view = draft.views[sessionId];
@@ -327,9 +332,7 @@ function receive(message: DaemonToClient): void {
       setStatus(sessionId, message.state, message.usage);
       break;
     case "error":
-      setContent((draft) => {
-        draft.views[sessionId].error = message.text;
-      });
+      showError(sessionId, message.text);
       break;
   }
 }

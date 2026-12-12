@@ -13,8 +13,8 @@ import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked"
 import { createSignal } from "solid-js";
 
 import { t } from "../strings";
+import { inTauri } from "./device";
 import { baseName, localPath } from "./paths";
-import { inTauri } from "./socket";
 
 /** How far an image on the agent's machine has come. */
 export type ImageState =

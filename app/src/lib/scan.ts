@@ -1,7 +1,7 @@
 // Reading a QR code with the camera. Only the phone app has one to read
 // with; a desktop takes the code as text.
 
-import { inTauri } from "./socket";
+import { inTauri } from "./device";
 
 export const canScan = inTauri && /Android|iPhone|iPad/.test(navigator.userAgent);
 

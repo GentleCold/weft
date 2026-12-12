@@ -1,0 +1,62 @@
+/* Narrow windows: the list, the session or the panel, one at a time. */
+
+@media (max-width: 760px) {
+  .workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workbench.with-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workbench[data-pane="list"] > :is(.panes, .panel),
+  .workbench[data-pane="chat"] > :is(.side, .panel),
+  .workbench[data-pane="panel"] > :is(.side, .panes) {
+    display: none;
+  }
+  .panel {
+    border-left: 0;
+  }
+  .not-narrow {
+    display: none;
+  }
+  .avatar-picker {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+  .side {
+    border-right: 0;
+  }
+  .only-narrow {
+    display: inline-flex;
+  }
+  .chat-head {
+    padding-left: 4px;
+  }
+  /* A phone's title bar has room for who and which branch, not for where
+     and how much context. */
+  .chat-dir,
+  .chat-context {
+    display: none;
+  }
+  .chat-column,
+  .chat-foot {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  /* The rail takes a pointer, and room a phone does not have. */
+  .turn-rail {
+    display: none;
+  }
+  .scrim {
+    padding: 0;
+    place-items: stretch;
+  }
+  .dialog:not(.compact) {
+    width: 100%;
+    border: 0;
+    box-shadow: none;
+  }
+  /* A short question stays a box in the middle of the screen. */
+  .scrim:has(> .dialog.compact) {
+    padding: 16px;
+    place-items: center;
+  }
+}

@@ -8,6 +8,7 @@
 import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { touch } from "../lib/device";
 import { allowed } from "../lib/notify";
 import type { Queued } from "../proto";
 import { askSide, content, dismissSide, interrupt, prompt, sendNow, setDraft, unqueue } from "../state/sessions";
@@ -17,7 +18,6 @@ import { Icon, IconButton } from "./ui";
 
 const SIDE = /^\/btw\s+(\S[\s\S]*)$/;
 
-const touch = window.matchMedia("(pointer: coarse)").matches;
 /** True once the system was asked whether this device may show notifications. */
 let asked = false;
 

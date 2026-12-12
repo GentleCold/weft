@@ -3,6 +3,7 @@
 
 import { createSignal } from "solid-js";
 
+import { fromBase64 } from "../lib/bytes";
 import { query } from "./sessions";
 
 export interface LoadedFile {
@@ -56,16 +57,9 @@ function load(sessionId: string, path: string, key: string): void {
   put(LOADING);
   query(sessionId, { kind: "read_file", path }, "file")
     .then((reply) => {
-      const blob = reply.data === null ? null : new Blob([decodeBase64(reply.data)], { type: reply.mime });
+      const blob = reply.data === null ? null : new Blob([fromBase64(reply.data)], { type: reply.mime });
       const url = blob && URL.createObjectURL(blob);
       put({ status: "ready", file: { path: reply.path, mime: reply.mime, size: reply.size, blob, url } });
     })
     .catch((error: Error) => put({ status: "failed", reason: error.message }));
-}
-
-function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let at = 0; at < binary.length; at++) bytes[at] = binary.charCodeAt(at);
-  return bytes;
 }

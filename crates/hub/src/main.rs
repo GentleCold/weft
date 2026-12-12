@@ -5,37 +5,21 @@
 mod models;
 mod pairing;
 mod push;
+mod server;
 mod state;
 mod store;
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
-use anyhow::Context;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
-use axum::response::Response;
-use axum::routing::{any, get};
-use axum::Router;
 use clap::{Parser, Subcommand};
-use tokio::sync::{broadcast, mpsc};
 use weft_common::relay::{self, Meeting};
 use weft_common::VERSION;
-use weft_proto::{
-    ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, DEFAULT_HUB_PORT, PROTOCOL_VERSION,
-};
+use weft_proto::DEFAULT_HUB_PORT;
 
 use crate::state::Hub;
 use crate::store::SETTINGS;
-
-/// A peer gets this long to say hello.
-const HELLO_LIMIT: Duration = Duration::from_secs(10);
-/// A daemon pings every 20 seconds; a link silent for this long is dead.
-const DAEMON_SILENCE_LIMIT: Duration = Duration::from_secs(60);
-/// A device that showed a bad pairing code waits this long to hear so,
-/// which makes guessing codes slow.
-const BAD_CODE_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(name = "weft-hub", version, about = "Weft hub")]
@@ -43,8 +27,8 @@ struct Args {
     /// Where the hub listens on this machine. Nothing connects here from
     /// outside: devices and machines come through the relay, and their
     /// tunnels end at this address.
-    #[arg(long, env = "WEFT_HUB_LISTEN", default_value_t = format!("127.0.0.1:{DEFAULT_HUB_PORT}"))]
-    listen: String,
+    #[arg(long, env = "WEFT_HUB_LISTEN", default_value_t = SocketAddr::from(([127, 0, 0, 1], DEFAULT_HUB_PORT)))]
+    listen: SocketAddr,
     /// Where the database and the token live. Defaults to the user data
     /// directory.
     #[arg(long, env = "WEFT_DATA_DIR")]
@@ -109,17 +93,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let meeting = hub.meeting()?.clone();
 
-    let app = Router::new()
-        .route("/ws", any(upgrade))
-        .route("/health", get(|| async { "ok" }))
-        .with_state(hub.clone());
-    let listener = tokio::net::TcpListener::bind(&args.listen)
-        .await
-        .with_context(|| format!("cannot listen on {}", args.listen))?;
-    tracing::info!(
-        "weft-hub {VERSION} listening in the relay at {}; run `weft-hub pair` to add a device",
-        meeting.relay
-    );
+    tracing::info!("weft-hub {VERSION}; run `weft-hub pair` to add a device");
     // Whoever comes through the relay holds the token, or the secret of a
     // pairing code that is out.
     let token_key = relay::psk(hub.token());
@@ -128,19 +102,8 @@ async fn main() -> anyhow::Result<()> {
         keys.extend(pairing::tunnel_keys(&store));
         keys
     };
-    let local = relay::local_url(listener.local_addr()?);
-    tokio::spawn(relay::listen(
-        meeting,
-        relay::HUB_NODE.to_string(),
-        local,
-        keys,
-    ));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
-    Ok(())
+    let node = relay::HUB_NODE.to_string();
+    weft_common::serve::serve(args.listen, server::router(hub), meeting, node, keys).await
 }
 
 /// Makes a pairing code and prints it.
@@ -154,195 +117,5 @@ fn print_pairing(store: &store::Store, meeting: &Meeting) -> anyhow::Result<()> 
         meeting.relay,
         pairing::LIFETIME / 60
     );
-    Ok(())
-}
-
-async fn upgrade(ws: WebSocketUpgrade, State(hub): State<Arc<Hub>>) -> Response {
-    ws.on_upgrade(move |socket| async move {
-        if let Err(err) = serve(socket, hub).await {
-            tracing::debug!("a connection ended: {err:#}");
-        }
-    })
-}
-
-/// The first frame decides what the peer is: a device that wants to pair, a
-/// client or a daemon. Both `Hello` messages carry `protocol` and `token`,
-/// so they are checked before the frame is parsed as either.
-async fn serve(mut socket: WebSocket, hub: Arc<Hub>) -> anyhow::Result<()> {
-    let first = match tokio::time::timeout(HELLO_LIMIT, socket.recv()).await {
-        Ok(Some(Ok(Message::Text(text)))) => text,
-        _ => return Ok(()),
-    };
-    let hello: serde_json::Value = serde_json::from_str(&first)?;
-    let protocol = hello["protocol"]
-        .as_u64()
-        .and_then(|version| u32::try_from(version).ok())
-        .unwrap_or(0);
-    if hello["type"] == "pair" {
-        let secret = hello["code"].as_str().unwrap_or("").to_string();
-        return pair_device(socket, hub, protocol, secret).await;
-    }
-    let token = hello["token"].as_str().unwrap_or("");
-    if let Some(reason) = weft_common::refusal(protocol, token, hub.token()) {
-        // Both rejection types serialize the same way.
-        send(&mut socket, &HubToClient::Rejected { reason }).await?;
-        return Ok(());
-    }
-    if hello.get("machine_id").is_some() {
-        serve_daemon(socket, hub, serde_json::from_value(hello)?).await
-    } else {
-        serve_client(socket, hub).await
-    }
-}
-
-/// Hands the token to a device that shows the secret of a pairing code.
-async fn pair_device(
-    mut socket: WebSocket,
-    hub: Arc<Hub>,
-    protocol: u32,
-    secret: String,
-) -> anyhow::Result<()> {
-    let reason = if protocol != PROTOCOL_VERSION {
-        weft_common::refusal(protocol, "", "")
-    } else if hub.redeem_pairing(secret).await {
-        None
-    } else {
-        tokio::time::sleep(BAD_CODE_WAIT).await;
-        Some("this pairing code was used already or has run out; make a new one".to_string())
-    };
-    let answer = match reason {
-        Some(reason) => HubToClient::Rejected { reason },
-        None => HubToClient::Paired {
-            token: hub.token().to_string(),
-        },
-    };
-    send(&mut socket, &answer).await
-}
-
-async fn serve_client(mut socket: WebSocket, hub: Arc<Hub>) -> anyhow::Result<()> {
-    send(
-        &mut socket,
-        &HubToClient::Welcome {
-            version: VERSION.to_string(),
-        },
-    )
-    .await?;
-    let (snapshot, mut changes) = hub.subscribe();
-    send(&mut socket, &snapshot).await?;
-    if let Some(release) = hub.release() {
-        send(&mut socket, &release).await?;
-    }
-    hub.look_for_release();
-    // What is meant for this client only: replies and notices.
-    let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<HubToClient>();
-    let client = hub.client_connected(reply_tx.clone());
-    let result = async {
-        loop {
-            tokio::select! {
-                frame = socket.recv() => {
-                    let text = match frame {
-                        Some(Ok(Message::Text(text))) => text,
-                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Ok(()),
-                        Some(Ok(_)) => continue,
-                    };
-                    match serde_json::from_str::<ClientToHub>(&text) {
-                        Ok(msg) => hub.handle_client(client, msg, &reply_tx),
-                        Err(err) => {
-                            let _ = reply_tx.send(HubToClient::Error { text: format!("bad message: {err}") });
-                        }
-                    }
-                }
-                change = changes.recv() => match change {
-                    Ok(msg) => send(&mut socket, &*msg).await?,
-                    // This client fell behind; a fresh snapshot brings it level.
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let (snapshot, fresh) = hub.subscribe();
-                        changes = fresh;
-                        send(&mut socket, &snapshot).await?;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                },
-                Some(msg) = reply_rx.recv() => send(&mut socket, &msg).await?,
-            }
-        }
-    }
-    .await;
-    hub.client_disconnected(client);
-    result
-}
-
-async fn serve_daemon(
-    mut socket: WebSocket,
-    hub: Arc<Hub>,
-    hello: DaemonToHub,
-) -> anyhow::Result<()> {
-    let DaemonToHub::Hello {
-        machine_id,
-        name,
-        os,
-        clis,
-        version,
-        ..
-    } = hello
-    else {
-        return Ok(());
-    };
-    send(
-        &mut socket,
-        &HubToDaemon::Welcome {
-            version: VERSION.to_string(),
-        },
-    )
-    .await?;
-    let machine = Machine {
-        id: machine_id.clone(),
-        name,
-        os,
-        clis,
-        version,
-        online: true,
-    };
-    let (tx, mut rx) = mpsc::unbounded_channel::<HubToDaemon>();
-    let link = hub.daemon_connected(machine, tx);
-    tracing::info!("daemon {machine_id} connected");
-    let result = async {
-        loop {
-            tokio::select! {
-                _ = tokio::time::sleep(DAEMON_SILENCE_LIMIT) => {
-                    anyhow::bail!("daemon {machine_id} went silent");
-                }
-                frame = socket.recv() => {
-                    let text = match frame {
-                        Some(Ok(Message::Text(text))) => text,
-                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Ok(()),
-                        Some(Ok(_)) => continue,
-                    };
-                    match serde_json::from_str(&text) {
-                        Ok(DaemonToHub::SessionStatus { id, state, title }) => {
-                            hub.session_status(&machine_id, &id, state, title);
-                        }
-                        Ok(DaemonToHub::WorktreeMade { request_id, cwd, error }) => {
-                            hub.worktree_made(&machine_id, &request_id, cwd, error);
-                        }
-                        Ok(DaemonToHub::SessionCopied { request_id, error }) => {
-                            hub.session_copied(&machine_id, &request_id, error);
-                        }
-                        _ => {}
-                    }
-                }
-                Some(msg) = rx.recv() => send(&mut socket, &msg).await?,
-            }
-        }
-    }
-    .await;
-    hub.daemon_disconnected(&machine_id, link);
-    tracing::info!("daemon {machine_id} disconnected");
-    result
-}
-
-async fn send<T: serde::Serialize>(socket: &mut WebSocket, msg: &T) -> anyhow::Result<()> {
-    socket
-        .send(Message::Text(serde_json::to_string(msg)?.into()))
-        .await?;
     Ok(())
 }

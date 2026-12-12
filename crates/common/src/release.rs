@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 
-use crate::VERSION;
+use crate::{http_client, VERSION};
 
 /// The repository's page; its releases hang below it.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -42,11 +42,10 @@ const ASK_LIMIT: Duration = Duration::from_secs(20);
 const DOWNLOAD_LIMIT: Duration = Duration::from_secs(600);
 
 /// The version of the newest release, as the file says that the release
-/// workflow writes for the app's updater. The request goes through the
-/// proxy the environment names, like the way to the relay.
+/// workflow writes for the app's updater.
 pub async fn latest() -> anyhow::Result<String> {
     let url = format!("{REPOSITORY}/releases/latest/download/latest.json");
-    let manifest: serde_json::Value = client(ASK_LIMIT)?
+    let manifest: serde_json::Value = http_client(ASK_LIMIT)?
         .get(url)
         .send()
         .await?
@@ -107,7 +106,7 @@ pub async fn update() -> anyhow::Result<()> {
     let ending = if cfg!(windows) { "zip" } else { "tar.gz" };
     let url = format!("{REPOSITORY}/releases/download/v{latest}/{name}.{ending}");
     println!("Downloading Weft {latest}...");
-    let archive = client(DOWNLOAD_LIMIT)?
+    let archive = http_client(DOWNLOAD_LIMIT)?
         .get(&url)
         .send()
         .await
@@ -128,13 +127,6 @@ pub async fn update() -> anyhow::Result<()> {
         dir.display()
     );
     Ok(())
-}
-
-fn client(limit: Duration) -> anyhow::Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .timeout(limit)
-        .user_agent(format!("weft/{VERSION}"))
-        .build()?)
 }
 
 /// Puts `program` where `path` is, after checking that it starts on this

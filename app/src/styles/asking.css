@@ -1,0 +1,123 @@
+/* What the agent asks the user, a request for leave or questions, is one
+   card: a band that says what is asked, the answers one a line, the buttons. */
+.ask {
+  border: var(--line);
+  background: var(--paper);
+}
+.ask-question + .ask-question {
+  border-top: var(--line);
+}
+.ask-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 8px 12px;
+  border-bottom: var(--line);
+  background: var(--yellow-soft);
+  overflow-wrap: anywhere;
+}
+.ask-head > .chip {
+  align-self: center;
+}
+.ask-text {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+.ask-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 12px;
+  border: 0;
+  border-top: 1px solid var(--soft);
+  background: none;
+  text-align: left;
+}
+.ask-head + .ask-row {
+  border-top: 0;
+}
+button.ask-row:hover,
+.ask-own:focus-within {
+  background: var(--hl-soft);
+}
+.ask-row.on,
+button.ask-row.on:hover {
+  background: var(--hl);
+}
+.ask-mark {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 4px;
+  border: var(--line);
+  background: var(--paper);
+  flex: none;
+}
+.ask-mark > .icon {
+  width: 10px;
+  height: 10px;
+  stroke-width: 3;
+  visibility: hidden;
+}
+.ask-row.on .ask-mark > .icon {
+  visibility: visible;
+}
+.ask-row.on .ask-mark:not(.multi)::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: var(--ink);
+}
+.ask-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ask-label > .muted {
+  font-size: 12.5px;
+}
+.ask-own input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.ask-detail {
+  max-height: 240px;
+  border: 0;
+  overflow-y: auto;
+}
+.ask-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-top: var(--line);
+  background: var(--tint);
+}
+.ask-head + .ask-foot {
+  border-top: 0;
+}
+/* Answered: quiet lines, what was asked and what was said. */
+.answers {
+  margin-left: 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--soft);
+  font-size: 13.5px;
+}
+.answers > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  overflow-wrap: anywhere;
+}
+.answers .muted {
+  font-size: inherit;
+}

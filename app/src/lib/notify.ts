@@ -2,7 +2,7 @@
 // plugin, which works on every platform; in a browser, during development,
 // through the page's own Notification.
 
-import { inTauri } from "./socket";
+import { inTauri } from "./device";
 
 export interface Note {
   /** One notification per tag: a new one replaces the old. */
@@ -12,9 +12,6 @@ export interface Note {
   /** Runs when the notification is clicked, where the system reports that. */
   onClick(): void;
 }
-
-/** True on a phone, where a push to the system can stand in for the app. */
-export const phone = /Android/i.test(navigator.userAgent);
 
 const plugin = () => import("@tauri-apps/plugin-notification");
 /** The notifications a browser still shows, by tag. */

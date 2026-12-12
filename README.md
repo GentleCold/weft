@@ -444,11 +444,13 @@ repository root skips it.
 
 ```
 crates/proto     wire types and protocol constants; generates app/src/proto
-crates/common    what the two binaries share: startup, handshake, database
-crates/hub       weft-hub
+crates/common    what the two binaries share: startup, the tunnels through
+                 the relay, the listener they end at, releases, database
+crates/hub       weft-hub: its state, store and the server its peers reach
 crates/daemon    weftd: sessions, store, client server, workspace queries,
                  CLI adapters
-app/src          the SolidJS client
+app/src          the SolidJS client: lib (no state), state (the stores),
+                 views, styles (a file per screen)
 app/src-tauri    the Tauri 2 shell
 relay            the relay, a Cloudflare Worker
 docs/agent-setup.md  the setup steps, written for an agent

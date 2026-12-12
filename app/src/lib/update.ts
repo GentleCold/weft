@@ -1,13 +1,24 @@
 // Taking a new release: the desktop app replaces itself and starts again;
 // on a phone the system installs the package the user downloads.
 
-import { phone } from "./notify";
-import { inTauri } from "./socket";
+import { inTauri, phone } from "./device";
 
 /** How this app takes a new release: it replaces itself ("self"), or the
  *  user downloads a package for the system to install ("package"). Null in
  *  a browser, where there is no app to replace. */
 export const updates: "self" | "package" | null = !inTauri ? null : phone ? "package" : "self";
+
+/** This app's version; "" in a browser, during development: only the shell
+ *  carries one. */
+export async function appVersion(): Promise<string> {
+  if (!inTauri) return "";
+  try {
+    const { getVersion } = await import("@tauri-apps/api/app");
+    return await getVersion();
+  } catch {
+    return "";
+  }
+}
 
 /** True when `version` is a later release than `than`. False when either
  *  is not MAJOR.MINOR.PATCH. */

@@ -1,0 +1,85 @@
+/* A file's changes: two columns of line numbers, a mark, the line. */
+.diff {
+  border: var(--line);
+  background: var(--paper);
+}
+.diff + .diff {
+  margin-top: 10px;
+}
+.diff figcaption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border-bottom: var(--line);
+  background: var(--tint);
+  font: 700 12.5px var(--mono);
+}
+.diff-path {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button.diff-path:hover {
+  text-decoration: underline;
+}
+.diff-lines {
+  overflow-x: auto;
+  font: 500 12.5px/1.6 var(--mono);
+}
+.diff-line {
+  display: grid;
+  grid-template-columns: 3.4em 3.4em 1.6em 1fr;
+  min-width: fit-content;
+}
+.diff-no {
+  padding-right: 8px;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+  opacity: 0.75;
+}
+.diff-mark {
+  font-weight: 700;
+  text-align: center;
+  user-select: none;
+}
+.diff-text {
+  padding-right: 12px;
+  white-space: pre;
+}
+.diff-line[data-line="add"] {
+  background: var(--green-soft);
+}
+.diff-line[data-line="add"] .diff-mark {
+  color: var(--green-t);
+}
+.diff-line[data-line="del"] {
+  background: var(--red-soft);
+}
+.diff-line[data-line="del"] .diff-mark {
+  color: var(--red-t);
+}
+.diff-line[data-line="hunk"] {
+  border-block: 1px solid var(--soft);
+  background: var(--tint);
+  color: var(--muted);
+}
+.diff-line[data-line="hunk"]:first-child {
+  border-top: 0;
+}
+.diff-empty {
+  padding: 8px 12px;
+  color: var(--muted);
+}
+.delta {
+  display: inline-flex;
+  gap: 6px;
+  font: 700 12px var(--mono);
+  flex: none;
+}

@@ -139,7 +139,7 @@ pub fn address(input: &str) -> anyhow::Result<String> {
 
 /// Where a listener on this machine is reached from this machine, as the
 /// WebSocket URL a tunnel is carried to.
-pub fn local_url(listening: SocketAddr) -> String {
+pub(crate) fn local_url(listening: SocketAddr) -> String {
     let ip = match listening.ip() {
         ip if !ip.is_unspecified() => ip,
         IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),

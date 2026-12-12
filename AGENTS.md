@@ -88,9 +88,13 @@ Do not break these without updating the design docs first.
    changing the proto, run `cargo run -p weft-proto --bin export-ts` and
    commit the result. Never edit `app/src/proto` by hand.
 7. **Shared code has one home.** What both binaries need goes in
-   `crates/common`; what the adapters share goes in `agent/mod.rs`; what the
+   `crates/common` (the listener and the first frame of a peer are in
+   `serve.rs`); what the adapters share goes in `agent/mod.rs`; what the
    views share goes in `app/src/lib` or `app/src/views/ui.tsx`. Do not copy a
-   helper into a second file.
+   helper into a second file. A file holds one subject: the wire types are
+   split by who speaks them (`crates/proto/src`), the hub's state by what it
+   is about (`crates/hub/src/state`), the styles by screen
+   (`app/src/styles`, in the order `app.css` imports them).
 8. **A command changes a session, a query does not.** Prompts, answers, the
    queue, the draft and side questions are `ClientToDaemon` commands handled
    by the session's task, which stores what they change and tells every
@@ -118,12 +122,12 @@ Do not break these without updating the design docs first.
     changes is never removed.
 
 11. **The hub decides who is notified.** A client reports only whether
-    someone is at it (`Presence`) and shows what a `Notify` carries. Which
-    states want a look, the wait before a notice, which devices count as in
-    use and the push are in `crates/hub/src/state.rs`; the wording of a
-    notice and the push format are in `crates/hub/src/push.rs`. A session is
-    marked read only by a device someone is at (`looking` in
-    `app/src/state/ui.ts`).
+    someone is at it (`Presence`, from `app/src/state/presence.ts`) and
+    shows what a `Notify` carries. Which states want a look, the wait
+    before a notice, which devices count as in use and the push are in
+    `crates/hub/src/state/notices.rs`; the wording of a notice and the push
+    format are in `crates/hub/src/push.rs`. A session is marked read only
+    by a device someone is at (`looking` in `app/src/state/ui.ts`).
 12. **A pairing code works once.** It carries where the relay is, the hub's
     room there and a secret the hub trades for the token, once, within ten
     minutes. It never carries the listen key. The hub keeps
@@ -156,8 +160,8 @@ Do not break these without updating the design docs first.
 15. **The hub says which release is the newest; nothing replaces itself
     unasked.** The hub asks when a device connects or says someone is at
     it, at most once an hour (`look_for_release` in
-    `crates/hub/src/state.rs`), and sends `Release`. A client only holds
-    that version against its own, the hub's and the machines'
+    `crates/hub/src/state/release.rs`), and sends `Release`. A client only
+    holds that version against its own, the hub's and the machines'
     (`app/src/state/update.ts`). The desktop app replaces itself on a
     click (`app/src/lib/update.ts`, the Tauri updater), the Android app
     opens the new package, and the hub and the daemon are replaced by

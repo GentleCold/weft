@@ -1,0 +1,47 @@
+/* Avatars: a tile of shapes. */
+
+.avatar {
+  display: block;
+  background: var(--tile);
+  border: 2px solid var(--ink);
+  flex: none;
+}
+.bot-head > .avatar,
+.chat-head > .avatar {
+  margin-right: 8px;
+}
+.avatar-paper,
+.avatar-tile,
+.avatar-ink {
+  stroke: var(--ink);
+  stroke-width: 2.6;
+  stroke-linejoin: round;
+}
+.avatar-paper {
+  fill: var(--paper);
+}
+.avatar-tile {
+  fill: var(--tile);
+}
+.avatar-ink {
+  fill: var(--ink);
+}
+.avatar-picker {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+}
+.avatar-picker button {
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  border: 2px solid transparent;
+  background: none;
+}
+.avatar-picker button:hover {
+  background: var(--hl-soft);
+}
+.avatar-picker button.on {
+  border-color: var(--ink);
+  background: var(--hl);
+}

@@ -100,40 +100,6 @@ impl Node {
         .await?
     }
 
-    pub fn interrupt(&self, id: &str) {
-        self.tell(id, Cmd::Interrupt);
-    }
-
-    pub fn permission(&self, id: &str, item_id: String, option_id: String) {
-        self.tell(id, Cmd::Permission { item_id, option_id });
-    }
-
-    pub fn answer(&self, id: &str, item_id: String, answers: Vec<String>) {
-        self.tell(id, Cmd::Answer { item_id, answers });
-    }
-
-    pub fn unqueue(&self, id: &str, queued_id: String) {
-        self.tell(id, Cmd::Unqueue { id: queued_id });
-    }
-
-    /// Sends a queued prompt at once. The queue outlives the session task,
-    /// so the task is started when needed.
-    pub fn send_now(&self, id: &str, queued_id: String) {
-        let _ = self.task(id).send(Cmd::SendNow { id: queued_id });
-    }
-
-    pub fn draft(&self, id: &str, text: String, origin: String) {
-        self.tell(id, Cmd::Draft { text, origin });
-    }
-
-    pub fn side(&self, id: &str, text: String) {
-        self.tell(id, Cmd::Side { text });
-    }
-
-    pub fn dismiss_side(&self, id: &str) {
-        self.tell(id, Cmd::DismissSide);
-    }
-
     /// Stores a copy of session `source` under the id `target`; see
     /// `Cmd::Copy`.
     pub async fn copy(&self, source: &str, target: &str) -> Result<(), String> {
@@ -177,11 +143,17 @@ impl Node {
         result.unwrap_or_else(|text| Reply::Failed { text })
     }
 
-    /// Sends a command that only matters to a session that is running.
-    fn tell(&self, id: &str, cmd: Cmd) {
+    /// Sends a command that only matters to a session whose task is
+    /// running.
+    pub fn tell(&self, id: &str, cmd: Cmd) {
         if let Some(task) = self.live.lock().unwrap().get(id) {
             let _ = task.send(cmd);
         }
+    }
+
+    /// Sends a command to a session, starting its task if needed.
+    pub fn wake(&self, id: &str, cmd: Cmd) {
+        let _ = self.task(id).send(cmd);
     }
 
     /// Sends a command and waits for its answer, starting the session task if

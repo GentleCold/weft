@@ -1,0 +1,126 @@
+/* Session items: speakers, the user's messages, runs of steps. */
+
+.item {
+  margin-top: 14px;
+}
+.item[data-kind="user"] {
+  display: flex;
+  justify-content: flex-end;
+}
+.speaker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 20px 0 6px;
+  font-size: 13.5px;
+}
+.speaker + .steps-head,
+.speaker + .item {
+  margin-top: 0;
+}
+
+/* A run of steps as one line, and the steps under it once it is opened. */
+.steps-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  margin-top: 14px;
+  padding: 0 8px 0 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13.5px;
+  text-align: left;
+}
+.steps-head:hover {
+  color: var(--ink);
+}
+.steps-head > .icon {
+  width: 14px;
+  height: 14px;
+}
+.steps-head.open > .icon {
+  transform: rotate(90deg);
+}
+.steps-head > .minus {
+  font-weight: 600;
+}
+.item.nested {
+  margin: 0 0 0 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--soft);
+}
+.user {
+  width: fit-content;
+  max-width: 82%;
+  padding: 7px 14px;
+  border: var(--line);
+  background: var(--hl-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Beside a message of the user: goes back to before it. */
+.item-act {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  margin-right: 6px;
+  padding: 0;
+  border: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  opacity: 0;
+  flex: none;
+}
+.item-act > .icon {
+  width: 16px;
+  height: 16px;
+}
+.item-act.on,
+.item-act:focus-visible {
+  opacity: 1;
+}
+.item-act:hover {
+  border-color: var(--ink);
+  background: var(--hl-soft);
+  color: var(--ink);
+}
+@media (hover: hover) {
+  .item[data-kind="user"]:hover > .item-act {
+    opacity: 1;
+  }
+}
+.notice {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+/* Where a fork left its source. */
+.fork-mark {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.fork-mark::before,
+.fork-mark::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--soft);
+}
+.fork-mark > .icon {
+  width: 16px;
+  height: 16px;
+}
+.notice[data-level="error"] {
+  padding: 6px 12px;
+  border: var(--line);
+  background: var(--red-soft);
+  color: var(--ink);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

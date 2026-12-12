@@ -8,8 +8,9 @@ import { x25519 } from "@noble/curves/ed25519.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
+import { utf8 } from "./bytes";
+
 const NAME = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
-const utf8 = new TextEncoder();
 
 /** One direction of a tunnel after the handshake. Messages go through in
  *  the order they were made. */

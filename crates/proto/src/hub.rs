@@ -1,0 +1,257 @@
+//! The hub's two conversations: with a client, and with a daemon.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{Bot, BotInput, Cli, Machine, Provider, ProviderView, Session, SessionState};
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientToHub {
+    Hello {
+        protocol: u32,
+        token: String,
+    },
+    /// The first frame of a device that is not paired yet, in place of
+    /// `Hello`: `code` is the secret a pairing code carries. Answered with
+    /// `Paired` or `Rejected`; the connection closes after either.
+    Pair {
+        protocol: u32,
+        code: String,
+    },
+    /// Asks for a pairing code that lets one more device join. Answered
+    /// with `PairingCode` carrying the same `request_id`.
+    NewPairing {
+        request_id: String,
+    },
+    SaveBot {
+        bot: BotInput,
+    },
+    DeleteBot {
+        id: String,
+    },
+    /// Answered with `SessionCreated` carrying the same `request_id`.
+    /// `cwd: None` is the bot's directory. `worktree` names a branch: the
+    /// machine checks it out in a new git worktree of the repository `cwd`
+    /// is in, creating the branch if needed, and the session works there.
+    CreateSession {
+        request_id: String,
+        bot_id: String,
+        cwd: Option<String>,
+        worktree: Option<String>,
+    },
+    /// Makes a new session of the same bot, in the same directory, that
+    /// begins with a copy of session `id` as it stands. The two go their
+    /// own ways from there. Answered with `SessionCreated` carrying the
+    /// same `request_id`.
+    ForkSession {
+        request_id: String,
+        id: String,
+    },
+    RenameSession {
+        id: String,
+        title: String,
+    },
+    DeleteSession {
+        id: String,
+    },
+    MarkRead {
+        id: String,
+    },
+    /// `api_key: None` keeps the stored key.
+    SetProvider {
+        base_url: String,
+        api_key: Option<String>,
+    },
+    /// Answered with `Models` carrying the same `request_id`.
+    ListModels {
+        request_id: String,
+    },
+    /// Whether the user is at this device: the app is in front and was
+    /// touched lately. Sent when it changes and repeated while true, so a
+    /// device that falls silent counts as left.
+    Presence {
+        present: bool,
+    },
+    /// Sets the address the hub posts a notice to when the user is at no
+    /// device. Empty turns the push off.
+    SetPush {
+        url: String,
+    },
+    /// Posts a test notice to the push address. Answered with `PushTested`
+    /// carrying the same `request_id`.
+    TestPush {
+        request_id: String,
+    },
+    /// Answered with `Pong`. Lets a client notice a dead connection.
+    Ping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HubToClient {
+    Welcome {
+        version: String,
+    },
+    /// Sent instead of `Welcome`; the connection closes after it.
+    Rejected {
+        reason: String,
+    },
+    /// The answer to `Pair`: the token to say `Hello` with from now on.
+    Paired {
+        token: String,
+    },
+    /// Full state, sent once after `Welcome`. Changes follow as they happen.
+    Snapshot {
+        machines: Vec<Machine>,
+        bots: Vec<Bot>,
+        sessions: Vec<Session>,
+        provider: ProviderView,
+        /// The push address; empty when there is none.
+        push: String,
+    },
+    MachineChanged {
+        machine: Machine,
+    },
+    BotChanged {
+        bot: Bot,
+    },
+    BotDeleted {
+        id: String,
+    },
+    SessionChanged {
+        session: Session,
+    },
+    SessionDeleted {
+        id: String,
+    },
+    ProviderChanged {
+        provider: ProviderView,
+    },
+    PushChanged {
+        push: String,
+    },
+    /// The newest release of Weft, sent after the snapshot once the hub
+    /// knows it, and again when a newer one is out. `page` is its page on
+    /// the web and `apk` the Android app's file there. A client holds
+    /// `version` against its own, the hub's and the machines'.
+    Release {
+        version: String,
+        page: String,
+        apk: String,
+    },
+    /// A session wants a look: its turn ended or failed, or it waits for an
+    /// answer, and no device has read it since. Sent to the devices the user
+    /// is at, or to all of them when the user is at none. `pushed` says the
+    /// notice also went to the push address.
+    Notify {
+        session_id: String,
+        title: String,
+        text: String,
+        pushed: bool,
+    },
+    PushTested {
+        request_id: String,
+        error: Option<String>,
+    },
+    /// A code that pairs one more device, once, within `seconds`. `qr` is
+    /// the same code as a QR code: one string per row, `1` for a dark
+    /// module. `error` says why there is no code.
+    PairingCode {
+        request_id: String,
+        code: String,
+        qr: Vec<String>,
+        seconds: u32,
+        error: Option<String>,
+    },
+    /// One of `session_id` and `error` is set.
+    SessionCreated {
+        request_id: String,
+        session_id: Option<String>,
+        error: Option<String>,
+    },
+    Models {
+        request_id: String,
+        models: Vec<String>,
+        error: Option<String>,
+    },
+    Error {
+        text: String,
+    },
+    Pong,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DaemonToHub {
+    Hello {
+        protocol: u32,
+        token: String,
+        machine_id: String,
+        name: String,
+        os: String,
+        clis: Vec<Cli>,
+        version: String,
+    },
+    SessionStatus {
+        id: String,
+        state: SessionState,
+        title: Option<String>,
+    },
+    /// The answer to `MakeWorktree`: the directory the session should work
+    /// in, or why there is none.
+    WorktreeMade {
+        request_id: String,
+        cwd: Option<String>,
+        error: Option<String>,
+    },
+    /// The answer to `CopySession`: `error` says why there is no copy.
+    SessionCopied {
+        request_id: String,
+        error: Option<String>,
+    },
+}
+
+/// A session as the daemon needs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSpec {
+    pub id: String,
+    pub bot_id: String,
+    pub cwd: String,
+    /// See `Session::worktree`. The machine removes the worktree when the
+    /// session is deleted and nothing uncommitted is left in it.
+    pub worktree: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HubToDaemon {
+    Welcome {
+        version: String,
+    },
+    Rejected {
+        reason: String,
+    },
+    /// Everything this machine should know, sent after `Welcome` and again on
+    /// every change. It replaces the previous one.
+    Config {
+        bots: Vec<Bot>,
+        sessions: Vec<SessionSpec>,
+        provider: Option<Provider>,
+    },
+    /// Check out `branch` in a new worktree of the repository `cwd` is in.
+    /// Answered with `WorktreeMade` carrying the same `request_id`.
+    MakeWorktree {
+        request_id: String,
+        cwd: String,
+        branch: String,
+    },
+    /// Store a copy of session `source` as it stands under the id `target`,
+    /// which the hub lists once the copy exists. Answered with
+    /// `SessionCopied` carrying the same `request_id`.
+    CopySession {
+        request_id: String,
+        source: String,
+        target: String,
+    },
+}

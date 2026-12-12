@@ -5,7 +5,8 @@ import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Sw
 import type { JSX } from "@solidjs/web";
 
 import { changesByTurn } from "../lib/changes";
-import { compactNumber } from "../lib/format";
+import { touch } from "../lib/device";
+import { compactNumber, reasonOf } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
 import { byId } from "../lib/list";
 import { briefPath } from "../lib/paths";
@@ -33,8 +34,6 @@ import { Composer } from "./Composer";
 import { ItemView, StepsHead, TurnChanges } from "./items";
 import { TurnRail } from "./TurnRail";
 import { IconButton, Menu, StateMark, Weave } from "./ui";
-
-const touch = window.matchMedia("(pointer: coarse)").matches;
 
 /** A pane and the session it shows, or none while it waits for one to be
  *  picked. A pane shows the same session for its whole life. */
@@ -211,7 +210,7 @@ function SessionPane(props: { session: Session; focused: boolean; entering: () =
     try {
       select(await forkSession(id));
     } catch (error) {
-      setForkProblem(t.chat.forkFailed(error instanceof Error ? error.message : String(error)));
+      setForkProblem(t.chat.forkFailed(reasonOf(error)));
     }
   };
 

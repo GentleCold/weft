@@ -1,0 +1,137 @@
+/* Edited files, as a list to open from */
+.changes,
+.rows,
+.extensions,
+.queue {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.change,
+.row-line,
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+}
+.change:hover,
+.row-line:hover,
+.tree-row:hover {
+  background: var(--hl-soft);
+}
+.change code,
+.row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.change code {
+  font-size: 12.5px;
+}
+.tree-row .row-name {
+  font: 500 12.5px var(--mono);
+}
+.row-note {
+  font-size: 12px;
+  flex: none;
+}
+.turn-changes {
+  margin-top: 14px;
+  border: var(--line);
+}
+.turn-changes > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--soft);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.plan {
+  padding: 8px 12px;
+  border: var(--line);
+}
+.plan ol {
+  padding: 0;
+  list-style: none;
+}
+.plan li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 4px;
+}
+.plan li[data-status="done"] {
+  color: var(--muted);
+}
+.plan li[data-status="active"] {
+  font-weight: 700;
+}
+.plan-box {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--ink);
+  flex: none;
+  transform: translateY(2px);
+}
+.plan-box .icon {
+  width: 11px;
+  height: 11px;
+}
+.plan li[data-status="active"] .plan-box {
+  background: var(--sky);
+}
+
+.permission {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 4px 0;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+/* Answered, among the steps it belongs to: one quiet line, the answer first. */
+.item.nested .permission {
+  flex-wrap: nowrap;
+  padding: 4px 0 4px 18px;
+  color: var(--muted);
+}
+.item.nested .permission > strong {
+  min-width: 0;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.item.nested .permission > .muted {
+  order: -1;
+  flex: none;
+}
+
+.machines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.machines li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}

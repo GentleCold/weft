@@ -4,6 +4,8 @@
 import { createSignal, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { hex } from "../lib/bytes";
+import { reasonOf } from "../lib/format";
 import type { Bot } from "../proto";
 import { createSession } from "../state/hub";
 import { select } from "../state/ui";
@@ -16,8 +18,7 @@ const PLACES: Place[] = ["worktree", "dir"];
 
 /** A branch name nobody has used: the user may keep it or type their own. */
 function spareBranch(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(3));
-  return `weft/${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  return `weft/${hex(crypto.getRandomValues(new Uint8Array(3)))}`;
 }
 
 export function SessionDialog(props: { bot: Bot; onClose: () => void }): JSX.Element {
@@ -38,7 +39,7 @@ export function SessionDialog(props: { bot: Bot; onClose: () => void }): JSX.Ele
       select(await createSession(start.botId, { cwd: cwd().trim(), worktree }));
       props.onClose();
     } catch (error) {
-      setProblem(t.session.failed((error as Error).message));
+      setProblem(t.session.failed(reasonOf(error)));
       setCreating(false);
     }
   };

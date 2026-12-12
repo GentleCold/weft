@@ -3,8 +3,7 @@
 
 import { createSignal } from "solid-js";
 
-import { newer } from "../lib/update";
-import { appVersion } from "../lib/version";
+import { appVersion, newer } from "../lib/update";
 import { hub } from "./hub";
 
 const [own, setOwn] = createSignal("");

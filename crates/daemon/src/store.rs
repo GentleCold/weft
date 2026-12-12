@@ -40,16 +40,6 @@ pub struct Meta {
 /// without an entry cannot be gone back to.
 pub type Points = BTreeMap<u64, Option<Origin>>;
 
-/// Columns that the first version did not have: table, column, type.
-const ADDED_COLUMNS: [(&str, &str, &str); 6] = [
-    ("sessions", "queue", "TEXT NOT NULL DEFAULT '[]'"),
-    ("sessions", "draft", "TEXT NOT NULL DEFAULT ''"),
-    ("sessions", "side", "TEXT NOT NULL DEFAULT 'null'"),
-    ("sessions", "mark", "TEXT"),
-    ("sessions", "origin", "TEXT NOT NULL DEFAULT 'null'"),
-    ("items", "point", "TEXT"),
-];
-
 enum Write {
     Item {
         session: String,
@@ -113,18 +103,6 @@ impl Store {
                  PRIMARY KEY (session, ord)
              ) WITHOUT ROWID;",
         )?;
-        // A database made before a column existed gets it here.
-        for (table, column, kind) in ADDED_COLUMNS {
-            let known = conn
-                .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
-                .exists([table, column])?;
-            if !known {
-                conn.execute(
-                    &format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"),
-                    [],
-                )?;
-            }
-        }
         let conn = Arc::new(Mutex::new(conn));
         let (writes, queue) = mpsc::channel();
         let writer = conn.clone();
@@ -173,8 +151,8 @@ impl Store {
     }
 
     /// Stores a new session `target` with the items `source` has on disk
-    /// and their points, `last` after them, and `meta`. `done` hears how it went once it is
-    /// on disk, so a load that follows finds all of it.
+    /// and their points, `last` after them, and `meta`. `done` hears how it
+    /// went once it is on disk, so a load that follows finds all of it.
     pub fn copy(
         &self,
         source: &str,
