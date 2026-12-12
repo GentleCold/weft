@@ -131,7 +131,7 @@ function NoticesSection(): JSX.Element {
       <div class="form-foot">
         <span>{t.settings.thisDevice}</span>
         <Show when={notices() !== null}>
-          <span class={{ chip: true, "chip-off": !notices() }}>
+          <span class={{ chip: true, "chip-on": !!notices(), "chip-off": !notices() }}>
             {notices() ? t.settings.noticesOn : t.settings.noticesOff}
           </span>
         </Show>
@@ -179,7 +179,7 @@ function MachinesSection(): JSX.Element {
           {(machine) => (
             <li>
               <strong>{machine.name}</strong>
-              <span class={{ chip: true, "chip-off": !machine.online }}>
+              <span class={{ chip: true, "chip-on": machine.online, "chip-off": !machine.online }}>
                 {machine.online ? t.settings.online : t.settings.offline}
               </span>
               <span class="muted">
@@ -258,7 +258,7 @@ function HubSection(): JSX.Element {
         {(release) => (
           <>
             <div class="form-foot">
-              <span class="chip chip-new">{t.update.available(release().version)}</span>
+              <span class="chip chip-on">{t.update.available(release().version)}</span>
               <span class="grow" />
               <Show
                 when={updates === "self"}

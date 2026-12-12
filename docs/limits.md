@@ -36,8 +36,7 @@ What does not work yet, and what has not been tested.
   back in the middle of a turn, nor to before a message sent on an earlier
   version, which kept no record of where the conversation stood.
 - Only the phone app scans a QR code; a desktop takes the code as text.
-- Panes share the width equally and cannot be resized. A phone shows one,
-  and no ticks at the side.
+- A phone shows one pane.
 - You cannot attach images or files to a message yet.
 - Deleting a session while its machine's daemon is not running leaves the
   session's worktree on disk.

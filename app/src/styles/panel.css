@@ -32,8 +32,10 @@
   font-size: 13.5px;
   white-space: nowrap;
 }
-.tabs button:hover {
-  background: var(--hl-soft);
+@media (hover: hover) {
+  .tabs button:hover {
+    background: var(--hl-soft);
+  }
 }
 .tabs button.on {
   border-bottom-color: var(--ink);
@@ -64,11 +66,39 @@
   height: 14px;
   flex: none;
 }
+.tree-row {
+  gap: 6px;
+  padding-block: 3px;
+}
+.tree-row > .icon {
+  color: var(--muted);
+}
 .tree-row.open > .icon {
   transform: rotate(90deg);
 }
+/* A file stands under the folders' marks, not under their chevrons. */
+.tree-gap {
+  width: 14px;
+  flex: none;
+}
+.tree-kids {
+  position: relative;
+}
+.tree-kids:not(.root)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--guide);
+  width: 1px;
+  background: var(--soft);
+  pointer-events: none;
+}
+.tree-row > .row-note {
+  font-size: 11.5px;
+}
 .git-status {
-  width: 2.2em;
+  min-width: 1.4em;
   font: 700 12px var(--mono);
   text-align: center;
   flex: none;
@@ -104,8 +134,10 @@
   font-size: 12px;
   overflow: hidden;
 }
-.thumb:hover {
-  box-shadow: 3px 3px 0 var(--ink);
+@media (hover: hover) {
+  .thumb:hover {
+    box-shadow: 3px 3px 0 var(--ink);
+  }
 }
 .thumb img {
   width: 100%;
@@ -149,10 +181,12 @@
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
+/* On or off: a tile that slides along its slot. */
 .switch {
   position: relative;
   width: 34px;
   height: 18px;
+  margin: 2px;
   padding: 0;
   border: var(--line);
   background: var(--stone);
@@ -160,18 +194,27 @@
 }
 .switch i {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 14px;
-  height: 14px;
-  background: var(--ink);
+  top: -4px;
+  left: -4px;
+  width: 22px;
+  height: 22px;
+  border: var(--line);
+  background: var(--paper);
 }
 .switch.on {
   background: var(--green);
 }
 .switch.on i {
-  left: 16px;
+  left: 12px;
 }
 .switch:disabled {
   opacity: 0.5;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .switch,
+  .switch i {
+    transition:
+      left 0.14s ease,
+      background-color 0.14s ease;
+  }
 }

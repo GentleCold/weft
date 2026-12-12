@@ -251,7 +251,7 @@ jobs:
           # The Android project is generated, not kept in the repository.
           # Only the target that is built is installed, above.
           npx tauri android init --ci --skip-targets-install
-          npx tauri icon ../docs/design/logo-app.svg
+          npx tauri icon ../docs/design/icon.json
           # The build compiles tauri, wry and what uses them twice: once
           # itself and once more from Gradle. Both crates write files into
           # the Android project while they are built and have cargo watch

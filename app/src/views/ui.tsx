@@ -18,7 +18,7 @@ const ICONS = {
   trash: "M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10",
   close: "M5 5l10 10M15 5L5 15",
   check: "M4 10.5l4 4 8-9",
-  refresh: "M16 10a6 6 0 1 1-1.8-4.3M16 4v3.5h-3.5",
+  refresh: "M16.5 10a6.5 6.5 0 1 1-2.2-4.9M16.5 3v4h-4",
   file: "M6 3h6l3 3v11H6zM12 3v3h3",
   panel: "M3 4h14v12H3zM12 4v12",
   bolt: "M11 3L5 11h4l-1 6 6-8h-4z",
@@ -26,6 +26,7 @@ const ICONS = {
   fork: "M10 17v-6M10 11L5 7V3M10 11l5-4V3",
   rewind: "M8 16h4a4 4 0 0 0 0-8H4M7.5 4.5L4 8l3.5 3.5",
   more: "M3.5 9.5h1v1h-1zM9.5 9.5h1v1h-1zM15.5 9.5h1v1h-1z",
+  copy: "M7 7h9v9H7zM4 13V4h9",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -77,13 +78,15 @@ export function IconButton(props: {
   icon: IconName;
   label: string;
   mark?: string;
+  /** Whether what the button shows is on screen now. */
+  on?: boolean;
   onClick: () => void;
 }): JSX.Element {
   const label = () => (props.mark ? `${props.label} · ${props.mark}` : props.label);
   return (
     <button
       type="button"
-      class={{ "icon-btn": true, marked: !!props.mark }}
+      class={{ "icon-btn": true, marked: !!props.mark, on: !!props.on }}
       title={label()}
       aria-label={label()}
       onClick={() => props.onClick()}

@@ -1,8 +1,51 @@
 /* Motion, for those who have not asked for less of it. */
 
 @media (prefers-reduced-motion: no-preference) {
-  .item.fresh {
+  .item.fresh,
+  .speaker.fresh,
+  .turn-foot,
+  .activity {
     animation: rise 0.18s ease-out;
+  }
+  /* A session coming into its pane: its bar and its items arrive together. */
+  .chat-head > .avatar,
+  .chat-title,
+  .chat-column,
+  .chat-empty {
+    animation: arrive 0.2s ease-out;
+  }
+  .row,
+  .row-main,
+  .foot-act,
+  .item-act,
+  .row-act,
+  .tabs button,
+  .change,
+  .row-line,
+  .tree-row,
+  .tool > .fold-head {
+    transition:
+      background-color 0.1s ease,
+      border-color 0.1s ease,
+      color 0.1s ease,
+      opacity 0.1s ease;
+  }
+  .turn-tick::before {
+    transition: width 0.12s ease;
+  }
+  .send {
+    transition:
+      background-color 0.12s ease,
+      transform 0.08s ease;
+  }
+  .send:not(:disabled):active {
+    transform: scale(0.92);
+  }
+  .panel {
+    animation: slide-in 0.18s ease-out;
+  }
+  .turn-card {
+    animation: fade 0.1s ease-out;
   }
   .fold-head > .icon:first-child,
   .steps-head > .icon {
@@ -26,6 +69,18 @@
   }
   .composer-box {
     transition: box-shadow 0.1s ease;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
   }
 }
 @keyframes blink {

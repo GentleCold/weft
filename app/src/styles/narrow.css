@@ -18,9 +18,6 @@
   .not-narrow {
     display: none;
   }
-  .avatar-picker {
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-  }
   .side {
     border-right: 0;
   }
@@ -30,10 +27,11 @@
   .chat-head {
     padding-left: 4px;
   }
-  /* A phone's title bar has room for who and which branch, not for where
-     and how much context. */
-  .chat-dir,
-  .chat-context {
+  /* A phone's title bar has room for who and which branch, not for where. */
+  .chat-dir {
+    display: none;
+  }
+  .user-mark {
     display: none;
   }
   .chat-column,
@@ -41,13 +39,26 @@
     padding-left: 12px;
     padding-right: 12px;
   }
-  /* The rail takes a pointer, and room a phone does not have. */
-  .turn-rail {
-    display: none;
+  /* The ticks stay within the margin beside the text. */
+  .turn-tick {
+    padding-left: 2px;
   }
+  .turn-tick::before {
+    width: 4px;
+  }
+  .turn-tick.near::before,
+  .turn-tick.on::before {
+    width: 8px;
+  }
+  /* A dialog fills the screen, clear of the system's bars. */
   .scrim {
-    padding: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
     place-items: stretch;
+    background: var(--paper);
+  }
+  .panel {
+    animation: none;
   }
   .dialog:not(.compact) {
     width: 100%;
@@ -58,5 +69,6 @@
   .scrim:has(> .dialog.compact) {
     padding: 16px;
     place-items: center;
+    background: var(--scrim);
   }
 }

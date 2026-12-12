@@ -18,10 +18,12 @@ window.addEventListener("resize", () => setWidth(window.innerWidth));
 
 /** The sessions on screen side by side, left to right, and the one the user
  *  is in. A pane without a session waits for one to be picked; there is at
- *  most one such pane, and a session shows in at most one. */
+ *  most one such pane, and a session shows in at most one. `widths` has one
+ *  number per pane: the panes share the room in that proportion. */
 interface Layout {
   panes: (string | null)[];
   focus: number;
+  widths: number[];
 }
 
 const PANES_KEY = "weft.panes";
@@ -30,21 +32,27 @@ function keptLayout(): Layout {
   try {
     const kept = JSON.parse(localStorage.getItem(PANES_KEY) ?? "") as Layout;
     const panes = [...new Set(kept.panes)].filter((shown) => shown === null || typeof shown === "string");
-    if (panes.length > 0) return { panes, focus: Math.min(Math.max(0, Math.trunc(kept.focus) || 0), panes.length - 1) };
+    const focus = Math.min(Math.max(0, Math.trunc(kept.focus) || 0), panes.length - 1);
+    const sized =
+      Array.isArray(kept.widths) &&
+      kept.widths.length === panes.length &&
+      kept.widths.every((width) => Number.isFinite(width) && width > 0);
+    if (panes.length > 0) return { panes, focus, widths: sized ? kept.widths : panes.map(() => 1) };
   } catch {
     // Nothing kept, or not in this form.
   }
-  return { panes: [null], focus: 0 };
+  return { panes: [null], focus: 0, widths: [1] };
 }
 
 /** The layout as it is; the signal follows it. */
 let arranged = keptLayout();
 const [layout, setLayout] = createSignal(arranged);
 
-function arrange(next: Layout): void {
+/** `keep` is false while a width is being dragged: only where it ends is kept. */
+function arrange(next: Layout, keep = true): void {
   arranged = next;
   setLayout(next);
-  localStorage.setItem(PANES_KEY, JSON.stringify(next));
+  if (keep) localStorage.setItem(PANES_KEY, JSON.stringify(next));
 }
 
 /** The session of the pane the user is in. */
@@ -57,7 +65,7 @@ export const paneCount = (): number => layout().panes.length;
 // least a pane is of use at.
 const LIST_WIDTH = 332;
 const panelWidth = () => Math.max(300, 0.26 * width());
-const PANE_MIN = 380;
+export const PANE_MIN = 380;
 
 /** How many panes the window has room for. */
 function room(withPanel: boolean): number {
@@ -65,13 +73,39 @@ function room(withPanel: boolean): number {
   return Math.max(1, Math.floor((width() - LIST_WIDTH - (withPanel ? panelWidth() : 0)) / PANE_MIN));
 }
 
-/** The panes on screen: as many as there is room for, the one the user is
- *  in among them. The rest come back when the window has room again. */
-export function shown(): (string | null)[] {
-  const { panes, focus } = layout();
+/** Where the panes on screen start and end among all of them: as many as
+ *  there is room for, the one the user is in among them. */
+function onScreen(focus = layout().focus): [number, number] {
   const fit = room(panel() !== null);
   const first = Math.max(0, focus - fit + 1);
-  return panes.slice(first, first + fit);
+  return [first, first + fit];
+}
+
+/** The panes on screen. The rest come back when the window has room again. */
+export const shown = (): (string | null)[] => layout().panes.slice(...onScreen());
+
+/** The widths of the panes on screen, as parts of the room they share. */
+export function shares(): number[] {
+  const widths = layout().widths.slice(...onScreen());
+  const sum = widths.reduce((sum, width) => sum + width, 0);
+  return widths.map((width) => width / sum);
+}
+
+/** Moves the line between the pane at `at` on screen and the one to its
+ *  right: the left one takes `part` of the room the two have. The other
+ *  panes stay as wide as they are. `keep` once the line is let go. */
+export function resize(at: number, part: number, keep: boolean): void {
+  const left = onScreen(arranged.focus)[0] + at;
+  const widths = [...arranged.widths];
+  const both = widths[left] + widths[left + 1];
+  widths[left] = both * part;
+  widths[left + 1] = both - widths[left];
+  arrange({ ...arranged, widths }, keep);
+}
+
+/** Gives every pane the same width again. */
+export function evenPanes(): void {
+  arrange({ ...arranged, widths: arranged.panes.map(() => 1) });
 }
 
 /** Whether the window has room for one more pane, with the panel shut. */
@@ -82,21 +116,27 @@ export function select(sessionId: string): void {
   const { panes, focus } = arranged;
   const at = panes.indexOf(sessionId);
   const taken = panes.map((had, index) => (index === focus ? sessionId : had));
-  arrange(at >= 0 ? { panes, focus: at } : { panes: taken, focus });
+  arrange(at >= 0 ? { ...arranged, focus: at } : { ...arranged, panes: taken });
   setPane("chat");
 }
 
 /** Opens a pane to the right of the one that shows `beside`, for `sessionId`
- *  or to wait for a session to be picked, and puts the user in it. Without
+ *  or to wait for a session to be picked, and puts the user in it. The new
+ *  pane is as wide as the others are on average. Without
  *  room for one more pane the session takes the pane the user is in. The
  *  panel shuts when it would push the new pane off the screen. */
 export function split(beside: string | null, sessionId: string | null = null): void {
-  const { panes } = arranged;
+  const { panes, widths } = arranged;
   const has = panes.indexOf(sessionId);
-  if (has >= 0) arrange({ panes, focus: has });
+  if (has >= 0) arrange({ ...arranged, focus: has });
   else if (canSplit()) {
     const at = panes.indexOf(beside) + 1 || panes.length;
-    arrange({ panes: [...panes.slice(0, at), sessionId, ...panes.slice(at)], focus: at });
+    const mean = widths.reduce((sum, width) => sum + width, 0) / widths.length;
+    arrange({
+      panes: [...panes.slice(0, at), sessionId, ...panes.slice(at)],
+      focus: at,
+      widths: [...widths.slice(0, at), mean, ...widths.slice(at)],
+    });
   } else if (sessionId) return select(sessionId);
   if (panel() && arranged.panes.length > room(true)) showPanel(null);
   setPane("chat");
@@ -104,18 +144,19 @@ export function split(beside: string | null, sessionId: string | null = null): v
 
 /** Shuts the pane that shows `sessionId`. The last pane stays, empty. */
 export function closePane(sessionId: string | null): void {
-  const { panes, focus } = arranged;
+  const { panes, focus, widths } = arranged;
   const at = panes.indexOf(sessionId);
   if (at < 0) return;
-  if (panes.length === 1) return arrange({ panes: [null], focus: 0 });
+  if (panes.length === 1) return arrange({ panes: [null], focus: 0, widths: [1] });
   const left = focus > at || focus === panes.length - 1;
-  arrange({ panes: panes.filter((_, index) => index !== at), focus: left ? focus - 1 : focus });
+  const rest = <Kind,>(all: Kind[]) => all.filter((_, index) => index !== at);
+  arrange({ panes: rest(panes), focus: left ? focus - 1 : focus, widths: rest(widths) });
 }
 
 /** Puts the user in the pane that shows `sessionId`. */
 export function focusPane(sessionId: string | null): void {
   const at = arranged.panes.indexOf(sessionId);
-  if (at >= 0 && at !== arranged.focus) arrange({ panes: arranged.panes, focus: at });
+  if (at >= 0 && at !== arranged.focus) arrange({ ...arranged, focus: at });
 }
 
 const PANEL_KEY = "weft.panel";

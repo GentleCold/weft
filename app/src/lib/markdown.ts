@@ -14,6 +14,7 @@ import { createSignal } from "solid-js";
 
 import { t } from "../strings";
 import { inTauri } from "./device";
+import { fenceLanguage } from "./filetypes";
 import { baseName, localPath } from "./paths";
 
 /** How far an image on the agent's machine has come. */
@@ -68,7 +69,35 @@ const katex = lazy<Katex>(async () => {
   const [library] = await Promise.all([import("katex"), import("katex/dist/katex.min.css")]);
   return library.default;
 });
-const hljs = lazy<Hljs>(async () => (await import("highlight.js/lib/common")).default);
+/** Languages beyond highlight.js's common set that turn up in a repository. */
+const MORE_LANGUAGES = {
+  cmake: () => import("highlight.js/lib/languages/cmake"),
+  clojure: () => import("highlight.js/lib/languages/clojure"),
+  dart: () => import("highlight.js/lib/languages/dart"),
+  dockerfile: () => import("highlight.js/lib/languages/dockerfile"),
+  elixir: () => import("highlight.js/lib/languages/elixir"),
+  erlang: () => import("highlight.js/lib/languages/erlang"),
+  groovy: () => import("highlight.js/lib/languages/groovy"),
+  haskell: () => import("highlight.js/lib/languages/haskell"),
+  julia: () => import("highlight.js/lib/languages/julia"),
+  latex: () => import("highlight.js/lib/languages/latex"),
+  nginx: () => import("highlight.js/lib/languages/nginx"),
+  nix: () => import("highlight.js/lib/languages/nix"),
+  ocaml: () => import("highlight.js/lib/languages/ocaml"),
+  powershell: () => import("highlight.js/lib/languages/powershell"),
+  properties: () => import("highlight.js/lib/languages/properties"),
+  protobuf: () => import("highlight.js/lib/languages/protobuf"),
+  scala: () => import("highlight.js/lib/languages/scala"),
+};
+const hljs = lazy<Hljs>(async () => {
+  const names = Object.keys(MORE_LANGUAGES) as (keyof typeof MORE_LANGUAGES)[];
+  const [library, ...more] = await Promise.all([
+    import("highlight.js/lib/common"),
+    ...names.map((name) => MORE_LANGUAGES[name]()),
+  ]);
+  names.forEach((name, at) => library.default.registerLanguage(name, more[at].default));
+  return library.default;
+});
 const mermaid = lazy<Mermaid>(async () => {
   const library = (await import("mermaid")).default;
   // Mermaid's forest theme as its older versions drew it: flat boxes that
@@ -145,6 +174,10 @@ marked.use({
     mathExtension("mathInline", "inline", /^\$(?!\s)((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\d)/, false),
   ],
   renderer: {
+    // A box the stylesheet draws: the sanitizer lets no input through.
+    checkbox({ checked }: Tokens.Checkbox): string {
+      return `<span data-task="${checked ? "done" : "open"}"></span>`;
+    },
     code({ text, lang }: Tokens.Code): string {
       const language = (lang ?? "").trim().split(/\s+/)[0].toLowerCase();
       const attribute = language === "mermaid" ? 'data-mermaid="true"' : `data-lang="${escapeHtml(language)}"`;
@@ -222,10 +255,12 @@ function math(tex: string, display: boolean): string {
 }
 
 /** Source code as highlighted HTML; plain when the language is unknown or
- *  the highlighter has not arrived yet. */
-export function highlightCode(source: string, language: string): string {
+ *  the highlighter has not arrived yet. `named` is a language's name, or
+ *  the extension of a file in it. */
+export function highlightCode(source: string, named: string): string {
   revision();
   const library = hljs.get();
+  const language = fenceLanguage(named);
   if (!library || !library.getLanguage(language)) return escapeHtml(source);
   const key = `${language}\n${source}`;
   let html = codeHtml.get(key);

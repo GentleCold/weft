@@ -16,11 +16,52 @@
   min-width: 0;
   min-height: 0;
 }
+/* Each pane grows by its share of the room; none gets narrower than PANE_MIN
+   in state/ui.ts. */
 .panes > .chat {
   flex: 1 1 0;
 }
-.panes > .chat + .chat {
-  border-left: var(--line);
+.panes.split > .chat {
+  min-width: 380px;
+}
+/* The line between two panes, and what is taken hold of to move it. It
+   takes no room itself, so the panes share all of it: the line lies over
+   the edge of the pane to its right, and the hold reaches into both. */
+.pane-line {
+  position: relative;
+  z-index: 4;
+  flex: none;
+  width: 0;
+  touch-action: none;
+  user-select: none;
+}
+.pane-line::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--ink);
+}
+.pane-line::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 10px;
+  cursor: col-resize;
+}
+.pane-line.dragging::before {
+  left: -1px;
+  width: 4px;
+}
+@media (hover: hover) {
+  .pane-line:hover::before {
+    left: -1px;
+    width: 4px;
+  }
 }
 /* Of several panes, the one the user is in keeps the colour of its bar. */
 .panes.split > .chat:not(.focused) > .chat-head {

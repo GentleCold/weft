@@ -51,8 +51,8 @@ Performance means what the user feels, not a benchmark score.
 2. **Same state everywhere.** Bots, sessions, status and unread marks are
    identical on every device, and so is what belongs to a session: its
    items, queue, side question and the draft in its message box. Window
-   layout (the panes and which session each shows), font size and scroll
-   position stay per device.
+   layout (the panes, their widths and which session each shows), font size
+   and scroll position stay per device.
 3. **Sessions survive.** A daemon restart, a dropped network or a closed
    client does not end a session.
 4. **Defaults over settings.** Pick one good default before adding an option.
@@ -207,7 +207,10 @@ quiet:
    icon's name is its tooltip.
 4. **One menu per header.** Actions used rarely (rename, delete, new session
    elsewhere, edit bot) live in the ⋯ menu; a header keeps at most one other
-   button beside it.
+   button beside it. The panel's button stands once on screen, in the bar
+   of the last pane, and does not move the user into that pane. What is
+   done to an answer (copy, fork) stands on the line under the last turn,
+   with what is known of the turn (model, context length).
 5. **Questions are asked in the app.** Use `confirm()` from `state/ui.ts`,
    never `window.confirm` or `window.prompt`. Text is edited where it shows.
    What the agent asks, a permission request or a question form, is one
@@ -215,19 +218,33 @@ quiet:
    answers one a line, the buttons. Answered, it is a quiet line.
 6. **Panes hide, they do not close.** `state/ui.ts` keeps the panes of this
    device and shows as many as the window fits, the user's among them. A
-   session shows in at most one pane. Only the user closes a pane.
+   session shows in at most one pane. Only the user closes a pane. The
+   user sets the widths by dragging; no pane gets narrower than `PANE_MIN`.
 7. **Code is set in the mono font.** What is code where it stands (a
    command, a path, a branch, a model's id, an address) takes `var(--mono)`:
    a `<code>`, or the class `mono` on other elements and on the fields they
    are typed into. The font ships with the app; do not name another first.
 8. **Avatars are patterns.** A bot's avatar is a tile of shapes in white,
-   the tile's colour and ink, outlined in ink: no faces, no figures.
+   the tile's colour and ink, outlined in ink: no faces, no figures. The
+   hub gives a new bot one; nobody picks. The one figure is the user's own
+   mark beside their messages.
 9. **A field shows the caret, not a frame.** A text field or the message
    box gets no outline and no shadow when it takes the focus. Buttons and
    the other controls keep the ink ring for keyboard focus.
 10. **Diagrams keep Mermaid's forest theme**, drawn the classic way (set in
     `app/src/lib/markdown.ts`). They are the one place that does not take
     the app's palette.
+11. **Lists open from our own fields.** A choice among a few is a `Select`,
+    a field with suggestions a `Combo` (`app/src/views/pick.tsx`); no native
+    `<select>` or `<datalist>`, which each system draws its own way.
+12. **Hover is for pointers.** Every `:hover` look stands inside
+    `@media (hover: hover)`: on a touch screen it would stay on what was
+    last tapped. What only shows under the pointer has another way in for
+    touch (a tap, a menu).
+13. **Lists that are fetched again are keyed.** A `<For>` over rows that
+    come fresh from the daemon (a directory, git status, extensions) takes
+    `keyed={(row) => id}`, so a refetch keeps the rows and what is open in
+    them.
 
 ## Versioning
 

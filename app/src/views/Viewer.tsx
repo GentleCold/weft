@@ -7,6 +7,7 @@ import type { JSX } from "@solidjs/web";
 import { compactBytes } from "../lib/format";
 import { createLoad } from "../lib/load";
 import { highlightCode } from "../lib/markdown";
+import { fileType } from "../lib/filetypes";
 import { baseName, extension } from "../lib/paths";
 import type { FileDiff } from "../proto";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
@@ -15,6 +16,7 @@ import type { Viewing } from "../state/ui";
 import { t } from "../strings";
 import { Diff } from "./Diff";
 import { Markdown } from "./Markdown";
+import { FileIcon } from "./fileicon";
 import { Dialog, IconButton } from "./ui";
 
 /** Text beyond this is not shown; the file can still be downloaded. */
@@ -68,6 +70,7 @@ function FileView(props: { sessionId: string; path: string }): JSX.Element {
   return (
     <div class="viewer-file">
       <header class="viewer-bar">
+        <FileIcon path={props.path} />
         <code>{file()?.path ?? props.path}</code>
         <Show when={file()}>{(loaded) => <span class="muted">{compactBytes(loaded().size)}</span>}</Show>
         <span class="grow" />
@@ -114,7 +117,12 @@ function FileBody(props: { file: LoadedFile; sessionId: string }): JSX.Element {
         .catch(() => {});
     },
   );
-  const code = createMemo(() => highlightCode(text(), extension(props.file.path)));
+  const code = createMemo(() => highlightCode(text(), fileType(props.file.path).language));
+  // The numbers of the lines, one a line: a last line that is empty has none.
+  const numbers = createMemo(() => {
+    const count = text().split("\n").length - (text().endsWith("\n") ? 1 : 0);
+    return Array.from({ length: Math.max(count, 1) }, (_, at) => at + 1).join("\n");
+  });
   return (
     <Switch>
       <Match when={kind() === "image"}>
@@ -128,9 +136,14 @@ function FileBody(props: { file: LoadedFile; sessionId: string }): JSX.Element {
         </div>
       </Match>
       <Match when={kind() === "text"}>
-        <pre class="viewer-code">
-          <code innerHTML={code()} />
-        </pre>
+        <div class="viewer-code">
+          <pre class="viewer-gutter" aria-hidden="true">
+            {numbers()}
+          </pre>
+          <pre>
+            <code innerHTML={code()} />
+          </pre>
+        </div>
         <Show when={props.file.size > TEXT_LIMIT}>
           <p class="hint">{t.viewer.cut}</p>
         </Show>

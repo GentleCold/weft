@@ -6,6 +6,7 @@ import type { JSX } from "@solidjs/web";
 import type { FileChange } from "../lib/changes";
 import { setViewing } from "../state/ui";
 import { Delta } from "./Diff";
+import { FileIcon, PathLabel } from "./fileicon";
 
 export function ChangeList(props: { changes: FileChange[] }): JSX.Element {
   return (
@@ -18,7 +19,8 @@ export function ChangeList(props: { changes: FileChange[] }): JSX.Element {
               class="change"
               onClick={() => setViewing({ kind: "diff", title: change.path, diffs: change.diffs })}
             >
-              <code>{change.path}</code>
+              <FileIcon path={change.path} />
+              <PathLabel path={change.path} />
               <Delta added={change.added} removed={change.removed} />
             </button>
           </li>

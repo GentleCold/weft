@@ -26,22 +26,3 @@
 .avatar-ink {
   fill: var(--ink);
 }
-.avatar-picker {
-  display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  gap: 6px;
-}
-.avatar-picker button {
-  display: grid;
-  place-items: center;
-  padding: 3px;
-  border: 2px solid transparent;
-  background: none;
-}
-.avatar-picker button:hover {
-  background: var(--hl-soft);
-}
-.avatar-picker button.on {
-  border-color: var(--ink);
-  background: var(--hl);
-}

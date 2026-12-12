@@ -5,6 +5,7 @@ import type { JSX } from "@solidjs/web";
 
 import type { FileChange } from "../lib/changes";
 import { parseDiff } from "../lib/diff";
+import { sourceHtml } from "../lib/source";
 import type { Run } from "../lib/steps";
 import type { ItemBody } from "../proto";
 import { answer, answerQuestion, type Body, type ViewItem } from "../state/sessions";
@@ -94,10 +95,22 @@ function UserMessage(props: { text: string; onRewind?: () => void }): JSX.Elemen
           <Icon name="rewind" />
         </button>
       </Show>
-      <div class="user" onPointerUp={(event) => event.pointerType !== "mouse" && setTapped((was) => !was)}>
-        {props.text}
-      </div>
+      <div
+        class="user"
+        onPointerUp={(event) => event.pointerType !== "mouse" && setTapped((was) => !was)}
+        innerHTML={sourceHtml(props.text)}
+      />
+      <UserMark />
     </>
+  );
+}
+
+/** Stands for the user beside what they said, as a bot's avatar does for the bot. */
+function UserMark(): JSX.Element {
+  return (
+    <svg class="avatar user-mark" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">
+      <path class="avatar-paper" d="M24 9a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM7 50c0-10 7.5-17 17-17s17 7 17 17z" />
+    </svg>
   );
 }
 
@@ -140,7 +153,14 @@ export function TurnChanges(props: { changes: FileChange[] }): JSX.Element {
 
 /** A block that shows one line until it is opened. `mark` stands at the
  *  front of that line in place of the arrow. */
-function Fold(props: { head: JSX.Element; children: JSX.Element; class?: string; mark?: JSX.Element }): JSX.Element {
+function Fold(props: {
+  head: JSX.Element;
+  children: JSX.Element;
+  class?: string;
+  mark?: JSX.Element;
+  /** Told as the block opens, with its one line as it stands closed. */
+  onOpen?: (head: HTMLElement) => void;
+}): JSX.Element {
   const [open, setOpen] = createSignal(false);
   return (
     <div class={[props.class, { fold: true, open: open() }]}>
@@ -148,7 +168,10 @@ function Fold(props: { head: JSX.Element; children: JSX.Element; class?: string;
         type="button"
         class="fold-head"
         aria-expanded={open() ? "true" : "false"}
-        onClick={() => setOpen((was) => !was)}
+        onClick={(event) => {
+          if (!open()) props.onOpen?.(event.currentTarget);
+          setOpen((was) => !was);
+        }}
       >
         <Show when={props.mark} fallback={<Icon name="chevron" />}>
           {props.mark}
@@ -197,9 +220,20 @@ function Tool(props: { body: Body<"tool"> }): JSX.Element {
     }
     return total;
   });
+  // A line too long for its row shows in full once the step is open.
+  const [clipped, setClipped] = createSignal(false);
+  const measure = (head: HTMLElement) => {
+    const title = head.querySelector<HTMLElement>(".tool-title");
+    setClipped(!!title && title.scrollWidth > title.clientWidth);
+  };
+  const input = () => {
+    const { detail, title } = props.body;
+    return detail && detail !== title ? detail : clipped() ? title : "";
+  };
   return (
     <Fold
       class="tool"
+      onOpen={measure}
       mark={<span class="tool-kind" data-tool={props.body.tool} />}
       head={
         <>
@@ -217,9 +251,7 @@ function Tool(props: { body: Body<"tool"> }): JSX.Element {
         </>
       }
     >
-      <Show when={props.body.detail && props.body.detail !== props.body.title}>
-        <pre class="code">{props.body.detail}</pre>
-      </Show>
+      <Show when={input()}>{(text) => <pre class="code">{text()}</pre>}</Show>
       <For each={props.body.diffs}>
         {(diff) => <Diff diff={diff} onOpen={() => setViewing({ kind: "diff", title: diff.path, diffs: [diff] })} />}
       </For>

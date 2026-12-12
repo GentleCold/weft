@@ -14,6 +14,7 @@ import { content, query } from "../state/sessions";
 import { panel, PANEL_TABS, setViewing, showPanel, type PanelTab } from "../state/ui";
 import { t } from "../strings";
 import { ChangeList } from "./changes";
+import { FileIcon, FolderIcon, PathLabel } from "./fileicon";
 import { Icon, IconButton } from "./ui";
 
 export function Panel(props: { sessionId: string }): JSX.Element {
@@ -125,7 +126,7 @@ function Shared(props: { sessionId: string }): JSX.Element {
           {(file) => (
             <li>
               <button type="button" class="row-line" title={file.path} onClick={() => open(file)}>
-                <Icon name="file" />
+                <FileIcon path={file.path} />
                 <span class="row-name">{file.label || baseName(file.path)}</span>
                 <span class="muted row-note">{baseName(file.path)}</span>
               </button>
@@ -145,19 +146,35 @@ function Tree(props: { sessionId: string }): JSX.Element {
   );
 }
 
+/** The directories opened in each session's tree, by path: the tree is
+ *  as it was left when the panel shows it again. */
+const openedDirs = new Map<string, Set<string>>();
+
 /** A directory and, once opened, what is in it. The root is always open. */
 function TreeDir(props: { sessionId: string; path: string; name?: string; depth: number }): JSX.Element {
   const root = untrack(() => props.depth === 0);
-  const [open, setOpen] = createSignal(root);
+  const kept = untrack(() => {
+    const dirs = openedDirs.get(props.sessionId) ?? new Set<string>();
+    openedDirs.set(props.sessionId, dirs);
+    return dirs;
+  });
+  const [open, setOpen] = createSignal(root || untrack(() => kept.has(props.path)));
   const listing = createLoad(() => query(props.sessionId, { kind: "list_dir", path: props.path }, "dir"));
   if (root) useFresh(props.sessionId, listing);
+  else if (untrack(open)) onSettled(listing.reload);
   const toggle = () => {
     const now = !open();
     setOpen(now);
+    if (now) kept.add(props.path);
+    else kept.delete(props.path);
     if (now && !listing.data()) listing.reload();
   };
+  // Git's own store is not something to browse.
+  const shown = (entries: DirEntry[]) => entries.filter((entry) => !(entry.dir && entry.name === ".git"));
   const child = (entry: DirEntry) => `${listing.data()?.path ?? props.path}/${entry.name}`;
   const indent = (depth: number) => ({ "padding-left": `${8 + depth * 14}px` });
+  // A line down from the directory's chevron, beside what is in it.
+  const guide = (depth: number) => ({ "--guide": `${8 + (depth - 1) * 14 + 6}px` });
   return (
     <>
       <Show when={!root}>
@@ -168,35 +185,48 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
           onClick={toggle}
         >
           <Icon name="chevron" />
+          <FolderIcon open={open()} />
           <span class="row-name">{props.name}</span>
         </button>
       </Show>
       <Show when={open()}>
-        <Show when={listing.data()} fallback={<Waiting load={listing} />}>
-          {(dir) => (
-            <For each={dir().entries} fallback={<p class="hint">{t.panel.emptyDir}</p>}>
-              {(entry) => (
-                <Show
-                  when={entry.dir}
-                  fallback={
-                    <button
-                      type="button"
-                      class="tree-row"
-                      style={indent(props.depth)}
-                      onClick={() => setViewing({ kind: "file", sessionId: props.sessionId, path: child(entry) })}
-                    >
-                      <Icon name="file" />
-                      <span class="row-name">{entry.name}</span>
-                      <span class="muted row-note">{compactBytes(entry.size)}</span>
-                    </button>
-                  }
-                >
-                  <TreeDir sessionId={props.sessionId} path={child(entry)} name={entry.name} depth={props.depth + 1} />
-                </Show>
-              )}
-            </For>
-          )}
-        </Show>
+        <div class={{ "tree-kids": true, root }} style={guide(props.depth)}>
+          <Show when={listing.data()} fallback={<Waiting load={listing} />}>
+            {(dir) => (
+              <For
+                each={shown(dir().entries)}
+                keyed={(entry) => entry.name}
+                fallback={<p class="hint">{t.panel.emptyDir}</p>}
+              >
+                {(entry) => (
+                  <Show
+                    when={entry().dir}
+                    fallback={
+                      <button
+                        type="button"
+                        class="tree-row"
+                        style={indent(props.depth)}
+                        onClick={() => setViewing({ kind: "file", sessionId: props.sessionId, path: child(entry()) })}
+                      >
+                        <span class="tree-gap" />
+                      <FileIcon path={entry().name} />
+                        <span class="row-name">{entry().name}</span>
+                        <span class="muted row-note">{compactBytes(entry().size)}</span>
+                      </button>
+                    }
+                  >
+                    <TreeDir
+                      sessionId={props.sessionId}
+                      path={child(entry())}
+                      name={entry().name}
+                      depth={props.depth + 1}
+                    />
+                  </Show>
+                )}
+              </For>
+            )}
+          </Show>
+        </div>
       </Show>
     </>
   );
@@ -218,19 +248,20 @@ function Git(props: { sessionId: string }): JSX.Element {
             <IconButton icon="refresh" label={t.viewer.reload} onClick={status.reload} />
           </header>
           <ul class="rows">
-            <For each={git().files}>
+            <For each={git().files} keyed={(file) => file.path}>
               {(file) => (
                 <li>
                   <button
                     type="button"
                     class="row-line"
-                    title={file.path}
-                    onClick={() => view(file.path, { kind: "git_diff", path: file.path })}
+                    title={file().path}
+                    onClick={() => view(file().path, { kind: "git_diff", path: file().path })}
                   >
-                    <span class="git-status" data-status={file.status.trim()[0]}>
-                      {file.status}
+                    <FileIcon path={file().path} />
+                    <PathLabel path={file().path} />
+                    <span class="git-status" data-status={file().status.trim()[0]}>
+                      {file().status.trim() === "??" ? "U" : file().status.trim()}
                     </span>
-                    <code class="row-name">{file.path}</code>
                   </button>
                 </li>
               )}
@@ -238,18 +269,24 @@ function Git(props: { sessionId: string }): JSX.Element {
           </ul>
           <h3 class="panel-title">{t.panel.commits}</h3>
           <ul class="rows">
-            <For each={git().commits} fallback={<p class="hint">{t.panel.noCommits}</p>}>
+            <For
+              each={git().commits}
+              keyed={(commit) => commit.hash}
+              fallback={<p class="hint">{t.panel.noCommits}</p>}
+            >
               {(commit) => (
                 <li>
                   <button
                     type="button"
                     class="row-line"
-                    title={commit.subject}
-                    onClick={() => view(`${commit.hash} ${commit.subject}`, { kind: "git_show", commit: commit.hash })}
+                    title={commit().subject}
+                    onClick={() =>
+                      view(`${commit().hash} ${commit().subject}`, { kind: "git_show", commit: commit().hash })
+                    }
                   >
-                    <code class="muted">{commit.hash}</code>
-                    <span class="row-name">{commit.subject}</span>
-                    <span class="muted row-note">{relativeTime(commit.at)}</span>
+                    <code class="muted">{commit().hash}</code>
+                    <span class="row-name">{commit().subject}</span>
+                    <span class="muted row-note">{relativeTime(commit().at)}</span>
                   </button>
                 </li>
               )}
@@ -293,19 +330,19 @@ function Extensions(props: { sessionId: string }): JSX.Element {
               {t.panel.extensionKinds[kind]} · {group(kind).length}
             </h3>
             <ul class="extensions">
-              <For each={group(kind)} fallback={<p class="hint">{t.panel.none}</p>}>
+              <For each={group(kind)} keyed={(extension) => extension.id} fallback={<p class="hint">{t.panel.none}</p>}>
                 {(extension) => (
-                  <li class={{ off: !extension.enabled }}>
+                  <li class={{ off: !extension().enabled }}>
                     <div class="extension-head">
-                      <strong title={extension.name}>{extension.name}</strong>
+                      <strong title={extension().name}>{extension().name}</strong>
                       {/* Where it comes from, unless that is its own name. */}
-                      <Show when={extension.source && extension.source !== extension.name}>
-                        <span class="extension-source">{extension.source}</span>
+                      <Show when={extension().source && extension().source !== extension().name}>
+                        <span class="extension-source">{extension().source}</span>
                       </Show>
                       <Show
-                        when={extension.switchable}
+                        when={extension().switchable}
                         fallback={
-                          <Show when={!extension.enabled}>
+                          <Show when={!extension().enabled}>
                             <span class="muted">{t.panel.off}</span>
                           </Show>
                         }
@@ -313,18 +350,18 @@ function Extensions(props: { sessionId: string }): JSX.Element {
                         <button
                           type="button"
                           role="switch"
-                          class={{ switch: true, on: extension.enabled }}
-                          aria-checked={extension.enabled ? "true" : "false"}
-                          aria-label={extension.name}
+                          class={{ switch: true, on: extension().enabled }}
+                          aria-checked={extension().enabled ? "true" : "false"}
+                          aria-label={extension().name}
                           disabled={switching() !== ""}
-                          onClick={() => flip(extension)}
+                          onClick={() => flip(extension())}
                         >
                           <i />
                         </button>
                       </Show>
                     </div>
-                    <Show when={extension.description}>
-                      <p class="muted">{extension.description}</p>
+                    <Show when={extension().description}>
+                      <p class="muted">{extension().description}</p>
                     </Show>
                   </li>
                 )}

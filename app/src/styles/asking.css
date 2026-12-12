@@ -38,13 +38,21 @@
 .ask-head + .ask-row {
   border-top: 0;
 }
-button.ask-row:hover,
 .ask-own:focus-within {
   background: var(--hl-soft);
 }
-.ask-row.on,
-button.ask-row.on:hover {
+@media (hover: hover) {
+  button.ask-row:hover {
+    background: var(--hl-soft);
+  }
+}
+.ask-row.on {
   background: var(--hl);
+}
+@media (hover: hover) {
+  button.ask-row.on:hover {
+    background: var(--hl);
+  }
 }
 .ask-mark {
   display: grid;

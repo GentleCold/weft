@@ -1,6 +1,6 @@
 // Create or edit a bot.
 
-import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { byId } from "../lib/list";
@@ -8,8 +8,8 @@ import type { Bot, Cli, PermissionMode } from "../proto";
 import { deleteBot, hub, listModels, saveBot } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
-import { AvatarPicker } from "./avatar";
-import { Button, Dialog, Field, Segmented } from "./ui";
+import { Combo, Select } from "./pick";
+import { Button, Dialog, Field, Icon, Segmented } from "./ui";
 
 const MODES: PermissionMode[] = ["ask", "auto", "full"];
 
@@ -45,6 +45,7 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
       // Unattended by default: a session should not stall on a prompt nobody sees.
       permission: bot?.permission ?? ("full" as PermissionMode),
       env: formatEnv(bot?.env ?? {}),
+      // The hub picks one for a new bot.
       avatar: bot?.avatar ?? null,
       modelsKnown: hub.provider.key_set,
     };
@@ -58,7 +59,8 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
   const [model, setModel] = createSignal(start.model);
   const [permission, setPermission] = createSignal(start.permission);
   const [env, setEnv] = createSignal(start.env);
-  const [avatar, setAvatar] = createSignal<number | null>(start.avatar);
+  // Few bots need variables of their own: the field shows once asked for.
+  const [envOpen, setEnvOpen] = createSignal(start.env !== "");
   const [models, setModels] = createSignal<string[]>([]);
   const [modelsProblem, setModelsProblem] = createSignal("");
 
@@ -87,7 +89,7 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
       model: model().trim() || null,
       permission: permission(),
       env: parseEnv(env()),
-      avatar: avatar(),
+      avatar: start.avatar,
     });
     props.onClose();
   };
@@ -103,20 +105,18 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
         <Field label={t.bot.name}>
           <input value={name()} onInput={(event) => setName(event.currentTarget.value)} required />
         </Field>
-        <Field label={t.bot.avatar} hint={avatar() === null ? t.bot.avatarHint : undefined}>
-          <AvatarPicker value={avatar()} onChange={setAvatar} />
-        </Field>
         <Field label={t.bot.machine} hint={editing ? t.bot.fixedHint : undefined}>
-          <select value={machineId()} disabled={editing} onChange={(event) => chooseMachine(event.currentTarget.value)}>
-            <For each={hub.machines}>
-              {(entry) => (
-                <option value={entry.id}>
-                  {entry.name}
-                  {entry.online ? "" : `（${t.settings.offline}）`}
-                </option>
-              )}
-            </For>
-          </select>
+          <Select
+            value={machineId()}
+            options={hub.machines.map((entry) => ({
+              value: entry.id,
+              label: entry.name,
+              note: entry.online ? entry.os : t.settings.offline,
+            }))}
+            onChange={chooseMachine}
+            disabled={editing}
+            placeholder={t.settings.noMachines}
+          />
         </Field>
         <Field label={t.bot.cli}>
           <Segmented
@@ -140,17 +140,7 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
           label={t.bot.model}
           hint={modelsProblem() || (models().length > 0 ? t.bot.modelsCaveat : t.bot.modelHint)}
         >
-          <input
-            class="mono"
-            value={model()}
-            onInput={(event) => setModel(event.currentTarget.value)}
-            list="bot-models"
-            autocapitalize="off"
-            spellcheck={false}
-          />
-          <datalist id="bot-models">
-            <For each={models()}>{(id) => <option value={id} />}</For>
-          </datalist>
+          <Combo value={model()} choices={models().map((id) => ({ value: id, label: id }))} onInput={setModel} mono />
         </Field>
         <Field label={t.bot.permission} hint={t.permission[permission()].hint}>
           <Segmented
@@ -159,15 +149,25 @@ export function BotDialog(props: { bot: Bot | null; onClose: () => void }): JSX.
             onChange={setPermission}
           />
         </Field>
-        <Field label={t.bot.env} hint={t.bot.envHint}>
-          <textarea
-            rows="3"
-            value={env()}
-            onInput={(event) => setEnv(event.currentTarget.value)}
-            autocapitalize="off"
-            spellcheck={false}
-          />
-        </Field>
+        <Show
+          when={envOpen()}
+          fallback={
+            <button type="button" class="more-fields" onClick={() => setEnvOpen(true)}>
+              <Icon name="chevron" />
+              {t.bot.env}
+            </button>
+          }
+        >
+          <Field label={t.bot.env} hint={t.bot.envHint}>
+            <textarea
+              rows="3"
+              value={env()}
+              onInput={(event) => setEnv(event.currentTarget.value)}
+              autocapitalize="off"
+              spellcheck={false}
+            />
+          </Field>
+        </Show>
         <footer class="form-foot">
           <Show when={editing}>
             <Button kind="danger" onClick={remove}>

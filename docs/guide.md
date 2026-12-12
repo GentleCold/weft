@@ -6,6 +6,12 @@ its buttons by what they mean.
 
 ## In a session
 
+- **The message box.** What you type is Markdown, and the box shows it as it
+  will read while every character stays where you typed it: bold, code, a
+  heading, a list with its dots. Enter sends; Shift+Enter starts a new line
+  and carries a list on. On a phone Enter is a new line and the button
+  sends. Typing `/` on an empty line lists the commands of the agent and the
+  skills that are on: the arrow keys move, Enter or Tab takes one.
 - **Queue.** A message sent while the agent works waits in a queue above the
   message box. When the turn ends well, the oldest queued message starts the
   next one. A queued message can be withdrawn, or sent at once, which stops
@@ -17,11 +23,18 @@ its buttons by what they mean.
   answer appears above the message box, on every device, until you dismiss
   it; the running turn is not interrupted and the conversation keeps no
   record of it. Claude Code and Codex.
-- **Forks.** Fork in a session's ⋯ menu makes a second session of the same
-  bot that starts with a copy of the conversation as it stands.
+- **Under the last answer.** Once a turn is over, a line under it copies
+  the answer, forks the session, and names the model and how much of the
+  context the conversation takes.
+- **Forks.** The fork button on that line makes a second session of the
+  same bot that starts with a copy of the conversation as it stands.
   From there the two go their own ways: neither hears what the other is
   told. The fork works in the same directory, and in the same worktree if
-  the session has one. Claude Code and Codex.
+  the session has one. In the list a fork stands under the session it was
+  forked from, one step in, and a fork of a fork one step further. Claude
+  Code and Codex.
+- **Deleting.** The bin on a session's row in the list (under the pointer)
+  or Delete in the session's ⋯ menu.
 - **Going back.** The arrow beside one of your messages (under the pointer,
   or after a tap on the message) takes the session back to before it: that
   message and everything after it leave the session and the CLI's
@@ -30,13 +43,17 @@ its buttons by what they mean.
 - **Your messages at the side.** Once a session holds two of your messages,
   ticks run down the left edge of the conversation, one per message, the
   one in view longer. A tick under the pointer shows its message and how
-  the answer starts; a click goes there.
+  the answer starts; a click goes there. On a phone, slide a finger along
+  the ticks: the message under it shows, and lifting the finger goes
+  there. Sliding off to the side first leaves the conversation where it
+  is.
 - **Side by side.** Split right in the same menu opens a pane beside the
   session; the next session you pick in the list fills it.
   Ctrl+click (⌘+click) on a session opens it in a pane of its own. The
   window shows as many panes as fit and brings the rest back when it
-  widens; the workspace panel follows the pane you are in. The layout
-  belongs to the device.
+  widens; the workspace panel follows the pane you are in. Drag the line
+  between two panes to give one more of the width; a double click on it
+  makes all panes equal again. The layout belongs to the device.
 - **Slash commands.** A message that is a slash command of the CLI, such as
   `/compact` or `/context`, is passed to it. Claude Code's output is shown
   in the session.
@@ -57,7 +74,8 @@ its buttons by what they mean.
   repository, so several sessions can change one repository at the same
   time. Deleting the session removes the worktree if nothing in it is
   uncommitted, and the branch if nothing on it is unmerged.
-- **Workspace panel** (the button at the right of the title bar):
+- **Workspace panel** (the button at the right of the title bar; with
+  panes side by side, of the last pane's):
   the files the session changed, the images and files the agent handed over,
   the directory tree, git status and recent commits with their diffs, and
   the skills and plugins the CLI loads. Plugins of Claude Code and
@@ -91,8 +109,7 @@ its buttons by what they mean.
 A bot is a machine plus a CLI plus a default directory and launch options
 (model, permission mode, environment). A bot can have any number of
 sessions. The ⋯ menu of a bot starts a session in another directory or in a
-new worktree. A new bot gets one of 16 avatars, the least used one; you can
-pick another.
+new worktree. A new bot gets one of 16 avatars, the least used one.
 
 | Mode | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- |

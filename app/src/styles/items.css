@@ -33,8 +33,10 @@
   font-size: 13.5px;
   text-align: left;
 }
-.steps-head:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .steps-head:hover {
+    color: var(--ink);
+  }
 }
 .steps-head > .icon {
   width: 14px;
@@ -51,8 +53,13 @@
   padding-left: 14px;
   border-left: 2px solid var(--soft);
 }
+.user-mark {
+  margin-left: 8px;
+  background: var(--hl);
+}
 .user {
   width: fit-content;
+  min-width: 0;
   max-width: 82%;
   padding: 7px 14px;
   border: var(--line);
@@ -64,7 +71,8 @@
 .item-act {
   display: grid;
   place-items: center;
-  align-self: center;
+  align-self: flex-start;
+  margin-top: 4px;
   width: 28px;
   height: 28px;
   margin-right: 6px;
@@ -83,12 +91,12 @@
 .item-act:focus-visible {
   opacity: 1;
 }
-.item-act:hover {
-  border-color: var(--ink);
-  background: var(--hl-soft);
-  color: var(--ink);
-}
 @media (hover: hover) {
+  .item-act:hover {
+    border-color: var(--ink);
+    background: var(--hl-soft);
+    color: var(--ink);
+  }
   .item[data-kind="user"]:hover > .item-act {
     opacity: 1;
   }

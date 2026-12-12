@@ -58,17 +58,71 @@
   padding: 2px 14px 6px;
 }
 .row {
+  position: relative;
+  display: flex;
+}
+.row-main {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
-  padding: 6px 12px 6px 14px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px 6px calc(14px + var(--depth, 0) * 14px);
   border: 0;
   background: none;
   text-align: left;
 }
-.row:hover {
-  background: var(--hl-soft);
+@media (hover: hover) {
+  .row:hover {
+    background: var(--hl-soft);
+  }
+}
+/* A fork hangs from the row it was copied from. */
+.row-elbow {
+  width: 9px;
+  height: 14px;
+  margin: -12px -2px 0 -11px;
+  border-left: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  flex: none;
+}
+/* Deletes the session: where the time stands, while the row is pointed at. */
+.row-act {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  transform: translateY(-50%);
+}
+.row-act > .icon {
+  width: 15px;
+  height: 15px;
+}
+.row-act:focus-visible {
+  border-color: var(--ink);
+  background: var(--red-soft);
+  color: var(--ink);
+}
+@media (hover: hover) {
+  .row-act:hover {
+    border-color: var(--ink);
+    background: var(--red-soft);
+    color: var(--ink);
+  }
+  .row:hover > .row-act,
+  .row-act:focus-visible {
+    display: grid;
+  }
+  .row:hover .row-time {
+    visibility: hidden;
+  }
 }
 .row.current {
   background: var(--hl);

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
-  <!-- Weft app icon: the logo on a white tile with an ink border. -->
+  <!-- Weft app icon: the logo on a white tile. The tile has no outline of its own. -->
+  <rect width="40" height="40" fill="#ffffff"/>
   <g stroke="#1a1a1a" stroke-width="2" stroke-linejoin="miter">
-    <rect x="1" y="1" width="38" height="38" fill="#ffffff"/>
     <rect x="9" y="5" width="8" height="30" fill="#88d0f5"/>
     <rect x="23" y="5" width="8" height="30" fill="#fabfe0"/>
     <rect x="5" y="9" width="30" height="8" fill="#f7aca5"/>

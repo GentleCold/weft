@@ -11,8 +11,10 @@ const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 /** One tick per message of the user, the one in view longer. A tick under
  *  the pointer shows its message and how the answer starts; a click goes
- *  there. `list` is what scrolls: each message in it carries its id as
- *  `data-id`. `onJump` is told before the list is moved. */
+ *  there. A finger slides along the rail instead: the card follows it, and
+ *  lifting it goes to the message it shows. `list` is what scrolls: each
+ *  message in it carries its id as `data-id`. `onJump` is told before the
+ *  list is moved. */
 export function TurnRail(props: {
   turns: ViewItem[];
   list: () => HTMLElement;
@@ -82,17 +84,46 @@ export function TurnRail(props: {
     list.scrollTo({ top, behavior: calm.matches ? "auto" : "smooth" });
   };
 
+  // The tick a finger is at, or null once it has slid off the rail to the
+  // side: that is how a touch is taken back.
+  const under = (event: PointerEvent): number | null => {
+    if (event.clientX - rail.getBoundingClientRect().right > 56) return null;
+    const ticks = [...rail.children];
+    const at = ticks.findIndex((tick) => event.clientY < tick.getBoundingClientRect().bottom);
+    return at < 0 ? ticks.length - 1 : at;
+  };
+  const sliding = (event: PointerEvent) => event.pointerType !== "mouse" && rail.hasPointerCapture(event.pointerId);
+
   return (
     <>
-      <nav class="turn-rail" ref={rail} aria-label={t.chat.turns} onPointerLeave={() => setHover(null)}>
+      <nav
+        class="turn-rail"
+        ref={rail}
+        aria-label={t.chat.turns}
+        onPointerDown={(event) => {
+          if (event.pointerType === "mouse") return;
+          rail.setPointerCapture(event.pointerId);
+          setHover(under(event));
+        }}
+        onPointerMove={(event) => sliding(event) && setHover(under(event))}
+        onPointerUp={(event) => {
+          if (!sliding(event)) return;
+          const at = under(event);
+          rail.releasePointerCapture(event.pointerId);
+          setHover(null);
+          if (at !== null) go(props.turns[at]);
+        }}
+        onPointerCancel={() => setHover(null)}
+        onPointerLeave={() => setHover(null)}
+      >
         <For each={props.turns}>
           {(turn, at) => (
             <button
               type="button"
               tabindex="-1"
-              class={{ "turn-tick": true, on: at() === active() }}
+              class={{ "turn-tick": true, on: at() === active(), near: at() === hover() }}
               aria-label={text(turn)}
-              onPointerEnter={() => setHover(at())}
+              onPointerEnter={(event) => event.pointerType === "mouse" && setHover(at())}
               onClick={() => go(turn)}
             />
           )}

@@ -160,13 +160,17 @@ textarea {
   padding: 6px 16px;
   border: var(--line);
   background: var(--paper);
+  color: var(--ink);
   font-weight: 700;
+  text-decoration: none;
   white-space: nowrap;
   box-shadow: var(--lift) var(--lift) 0 var(--ink);
 }
-.btn:not(:disabled):hover {
-  transform: translate(-1px, -1px);
-  box-shadow: calc(var(--lift) + 1px) calc(var(--lift) + 1px) 0 var(--ink);
+@media (hover: hover) {
+  .btn:not(:disabled):hover {
+    transform: translate(-1px, -1px);
+    box-shadow: calc(var(--lift) + 1px) calc(var(--lift) + 1px) 0 var(--ink);
+  }
 }
 .btn:not(:disabled):active {
   transform: translate(2px, 2px);
@@ -190,10 +194,15 @@ textarea {
   background: none;
   flex: none;
 }
-.icon-btn:hover,
+@media (hover: hover) {
+  .icon-btn:hover {
+    border-color: var(--ink);
+    background: var(--hl-soft);
+  }
+}
 .icon-btn.on {
   border-color: var(--ink);
-  background: var(--hl-soft);
+  background: var(--hl);
 }
 /* Something behind the button is new. */
 .icon-btn.marked {
@@ -239,14 +248,128 @@ textarea {
   text-align: left;
   white-space: nowrap;
 }
-.menu-list button:hover:not(:disabled) {
-  background: var(--hl-soft);
+@media (hover: hover) {
+  .menu-list button:hover:not(:disabled) {
+    background: var(--hl-soft);
+  }
 }
 .menu-list button:disabled {
   color: var(--muted);
 }
 .menu-list button.danger {
   color: var(--red-t);
+}
+
+/* ------------------------------------------------------------ choosing from a list */
+.select,
+.combo {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+.select-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px 7px 10px;
+  border: var(--line);
+  background: var(--paper);
+  text-align: left;
+}
+.select-field > .icon:last-child {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.select.open > .select-field > .icon:last-child {
+  transform: rotate(180deg);
+}
+.select.open > .select-field {
+  background: var(--hl-soft);
+}
+@media (hover: hover) {
+  .select-field:not(:disabled):hover {
+    background: var(--hl-soft);
+  }
+}
+.choice-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.choice-label.unset,
+.choice-note {
+  color: var(--muted);
+}
+.choice-note {
+  font-size: 12.5px;
+  flex: none;
+}
+/* In a line of other things: no box until it is pointed at. */
+.select.small {
+  display: inline-flex;
+  flex: 0 1 auto;
+}
+.select.small > .select-field {
+  gap: 4px;
+  width: auto;
+  padding: 1px 4px 1px 6px;
+  border: 2px solid transparent;
+  background: none;
+  font-size: 12.5px;
+}
+.select.small.open > .select-field {
+  border-color: var(--ink);
+  background: var(--hl-soft);
+}
+@media (hover: hover) {
+  .select.small > .select-field:not(:disabled):hover {
+    border-color: var(--ink);
+    background: var(--hl-soft);
+  }
+}
+.choices {
+  position: fixed;
+  z-index: 40;
+  margin: 0;
+  padding: 4px 0;
+  border: var(--line);
+  background: var(--paper);
+  box-shadow: 4px 4px 0 var(--ink);
+  list-style: none;
+  overflow-y: auto;
+  font-size: 14px;
+}
+.select.small > .choices {
+  width: max-content !important;
+  min-width: 160px;
+  max-width: min(360px, 90vw);
+}
+.choices li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.choices li.active {
+  background: var(--hl-soft);
+}
+@media (hover: hover) {
+  .choices li:hover {
+    background: var(--hl-soft);
+  }
+}
+.choices li.current {
+  font-weight: 700;
+}
+.choices .icon {
+  width: 14px;
+  height: 14px;
 }
 
 /* ------------------------------------------------------------ small marks */
@@ -274,7 +397,7 @@ textarea {
   font-family: var(--mono);
   font-weight: 600;
 }
-.chip-new {
+.chip-on {
   background: var(--green);
 }
 .chip-off {
@@ -325,24 +448,28 @@ textarea {
 .weave.busy i {
   display: block;
 }
+.weave i {
+  background: var(--tile);
+}
 .weave i:nth-child(1) {
-  background: var(--sky);
+  --tile: var(--sky);
 }
 .weave i:nth-child(2) {
-  background: var(--yellow);
+  --tile: var(--yellow);
 }
 .weave i:nth-child(3) {
-  background: var(--red);
+  --tile: var(--red);
 }
 .weave i:nth-child(4) {
-  background: var(--pink);
+  --tile: var(--pink);
 }
 
 /* ------------------------------------------------------------ forms and dialogs */
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  min-width: 0;
 }
 .field-label {
   font-size: 13px;
@@ -355,13 +482,16 @@ textarea {
 .form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 .form-foot {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+}
+.form > .form-foot:last-child {
+  margin-top: 4px;
 }
 /* The parts of a dialog that holds several things, ruled apart. */
 .section > h3 {
@@ -390,8 +520,10 @@ textarea {
 .segmented button.on {
   background: var(--hl);
 }
-.segmented button:not(.on):not(:disabled):hover {
-  background: var(--hl-soft);
+@media (hover: hover) {
+  .segmented button:not(.on):not(:disabled):hover {
+    background: var(--hl-soft);
+  }
 }
 
 .scrim {
@@ -399,10 +531,11 @@ textarea {
   inset: 0;
   z-index: 20;
   display: grid;
-  /* One row as tall as the window, so a long dialog scrolls inside itself. */
-  grid-template-rows: minmax(0, 1fr);
+  /* One cell as large as the window, so a dialog too long or too wide for
+     it scrolls inside itself. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  padding: 12px;
+  padding: 16px;
   background: var(--scrim);
 }
 .dialog {
@@ -424,15 +557,53 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 8px 8px 18px;
+  gap: 10px;
+  padding: 8px 8px 8px 20px;
   border-bottom: var(--line);
+  flex: none;
+}
+.dialog-head > h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dialog-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px;
+  gap: 16px;
+  min-height: 0;
+  padding: 20px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* What scrolls keeps its height: the body scrolls, its parts do not shrink.
+   A part wider than the dialog scrolls sideways inside itself. */
+.dialog-body > * {
+  flex: none;
+  min-width: 0;
+}
+/* A field few need, behind its name until asked for. */
+.more-fields {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+@media (hover: hover) {
+  .more-fields:hover {
+    color: var(--ink);
+  }
+}
+.more-fields > .icon {
+  width: 14px;
+  height: 14px;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -444,29 +615,52 @@ textarea {
   .dialog {
     animation: rise 0.16s ease-out;
   }
+  .choices,
+  .menu-list {
+    animation: drop 0.12s ease-out;
+  }
+  .select-field > .icon:last-child {
+    transition: transform 0.12s ease;
+  }
+  .icon-btn,
+  .select-field,
+  .segmented button,
+  .menu-list button,
+  .choices li {
+    transition:
+      background-color 0.1s ease,
+      border-color 0.1s ease;
+  }
   .scrim {
     animation: fade 0.16s ease-out;
   }
   .state-mark[data-state="running"] {
     animation: pulse 1.2s ease-in-out infinite;
   }
+  /* The colour goes round the four tiles, one after the other. */
   .weave.busy i {
-    animation: lift 1.2s ease-in-out infinite;
+    animation: weave 1.6s ease-in-out infinite backwards;
   }
   .weave.busy i:nth-child(2) {
-    animation-delay: 0.15s;
+    animation-delay: 0.4s;
   }
   .weave.busy i:nth-child(4) {
-    animation-delay: 0.3s;
+    animation-delay: 0.8s;
   }
   .weave.busy i:nth-child(3) {
-    animation-delay: 0.45s;
+    animation-delay: 1.2s;
   }
 }
 @keyframes rise {
   from {
     opacity: 0;
     transform: translateY(8px);
+  }
+}
+@keyframes drop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
   }
 }
 @keyframes fade {
@@ -479,13 +673,14 @@ textarea {
     opacity: 0.35;
   }
 }
-@keyframes lift {
+@keyframes weave {
   0%,
-  60%,
+  55%,
   100% {
-    transform: none;
+    background: var(--paper);
   }
-  30% {
-    transform: translateY(-3px);
+  15%,
+  35% {
+    background: var(--tile);
   }
 }

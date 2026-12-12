@@ -5,8 +5,6 @@
 import { For } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { AVATARS } from "../proto";
-
 /** What fills a shape: white, the tile's own colour, or ink. */
 type Fill = "paper" | "tile" | "ink";
 
@@ -173,26 +171,5 @@ export function Avatar(props: { index: number; size?: number }): JSX.Element {
     >
       <For each={pattern().shapes}>{([fill, d]) => <path class={`avatar-${fill}`} d={d} />}</For>
     </svg>
-  );
-}
-
-/** Every bot avatar, to choose one from. */
-export function AvatarPicker(props: { value: number | null; onChange: (index: number) => void }): JSX.Element {
-  return (
-    <div class="avatar-picker" role="radiogroup">
-      <For each={Array.from({ length: AVATARS }, (_, index) => index)}>
-        {(index) => (
-          <button
-            type="button"
-            role="radio"
-            aria-checked={props.value === index ? "true" : "false"}
-            class={{ on: props.value === index }}
-            onClick={() => props.onChange(index)}
-          >
-            <Avatar index={index} size={34} />
-          </button>
-        )}
-      </For>
-    </div>
   );
 }
