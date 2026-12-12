@@ -10,9 +10,13 @@ use weft_proto::PROTOCOL_VERSION;
 /// The Weft release. Every crate in the workspace carries the same version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Logs to stderr at `info`, or at what `RUST_LOG` asks for.
+/// Logs to stderr at `info`, or at what `RUST_LOG` asks for. Colours are for
+/// a terminal only: a log file or a journal gets plain text.
 pub fn init_logging() {
+    use std::io::IsTerminal;
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
