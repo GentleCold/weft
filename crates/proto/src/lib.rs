@@ -292,6 +292,15 @@ pub enum HubToClient {
     PushChanged {
         push: String,
     },
+    /// The newest release of Weft, sent after the snapshot once the hub
+    /// knows it, and again when a newer one is out. `page` is its page on
+    /// the web and `apk` the Android app's file there. A client holds
+    /// `version` against its own, the hub's and the machines'.
+    Release {
+        version: String,
+        page: String,
+        apk: String,
+    },
     /// A session wants a look: its turn ended or failed, or it waits for an
     /// answer, and no device has read it since. Sent to the devices the user
     /// is at, or to all of them when the user is at none. `pushed` says the

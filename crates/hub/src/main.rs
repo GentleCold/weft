@@ -71,12 +71,18 @@ enum Command {
     /// Print a pairing code, as text and as a QR code, that lets one more
     /// device join, then exit.
     Pair,
+    /// Replace the Weft programs in this program's directory, `weft-hub`
+    /// and `weftd`, with those of the newest release, then exit.
+    Update,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     weft_common::init_logging();
     let args = Args::parse();
+    if let Some(Command::Update) = args.command {
+        return weft_common::release::update().await;
+    }
     let data_dir = weft_common::data_dir(args.data_dir)?;
     let store = store::Store::open(&data_dir.join("hub.db"))?;
     // The relay is chosen where the hub is started; the other commands
@@ -99,7 +105,7 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some(Command::Pair) => return print_pairing(&store, hub.meeting()?),
-        None => {}
+        Some(Command::Update) | None => {}
     }
     let meeting = hub.meeting()?.clone();
 
@@ -223,6 +229,10 @@ async fn serve_client(mut socket: WebSocket, hub: Arc<Hub>) -> anyhow::Result<()
     .await?;
     let (snapshot, mut changes) = hub.subscribe();
     send(&mut socket, &snapshot).await?;
+    if let Some(release) = hub.release() {
+        send(&mut socket, &release).await?;
+    }
+    hub.look_for_release();
     // What is meant for this client only: replies and notices.
     let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<HubToClient>();
     let client = hub.client_connected(reply_tx.clone());

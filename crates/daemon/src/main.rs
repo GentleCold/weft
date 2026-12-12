@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use weft_common::relay::{self, Meeting};
@@ -45,6 +45,15 @@ struct Args {
     /// Where sessions and settings live. Defaults to the user data directory.
     #[arg(long, env = "WEFT_DATA_DIR")]
     data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Replace the Weft programs in this program's directory, `weftd` and
+    /// `weft-hub`, with those of the newest release, then exit.
+    Update,
 }
 
 /// What the daemon remembers between runs, in `daemon.json`.
@@ -61,6 +70,9 @@ struct Saved {
 async fn main() -> anyhow::Result<()> {
     weft_common::init_logging();
     let args = Args::parse();
+    if let Some(Command::Update) = args.command {
+        return weft_common::release::update().await;
+    }
     let data_dir = weft_common::data_dir(args.data_dir)?;
 
     let saved_path = data_dir.join("daemon.json");

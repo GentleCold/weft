@@ -1,8 +1,10 @@
 //! What the hub and the daemon binaries share besides the wire types: how
-//! they start up, how they check a peer, how they open their database.
+//! they start up, how they check a peer, how they open their database, how
+//! they reach the relay and how they learn of a new release.
 
 mod proxy;
 pub mod relay;
+pub mod release;
 
 use std::path::{Path, PathBuf};
 
