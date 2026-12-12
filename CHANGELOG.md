@@ -3,6 +3,27 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.2 - 2026-12-12
+
+### Features
+
+- **core**: Learn of new releases and update with `weft-hub update`
+- **app**: Show a new release and update from the settings
+- **hub**: Print the Cloudflare rule that fences the relay
+
+### Fixes
+
+- **app**: Say when a pairing code is spent, and open folders in the panel's tree
+
+### Refactoring
+
+- **core**: Give shared code one home across the crates and the app
+
+### Documentation
+
+- **readme**: Describe how each part is updated
+- **readme**: Keep the README short and move the rest into docs
+
 ## 0.1.1 - 2026-12-12
 
 ### Features
