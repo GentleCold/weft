@@ -100,7 +100,11 @@ jobs:
         with:
           ref: ${{ env.REF }}
       - uses: dtolnay/rust-toolchain@stable
+      # A cache of its own: CI has a job with this name, and its cache holds
+      # a debug build, which is of no use here.
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
       - run: cargo build --release -p weft-hub -p weftd
       - name: Package
         id: package
