@@ -10,8 +10,9 @@ bots, sessions and status. See [README.md](README.md) for the components and
 [docs/design/](docs/design/) for the architecture diagram and its source.
 
 - Default branch: `master`.
-- Status: 0.1.0 is released: hub, daemon and app over a direct connection.
-  `master` adds the relay and end-to-end encryption through it, for 0.2.0.
+- Status: 0.1.0 is released: hub, daemon and app over direct connections.
+  `master` replaces those with tunnels through the relay, encrypted from
+  end to end, for 0.2.0 (protocol version 3).
 - Layout: see the README. `crates/proto` holds the wire types, `crates/common`
   what the two binaries share, `crates/hub` and `crates/daemon` the binaries,
   `app/src` the SolidJS client, `app/src-tauri` the Tauri shell and `relay`
@@ -45,7 +46,7 @@ Performance means what the user feels, not a benchmark score.
 ### Ease of use
 
 1. **One step to join.** Adding a machine is one command. Adding a device is
-   one pairing step: a code to scan or to type. Nobody types an address or
+   one pairing step: a code to scan or to paste. Nobody types an address or
    a token into the app.
 2. **Same state everywhere.** Bots, sessions, status and unread marks are
    identical on every device, and so is what belongs to a session: its
@@ -72,12 +73,12 @@ Do not break these without updating the design docs first.
 1. **The hub is the only source of truth** for machines, bots, sessions and
    status. Clients cache this state and never own it.
 2. **Session content does not pass through the hub.** Messages, diffs and tool
-   output travel between the client and the daemon that owns the session. A
-   direct connection is guarded by the shared token; one through the relay
-   is encrypted end to end as well.
+   output travel between the client and the daemon that owns the session,
+   encrypted from end to end.
 3. **The relay only forwards.** It joins two WebSockets by room and node id
    and passes their frames on as they are. It does not parse or store them
-   and holds no key.
+   and holds no key. The one thing it checks is that whoever listens in a
+   room shows the room's listen key.
 4. **Sessions outlive the daemon.** Items are stored as they change, and the
    next prompt resumes the CLI's own session. A turn that was running when
    `weftd` stopped is closed and marked, never left open.
@@ -124,21 +125,32 @@ Do not break these without updating the design docs first.
     notice and the push format are in `crates/hub/src/push.rs`. A session is
     marked read only by a device someone is at (`looking` in
     `app/src/state/ui.ts`).
-12. **A pairing code works once.** It carries where the hub is and a secret
-    the hub trades for the token, once, within ten minutes. The hub keeps
+12. **A pairing code works once.** It carries where the relay is, the hub's
+    room there and a secret the hub trades for the token, once, within ten
+    minutes. It never carries the listen key. The hub keeps
     the secrets in its database, so `weft-hub pair` and the running hub
     share them. `crates/hub/src/pairing.rs` writes the code and
     `app/src/lib/pairing.ts` reads it: change the format in both.
-13. **A tunnel stands in for a connection.** Direct comes first; the relay
-    is where two sides meet when no address answers. A tunnel ends at the
-    node's own listener (`relay::listen` pipes it to the local `/ws`), so
-    nothing above the socket knows which route it took. The tunnel's format
-    (the Noise handshake, the flag byte, the piece size) is written in
-    `crates/common/src/relay.rs` and read in `app/src/lib/tunnel.ts` and
-    `noise.ts`: change it in both. The relay's paths (`listen`, `connect`,
-    `accept`) are a contract with every released hub, daemon and app, and
-    each user deploys the relay on their own, so a change to them counts as
-    an incompatible wire change.
+13. **Every connection is a tunnel through the relay.** There is no direct
+    route: the hub and the daemons listen on `127.0.0.1` only, and a tunnel
+    ends at the node's own listener (`relay::listen` pipes it to the local
+    `/ws`), so nothing above the socket knows about the relay. Nothing on
+    the wire carries an address of a hub or a machine. The room, the listen
+    key and the tunnel's format (the Noise handshake and its prologue, the
+    flag byte, the piece size) are written in `crates/common/src/relay.rs`
+    and read in `app/src/lib/tunnel.ts` and `noise.ts`; the relay checks
+    the listen key in `relay/src/index.ts`. Change them together. The
+    relay's paths (`listen`, `connect`, `accept`) and its key check are a
+    contract with every released hub, daemon and app, and each user deploys
+    the relay on their own, so a change to them counts as an incompatible
+    wire change.
+14. **A caller proves itself before it costs anything.** A node answers a
+    tunnel only after the Noise handshake, which needs the token or the
+    secret of a pairing code and names the node it is meant for. Until
+    then a caller gets small frames, ten seconds and one of a bounded
+    number of places, and a newer caller pushes out the oldest (the limits
+    are constants in `relay.rs`). Keep whatever is reachable before the
+    handshake this small.
 
 ## Scope
 
@@ -211,10 +223,9 @@ There are no unit tests, by decision. A change is verified by running it:
 - For behaviour, start a hub and a daemon, run a real turn with the CLI the
   change touches, and look at the client. Report what was run and what it
   showed. Do not claim a change works without having run it.
-- For the relay, `npx wrangler dev` in `relay/` runs it on this machine.
-  Start the hub with `--relay ws://127.0.0.1:<port>` (a bare address means
-  `wss://`), and a daemon with `--relay` and no `--hub` to have a machine
-  that only the relay reaches.
+- Every run needs a relay. `npx wrangler dev` in `relay/` runs one on this
+  machine; start the hub and the daemons with `--relay ws://127.0.0.1:<port>`
+  (a bare address means `wss://`).
 
 ## Releases
 
@@ -236,8 +247,9 @@ run" box, `-f dry_run=true`): it builds the same files from the commit as it
 stands, keeps them with the run for three days, and commits, tags and releases
 nothing.
 
-The relay is not part of a release. Whoever uses one deploys `relay/` to
-their own Cloudflare account (`npx wrangler deploy`).
+The relay is not part of a release. Every user deploys `relay/` to their
+own Cloudflare account (`npx wrangler deploy`), and deploys it again when a
+release says the relay changed.
 
 Android signing uses the repository secrets `ANDROID_KEYSTORE_BASE64` (a
 keystore with one key, base64) and `ANDROID_KEYSTORE_PASSWORD`. Without them

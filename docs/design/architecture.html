@@ -10,7 +10,7 @@
     --ink: #1c1c1c; --muted: #6b6965; --paper: #fff; --tint: #f6f6f4; --bar: #f5ebe2;
     --sky: #88d0f5; --pink: #fabfe0; --red: #f7aca5; --yellow: #fdedae; --green: #b5e3b3;
     --teal: #b9efe6; --violet: #c9c0f5; --orange: #fbc37e;
-    --control: #2b62b8; --data: #c2542a; --relay: #7446b8;
+    --control: #2b62b8; --data: #c2542a;
   }
   * { box-sizing: border-box; }
   body { margin: 0; width: 1200px; padding: 28px 30px 30px; background: var(--paper); color: var(--ink);
@@ -61,12 +61,10 @@
   .tag b { display: block; }
   .control { color: var(--control); }
   .data { color: var(--data); }
-  .relay { color: var(--relay); }
 
   .legend { display: flex; gap: 26px; margin-top: 18px; font-size: 13.5px; }
   .legend span { display: inline-flex; align-items: center; gap: 8px; }
   .legend i { width: 34px; border-top: 3px solid; }
-  .legend .relay i { border-top-style: dashed; }
 </style>
 </head>
 <body>
@@ -79,30 +77,24 @@
       <marker id="data" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
         <path d="M0 0L10 5L0 10z" fill="#c2542a"/>
       </marker>
-      <marker id="relay" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M0 0L10 5L0 10z" fill="#7446b8"/>
-      </marker>
       <marker id="ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
         <path d="M0 0L10 5L0 10z" fill="#1c1c1c"/>
       </marker>
     </defs>
-    <!-- app to hub -->
-    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M190 250V84H434"/>
-    <!-- hub to daemon -->
-    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M860 152V250"/>
-    <!-- app to daemon -->
-    <path class="wire" stroke="#c2542a" marker-start="url(#data)" marker-end="url(#data)" d="M384 410H598"/>
-    <!-- hub, app and daemon to the relay -->
-    <path class="wire" stroke="#7446b8" stroke-dasharray="7 5" marker-end="url(#relay)" d="M495 152V184"/>
-    <path class="wire" stroke="#7446b8" stroke-dasharray="7 5" marker-end="url(#relay)" d="M300 250V226H398"/>
-    <path class="wire" stroke="#7446b8" stroke-dasharray="7 5" marker-end="url(#relay)" d="M690 250V226H592"/>
+    <!-- app, hub and daemon to the relay: the control plane -->
+    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M384 318H432"/>
+    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M491 152V198"/>
+    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M550 318H598"/>
+    <!-- app and daemon to the relay: session content -->
+    <path class="wire" stroke="#c2542a" marker-start="url(#data)" marker-end="url(#data)" d="M384 400H432"/>
+    <path class="wire" stroke="#c2542a" marker-start="url(#data)" marker-end="url(#data)" d="M550 400H598"/>
     <!-- CLIs to the provider -->
     <path class="wire" stroke="#1c1c1c" stroke-dasharray="6 5" marker-end="url(#ink)" d="M598 490H562"/>
   </svg>
 
   <!-- Hub -->
   <section class="box" style="left:440px; top:0; width:700px; height:150px;">
-    <div class="head" style="background:var(--green)">Hub <small>weft-hub · one always-on machine</small><small class="port mono">:7717</small></div>
+    <div class="head" style="background:var(--green)">Hub <small>weft-hub · one always-on machine</small></div>
     <div class="body">
       <p class="label">The only source of truth for</p>
       <span class="chip">machines</span><span class="chip">bots</span><span class="chip">sessions</span><span class="chip">status · unread</span><span class="chip">provider</span><span class="chip">notices</span>
@@ -128,7 +120,7 @@
   <div class="stack" style="left:612px; top:264px; width:540px; height:284px;"></div>
   <div class="stack" style="left:606px; top:258px; width:540px; height:284px;"></div>
   <section class="box" style="left:600px; top:252px; width:540px; height:284px;">
-    <div class="head" style="background:var(--pink)">Daemon <small>weftd · every machine that runs agents</small><small class="port mono">:7718</small></div>
+    <div class="head" style="background:var(--pink)">Daemon <small>weftd · every machine that runs agents</small></div>
     <div class="body">
       <div class="rows">
         <div class="row"><b>Sessions</b><span>one task per session: turns, queue, draft, side question</span></div>
@@ -144,25 +136,25 @@
   </section>
 
   <!-- Relay -->
-  <section class="box" style="left:400px; top:186px; width:190px; height:98px; border-style:dashed;">
-    <div class="head" style="background:var(--violet); border-bottom-style:dashed;">Relay <small>optional</small></div>
-    <div class="body" style="padding:7px 12px;">
-      <p class="note" style="margin:0">joins two connections, reads nothing: no key</p>
+  <section class="box" style="left:434px; top:200px; width:114px; height:246px;">
+    <div class="head" style="background:var(--violet)">Relay</div>
+    <div class="body" style="padding:9px 11px;">
+      <p class="label" style="margin:0 0 6px">Cloudflare Worker</p>
+      <p class="note" style="margin:0">Joins two connections and passes frames on. Holds no key, stores nothing.</p>
     </div>
   </section>
 
   <!-- Provider -->
   <section class="box" style="left:420px; top:470px; width:140px; height:40px; border-style:dashed; display:grid; place-content:center; font-weight:700; font-size:13.5px;">Model provider</section>
 
-  <div class="tag control" style="left:204px; top:112px;"><b>Control plane</b>one snapshot, then changes</div>
-  <div class="tag control" style="left:874px; top:178px;"><b>Control plane</b>registers, reports session state</div>
-  <div class="tag data" style="left:394px; top:300px; width:196px;"><b>Session content</b>items stream as they change; a reconnect fetches only what changed since</div>
+  <div class="tag control" style="left:0; top:38px; width:400px;"><b>Control plane</b>app and hub: one snapshot, then changes<br>hub and daemon: registers, reports session state</div>
+  <div class="tag data" style="left:0; top:128px; width:400px;"><b>Session content</b>app and daemon: items stream as they change; a reconnect fetches only what changed since</div>
   <div class="tag" style="left:392px; top:514px; width:196px; text-align:center; color:var(--muted);">every CLI is pointed at it</div>
 </div>
 <div class="legend">
-  <span class="control"><i></i>control plane, through the hub</span>
-  <span class="data"><i></i>session content, client to daemon directly</span>
-  <span class="relay"><i></i>either, through the relay when no address answers: encrypted end to end</span>
+  <span class="control"><i></i>control plane</span>
+  <span class="data"><i></i>session content</span>
+  <span>every connection is a tunnel through the relay, encrypted from end to end</span>
 </div>
 </body>
 </html>

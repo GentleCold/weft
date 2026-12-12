@@ -19,7 +19,7 @@ English | [简体中文](README.zh-CN.md)
 [Across devices](#across-devices) ·
 [How it fits together](#how-it-fits-together) ·
 [Getting started](#getting-started) ·
-[Across networks](#across-networks) ·
+[Network and security](#network-and-security) ·
 [Limits](#limits) ·
 [Building](#building-from-source)
 
@@ -125,14 +125,14 @@ device.
 
 ## How it fits together
 
-![Architecture: the app talks to the hub for state and to each daemon for session content, directly or through the relay](docs/design/architecture.png)
+![Architecture: the app talks to the hub for state and to each daemon for session content, each through the relay](docs/design/architecture.png)
 
 | Part | Runs on | Built with | Role |
 | --- | --- | --- | --- |
 | Hub (`weft-hub`) | one always-on machine | Rust: tokio, axum, SQLite | Source of truth for machines, bots, sessions, status and the provider. Sends each client a snapshot, then changes, and decides which device is told about a session. |
 | Daemon (`weftd`) | every machine that runs agents | Rust: tokio, axum, SQLite | Starts the agent CLIs in their structured mode, turns what they do into session items, stores the items and serves them to clients. |
 | App | Windows, macOS, Android | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
-| Relay (`relay/`), optional | your Cloudflare account | TypeScript: a Worker with one Durable Object | Joins two sides that cannot reach each other directly and passes what they send, which it cannot read. |
+| Relay (`relay/`) | your Cloudflare account | TypeScript: a Worker with one Durable Object | Where the app, the hub and the daemons meet. Joins two connections and passes what they send, which it cannot read. |
 
 A bot is a machine plus a CLI plus a default directory and launch options
 (model, permission mode, environment). A bot can have any number of sessions.
@@ -142,9 +142,11 @@ client and the daemon that owns the session. Every item has a position and a
 version, so a client that reconnects asks for what changed after the last
 version it holds.
 
-A connection goes straight to an address when one answers. When none does
-and the hub has a relay, the two sides meet there instead (see
-[Across networks](#across-networks)); nothing else changes.
+No part listens on the network. The hub and every daemon keep a connection
+to the relay, and whoever wants one of them meets it there: an app, or a
+daemon that reports to the hub. Devices and machines can be on any network
+that reaches the relay, and there is no port to open. What passes through
+is encrypted from end to end with a key the relay never holds.
 
 The diagram is a capture of `docs/design/architecture.html`.
 
@@ -164,108 +166,75 @@ version is refused, with a message that says so.
 | `Weft_….dmg` | app, macOS on Apple Silicon | not notarized: after installing, run `xattr -cr /Applications/Weft.app` once |
 | `Weft-…-android-arm64.apk` | app, Android (arm64) | allow the browser or file manager to install apps when it asks |
 
-1. **Hub.** On the machine that stays on:
-
-   ```
-   weft-hub
-   weft-hub token
-   ```
-
-   The hub listens on port 7717. `weft-hub token` prints the token that
-   daemons join with.
-
-2. **Daemon.** On every machine that should run agents:
-
-   ```
-   weftd --hub <hub host> --token <token>
-   ```
-
-   The daemon listens on port 7718 and offers the CLIs it finds on `PATH`
-   (`claude`, `codex`, `agy`). It remembers the hub and the token, so later
-   runs are just `weftd`. For the next machine, a paired app has the command
-   ready: Settings → "添加机器" (add a machine) shows it with the hub's
-   address filled in and copies it with the token.
-
-3. **App.** On the hub's machine:
-
-   ```
-   weft-hub pair
-   ```
-
-   It prints a pairing code, as text and as a QR code. Open the app and
-   type the code, or scan it with the phone app. The code says where the
-   hub is and lets one device in, once, within ten minutes. `weft-hub pair`
-   picks the address this machine is reached at on its network and says
-   which one it took, along with the others the machine has; when devices
-   know it by another one (a Tailscale name, say), pass
-   `--address <host[:port]>`. If the hub listens on another port, give
-   `--listen` to `weft-hub pair` as well. A paired device makes the code
-   for the next one: Settings → "添加设备" (add a device).
-
-4. **Provider.** In settings, enter the address and key of your model
-   provider. Every CLI is pointed at it, and the hub reads its model list
-   (`GET /v1/models`) for the model field of a bot. A bot's own environment
-   variables override the provider.
-
-5. **Bot and session.** Create a bot (machine, CLI, working directory, model,
-   permission mode), then start a session under it. The ⋯ menu of a bot
-   starts one in another directory or in a new worktree. A new bot gets
-   one of 16 avatars, the least used one; you can pick another.
-
-6. **Notifications.** The app asks for leave to show them at the first
-   message you send; settings has the same switch. For a phone, also set a
-   push address there (see [Across devices](#across-devices)).
-
-`weft-hub --help` and `weftd --help` list the remaining options (listen
-address, data directory, the name and address a machine is shown and reached
-by).
-
-### Across networks
-
-So far every device has to reach the hub and every machine at an address,
-which means one LAN or one tailnet. With a relay they need not. The relay is
-a small Cloudflare Worker, in `relay/`, that the hub and every daemon keep a
-connection to. A device or a machine that gets no answer at an address meets
-the other side there. What passes through is encrypted from end to end with
-a key the relay never holds. A direct connection is still tried first, and
-used when it answers.
-
-1. **Deploy the relay**, once, to your own Cloudflare account. The free plan
-   is enough for one person.
+1. **Relay.** Once, deploy `relay/` to your own Cloudflare account. The free
+   plan is enough for one person.
 
    ```
    cd relay && npm ci
    npx wrangler login
-   npx wrangler deploy
+   npx wrangler deploy --domain relay.example.com
    ```
 
-   `wrangler deploy` prints the relay's address,
-   `weft-relay.<your account>.workers.dev`. To serve it from a domain you
-   keep on Cloudflare, add
-   `"routes": [{ "pattern": "relay.example.com", "custom_domain": true }]`
-   to `relay/wrangler.jsonc` before deploying.
+   `--domain` serves the relay from a domain you keep on Cloudflare.
+   Without it, `wrangler deploy` prints an address of the form
+   `weft-relay.<your account>.workers.dev`, which some networks do not
+   reach. Either one is the relay address in the steps below.
 
-2. **Tell the hub.** Start it as `weft-hub --relay <relay address>` (in a
-   unit, on the `ExecStart` line). The hub remembers the relay; `--relay ""`
-   forgets it.
+2. **Hub.** On the machine that stays on:
 
-3. **Machines.** A daemon that reaches the hub directly hears of the relay
-   from it and needs nothing. A machine that cannot reach the hub joins
-   through the relay:
+   ```
+   weft-hub --relay <relay address>
+   weft-hub token
+   ```
+
+   The hub remembers the relay, so later runs are just `weft-hub`.
+   `weft-hub token` prints the token that daemons join with.
+
+3. **Daemon.** On every machine that should run agents:
 
    ```
    weftd --relay <relay address> --token <token>
    ```
 
-   The command under Settings → "添加机器" carries the relay as well.
+   The daemon offers the CLIs it finds on `PATH` (`claude`, `codex`, `agy`).
+   It remembers the relay and the token, so later runs are just `weftd`.
+   For the next machine, a paired app has the command ready: Settings →
+   "添加机器" (add a machine) shows it with the relay filled in and copies
+   it with the token.
 
-4. **Devices.** Pair as before. A code made by a hub with a relay also says
-   where the relay is, so it is about four times as long: scan it, or paste
-   it. A device paired earlier hears of the relay the next time it reaches
-   the hub directly.
+4. **App.** On the hub's machine:
 
-Settings marks the hub, and each machine, that the device reaches through
-the relay with "经中转" (relayed).
+   ```
+   weft-hub pair
+   ```
+
+   It prints a pairing code, as text and as a QR code. Scan it with the
+   phone app, or paste it into the app. The code says where the relay is
+   and which hub to ask for there, and lets one device in, once, within ten
+   minutes. A paired device makes the code for the next one: Settings →
+   "添加设备" (add a device).
+
+5. **Provider.** In settings, enter the address and key of your model
+   provider. Every CLI is pointed at it, and the hub reads its model list
+   (`GET /v1/models`) for the model field of a bot. A bot's own environment
+   variables override the provider.
+
+6. **Bot and session.** Create a bot (machine, CLI, working directory, model,
+   permission mode), then start a session under it. The ⋯ menu of a bot
+   starts one in another directory or in a new worktree. A new bot gets
+   one of 16 avatars, the least used one; you can pick another.
+
+7. **Notifications.** The app asks for leave to show them at the first
+   message you send; settings has the same switch. For a phone, also set a
+   push address there (see [Across devices](#across-devices)).
+
+`weft-hub --help` and `weftd --help` list the remaining options (data
+directory, the name a machine is shown by, the local listen address).
+
+Coming from 0.1.0: this version speaks another protocol and has no direct
+connections. Upgrade the hub, the daemons and the apps together, start the
+hub and each daemon once with `--relay <relay address>`, and pair every
+device again.
 
 ### Keeping them running
 
@@ -307,8 +276,9 @@ loginctl enable-linger "$USER"     # keep them running while you are logged out
 
 The daemon looks for the CLIs on its `PATH` when it starts, and the CLIs it
 runs inherit its environment. A service does not get the `PATH` of your
-shell, which is why the unit sets it. Run `weftd --hub … --token …` once by
-hand before enabling the unit, so the hub and the token are remembered.
+shell, which is why the unit sets it. Run `weft-hub --relay …` and
+`weftd --relay … --token …` once by hand before enabling the units, so the
+relay and the token are remembered.
 
 ### Permission modes
 
@@ -323,24 +293,38 @@ sees.
 
 ## Network and security
 
-A direct connection is plain `ws://`, guarded by the one shared token. Keep
-ports 7717 and 7718 inside a network you trust, such as a Tailscale tailnet
-or a home LAN, and do not expose them to the internet. Reaching across
-networks is what the relay is for.
+The hub and the daemons listen on this machine only (`127.0.0.1`, ports
+7717 and 7718). Every connection is a tunnel through the relay, encrypted
+from end to end (Noise `NNpsk0` with X25519, ChaCha20-Poly1305 and
+SHA-256). The key comes from the token or, while a device pairs, from the
+secret in its pairing code, and the handshake names the node it is meant
+for. A tunnel opened without the key, or led to another node, is refused.
 
-A connection through the relay is encrypted from end to end (Noise
-`NNpsk0` with X25519, ChaCha20-Poly1305 and SHA-256). The key comes from the
-token or, while a device pairs, from the secret in its pairing code. The
-hub and the daemons refuse a tunnel opened without one of them. The relay
-holds neither and stores nothing. It does see the IP addresses that
+The relay holds no key and stores nothing. It sees the IP addresses that
 connect, the name of the room (derived from the token), the names of the
-nodes in it, and when and how much they send.
+nodes in it, and when and how much they send. Whoever runs it can cut
+connections; they can read and forge nothing.
 
-The room's name is no secret to anyone who has seen a pairing code of a hub
-with a relay: the code carries it. With the name alone they can stand in
-the hub's or a machine's place in the room, which keeps others from
-reaching it through the relay until it takes the place back. They can read
-and forge nothing.
+Only a holder of the token can listen in a room: the relay asks for a key
+derived from the token and checks it against the room's name. A pairing
+code carries the room's name, not that key, so someone who has seen a code
+cannot take the hub's or a machine's place.
+
+What an outsider can do is use the relay up. Anyone who knows its address
+can open connections to it, and each one counts against the Cloudflare
+plan's daily allowance; when the free plan's is spent, the relay refuses
+connections until the next day (UTC). A node keeps at most 32 callers that
+have not shown the key and drops the oldest for a newer one, so such a
+flood does not lock you out of a relay that still answers. If it happens,
+a rate limiting rule on the domain in Cloudflare is the remedy.
+
+There is one token for everything, and no way to take it back from one
+device. If a device is lost, run `weft-hub token --new` and restart the
+hub: whatever holds the old token is shut out. Then join every daemon again
+(`weftd --token <new token>`) and pair every device again.
+
+On a machine other people log into, the local ports are open to them, and
+so is anything else on `127.0.0.1`. The token still guards both.
 
 A pairing code hands the token to the device that redeems it. Until it is
 used or runs out, keep the code and its QR code to yourself.
@@ -355,14 +339,16 @@ network for the push service. Nothing else of a session does.
 
 ## Limits
 
+- Everything depends on the relay. While Cloudflare or the way to it is
+  down, nothing connects, even between two parts on one machine. Sessions
+  keep running on their machines and show again when the connection is
+  back.
+- Every frame takes the way through the nearest Cloudflare location, also
+  between a hub and a daemon on the same machine.
 - The relay has only been run on this side of a deployment: with
   `wrangler dev`, the hub and daemons on Linux, and the client in a
-  browser. A deployed relay, how much slower a session is through one, and
-  the Windows, macOS and Android apps on that route are untested.
-- A connection that went through the relay stays there until it breaks,
-  even after a direct one has become possible.
-- Some networks do not reach `workers.dev` addresses. There, serve the
-  relay from a domain of your own.
+  browser. A deployed relay, how much it adds to each message, and the
+  Windows, macOS and Android apps through it are untested.
 - A daemon restart ends the turn that was running. The session itself
   survives: its items are stored, and the next prompt resumes the CLI's own
   session.
