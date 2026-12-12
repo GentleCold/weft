@@ -234,11 +234,6 @@ version is refused, with a message that says so.
 `weft-hub --help` and `weftd --help` list the remaining options (data
 directory, the name a machine is shown by, the local listen address).
 
-Coming from 0.1.0: this version speaks another protocol and has no direct
-connections. Upgrade the hub, the daemons and the apps together, start the
-hub and each daemon once with `--relay <relay address>`, and pair every
-device again.
-
 ### Keeping them running
 
 Both are plain foreground programs; any supervisor will do. With systemd,

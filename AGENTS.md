@@ -10,9 +10,8 @@ bots, sessions and status. See [README.md](README.md) for the components and
 [docs/design/](docs/design/) for the architecture diagram and its source.
 
 - Default branch: `master`.
-- Status: 0.2.0 is released: hub, daemon and app meet through the relay,
-  and every connection is encrypted from end to end (protocol version 3).
-  0.1.0 used direct connections and cannot talk to it.
+- Status: 0.1.0 is the first release: hub, daemon and app meet through the
+  relay, and every connection is encrypted from end to end.
 - Layout: see the README. `crates/proto` holds the wire types, `crates/common`
   what the two binaries share, `crates/hub` and `crates/daemon` the binaries,
   `app/src` the SolidJS client, `app/src-tauri` the Tauri shell and `relay`

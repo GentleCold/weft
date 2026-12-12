@@ -193,9 +193,7 @@ What is left is the user's, in the app:
 
 Install the new release on the hub's machine and on every daemon's machine,
 restart both programs, and have the user update the apps. Deploy the relay
-again when the release notes say the relay changed. Coming from 0.1.0, also
-start the hub and each daemon once with `--relay <relay address>`, and have
-the user pair every device again.
+again when the release notes say the relay changed.
 
 If a device is lost: `weft-hub token --new`, restart the hub, run
 `weftd --token <new token>` once on every daemon's machine, and have the
