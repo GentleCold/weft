@@ -201,12 +201,32 @@ What is left is the user's, in the app:
 | `the other end is not listening in the relay` | the hub is down, uses another relay, or has another token than this daemon | check the hub's log; compare the relay addresses; if the token was replaced, `weftd --token <token>` once |
 | `protocol mismatch … upgrade the older side` | two releases are mixed | install one release everywhere |
 | the app says the pairing code was used or ran out | a code works once, for ten minutes | `weft-hub pair` again |
+| `cannot learn which release is the newest`, `cannot download …` | no route to github.com from this machine, or the newest release is from before `update` existed | check `curl -sI https://github.com`; set `HTTPS_PROXY` if it works only through a proxy; otherwise install the release by hand (step 2) |
+| `the release's … does not start on this machine` | the release is built for a newer system (glibc) than this one; nothing was replaced | build the new version from source (step 2) |
 
 ## Upgrading
 
-Install the new release on the hub's machine and on every daemon's machine,
-restart both programs, and have the user update the apps. Deploy the relay
-again when the release notes say the relay changed.
+On the hub's machine and on every daemon's machine:
+
+```
+weft-hub update      # or `weftd update` where only the daemon is installed
+systemctl --user restart weft-hub weftd
+```
+
+`update` replaces the Weft programs in its own directory with those of the
+newest release. It checks first that the new ones start on this machine,
+and it goes through `HTTPS_PROXY` when that is set. It does not restart
+anything: a restart of the daemon ends the turn that is running, so ask the
+user when to do it.
+
+- **Check**: `weft-hub --version` and `weftd --version` print the new
+  version, and after the restart the logs show it too
+  (`connected to the hub (weft <version>)`).
+- The user updates the apps: settings shows a button when the app is older
+  than the newest release.
+- Deploy the relay again when the release notes say the relay changed.
+- Without `update` (a machine no release is built for, or a release from
+  before 0.1.2), install the new release as in step 2.
 
 If a device is lost: `weft-hub token --new`, restart the hub, run
 `weftd --token <new token>` once on every daemon's machine, and have the

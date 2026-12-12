@@ -168,6 +168,7 @@ version is refused, with a message that says so.
 | `Weft_…-setup.exe` | app, Windows | not signed: SmartScreen asks once, "More info" → "Run anyway" |
 | `Weft_….dmg` | app, macOS on Apple Silicon | not notarized: after installing, run `xattr -cr /Applications/Weft.app` once |
 | `Weft-…-android-arm64.apk` | app, Android (arm64) | allow the browser or file manager to install apps when it asks |
+| `Weft_….app.tar.gz`, `latest.json` | what an installed app updates itself from | not for installing by hand |
 
 1. **Relay.** Once, deploy `relay/` to your own Cloudflare account. The free
    plan is enough for one person.
@@ -280,6 +281,29 @@ relay and the token are remembered. Where the way to the relay is a proxy,
 both units also need `Environment=HTTPS_PROXY=http://host:port` (see
 [Network and security](#network-and-security)).
 
+### Updating
+
+When a device connects, the hub asks GitHub which release is the newest, at
+most once an hour, and tells the apps. If the app, the hub or a machine is
+older, the settings button carries a dot and settings says what to do:
+
+- **Windows and macOS app**: "更新并重启" (update and restart) downloads the
+  new version, checks its signature, installs it and starts the app again.
+  The download uses the system's proxy settings.
+- **Android app**: "下载安装包" (download the package) opens the new APK in
+  the browser. The system installs it over the old app; the pairing and
+  the settings stay.
+- **Hub and daemon**: on their machine, run `weft-hub update`, or
+  `weftd update` where only the daemon is installed. It replaces the Weft
+  programs in its own directory with those of the newest release, after
+  checking that the new ones start on this machine, and then they need a
+  restart: `systemctl --user restart weft-hub weftd`.
+
+Nothing replaces itself unasked: a restart of the daemon ends the turn that
+is running, and the app would close under your hands. The hub's question
+and the `update` command go through `HTTPS_PROXY` like the way to the
+relay. A hub that cannot reach GitHub says nothing about releases.
+
 ### Permission modes
 
 | Mode | Claude Code | Codex | Antigravity |
@@ -357,9 +381,13 @@ network for the push service. Nothing else of a session does.
   client in a browser. How much it adds to each message has not been
   measured, and the Windows, macOS and Android apps through it are
   untested.
-- The app does not use the system's proxy settings. Its device needs a
-  route to the relay, or a proxy that takes all of the device's traffic
-  (a VPN, or TUN mode).
+- The app does not use the system's proxy settings to reach the relay.
+  Its device needs a route to the relay, or a proxy that takes all of the
+  device's traffic (a VPN, or TUN mode).
+- The desktop app's own update has not been run on a real Windows or macOS
+  machine yet, and neither has `update` on those systems; on Linux it was
+  run against a stand-in release server. The Android app cannot install a
+  release by itself.
 - A daemon restart ends the turn that was running. The session itself
   survives: its items are stored, and the next prompt resumes the CLI's own
   session.

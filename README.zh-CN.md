@@ -91,6 +91,7 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
 | `Weft_…-setup.exe` | App，Windows | 没有签名：SmartScreen 会拦一次，点「更多信息」→「仍要运行」 |
 | `Weft_….dmg` | App，Apple Silicon 的 macOS | 没有公证：安装后执行一次 `xattr -cr /Applications/Weft.app` |
 | `Weft-…-android-arm64.apk` | App，Android（arm64） | 系统询问时，允许浏览器或文件管理器安装应用 |
+| `Weft_….app.tar.gz`、`latest.json` | 已安装的 App 自我更新时用的文件 | 不用手动下载 |
 
 1. **中转。** 只做一次：把 `relay/` 部署到你自己的 Cloudflare 账号。一个人用，免费套餐足够。
 
@@ -174,6 +175,16 @@ loginctl enable-linger "$USER"     # 退出登录后也继续运行
 
 Daemon 启动时在自己的 `PATH` 里找 CLI，它启动的 CLI 继承它的环境。服务拿不到你的 shell 里的 `PATH`，所以要在单元里写明。启用单元之前，先手动各运行一次 `weft-hub --relay …` 和 `weftd --relay … --token …`，让它们记住中转和令牌。要经过代理才能连上中转的机器，两个单元里还要加一行 `Environment=HTTPS_PROXY=http://host:port`（见[网络与安全](#网络与安全)）。
 
+### 更新
+
+有设备连上来时，Hub 会去 GitHub 问一次最新版本是多少（最多每小时一次），再告诉各个 App。App、Hub 或某台机器的版本落后时，设置按钮上会多一个点，设置里写着该怎么做：
+
+- **Windows 和 macOS App**：点「更新并重启」，App 下载新版本、校验签名、安装，然后自己重新启动。下载会用系统的代理设置。
+- **Android App**：点「下载安装包」，浏览器打开新的 APK，系统覆盖安装，配对和设置都保留。
+- **Hub 和 daemon**：在它们所在的机器上运行 `weft-hub update`（只装了 daemon 的机器运行 `weftd update`）。它把自己所在目录里的 Weft 程序换成最新版本，替换之前会先确认新程序在这台机器上能启动。换完要重启：`systemctl --user restart weft-hub weftd`。
+
+没有哪一端会不经你同意自己更新：重启 daemon 会中断正在跑的那一轮，App 也不该在你用着的时候关掉。Hub 的查询和 `update` 命令同连接中转一样走 `HTTPS_PROXY`。Hub 连不上 GitHub 时，不会提示任何版本信息。
+
 ### 权限模式
 
 | 模式 | Claude Code | Codex | Antigravity |
@@ -211,7 +222,8 @@ Hub 和 daemon 直接连中转；环境变量里指定了 HTTP 代理时走代�
 - 一切都依赖中转。Cloudflare 或者去它的路不通时，什么都连不上，同一台机器上的两个部分之间也一样。会话在各自的机器上照常跑，连接恢复后重新显示。
 - 每一帧都要绕经最近的 Cloudflare 节点，同一台机器上的 Hub 和 daemon 之间也是。
 - 部署后的中转目前跑过的组合是：Linux 上的 Hub 和 daemon，加浏览器里的客户端。它给每条消息增加多少延迟没有测过，Windows、macOS、Android 的 App 经过它的情况也没有测过。
-- App 不读系统的代理设置。它所在的设备要能直接连上中转，或者用接管全部流量的代理（VPN 或 TUN 模式）。
+- App 连中转时不读系统的代理设置。它所在的设备要能直接连上中转，或者用接管全部流量的代理（VPN 或 TUN 模式）。
+- 桌面 App 的自我更新还没有在真实的 Windows 和 macOS 机器上跑过，这两个系统上的 `update` 命令也没有；Linux 上的 `update` 是对着一个替身发布服务器跑通的。Android App 不能自己安装新版本。
 - Daemon 重启会中断正在进行的那一轮。会话本身不丢：条目已落盘，下一条消息会恢复 CLI 自己的会话。
 - Antigravity（ACP）没有提问、旁问、分叉和回溯，也收不到“如何交付文件”的说明。
 - 会话正在进行一轮时不能分叉，它所在的机器离线时也不能。如果一个会话的每一轮都是在旧版本上跑的，它的分叉拿到的是“分叉收到第一条消息时”CLI 里的对话。

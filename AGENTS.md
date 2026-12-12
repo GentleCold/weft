@@ -153,6 +153,19 @@ Do not break these without updating the design docs first.
     number of places, and a newer caller pushes out the oldest (the limits
     are constants in `relay.rs`). Keep whatever is reachable before the
     handshake this small.
+15. **The hub says which release is the newest; nothing replaces itself
+    unasked.** The hub asks when a device connects or says someone is at
+    it, at most once an hour (`look_for_release` in
+    `crates/hub/src/state.rs`), and sends `Release`. A client only holds
+    that version against its own, the hub's and the machines'
+    (`app/src/state/update.ts`). The desktop app replaces itself on a
+    click (`app/src/lib/update.ts`, the Tauri updater), the Android app
+    opens the new package, and the hub and the daemon are replaced by
+    their `update` command, which never restarts them. Where the releases
+    are and what their files are called is written once, in
+    `crates/common/src/release.rs`; the release workflow gives the files
+    those names, and the app's updater reads the same `latest.json` from
+    the address in `app/src-tauri/tauri.conf.json`. Change them together.
 
 ## Scope
 
@@ -243,7 +256,9 @@ Run the **Release** workflow from the Actions tab with the new version. It
    (git-cliff, `cliff.toml`), commits `chore(release): vX.Y.Z` and tags it;
 2. builds `weft-hub` and `weftd` for Linux, macOS and Windows, the app for
    Windows and macOS, and the Android APK;
-3. publishes a GitHub release with those files and that version's changelog.
+3. writes `latest.json`, which names the version and, for Windows and
+   macOS, the file that updates an installed app and its signature;
+4. publishes a GitHub release with those files and that version's changelog.
 
 The changelog lists `feat`, `fix`, `perf`, `refactor` and `docs` commits, so
 write commit subjects a user of Weft can read. Release from a `master` whose CI
@@ -262,6 +277,14 @@ release says the relay changed.
 Android signing uses the repository secrets `ANDROID_KEYSTORE_BASE64` (a
 keystore with one key, base64) and `ANDROID_KEYSTORE_PASSWORD`. Without them
 the APK is signed with a throwaway key and cannot update an installed app.
+
+The desktop app's updates are signed with the repository secret
+`TAURI_SIGNING_PRIVATE_KEY` (made by `npx tauri signer generate`, without a
+password); its public half is `plugins.updater.pubkey` in
+`app/src-tauri/tauri.conf.json`. An installed app takes only an update that
+this key signed, so a new key means every desktop app has to be installed
+again by hand. The release workflow turns the signing on
+(`tauri.updater.conf.json`); a plain `tauri build` needs no key.
 
 ## Conventions
 
