@@ -7,7 +7,7 @@ mod push;
 mod state;
 mod store;
 
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,6 +111,8 @@ fn print_pairing(
     listen: &str,
 ) -> anyhow::Result<()> {
     let listen_port = listen.rsplit(':').next().and_then(|port| port.parse().ok());
+    // The addresses this machine has besides the one the code leads to.
+    let mut others: Vec<String> = Vec::new();
     let (host, port) = match address.as_deref().map(|given| given.rsplit_once(':')) {
         Some(Some((host, port))) => (
             host.to_string(),
@@ -120,10 +122,14 @@ fn print_pairing(
             address.unwrap_or_default(),
             listen_port.unwrap_or(DEFAULT_HUB_PORT),
         ),
-        None => (
-            own_address().context("cannot tell this machine's address; pass --address")?,
-            listen_port.unwrap_or(DEFAULT_HUB_PORT),
-        ),
+        None => {
+            let mut found = own_addresses().into_iter();
+            let first = found
+                .next()
+                .context("cannot tell this machine's address; pass --address")?;
+            others = found.map(|ip| ip.to_string()).collect();
+            (first.to_string(), listen_port.unwrap_or(DEFAULT_HUB_PORT))
+        }
     };
     let code = pairing::create(store, &host, port)?;
     println!("{}", pairing::qr_text(&code)?);
@@ -133,15 +139,93 @@ fn print_pairing(
          it works once, within {} minutes.",
         pairing::LIFETIME / 60
     );
+    if !others.is_empty() {
+        println!(
+            "This machine also has {}. If devices reach it by one of these, or by a name, \
+             pass --address <host[:port]>.",
+            others.join(", ")
+        );
+    }
     Ok(())
 }
 
-/// The address this machine has on the network its traffic leaves by.
-/// Nothing is sent: connecting a UDP socket only picks the route.
-fn own_address() -> Option<String> {
+/// The addresses other devices may reach this machine at, the likeliest
+/// first: the one its traffic leaves by, then a private network, then a
+/// tailnet, then the rest. Left out are the addresses nothing outside this
+/// machine reaches: loopback, link-local, the bridges of containers and
+/// virtual machines, and the range a proxy's virtual interface takes
+/// (198.18.0.0/15).
+fn own_addresses() -> Vec<Ipv4Addr> {
+    let reachable = |ip: &Ipv4Addr| {
+        !(ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || is_benchmark(ip))
+    };
+    let mut found: Vec<(u8, Ipv4Addr)> = Vec::new();
+    if let Some(ip) = route_address().filter(reachable) {
+        found.push((0, ip));
+    }
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        let IpAddr::V4(ip) = interface.ip() else {
+            continue;
+        };
+        let usable = interface.is_oper_up() && !is_bridge(&interface.name) && reachable(&ip);
+        if !usable || found.iter().any(|(_, known)| *known == ip) {
+            continue;
+        }
+        let rank = if ip.is_private() {
+            1
+        } else if is_tailnet(&ip) {
+            2
+        } else {
+            3
+        };
+        found.push((rank, ip));
+    }
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, ip)| ip).collect()
+}
+
+/// The address this machine's traffic leaves by. Nothing is sent:
+/// connecting a UDP socket only picks the route.
+fn route_address() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("192.0.2.1:9").ok()?;
-    Some(socket.local_addr().ok()?.ip().to_string())
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
+}
+
+/// 198.18.0.0/15, set aside for benchmarks; proxies in TUN mode give their
+/// virtual interface an address from it.
+fn is_benchmark(ip: &Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 198 && (b == 18 || b == 19)
+}
+
+/// 100.64.0.0/10, the shared range Tailscale hands its addresses out of.
+fn is_tailnet(ip: &Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && (64..128).contains(&b)
+}
+
+/// Whether an interface of this name is a bridge to containers or virtual
+/// machines on this machine, which other devices do not reach.
+fn is_bridge(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "vmnet",
+        "vboxnet",
+        "vethernet",
+        "lxc",
+        "cni",
+        "podman",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
 }
 
 async fn upgrade(
