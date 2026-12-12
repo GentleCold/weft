@@ -248,17 +248,20 @@ jobs:
         working-directory: app
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          # The app's crates are compiled twice in this step. In a trial run
-          # cargo says why it takes them for changed the second time.
-          verbose=""
-          if [ "${{ inputs.dry_run }}" = true ]; then
-            verbose="-vv"
-          fi
           # The Android project is generated, not kept in the repository.
           # Only the target that is built is installed, above.
           npx tauri android init --ci --skip-targets-install
           npx tauri icon ../docs/design/logo-app.svg
-          npx tauri android build --apk --target aarch64 --ci $verbose
+          # The build compiles the app once itself and once more from
+          # Gradle. tauri and wry write Kotlin files while they are built
+          # and have cargo watch those files, so the second time cargo takes
+          # both for changed and compiles them and all that uses them again.
+          # Dating the files back as they appear leaves the second time
+          # nothing to do.
+          generated=src-tauri/gen/android/app/src/main/java/app/weft/client/generated
+          ( while sleep 1; do touch -c -d 2000-01-01 "$generated"/*.kt 2>/dev/null; done ) &
+          npx tauri android build --apk --target aarch64 --ci
+          kill $!
       - name: Sign
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
