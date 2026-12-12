@@ -252,17 +252,12 @@ jobs:
           # Only the target that is built is installed, above.
           npx tauri android init --ci --skip-targets-install
           npx tauri icon ../docs/design/logo-app.svg
-          # The build compiles the app once itself and once more from
-          # Gradle. tauri and wry write files into the Android project while
-          # they are built and have cargo watch those files, so the second
-          # time cargo takes both for changed and compiles them and all that
-          # uses them again. Dating the files back as they appear leaves the
-          # second time nothing to do.
-          project=src-tauri/gen/android/app
-          generated="$project/src/main/java/app/weft/client/generated"
-          ( while sleep 1; do touch -c -d 2000-01-01 "$generated"/*.kt "$project"/proguard-*.pro 2>/dev/null; done ) &
+          # The build compiles tauri, wry and what uses them twice: once
+          # itself and once more from Gradle. Both crates write files into
+          # the Android project while they are built and have cargo watch
+          # them, so cargo takes the crates for changed the second time.
+          # Dating those files back in between did not stop it.
           npx tauri android build --apk --target aarch64 --ci
-          kill $!
       - name: Sign
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
