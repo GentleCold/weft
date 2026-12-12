@@ -10,6 +10,7 @@ import { createSession, hub, machineOf } from "../state/hub";
 import { select, selected, setDialog, shown, split } from "../state/ui";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
+import { JoinCommand } from "./JoinCommand";
 import { Button, CliChip, Icon, IconButton, Menu, StateMark, Weave } from "./ui";
 
 export function Sidebar(): JSX.Element {
@@ -27,7 +28,7 @@ export function Sidebar(): JSX.Element {
           <Show when={hub.machines.length === 0}>
             <div class="hint">
               <p>{t.side.noMachines}</p>
-              <pre>{t.side.noMachinesCommand}</pre>
+              <JoinCommand />
             </div>
           </Show>
           <Show when={hub.machines.length > 0 && hub.bots.length === 0}>

@@ -20,6 +20,8 @@ interface HubState {
   status: LinkStatus;
   /** Why the hub refused, when `status` is "rejected". */
   reason: string;
+  /** The hub's version; "" until it has answered. */
+  version: string;
   /** True once the first snapshot has arrived. */
   loaded: boolean;
   machines: Machine[];
@@ -35,6 +37,7 @@ function blank(pairing: Pairing | null): HubState {
     pairing,
     status: "offline",
     reason: "",
+    version: "",
     loaded: false,
     machines: [],
     bots: [],
@@ -185,12 +188,13 @@ function connect(pairing: Pairing): void {
     url: wsUrl(pairing.hub),
     token: pairing.token,
     onMessage: receive,
-    onStatus: (status, reason) => {
+    onStatus: (status, note) => {
       if (status === "online") reportPresence();
       else requests.abandon();
       setHub((draft) => {
         draft.status = status;
-        draft.reason = reason ?? "";
+        draft.reason = status === "rejected" ? (note ?? "") : "";
+        if (status === "online") draft.version = note ?? "";
       });
     },
   });

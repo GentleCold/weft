@@ -13,8 +13,8 @@ export interface LinkOptions<In> {
   token: string;
   /** Every message except the envelope ones. */
   onMessage(message: In): void;
-  /** `reason` comes with "rejected". */
-  onStatus(status: LinkStatus, reason?: string): void;
+  /** `note` is the reason with "rejected" and the peer's version with "online". */
+  onStatus(status: LinkStatus, note?: string): void;
 }
 
 export interface Link<Out> {
@@ -61,7 +61,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   const receive = (text: string) => {
     heard = Date.now();
-    let message: { type: string; reason?: string };
+    let message: { type: string; reason?: string; version?: string };
     try {
       message = JSON.parse(text);
     } catch {
@@ -71,7 +71,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
       case "welcome":
         online = true;
         retry = RETRY_MIN;
-        options.onStatus("online");
+        options.onStatus("online", message.version);
         break;
       case "rejected":
         // Retrying cannot help: the token or the version is wrong.

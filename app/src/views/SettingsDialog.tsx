@@ -5,9 +5,11 @@ import { createSignal, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { allowed } from "../lib/notify";
+import { appVersion } from "../lib/version";
 import { hub, listModels, newPairing, setProvider, setPush, testPush, unpair } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
+import { JoinCommand } from "./JoinCommand";
 import { Button, CliChip, Dialog, Field, QrCode } from "./ui";
 
 export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
@@ -46,6 +48,11 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
   };
   // A device on the hub's own machine knows the hub by an address no other device can use.
   const local = () => ["127.0.0.1", "localhost", "::1"].includes(hub.pairing?.hub.host ?? "");
+
+  // The command for one more machine, in view while there is none.
+  const [joining, setJoining] = createSignal(untrack(() => hub.machines.length === 0));
+  const [version, setVersion] = createSignal("");
+  void appVersion().then(setVersion);
 
   // Whether this device may show notifications; null until the system said.
   const [notices, setNotices] = createSignal<boolean | null>(null);
@@ -155,7 +162,7 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
       <section class="form section">
         <h3>{t.settings.machines}</h3>
         <ul class="machines">
-          <For each={hub.machines} fallback={<li class="muted">{t.side.noMachines}</li>}>
+          <For each={hub.machines} fallback={<li class="muted">{t.settings.noMachines}</li>}>
             {(machine) => (
               <li>
                 <strong>{machine.name}</strong>
@@ -171,6 +178,18 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
             )}
           </For>
         </ul>
+        <Show
+          when={joining()}
+          fallback={
+            <div class="form-foot">
+              <span class="grow" />
+              <Button onClick={() => setJoining(true)}>{t.settings.addMachine}</Button>
+            </div>
+          }
+        >
+          <p class="muted">{t.settings.addMachineHint}</p>
+          <JoinCommand />
+        </Show>
       </section>
 
       <section class="form section">
@@ -185,6 +204,9 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
             {t.settings.unpair}
           </Button>
         </div>
+        <Show when={t.settings.versions(hub.version, version())}>
+          {(text) => <p class="muted">{text()}</p>}
+        </Show>
         <Show when={invite()}>
           {(made) => (
             <div class="invite">

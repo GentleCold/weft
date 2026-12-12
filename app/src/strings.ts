@@ -31,11 +31,16 @@ export const t = {
     settings: "设置",
     editBot: "编辑 Bot…",
     untitled: "新会话",
-    noMachines: "还没有机器接入。在要运行 agent 的机器上执行：",
-    noMachinesCommand: "weftd --hub <Hub 地址> --token <令牌>",
+    noMachines: "还没有机器接入。在要运行 Agent 的机器上执行：",
     noBots: "还没有 Bot。Bot 是一台机器上的一个 agent CLI，加上默认目录和启动参数。",
     noSessions: "暂无会话",
     offline: "离线",
+  },
+  join: {
+    copy: "复制命令",
+    copied: "已复制",
+    secret: "复制到的命令里带着令牌，它是这个 Hub 的钥匙，不要发给别人。",
+    local: "这台设备是用本机地址连的 Hub。别的机器要把地址换成它们能访问到的那个。",
   },
   chat: {
     empty: "选择一个会话，或者新建一个。",
@@ -197,7 +202,12 @@ export const t = {
     pushSent: "已发出，看看手机有没有收到。",
     pushFailed: (reason: string) => `没有发出去：${reason}`,
     machines: "机器",
+    noMachines: "还没有机器接入。",
+    addMachine: "添加机器",
+    addMachineHint: "在要运行 Agent 的机器上执行这条命令。它会记住 Hub 和令牌，之后再启动只需要 weftd。",
     hub: "Hub",
+    versions: (hubVersion: string, app: string) =>
+      [hubVersion && `Hub ${hubVersion}`, app && `这台设备 ${app}`].filter(Boolean).join(" · "),
     addDevice: "添加设备",
     addDeviceHint: (minutes: number) =>
       `在新设备上打开 Weft，扫这个码，或者输入配对码。只能用一次，${minutes} 分钟内有效。`,
