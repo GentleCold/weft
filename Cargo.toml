@@ -9,7 +9,7 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
+# No link-time optimization: it more than doubled the time to build a
+# binary for programs a tenth smaller, and they wait on the network.
 [profile.release]
-lto = "thin"
-codegen-units = 1
 strip = true

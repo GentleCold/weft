@@ -196,6 +196,15 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+      # Gradle itself and what it downloads for the build. The Android
+      # project is generated, so the key follows what generates it.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('app/package-lock.json', 'Cargo.lock') }}
+          restore-keys: gradle-
       - run: npm ci
         working-directory: app
       - name: Build the APK
@@ -203,7 +212,8 @@ jobs:
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           # The Android project is generated, not kept in the repository.
-          npx tauri android init --ci
+          # Only the target that is built is installed, above.
+          npx tauri android init --ci --skip-targets-install
           npx tauri icon ../docs/design/logo-app.svg
           npx tauri android build --apk --target aarch64 --ci
       - name: Sign
