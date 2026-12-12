@@ -3,6 +3,17 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.1 - 2026-12-12
+
+### Features
+
+- **core**: Reach the relay through an HTTP proxy
+- **app**: Draw diagrams in Mermaid's forest theme
+
+### Fixes
+
+- **app**: Show no frame around a field that has the focus
+
 ## 0.1.0 - 2026-12-12
 
 ### Features
