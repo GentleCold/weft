@@ -22,10 +22,10 @@ export function Pair(): JSX.Element {
     setJoining(true);
     const joined = await join(read);
     setJoining(false);
-    if ("token" in joined) return pair({ hub: read.hub, token: joined.token });
-    setProblem(
-      "refused" in joined ? t.pair.rejected(joined.refused) : t.pair.unreachable(`${read.hub.host}:${read.hub.port}`),
-    );
+    if ("token" in joined) return pair({ hub: read.hub, token: joined.token, relay: read.relay?.url });
+    const address = `${read.hub.host}:${read.hub.port}`;
+    if ("refused" in joined) setProblem(t.pair.rejected(joined.refused));
+    else setProblem(read.relay ? t.pair.unreachableRelayed(address) : t.pair.unreachable(address));
   };
   const scan = async () => {
     const seen = await scanQr();

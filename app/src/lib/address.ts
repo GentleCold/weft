@@ -20,6 +20,12 @@ export function parseAddress(input: string): Address | null {
   return { host, port: number };
 }
 
+/** A relay as it is shown and typed: without `wss://`, which is what every
+ *  relay but one on a developer's machine starts with. "" for none. */
+export function bareRelay(relay: string | undefined): string {
+  return relay?.replace(/^wss:\/\//, "") ?? "";
+}
+
 export function wsUrl(address: Address): string {
   return `ws://${address.host}:${address.port}/ws`;
 }

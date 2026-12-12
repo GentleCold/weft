@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 use weft_common::new_id;
+use weft_common::relay::Meeting;
 use weft_proto::{
     now, Bot, BotInput, ClientToHub, HubToClient, HubToDaemon, Machine, Provider, ProviderView,
     Session, SessionSpec, SessionState, AVATARS,
@@ -31,6 +32,8 @@ const NOTIFY_GRACE: Duration = Duration::from_millis(1500);
 pub struct Hub {
     store: Store,
     token: String,
+    /// Where the hub listens in a relay, when it does.
+    meeting: Option<Meeting>,
     inner: Mutex<Inner>,
     changes: broadcast::Sender<Arc<HubToClient>>,
 }
@@ -95,6 +98,8 @@ impl Hub {
                 token
             }
         };
+        let relay = store.get::<String>(SETTINGS, "relay")?;
+        let meeting = relay.map(|relay| Meeting::new(&relay, &token));
         let mut inner = Inner {
             provider: store.get(SETTINGS, "provider")?,
             push: store.get(SETTINGS, "push")?,
@@ -123,6 +128,7 @@ impl Hub {
         Ok(Self {
             store,
             token,
+            meeting,
             inner: Mutex::new(inner),
             changes: broadcast::channel(256).0,
         })
@@ -131,6 +137,11 @@ impl Hub {
     /// The token clients and daemons join with.
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// The relay and the room the hub listens in, when it does.
+    pub fn meeting(&self) -> Option<&Meeting> {
+        self.meeting.as_ref()
     }
 
     /// Uses up a pairing code. True when its secret was good.
@@ -143,9 +154,9 @@ impl Hub {
     /// Makes a pairing code for the hub as devices reach it at `host:port`
     /// and answers `reply` with it.
     fn new_pairing(&self, request_id: String, host: String, port: u16, reply: Reply) {
-        let store = self.store.clone();
+        let (store, meeting) = (self.store.clone(), self.meeting.clone());
         tokio::task::spawn_blocking(move || {
-            let made = pairing::create(&store, &host, port)
+            let made = pairing::create(&store, &host, port, meeting.as_ref())
                 .and_then(|code| Ok((pairing::qr_rows(&code)?, code)));
             let _ = reply.send(match made {
                 Ok((qr, code)) => HubToClient::PairingCode {

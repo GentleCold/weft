@@ -4,7 +4,12 @@ import type { Machine } from "./Machine";
 import type { ProviderView } from "./ProviderView";
 import type { Session } from "./Session";
 
-export type HubToClient = { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "paired", token: string, } | { "type": "snapshot", machines: Array<Machine>, bots: Array<Bot>, sessions: Array<Session>, provider: ProviderView, 
+export type HubToClient = { "type": "welcome", version: string, 
+/**
+ * The relay the hub and its machines listen in, when there is one:
+ * where a client finds them when it cannot reach them directly.
+ */
+relay: string | null, } | { "type": "rejected", reason: string, } | { "type": "paired", token: string, } | { "type": "snapshot", machines: Array<Machine>, bots: Array<Bot>, sessions: Array<Session>, provider: ProviderView, 
 /**
  * The push address; empty when there is none.
  */

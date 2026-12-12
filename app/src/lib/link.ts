@@ -3,18 +3,31 @@
 // speak the same envelope (welcome / rejected / pong), so one link serves both.
 
 import { PROTOCOL_VERSION } from "../proto";
-import { openSocket, type Socket } from "./socket";
+import { openRoute, type Route } from "./route";
+import type { Socket } from "./socket";
 
 export type LinkStatus = "connecting" | "online" | "offline" | "rejected";
 
+/** What comes with a status. */
+export interface LinkNote {
+  /** With "rejected": why. */
+  reason?: string;
+  /** With "online": the peer's version. */
+  version?: string;
+  /** With "online": true when the connection goes through the relay. */
+  relayed?: boolean;
+  /** With "online", from a hub: the relay it listens in, null for none. */
+  relay?: string | null;
+}
+
 export interface LinkOptions<In> {
-  url: string;
+  /** Where the peer is, asked anew before every connection. */
+  route(): Route;
   /** The shared secret, sent in the first frame. */
   token: string;
   /** Every message except the envelope ones. */
   onMessage(message: In): void;
-  /** `note` is the reason with "rejected" and the peer's version with "online". */
-  onStatus(status: LinkStatus, note?: string): void;
+  onStatus(status: LinkStatus, note: LinkNote): void;
 }
 
 export interface Link<Out> {
@@ -40,18 +53,20 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   let retry = RETRY_MIN;
   let retryTimer: number | undefined;
   let heard = 0;
+  let relayed = false;
 
   const connect = async () => {
     const mine = ++generation;
     window.clearTimeout(retryTimer);
-    options.onStatus("connecting");
+    options.onStatus("connecting", {});
     try {
-      const opened = await openSocket(options.url, {
+      const opened = await openRoute(options.route(), {
         onText: (text) => mine === generation && receive(text),
         onClose: () => mine === generation && lost(),
       });
-      if (mine !== generation) return opened.close();
-      socket = opened;
+      if (mine !== generation) return opened.socket.close();
+      socket = opened.socket;
+      relayed = opened.relayed;
       heard = Date.now();
       socket.send(JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, token: options.token }));
     } catch {
@@ -61,7 +76,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   const receive = (text: string) => {
     heard = Date.now();
-    let message: { type: string; reason?: string; version?: string };
+    let message: { type: string; reason?: string; version?: string; relay?: string | null };
     try {
       message = JSON.parse(text);
     } catch {
@@ -71,12 +86,12 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
       case "welcome":
         online = true;
         retry = RETRY_MIN;
-        options.onStatus("online", message.version);
+        options.onStatus("online", { version: message.version, relayed, relay: message.relay ?? null });
         break;
       case "rejected":
         // Retrying cannot help: the token or the version is wrong.
         close();
-        options.onStatus("rejected", message.reason);
+        options.onStatus("rejected", { reason: message.reason });
         break;
       case "pong":
         break;
@@ -92,7 +107,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     socket = undefined;
     online = false;
     if (closed) return;
-    options.onStatus("offline");
+    options.onStatus("offline", {});
     retryTimer = window.setTimeout(connect, retry);
     retry = Math.min(retry * 2, RETRY_MAX);
   };

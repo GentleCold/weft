@@ -9,6 +9,7 @@ import { compactNumber } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
 import { byId } from "../lib/list";
 import { briefPath } from "../lib/paths";
+import { routeKey } from "../lib/route";
 import { type Run, stepRuns } from "../lib/steps";
 import type { Session } from "../proto";
 import { deleteSession, forkSession, hub, machineOf, markRead, renameSession, targetOf } from "../state/hub";
@@ -98,7 +99,9 @@ function SessionPane(props: { session: Session; focused: boolean; entering: () =
 
   // Follow the session wherever its machine is reachable; a changed address
   // moves the subscription.
-  const target = createMemo(() => targetOf(id), { equals: (a, b) => a?.url === b?.url && a?.token === b?.token });
+  const target = createMemo(() => targetOf(id), {
+    equals: (a, b) => (a && routeKey(a.route)) === (b && routeKey(b.route)) && a?.token === b?.token,
+  });
   createEffect(target, (where) => {
     if (!where) return;
     watch(id, where);

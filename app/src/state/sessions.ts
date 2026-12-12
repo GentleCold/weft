@@ -5,6 +5,7 @@
 import { createStore, reconcile } from "solid-js";
 
 import { createLink, type Link, type LinkStatus } from "../lib/link";
+import { type Route, routeKey } from "../lib/route";
 import { createRequests, type Requests } from "../lib/requests";
 import type {
   ClientToDaemon,
@@ -40,7 +41,7 @@ export interface SessionView {
 /** Where a session lives. */
 export interface Target {
   machineId: string;
-  url: string;
+  route: Route;
   token: string;
 }
 
@@ -48,12 +49,15 @@ interface ContentState {
   views: Record<string, SessionView>;
   /** Connection status per machine id. */
   daemons: Record<string, LinkStatus>;
+  /** True for the machines this device reaches through the relay. */
+  relayed: Record<string, boolean>;
 }
 
-export const [content, setContent] = createStore<ContentState>({ views: {}, daemons: {} });
+export const [content, setContent] = createStore<ContentState>({ views: {}, daemons: {}, relayed: {} });
 
 interface Daemon {
-  url: string;
+  /** The key of the route its link was opened with. */
+  route: string;
   link: Link<ClientToDaemon>;
   requests: Requests<Reply>;
 }
@@ -108,13 +112,13 @@ export function watch(sessionId: string, target: Target): void {
   const held = track(sessionId);
   held.machineId = target.machineId;
   let daemon = daemons.get(target.machineId);
-  if (daemon && daemon.url !== target.url) {
+  if (daemon && daemon.route !== routeKey(target.route)) {
     daemon.link.close();
     daemon = undefined;
   }
   if (!daemon) {
     const requests = createRequests<Reply>();
-    daemon = { url: target.url, link: connect(target, requests), requests };
+    daemon = { route: routeKey(target.route), link: connect(target, requests), requests };
     daemons.set(target.machineId, daemon);
   } else {
     open(sessionId);
@@ -233,21 +237,23 @@ export function closeAll(): void {
   setContent((draft) => {
     draft.views = {};
     draft.daemons = {};
+    draft.relayed = {};
   });
 }
 
 function connect(target: Target, requests: Requests<Reply>): Link<ClientToDaemon> {
   const { machineId } = target;
   return createLink<DaemonToClient, ClientToDaemon>({
-    url: target.url,
+    route: () => target.route,
     token: target.token,
     onMessage: (message) => {
       if (message.type === "response") requests.settle(message.request_id, message.reply);
       else receive(message);
     },
-    onStatus: (status) => {
+    onStatus: (status, note) => {
       setContent((draft) => {
         draft.daemons[machineId] = status;
+        if (status === "online") draft.relayed[machineId] = note.relayed ?? false;
       });
       if (status !== "online") return requests.abandon();
       for (const [sessionId, held] of tracks) {

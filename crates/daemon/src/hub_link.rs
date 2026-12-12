@@ -1,5 +1,7 @@
 //! The daemon's connection to the hub: announces this machine, receives its
-//! configuration and reports session status. Reconnects forever.
+//! configuration and reports session status. Reconnects forever. The
+//! connection is the daemon's own when the hub can be reached, and a tunnel
+//! through the relay when it cannot.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,9 +9,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::mpsc;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use weft_common::relay::{self, Heard, Meeting, Tunnel};
 use weft_common::VERSION;
 use weft_proto::{Cli, DaemonToHub, HubToDaemon, SessionState, PROTOCOL_VERSION};
 
@@ -23,11 +28,17 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// How long the hub gets to answer directly when there is a relay to try
+/// after it.
+const DIRECT_LIMIT: Duration = Duration::from_secs(4);
 
-/// What this machine tells the hub about itself.
+/// What this machine tells the hub about itself, and where it finds it.
 pub struct Identity {
-    /// `ws://host:port/ws`
-    pub hub_url: String,
+    /// `ws://host:port/ws`, for a machine that knows an address of the hub.
+    pub hub_url: Option<String>,
+    /// The relay the hub listens in, when this machine knows of one. The
+    /// hub's word on it is written here.
+    pub relay: watch::Sender<Option<String>>,
     pub token: String,
     pub machine_id: String,
     pub name: String,
@@ -70,12 +81,7 @@ async fn connection(
     status: &mut mpsc::UnboundedReceiver<Status>,
     last: &mut HashMap<String, Status>,
 ) -> anyhow::Result<()> {
-    let connect = tokio_tungstenite::connect_async(identity.hub_url.as_str());
-    let (socket, _) = tokio::time::timeout(CONNECT_LIMIT, connect)
-        .await
-        .context("the hub did not answer")?
-        .with_context(|| format!("cannot reach the hub at {}", identity.hub_url))?;
-    let (mut sink, mut stream) = socket.split();
+    let mut wire = open(identity).await?;
     let hello = DaemonToHub::Hello {
         protocol: PROTOCOL_VERSION,
         token: identity.token.clone(),
@@ -86,8 +92,9 @@ async fn connection(
         port: identity.port,
         clis: identity.clis.clone(),
         version: VERSION.to_string(),
+        relayed: matches!(wire, Wire::Relayed(_)),
     };
-    sink.send(frame(&hello)?).await?;
+    wire.send(frame(&hello)?).await?;
 
     // Status goes out only after the first configuration: the hub ignores
     // reports for sessions it has not assigned to this machine.
@@ -98,17 +105,25 @@ async fn connection(
     let mut ping = tokio::time::interval(PING_EVERY);
     loop {
         tokio::select! {
-            incoming = stream.next() => {
-                let incoming = incoming.context("the hub closed the connection")??;
+            incoming = wire.recv() => {
+                let incoming = incoming?;
                 heard = Instant::now();
-                let text = match incoming {
-                    Message::Text(text) => text,
-                    Message::Close(_) => anyhow::bail!("the hub closed the connection"),
-                    _ => continue,
+                let Some(text) = incoming else {
+                    continue;
                 };
-                match serde_json::from_str::<HubToDaemon>(text.as_str()) {
-                    Ok(HubToDaemon::Welcome { version }) => {
-                        tracing::info!("connected to hub {} (weft {version})", identity.hub_url);
+                match serde_json::from_str::<HubToDaemon>(&text) {
+                    Ok(HubToDaemon::Welcome { version, relay }) => {
+                        tracing::info!("connected to the hub {} (weft {version})", wire.route(identity));
+                        // The hub says where it and its machines listen.
+                        if let Some(relay) = relay {
+                            identity.relay.send_if_modified(|known| {
+                                let moved = known.as_ref() != Some(&relay);
+                                if moved {
+                                    *known = Some(relay);
+                                }
+                                moved
+                            });
+                        }
                     }
                     Ok(HubToDaemon::Rejected { reason }) => anyhow::bail!("the hub refused: {reason}"),
                     Ok(HubToDaemon::Config { bots, sessions, provider }) => {
@@ -132,7 +147,7 @@ async fn connection(
                                     title: None,
                                 })?,
                             };
-                            sink.send(report).await?;
+                            wire.send(report).await?;
                         }
                     }
                     Ok(HubToDaemon::MakeWorktree { request_id, cwd, branch }) => {
@@ -158,10 +173,10 @@ async fn connection(
                     Err(err) => tracing::debug!("ignored a hub message: {err}"),
                 }
             }
-            Some(made) = answers.recv() => sink.send(frame(&made)?).await?,
+            Some(made) = answers.recv() => wire.send(frame(&made)?).await?,
             Some(report) = status.recv() => {
                 if synced {
-                    sink.send(status_frame(&report)?).await?;
+                    wire.send(status_frame(&report)?).await?;
                 }
                 last.insert(report.id.clone(), report);
             }
@@ -169,13 +184,99 @@ async fn connection(
                 if heard.elapsed() > SILENCE_LIMIT {
                     anyhow::bail!("the hub went silent");
                 }
-                sink.send(Message::Ping(Default::default())).await?;
+                wire.ping().await?;
             }
         }
     }
 }
 
-fn status_frame(report: &Status) -> anyhow::Result<Message> {
+/// The connection to the hub: the daemon's own, or a tunnel through the
+/// relay.
+enum Wire {
+    Direct(Box<WebSocketStream<MaybeTlsStream<TcpStream>>>),
+    Relayed(Box<Tunnel>),
+}
+
+impl Wire {
+    async fn send(&mut self, text: String) -> anyhow::Result<()> {
+        match self {
+            Wire::Direct(socket) => socket.send(Message::text(text)).await?,
+            Wire::Relayed(tunnel) => tunnel.send(&text).await?,
+        }
+        Ok(())
+    }
+
+    /// Asks the hub for a sign of life.
+    async fn ping(&mut self) -> anyhow::Result<()> {
+        match self {
+            Wire::Direct(socket) => socket.send(Message::Ping(Default::default())).await?,
+            Wire::Relayed(tunnel) => tunnel.ping().await?,
+        }
+        Ok(())
+    }
+
+    /// The hub's next message, or `None` for a sign of life that is not
+    /// one. Fails when the connection is over. Safe to drop while it waits.
+    async fn recv(&mut self) -> anyhow::Result<Option<String>> {
+        let closed = "the hub closed the connection";
+        match self {
+            Wire::Direct(socket) => match socket.next().await.context(closed)?? {
+                Message::Text(text) => Ok(Some(text.as_str().to_string())),
+                Message::Close(_) => anyhow::bail!(closed),
+                _ => Ok(None),
+            },
+            Wire::Relayed(tunnel) => match tunnel.recv().await?.context(closed)? {
+                Heard::Text(text) => Ok(Some(text)),
+                Heard::Ping => tunnel.pong().await.map(|()| None),
+                Heard::Pong => Ok(None),
+            },
+        }
+    }
+
+    /// How this connection reaches the hub, for the log.
+    fn route(&self, identity: &Identity) -> String {
+        match self {
+            Wire::Direct(_) => format!("at {}", identity.hub_url.as_deref().unwrap_or_default()),
+            Wire::Relayed(_) => "through the relay".to_string(),
+        }
+    }
+}
+
+/// Reaches the hub: directly when it answers at its address, else through
+/// the relay.
+async fn open(identity: &Identity) -> anyhow::Result<Wire> {
+    let relay = identity.relay.borrow().clone();
+    // Why the hub was not reached at its address, when it has one.
+    let direct = match &identity.hub_url {
+        Some(url) => {
+            let limit = if relay.is_some() {
+                DIRECT_LIMIT
+            } else {
+                CONNECT_LIMIT
+            };
+            match tokio::time::timeout(limit, tokio_tungstenite::connect_async(url.as_str())).await
+            {
+                Ok(Ok((socket, _))) => return Ok(Wire::Direct(Box::new(socket))),
+                Ok(Err(err)) => Some(format!("cannot reach the hub at {url}: {err}")),
+                Err(_) => Some(format!("the hub at {url} did not answer")),
+            }
+        }
+        None => None,
+    };
+    let Some(relay) = relay else {
+        anyhow::bail!(direct.unwrap_or_default());
+    };
+    let meeting = Meeting::new(&relay, &identity.token);
+    let tunnel = relay::dial(&meeting, relay::HUB_NODE, &relay::psk(&identity.token))
+        .await
+        .with_context(|| match direct {
+            Some(direct) => format!("{direct}; nor through the relay at {relay}"),
+            None => format!("cannot reach the hub through the relay at {relay}"),
+        })?;
+    Ok(Wire::Relayed(Box::new(tunnel)))
+}
+
+fn status_frame(report: &Status) -> anyhow::Result<String> {
     frame(&DaemonToHub::SessionStatus {
         id: report.id.clone(),
         state: report.state,
@@ -183,6 +284,6 @@ fn status_frame(report: &Status) -> anyhow::Result<Message> {
     })
 }
 
-fn frame(message: &DaemonToHub) -> anyhow::Result<Message> {
-    Ok(Message::text(serde_json::to_string(message)?))
+fn frame(message: &DaemonToHub) -> anyhow::Result<String> {
+    Ok(serde_json::to_string(message)?)
 }

@@ -12,6 +12,7 @@ export const t = {
     joining: "配对中…",
     badCode: "这不是一个完整的配对码，请核对后再试。",
     unreachable: (address: string) => `连不上 ${address} 上的 Hub。请确认这台设备能访问到它。`,
+    unreachableRelayed: (address: string) => `连不上 Hub：${address} 没有回应，经中转也没有连上。请确认 Hub 在运行。`,
     rejected: (reason: string) => `Hub 拒绝了：${reason}`,
   },
   link: {
@@ -219,6 +220,8 @@ export const t = {
     unpairConfirm: "这台设备会忘掉这个 Hub，之后要重新配对。",
     online: "在线",
     offline: "离线",
+    relayed: "经中转",
+    relay: "中转",
   },
   common: {
     cancel: "取消",

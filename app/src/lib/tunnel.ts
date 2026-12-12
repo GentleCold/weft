@@ -1,0 +1,124 @@
+// A connection through the relay, for a hub or a machine this device cannot
+// reach directly. The relay (`relay/src/index.ts`) pairs this socket with
+// one the other end opens and passes frames between them. What they say is
+// locked from end to end (`noise.ts`), so the relay reads none of it.
+// `crates/common/src/relay.rs` is the other end and says how frames look.
+
+import { sha256 } from "@noble/hashes/sha2.js";
+
+import { type Lock, startHandshake, tunnelKey } from "./noise";
+import { openSocket, type Socket, type SocketEvents } from "./socket";
+
+/** A hub or a machine as the relay knows it. */
+export interface Meeting {
+  /** The relay: `wss://host`. */
+  url: string;
+  /** The room a hub and its machines meet in. */
+  room: string;
+  /** The name it listens under: `hub`, or a machine's id. */
+  node: string;
+  /** What both ends hold: the hub's token, or the secret of a pairing code. */
+  secret: string;
+}
+
+export const HUB_NODE = "hub";
+
+const LAST = 0;
+const MORE = 1;
+const PING = 2;
+const PONG = 3;
+/** How much of a text frame goes into one message; one holds 65535 bytes at most. */
+const PIECE = 60_000;
+/** The other end gets this long to take the tunnel and shake hands. */
+const HANDSHAKE_LIMIT = 10_000;
+const utf8 = new TextEncoder();
+
+/** The room of the hub with this token. */
+export function roomOf(token: string): string {
+  return hex(sha256(utf8.encode(`weft relay room\n${token}`)).subarray(0, 8));
+}
+
+export function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Resolves once the other end has shown it holds the secret; rejects when
+ *  it is not listening, does not answer in time, or holds another one. */
+export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const handshake = startHandshake(tunnelKey(meeting.secret));
+    let socket: Socket | undefined;
+    let locks: { send: Lock; receive: Lock } | undefined;
+    let said = false;
+    // The pieces so far of a text frame that is still arriving.
+    let pieces: Uint8Array[] = [];
+    const fail = () => {
+      window.clearTimeout(timer);
+      socket?.close();
+      if (locks) events.onClose();
+      else reject(new Error("cannot connect through the relay"));
+    };
+    const timer = window.setTimeout(fail, HANDSHAKE_LIMIT);
+    const seal = (flag: number, piece: Uint8Array) => {
+      const plain = new Uint8Array(piece.length + 1);
+      plain[0] = flag;
+      plain.set(piece, 1);
+      socket!.send(toBase64(locks!.send.seal(plain)));
+    };
+    const tunnel: Socket = {
+      send: (text) => {
+        const bytes = utf8.encode(text);
+        for (let at = 0; at === 0 || at < bytes.length; at += PIECE) {
+          seal(at + PIECE < bytes.length ? MORE : LAST, bytes.subarray(at, at + PIECE));
+        }
+      },
+      close: () => socket?.close(),
+    };
+    const receive = (text: string) => {
+      if (!locks) {
+        // The relay says `ready` once the other end has taken the tunnel.
+        if (!said) {
+          if (text !== "ready") return fail();
+          said = true;
+          return socket!.send(toBase64(handshake.first));
+        }
+        locks = handshake.finish(fromBase64(text));
+        window.clearTimeout(timer);
+        return resolve(tunnel);
+      }
+      const plain = locks.receive.open(fromBase64(text));
+      const [flag, piece] = [plain[0], plain.subarray(1)];
+      if (flag === PING) return seal(PONG, new Uint8Array());
+      if (flag !== LAST && flag !== MORE) return;
+      pieces.push(piece);
+      if (flag === MORE) return;
+      const whole = new Uint8Array(pieces.reduce((length, piece) => length + piece.length, 0));
+      pieces.reduce((at, piece) => (whole.set(piece, at), at + piece.length), 0);
+      pieces = [];
+      events.onText(new TextDecoder().decode(whole));
+    };
+    openSocket(`${meeting.url}/${meeting.room}/connect/${meeting.node}`, {
+      onText: (text) => {
+        try {
+          receive(text);
+        } catch {
+          // A frame that does not open: the secrets differ, or the tunnel is broken.
+          fail();
+        }
+      },
+      onClose: fail,
+    }).then((opened) => (socket = opened), fail);
+  });
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function fromBase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0));
+}

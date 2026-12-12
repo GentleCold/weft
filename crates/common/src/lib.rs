@@ -1,6 +1,8 @@
 //! What the hub and the daemon binaries share besides the wire types: how
 //! they start up, how they check a peer, how they open their database.
 
+pub mod relay;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;

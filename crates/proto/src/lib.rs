@@ -80,6 +80,11 @@ pub struct Machine {
     pub clis: Vec<Cli>,
     pub version: String,
     pub online: bool,
+    /// The daemon reaches the hub through the relay, so the hub has seen no
+    /// address of it. Without a `host`, clients reach it through the relay
+    /// only.
+    #[serde(default)]
+    pub relayed: bool,
 }
 
 /// A bot: one CLI on one machine with a default directory and launch options.
@@ -261,6 +266,10 @@ pub enum ClientToHub {
 pub enum HubToClient {
     Welcome {
         version: String,
+        /// The relay the hub and its machines listen in, when there is one:
+        /// where a client finds them when it cannot reach them directly.
+        #[serde(default)]
+        relay: Option<String>,
     },
     /// Sent instead of `Welcome`; the connection closes after it.
     Rejected {
@@ -357,6 +366,9 @@ pub enum DaemonToHub {
         port: u16,
         clis: Vec<Cli>,
         version: String,
+        /// This connection comes through the relay.
+        #[serde(default)]
+        relayed: bool,
     },
     SessionStatus {
         id: String,
@@ -393,6 +405,10 @@ pub struct SessionSpec {
 pub enum HubToDaemon {
     Welcome {
         version: String,
+        /// The relay the hub listens in, when there is one. The daemon
+        /// listens there too from now on.
+        #[serde(default)]
+        relay: Option<String>,
     },
     Rejected {
         reason: String,

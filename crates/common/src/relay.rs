@@ -1,0 +1,414 @@
+//! Tunnels through the relay, for a client and a machine that cannot reach
+//! each other directly. The relay (`relay/src/index.ts`) pairs two
+//! WebSockets and passes frames between them; this module is what the hub
+//! and the daemon do at their end. `app/src/lib/tunnel.ts` is the app's end.
+//!
+//! A hub and its machines meet in one room of the relay, named by a hash of
+//! the hub's token. In it the hub listens as `hub` and every daemon under
+//! its machine id.
+//!
+//! What a tunnel carries is encrypted between its two ends with the Noise
+//! pattern `NNpsk0`: both ends prove they hold the same secret, and the
+//! relay, which does not, can read nothing and forge nothing. The secret is
+//! the hub's token, or the secret of a pairing code for a device that has
+//! no token yet.
+//!
+//! On the wire every frame is text: the base64 of one Noise message. The
+//! first two are the handshake. After it a message holds one flag byte and
+//! a piece of a text frame of the connection the tunnel stands in for; a
+//! Noise message is at most 65535 bytes, so a long frame travels in pieces.
+//! Two more flags carry a ping and its answer from end to end.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Once};
+use std::time::Duration;
+
+use anyhow::Context;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
+use sha2::{Digest, Sha256};
+use snow::{Builder, TransportState};
+use tokio::net::TcpStream;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::{Error, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+/// The name the hub listens under.
+pub const HUB_NODE: &str = "hub";
+
+const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
+const PROLOGUE: &[u8] = b"weft relay 1";
+/// The last piece of a text frame.
+const LAST: u8 = 0;
+/// A piece of a text frame with more to follow.
+const MORE: u8 = 1;
+const PING: u8 = 2;
+const PONG: u8 = 3;
+/// How much of a text frame goes into one Noise message.
+const PIECE: usize = 60_000;
+/// The largest Noise message.
+const NOISE_MAX: usize = 65_535;
+/// A text frame put together from pieces may grow to this.
+const FRAME_MAX: usize = 64 << 20;
+
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+/// The other end gets this long to take a tunnel and shake hands.
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(10);
+const PING_EVERY: Duration = Duration::from_secs(30);
+/// The relay answers every ping, so this much silence means it is gone.
+const SILENCE_LIMIT: Duration = Duration::from_secs(75);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+/// A secret both ends of a tunnel hold.
+pub type Psk = [u8; 32];
+
+/// A relay and the room a hub and its machines meet in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meeting {
+    /// `wss://host` or `ws://host:port`, without a slash at the end.
+    pub relay: String,
+    pub room: String,
+}
+
+impl Meeting {
+    /// The room of the hub with this token, at `relay`.
+    pub fn new(relay: &str, token: &str) -> Self {
+        Self {
+            relay: relay.to_string(),
+            room: room(token),
+        }
+    }
+
+    fn url(&self, verb: &str, name: &str) -> String {
+        format!("{}/{}/{verb}/{name}", self.relay, self.room)
+    }
+}
+
+/// Reads a relay address as a user gives it: `host`, `host:port`, or a URL
+/// that starts with `wss://`, `https://` or, for a relay on this machine
+/// during development, `ws://` or `http://`. Returns it as a WebSocket URL
+/// without a slash at the end.
+pub fn address(input: &str) -> anyhow::Result<String> {
+    let input = input.trim().trim_end_matches('/');
+    let (scheme, rest) = match input.split_once("://") {
+        Some(("wss" | "https", rest)) => ("wss", rest),
+        Some(("ws" | "http", rest)) => ("ws", rest),
+        Some(_) => anyhow::bail!("the relay address has to start with wss:// or https://"),
+        None => ("wss", input),
+    };
+    anyhow::ensure!(
+        !rest.is_empty() && rest.len() <= 200 && !rest.contains(char::is_whitespace),
+        "the relay address is empty or too long"
+    );
+    Ok(format!("{scheme}://{rest}"))
+}
+
+/// Where a listener on this machine is reached from this machine, as the
+/// WebSocket URL a tunnel is carried to.
+pub fn local_url(listening: SocketAddr) -> String {
+    let ip = match listening.ip() {
+        ip if !ip.is_unspecified() => ip,
+        IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+    };
+    format!("ws://{}/ws", SocketAddr::new(ip, listening.port()))
+}
+
+/// The room of the hub with this token: whoever holds the token finds it,
+/// and its name gives nothing of the token away.
+pub fn room(token: &str) -> String {
+    let hash = Sha256::digest(format!("weft relay room\n{token}"));
+    hash[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The key a tunnel is locked with, from the secret both ends hold.
+pub fn psk(secret: &str) -> Psk {
+    Sha256::digest(format!("weft relay psk\n{secret}")).into()
+}
+
+/// What arrives through a tunnel.
+pub enum Heard {
+    Text(String),
+    /// The other end asks for a sign of life: answer with `pong`.
+    Ping,
+    /// The other end answered a ping.
+    Pong,
+}
+
+/// One end of a tunnel after the handshake: text frames in both directions,
+/// as on the connection it stands in for.
+pub struct Tunnel {
+    socket: Socket,
+    noise: TransportState,
+    /// The pieces so far of a text frame that is still arriving.
+    partial: Vec<u8>,
+}
+
+impl Tunnel {
+    pub async fn send(&mut self, text: &str) -> anyhow::Result<()> {
+        let bytes = text.as_bytes();
+        let mut pieces = bytes.chunks(PIECE).peekable();
+        if pieces.peek().is_none() {
+            return self.seal(LAST, &[]).await;
+        }
+        while let Some(piece) = pieces.next() {
+            let flag = if pieces.peek().is_some() { MORE } else { LAST };
+            self.seal(flag, piece).await?;
+        }
+        Ok(())
+    }
+
+    /// Asks the other end for a sign of life; it answers with `Heard::Pong`.
+    pub async fn ping(&mut self) -> anyhow::Result<()> {
+        self.seal(PING, &[]).await
+    }
+
+    /// Answers a ping.
+    pub async fn pong(&mut self) -> anyhow::Result<()> {
+        self.seal(PONG, &[]).await
+    }
+
+    /// The next thing the other end says, or `None` when the tunnel closed.
+    /// Safe to drop while it waits: nothing that arrived is lost.
+    pub async fn recv(&mut self) -> anyhow::Result<Option<Heard>> {
+        loop {
+            let Some(frame) = self.socket.next().await else {
+                return Ok(None);
+            };
+            let sealed = match frame? {
+                Message::Text(text) => BASE64.decode(text.as_bytes())?,
+                Message::Close(_) => return Ok(None),
+                _ => continue,
+            };
+            let mut plain = vec![0; sealed.len()];
+            let length = self.noise.read_message(&sealed, &mut plain)?;
+            let Some((flag, piece)) = plain[..length].split_first() else {
+                continue;
+            };
+            match *flag {
+                LAST | MORE => {
+                    anyhow::ensure!(
+                        self.partial.len() + piece.len() <= FRAME_MAX,
+                        "a frame through the relay is too long"
+                    );
+                    self.partial.extend_from_slice(piece);
+                    if *flag == LAST {
+                        let whole = std::mem::take(&mut self.partial);
+                        return Ok(Some(Heard::Text(String::from_utf8(whole)?)));
+                    }
+                }
+                PING => return Ok(Some(Heard::Ping)),
+                PONG => return Ok(Some(Heard::Pong)),
+                _ => {}
+            }
+        }
+    }
+
+    async fn seal(&mut self, flag: u8, piece: &[u8]) -> anyhow::Result<()> {
+        let mut plain = Vec::with_capacity(piece.len() + 1);
+        plain.push(flag);
+        plain.extend_from_slice(piece);
+        let mut sealed = vec![0; plain.len() + 16];
+        let length = self.noise.write_message(&plain, &mut sealed)?;
+        self.socket
+            .send(Message::text(BASE64.encode(&sealed[..length])))
+            .await?;
+        Ok(())
+    }
+}
+
+/// Opens a tunnel to `node`. Fails when the node is not listening, does not
+/// answer in time, or holds another secret.
+pub async fn dial(meeting: &Meeting, node: &str, psk: &Psk) -> anyhow::Result<Tunnel> {
+    let mut socket = connect(&meeting.url("connect", node)).await?;
+    tokio::time::timeout(HANDSHAKE_LIMIT, async {
+        // The relay says `ready` once the node has taken the tunnel.
+        match socket.next().await {
+            Some(Ok(Message::Text(text))) if text.as_str() == "ready" => {}
+            _ => anyhow::bail!("the relay closed the tunnel"),
+        }
+        let mut noise = Builder::new(PATTERN.parse()?)
+            .psk(0, psk)?
+            .prologue(PROLOGUE)?
+            .build_initiator()?;
+        let mut buffer = [0; 128];
+        let length = noise.write_message(&[], &mut buffer)?;
+        socket
+            .send(Message::text(BASE64.encode(&buffer[..length])))
+            .await?;
+        let answer = match socket.next().await {
+            Some(Ok(Message::Text(text))) => BASE64.decode(text.as_bytes())?,
+            _ => anyhow::bail!("the other end holds another secret"),
+        };
+        noise.read_message(&answer, &mut buffer)?;
+        Ok(Tunnel {
+            socket,
+            noise: noise.into_transport_mode()?,
+            partial: Vec::new(),
+        })
+    })
+    .await
+    .context("the other end did not answer through the relay")?
+}
+
+/// Listens in the relay as `node` and hands every tunnel that opens to the
+/// local listener at `local` (`ws://127.0.0.1:port/ws`), as if its caller
+/// had connected there. `psks` gives the secrets a caller may hold, asked
+/// anew for every tunnel. Runs until the process ends.
+pub async fn listen(
+    meeting: Meeting,
+    node: String,
+    local: String,
+    psks: impl Fn() -> Vec<Psk> + Send + Sync + 'static,
+) {
+    let psks = Arc::new(psks);
+    let mut retry = Duration::from_secs(1);
+    loop {
+        let started = Instant::now();
+        match waiting(&meeting, &node, &local, &psks).await {
+            Ok(()) => tracing::debug!("the relay closed the connection"),
+            Err(err) => tracing::warn!("relay link lost: {err:#}"),
+        }
+        // A connection that held for a while earns a quick retry.
+        if started.elapsed() > RETRY_MAX {
+            retry = Duration::from_secs(1);
+        }
+        tokio::time::sleep(retry).await;
+        retry = (retry * 2).min(RETRY_MAX);
+    }
+}
+
+/// One connection to the relay as a listening node.
+async fn waiting(
+    meeting: &Meeting,
+    node: &str,
+    local: &str,
+    psks: &Arc<impl Fn() -> Vec<Psk> + Send + Sync + 'static>,
+) -> anyhow::Result<()> {
+    let mut socket = connect(&meeting.url("listen", node)).await?;
+    tracing::info!("listening in the relay at {}", meeting.relay);
+    let mut heard = Instant::now();
+    let mut ping = tokio::time::interval(PING_EVERY);
+    loop {
+        tokio::select! {
+            frame = socket.next() => {
+                let Some(frame) = frame else {
+                    return Ok(());
+                };
+                heard = Instant::now();
+                let text = match frame? {
+                    Message::Text(text) => text,
+                    Message::Close(_) => return Ok(()),
+                    _ => continue,
+                };
+                let Some(id) = text.as_str().strip_prefix("open:") else {
+                    continue;
+                };
+                let (url, local, psks) = (meeting.url("accept", id), local.to_string(), psks.clone());
+                tokio::spawn(async move {
+                    if let Err(err) = serve(&url, &local, psks).await {
+                        tracing::debug!("a tunnel ended: {err:#}");
+                    }
+                });
+            }
+            _ = ping.tick() => {
+                anyhow::ensure!(heard.elapsed() < SILENCE_LIMIT, "the relay went silent");
+                socket.send(Message::text("ping")).await?;
+            }
+        }
+    }
+}
+
+/// Takes one tunnel and carries it to the local listener and back.
+async fn serve(
+    url: &str,
+    local: &str,
+    psks: Arc<impl Fn() -> Vec<Psk> + Send + Sync + 'static>,
+) -> anyhow::Result<()> {
+    let mut socket = connect(url).await?;
+    // The secrets may come from a database.
+    let psks = tokio::task::spawn_blocking(move || psks()).await?;
+    let noise = tokio::time::timeout(HANDSHAKE_LIMIT, answer(&mut socket, &psks))
+        .await
+        .context("the caller did not shake hands")??;
+    let (inner, _) = tokio_tungstenite::connect_async(local)
+        .await
+        .with_context(|| format!("cannot reach {local}"))?;
+    let (mut inner_sink, mut inner_stream) = inner.split();
+    let mut tunnel = Tunnel {
+        socket,
+        noise,
+        partial: Vec::new(),
+    };
+    loop {
+        tokio::select! {
+            heard = tunnel.recv() => match heard? {
+                Some(Heard::Text(text)) => inner_sink.send(Message::text(text)).await?,
+                // The listener hears the ping too, as it would from a caller
+                // that had connected to it.
+                Some(Heard::Ping) => {
+                    inner_sink.send(Message::Ping(Default::default())).await?;
+                    tunnel.pong().await?;
+                }
+                Some(Heard::Pong) => {}
+                None => break,
+            },
+            frame = inner_stream.next() => match frame {
+                Some(Ok(Message::Text(text))) => tunnel.send(text.as_str()).await?,
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+    let _ = tunnel.socket.close(None).await;
+    let _ = inner_sink.close().await;
+    Ok(())
+}
+
+/// The listening end of the handshake. The caller is let in when its first
+/// message opens under one of `psks`.
+async fn answer(socket: &mut Socket, psks: &[Psk]) -> anyhow::Result<TransportState> {
+    let first = match socket.next().await {
+        Some(Ok(Message::Text(text))) => BASE64.decode(text.as_bytes())?,
+        _ => anyhow::bail!("the caller left"),
+    };
+    let mut buffer = [0; 128];
+    for psk in psks {
+        let mut noise = Builder::new(PATTERN.parse()?)
+            .psk(0, psk)?
+            .prologue(PROLOGUE)?
+            .build_responder()?;
+        if first.len() > NOISE_MAX || noise.read_message(&first, &mut buffer).is_err() {
+            continue;
+        }
+        let length = noise.write_message(&[], &mut buffer)?;
+        socket
+            .send(Message::text(BASE64.encode(&buffer[..length])))
+            .await?;
+        return Ok(noise.into_transport_mode()?);
+    }
+    // Closing without an answer tells the caller its secret is not ours.
+    let _ = socket.close(None).await;
+    anyhow::bail!("the caller holds another secret")
+}
+
+async fn connect(url: &str) -> anyhow::Result<Socket> {
+    // Several TLS providers may be linked in; say which one once.
+    static PROVIDER: Once = Once::new();
+    PROVIDER.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+    match tokio::time::timeout(CONNECT_LIMIT, tokio_tungstenite::connect_async(url)).await {
+        Ok(Ok((socket, _))) => Ok(socket),
+        // The relay's word for a node that is not there, or a tunnel that
+        // is gone.
+        Ok(Err(Error::Http(response))) if response.status() == StatusCode::NOT_FOUND => {
+            anyhow::bail!("the other end is not listening in the relay")
+        }
+        Ok(Err(err)) => Err(err).context("cannot reach the relay"),
+        Err(_) => anyhow::bail!("the relay did not answer"),
+    }
+}

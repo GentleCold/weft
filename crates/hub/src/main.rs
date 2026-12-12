@@ -20,12 +20,14 @@ use axum::routing::{any, get};
 use axum::Router;
 use clap::{Parser, Subcommand};
 use tokio::sync::{broadcast, mpsc};
+use weft_common::relay::{self, Meeting};
 use weft_common::VERSION;
 use weft_proto::{
     ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, DEFAULT_HUB_PORT, PROTOCOL_VERSION,
 };
 
 use crate::state::Hub;
+use crate::store::SETTINGS;
 
 /// A peer gets this long to say hello.
 const HELLO_LIMIT: Duration = Duration::from_secs(10);
@@ -45,6 +47,11 @@ struct Args {
     /// directory.
     #[arg(long, env = "WEFT_DATA_DIR")]
     data_dir: Option<PathBuf>,
+    /// A relay to listen in as well, for devices and machines that cannot
+    /// reach this hub directly: the address of a deployed `relay/`, such as
+    /// `relay.example.com`. Remembered afterwards; an empty one forgets it.
+    #[arg(long, env = "WEFT_RELAY")]
+    relay: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -70,6 +77,15 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let data_dir = weft_common::data_dir(args.data_dir)?;
     let store = store::Store::open(&data_dir.join("hub.db"))?;
+    // The relay is chosen where the hub is started; the other commands
+    // read what it remembered.
+    if let (Some(given), None) = (&args.relay, &args.command) {
+        if given.trim().is_empty() {
+            store.take::<String>(SETTINGS, "relay")?;
+        } else {
+            store.put_now(SETTINGS, "relay", &relay::address(given)?)?;
+        }
+    }
     let hub = Arc::new(Hub::load(store.clone())?);
 
     match args.command {
@@ -77,14 +93,16 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", hub.token());
             return Ok(());
         }
-        Some(Command::Pair { address }) => return print_pairing(&store, address, &args.listen),
+        Some(Command::Pair { address }) => {
+            return print_pairing(&store, address, &args.listen, hub.meeting())
+        }
         None => {}
     }
 
     let app = Router::new()
         .route("/ws", any(upgrade))
         .route("/health", get(|| async { "ok" }))
-        .with_state(hub);
+        .with_state(hub.clone());
     let listener = tokio::net::TcpListener::bind(&args.listen)
         .await
         .with_context(|| format!("cannot listen on {}", args.listen))?;
@@ -92,6 +110,23 @@ async fn main() -> anyhow::Result<()> {
         "weft-hub {VERSION} listening on {}; run `weft-hub pair` to add a device",
         args.listen
     );
+    if let Some(meeting) = hub.meeting() {
+        // Whoever comes through the relay holds the token, or the secret of
+        // a pairing code that is out.
+        let token_key = relay::psk(hub.token());
+        let keys = move || {
+            let mut keys = vec![token_key];
+            keys.extend(pairing::tunnel_keys(&store));
+            keys
+        };
+        let local = relay::local_url(listener.local_addr()?);
+        tokio::spawn(relay::listen(
+            meeting.clone(),
+            relay::HUB_NODE.to_string(),
+            local,
+            keys,
+        ));
+    }
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -109,6 +144,7 @@ fn print_pairing(
     store: &store::Store,
     address: Option<String>,
     listen: &str,
+    meeting: Option<&Meeting>,
 ) -> anyhow::Result<()> {
     let listen_port = listen.rsplit(':').next().and_then(|port| port.parse().ok());
     // The addresses this machine has besides the one the code leads to.
@@ -131,12 +167,16 @@ fn print_pairing(
             (first.to_string(), listen_port.unwrap_or(DEFAULT_HUB_PORT))
         }
     };
-    let code = pairing::create(store, &host, port)?;
+    let code = pairing::create(store, &host, port, meeting)?;
     println!("{}", pairing::qr_text(&code)?);
     println!("Pairing code: {code}");
+    let through = match meeting {
+        Some(meeting) => format!(", and through the relay at {}", meeting.relay),
+        None => String::new(),
+    };
     println!(
-        "It leads to the hub at {host}:{port}. Scan it in the Weft app or type it there; \
-         it works once, within {} minutes.",
+        "It leads to the hub at {host}:{port}{through}. Scan it in the Weft app or type it \
+         there; it works once, within {} minutes.",
         pairing::LIFETIME / 60
     );
     if !others.is_empty() {
@@ -299,6 +339,7 @@ async fn serve_client(mut socket: WebSocket, hub: Arc<Hub>) -> anyhow::Result<()
         &mut socket,
         &HubToClient::Welcome {
             version: VERSION.to_string(),
+            relay: hub.meeting().map(|meeting| meeting.relay.clone()),
         },
     )
     .await?;
@@ -356,6 +397,7 @@ async fn serve_daemon(
         port,
         clis,
         version,
+        relayed,
         ..
     } = hello
     else {
@@ -365,11 +407,15 @@ async fn serve_daemon(
         &mut socket,
         &HubToDaemon::Welcome {
             version: VERSION.to_string(),
+            relay: hub.meeting().map(|meeting| meeting.relay.clone()),
         },
     )
     .await?;
     // A daemon on the hub's own host is reached through the hub's address.
-    let host = host.or_else(|| (!peer.ip().is_loopback()).then(|| peer.ip().to_string()));
+    // One that came through the relay showed no address of its own: the
+    // peer is this hub's end of the tunnel.
+    let seen = (!relayed && !peer.ip().is_loopback()).then(|| peer.ip().to_string());
+    let host = host.or(seen);
     let machine = Machine {
         id: machine_id.clone(),
         name,
@@ -379,6 +425,7 @@ async fn serve_daemon(
         clis,
         version,
         online: true,
+        relayed,
     };
     let (tx, mut rx) = mpsc::unbounded_channel::<HubToDaemon>();
     let link = hub.daemon_connected(machine, tx);

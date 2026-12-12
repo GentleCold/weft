@@ -5,6 +5,8 @@ import type { Address } from "../lib/address";
 export interface Pairing {
   hub: Address;
   token: string;
+  /** The relay the hub listens in, when it has said so: `wss://host`. */
+  relay?: string;
 }
 
 const KEY = "weft.pairing";
