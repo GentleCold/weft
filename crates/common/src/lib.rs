@@ -31,13 +31,11 @@ pub fn init_logging() {
 }
 
 /// The directory a binary keeps its files in, created if missing and closed
-/// to other users: `chosen`, or `weft` under the user data directory.
+/// to other users: `chosen`, or the one `own_data_dir` finds.
 pub fn data_dir(chosen: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     let dir = match chosen {
         Some(dir) => dir,
-        None => dirs::data_dir()
-            .context("no user data directory; pass --data-dir")?
-            .join("weft"),
+        None => own_data_dir()?,
     };
     std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     // The databases hold the token and the provider's key: on a machine
@@ -49,6 +47,29 @@ pub fn data_dir(chosen: Option<PathBuf>) -> anyhow::Result<PathBuf> {
             .with_context(|| format!("cannot close {} to other users", dir.display()))?;
     }
     Ok(dir)
+}
+
+/// Where a binary keeps its files when it is not told: `data` beside the
+/// program, so that an installation is one directory and leaves nothing
+/// elsewhere. Three cases keep to `weft` under the user data directory: an
+/// installation from before 0.1.3 that has its files there, a program in a
+/// `bin` directory, which it shares with other programs, and a directory
+/// the program may not write in.
+fn own_data_dir() -> anyhow::Result<PathBuf> {
+    let shared = dirs::data_dir().map(|dir| dir.join("weft"));
+    let in_use = |dir: &PathBuf| dir.read_dir().is_ok_and(|mut files| files.next().is_some());
+    if let Some(dir) = shared.clone().filter(in_use) {
+        return Ok(dir);
+    }
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|program| Some(program.parent()?.to_path_buf()))
+        .filter(|dir| !dir.ends_with("bin"))
+        .map(|dir| dir.join("data"))
+        .filter(|dir| std::fs::create_dir_all(dir).is_ok());
+    beside
+        .or(shared)
+        .context("no directory to keep files in; pass --data-dir")
 }
 
 /// Opens a SQLite database tuned for one writer and frequent small writes.

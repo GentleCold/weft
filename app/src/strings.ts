@@ -8,6 +8,8 @@ export const t = {
     code: "配对码",
     codeHint: "在已配对的设备上打开「设置 → 添加设备」得到。第一台设备：在 Hub 所在的机器上运行 weft-hub pair。",
     scan: "扫码",
+    scanHint: "把配对码的二维码放进框里",
+    noCamera: "用不了相机。请在系统设置里允许 Weft 使用相机，或者把配对码粘贴进来。",
     submit: "配对",
     joining: "配对中…",
     badCode: "这不是一个完整的配对码，请核对后再试。",

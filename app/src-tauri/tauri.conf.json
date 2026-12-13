@@ -11,6 +11,7 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "Weft",
         "width": 1180,
         "height": 780,
@@ -35,6 +36,12 @@
     "targets": "all",
     "macOS": {
       "signingIdentity": "-"
+    },
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "windows/hooks.nsh"
+      }
     },
     "icon": [
       "icons/32x32.png",

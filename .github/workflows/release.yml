@@ -251,6 +251,11 @@ jobs:
           # The Android project is generated, not kept in the repository.
           # Only the target that is built is installed, above.
           npx tauri android init --ci --skip-targets-install
+          # The app reads a pairing code with the camera, in its WebView:
+          # the system grants that only to an app that declares it.
+          manifest=src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <application|' "$manifest"
+          grep -q 'android.permission.CAMERA' "$manifest"
           npx tauri icon ../docs/design/icon.json
           # The build compiles tauri, wry and what uses them twice: once
           # itself and once more from Gradle. Both crates write files into

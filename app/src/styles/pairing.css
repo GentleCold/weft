@@ -41,6 +41,44 @@
 .pair-code::placeholder {
   font-weight: 400;
 }
+/* The camera, looking for a pairing code: over everything, with a frame to
+   aim by. The frame's shadow dims what is around it. */
+.scanner {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--ink);
+}
+.scanner video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scanner-frame {
+  position: relative;
+  width: min(68vw, 46vh);
+  aspect-ratio: 1;
+  border: 3px solid var(--paper);
+  box-shadow: 0 0 0 100vmax color-mix(in oklch, var(--ink) 55%, transparent);
+}
+.scanner-foot {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(28px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  color: var(--paper);
+  font-weight: 700;
+  text-align: center;
+}
 /* The code that lets one more device in, to scan or to type. */
 .invite {
   display: flex;

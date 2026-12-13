@@ -124,6 +124,11 @@ Update the docs first if one of these has to change.
 15. **Nothing replaces itself unasked.** The hub says which release is the
     newest; apps update on a click, binaries by their `update` command.
     Release names and addresses are in `crates/common/src/release.rs`.
+16. **An installation is one directory.** The binaries write in their data
+    directory only (`data/` beside them, `weft_common::data_dir`), the
+    Windows app in `data\` of its folder (`src-tauri/src/storage.rs`), and
+    the daemon besides in `.weft/worktrees/` of a repository. Nothing new
+    goes into the user's home or the system's cache directories.
 
 ## Scope
 

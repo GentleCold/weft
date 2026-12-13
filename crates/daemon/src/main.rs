@@ -44,7 +44,8 @@ struct Args {
     /// Name shown for this machine. Defaults to the host name.
     #[arg(long)]
     name: Option<String>,
-    /// Where sessions and settings live. Defaults to the user data directory.
+    /// Where sessions and settings live. Defaults to `data` beside the
+    /// program.
     #[arg(long, env = "WEFT_DATA_DIR")]
     data_dir: Option<PathBuf>,
     #[command(subcommand)]

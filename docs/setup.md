@@ -67,15 +67,18 @@ The relay address in the steps below is the bare host name, such as
 ## 2. The programs
 
 Unpack the server archive for the machine (see [Downloads](#downloads))
-and put the two programs on the `PATH`:
+into a directory of its own and put that directory on the `PATH`:
 
 ```
 gh release download --repo <owner>/weft --pattern 'weft-server-*-x86_64-unknown-linux-gnu.tar.gz'
-tar -xzf weft-server-*.tar.gz
-mkdir -p ~/.local/bin
-install -m 755 weft-server-*/weft-hub weft-server-*/weftd ~/.local/bin/
+mkdir -p ~/weft
+tar -xzf weft-server-*.tar.gz --strip-components=1 -C ~/weft
+echo 'export PATH="$HOME/weft:$PATH"' >> ~/.profile && . ~/.profile
 ```
 
+- The programs keep everything they write in `data/` beside themselves, so
+  `~/weft` is the whole installation (see
+  [Where Weft keeps its files](#where-weft-keeps-its-files)).
 - For another kind of machine or an older glibc, build from source: stable
   Rust, then `cargo build --release` in the repository root (see
   [development.md](development.md)).
@@ -146,7 +149,7 @@ With systemd, as user units in `~/.config/systemd/user/`:
 Description=Weft hub
 
 [Service]
-ExecStart=%h/.local/bin/weft-hub
+ExecStart=%h/weft/weft-hub
 Restart=on-failure
 
 [Install]
@@ -161,7 +164,7 @@ Description=Weft daemon
 [Service]
 # What `echo $PATH` prints in the terminal where the CLIs work.
 Environment=PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/weftd
+ExecStart=%h/weft/weftd
 Restart=on-failure
 
 [Install]
@@ -282,6 +285,41 @@ reach GitHub says nothing about releases.
 - Deploy the relay again when the release notes say the relay changed.
 - Without `update` (a machine no release is built for, or a release from
   before 0.1.2), install the new release as in step 2.
+
+## Where Weft keeps its files
+
+| What | Where |
+| --- | --- |
+| hub and daemon: the databases, the token, attachments sent to a session | `data/` beside the two programs |
+| Windows app: the pairing, the settings, the sessions kept on the device, the WebView's caches | `data\` in the folder the app is installed in |
+| macOS app: the same | under `~/Library` (`WebKit` and `Caches`, each in `app.weft.client`); the system's WebView decides this |
+| Android app: the same | the app's own storage; the system settings clear it |
+| worktrees made for sessions | `.weft/worktrees/` in the project's repository |
+
+- `--data-dir` (or `WEFT_DATA_DIR`) gives the hub and the daemon another
+  directory.
+- The hub and the daemon use `weft` under the user data directory instead
+  (`~/.local/share/weft`, `~/Library/Application Support/weft`,
+  `%APPDATA%\weft`) in three cases: an installation from before 0.1.3 has
+  its files there, the programs are in a `bin` directory they share with
+  other programs, or they may not write in their own directory.
+- To bring an installation from before 0.1.3 into one directory, stop both
+  programs, then:
+
+  ```
+  mkdir -p ~/weft
+  mv ~/.local/bin/weft-hub ~/.local/bin/weftd ~/weft/
+  mv ~/.local/share/weft ~/weft/data
+  ```
+
+  Point the `PATH` and the units' `ExecStart` at `~/weft` and start both
+  again.
+- The Windows app moves what earlier releases kept in
+  `%LOCALAPPDATA%\app.weft.client` into its folder the first time 0.1.3
+  starts. An app installed for all users cannot write in its folder and
+  stays with the old place. Uninstalling leaves `data` unless "Delete the
+  application data" is ticked.
+- The CLIs keep their sessions and settings where they do without Weft.
 
 ## When something is wrong
 

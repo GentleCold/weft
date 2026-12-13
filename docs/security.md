@@ -55,7 +55,9 @@ On a machine other people log into, the local ports are open to them, and
 so is anything else on `127.0.0.1`. The token still guards both.
 
 A pairing code hands the token to the device that redeems it. Until it is
-used or runs out, keep the code and its QR code to yourself.
+used or runs out, keep the code and its QR code to yourself. The phone app
+asks for the camera to read that QR code and for nothing else: it looks
+through the camera's pictures on the device and keeps none.
 
 The token is stored unencrypted in the app's local storage, in the hub's
 database and in the daemon's `daemon.json`. The app also keeps, unencrypted

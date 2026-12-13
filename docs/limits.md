@@ -39,7 +39,8 @@ What does not work yet, and what has not been tested.
 - Going back does not undo what the agent did to files. A session cannot go
   back in the middle of a turn, nor to before a message sent on an earlier
   version, which kept no record of where the conversation stood.
-- Only the phone app scans a QR code; a desktop takes the code as text.
+- Only a phone scans a QR code, with its back camera; a desktop takes the
+  code as text.
 - A phone shows one pane.
 - Going back to before a message returns its text to the message box, not
   its attachments.

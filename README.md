@@ -36,8 +36,8 @@ device.
 
 <p align="center">
   <img src="docs/screenshots/question.png" width="41%" alt="The agent asks, in a session with a worktree of its own; a queued message waits above the message box">
-  <img src="docs/screenshots/diff.png" width="41%" alt="The diff of a file the turn changed">
-  <img src="docs/screenshots/phone.png" width="12.8%" alt="The same session on a phone">
+  <img src="docs/screenshots/diff.png" width="41%" alt="The diff of a file the turn changed, open beside the session">
+  <img src="docs/screenshots/phone.png" width="11.8%" alt="The same session on a phone">
 </p>
 
 In a session:

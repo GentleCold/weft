@@ -31,8 +31,8 @@ Agent 跑在一台或多台机器上。每个客户端看到的 Bot、会话和�
 
 <p align="center">
   <img src="docs/screenshots/question.png" width="41%" alt="Agent 提问，会话有自己的工作树；排队的消息等在输入框上方">
-  <img src="docs/screenshots/diff.png" width="41%" alt="这一轮改过的文件的 diff">
-  <img src="docs/screenshots/phone.png" width="12.8%" alt="手机上的同一个会话">
+  <img src="docs/screenshots/diff.png" width="41%" alt="这一轮改过的文件的 diff，停靠在会话旁边">
+  <img src="docs/screenshots/phone.png" width="11.8%" alt="手机上的同一个会话">
 </p>
 
 会话里：

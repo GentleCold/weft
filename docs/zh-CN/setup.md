@@ -50,15 +50,16 @@ npx wrangler deploy --domain relay.example.com
 
 ## 2. 程序
 
-解开这台机器对应的服务端压缩包（见[下载](#下载)），把两个程序放进 `PATH`：
+把这台机器对应的服务端压缩包（见[下载](#下载)）解到一个单独的目录里，再把这个目录加进 `PATH`：
 
 ```
 gh release download --repo <owner>/weft --pattern 'weft-server-*-x86_64-unknown-linux-gnu.tar.gz'
-tar -xzf weft-server-*.tar.gz
-mkdir -p ~/.local/bin
-install -m 755 weft-server-*/weft-hub weft-server-*/weftd ~/.local/bin/
+mkdir -p ~/weft
+tar -xzf weft-server-*.tar.gz --strip-components=1 -C ~/weft
+echo 'export PATH="$HOME/weft:$PATH"' >> ~/.profile && . ~/.profile
 ```
 
+- 两个程序写的所有东西都放在自己旁边的 `data/` 里，所以 `~/weft` 就是整个安装（见 [Weft 的文件放在哪里](#weft-的文件放在哪里)）。
 - 其他类型的机器，或者 glibc 更旧的系统，从源码构建：装好稳定版 Rust，在仓库根目录执行 `cargo build --release`（见 [development.md](development.md)）。
 - **检查**：`weft-hub --version` 和 `weftd --version` 打印这个版本的版本号。
 
@@ -108,7 +109,7 @@ weftd --relay <中转地址> --token <令牌>
 Description=Weft hub
 
 [Service]
-ExecStart=%h/.local/bin/weft-hub
+ExecStart=%h/weft/weft-hub
 Restart=on-failure
 
 [Install]
@@ -123,7 +124,7 @@ Description=Weft daemon
 [Service]
 # 在能正常使用 CLI 的终端里执行 echo $PATH，把输出填在这里。
 Environment=PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/.local/bin/weftd
+ExecStart=%h/weft/weftd
 Restart=on-failure
 
 [Install]
@@ -198,6 +199,30 @@ weft-hub pair
 - **检查**：`weft-hub --version` 和 `weftd --version` 打印新版本号，重启后日志里也是新版本（`connected to the hub (weft <版本>)`）。
 - 发布说明里写了中转有改动时，重新部署中转。
 - 用不了 `update` 的情况（这类机器没有发布构建，或者当前版本早于 0.1.2），按第 2 步手动安装新版本。
+
+## Weft 的文件放在哪里
+
+| 内容 | 位置 |
+| --- | --- |
+| Hub 和 daemon：数据库、令牌、发给会话的附件 | 两个程序旁边的 `data/` |
+| Windows App：配对、设置、设备上保存的会话、WebView 的缓存 | App 安装文件夹里的 `data\` |
+| macOS App：同上 | `~/Library` 下（`WebKit` 和 `Caches` 里各有一个 `app.weft.client`），由系统的 WebView 决定 |
+| Android App：同上 | App 自己的存储，在系统设置里可以清除 |
+| 给会话建的 worktree | 项目仓库里的 `.weft/worktrees/` |
+
+- `--data-dir`（或 `WEFT_DATA_DIR`）可以给 Hub 和 daemon 另指一个目录。
+- 三种情况下 Hub 和 daemon 改用用户数据目录下的 `weft`（`~/.local/share/weft`、`~/Library/Application Support/weft`、`%APPDATA%\weft`）：0.1.3 之前的安装已经把文件放在那里；程序放在和别的程序共用的 `bin` 目录里；程序所在的目录不可写。
+- 想把 0.1.3 之前的安装收进一个目录，先停掉两个程序，然后：
+
+  ```
+  mkdir -p ~/weft
+  mv ~/.local/bin/weft-hub ~/.local/bin/weftd ~/weft/
+  mv ~/.local/share/weft ~/weft/data
+  ```
+
+  再把 `PATH` 和单元文件里的 `ExecStart` 改成 `~/weft`，重新启动两个程序。
+- Windows App 在 0.1.3 第一次启动时，会把之前版本放在 `%LOCALAPPDATA%\app.weft.client` 里的内容搬进自己的文件夹。给所有用户安装的 App 不能写自己的文件夹，继续用原来的位置。卸载时不勾选“删除应用数据”，`data` 会留下。
+- 各个 CLI 的会话和设置还放在它们原本的位置。
 
 ## 出问题时
 

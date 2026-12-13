@@ -29,8 +29,8 @@ struct Args {
     /// tunnels end at this address.
     #[arg(long, env = "WEFT_HUB_LISTEN", default_value_t = SocketAddr::from(([127, 0, 0, 1], DEFAULT_HUB_PORT)))]
     listen: SocketAddr,
-    /// Where the database and the token live. Defaults to the user data
-    /// directory.
+    /// Where the database and the token live. Defaults to `data` beside
+    /// the program.
     #[arg(long, env = "WEFT_DATA_DIR")]
     data_dir: Option<PathBuf>,
     /// The relay this hub listens in, where devices and machines find it:
