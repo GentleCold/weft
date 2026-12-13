@@ -3,6 +3,18 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.3 - 2026-12-13
+
+### Features
+
+- **app**: Polish the session view, the message box, the viewer and the lists
+- **app**: Projects, attachments, search, sub-agents and weak links
+- **core**: One directory per installation, QR codes read in the page
+
+### Fixes
+
+- **core**: Keep the data directory to its owner
+
 ## 0.1.2 - 2026-12-12
 
 ### Features
