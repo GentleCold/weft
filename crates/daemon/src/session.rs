@@ -873,8 +873,12 @@ impl Session {
                 self.meta.origin = None;
                 self.save_meta();
             }
-            // Stored when the turn ends.
-            AgentEvent::Mark(mark) => self.meta.mark = Some(mark),
+            AgentEvent::Mark(mark) => {
+                self.meta.mark = mark;
+                if self.meta.mark.is_none() {
+                    self.save_meta();
+                }
+            }
             AgentEvent::Upsert { id, body } => self.upsert(id, body),
             AgentEvent::Inside { parent, id, body } => self.place(id, body, Some(parent)),
             AgentEvent::Append { id, text } => {

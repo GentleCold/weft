@@ -84,7 +84,7 @@ pub enum AgentEvent {
     CliSession(String),
     /// How far the CLI's record of the conversation has come; see
     /// `Origin::at`.
-    Mark(String),
+    Mark(Option<String>),
     /// Insert an item, or replace the one with the same id.
     Upsert {
         id: String,

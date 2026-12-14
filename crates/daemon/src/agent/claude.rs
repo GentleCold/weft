@@ -281,6 +281,7 @@ impl Adapter {
                         return Ok(());
                     }
                 }
+                self.emit(AgentEvent::Mark(None));
                 let id = self.compacting.take().unwrap_or_else(compaction_id);
                 self.emit(AgentEvent::Upsert {
                     id,
@@ -290,7 +291,7 @@ impl Adapter {
             "stream_event" => self.stream(&message),
             "assistant" => {
                 if let Some(uuid) = message["uuid"].as_str() {
-                    self.emit(AgentEvent::Mark(uuid.to_string()));
+                    self.emit(AgentEvent::Mark(Some(uuid.to_string())));
                 }
                 // What a slash command printed comes as a whole message that
                 // no model wrote, so it was never streamed.

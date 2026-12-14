@@ -338,7 +338,7 @@ impl Adapter {
                 self.stop_pending = false;
                 self.starting = None;
                 if let Some(id) = turn["id"].as_str() {
-                    self.emit(AgentEvent::Mark(id.to_string()));
+                    self.emit(AgentEvent::Mark(Some(id.to_string())));
                 }
                 self.emit(AgentEvent::TurnEnd { error });
             }
