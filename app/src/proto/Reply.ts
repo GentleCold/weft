@@ -9,6 +9,7 @@ import type { GitFile } from "./GitFile";
 import type { LineHit } from "./LineHit";
 import type { MemoryFile } from "./MemoryFile";
 import type { MessageHit } from "./MessageHit";
+import type { Terminal } from "./Terminal";
 
 export type Reply = { "kind": "file", 
 /**
@@ -18,4 +19,4 @@ path: string, mime: string, size: number,
 /**
  * Base64. `None` when the file is larger than the daemon sends.
  */
-data: string | null, } | { "kind": "dir", path: string, entries: Array<DirEntry>, } | { "kind": "git", branch: string, files: Array<GitFile>, commits: Array<GitCommit>, } | { "kind": "diff", diffs: Array<FileDiff>, } | { "kind": "extensions", extensions: Array<Extension>, } | { "kind": "memory", files: Array<MemoryFile>, } | { "kind": "stored", attachment: Attachment, } | { "kind": "messages", hits: Array<MessageHit>, more: boolean, } | { "kind": "excerpt", text: string, } | { "kind": "cli_sessions", sessions: Array<CliSession>, more: boolean, } | { "kind": "lines", files: Array<string>, lines: Array<LineHit>, more: boolean, } | { "kind": "failed", text: string, };
+data: string | null, } | { "kind": "dir", path: string, entries: Array<DirEntry>, } | { "kind": "git", branch: string, files: Array<GitFile>, commits: Array<GitCommit>, } | { "kind": "diff", diffs: Array<FileDiff>, } | { "kind": "extensions", extensions: Array<Extension>, } | { "kind": "memory", files: Array<MemoryFile>, } | { "kind": "stored", attachment: Attachment, } | { "kind": "messages", hits: Array<MessageHit>, more: boolean, } | { "kind": "excerpt", text: string, } | { "kind": "cli_sessions", sessions: Array<CliSession>, more: boolean, } | { "kind": "lines", files: Array<string>, lines: Array<LineHit>, more: boolean, } | { "kind": "terminals", terminals: Array<Terminal>, } | { "kind": "failed", text: string, };

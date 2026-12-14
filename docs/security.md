@@ -80,3 +80,21 @@ workspace panel takes less than that: a daemon reads the files a CLI keeps
 its servers in and sends each server's name and the program it is started
 as or the host it is reached at. Arguments, environment, headers and the
 rest of an address stay on the machine.
+
+A paired device can also open a terminal on a session's machine: a shell
+of the user the daemon runs as, with the daemon's environment. That is no
+more than it could have an agent do there, and it is everything that user
+can do. Pair only devices that are yours. A link that a program in a
+terminal writes is opened only when it is a web address, and only once the
+app has shown where it leads.
+
+When the model requests of a machine leave through another machine, its
+daemon gives its agents an address on `127.0.0.1` in the provider's place.
+The address ends in a key that the daemon makes anew every time it starts
+and tells only the agents it starts; a request without it is not taken.
+Each request goes to the other machine's daemon in a tunnel of the same
+kind as every other, as the agent made it, the provider key included. That
+daemon puts the provider's address before the request's path and follows
+no redirect, so what arrives this way reaches the provider and nothing
+else. It sees the requests and the answers that pass through it, as a
+proxy on that machine would.

@@ -57,6 +57,8 @@ In a session:
 - Look into the workspace: changed files, the directory tree, git status
   and commits, the CLI's skills, plugins and commands, and the instruction
   and memory files it reads.
+- Open a terminal on the session's machine, in its directory: the shell
+  runs on there and is the same on every device.
 - Watch a sub-agent of Claude Code work, inside the call that started it.
 - Search what was said in every session, and the code of a project; a
   result opens at its message or its line.

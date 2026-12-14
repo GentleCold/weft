@@ -40,6 +40,7 @@ export type * from "./Session";
 export type * from "./SessionState";
 export type * from "./SideNote";
 export type * from "./StepStatus";
+export type * from "./Terminal";
 export type * from "./ToolKind";
 export type * from "./ToolStatus";
 export type * from "./Usage";

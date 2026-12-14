@@ -152,15 +152,20 @@ pub fn address(input: &str) -> anyhow::Result<String> {
     Ok(format!("{scheme}://{rest}"))
 }
 
-/// Where a listener on this machine is reached from this machine, as the
-/// WebSocket URL a tunnel is carried to.
-pub(crate) fn local_url(listening: SocketAddr) -> String {
+/// Where a listener on this machine is reached from this machine.
+pub fn reachable(listening: SocketAddr) -> SocketAddr {
     let ip = match listening.ip() {
         ip if !ip.is_unspecified() => ip,
         IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
         IpAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
     };
-    format!("ws://{}/ws", SocketAddr::new(ip, listening.port()))
+    SocketAddr::new(ip, listening.port())
+}
+
+/// The WebSocket URL of a listener on this machine that a tunnel is
+/// carried to.
+pub(crate) fn local_url(listening: SocketAddr) -> String {
+    format!("ws://{}/ws", reachable(listening))
 }
 
 /// The key a tunnel is locked with, from the secret both ends hold.

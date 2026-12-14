@@ -234,3 +234,88 @@
   mix-blend-mode: multiply;
   pointer-events: none;
 }
+
+/* A terminal fills its view. xterm.js lays the screen out; the app gives it
+   the room and, on a phone, the keys its keyboard lacks. */
+.term-bar {
+  gap: 8px;
+}
+/* Whether a shell runs behind the screen. */
+.state-mark[data-term="running"] {
+  background: var(--green);
+}
+.state-mark[data-term="waiting"] {
+  background: var(--yellow);
+}
+.state-mark[data-term="failed"] {
+  background: var(--red);
+}
+/* How many characters wide and lines high the shell is. */
+.term-size {
+  color: var(--muted);
+  font: 500 11.5px var(--mono);
+  white-space: nowrap;
+  flex: none;
+}
+.term {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  padding: 10px 2px 6px 14px;
+  overflow: hidden;
+}
+/* What a shell that is over wrote stays, paler than what one that runs writes. */
+.term.over {
+  opacity: 0.55;
+}
+.term .xterm {
+  height: 100%;
+}
+/* Its own sheet paints what is left under the last line black. */
+.term .xterm .xterm-viewport {
+  background: var(--paper);
+}
+.term-keys {
+  display: none;
+}
+@media (pointer: coarse) {
+  .term {
+    padding-left: 10px;
+  }
+  /* Keys to press: each one outlined, with the shadow of what can be pressed. */
+  .term-keys {
+    display: flex;
+    gap: 6px;
+    flex: none;
+    padding: 7px 9px 9px 7px;
+    border-top: 1px solid var(--soft);
+    background: var(--tint);
+  }
+  .term-keys button {
+    display: grid;
+    place-items: center;
+    flex: 1;
+    min-width: 0;
+    min-height: 36px;
+    padding: 0;
+    border: 1.5px solid var(--ink);
+    background: var(--paper);
+    box-shadow: 2px 2px 0 var(--ink);
+    color: inherit;
+    font: 600 13px var(--mono);
+  }
+  .term-keys button:active {
+    transform: translate(1px, 1px);
+    box-shadow: 1px 1px 0 var(--ink);
+  }
+  .term-keys button.on {
+    background: var(--hl);
+  }
+  .term-arrow {
+    display: grid;
+  }
+  .term-arrow > .icon {
+    width: 16px;
+    height: 16px;
+  }
+}

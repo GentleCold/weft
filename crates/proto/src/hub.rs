@@ -106,6 +106,14 @@ pub enum ClientToHub {
     ListModels {
         request_id: String,
     },
+    /// Has the model requests of machine `id`'s agents leave through the
+    /// machine `via`, which reaches the provider where `id` cannot; `None`
+    /// has them leave from `id` itself again. A machine that others leave
+    /// through leaves from itself.
+    RouteMachine {
+        id: String,
+        via: Option<String>,
+    },
     /// Whether the user is at this device: the app is in front and was
     /// touched lately. Sent when it changes and repeated while true, so a
     /// device that falls silent counts as left.
@@ -275,6 +283,14 @@ pub struct SessionSpec {
     pub worktree: Option<String>,
 }
 
+/// The machine another one's model requests leave through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exit {
+    pub machine_id: String,
+    /// What the machine is called, for a message about it.
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToDaemon {
@@ -290,6 +306,9 @@ pub enum HubToDaemon {
         bots: Vec<Bot>,
         sessions: Vec<SessionSpec>,
         provider: Option<Provider>,
+        /// The machine this one's model requests leave through; see
+        /// `Machine::via`.
+        via: Option<Exit>,
     },
     /// Check out `branch` in a new worktree of the repository `cwd` is in.
     /// Answered with `WorktreeMade` carrying the same `request_id`.

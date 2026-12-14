@@ -1,6 +1,6 @@
 //! The conversation between a client and the daemon that owns a session:
-//! commands that change the session, queries about its machine, and what the
-//! daemon sends back.
+//! commands that change the session, queries about its machine, the
+//! terminals in its directory, and what the daemon sends back.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -76,6 +76,9 @@ pub enum Query {
     Search {
         text: String,
     },
+    /// The terminals of the session whose shell is running. Answered with
+    /// `Terminals`.
+    Terminals,
 }
 
 /// Something a client asks of a machine that is about no session. A path
@@ -109,6 +112,19 @@ pub struct CliSession {
     /// How it begins: the first line of the user's first message.
     pub title: String,
     /// When it last changed, in milliseconds since the Unix epoch.
+    #[ts(type = "number")]
+    pub at: u64,
+}
+
+/// A terminal: a shell in a session's working directory, on its machine.
+/// It runs until its shell ends, the user ends it, the session is deleted
+/// or the daemon stops, whether a device shows it or not, and every device
+/// that opens it sees the same shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Terminal {
+    /// Chosen by the device that started it.
+    pub id: String,
+    /// When it was started, in milliseconds since the Unix epoch.
     #[ts(type = "number")]
     pub at: u64,
 }
@@ -277,6 +293,10 @@ pub enum Reply {
         lines: Vec<LineHit>,
         more: bool,
     },
+    /// In the order they were started.
+    Terminals {
+        terminals: Vec<Terminal>,
+    },
     Failed {
         text: String,
     },
@@ -378,6 +398,41 @@ pub enum ClientToDaemon {
         request_id: String,
         query: MachineQuery,
     },
+    /// Follows the terminal `term_id` of session `session_id`: answered
+    /// with what it wrote after position `after` (0 for all the daemon
+    /// keeps) as `TermOutput`, and with what it writes from then on.
+    /// `start` begins a new shell under that id, `cols` wide and `rows`
+    /// high, when none runs under it; without `start`, a terminal that is
+    /// not there is answered with `TermExit`.
+    TermOpen {
+        session_id: String,
+        term_id: String,
+        start: bool,
+        cols: u16,
+        rows: u16,
+        #[ts(type = "number")]
+        after: u64,
+    },
+    /// What was typed into a terminal, as the bytes its shell reads.
+    TermInput {
+        term_id: String,
+        data: String,
+    },
+    /// The size of the terminal on the device that is in use. A terminal
+    /// has one size, the last it was given.
+    TermResize {
+        term_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// Stops following a terminal. Its shell runs on.
+    TermClose {
+        term_id: String,
+    },
+    /// Ends a terminal's shell and what runs in it.
+    TermKill {
+        term_id: String,
+    },
     /// Answered with `Pong`.
     Ping,
 }
@@ -459,6 +514,24 @@ pub enum DaemonToClient {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         key: Option<String>,
+    },
+    /// What a terminal wrote, in base64: the bytes from position `offset`
+    /// of all it has written. A client that holds the terminal up to
+    /// another position starts over with these: the daemon no longer keeps
+    /// what lies between. Empty when the client holds everything.
+    TermOutput {
+        term_id: String,
+        #[ts(type = "number")]
+        offset: u64,
+        data: String,
+    },
+    /// The terminal is over: its shell ended with `code`, where the system
+    /// tells one, or it could not be started, which `error` explains.
+    /// Neither is set for a terminal that is not there.
+    TermExit {
+        term_id: String,
+        code: Option<i32>,
+        error: Option<String>,
     },
     Pong,
 }

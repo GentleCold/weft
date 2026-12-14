@@ -6,12 +6,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
-use weft_proto::{Attachment, Bot, Item, MachineQuery, Provider, Query, Reply, SessionSpec};
+use weft_proto::{
+    Attachment, Bot, DaemonToClient, Exit, Item, MachineQuery, Provider, Query, Reply, SessionSpec,
+};
 
 use crate::agent;
 use crate::search::{self, Needle};
 use crate::session::{self, Cmd, Config, Opened, Shared, Status};
 use crate::store::{Meta, Points, Store};
+use crate::terminal::{Terminal, Terminals};
 use crate::uploads::Uploads;
 use crate::workspace;
 use crate::worktree;
@@ -22,6 +25,9 @@ const NEW_SESSION_WAIT: Duration = Duration::from_secs(3);
 pub struct Node {
     shared: Shared,
     uploads: Uploads,
+    /// See `Config::door`.
+    door: String,
+    pub terminals: Arc<Terminals>,
     config: watch::Sender<Arc<Config>>,
     /// Running session tasks. A task ends on its own when idle, so an entry
     /// may be closed; it is replaced on next use.
@@ -29,7 +35,12 @@ pub struct Node {
 }
 
 impl Node {
-    pub fn new(store: Store, uploads: Uploads, status: mpsc::UnboundedSender<Status>) -> Self {
+    pub fn new(
+        store: Store,
+        uploads: Uploads,
+        door: String,
+        status: mpsc::UnboundedSender<Status>,
+    ) -> Self {
         let (config, receiver) = watch::channel(Arc::new(Config::default()));
         Self {
             shared: Shared {
@@ -38,6 +49,8 @@ impl Node {
                 status,
             },
             uploads,
+            door,
+            terminals: Arc::default(),
             config,
             live: Mutex::new(HashMap::new()),
         }
@@ -53,6 +66,7 @@ impl Node {
         bots: Vec<Bot>,
         sessions: Vec<SessionSpec>,
         provider: Option<Provider>,
+        via: Option<Exit>,
     ) {
         let next = Arc::new(Config {
             bots: bots.into_iter().map(|bot| (bot.id.clone(), bot)).collect(),
@@ -61,6 +75,8 @@ impl Node {
                 .map(|spec| (spec.id.clone(), spec))
                 .collect(),
             provider,
+            via,
+            door: self.door.clone(),
         });
         let previous = self.config.send_replace(next.clone());
         let mut live = self.live.lock().unwrap();
@@ -72,6 +88,7 @@ impl Node {
             // A running task sees the change, stops and deletes as well.
             live.remove(id);
             self.shared.store.delete(id);
+            self.terminals.end_session(id);
             if let Some(branch) = &spec.worktree {
                 let others = next
                     .sessions
@@ -82,6 +99,11 @@ impl Node {
                 tokio::spawn(worktree::remove(cwd, branch.clone(), others));
             }
         }
+    }
+
+    /// What the hub last told this machine.
+    pub fn config(&self) -> Arc<Config> {
+        self.config.borrow().clone()
     }
 
     /// Ids of the sessions the hub listed.
@@ -204,8 +226,25 @@ impl Node {
             }
             Query::Put { name, data } => self.uploads.put(&name, &data).await,
             Query::Search { text } => search::lines(cwd, &text).await,
+            Query::Terminals => Ok(Reply::Terminals {
+                terminals: self.terminals.list(id),
+            }),
         };
         result.unwrap_or_else(|text| Reply::Failed { text })
+    }
+
+    /// The terminal `term_id` of session `id`; see `Terminals::open`.
+    pub async fn terminal(
+        &self,
+        id: &str,
+        term_id: &str,
+        start: Option<(u16, u16)>,
+    ) -> Result<Arc<Terminal>, DaemonToClient> {
+        // A session this machine does not know has no directory; a terminal
+        // of it that runs is still found.
+        let launch = session::launch(&self.config.borrow(), id);
+        let cwd = launch.map(|launch| launch.cwd).unwrap_or_default();
+        self.terminals.open(term_id, id, &cwd, start).await
     }
 
     /// Answers a question about this machine that is about no session.

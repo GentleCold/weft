@@ -110,8 +110,8 @@ pub fn wrong_protocol(protocol: u32) -> Option<String> {
     })
 }
 
-/// Compares in constant time so the token cannot be guessed byte by byte.
-fn same(a: &str, b: &str) -> bool {
+/// Compares in constant time so a secret cannot be guessed byte by byte.
+pub fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }

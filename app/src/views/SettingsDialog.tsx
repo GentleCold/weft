@@ -9,12 +9,14 @@ import { openExternal } from "../lib/markdown";
 import { allowed } from "../lib/notify";
 import { bareRelay } from "../lib/tunnel";
 import { install, updates } from "../lib/update";
-import { hub, listModels, newPairing, setProvider, setPush, testPush, unpair } from "../state/hub";
+import type { Machine } from "../proto";
+import { hub, listModels, newPairing, routeMachine, setProvider, setPush, testPush, unpair } from "../state/hub";
 import { content } from "../state/sessions";
 import { confirm } from "../state/ui";
 import { appUpdate, behind, ownVersion } from "../state/update";
 import { t } from "../strings";
 import { JoinCommand } from "./JoinCommand";
+import { Select } from "./pick";
 import { Button, CliChip, Dialog, Field, QrCode } from "./ui";
 
 export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
@@ -169,6 +171,47 @@ function NoticesSection(): JSX.Element {
 }
 
 /** The machines the hub knows, and the command that adds one. */
+/** The machine a machine's model requests leave through, to be picked
+ *  where there is another machine to pick. The way out is one machine long:
+ *  a machine others leave through leaves from itself, and says for whom. */
+function MachineRoute(props: { machine: Machine }): JSX.Element {
+  const others = () => hub.machines.filter((other) => other.id !== props.machine.id);
+  const comers = () => others().filter((other) => other.via === props.machine.id);
+  const options = () => [
+    { value: "", label: t.settings.viaSelf },
+    ...others()
+      .filter((other) => !other.via || other.id === props.machine.via)
+      .map((other) => ({ value: other.id, label: other.name })),
+  ];
+  return (
+    <Show when={others().length > 0}>
+      <span class="machine-route">
+        <Show
+          when={comers().length === 0}
+          fallback={
+            <span class="muted">
+              {t.settings.exitFor(
+                comers()
+                  .map((other) => other.name)
+                  .join("、"),
+              )}
+            </span>
+          }
+        >
+          <Select
+            small
+            lead={t.settings.via}
+            label={t.settings.via}
+            value={props.machine.via ?? ""}
+            options={options()}
+            onChange={(via) => routeMachine(props.machine.id, via || null)}
+          />
+        </Show>
+      </span>
+    </Show>
+  );
+}
+
 function MachinesSection(): JSX.Element {
   // The command for one more machine, in view while there is none.
   const [joining, setJoining] = createSignal(untrack(() => hub.machines.length === 0));
@@ -193,10 +236,14 @@ function MachinesSection(): JSX.Element {
               </span>
               <span class="grow" />
               <For each={machine.clis}>{(cli) => <CliChip cli={cli} />}</For>
+              <MachineRoute machine={machine} />
             </li>
           )}
         </For>
       </ul>
+      <Show when={hub.machines.length > 1}>
+        <p class="muted">{t.settings.viaHint}</p>
+      </Show>
       <Show
         when={joining()}
         fallback={

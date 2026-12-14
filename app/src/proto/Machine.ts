@@ -4,4 +4,10 @@ import type { Cli } from "./Cli";
 /**
  * A machine that runs a daemon.
  */
-export type Machine = { id: string, name: string, os: string, clis: Array<Cli>, version: string, online: boolean, };
+export type Machine = { id: string, name: string, os: string, clis: Array<Cli>, version: string, online: boolean, 
+/**
+ * The machine the model requests of this one's agents leave through,
+ * for a machine that cannot reach the provider itself. `None` when
+ * they leave from the machine itself.
+ */
+via: string | null, };

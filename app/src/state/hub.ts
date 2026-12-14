@@ -231,6 +231,13 @@ export function markRead(id: string): void {
   link?.send({ type: "mark_read", id });
 }
 
+/** Sends the model requests of a machine's agents out through the machine
+ *  `via`, for a machine that cannot reach the provider itself; from the
+ *  machine itself again with null. */
+export function routeMachine(id: string, via: string | null): void {
+  link?.send({ type: "route_machine", id, via });
+}
+
 /** `apiKey: null` keeps the key the hub already has. */
 export function setProvider(baseUrl: string, apiKey: string | null): void {
   link?.send({ type: "set_provider", base_url: baseUrl, api_key: apiKey });

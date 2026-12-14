@@ -10,7 +10,9 @@ mod search;
 mod server;
 mod session;
 mod store;
+mod terminal;
 mod uploads;
+mod via;
 mod workspace;
 mod worktree;
 
@@ -117,8 +119,10 @@ async fn main() -> anyhow::Result<()> {
     let uploads = uploads::Uploads::new(std::path::absolute(data_dir.join("uploads"))?);
     let store = store::Store::open(&data_dir.join("daemon.db"), uploads.clone())?;
     let (status_tx, status_rx) = mpsc::unbounded_channel();
-    let node = Arc::new(node::Node::new(store, uploads, status_tx));
     let meeting = Meeting::new(&saved.relay, &saved.token);
+    let door = via::door::Door::new(meeting.clone(), saved.token.clone());
+    let node = node::Node::new(store, uploads, door.address(args.listen), status_tx);
+    let node = Arc::new(node);
     // Whoever comes through the relay holds the token.
     let key = relay::psk(&saved.token);
     let identity = hub_link::Identity {
@@ -133,6 +137,7 @@ async fn main() -> anyhow::Result<()> {
     let router = server::router(Arc::new(server::Server {
         node,
         token: saved.token,
+        door,
     }));
     tracing::info!("weftd {VERSION}");
     let keys = move || vec![key];

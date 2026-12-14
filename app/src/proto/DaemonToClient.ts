@@ -16,4 +16,4 @@ len: number, } | { "type": "cut", session_id: string, len: number, } | { "type":
  * The key of the prompt that could not be taken, when that is
  * what went wrong.
  */
-key?: string, } | { "type": "pong" };
+key?: string, } | { "type": "term_output", term_id: string, offset: number, data: string, } | { "type": "term_exit", term_id: string, code: number | null, error: string | null, } | { "type": "pong" };
