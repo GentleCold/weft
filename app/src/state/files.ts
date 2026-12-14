@@ -24,6 +24,24 @@ export type FileState =
 const files = new Map<string, FileState>();
 const [changes, setChanges] = createSignal(0);
 const LOADING: FileState = { status: "loading" };
+const MAX_BYTES = 64 * 1024 * 1024;
+const viewed = new Set<string>();
+let trimTimer: number | undefined;
+
+function trim(): void {
+  trimTimer = undefined;
+  let bytes = 0;
+  for (const state of files.values()) if (state.status === "ready") bytes += state.file.blob?.size ?? 0;
+  for (const [key, state] of files) {
+    if (bytes <= MAX_BYTES && files.size <= 256) break;
+    if (state.status === "loading" || viewed.has(key)) continue;
+    if (state.status === "ready") {
+      bytes -= state.file.blob?.size ?? 0;
+      if (state.file.url) URL.revokeObjectURL(state.file.url);
+    }
+    files.delete(key);
+  }
+}
 
 /** The file at `path` on the machine of session `sessionId`. The first call
  *  starts the fetch; whatever reads this follows its progress. */
@@ -32,7 +50,12 @@ export function fileOf(sessionId: string, path: string): FileState {
   const key = `${sessionId}\n${path}`;
   const known = files.get(key);
   const again = known?.status === "failed" && known.offline && reachable(sessionId);
-  if (known && !again) return known;
+  if (known && !again) {
+    viewed.add(key);
+    files.delete(key);
+    files.set(key, known);
+    return known;
+  }
   // Reading must not write: the fetch starts after the caller is done.
   queueMicrotask(() => {
     if (files.get(key) === known) load(sessionId, path, key);
@@ -64,6 +87,8 @@ function put(key: string, state: FileState): void {
   const old = files.get(key);
   if (old?.status === "ready" && old.file.url) URL.revokeObjectURL(old.file.url);
   files.set(key, state);
+  viewed.clear();
+  trimTimer ??= window.setTimeout(trim, 1000);
   setChanges((count) => count + 1);
 }
 

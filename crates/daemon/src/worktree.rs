@@ -32,13 +32,13 @@ pub async fn prepare(directory: &str, branch: &str, automatic: bool) -> Result<S
     {
         return Ok(directory.to_string());
     }
-    make(&cwd, branch).await
+    make(&cwd, branch, automatic).await
 }
 
 /// Checks out `branch` in a new worktree of the repository `cwd` is in,
 /// creating the branch from the commit `cwd` is on when it does not exist.
 /// Returns the directory in the worktree that corresponds to `cwd`.
-async fn make(cwd: &Path, branch: &str) -> Result<String, String> {
+async fn make(cwd: &Path, branch: &str, automatic: bool) -> Result<String, String> {
     if !cwd.is_dir() {
         return Err(format!("directory {} does not exist", cwd.display()));
     }
@@ -85,7 +85,19 @@ async fn make(cwd: &Path, branch: &str) -> Result<String, String> {
         }
         return Err("the selected directory is not in this commit".to_string());
     }
+    if automatic && !exists {
+        if let Ok(marker) = owner_file(&root).await {
+            if let Err(error) = tokio::fs::write(marker, format!("{branch}\n{at}")).await {
+                tracing::warn!(%error, "cannot record automatic branch ownership");
+            }
+        }
+    }
     Ok(inside.to_string_lossy().into_owned())
+}
+
+async fn owner_file(top: &Path) -> Result<PathBuf, String> {
+    let gitdir = line(top, &["rev-parse", "--absolute-git-dir"]).await?;
+    Ok(PathBuf::from(gitdir).join("weft-owner"))
 }
 
 /// Removes the worktree a deleted session worked in, and its branch when
@@ -104,7 +116,19 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
         return;
     }
     let shown = top.display();
-    match git(&top, &["status", "--porcelain"], QUICK).await {
+    match git(
+        &top,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+        QUICK,
+    )
+    .await
+    {
         Ok(changes) if changes.is_empty() => {}
         _ => return tracing::info!("kept worktree {shown}: it has uncommitted changes"),
     }
@@ -112,11 +136,18 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
         return;
     };
     let at = top.to_string_lossy();
+    let owned = match owner_file(&top).await {
+        Ok(marker) => tokio::fs::read_to_string(marker)
+            .await
+            .is_ok_and(|owner| owner == format!("{branch}\n{at}")),
+        Err(_) => false,
+    };
+    let current = line(&top, &["symbolic-ref", "--short", "HEAD"]).await;
     if let Err(problem) = git(&top, &["worktree", "remove", &at], CHECKOUT).await {
         return tracing::warn!("kept worktree {shown}: {problem}");
     }
     tracing::info!("removed worktree {shown}");
-    if !branch.starts_with("weft/") {
+    if !owned || current.as_ref() != Ok(&branch) || !branch.starts_with("weft/") {
         return;
     }
     // `-d` refuses a branch with commits that are not merged anywhere.

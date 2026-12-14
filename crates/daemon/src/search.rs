@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use weft_proto::{LineHit, Reply};
 
@@ -247,7 +247,7 @@ async fn git_grep(
     let printed = child.stdout.take().ok_or("cannot read from git")?;
     let read = async {
         let mut found = Vec::new();
-        let mut reader = BufReader::new(printed);
+        let mut reader = BufReader::new(printed.take(12 * 1024 * 1024));
         let mut record = Vec::new();
         // One line of output: the path, the number and the line, the first two closed by a NUL.
         while found.len() <= LINE_HITS {
