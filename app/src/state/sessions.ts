@@ -309,10 +309,9 @@ export function prompt(sessionId: string, text: string, attachments: Attachment[
     showError(sessionId, t.chat.storageFull);
     return false;
   }
-  const sent = online && post(entry);
-  if (insert && !sent) {
+  if (online && !post(entry)) {
     release(entry.key);
-    showError(sessionId, t.chat.stopOffline);
+    showError(sessionId, insert ? t.chat.stopOffline : t.chat.queueOffline);
     return false;
   }
   return true;
@@ -322,7 +321,10 @@ export function resend(sessionId: string, key: string): void {
   if (tracks.get(sessionId)?.blocked) return;
   const entry = markPosted(key);
   showError(sessionId, entry ? "" : t.chat.storageFull);
-  if (entry) post(entry);
+  if (entry && !post(entry)) {
+    refused(entry.key);
+    showError(sessionId, t.chat.queueOffline);
+  }
 }
 
 function post({ sessionId, key, text, attachments, interrupt_turn }: Outgoing): boolean {
@@ -374,11 +376,13 @@ export function dismissSide(sessionId: string): void {
 
 /** Takes a prompt out of the queue. */
 export function unqueue(sessionId: string, id: string): void {
-  send(sessionId, { type: "unqueue", session_id: sessionId, id });
+  const sent = send(sessionId, { type: "unqueue", session_id: sessionId, id });
+  showError(sessionId, sent ? "" : t.chat.queueOffline);
 }
 
-export function sendNext(sessionId: string, id: string): void {
-  send(sessionId, { type: "send_next", session_id: sessionId, id });
+export function sendNext(sessionId: string, id: string, now: boolean): void {
+  const sent = send(sessionId, { type: "send_next", session_id: sessionId, id, now, turn: currentTurn(sessionId) ?? null });
+  showError(sessionId, sent ? "" : t.chat.queueOffline);
 }
 
 export async function editQueued(sessionId: string, previous: Queued, text: string, attachments: Attachment[]): Promise<boolean> {
@@ -632,19 +636,15 @@ function receive(message: DaemonToClient): void {
     case "opened":
       // The session was rewound while this device was away.
       cut(sessionId, held, message.len);
-      if (!place(sessionId, held, message.items, false)) resync(sessionId, held);
+      if (!place(sessionId, held, message.items, false)) return resync(sessionId, held);
       setStatus(sessionId, message.state, message.usage, message.default_model);
       setQueue(sessionId, message.queue);
       receiveDraft(sessionId, held, message.draft_origin, message.draft, message.draft_files, true);
       setSide(sessionId, message.side);
-      // What was sent and is not here did not arrive: it goes again.
-      if (!held.blocked) {
-        for (const outgoing of outgoingOf(sessionId)) {
-          if (outgoing.failed) continue;
-          const entry = markPosted(outgoing.key);
-          if (entry) post(entry);
-          else showError(sessionId, t.chat.storageFull);
-        }
+      for (const outgoing of outgoingOf(sessionId)) {
+        if (held.ords.has(outgoing.key)) release(outgoing.key);
+        else if (!outgoing.failed && outgoing.posted) refused(outgoing.key);
+        else if (!held.blocked && !outgoing.failed) resend(sessionId, outgoing.key);
       }
       break;
     case "side":

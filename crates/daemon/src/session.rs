@@ -100,6 +100,8 @@ pub enum Cmd {
     },
     SendNext {
         id: String,
+        now: bool,
+        turn: Option<String>,
     },
     /// The unsent text of the message box, as the device `origin` has it.
     Draft {
@@ -340,9 +342,16 @@ impl Session {
                 };
                 let _ = reply.send(saved);
             }
-            Cmd::SendNext { id } => {
-                if let Some(at) = self.meta.queue.iter().position(|entry| entry.id == id) {
-                    if !self.in_turn() {
+            Cmd::SendNext { id, now, turn } => {
+                let at = self.meta.queue.iter().position(|entry| entry.id == id);
+                if now == self.in_turn() || turn.as_deref() != self.last_turn() {
+                    self.send(DaemonToClient::Error {
+                        session_id: Some(self.id.clone()),
+                        text: "Turn changed. Check the queue and try again.".into(),
+                        key: None,
+                    });
+                } else if let Some(at) = at {
+                    if now {
                         self.start_queued(at).await;
                     } else if at > 0 {
                         let mut next = self.meta.clone();
@@ -603,14 +612,16 @@ impl Session {
         }
     }
 
+    fn last_turn(&self) -> Option<&str> {
+        self.items
+            .iter()
+            .rev()
+            .find(|item| item.parent.is_none() && matches!(item.body, ItemBody::User { .. }))
+            .map(|item| item.id.as_str())
+    }
+
     fn is_current_turn(&self, id: &str) -> bool {
-        self.in_turn()
-            && self
-                .items
-                .iter()
-                .rev()
-                .find(|item| item.parent.is_none() && matches!(item.body, ItemBody::User { .. }))
-                .is_some_and(|item| item.id == id)
+        self.in_turn() && self.last_turn() == Some(id)
     }
 
     fn interrupt(&mut self, turn: Option<&str>, next: Option<String>) {

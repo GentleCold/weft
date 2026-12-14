@@ -91,6 +91,7 @@ export function IconButton(props: {
   icon: IconName;
   label: string;
   mark?: string;
+  disabled?: boolean;
   /** Whether what the button shows is on screen now. */
   on?: boolean;
   onClick: () => void;
@@ -102,6 +103,7 @@ export function IconButton(props: {
       class={{ "icon-btn": true, marked: !!props.mark, on: !!props.on }}
       title={label()}
       aria-label={label()}
+      disabled={props.disabled}
       aria-pressed={props.on === undefined ? undefined : props.on ? "true" : "false"}
       onClick={() => props.onClick()}
     >

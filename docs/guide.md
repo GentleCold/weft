@@ -34,6 +34,8 @@ CLI history and other worktrees are not moved. Start a new session with a
 bot on the destination. Recycle the original project only after checking
 the copy. Select the project root or a session worktree. Pause writers
 first: file reads do not constitute a filesystem-wide point-in-time snapshot.
+Keep the original until you verify the copy. A transfer is not a backup
+against power loss.
 
 Git roots include local branches, tags, HEAD and current files, not remotes,
 hooks, stashes, other checkouts or a separate staging area. Staged edits
@@ -92,16 +94,16 @@ the device may still hold the old outgoing message.
   the draft instead. After a failed turn the queue waits for you.
 - **Delivery.** The daemon commits a prompt or queue change before confirming
   it. A refused message stays on this device to retry, copy or withdraw.
-  If the app closes during delivery and the machine still has no record
-  when you reopen it, check the message and retry it manually.
+  If the connection drops or the app closes before confirmation, a message
+  missing on reconnect may already have been withdrawn or rewound on
+  another device. Check before retrying it manually.
   A delayed insertion never interrupts a different turn. Retrying it after
   that turn has ended sends it as an ordinary message.
 - **A machine out of reach.** A message can be sent all the same. It waits
   above the message box, marked as waiting to go out, and goes out by
   itself once the machine answers again; until then it can be withdrawn. It
   is kept on the device, so it also waits through a restart of the app and
-  goes out when its session is next opened. The daemon takes a message
-  once, however often a bad link made the device send it.
+  goes out when its session is next opened.
 - **Long sessions.** The page holds a part of a long session: its last
   turns, and the turns before them as you scroll up. A message reached from
   the search or the rail comes with the turns around it. The button above

@@ -466,6 +466,8 @@ pub enum ClientToDaemon {
     SendNext {
         session_id: String,
         id: String,
+        now: bool,
+        turn: Option<String>,
     },
     EditQueued {
         request_id: String,

@@ -251,8 +251,17 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                     .await;
                 failure(session_id, result, None)
             }
-            Ok(ClientToDaemon::SendNext { session_id, id }) => {
-                node.wake(&session_id, Cmd::SendNext { id });
+            Ok(ClientToDaemon::Unqueue { session_id, id }) => {
+                node.wake(&session_id, Cmd::Unqueue { id });
+                None
+            }
+            Ok(ClientToDaemon::SendNext {
+                session_id,
+                id,
+                now,
+                turn,
+            }) => {
+                node.wake(&session_id, Cmd::SendNext { id, now, turn });
                 None
             }
             // The rest only matters to a session whose task is running.
@@ -405,7 +414,6 @@ fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
             item_id,
             answers,
         } => (session_id, Cmd::Answer { item_id, answers }),
-        Msg::Unqueue { session_id, id } => (session_id, Cmd::Unqueue { id }),
         Msg::Draft { .. } => return None,
         Msg::Side { session_id, text } => (session_id, Cmd::Side { text }),
         Msg::DismissSide { session_id } => (session_id, Cmd::DismissSide),
@@ -418,6 +426,7 @@ fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
         | Msg::Request { .. }
         | Msg::Ask { .. }
         | Msg::EditQueued { .. }
+        | Msg::Unqueue { .. }
         | Msg::SendNext { .. }
         | Msg::TermOpen { .. }
         | Msg::TermInput { .. }

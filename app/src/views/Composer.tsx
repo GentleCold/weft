@@ -338,8 +338,10 @@ export function Composer(props: {
         <ul class="queue">
           <For each={outgoing()} keyed={(sent) => sent.key}>
             {(sent) => (
-              <li title={sent().failed ? t.chat.failed : t.chat.outgoingHint}>
-                <span class={sent().failed ? "problem" : "muted"}>{sent().failed ? t.chat.failed : t.chat.outgoing}</span>
+              <li title={sent().failed ? t.chat.uncertain : sent().posted ? t.chat.sending : t.chat.outgoingHint}>
+                <span class={sent().failed ? "problem" : "muted"}>
+                  {sent().failed ? t.chat.failed : sent().posted ? t.chat.sending : t.chat.outgoing}
+                </span>
                 <span class="queue-text">{preview(sent())}</span>
                 <Show when={sent().failed}>
                   <CopyMessage compact text={() => messageCopy(sent())} />
@@ -370,9 +372,12 @@ export function Composer(props: {
                 </Show>
                 <IconButton icon="edit" label={t.chat.editQueued}
                   onClick={() => setDialog({ kind: "queue", sessionId, entry: snapshot(queued) })} />
-                <Show when={!props.busy || props.queue[0]?.id !== queued.id}>
-                  <IconButton icon={props.busy ? "up" : "send"} label={props.busy ? t.chat.sendNext : t.chat.sendNow}
-                    onClick={() => sendNext(sessionId, queued.id)} />
+                <Show when={props.busy} fallback={
+                  <IconButton icon="send" label={t.chat.sendNow} onClick={() => sendNext(sessionId, queued.id, true)} />
+                }>
+                  <Show when={props.queue[0]?.id !== queued.id}>
+                    <IconButton icon="up" label={t.chat.sendNext} onClick={() => sendNext(sessionId, queued.id, false)} />
+                  </Show>
                 </Show>
                 <Show when={props.busy}>
                   <button type="button" class="insert-next" title={t.chat.interruptAndSend} aria-label={t.chat.interruptAndSend}
@@ -464,12 +469,14 @@ export function QueueEditor(props: { sessionId: string; entry: Queued; close: ()
     if (!message || saving() || !remaining) return;
     setSaving(true);
     try {
-      if (await editQueued(sessionId, entry, message, remaining)) props.close();
+      const saved = await editQueued(sessionId, entry, message, remaining);
+      if (!editor) return;
+      if (saved) props.close();
       else setError(t.chat.queueChanged);
     } catch {
-      setError(t.chat.queueOffline);
+      if (editor) setError(t.chat.queueOffline);
     } finally {
-      setSaving(false);
+      if (editor) setSaving(false);
     }
   };
   createEffect(widgets, (files) => editor?.setFiles(files));
@@ -481,7 +488,7 @@ export function QueueEditor(props: { sessionId: string; entry: Queued; close: ()
     made.setFiles(untrack(widgets));
     const unbind = bindFiles(scope, made.insert);
     made.focus();
-    return () => { unbind(); dropPending(scope); made.destroy(); };
+    return () => { editor = undefined; unbind(); dropPending(scope); made.destroy(); };
   });
   return (
     <Dialog title={t.chat.editQueued} onClose={props.close}>
@@ -496,8 +503,8 @@ export function QueueEditor(props: { sessionId: string; entry: Queued; close: ()
         </div>
         <Show when={error()}><p class="problem" role="alert">{error()}</p></Show>
         <footer class="form-foot">
-          <IconButton icon="clip" label={t.attach.add} onClick={() => picker.click()} />
-          <input type="file" multiple hidden ref={picker} onChange={() => {
+          <IconButton icon="clip" label={t.attach.add} disabled={saving()} onClick={() => picker.click()} />
+          <input type="file" multiple hidden disabled={saving()} ref={picker} onChange={() => {
             attach(scope, picker.files, sessionId);
             picker.value = "";
           }} />
