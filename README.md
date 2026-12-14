@@ -7,7 +7,7 @@
 **Switch devices, not sessions.**
 
 A personal workbench for coding agents: Claude Code, Codex and Antigravity,
-driven from Windows, macOS and Android.
+driven from Windows, macOS, Android and iOS (self-signed installation).
 
 English | [简体中文](README.zh-CN.md)
 
@@ -87,7 +87,7 @@ Across devices:
 | --- | --- | --- | --- |
 | Hub (`weft-hub`) | one always-on machine | Rust: tokio, axum, SQLite | Source of truth for machines, bots, sessions, status and the provider. Sends each client a snapshot, then changes, and decides which device is told about a session. |
 | Daemon (`weftd`) | every machine that runs agents | Rust: tokio, axum, SQLite | Starts the agent CLIs in their structured mode, turns what they do into session items, stores the items and serves them to clients. |
-| App | Windows, macOS, Android | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
+| App | Windows, macOS, Android, iOS | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
 | Relay (`relay/`) | your Cloudflare account | TypeScript: a Worker with one Durable Object | Where the app, the hub and the daemons meet. Joins two connections and passes what they send, which it cannot read. |
 
 A project is a directory on a machine. A bot is a CLI plus launch options

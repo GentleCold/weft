@@ -3,6 +3,7 @@
 import { createSignal, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { ios } from "../lib/device";
 import { reasonOf } from "../lib/format";
 import { openExternal } from "../lib/markdown";
 import { install, updates } from "../lib/update";
@@ -39,8 +40,8 @@ export function AppUpdate(): JSX.Element {
             <Show
               when={updates === "self"}
               fallback={
-                <Button kind="primary" onClick={() => openExternal(release().apk)}>
-                  {t.update.download}
+                <Button kind="primary" onClick={() => openExternal(ios ? release().page : release().apk)}>
+                  {ios ? t.update.page : t.update.download}
                 </Button>
               }
             >
@@ -50,7 +51,7 @@ export function AppUpdate(): JSX.Element {
             </Show>
           </div>
           <Show when={updates === "package"}>
-            <p class="muted">{t.update.downloadHint}</p>
+              <p class="muted">{ios ? t.update.signHint : t.update.downloadHint}</p>
           </Show>
           <Show when={problem()}>
             {(text) => (

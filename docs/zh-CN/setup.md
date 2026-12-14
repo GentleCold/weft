@@ -9,7 +9,7 @@
 | 中转 | 你的 Cloudflare 账号 | 一次 |
 | Hub（`weft-hub`） | 一台常开的机器 | 一次 |
 | Daemon（`weftd`） | 每台跑 agent 的机器 | 每台机器一次 |
-| App | 你的 Windows、macOS、Android 设备 | 每台设备一次 |
+| App | 你的 Windows、macOS、Android 和 iOS 设备 | 每台设备一次 |
 
 Hub、daemon 和 App 之间只经过中转相连。它们都不在网络上监听，所以不用开放端口，也不用加防火墙规则。每台机器都要能连到中转的 443 端口：直连，或者经过 HTTP 代理（见第 3 步）。
 
@@ -27,6 +27,7 @@ Hub、daemon 和 App 之间只经过中转相连。它们都不在网络上监�
 | `Weft_…-setup.exe` | App，Windows | 没有签名：SmartScreen 会拦一次，点「更多信息」→「仍要运行」 |
 | `Weft_….dmg` | App，Apple Silicon 的 macOS | 没有公证：安装后执行一次 `xattr -cr /Applications/Weft.app` |
 | `Weft-…-android-arm64.apk` | App，Android（arm64） | 系统询问时，允许浏览器或文件管理器安装应用 |
+| `Weft-…-ios-arm64-unsigned.ipa` | App，iPhone 或 iPad（arm64） | 先用自己的 Apple 签名和描述文件签名再安装，不适用于模拟器 |
 | `Weft_….app.tar.gz`、`latest.json` | 已安装的 App 自我更新时用的文件 | 不用手动下载 |
 
 ## 1. 中转
@@ -185,6 +186,7 @@ weft-hub pair
 
 - **Windows 和 macOS App**：点「更新并重启」，App 下载新版本、校验签名、安装，然后自己重新启动。下载会用系统的代理设置。
 - **Android App**：点「下载安装包」，浏览器打开新的 APK，系统覆盖安装，配对和设置都保留。
+- **iOS App**：点「打开发布页」，下载未签名 IPA，沿用原来签名的身份和应用标识重新签名。未签名的包不能直接安装，尚未在真机上验证。
 - **Hub 和 daemon**：在它们所在的机器上运行
 
   ```

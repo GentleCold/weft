@@ -5,7 +5,7 @@ Guidelines for AI coding agents working in this repository.
 ## Project
 
 Weft is a personal workbench for coding agents. Agents run on one or more
-machines; Windows, macOS and Android clients drive them and show the same
+machines; Windows, macOS, Android and iOS clients drive them and show the same
 projects, bots, sessions and status. [README.md](README.md) names the components,
 [docs/](docs/) holds the guide, setup, security and limits, and
 `docs/development.md` the layout and the UI style. Default branch: `master`.
@@ -53,7 +53,7 @@ setting to avoid the choice.
   device.
 - **Sessions survive** a daemon restart, a dropped network, a closed client.
 - **Defaults over settings. Errors say what to do.**
-- **All three platforms**, or the change says why one is left out.
+- **All four platforms**, or the change says why one is left out.
 
 ## Architecture rules
 
@@ -145,7 +145,7 @@ Update the docs first if one of these has to change.
 ## Scope
 
 - One user. No accounts, billing or hosted service.
-- Windows, macOS and Android. The browser build is for development.
+- Windows, macOS, Android and iOS (unsigned IPA). The browser build is for development.
 - Light theme only.
 - Build what is needed now. Files are read in the app, not edited.
 

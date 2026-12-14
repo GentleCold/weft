@@ -6,7 +6,7 @@
 
 **换设备，不换会话。**
 
-一个自用的编程 agent 工作台：Claude Code、Codex 和 Antigravity，在 Windows、macOS、Android 上驱动。
+一个自用的编程 agent 工作台：Claude Code、Codex 和 Antigravity，在 Windows、macOS、Android 和 iOS（自行签名安装）上驱动。
 
 [English](README.md) | 简体中文
 
@@ -68,7 +68,7 @@ Agent 跑在一台或多台机器上。每个客户端看到的 Bot、会话和�
 | --- | --- | --- | --- |
 | Hub（`weft-hub`） | 一台常开的机器 | Rust：tokio、axum、SQLite | 机器、Bot、会话、状态和供应地址的唯一事实来源。客户端连上后先收到一份快照，之后收到变更。会话需要提醒时，由它决定通知哪台设备。 |
 | Daemon（`weftd`） | 每台跑 agent 的机器 | Rust：tokio、axum、SQLite | 以结构化模式启动 agent CLI，把它们的行为转成会话条目，存储并提供给客户端。 |
-| App | Windows、macOS、Android | Tauri 2 外壳 + SolidJS 客户端 | 把会话实时显示成消息、步骤（思考和工具调用）、diff、计划、提问和权限确认。 |
+| App | Windows、macOS、Android、iOS | Tauri 2 外壳 + SolidJS 客户端 | 把会话实时显示成消息、步骤（思考和工具调用）、diff、计划、提问和权限确认。 |
 | 中转（`relay/`） | 你自己的 Cloudflare 账号 | TypeScript：一个 Worker 加一个 Durable Object | App、Hub 和各台 daemon 碰头的地方。把两条连接接起来，原样转发它们发的内容，自己读不了。 |
 
 项目 = 一台机器上的一个目录。Bot = 项目里的一个 CLI 加上启动参数（模型、权限模式、环境变量）。一个项目可以有几个 Bot，一个 Bot 下可以有任意多个会话。

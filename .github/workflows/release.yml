@@ -210,6 +210,54 @@ jobs:
           path: ${{ matrix.files }}
           retention-days: 3
 
+  ios:
+    name: iOS (unsigned arm64)
+    needs: prepare
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Build the device archive
+        working-directory: app
+        run: |
+          npm ci
+          command -v xcodegen || brew install xcodegen
+          command -v pod || brew install cocoapods
+          npx tauri ios init --ci --skip-targets-install
+          npx tauri icon ../docs/design/icon.json
+          npx tauri ios build --ci --target aarch64 --no-sign --archive-only
+      - name: Package and verify the unsigned IPA
+        run: |
+          bundle=$(find app/src-tauri/gen/apple target -type d -path '*.xcarchive/Products/Applications/*.app' -print -quit)
+          test -n "$bundle"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")
+          lipo -verify_arch arm64 "$bundle/$executable"
+          /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$bundle/Info.plist"
+          mkdir Payload
+          ditto "$bundle" "Payload/$(basename "$bundle")"
+          ipa="Weft-$TAG-ios-arm64-unsigned.ipa"
+          ditto -c -k --keepParent Payload "$ipa"
+          unzip -tq "$ipa"
+      - name: Upload
+        if: ${{ !inputs.dry_run }}
+        run: gh release upload "$TAG" "Weft-$TAG-ios-arm64-unsigned.ipa"
+      - uses: actions/upload-artifact@v7
+        if: ${{ inputs.dry_run }}
+        with:
+          name: app-ios-unsigned
+          path: Weft-*-ios-arm64-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 3
+
   android:
     name: App (Android)
     needs: prepare
@@ -336,7 +384,7 @@ jobs:
   publish:
     name: Publish
     if: ${{ !inputs.dry_run }}
-    needs: [server, desktop, android, manifest]
+    needs: [server, desktop, android, ios, manifest]
     runs-on: ubuntu-latest
     permissions:
       contents: write

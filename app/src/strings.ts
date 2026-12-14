@@ -344,6 +344,7 @@ export const t = {
     fetching: (percent: number) => `正在下载 ${percent}%`,
     download: "下载安装包",
     downloadHint: "下载完成后点开安装包，系统会覆盖安装，配对和设置都保留。",
+    signHint: "在发布页下载未签名的 IPA，使用自己的 Apple 签名后再安装。",
     nothing: "这个版本里没有这个平台的安装包。",
     failed: (reason: string) => `没有更新成功：${reason}`,
     page: "打开发布页",
