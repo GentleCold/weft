@@ -165,7 +165,11 @@ async fn hide(cwd: &Path) {
     // Relative when `cwd` is in the main checkout.
     let info = cwd.join(common).join("info");
     let file = info.join("exclude");
-    let known = tokio::fs::read_to_string(&file).await.unwrap_or_default();
+    let known = match tokio::fs::read_to_string(&file).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return tracing::warn!("cannot read {}: {error}", file.display()),
+    };
     if known.lines().any(|pattern| pattern.trim() == EXCLUDE) {
         return;
     }
@@ -175,7 +179,18 @@ async fn hide(cwd: &Path) {
         "\n"
     };
     let _ = tokio::fs::create_dir_all(&info).await;
-    if let Err(error) = tokio::fs::write(&file, format!("{known}{gap}{EXCLUDE}\n")).await {
+    let append = async {
+        use tokio::io::AsyncWriteExt;
+        let mut target = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .await?;
+        target
+            .write_all(format!("{gap}{EXCLUDE}\n").as_bytes())
+            .await
+    };
+    if let Err(error) = append.await {
         tracing::warn!("cannot write {}: {error}", file.display());
     }
 }
