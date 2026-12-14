@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use weft_proto::{Cli, CliSession, ItemBody, NoticeLevel, ToolStatus};
 
-use super::{acp, claude, clip, codex, Launch, Origin};
+use super::{acp, claude, clip, codex, questions, Launch, Origin};
 
 /// How many conversations are listed, the newest.
 pub const LISTED: usize = 100;
@@ -306,7 +306,7 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
                         },
                         "tool_use" => {
                             claude::tool_body(block, cwd).unwrap_or_else(|| ItemBody::Question {
-                                questions: claude::questions(&block["input"]),
+                                questions: questions(&block["input"]),
                                 answers: None,
                             })
                         }

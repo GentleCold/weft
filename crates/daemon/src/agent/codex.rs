@@ -8,15 +8,15 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    Choice, CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionOption, Question,
-    ToolKind, ToolStatus, Usage,
+    CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionOption, ToolKind,
+    ToolStatus, Usage,
 };
 
 use super::local::{title_of, Conversation, Kept, LISTED};
 use super::rpc::{error_text, Incoming, Rpc};
 use super::{
-    clip_output, first_line, is_picture, nonce, option, plan_steps, pretty, prose, shown_path,
-    start, with_files, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
+    clip_output, first_line, is_picture, nonce, option, plan_steps, pretty, prose, questions,
+    shown_path, start, with_files, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
 };
 
 /// An approval Codex is waiting on: the request id and what each option
@@ -438,35 +438,15 @@ impl Adapter {
     /// Codex asks the user something in the middle of a turn.
     fn ask(&mut self, request: Value, params: &Value) {
         let id = self.request_id(&request);
-        let text = |value: &Value| value.as_str().unwrap_or("").to_string();
-        let asked: Vec<&Value> = params["questions"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let asked = params["questions"].as_array().into_iter().flatten();
+        let ids = asked
+            .map(|question| question["id"].as_str().unwrap_or("").to_string())
             .collect();
-        let questions = asked
-            .iter()
-            .map(|question| Question {
-                header: text(&question["header"]),
-                text: text(&question["question"]),
-                options: question["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|option| Choice {
-                        label: text(&option["label"]),
-                        description: text(&option["description"]),
-                    })
-                    .collect(),
-                multi: false,
-            })
-            .collect();
-        let ids = asked.iter().map(|question| text(&question["id"])).collect();
         self.asked.insert(id.clone(), Asked { request, ids });
         self.emit(AgentEvent::Upsert {
             id,
             body: ItemBody::Question {
-                questions,
+                questions: questions(params),
                 answers: None,
             },
         });
@@ -512,12 +492,6 @@ impl Adapter {
 /// The kinds of thread a person or a program began; the rest are the
 /// sub-agents of one.
 const BEGUN: [&str; 5] = ["cli", "vscode", "exec", "appServer", "unknown"];
-/// How many pages of threads are read to fill a list.
-const PAGES: usize = 5;
-
-/// The threads Codex keeps for the launch's directory, the newest first,
-/// without those in `skip`; and whether there are older ones than are
-/// listed.
 pub async fn threads(
     launch: &Launch,
     skip: &HashSet<String>,
@@ -526,7 +500,7 @@ pub async fn threads(
     let mut rpc = connect(launch, &[], &[]).await?;
     let mut sessions = Vec::new();
     let mut cursor = Value::Null;
-    for _ in 0..PAGES {
+    loop {
         // An empty list of providers is every provider.
         let params = json!({
             "searchTerm": (!text.is_empty()).then_some(text),
@@ -558,12 +532,12 @@ pub async fn threads(
                 at: thread["updatedAt"].as_u64().unwrap_or(0) * 1000,
             });
         }
-        cursor = page["nextCursor"].take();
-        if cursor.is_null() {
+        let next = page["nextCursor"].take();
+        if next.is_null() || next == cursor {
             return Ok((sessions, false));
         }
+        cursor = next;
     }
-    Ok((sessions, true))
 }
 
 /// The thread `id` as Codex kept it.

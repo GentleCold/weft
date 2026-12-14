@@ -12,13 +12,13 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use weft_proto::{
-    Attachment, Choice, FileDiff, ItemBody, NoticeLevel, OptionStyle, Question, ToolKind,
-    ToolStatus, Usage,
+    Attachment, FileDiff, ItemBody, NoticeLevel, OptionStyle, ToolKind, ToolStatus, Usage,
 };
 
 use super::{
-    clip_output, diff, first_line, option, pictures, pipes, plan_steps, pretty, prose, shown_path,
-    start, with_files, write_line, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
+    clip_output, diff, first_line, option, pictures, pipes, plan_steps, pretty, prose, questions,
+    shown_path, start, with_files, write_line, AgentCmd, AgentEvent, Events, History, Launch,
+    Origin, BRIEFING,
 };
 
 /// Tools that are shown as something other than a tool card: the todo list
@@ -490,15 +490,16 @@ impl Adapter {
         }
         let name = request["tool_name"].as_str().unwrap_or("tool");
         let suggestions = request["permission_suggestions"].clone();
+        let suggested = suggestions.as_array().is_some_and(|s| !s.is_empty());
+        self.pending.insert(
+            id.to_string(),
+            Pending {
+                input: request["input"].clone(),
+                suggestions,
+            },
+        );
         if name == "AskUserQuestion" {
             let questions = questions(&request["input"]);
-            self.pending.insert(
-                id.to_string(),
-                Pending {
-                    input: request["input"].clone(),
-                    suggestions,
-                },
-            );
             return self.emit(AgentEvent::Upsert {
                 id: id.to_string(),
                 body: ItemBody::Question {
@@ -516,17 +517,10 @@ impl Adapter {
             }
         };
         let mut options = vec![option(OptionStyle::Allow)];
-        if suggestions.as_array().is_some_and(|s| !s.is_empty()) {
+        if suggested {
             options.push(option(OptionStyle::AllowAlways));
         }
         options.push(option(OptionStyle::Deny));
-        self.pending.insert(
-            id.to_string(),
-            Pending {
-                input: request["input"].clone(),
-                suggestions,
-            },
-        );
         self.emit(AgentEvent::Upsert {
             id: id.to_string(),
             body: ItemBody::Permission {
@@ -552,11 +546,7 @@ impl Adapter {
             _ => json!({ "behavior": "deny", "message": "The user denied this request." }),
         };
         self.emit(AgentEvent::chosen(request_id, option_id));
-        self.write(json!({
-            "type": "control_response",
-            "response": { "subtype": "success", "request_id": request_id, "response": response },
-        }))
-        .await
+        self.respond(request_id, response).await
     }
 
     /// Hands Claude the answers to an `AskUserQuestion`, keyed by question.
@@ -581,6 +571,10 @@ impl Adapter {
             json!({ "behavior": "allow", "updatedInput": pending.input })
         };
         self.emit(AgentEvent::answered(request_id, answers));
+        self.respond(request_id, response).await
+    }
+
+    async fn respond(&mut self, request_id: &str, response: Value) -> anyhow::Result<()> {
         self.write(json!({
             "type": "control_response",
             "response": { "subtype": "success", "request_id": request_id, "response": response },
@@ -710,30 +704,6 @@ impl Outcome {
 
 fn uncarded(name: &Value) -> bool {
     name.as_str().is_some_and(|name| UNCARDED.contains(&name))
-}
-
-/// The questions of an `AskUserQuestion` call.
-pub(super) fn questions(input: &Value) -> Vec<Question> {
-    let text = |value: &Value| value.as_str().unwrap_or("").to_string();
-    input["questions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|question| Question {
-            header: text(&question["header"]),
-            text: text(&question["question"]),
-            options: question["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|option| Choice {
-                    label: text(&option["label"]),
-                    description: text(&option["description"]),
-                })
-                .collect(),
-            multi: question["multiSelect"].as_bool().unwrap_or(false),
-        })
-        .collect()
 }
 
 /// The patch Claude applied to a file, from an edit's structured result.
