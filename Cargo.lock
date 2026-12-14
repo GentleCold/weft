@@ -5928,6 +5928,7 @@ dependencies = [
  "sha2",
  "snow",
  "tar",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",

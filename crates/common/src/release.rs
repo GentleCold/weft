@@ -5,7 +5,7 @@
 //! The file names here are the ones `.github/workflows/release.yml` gives
 //! them. Change the two together.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -208,13 +208,22 @@ async fn install(requested: Option<&str>) -> anyhow::Result<()> {
 /// Puts `program` where `path` is, after checking that it starts on this
 /// machine and is release `version`.
 fn replace(path: &Path, program: &[u8], version: &str) -> anyhow::Result<()> {
-    let mut fresh = path.as_os_str().to_owned();
-    fresh.push(".new");
-    let fresh = Path::new(&fresh);
-    write_program(fresh, program).with_context(|| format!("cannot write {}", fresh.display()))?;
+    let mut staged = tempfile::Builder::new()
+        .suffix(std::env::consts::EXE_SUFFIX)
+        .tempfile_in(path.parent().context("missing installation directory")?)?;
+    staged.write_all(program)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    }
+    staged.as_file().sync_all()?;
+    let fresh = staged.into_temp_path();
     // A release is built against a newer system than some machines have;
     // a program that does not start must not take the place of one that does.
-    let said = Command::new(fresh).arg("--version").output();
+    let said = Command::new(&fresh).arg("--version").output();
     let starts = said.as_ref().is_ok_and(|output| {
         output.status.success()
             && String::from_utf8_lossy(&output.stdout)
@@ -223,7 +232,6 @@ fn replace(path: &Path, program: &[u8], version: &str) -> anyhow::Result<()> {
                 == Some(version)
     });
     if !starts {
-        let _ = std::fs::remove_file(fresh);
         let why = match said {
             Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
             Err(err) => err.to_string(),
@@ -236,23 +244,18 @@ fn replace(path: &Path, program: &[u8], version: &str) -> anyhow::Result<()> {
     }
     // Windows does not let go of a program that is running, but lets it be
     // renamed: the old one steps aside and is removed by the next update.
+    let mut old = path.as_os_str().to_owned();
+    old.push(".old");
     if cfg!(windows) {
-        let mut old = path.as_os_str().to_owned();
-        old.push(".old");
         let _ = std::fs::remove_file(&old);
         std::fs::rename(path, &old)
             .with_context(|| format!("cannot move {} aside", path.display()))?;
     }
-    std::fs::rename(fresh, path).with_context(|| format!("cannot replace {}", path.display()))
-}
-
-/// Writes a file that may be run.
-fn write_program(path: &Path, program: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, program)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    if let Err(problem) = fresh.persist(path) {
+        if cfg!(windows) {
+            std::fs::rename(&old, path).context("cannot restore the previous executable")?;
+        }
+        return Err(problem.error).with_context(|| format!("cannot replace {}", path.display()));
     }
     Ok(())
 }
