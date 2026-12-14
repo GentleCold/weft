@@ -87,6 +87,28 @@ interface Daemon {
   waiting: Array<(online: boolean) => void>;
 }
 
+/** What a machine says of a terminal. */
+export type TermMessage = Extract<DaemonToClient, { type: "term_output" | "term_exit" }>;
+
+/** Who hears what a machine says of terminals, and that it is connected. */
+export interface Beside {
+  heard(message: TermMessage): void;
+  online(machineId: string): void;
+}
+
+/** The terminals (terminals.ts), which follow shells on the same connections. */
+let beside: Beside | undefined;
+
+export function listen(to: Beside): void {
+  beside = to;
+}
+
+/** Sends a machine a message that is about no session's content. False when
+ *  the machine is not connected; the message is dropped. */
+export function tell(target: Target, message: ClientToDaemon): boolean {
+  return daemonAt(target).link.send(message);
+}
+
 /** How long a question waits for a machine that is not connected yet. */
 const CONNECT_WAIT = 8000;
 
@@ -327,6 +349,7 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
     meeting: target.meeting,
     onMessage: (message) => {
       if (message.type === "response") daemon.requests.settle(message.request_id, message.reply);
+      else if (message.type === "term_output" || message.type === "term_exit") beside?.heard(message);
       else receive(message);
     },
     onStatus: (status) => {
@@ -339,6 +362,7 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
       for (const [sessionId, held] of tracks) {
         if (held.machineId === machineId) open(sessionId);
       }
+      beside?.online(machineId);
     },
     onDelay: (ms) =>
       setContent((draft) => {

@@ -29,7 +29,8 @@ crates/common    what the two binaries share: startup, the tunnels through
                  the relay, the listener they end at, releases, database
 crates/hub       weft-hub: its state, store and the server its peers reach
 crates/daemon    weftd: sessions, store, client server, workspace queries,
-                 CLI adapters
+                 terminals, the way out through another machine, CLI
+                 adapters
 app/src          the SolidJS client: lib (no state), state (the stores),
                  views, styles (a file per screen)
 app/src-tauri    the Tauri 2 shell

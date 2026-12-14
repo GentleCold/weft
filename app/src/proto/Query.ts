@@ -5,4 +5,4 @@
  * part in the session. Relative paths are taken from the session's working
  * directory.
  */
-export type Query = { "kind": "read_file", path: string, } | { "kind": "list_dir", path: string, } | { "kind": "git_status" } | { "kind": "git_diff", path: string, } | { "kind": "git_show", commit: string, } | { "kind": "extensions" } | { "kind": "memory" } | { "kind": "set_extension", id: string, enabled: boolean, } | { "kind": "put", name: string, data: string, } | { "kind": "search", text: string, };
+export type Query = { "kind": "read_file", path: string, } | { "kind": "list_dir", path: string, } | { "kind": "git_status" } | { "kind": "git_diff", path: string, } | { "kind": "git_show", commit: string, } | { "kind": "extensions" } | { "kind": "memory" } | { "kind": "set_extension", id: string, enabled: boolean, } | { "kind": "put", name: string, data: string, } | { "kind": "search", text: string, } | { "kind": "terminals" };

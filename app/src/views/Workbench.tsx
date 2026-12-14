@@ -9,6 +9,7 @@ import type { JSX } from "@solidjs/web";
 import { byId } from "../lib/list";
 import { followBack } from "../state/back";
 import { hub } from "../state/hub";
+import { showTerminals } from "../state/terminals";
 import {
   asking,
   dialog,
@@ -62,11 +63,20 @@ function PaneLine(props: { at: number }): JSX.Element {
 export function Workbench(): JSX.Element {
   followBack();
   const close = () => setDialog(null);
-  // Ctrl or Cmd with K opens the search from anywhere.
+  // Ctrl or Cmd with K opens the search from anywhere, and Ctrl with ` the
+  // terminals of the session the user is in.
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
       const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
-      if (!held || event.key.toLowerCase() !== "k") return;
+      if (!held) return;
+      const session = selected();
+      if (event.ctrlKey && event.key === "`" && session) {
+        event.preventDefault();
+        return void showTerminals(session);
+      }
+      // In a terminal, Ctrl with K is the shell's.
+      const typed = event.ctrlKey && event.target instanceof Element && event.target.closest(".term");
+      if (event.key.toLowerCase() !== "k" || typed) return;
       event.preventDefault();
       setDialog({ kind: "search" });
     };

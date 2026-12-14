@@ -155,7 +155,7 @@ weft-hub pair
 
 ## 7. 在 App 里
 
-1. **供应地址。** 在设置里填模型供应方的地址和密钥。所有 CLI 都会指向它，Hub 会读取它的模型列表（`GET /v1/models`），供 Bot 的模型一栏选择。Bot 自己的环境变量优先于全局供应地址。
+1. **供应地址。** 在设置里填模型供应方的地址和密钥。所有 CLI 都会指向它，Hub 会读取它的模型列表（`GET /v1/models`），供 Bot 的模型一栏选择。Bot 自己的环境变量优先于全局供应地址。连不上供应方的机器可以经由一台连得上的机器出去：在“机器”里选（见[使用指南](guide.md#项目bot-和权限模式)）。
 2. **项目、Bot 和会话。** 新建项目（一台机器和它上面的一个目录），在项目里新建 Bot（CLI、模型、权限模式），然后在 Bot 下面新建会话。
 3. **通知。** 发出第一条消息时，App 会请求通知权限；设置里也有同一个开关。手机上还要在设置里填一个推送地址（见[使用指南](guide.md#多端同步)）。
 
@@ -238,6 +238,8 @@ weft-hub pair
 | `the other end is not listening in the relay` | Hub 没在运行、用的是另一个中转，或者令牌和这台 daemon 的不一样 | 看 Hub 的日志；对一下两边的中转地址；令牌换过的话，运行一次 `weftd --token <令牌>` |
 | `the relay refused this hub's room` | Cloudflare 的规则拦住了这个房间：围栏是按另一个令牌做的 | 把 `weft-hub fence` 打印的表达式换进规则里（第 8 步） |
 | `protocol mismatch … upgrade the older side` | 混用了两个版本 | 所有地方装同一个版本 |
+| 一轮失败，报 `Weft: this machine's model requests leave through the machine …, and that did not work: …` | 被选作出口的机器离线、它的 weftd 是有这个功能之前的版本，或者它自己也连不上供应方 | 在那台机器上启动或更新 weftd，并从那里检查供应方；或者在设置的“机器”里换一个出口 |
+| 终端一直停在“正在连接” | 机器离线，或者它的 weftd 是有终端之前的版本 | 在那台机器上启动或更新 weftd |
 | App 提示配对码用过了或已过期 | 配对码只能用一次，十分钟内有效 | 再运行一次 `weft-hub pair` |
 | `cannot learn which release is the newest`、`cannot download …` | 这台机器连不上 github.com，或者最新版本早于有 `update` 的版本 | 试 `curl -sI https://github.com`；只有走代理才通的话设置 `HTTPS_PROXY`；否则手动安装（第 2 步） |
 | `the release's … does not start on this machine` | 发布构建需要比这台机器更新的系统（glibc），什么都没有替换 | 从源码构建新版本（第 2 步） |

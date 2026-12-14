@@ -1,5 +1,5 @@
-// The viewer: the files and diffs that were opened, one of them showing,
-// each under its tab. It stands beside the sessions where the window has
+// The viewer: the files, diffs and terminals that were opened, one of them
+// showing, each under its tab. It stands beside the sessions where the window has
 // the room and lies over them where it has not.
 
 import { createMemo, createSignal, createEffect, For, Match, onSettled, Show, Switch } from "solid-js";
@@ -29,6 +29,7 @@ import {
 import { t } from "../strings";
 import { Diff } from "./Diff";
 import { Markdown } from "./Markdown";
+import { TerminalView } from "./Terminal";
 import { FileIcon } from "./fileicon";
 import { DragLine, Icon, IconButton } from "./ui";
 
@@ -38,6 +39,12 @@ const TEXT_LIMIT = 400_000;
 /** What a tab is called, and what it says when pointed at. */
 function nameOf(one: Viewing): { name: string; full: string } {
   if (one.kind === "file") return { name: one.name ?? baseName(one.path), full: one.path };
+  if (one.kind === "terminal") {
+    // The terminals that are open go by their number among them.
+    const at = opened().filter((each) => each.kind === "terminal").indexOf(one);
+    const name = at > 0 ? t.term.numbered(at + 1) : t.term.name;
+    return { name, full: byId(hub.sessions, one.sessionId)?.cwd ?? name };
+  }
   // Diffs of one file go by the file; a commit goes by its line.
   const file = one.kind === "diff" || one.query.kind === "git_diff";
   return { name: file ? baseName(one.title) : one.title, full: one.title };
@@ -61,7 +68,9 @@ export function Viewer(): JSX.Element {
   onSettled(() => {
     // A viewer that lies over the sessions is left with Escape, as a dialog is.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !docked() && !document.querySelector(".scrim")) closeViews();
+      // In a terminal the key is the shell's.
+      const typed = event.target instanceof Element && event.target.closest(".term");
+      if (event.key === "Escape" && !typed && !docked() && !document.querySelector(".scrim")) closeViews();
     };
     window.addEventListener("keydown", onKey);
     const watcher = new ResizeObserver(reveal);
@@ -106,9 +115,9 @@ export function Viewer(): JSX.Element {
                   title={nameOf(one).full}
                   onClick={() => showView(one)}
                 >
-                  <FileIcon path={nameOf(one).name} />
+                  <FileIcon path={one.kind === "terminal" ? "shell.sh" : nameOf(one).name} />
                   <span class="dock-name">{nameOf(one).name}</span>
-                  <Show when={one.kind !== "file"}>
+                  <Show when={one.kind === "diff" || one.kind === "git"}>
                     <span class="dock-kind">±</span>
                   </Show>
                 </button>
@@ -142,6 +151,16 @@ export function Viewer(): JSX.Element {
               </Match>
               <Match when={one.kind === "git" && one} keyed>
                 {(git) => <GitDiffs sessionId={git.sessionId} query={git.query} />}
+              </Match>
+              <Match when={one.kind === "terminal" && one} keyed>
+                {(terminal) => (
+                  <TerminalView
+                    sessionId={terminal.sessionId}
+                    termId={terminal.termId}
+                    start={terminal.start}
+                    onShut={() => closeView(terminal)}
+                  />
+                )}
               </Match>
             </Switch>
           </section>

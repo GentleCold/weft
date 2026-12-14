@@ -15,10 +15,12 @@ use tokio::task::JoinHandle;
 use weft_common::relay;
 use weft_common::serve::{frame, hello};
 use weft_common::VERSION;
-use weft_proto::{ClientToDaemon, DaemonToClient};
+use weft_proto::{ClientToDaemon, DaemonToClient, DaemonToExit};
 
 use crate::node::Node;
 use crate::session::Cmd;
+use crate::via::door::{self, Door};
+use crate::via::exit;
 
 /// Messages waiting for a slow client. When it is full the session
 /// subscription falls behind and catches up with one `Opened`, so a slow
@@ -28,10 +30,16 @@ const OUTBOX: usize = 256;
 pub struct Server {
     pub node: Arc<Node>,
     pub token: String,
+    /// Where this machine's agents send their model requests when those
+    /// leave through another machine.
+    pub door: Door,
 }
 
 pub fn router(server: Arc<Server>) -> Router {
-    Router::new().route("/ws", any(upgrade)).with_state(server)
+    Router::new()
+        .route("/ws", any(upgrade))
+        .merge(door::routes())
+        .with_state(server)
 }
 
 async fn upgrade(ws: WebSocketUpgrade, State(server): State<Arc<Server>>) -> Response {
@@ -50,6 +58,11 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     let Some(first) = hello(&mut socket).await else {
         return Ok(());
     };
+    // A daemon comes for the way out, not for sessions.
+    if let Ok(DaemonToExit::Hello { protocol, token }) = serde_json::from_str(&first) {
+        let refused = weft_common::refusal(protocol, &token, &server.token);
+        return exit::serve(socket, server, refused).await;
+    }
     let reason = match serde_json::from_str::<ClientToDaemon>(&first) {
         Ok(ClientToDaemon::Hello { protocol, token }) => {
             weft_common::refusal(protocol, &token, &server.token)
@@ -78,8 +91,10 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             }
         }
     });
-    // One forwarding task per session this client has open.
+    // One forwarding task per session this client has open, and one per
+    // terminal it follows.
     let mut open: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let mut followed: HashMap<String, JoinHandle<()>> = HashMap::new();
     while let Some(Ok(incoming)) = stream.next().await {
         let text = match incoming {
             Message::Text(text) => text,
@@ -160,6 +175,44 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 });
                 None
             }
+            Ok(ClientToDaemon::TermOpen {
+                session_id,
+                term_id,
+                start,
+                cols,
+                rows,
+                after,
+            }) => {
+                let start = start.then_some((cols, rows));
+                let (node, id, out) = (node.clone(), term_id.clone(), out.clone());
+                let task = tokio::spawn(follow(node, session_id, id, start, after, out));
+                if let Some(old) = followed.insert(term_id, task) {
+                    old.abort();
+                }
+                None
+            }
+            Ok(ClientToDaemon::TermClose { term_id }) => {
+                if let Some(task) = followed.remove(&term_id) {
+                    task.abort();
+                }
+                None
+            }
+            Ok(ClientToDaemon::TermInput { term_id, data }) => {
+                node.terminals.input(&term_id, data);
+                None
+            }
+            Ok(ClientToDaemon::TermResize {
+                term_id,
+                cols,
+                rows,
+            }) => {
+                node.terminals.resize(&term_id, cols, rows);
+                None
+            }
+            Ok(ClientToDaemon::TermKill { term_id }) => {
+                node.terminals.kill(&term_id);
+                None
+            }
             // The queue outlives the session's task, so the task is started
             // when it is not running.
             Ok(ClientToDaemon::SendNow { session_id, id }) => {
@@ -185,7 +238,7 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             }
         }
     }
-    for task in open.into_values() {
+    for task in open.into_values().chain(followed.into_values()) {
         task.abort();
     }
     writer.abort();
@@ -248,6 +301,46 @@ async fn forward(
     }
 }
 
+/// Sends a client what a terminal wrote after position `after`, then what
+/// it writes, until the terminal is over or the client goes away. When the
+/// client falls behind, it is brought level from what the terminal keeps.
+/// `start` gives the size of a new shell to begin when none runs.
+async fn follow(
+    node: Arc<Node>,
+    session_id: String,
+    term_id: String,
+    start: Option<(u16, u16)>,
+    mut after: u64,
+    out: mpsc::Sender<Arc<DaemonToClient>>,
+) {
+    let terminal = match node.terminal(&session_id, &term_id, start).await {
+        Ok(terminal) => terminal,
+        Err(gone) => {
+            let _ = out.send(Arc::new(gone)).await;
+            return;
+        }
+    };
+    loop {
+        let mut followed = terminal.follow(&term_id, after);
+        after = followed.first.0;
+        if out.send(followed.first.1).await.is_err() {
+            return;
+        }
+        if let Some(over) = followed.over {
+            let _ = out.send(over).await;
+            return;
+        }
+        // The stream ends when this client fell behind: follow again.
+        while let Ok((end, message)) = followed.live.recv().await {
+            after = end;
+            let over = matches!(*message, DaemonToClient::TermExit { .. });
+            if out.send(message).await.is_err() || over {
+                return;
+            }
+        }
+    }
+}
+
 /// The session and the command for its task that a client's message stands
 /// for, when the message is nothing more than that command.
 fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
@@ -280,7 +373,12 @@ fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
         | Msg::Rewind { .. }
         | Msg::Request { .. }
         | Msg::Ask { .. }
-        | Msg::SendNow { .. } => return None,
+        | Msg::SendNow { .. }
+        | Msg::TermOpen { .. }
+        | Msg::TermInput { .. }
+        | Msg::TermResize { .. }
+        | Msg::TermClose { .. }
+        | Msg::TermKill { .. } => return None,
     })
 }
 

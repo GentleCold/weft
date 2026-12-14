@@ -16,12 +16,13 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use weft_proto::{
-    now_ms, Attachment, Bot, Cli, DaemonToClient, Item, ItemBody, NoticeLevel, Provider, Queued,
-    SessionSpec, SessionState, SideNote, ToolStatus, Usage,
+    now_ms, Attachment, Bot, Cli, DaemonToClient, Exit, Item, ItemBody, NoticeLevel, Provider,
+    Queued, SessionSpec, SessionState, SideNote, ToolStatus, Usage,
 };
 
 use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin};
 use crate::store::{Meta, Points, Store};
+use crate::via;
 use crate::workspace;
 
 /// Streamed text is written to disk at most this often.
@@ -39,6 +40,12 @@ pub struct Config {
     pub bots: HashMap<String, Bot>,
     pub sessions: HashMap<String, SessionSpec>,
     pub provider: Option<Provider>,
+    /// The machine the model requests of this one's agents leave through,
+    /// when they do not leave from here.
+    pub via: Option<Exit>,
+    /// The address on this machine that agents are then given in the
+    /// provider's place; see `via::door`.
+    pub door: String,
 }
 
 /// A status report for the hub.
@@ -955,6 +962,12 @@ pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
 /// model or effort of its own.
 pub fn bot_launch(config: &Config, bot_id: &str, cwd: &str) -> Result<Launch, String> {
     let bot = config.bots.get(bot_id).ok_or("unknown bot")?;
+    let mut provider = config.provider.clone();
+    let mut env = bot.env.clone();
+    if let (Some(provider), Some(_)) = (&mut provider, &config.via) {
+        provider.base_url = config.door.clone();
+        via::skip_proxy(&mut env);
+    }
     Ok(Launch {
         cli: bot.cli,
         cwd: workspace::expand_home(cwd),
@@ -963,8 +976,8 @@ pub fn bot_launch(config: &Config, bot_id: &str, cwd: &str) -> Result<Launch, St
             .effort
             .filter(|effort| bot.cli.efforts().contains(effort)),
         permission: bot.permission,
-        provider: config.provider.clone(),
-        env: bot.env.clone(),
+        provider,
+        env,
     })
 }
 

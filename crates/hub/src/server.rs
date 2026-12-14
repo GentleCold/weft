@@ -166,6 +166,8 @@ async fn serve_daemon(
         clis,
         version,
         online: true,
+        // The hub keeps what it was told about the machine's way out.
+        via: None,
     };
     let (tx, mut rx) = mpsc::unbounded_channel::<HubToDaemon>();
     let link = hub.daemon_connected(machine, tx);

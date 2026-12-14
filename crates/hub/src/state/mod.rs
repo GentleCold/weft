@@ -15,8 +15,8 @@ use tokio::time::Instant;
 use weft_common::new_id;
 use weft_common::relay::Meeting;
 use weft_proto::{
-    Bot, ClientToHub, HubToClient, HubToDaemon, Machine, Project, Provider, ProviderView, Session,
-    SessionSpec, SessionState,
+    Bot, ClientToHub, Exit, HubToClient, HubToDaemon, Machine, Project, Provider, ProviderView,
+    Session, SessionSpec, SessionState,
 };
 
 use self::sessions::{abandon, Waiting};
@@ -214,6 +214,7 @@ impl Hub {
                 self.presence(client, present);
                 Ok(())
             }
+            ClientToHub::RouteMachine { id, via } => self.route_machine(&id, via),
             ClientToHub::SetPush { url } => self.set_push(url),
             ClientToHub::TestPush { request_id } => {
                 self.test_push(request_id, reply.clone());
@@ -312,10 +313,14 @@ impl Hub {
     /// Registers a daemon connection and returns its id.
     pub fn daemon_connected(
         &self,
-        machine: Machine,
+        mut machine: Machine,
         tx: mpsc::UnboundedSender<HubToDaemon>,
     ) -> u64 {
         let mut inner = self.inner.lock().unwrap();
+        // A daemon says what the machine is; where its model requests
+        // leave is the hub's to keep.
+        let known = inner.machines.get(&machine.id);
+        machine.via = known.and_then(|known| known.via.clone());
         inner.next_link += 1;
         let link = inner.next_link;
         // A reconnect replaces the old connection; dropping its sender ends it.
@@ -341,6 +346,33 @@ impl Hub {
             let machine = machine.clone();
             self.emit(HubToClient::MachineChanged { machine });
         }
+    }
+
+    /// Has the model requests of machine `id` leave through `via`, or from
+    /// the machine itself. The way out is one machine long: a machine that
+    /// others leave through reaches the provider itself.
+    fn route_machine(&self, id: &str, via: Option<String>) -> Result<(), &'static str> {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(exit) = &via {
+            let through = inner.machines.get(exit).ok_or("unknown machine")?;
+            if exit == id {
+                return Err("a machine cannot leave through itself");
+            }
+            if through.via.is_some() {
+                return Err("that machine leaves through another one itself");
+            }
+            let used = |other: &Machine| other.via.as_deref() == Some(id);
+            if inner.machines.values().any(used) {
+                return Err("other machines leave through this one");
+            }
+        }
+        let machine = inner.machines.get_mut(id).ok_or("unknown machine")?;
+        machine.via = via;
+        let machine = machine.clone();
+        self.store.put(MACHINES, id, &machine);
+        self.push_config(&inner, id);
+        self.emit(HubToClient::MachineChanged { machine });
+        Ok(())
     }
 
     /// Sets the provider. An empty address removes it; no key keeps the one
@@ -409,10 +441,16 @@ impl Hub {
                 worktree: s.worktree.clone(),
             })
             .collect();
+        let via = inner.machines.get(machine_id).and_then(|m| m.via.as_ref());
+        let via = via.map(|exit| Exit {
+            machine_id: exit.clone(),
+            name: (inner.machines.get(exit)).map_or_else(String::new, |m| m.name.clone()),
+        });
         let _ = tx.send(HubToDaemon::Config {
             bots,
             sessions,
             provider: inner.provider.clone(),
+            via,
         });
     }
 

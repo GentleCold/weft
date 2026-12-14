@@ -209,7 +209,9 @@ Settings → Add a device.
 1. **Provider.** In settings, enter the address and key of your model
    provider. Every CLI is pointed at it, and the hub reads its model list
    (`GET /v1/models`) for the model field of a bot. A bot's own environment
-   variables override the provider.
+   variables override the provider. A machine that cannot reach the
+   provider can leave through one that can: pick it under Machines (see
+   the [guide](guide.md#projects-bots-and-permission-modes)).
 2. **Project, bot and session.** Create a project (a machine and a
    directory on it), add a bot to it (CLI, model, permission mode), then
    start a session under the bot.
@@ -337,6 +339,8 @@ relay is fenced.
 | `the other end is not listening in the relay` | the hub is down, uses another relay, or has another token than this daemon | check the hub's log; compare the relay addresses; if the token was replaced, `weftd --token <token>` once |
 | `the relay refused this hub's room` | a Cloudflare rule blocks the room: the fence was made for another token | put what `weft-hub fence` prints into the rule (step 8) |
 | `protocol mismatch … upgrade the older side` | two releases are mixed | install one release everywhere |
+| a turn fails with `Weft: this machine's model requests leave through the machine …, and that did not work: …` | the machine picked as the way out is offline, runs a weftd from before this existed, or does not reach the provider itself | start or update weftd there and check the provider from that machine, or pick another way out under Machines in settings |
+| a terminal stays at "connecting" | the machine is offline, or its weftd is from before terminals existed | start or update weftd on that machine |
 | the app says the pairing code was used or ran out | a code works once, for ten minutes | `weft-hub pair` again |
 | `cannot learn which release is the newest`, `cannot download …` | no route to github.com from this machine, or the newest release is from before `update` existed | check `curl -sI https://github.com`; set `HTTPS_PROXY` if it works only through a proxy; otherwise install the release by hand (step 2) |
 | `the release's … does not start on this machine` | the release is built for a newer system (glibc) than this one; nothing was replaced | build the new version from source (step 2) |

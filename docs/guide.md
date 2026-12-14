@@ -138,6 +138,20 @@ its buttons by what they mean.
   the room for both shows the viewer over the session, and so does a
   phone: Esc or the back button returns to the session. Files are read
   there, not edited.
+- **A terminal.** "Terminal" in a session's ⋯ menu, or Ctrl+`, opens a
+  shell on the session's machine, in the session's directory, under a tab
+  of the viewer. It is the shell you log in with there, started as a
+  terminal of that machine starts it. The shell belongs to the machine: it
+  runs on when its tab or the app is closed, and every device that opens
+  the session's terminal has the same shell, with the last of what it
+  wrote (1 MiB). The + in its bar starts one more, the bin ends the shell
+  and what runs in it, and a shell that exited is started again in its
+  tab. Deleting the session ends its terminals. The shell is as large as
+  the device you typed on last shows it. Ctrl+Shift+C copies what is
+  selected and Ctrl+Shift+V pastes (Cmd+C and Cmd+V on a Mac). On a phone
+  a row of keys under the terminal has Esc, Tab, Ctrl and the arrows; Ctrl
+  holds for the next key. The agent does not see the terminal, and nothing
+  in it becomes part of the session.
 
 ## Across devices
 
@@ -212,6 +226,15 @@ the project's directory.
   session. From the list it leaves the app. What a tool printed keeps its
   lines and scrolls sideways.
 - A new bot gets one of 16 avatars, the least used one.
+- **A machine that cannot reach the provider** sends the model requests of
+  its agents out through a machine that can: in settings, under Machines,
+  pick the machine they leave through. The agents still run on their own
+  machine, with its files and its tools. The other machine's weftd only
+  passes each request on to the provider and the answer back as it
+  arrives, through the relay like everything else. One machine can be the
+  way out of several; a machine others leave through leaves from itself.
+  A bot whose environment names a provider of its own is not led through.
+  While the other machine is offline a turn fails at once and says why.
 
 | Mode | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- |

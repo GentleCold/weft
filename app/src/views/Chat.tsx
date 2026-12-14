@@ -15,6 +15,7 @@ import type { Session } from "../proto";
 import { attach } from "../state/attachments";
 import { forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
 import { content, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
+import { showTerminals } from "../state/terminals";
 import {
   canSplit,
   closePane,
@@ -344,6 +345,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               label: props.session.archived ? t.side.unarchive : t.side.archive,
               onSelect: () => setSession(id, { archived: !props.session.archived }),
             },
+            { label: t.term.name, onSelect: () => void showTerminals(id) },
             ...(canSplit() ? [{ label: t.chat.split, onSelect: () => split(id) }] : []),
             ...(paneCount() > 1 ? [{ label: t.chat.closePane, onSelect: () => closePane(id) }] : []),
             { label: t.chat.delete, danger: true, onSelect: () => removeSession(props.session) },

@@ -199,11 +199,13 @@ export function showPanel(tab: PanelTab | null): void {
 
 /** Something the viewer has open: a file from a session's machine (under
  *  `name`, where it is kept under another; at `line`, where one was asked
- *  for), diffs already in hand, or diffs git is asked for. */
+ *  for), diffs already in hand, diffs git is asked for, or a terminal on a
+ *  session's machine (with `start`, one whose shell is still to be started). */
 export type Viewing =
   | { kind: "file"; sessionId: string; path: string; name?: string; line?: number }
   | { kind: "diff"; title: string; diffs: FileDiff[] }
-  | { kind: "git"; sessionId: string; title: string; query: Query };
+  | { kind: "git"; sessionId: string; title: string; query: Query }
+  | { kind: "terminal"; sessionId: string; termId: string; start: boolean };
 
 /** The viewer keeps this many open; the one opened first makes room. */
 const MOST_OPEN = 12;
@@ -230,6 +232,7 @@ function show(list: Viewing[], shown: Viewing | null): void {
 function same(a: Viewing, b: Viewing): boolean {
   if (a.kind === "file") return b.kind === "file" && a.sessionId === b.sessionId && a.path === b.path;
   if (a.kind === "diff") return b.kind === "diff" && a.title === b.title;
+  if (a.kind === "terminal") return b.kind === "terminal" && a.termId === b.termId;
   return b.kind === "git" && a.sessionId === b.sessionId && a.title === b.title;
 }
 

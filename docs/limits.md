@@ -26,6 +26,29 @@ What does not work yet, and what has not been tested.
 - A daemon restart ends the turn that was running. The session itself
   survives: its items are stored, and the next prompt resumes the CLI's own
   session.
+- A terminal ends when its machine's daemon restarts, and what ran in it
+  ends with it: start what has to outlive that under `tmux` or `nohup`. A
+  machine runs at most 16 terminals.
+- A device that opens a terminal gets the last 1 MiB of what it wrote. That
+  may begin in the middle of a screen a program painted; the program draws
+  itself again at the next key or change of size. What you type shows
+  when the shell has echoed it, a trip through the relay later.
+- A program that asks the terminal something (where the cursor is) is
+  answered by the device whose keyboard is in the terminal, and by none
+  while no device has it there. A program that reads the mouse in the old
+  encoding gets no clicks; the SGR encoding works.
+- The terminal has been run with the daemon on macOS and the client in a
+  desktop browser, also at a phone's screen size with touch. The daemon
+  on Linux and on Windows (ConPTY), the desktop apps, and the Android app
+  with its on-screen keyboard and input methods are untested.
+- Model requests that leave through another machine: a request is at most
+  32 MiB, only plain HTTP requests pass (no WebSocket), and a turn fails
+  when the other machine is offline; it is not kept for later. The hub
+  still reads the model list itself. On one machine with a relay beside
+  it, a small request took 1.1 ms longer through the other daemon (median
+  of 30, 1.7 ms against 0.6 ms) and 20 MB went there and back in 0.27 s;
+  through a deployed relay it has not been measured. A turn of Claude Code
+  was run this way; Codex and Antigravity were not.
 - Antigravity (ACP) has no questions, no side questions, no forks and no
   going back, no thinking effort to set, and is not told how to hand over
   files. It reports the length of the conversation, not cached or written

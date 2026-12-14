@@ -110,6 +110,11 @@ Update the docs first if one of these has to change.
     `MachineQuery`.
     Forks and side questions work on copies of the CLI's conversation; a
     rewind cuts the conversation itself (`session.rs`, `agent/side.rs`).
+    A terminal is neither: a shell in a session's directory that belongs
+    to the machine, not to the session's content (`terminal.rs`). It is no
+    item, the agent does not see it, and it ends with the daemon. A device
+    follows it by position in what it wrote (`term_open { after }`), and
+    every device that follows it has the same shell.
 11. **Wire types are defined once**, in `crates/proto`. `app/src/proto` is
     generated; never edit it by hand.
 12. **Shared code has one home**: `crates/common` for the binaries,
@@ -123,12 +128,19 @@ Update the docs first if one of these has to change.
     of the session that it asks the session's machine for.
 15. **Nothing replaces itself unasked.** The hub says which release is the
     newest; apps update on a click, binaries by their `update` command.
-    Release names and addresses are in `crates/common/src/release.rs`.
 16. **An installation is one directory.** The binaries write in their data
     directory only (`data/` beside them, `weft_common::data_dir`), the
     Windows app in `data\` of its folder (`src-tauri/src/storage.rs`), and
     the daemon besides in `.weft/worktrees/` of a repository. Nothing new
     goes into the user's home or the system's cache directories.
+    Release names and addresses are in `crates/common/src/release.rs`.
+17. **An agent runs on its bot's machine, whatever way its model requests
+    take.** A machine that cannot reach the provider leaves through one
+    other machine (`Machine::via`, kept by the hub). Its daemon gives the
+    CLIs an address of its own in the provider's place (`via/door.rs`) and
+    hands each request through a tunnel to the other machine's daemon,
+    which sends it to the provider and nowhere else (`via/exit.rs`). The
+    way out is one machine long.
 
 ## Scope
 

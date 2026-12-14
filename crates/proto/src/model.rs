@@ -72,6 +72,10 @@ pub struct Machine {
     pub clis: Vec<Cli>,
     pub version: String,
     pub online: bool,
+    /// The machine the model requests of this one's agents leave through,
+    /// for a machine that cannot reach the provider itself. `None` when
+    /// they leave from the machine itself.
+    pub via: Option<String>,
 }
 
 /// A project: a directory on a machine. Its bots work there.
