@@ -93,21 +93,20 @@ pub struct Followed {
 
 impl Terminals {
     /// The terminal `id` of session `session_id`. With `start`, a new shell
-    /// in `cwd` when there is none. Fails with the message that tells the
-    /// client there is no such terminal, or why none could be started.
+    /// in `cwd` when there is none. Fails with why none could be started,
+    /// or with nothing when there is no such terminal.
     pub async fn open(
         self: &Arc<Self>,
         id: &str,
         session_id: &str,
         cwd: &Path,
         start: Option<(u16, u16)>,
-    ) -> Result<Arc<Terminal>, DaemonToClient> {
-        let gone = |error: Option<String>| over(id, None, error);
+    ) -> Result<Arc<Terminal>, Option<String>> {
         // The terminal that runs under the id, where it is this session's.
         let running = |open: &HashMap<String, Arc<Terminal>>| {
             let found = open.get(id)?;
             let same = found.session_id == session_id;
-            Some(same.then(|| found.clone()).ok_or_else(|| gone(None)))
+            Some(same.then(|| found.clone()).ok_or(None))
         };
         let full = {
             let open = self.open.lock().unwrap();
@@ -117,11 +116,11 @@ impl Terminals {
             open.len() >= MOST
         };
         let Some((cols, rows)) = start else {
-            return Err(gone(None));
+            return Err(None);
         };
         if full {
             let most = format!("this machine runs {MOST} terminals already; end one first");
-            return Err(gone(Some(most)));
+            return Err(Some(most));
         }
         let (session_id, cwd) = (session_id.to_string(), cwd.to_path_buf());
         // Starting a process blocks.
@@ -129,8 +128,8 @@ impl Terminals {
             tokio::task::spawn_blocking(move || Terminal::start(session_id, &cwd, cols, rows));
         let terminal = match started.await {
             Ok(Ok(terminal)) => Arc::new(terminal),
-            Ok(Err(err)) => return Err(gone(Some(format!("cannot start a shell: {err:#}")))),
-            Err(_) => return Err(gone(Some("cannot start a shell".to_string()))),
+            Ok(Err(err)) => return Err(Some(format!("cannot start a shell: {err:#}"))),
+            Err(_) => return Err(Some("cannot start a shell".to_string())),
         };
         let mut open = self.open.lock().unwrap();
         if let Some(first) = running(&open) {
@@ -352,7 +351,7 @@ impl Kept {
 }
 
 /// The message that a terminal is over, or that there is none.
-fn over(id: &str, code: Option<i32>, error: Option<String>) -> DaemonToClient {
+pub fn over(id: &str, code: Option<i32>, error: Option<String>) -> DaemonToClient {
     DaemonToClient::TermExit {
         term_id: id.to_string(),
         code,

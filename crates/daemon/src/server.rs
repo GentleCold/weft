@@ -19,6 +19,7 @@ use weft_proto::{ClientToDaemon, DaemonToClient, DaemonToExit};
 
 use crate::node::Node;
 use crate::session::Cmd;
+use crate::terminal;
 use crate::via::door::{self, Door};
 use crate::via::exit;
 
@@ -315,7 +316,8 @@ async fn follow(
 ) {
     let terminal = match node.terminal(&session_id, &term_id, start).await {
         Ok(terminal) => terminal,
-        Err(gone) => {
+        Err(error) => {
+            let gone = terminal::over(&term_id, None, error);
             let _ = out.send(Arc::new(gone)).await;
             return;
         }
