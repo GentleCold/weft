@@ -30,6 +30,7 @@ struct Adapter {
     /// thought. ACP chunks carry no item id, so a new item starts whenever
     /// the kind changes or a tool call comes between.
     open: Option<(String, bool)>,
+    compactions: HashSet<String>,
     /// Open permission requests: item id to request id.
     pending: HashMap<String, Value>,
     /// Makes item ids unique across restarts of the CLI.
@@ -70,6 +71,7 @@ async fn connect(launch: &Launch, interactive: bool) -> anyhow::Result<(Rpc, boo
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
+                    "session": { "compaction": {} },
                 },
                 "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION },
             }),
@@ -135,6 +137,7 @@ pub async fn run(
         pictures: takes_pictures,
         prompting: None,
         open: None,
+        compactions: HashSet::new(),
         pending: HashMap::new(),
         nonce: nonce(),
         items: 0,
@@ -177,6 +180,23 @@ pub async fn run(
     }
 }
 
+fn compaction(update: &Value) -> Option<(&str, ToolStatus)> {
+    let id = update["compactionId"]
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let status = match update["sessionUpdate"].as_str()? {
+        "compaction_summary_chunk" => ToolStatus::Running,
+        "compaction_update" => match update["status"].as_str()? {
+            "in_progress" => ToolStatus::Running,
+            "completed" => ToolStatus::Done,
+            "failed" | "cancelled" => ToolStatus::Failed,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((id, status))
+}
+
 impl Adapter {
     async fn handle(&mut self, incoming: Incoming) -> anyhow::Result<()> {
         match incoming {
@@ -194,7 +214,7 @@ impl Adapter {
                 _ => self.rpc.refuse(id, &method).await?,
             },
             Incoming::Notification { method, params } => {
-                if method == "session/update" {
+                if method == "session/update" && params["sessionId"] == self.session {
                     self.update(&params["update"]);
                 }
             }
@@ -203,6 +223,18 @@ impl Adapter {
     }
 
     fn update(&mut self, update: &Value) {
+        if let Some((id, status)) = compaction(update) {
+            if self.compactions.insert(id.to_owned()) {
+                self.close_prose();
+            } else if status == ToolStatus::Running {
+                return;
+            }
+            self.emit(AgentEvent::Upsert {
+                id: format!("compact-{}-{id}", self.nonce),
+                body: ItemBody::compaction(status),
+            });
+            return;
+        }
         match update["sessionUpdate"].as_str().unwrap_or("") {
             "agent_message_chunk" => {
                 self.prose(update["content"]["text"].as_str().unwrap_or(""), false)
@@ -420,15 +452,28 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
             json!({"sessionId": id, "cwd": launch.cwd, "mcpServers": []}),
         )
         .await?;
-    let mut items = Vec::new();
+    let mut items: Vec<Kept> = Vec::new();
+    let mut compactions = HashMap::new();
     loop {
         match rpc.next().await? {
             Incoming::Response { id, result } if id == wanted => {
                 result.map_err(|err| anyhow::anyhow!(error_text(&err)))?;
                 break;
             }
-            Incoming::Notification { method, params } if method == "session/update" => {
+            Incoming::Notification { method, params }
+                if method == "session/update" && params["sessionId"] == id =>
+            {
                 let update = &params["update"];
+                if let Some((id, status)) = compaction(update) {
+                    let at = *compactions.entry(id.to_owned()).or_insert_with(|| {
+                        items.push(Kept::new(0, ItemBody::compaction(ToolStatus::Failed), None));
+                        items.len() - 1
+                    });
+                    if status != ToolStatus::Running {
+                        items[at].body = ItemBody::compaction(status);
+                    }
+                    continue;
+                }
                 let text = update["content"]["text"]
                     .as_str()
                     .unwrap_or_default()

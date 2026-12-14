@@ -230,6 +230,16 @@ export const t = {
     options: { allow: "允许", allow_always: "始终允许", deny: "拒绝" } as Record<OptionStyle, string>,
     /** Names the mark where a fork left its source; the mark itself is an icon. */
     forkPoint: "分叉点",
+    compaction: {
+      running: "正在压缩上下文",
+      failed: "上下文压缩未完成",
+      done: "上下文已压缩",
+      auto: "上下文已自动压缩",
+      manual: "上下文已手动压缩",
+      change: (before: string, after: string) => `${before} → ${after} tokens`,
+      before: (tokens: string) => `压缩前 ${tokens} tokens`,
+      after: (tokens: string) => `压缩后 ${tokens} tokens`,
+    },
     notices: {
       interrupted: "已中断",
       daemon_restarted: "守护进程重启过，这一轮被中断",

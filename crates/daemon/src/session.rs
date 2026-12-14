@@ -984,7 +984,9 @@ impl Session {
         for at in open {
             match &mut self.items[at].body {
                 ItemBody::Agent { done, .. } | ItemBody::Thought { done, .. } => *done = true,
-                ItemBody::Tool { status, .. } => *status = ToolStatus::Failed,
+                ItemBody::Tool { status, .. } | ItemBody::Compaction { status, .. } => {
+                    *status = ToolStatus::Failed
+                }
                 ItemBody::Permission { chosen, .. } => *chosen = Some("cancelled".to_string()),
                 ItemBody::Question { answers, .. } => *answers = Some(Vec::new()),
                 _ => {}
@@ -1202,6 +1204,10 @@ fn is_open(body: &ItemBody) -> bool {
         ItemBody::Agent { done: false, .. }
             | ItemBody::Thought { done: false, .. }
             | ItemBody::Tool {
+                status: ToolStatus::Running,
+                ..
+            }
+            | ItemBody::Compaction {
                 status: ToolStatus::Running,
                 ..
             }

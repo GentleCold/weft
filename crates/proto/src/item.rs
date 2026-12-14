@@ -146,6 +146,14 @@ pub enum ItemBody {
         /// Empty when the questions were dismissed.
         answers: Option<Vec<String>>,
     },
+    Compaction {
+        status: ToolStatus,
+        automatic: Option<bool>,
+        #[ts(type = "number | null")]
+        before: Option<u64>,
+        #[ts(type = "number | null")]
+        after: Option<u64>,
+    },
     Notice {
         level: NoticeLevel,
         text: String,
@@ -192,6 +200,15 @@ pub struct Usage {
 }
 
 impl ItemBody {
+    pub fn compaction(status: ToolStatus) -> Self {
+        Self::Compaction {
+            status,
+            automatic: None,
+            before: None,
+            after: None,
+        }
+    }
+
     /// Appends streamed text to the field `Append` targets. Returns false when
     /// the item has no such field.
     pub fn append(&mut self, more: &str) -> bool {

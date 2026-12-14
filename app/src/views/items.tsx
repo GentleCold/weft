@@ -75,6 +75,9 @@ export function ItemView(props: {
             <Questions body={body()} onAnswer={(answers) => answerQuestion(props.sessionId, props.item.id, answers)} />
           )}
         </Match>
+        <Match when={as("compaction") ?? oldCompaction(as("notice"))}>
+          {(body) => <Compaction body={body()} />}
+        </Match>
         <Match when={as("notice")}>
           {(body) => (
             <Show
@@ -93,6 +96,42 @@ export function ItemView(props: {
           )}
         </Match>
       </Switch>
+    </div>
+  );
+}
+
+function oldCompaction(notice?: Body<"notice">): Body<"compaction"> | undefined {
+  if (notice?.level !== "info") return;
+  const match = /^Context compacted(?:: (\d+) → (\d+) tokens)?$/.exec(notice.text);
+  if (!match) return;
+  return {
+    kind: "compaction", status: "done", automatic: null,
+    before: Number(match[1]) || null, after: Number(match[2]) || null,
+  };
+}
+
+function Compaction(props: { body: Body<"compaction"> }) {
+  const labels = t.item.compaction;
+  const label = () => {
+    const { status, automatic } = props.body;
+    if (status !== "done") return labels[status];
+    return automatic == null ? labels.done : automatic ? labels.auto : labels.manual;
+  };
+  const counts = () => {
+    const { before, after } = props.body;
+    if (before != null && after != null) return labels.change(before.toLocaleString(), after.toLocaleString());
+    if (before != null) return labels.before(before.toLocaleString());
+    if (after != null) return labels.after(after.toLocaleString());
+  };
+  return (
+    <div class="compact-mark" data-status={props.body.status} role="status">
+      <div>
+        <span>
+          <Show when={props.body.status === "running"} fallback={<Icon name="context" />}><BusyDots /></Show>
+          {label()}
+        </span>
+        <Show when={counts()}>{(text) => <small>{text()}</small>}</Show>
+      </div>
     </div>
   );
 }

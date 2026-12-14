@@ -3,7 +3,7 @@
 //! `control_request` messages because of `--permission-prompt-tool stdio`;
 //! so do the questions of `AskUserQuestion` and the plan of `ExitPlanMode`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -11,9 +11,7 @@ use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
-use weft_proto::{
-    Attachment, FileDiff, ItemBody, NoticeLevel, OptionStyle, ToolKind, ToolStatus, Usage,
-};
+use weft_proto::{Attachment, FileDiff, ItemBody, OptionStyle, ToolKind, ToolStatus, Usage};
 
 use super::{
     clip_output, diff, first_line, option, pictures, pipes, plan_steps, pretty, prose, questions,
@@ -47,6 +45,8 @@ struct Adapter {
     blocks: HashMap<u64, Block>,
     pending: HashMap<String, Pending>,
     usage: Usage,
+    compacting: Option<String>,
+    boundaries: HashSet<String>,
     interrupting: bool,
     requests: u64,
 }
@@ -182,6 +182,8 @@ pub async fn run(
         blocks: HashMap::new(),
         pending: HashMap::new(),
         usage: Usage::default(),
+        compacting: None,
+        boundaries: HashSet::new(),
         interrupting: false,
         requests: 0,
     };
@@ -227,6 +229,27 @@ pub async fn run(
     }
 }
 
+fn compaction_id() -> String {
+    format!("compact-{}", weft_common::new_id())
+}
+
+pub(super) fn boundary(metadata: &Value) -> ItemBody {
+    ItemBody::Compaction {
+        status: ToolStatus::Done,
+        automatic: match metadata["trigger"].as_str() {
+            Some("auto") => Some(true),
+            Some("manual") => Some(false),
+            _ => None,
+        },
+        before: metadata["pre_tokens"]
+            .as_u64()
+            .or_else(|| metadata["preTokens"].as_u64()),
+        after: metadata["post_tokens"]
+            .as_u64()
+            .or_else(|| metadata["postTokens"].as_u64()),
+    }
+}
+
 impl Adapter {
     async fn handle(&mut self, message: Value) -> anyhow::Result<()> {
         if let Some(parent) = message["parent_tool_use_id"].as_str() {
@@ -242,18 +265,26 @@ impl Adapter {
                     self.emit(AgentEvent::CliSession(id.to_string()));
                 }
             }
+            "system" if message["subtype"] == "status" && message["status"] == "compacting" => {
+                if self.compacting.is_none() {
+                    let id = compaction_id();
+                    self.compacting = Some(id.clone());
+                    self.emit(AgentEvent::Upsert {
+                        id,
+                        body: ItemBody::compaction(ToolStatus::Running),
+                    });
+                }
+            }
             "system" if message["subtype"] == "compact_boundary" => {
-                let tokens = |key: &str| message["compact_metadata"][key].as_u64().unwrap_or(0);
+                if let Some(uuid) = message["uuid"].as_str().filter(|uuid| !uuid.is_empty()) {
+                    if !self.boundaries.insert(uuid.to_owned()) {
+                        return Ok(());
+                    }
+                }
+                let id = self.compacting.take().unwrap_or_else(compaction_id);
                 self.emit(AgentEvent::Upsert {
-                    id: format!("compact-{}", message["uuid"].as_str().unwrap_or("")),
-                    body: ItemBody::Notice {
-                        level: NoticeLevel::Info,
-                        text: format!(
-                            "Context compacted: {} → {} tokens",
-                            tokens("pre_tokens"),
-                            tokens("post_tokens")
-                        ),
-                    },
+                    id,
+                    body: boundary(&message["compact_metadata"]),
                 });
             }
             "stream_event" => self.stream(&message),
@@ -314,6 +345,7 @@ impl Adapter {
                             message["subtype"].as_str().unwrap_or("failed").to_string()
                         })
                 });
+                self.compacting = None;
                 self.interrupting = false;
                 self.emit(AgentEvent::TurnEnd { error });
             }

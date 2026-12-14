@@ -149,6 +149,12 @@ the device may still hold the old outgoing message.
 - **Slash commands.** A message that is a slash command of the CLI, such as
   `/compact`, `/context` or `/usage`, is passed to it. Claude Code's output
   is shown in the session.
+- **Context compaction.** A marker stays in the conversation when the CLI
+  reports compaction. Progress and completion share one line. The marker
+  shows the trigger and token counts only when reported. An interrupted
+  compaction is not counted as complete. Claude Code and Codex report
+  boundaries; Antigravity needs a version that sends ACP compaction updates.
+  Weft does not infer a boundary from a drop in usage or an agent's prose.
 - **Rendering.** Markdown, highlighted code, math (`$..$`, `$$..$$`) and
   Mermaid diagrams.
 - **Steps.** The thoughts and tool calls of a turn show while the agent

@@ -321,14 +321,11 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
                 }
             }
             "system" if on_branch.contains(&at) && entry["subtype"] == "compact_boundary" => {
-                let tokens = |key: &str| entry["compactMetadata"][key].as_u64().unwrap_or(0);
-                let text = format!(
-                    "Context compacted: {} → {} tokens",
-                    tokens("preTokens"),
-                    tokens("postTokens")
-                );
-                let level = NoticeLevel::Info;
-                items.push(Kept::new(when, ItemBody::Notice { level, text }, None));
+                items.push(Kept::new(
+                    when,
+                    claude::boundary(&entry["compactMetadata"]),
+                    None,
+                ));
                 (last, compacted) = (None, true);
             }
             _ => {}

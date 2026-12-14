@@ -8,8 +8,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionOption, ToolKind,
-    ToolStatus, Usage,
+    CliSession, FileDiff, ItemBody, OptionStyle, PermissionOption, ToolKind, ToolStatus, Usage,
 };
 
 use super::local::{title_of, Conversation, Kept, LISTED};
@@ -188,6 +187,12 @@ pub async fn run(
                 None => return Ok(()),
                 Some(AgentCmd::Prompt { text, attachments }) => {
                     adapter.stop_pending = false;
+                    adapter.written_before = adapter.written;
+                    if text.trim() == "/compact" && attachments.is_empty() {
+                        let params = json!({ "threadId": adapter.thread });
+                        adapter.starting = Some(adapter.rpc.request("thread/compact/start", params).await?);
+                        continue;
+                    }
                     // Codex reads a picture from where it lies.
                     let mut input: Vec<Value> = attachments
                         .iter()
@@ -200,7 +205,6 @@ pub async fn run(
                     if let Some(effort) = adapter.effort {
                         params["effort"] = json!(effort);
                     }
-                    adapter.written_before = adapter.written;
                     adapter.starting = Some(adapter.rpc.request("turn/start", params).await?);
                 }
                 Some(AgentCmd::Interrupt) => {
@@ -232,7 +236,9 @@ impl Adapter {
                     self.starting = None;
                     match result {
                         Ok(result) => {
-                            self.turn = result["turn"]["id"].as_str().map(str::to_string);
+                            if let Some(turn) = result["turn"]["id"].as_str() {
+                                self.turn = Some(turn.to_string());
+                            }
                         }
                         Err(error) => self.emit(AgentEvent::TurnEnd {
                             error: Some(error_text(&error)),
@@ -586,10 +592,6 @@ pub async fn thread(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     let (text, done) = (thought.join("\n\n"), true);
                     (ItemBody::Thought { text, done }, None)
                 }
-                "contextCompaction" => {
-                    let (level, text) = (NoticeLevel::Info, "Context compacted".to_string());
-                    (ItemBody::Notice { level, text }, None)
-                }
                 _ => match item_body(item, &launch.cwd, true) {
                     Some(body) => (body, None),
                     None => continue,
@@ -627,6 +629,7 @@ pub(super) fn item_body(item: &Value, cwd: &Path, done: bool) -> Option<ItemBody
         diffs,
     };
     Some(match item["type"].as_str().unwrap_or("") {
+        "contextCompaction" => ItemBody::compaction(status),
         "agentMessage" | "plan" => ItemBody::Agent {
             text: item["text"].as_str().unwrap_or("").to_string(),
             done,
