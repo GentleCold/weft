@@ -255,7 +255,7 @@ function Git(props: { sessionId: string }): JSX.Element {
     kind: "git_status", reference: untrack(reference), limit: untrack(limit),
   }, "git"));
   useWorkingCopy(sessionId, net);
-  useFresh(sessionId, status);
+  useWorkingCopy(sessionId, status, { history: true });
   const load = (branch: string, count: number) => {
     setReference(branch);
     setLimit(count);

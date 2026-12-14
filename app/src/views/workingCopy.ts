@@ -3,7 +3,10 @@ import { createEffect, onSettled, untrack } from "solid-js";
 import type { Load } from "../lib/load";
 import { content, reachable } from "../state/sessions";
 
-export function useWorkingCopy(sessionId: string, load: Load<unknown>, active: () => boolean = () => true): void {
+export function useWorkingCopy(
+  sessionId: string, load: Load<unknown>, options: { active?: () => boolean; history?: boolean } = {},
+): void {
+  const active = options.active ?? (() => true);
   let timer: number | undefined;
   let pending = false;
   const refresh = () => {
@@ -28,6 +31,7 @@ export function useWorkingCopy(sessionId: string, load: Load<unknown>, active: (
   createEffect(() => active() && [reachable(sessionId), content.views[sessionId]?.state], (state) => {
     if (state) refresh();
   });
+  if (options.history) return;
   createEffect(() => {
     const session = content.views[sessionId];
     return active() && session?.state === "running" && session.rev;

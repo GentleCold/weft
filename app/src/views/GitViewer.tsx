@@ -18,7 +18,7 @@ export function GitViewer(props: {
   const commit = () => props.query.kind === "git_show" ? props.query.commit : undefined;
   const [tree, setTree] = createSignal(false);
   if (untrack(commit)) onSettled(diff.reload);
-  else useWorkingCopy(untrack(() => props.sessionId), diff, () => props.active);
+  else useWorkingCopy(untrack(() => props.sessionId), diff, { active: () => props.active });
   const open = (path: string, line?: number, before = false) => {
     const revision = before ? diff.data()?.parent : commit();
     if (before && !revision) return;
