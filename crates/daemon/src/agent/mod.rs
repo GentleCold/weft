@@ -161,7 +161,7 @@ pub struct Launch {
     pub effort: Option<Effort>,
     pub permission: PermissionMode,
     pub provider: Option<Provider>,
-    /// Extra environment, applied after the provider's.
+    pub data_dir: PathBuf,
     pub env: BTreeMap<String, String>,
 }
 
@@ -221,8 +221,8 @@ fn start(
     command
         .args(args)
         .current_dir(&launch.cwd)
-        .envs(provider_env.iter().cloned())
         .envs(&launch.env)
+        .envs(provider_env.iter().cloned())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

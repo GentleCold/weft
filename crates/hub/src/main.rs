@@ -2,7 +2,6 @@
 //! status. Clients and daemons each keep one connection to it, a tunnel
 //! through the relay that ends at the hub's own listener on this machine.
 
-mod models;
 mod pairing;
 mod push;
 mod server;

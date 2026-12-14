@@ -2,6 +2,7 @@
 //! they start up, how they serve and check a peer, how they open their
 //! database, how they reach the relay and how they learn of a new release.
 
+pub mod models;
 mod proxy;
 pub mod relay;
 pub mod release;

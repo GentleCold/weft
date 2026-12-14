@@ -7,8 +7,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::ChildStdin;
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use weft_proto::{
     Attachment, Choice, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode, Question,
@@ -50,18 +51,34 @@ struct Adapter {
     requests: u64,
 }
 
-/// The environment that points Claude Code at the provider.
-pub fn provider_env(launch: &Launch) -> Vec<(String, String)> {
+pub(super) fn spawn(
+    launch: &Launch,
+    mut args: Vec<String>,
+) -> anyhow::Result<(Child, Option<NamedTempFile>)> {
     let Some(provider) = &launch.provider else {
-        return Vec::new();
+        return Ok((start(launch, &args, &[])?, None));
     };
-    vec![
+    let env = [
         (
             "ANTHROPIC_BASE_URL".to_string(),
             provider.root().to_string(),
         ),
         ("ANTHROPIC_AUTH_TOKEN".to_string(), provider.api_key.clone()),
-    ]
+        ("ANTHROPIC_API_KEY".to_string(), String::new()),
+        ("CLAUDE_CODE_USE_BEDROCK".to_string(), "0".to_string()),
+        ("CLAUDE_CODE_USE_VERTEX".to_string(), "0".to_string()),
+        ("CLAUDE_CODE_USE_FOUNDRY".to_string(), "0".to_string()),
+    ];
+    let settings = tempfile::Builder::new()
+        .suffix(".json")
+        .tempfile_in(&launch.data_dir)?;
+    let values: HashMap<_, _> = env.iter().map(|(name, value)| (name, value)).collect();
+    serde_json::to_writer(settings.as_file(), &json!({"env": values}))?;
+    args.extend([
+        "--settings".to_string(),
+        settings.path().to_string_lossy().into_owned(),
+    ]);
+    Ok((start(launch, &args, &env)?, Some(settings)))
 }
 
 /// Claude Code's own directory.
@@ -154,7 +171,7 @@ pub async fn run(
         History::Back(origin) => args.extend(back_args(&origin)),
         History::Copy(origin) => args.extend(copy_args(&origin)),
     }
-    let mut child = start(&launch, &args, &provider_env(&launch))?;
+    let (mut child, _settings) = spawn(&launch, args)?;
     let (stdin, stdout) = pipes(&mut child)?;
     let mut lines = BufReader::new(stdout).lines();
     let mut adapter = Adapter {

@@ -254,6 +254,12 @@ pub enum DaemonToHub {
         os: String,
         clis: Vec<Cli>,
         version: String,
+        #[serde(default)]
+        model_lookup: bool,
+    },
+    Models {
+        request_id: String,
+        models: Option<Vec<String>>,
     },
     SessionStatus {
         id: String,
@@ -302,6 +308,9 @@ pub struct Exit {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToDaemon {
+    ListModels {
+        request_id: String,
+    },
     Welcome {
         version: String,
     },

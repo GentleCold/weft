@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use weft_proto::Cli;
 
 use super::rpc::{error_text, Incoming};
-use super::{claude, codex, start, Launch, Origin};
+use super::{claude, codex, Launch, Origin};
 
 /// A side answer is short; a CLI that takes longer than this is stuck.
 const LIMIT: Duration = Duration::from_secs(180);
@@ -52,7 +52,7 @@ async fn from_claude(launch: &Launch, from: Option<&Origin>, text: &str) -> anyh
     if let Some(origin) = from {
         args.extend(claude::copy_args(origin));
     }
-    let mut child = start(launch, &args, &claude::provider_env(launch))?;
+    let (mut child, _settings) = claude::spawn(launch, args)?;
     // Print mode reads a piped stdin to its end before it starts.
     drop(child.stdin.take());
     let output = child.wait_with_output().await?;

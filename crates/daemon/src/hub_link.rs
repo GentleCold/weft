@@ -79,6 +79,7 @@ async fn connection(
         os: std::env::consts::OS.to_string(),
         clis: identity.clis.clone(),
         version: VERSION.to_string(),
+        model_lookup: true,
     };
     wire.send(&frame(&hello)?).await?;
 
@@ -125,6 +126,17 @@ async fn connection(
                             };
                             wire.send(&report).await?;
                         }
+                    }
+                    Ok(HubToDaemon::ListModels { request_id }) => {
+                        let config = node.config();
+                        let answer = answer.clone();
+                        tokio::spawn(async move {
+                            let models = match (&config.provider, &config.via) {
+                                (Some(provider), None) => weft_common::models::list(provider).await.ok(),
+                                _ => None,
+                            };
+                            let _ = answer.send(DaemonToHub::Models { request_id, models });
+                        });
                     }
                     Ok(HubToDaemon::MakeWorktree { request_id, cwd, branch }) => {
                         // A checkout takes a while; the link keeps serving.

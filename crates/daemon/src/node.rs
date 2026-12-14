@@ -2,6 +2,7 @@
 //! what the hub says should exist.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ const NEW_SESSION_WAIT: Duration = Duration::from_secs(3);
 pub struct Node {
     shared: Shared,
     uploads: Uploads,
+    data_dir: PathBuf,
     /// See `Config::door`.
     door: String,
     pub terminals: Arc<Terminals>,
@@ -36,6 +38,7 @@ impl Node {
     pub fn new(
         store: Store,
         uploads: Uploads,
+        data_dir: PathBuf,
         door: String,
         status: mpsc::UnboundedSender<Status>,
     ) -> Self {
@@ -47,6 +50,7 @@ impl Node {
                 status,
             },
             uploads,
+            data_dir,
             door,
             terminals: Arc::default(),
             config,
@@ -75,6 +79,7 @@ impl Node {
             provider,
             via,
             door: self.door.clone(),
+            data_dir: self.data_dir.clone(),
         });
         let previous = self.config.send_replace(next.clone());
         let mut live = self.live.lock().unwrap();

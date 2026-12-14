@@ -10,6 +10,7 @@
 //! stays as it is, for the user to send or drop.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,6 +47,7 @@ pub struct Config {
     /// The address on this machine that agents are then given in the
     /// provider's place; see `via::door`.
     pub door: String,
+    pub data_dir: PathBuf,
 }
 
 /// A status report for the hub.
@@ -971,6 +973,7 @@ pub fn bot_launch(config: &Config, bot_id: &str, cwd: &str) -> Result<Launch, St
     Ok(Launch {
         cli: bot.cli,
         cwd: workspace::expand_home(cwd),
+        data_dir: config.data_dir.clone(),
         model: bot.model.clone(),
         effort: bot
             .effort
