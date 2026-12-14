@@ -332,7 +332,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
         </span>
         <Show when={bot()}>{(current) => <Avatar index={current().avatar} size={32} />}</Show>
         <div class="chat-title">
-          <Show when={renaming()} fallback={<strong>{props.session.title || t.side.untitled}</strong>}>
+          <Show when={renaming()} fallback={<strong title={props.session.title}>{props.session.title || t.side.untitled}</strong>}>
             <TitleInput title={props.session.title} onDone={rename} />
           </Show>
           <span class="chat-meta">

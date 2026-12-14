@@ -193,7 +193,7 @@
 }
 .side-trash b { margin-left: auto; }
 .trash-entry { display: grid; gap: 6px; border-bottom: 1px solid var(--soft); padding: 14px 0; overflow-wrap: anywhere; }
-.trash-entry > div { display: flex; justify-content: end; gap: 10px; }
+.trash-entry > div { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; }
 .trash-entry span { font-size: 12px; }
 .hub-error {
   position: fixed;

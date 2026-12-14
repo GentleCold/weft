@@ -6,7 +6,7 @@ import { messageCopy, withdraw } from "../state/outbox";
 import { hub, missingMessages, purge, restore, trash } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
-import { Button, Dialog } from "./ui";
+import { Button, CopyMessage, Dialog } from "./ui";
 
 export function TrashDialog(props: { onClose: () => void }): JSX.Element {
   const offline = () => hub.status !== "online";
@@ -25,7 +25,7 @@ export function TrashDialog(props: { onClose: () => void }): JSX.Element {
             <pre class="command">{text()}</pre>
             <Show when={entry().withdrawalFailed}><span class="problem">{t.chat.withdrawFailed}</span></Show>
             <div>
-              <Button onClick={() => navigator.clipboard?.writeText(text()).catch(() => {})}>{t.item.copy}</Button>
+              <CopyMessage text={text} />
               <Button kind="danger" onClick={remove}>{t.chat.unqueue}</Button>
             </div>
           </article>;

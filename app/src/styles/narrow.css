@@ -39,6 +39,7 @@
     height: 42px;
   }
   /* A phone's title bar has room for who and which branch, not for where. */
+  .chat-head > .avatar,
   .chat-dir {
     display: none;
   }
@@ -170,6 +171,13 @@
   .dialog:has(> .dialog-body > .search) {
     height: 100%;
   }
+  .chat-title { margin-inline: 3px; }
+  .composer-bar { gap: 3px; }
+  .queue li { column-gap: 3px; }
+  .queue-status { margin-right: 5px; }
+  .dialog-body > .segmented { top: -16px; }
+  .form-foot > .btn { padding-inline: 11px; }
+  .harness > .btn { padding-inline: 7px; }
   .dialog-head {
     padding-left: 14px;
   }

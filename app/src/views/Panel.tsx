@@ -367,16 +367,19 @@ function Memory(props: { sessionId: string }): JSX.Element {
     return result;
   });
   const of = (scope: MemoryFile["scope"]) => groups().get(scope) ?? [];
+  const sources = createMemo(() => (listing.data()?.files ?? []).filter((file) => file.scope !== "internal"));
+  const scopes = createMemo(() => (["index", "agent", "project", "user", "summary", "internal"] as const)
+    .filter((scope) => of(scope).length));
   return (
     <Show when={listing.data()} fallback={<Waiting load={listing} />}>
       {(memory) => (
         <>
           <section class="context-overview">
-            <header><Icon name="context" /><strong>{t.panel.context}</strong>
+            <header><span class="weave" aria-hidden="true" /><strong>{t.panel.context}</strong>
               <span class="grow" /><IconButton icon="refresh" label={t.viewer.reload}
                 onClick={() => { listing.reload(); skills.reload(); }} />
             </header>
-            <Show when={usage()?.input} fallback={<p class="muted">{t.panel.contextEmpty}</p>}>
+            <Show when={usage()?.input} fallback={<p class="context-empty muted">{t.panel.contextEmpty}</p>}>
               <p class="muted">{t.panel.contextInfo}</p>
               <div class="context-totals">
                 <div>{t.panel.usage.input}<b>{compactNumber(usage()?.input ?? 0)}</b></div>
@@ -397,43 +400,49 @@ function Memory(props: { sessionId: string }): JSX.Element {
           <Show when={of("internal").length > 0 && !of("agent").length && !of("index").length}>
             <p class="context-pending">{t.panel.memoryPending}</p>
           </Show>
-          <div class="context-sources">
-            <strong>{t.panel.memoryCount(memory().files.length - of("internal").length)}</strong>
-            <span class="grow" />
-            <code>{compactBytes(memory().files.reduce((sum, file) => sum + (file.scope === "internal" ? 0 : file.size), 0))}</code>
-          </div>
-          <p class="context-caption muted">{t.panel.memoryHint}</p>
-        <Show when={memory().files.length > 0} fallback={<p class="hint">{t.panel.noMemory}</p>}>
-          <For each={(["index", "agent", "project", "user", "summary", "internal"] as const).filter((scope) => of(scope).length > 0)}>
-            {(scope) => (
-              <details class="context-group" open={scope !== "summary" && scope !== "internal"}>
-                <summary class="panel-title context-scope" data-scope={scope}>
-                  {t.panel.memoryScopes[scope]} · {of(scope).length}
-                  <Icon name="chevron" />
-                </summary>
-                <Show when={scope === "internal"}><p class="context-caption muted">{t.panel.internalHint}</p></Show>
-                <ul class="rows">
-                  <For each={of(scope)} keyed={(file) => file.path}>
-                    {(file) => (
-                      <li>
-                        <button
-                          type="button"
-                          class="row-line"
-                          title={file().path}
-                          onClick={() => view({ kind: "file", sessionId: props.sessionId, path: file().path })}
-                        >
-                          <FileIcon path={file().path} />
-                          <PathLabel path={file().name} />
-                          <span class="muted row-note">{compactBytes(file().size)}</span>
-                        </button>
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </details>
-            )}
-          </For>
-        </Show>
+          <Show when={sources().length > 0}>
+            <div class="context-sources">
+              <strong>{t.panel.memoryCount(sources().length)}</strong>
+              <span class="grow" />
+              <code>{compactBytes(sources().reduce((sum, file) => sum + file.size, 0))}</code>
+            </div>
+            <p class="context-caption muted">{t.panel.memoryHint}</p>
+          </Show>
+          <Show when={memory().files.length > 0} fallback={
+            <section class="context-blank"><Icon name="folder" /><strong>{t.panel.noMemory}</strong>
+              <p>{t.panel.noMemoryHint}</p>
+            </section>
+          }>
+            <For each={scopes()}>
+              {(scope) => (
+                <details class="context-group" open={scope !== "summary" && scope !== "internal"}>
+                  <summary class="panel-title context-scope" data-scope={scope}>
+                    {t.panel.memoryScopes[scope]} <span>{of(scope).length}</span>
+                    <Icon name="chevron" />
+                  </summary>
+                  <Show when={scope === "internal"}><p class="context-caption muted">{t.panel.internalHint}</p></Show>
+                  <ul class="rows">
+                    <For each={of(scope)} keyed={(file) => file.path}>
+                      {(file) => (
+                        <li>
+                          <button
+                            type="button"
+                            class="row-line"
+                            title={file().path}
+                            onClick={() => view({ kind: "file", sessionId: props.sessionId, path: file().path })}
+                          >
+                            <FileIcon path={file().path} />
+                            <PathLabel path={file().name} />
+                            <span class="muted row-note">{compactBytes(file().size)}</span>
+                          </button>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </details>
+              )}
+            </For>
+          </Show>
         </>
       )}
     </Show>

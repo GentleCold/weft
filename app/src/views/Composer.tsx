@@ -28,7 +28,7 @@ import { fileOf } from "../state/files";
 import { setDialog, setZoomed, view } from "../state/ui";
 import { Markdown } from "./Markdown";
 import { Choices, type Choice, Select } from "./pick";
-import { BusyDots, Button, Dialog, Icon, IconButton } from "./ui";
+import { BusyDots, Button, CopyMessage, Dialog, Icon, IconButton } from "./ui";
 
 const SIDE = /^\/btw\s+(\S[\s\S]*)$/;
 /** A message that is so far one word after a slash: a command being typed. */
@@ -168,6 +168,9 @@ export function Composer(props: {
   const cli = untrack(() => props.cli);
   const text = () => content.views[sessionId]?.draft ?? "";
   const waiting = () => filesIn(sessionId, text()).some((file) => !file.attachment);
+  const blocked = () => props.session.needs_access || !!content.views[sessionId]?.conflict;
+  const disabled = () => blocked() || waiting() || !text().trim();
+  const queueing = () => props.busy && !SIDE.test(text().trim());
   const [unsent, setUnsent] = createSignal(false);
   const [tight, setTight] = createSignal(false);
   /** The messages that have not reached the machine and have waited a while. */
@@ -225,7 +228,7 @@ export function Composer(props: {
     editor?.focus();
   };
   const send = (insert = false) => {
-    if (props.session.needs_access || content.views[sessionId]?.conflict) return;
+    if (blocked()) return;
     const message = (editor?.text() ?? "").trim();
     const side = SIDE.exec(message);
     const files = orderedFiles(sessionId, message, content.views[sessionId]?.draftFiles ?? []);
@@ -302,7 +305,7 @@ export function Composer(props: {
   return (
     <div class="composer">
       <Show when={content.views[sessionId]?.conflict}>
-        {(other) => <section class="side-note">
+        {(other) => <section class="side-note draft-conflict" role="alert">
           <strong>{t.chat.draftConflict}</strong>
           <pre class="command">{messageCopy(other()) || t.chat.emptyDraft}</pre>
           <footer class="form-foot">
@@ -339,22 +342,23 @@ export function Composer(props: {
                 <span class={sent().failed ? "problem" : "muted"}>{sent().failed ? t.chat.failed : t.chat.outgoing}</span>
                 <span class="queue-text">{preview(sent())}</span>
                 <Show when={sent().failed}>
-                  <IconButton icon="copy" label={t.item.copy}
-                    onClick={() => navigator.clipboard?.writeText(messageCopy(sent())).catch(() => {})} />
+                  <CopyMessage compact text={() => messageCopy(sent())} />
                   <Show when={!props.session.needs_access}>
                     <IconButton icon="refresh" label={sent().interrupt_turn ? t.chat.retryNormal : t.attach.retry}
                       onClick={() => resend(sessionId, sent().key)} />
                   </Show>
                 </Show>
-                <Show when={sent().withdrawalFailed}><span class="problem">{t.chat.withdrawFailed}</span></Show>
                 <IconButton icon="close" label={t.chat.unqueue} onClick={() => withdraw(sent().key)} />
+                <Show when={sent().withdrawalFailed}>
+                  <span role="alert" class="problem queue-warning">{t.chat.withdrawFailed}</span>
+                </Show>
               </li>
             )}
           </For>
           <For each={props.queue}>
             {(queued) => (
-              <li>
-                <span class="muted">{t.chat.queued}</span>
+              <li class="queued">
+                <span class="queue-status">{props.busy ? t.chat.queued : t.chat.paused}</span>
                 <span class="queue-text">
                   {preview(queued)}
                 </span>
@@ -366,10 +370,12 @@ export function Composer(props: {
                 </Show>
                 <IconButton icon="edit" label={t.chat.editQueued}
                   onClick={() => setDialog({ kind: "queue", sessionId, entry: snapshot(queued) })} />
-                <IconButton icon="up" label={props.busy ? t.chat.sendNext : t.chat.sendNow}
-                  onClick={() => sendNext(sessionId, queued.id)} />
+                <Show when={!props.busy || props.queue[0]?.id !== queued.id}>
+                  <IconButton icon={props.busy ? "up" : "send"} label={props.busy ? t.chat.sendNext : t.chat.sendNow}
+                    onClick={() => sendNext(sessionId, queued.id)} />
+                </Show>
                 <Show when={props.busy}>
-                  <button class="insert-next" title={t.chat.interruptAndSend} aria-label={t.chat.interruptAndSend}
+                  <button type="button" class="insert-next" title={t.chat.interruptAndSend} aria-label={t.chat.interruptAndSend}
                     onClick={() => interrupt(sessionId, queued.id)}>{t.chat.insert}</button>
                 </Show>
                 <IconButton icon="close" label={t.chat.unqueue} onClick={() => unqueue(sessionId, queued.id)} />
@@ -393,9 +399,9 @@ export function Composer(props: {
             <span class="delivery" role="status"><BusyDots /><Show when={!tight()}>{t.chat.sending}</Show></span>
           </Show>
           <Show when={props.busy}>
-            <Show when={text().trim() && !SIDE.test(text().trim())}>
+            <Show when={text().trim() && queueing()}>
               <button type="button" class="insert-next" title={t.chat.interruptAndSend}
-                aria-label={t.chat.interruptAndSend} disabled={waiting()} onClick={() => send(true)}>
+                aria-label={t.chat.interruptAndSend} disabled={disabled()} onClick={() => send(true)}>
                 {tight() ? t.chat.insert : t.chat.interruptAndSend}
               </button>
             </Show>
@@ -411,13 +417,13 @@ export function Composer(props: {
           </Show>
           <button
             type="button"
-            class="send"
-            title={props.busy ? t.chat.queue : t.chat.send}
-            aria-label={props.busy ? t.chat.queue : t.chat.send}
-            disabled={props.session.needs_access || waiting() || !text().trim()}
+            class={{ send: true, enqueue: queueing() }}
+            title={queueing() ? t.chat.queue : t.chat.send}
+            aria-label={queueing() ? t.chat.queue : t.chat.send}
+            disabled={disabled()}
             onClick={() => send()}
           >
-            <Icon name="send" />
+            <Show when={queueing()} fallback={<Icon name="send" />}>{t.chat.queued}</Show>
           </button>
         </div>
         <input

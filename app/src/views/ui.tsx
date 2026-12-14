@@ -1,6 +1,6 @@
 // Building blocks every screen shares.
 
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { pieces } from "../lib/find";
@@ -107,6 +107,38 @@ export function IconButton(props: {
     >
       <Icon name={props.icon} />
     </button>
+  );
+}
+
+export function CopyMessage(props: { text: () => string; compact?: boolean }): JSX.Element {
+  const [copied, setCopied] = createSignal(false);
+  const [manual, setManual] = createSignal(false);
+  let timer: number | undefined;
+  onCleanup(() => window.clearTimeout(timer));
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(props.text());
+      setManual(false);
+      setCopied(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+      setManual(true);
+    }
+  };
+  const label = () => copied() ? t.join.copied : t.item.copy;
+  return (
+    <>
+      <Show when={props.compact} fallback={<Button onClick={copy}>{label()}</Button>}>
+        <IconButton icon={copied() ? "check" : "copy"} label={label()} onClick={copy} />
+      </Show>
+      <Show when={manual()}>
+        <label class="manual-copy">{t.chat.manualCopy}
+          <textarea readonly value={props.text()} onFocus={(event) => event.currentTarget.select()} />
+        </label>
+      </Show>
+    </>
   );
 }
 
@@ -277,19 +309,41 @@ export function Dialog(props: {
   /** For a short question: stays a small box on a phone too. */
   compact?: boolean;
 }): JSX.Element {
+  const opener = document.activeElement;
   let scrim!: HTMLDivElement;
+  let dialog!: HTMLElement;
   onSettled(() => {
-    // Of several open dialogs, Escape closes the one on top.
+    const top = () => scrim === [...document.querySelectorAll(".scrim")].at(-1);
+    if (top() && !scrim.contains(document.activeElement)) dialog.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && scrim === [...document.querySelectorAll(".scrim")].at(-1)) props.onClose();
+      if (event.defaultPrevented || !["Tab", "Escape"].includes(event.key) || !top()) return;
+      if (event.key === "Escape") return props.onClose();
+      const targets = [...scrim.querySelectorAll<HTMLElement>(
+        'button, input, textarea, a[href], [tabindex], [contenteditable="true"]',
+      )].filter((node) => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
+      const first = targets[0];
+      const last = targets.at(-1);
+      const active = document.activeElement;
+      if (!targets.some((node) => node === active) || active === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (opener instanceof HTMLElement && opener.isConnected &&
+          (document.activeElement === document.body || scrim.contains(document.activeElement))) {
+        opener.focus({ preventScroll: true });
+      }
+    };
   });
   return (
     <div class="scrim" ref={scrim} onClick={(event) => event.target === event.currentTarget && props.onClose()}>
       <section
         class={{ dialog: true, compact: !!props.compact }}
+        ref={dialog}
+        tabindex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={props.title}

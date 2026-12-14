@@ -264,28 +264,63 @@
 
 .tree-nav { position: sticky; top: 0; z-index: 1; background: var(--paper); }
 .tree-nav code { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.context-overview { margin: 14px; padding: 10px 14px; background: var(--paper); border: var(--line); }
+.context-overview {
+  margin: 12px 14px 18px;
+  padding: 10px 14px 0;
+  border: 1px solid var(--soft);
+  background: var(--threads) top / 100% 3px no-repeat, var(--paper);
+}
 .context-overview header, .context-link, .context-sources, .context-scope {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .context-overview header { font-size: 16px; }
-.context-overview .muted, .context-caption { font-size: 12px; }
+.context-overview .muted, .context-caption { font-size: 13px; }
+.context-empty { margin: 6px 0 14px; }
+.context-blank { margin: 30px auto; padding-inline: 22px; text-align: center; max-width: 340px; }
+.context-blank .icon { width: 34px; height: 34px; fill: var(--yellow-soft); }
+.context-blank strong { display: block; font-size: 15px; margin: 4px 0; }
+.context-blank p { color: var(--muted); font-size: 13px; }
 .context-totals { display: grid; grid-template-columns: repeat(3, 1fr); margin-block: 12px; font-size: 12px; }
 .context-totals b { display: block; font: 600 19px/1.5 var(--mono); }
 .context-meter { height: 8px; background: var(--stone); margin-bottom: 12px; }
-.context-meter i { display: block; height: 100%; background: #4b8c74; }
-.context-link { width: 100%; padding: 8px 0 0; border: 0; border-top: 1px solid var(--soft); background: none; }
+.context-meter i { display: block; height: 100%; background: var(--green-t); }
+.context-link {
+  width: calc(100% + 28px);
+  margin-inline: -14px;
+  padding: 12px 14px;
+  border: 0;
+  border-top: 1px solid var(--soft);
+  background: none;
+  font-weight: 600;
+}
 .context-link .icon { margin-left: auto; }
 .context-sources { padding: 4px 14px; font-size: 14px; }
-.context-caption { padding-inline: 14px; }
-.context-group summary { cursor: pointer; list-style: none; }
+.context-caption { padding-inline: 14px; margin-bottom: 12px; }
+.context-group { border-top: 1px solid var(--soft); }
+.context-group summary {
+  padding: 10px 14px;
+  margin: 0;
+  min-height: 42px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  color: var(--ink);
+}
+.context-group summary span { color: var(--muted); font: 500 12px var(--mono); }
+.context-group .rows { padding-bottom: 8px; }
+.context-group .row-line { padding-inline: 16px; }
+@media (hover: hover) {
+  .context-link:hover, .context-group summary:hover { background: var(--hl-soft); }
+}
 .context-group summary::-webkit-details-marker { display: none; }
 .context-group summary svg { margin-left: auto; width: 15px; }
 .context-group[open] summary svg { transform: rotate(90deg); }
 .context-pending { margin: 10px 14px; padding: 10px; background: var(--hl); font-size: 13px; }
-.context-scope[data-scope="internal"]::before { background: currentColor; }
+.context-scope[data-scope="internal"]::before { background: var(--soft); }
+.context-scope[data-scope="summary"]::before { background: var(--sky); }
+.context-scope[data-scope="user"]::before { background: var(--pink); }
 .context-scope::before { content: ""; width: 9px; height: 9px; background: var(--violet); }
 .context-scope[data-scope="project"]::before { background: var(--hl); }
 .context-scope[data-scope="agent"]::before { background: var(--green); }

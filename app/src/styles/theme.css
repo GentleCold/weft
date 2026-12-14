@@ -165,12 +165,12 @@ textarea {
 
 /* ------------------------------------------------------------ buttons */
 .btn {
-  --lift: 3px;
+  --lift: 2px;
   padding: 6px 16px;
   border: var(--line);
   background: var(--paper);
   color: var(--ink);
-  font-weight: 700;
+  font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
   box-shadow: var(--lift) var(--lift) 0 var(--ink);
@@ -182,8 +182,8 @@ textarea {
   }
 }
 .btn:not(:disabled):active {
-  transform: translate(2px, 2px);
-  box-shadow: 1px 1px 0 var(--ink);
+  transform: translate(1px, 1px);
+  box-shadow: none;
 }
 .btn-primary,
 .btn[data-style="allow"] {
@@ -192,6 +192,23 @@ textarea {
 .btn-danger,
 .btn[data-style="deny"] {
   background: var(--red-soft);
+}
+.btn:disabled { box-shadow: none; }
+.btn-plain, .form-foot:has(.btn-primary) .btn-danger {
+  border-color: var(--soft);
+  box-shadow: none;
+  background: var(--paper);
+}
+.form-foot:has(.btn-primary) .btn-danger { color: var(--red-t); border-color: transparent; }
+.form-foot > .btn-plain { border-color: transparent; }
+@media (hover: hover) {
+  .btn-plain:not(:disabled):hover, .form-foot:has(.btn-primary) .btn-danger:not(:disabled):hover {
+    transform: none;
+    box-shadow: none;
+    border-color: var(--soft);
+    background: var(--tint);
+  }
+  .form-foot:has(.btn-primary) .btn-danger:not(:disabled):hover { background: var(--red-soft); }
 }
 .icon-btn {
   display: inline-grid;
@@ -204,8 +221,8 @@ textarea {
   flex: none;
 }
 @media (hover: hover) {
-  .icon-btn:hover {
-    border-color: var(--ink);
+  .icon-btn:not(:disabled):hover {
+    border-color: transparent;
     background: var(--hl-soft);
   }
 }
@@ -421,7 +438,9 @@ textarea {
   background: var(--pink);
 }
 .chip-branch {
-  background: var(--green);
+  border-color: transparent;
+  background: var(--green-soft);
+  color: oklch(37% 0.07 154);
   font-family: var(--mono);
   font-weight: 600;
 }
@@ -584,6 +603,23 @@ textarea {
   background: var(--paper);
   font-weight: 600;
 }
+.dialog-body > .segmented {
+  position: sticky;
+  top: -20px;
+  z-index: 2;
+  border: 0;
+  background: var(--paper);
+  box-shadow: 0 -20px var(--paper);
+}
+.dialog-body > .segmented button {
+  border: 0;
+  border-bottom: 2px solid var(--soft);
+  padding: 10px 3px;
+  font-size: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dialog-body > .segmented button.on { background: var(--paper); color: var(--ink); border-color: var(--ink); }
 .segmented button:last-child {
   border-right: 0;
 }
@@ -596,6 +632,15 @@ textarea {
   }
 }
 
+.manual-copy {
+  flex: 0 0 100%;
+  order: 1;
+  font-size: 13px;
+  padding: 4px 0;
+  color: var(--muted);
+}
+.manual-copy textarea { display: block; margin-top: 4px; color: var(--ink); }
+.dialog:focus { outline: none; }
 .scrim {
   position: fixed;
   inset: 0;
@@ -615,7 +660,6 @@ textarea {
   max-height: 100%;
   border: var(--line);
   background: var(--paper);
-  box-shadow: 6px 6px 0 var(--ink);
 }
 .dialog.compact {
   width: min(420px, 100%);
@@ -625,8 +669,9 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 8px 8px 20px;
-  border-bottom: var(--line);
+  padding: 9px 10px 9px 20px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--soft);
   flex: none;
 }
 .dialog-head > h2 {
