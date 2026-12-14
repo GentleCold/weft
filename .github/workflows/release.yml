@@ -237,10 +237,10 @@ jobs:
           npx tauri ios build --ci --target aarch64 --no-sign --archive-only
       - name: Package and verify the unsigned IPA
         run: |
-          bundle=$(find app/src-tauri/gen/apple target -type d -path '*.xcarchive/Products/Applications/*.app' -print -quit)
+          bundle=$(find app/src-tauri/gen/apple/build -type d -path '*.xcarchive/Products/Applications/*.app' -print -quit)
           test -n "$bundle"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")
-          lipo -verify_arch arm64 "$bundle/$executable"
+          lipo "$bundle/$executable" -verify_arch arm64
           /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$bundle/Info.plist"
           mkdir Payload
           ditto "$bundle" "Payload/$(basename "$bundle")"
