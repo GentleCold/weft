@@ -5,6 +5,7 @@ import type { JSX } from "@solidjs/web";
 
 import { parseDiff } from "../lib/diff";
 import type { FileDiff } from "../proto";
+import { t } from "../strings";
 
 const MARKS = { add: "+", del: "−", same: "", hunk: "" } as const;
 
@@ -18,8 +19,11 @@ export function Delta(props: { added: number; removed: number }): JSX.Element {
   );
 }
 
-export function Diff(props: { diff: FileDiff; onOpen?: () => void }): JSX.Element {
+export function Diff(props: { diff: FileDiff; onOpen?: () => void; onLine?: (line: number, before: boolean) => void }): JSX.Element {
   const parsed = createMemo(() => parseDiff(props.diff.patch));
+  const number = (line: number | undefined, before: boolean) => line && props.onLine
+    ? <button type="button" class="diff-no" title={t.git.toSource} onClick={() => props.onLine?.(line, before)}>{line}</button>
+    : <span class="diff-no">{line}</span>;
   return (
     <figure class="diff">
       <figcaption>
@@ -34,8 +38,8 @@ export function Diff(props: { diff: FileDiff; onOpen?: () => void }): JSX.Elemen
         <For each={parsed().lines} fallback={<p class="diff-empty">{props.diff.patch || "∅"}</p>}>
           {(line) => (
             <div class="diff-line" data-line={line.kind}>
-              <span class="diff-no">{line.before}</span>
-              <span class="diff-no">{line.after}</span>
+              {number(line.before, true)}
+              {number(line.after, false)}
               <span class="diff-mark">{MARKS[line.kind]}</span>
               <span class="diff-text">{line.kind === "hunk" ? line.text || "⋯" : line.text || " "}</span>
             </div>

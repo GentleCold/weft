@@ -5,13 +5,14 @@
 import { createMemo, createSignal, createEffect, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { compactBytes } from "../lib/format";
+import { compactBytes, escapeHtml } from "../lib/format";
 import { createLoad } from "../lib/load";
 import { fileProse, highlightCode } from "../lib/markdown";
 import { fileType } from "../lib/filetypes";
 import { byId } from "../lib/list";
 import { baseName, extension } from "../lib/paths";
-import type { FileDiff } from "../proto";
+import { classify, symbolAt } from "../lib/symbols";
+import type { FileDiff, LineHit } from "../proto";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
 import { hub } from "../state/hub";
 import { content, query } from "../state/sessions";
@@ -26,11 +27,13 @@ import {
   resizeDock,
   setZoomed,
   showView,
+  view,
   viewing,
   type Viewing,
 } from "../state/ui";
 import { t } from "../strings";
 import { Diff } from "./Diff";
+import { GitViewer } from "./GitViewer";
 import { Markdown } from "./Markdown";
 import { TerminalView } from "./Terminal";
 import { FileIcon } from "./fileicon";
@@ -38,10 +41,14 @@ import { DragLine, Icon, IconButton } from "./ui";
 
 /** Text beyond this is not shown; the file can still be downloaded. */
 const TEXT_LIMIT = 400_000;
+const COLOUR_LIMIT = 100_000;
 
 /** What a tab is called, and what it says when pointed at. */
 function nameOf(one: Viewing): { name: string; full: string } {
-  if (one.kind === "file") return { name: one.name ?? baseName(one.path), full: one.path };
+  if (one.kind === "file") {
+    const revision = one.commit ? ` · ${one.commit.slice(0, 8)}` : "";
+    return { name: (one.name ?? baseName(one.path)) + revision, full: one.path + revision };
+  }
   if (one.kind === "terminal") {
     const machine = byId(hub.machines, one.machineId)?.name ?? "";
     const at = content.terminals[one.machineId]?.findIndex((entry) => entry.id === one.termId) ?? -1;
@@ -146,19 +153,21 @@ export function Viewer(): JSX.Element {
             <Switch>
               <Match when={one.kind === "file" && one} keyed>
                 {(file) => (
-                  <FileView
+                  <Show when={file.commit} fallback={<FileView
                     sessionId={file.sessionId}
                     path={file.path}
                     name={file.name ?? baseName(file.path)}
                     line={file.line}
-                  />
+                  />}>
+                    {(commit) => <HistoricalFile sessionId={file.sessionId} path={file.path} commit={commit()} line={file.line} />}
+                  </Show>
                 )}
               </Match>
               <Match when={one.kind === "diff" && one} keyed>
                 {(diff) => <DiffList diffs={diff.diffs} />}
               </Match>
               <Match when={one.kind === "git" && one} keyed>
-                {(git) => <GitDiffs sessionId={git.sessionId} query={git.query} />}
+                {(git) => <GitViewer sessionId={git.sessionId} query={git.query} pan={pan} />}
               </Match>
               <Match when={one.kind === "terminal" && one} keyed>
                 {(terminal) => (
@@ -179,7 +188,7 @@ export function Viewer(): JSX.Element {
 function pan(event: PointerEvent): void {
   if (event.pointerType !== "mouse" || event.button !== 0 || event.shiftKey) return;
   const target = event.target as Element;
-  if (target.closest("a, button, input, img, summary")) return;
+  if (target.closest("a, button, input, img, summary, .viewer-code code")) return;
   const room = event.currentTarget as HTMLElement;
   const across = target.closest<HTMLElement>(".diff-lines, .viewer-prose pre") ?? room;
   if (room.scrollHeight <= room.clientHeight && across.scrollWidth <= across.clientWidth) return;
@@ -211,12 +220,19 @@ function DiffList(props: { diffs: FileDiff[] }): JSX.Element {
   );
 }
 
-function GitDiffs(props: { sessionId: string; query: Extract<Viewing, { kind: "git" }>["query"] }): JSX.Element {
-  const diffs = createLoad(() => query(props.sessionId, props.query, "diff").then((reply) => reply.diffs));
-  onSettled(diffs.reload);
+function HistoricalFile(props: { sessionId: string; path: string; commit: string; line?: number }): JSX.Element {
+  const source = createLoad(() => query(props.sessionId, { kind: "git_blob", path: props.path, commit: props.commit }, "source"));
+  onSettled(source.reload);
   return (
-    <Show when={diffs.data()} fallback={<p class="hint">{diffs.problem() || t.chat.loading}</p>}>
-      {(loaded) => <DiffList diffs={loaded()} />}
+    <Show when={source.data()} fallback={<p class="hint">{source.problem() || t.chat.loading}</p>}>
+      {(loaded) => (
+        <>
+          <header class="viewer-bar"><Icon name="branch" /><code>{props.commit.slice(0, 8)} · {props.path}</code></header>
+          <div class="dock-scroll viewer-file" data-kind="text">
+            <Listing {...props} text={loaded().text} />
+          </div>
+        </>
+      )}
     </Show>
   );
 }
@@ -276,6 +292,113 @@ function FileView(props: { sessionId: string; path: string; name: string; line?:
   );
 }
 
+function Listing(props: { text: string; path: string; sessionId: string; line?: number; commit?: string }): JSX.Element {
+  const [term, setTerm] = createSignal("");
+  const [mark, setMark] = createSignal<number>();
+  const [hits, setHits] = createSignal<ReturnType<typeof classify>>();
+  const [message, setMessage] = createSignal("");
+  let request = 0;
+  const clear = () => { request++; setHits(undefined); setMessage(""); setTerm(""); };
+  const jump = (hit: LineHit) => {
+    clear();
+    if (hit.path === props.path) setMark(hit.line);
+    else view({ kind: "file", sessionId: props.sessionId, path: hit.path, line: hit.line, commit: props.commit });
+  };
+  const search = async (name: string) => {
+    const run = ++request;
+    setTerm(name);
+    if (/^\d+$/.test(name)) {
+      setMark(Math.max(1, Math.min(Number(name), lineCount())));
+      clear();
+      return;
+    }
+    if (!/^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(name)) return;
+    const local: LineHit[] = [];
+    for (const [index, text] of props.text.split("\n").entries()) {
+      if (text.includes(name)) local.push({ path: props.path, text: text.trim(), line: index + 1 });
+      if (local.length === 200) break;
+    }
+    setHits(classify(name, local));
+    setMessage(t.git.searching);
+    try {
+      const reply = await query(props.sessionId, { kind: "symbols", name, commit: props.commit ?? null }, "lines");
+      if (run !== request) return;
+      const result = classify(name, [...local, ...reply.lines.filter((hit) => hit.path !== props.path)]);
+      setHits(result);
+      const any = result.definitions.length || result.references.length;
+      setMessage(reply.more ? t.git.partial : any ? "" : t.git.none);
+    } catch (error) {
+      if (run === request) setMessage((error as Error).message);
+    }
+  };
+  const results = (title: string, entries: LineHit[]) => (
+    <Show when={entries.length}>
+      <strong>{title} · {entries.length}</strong>
+      <For each={entries}>{(hit) => (
+        <button type="button" title={hit.path} onClick={() => jump(hit)}>
+          <small>{baseName(hit.path)}:{hit.line}</small><code>{hit.text}</code>
+        </button>
+      )}</For>
+    </Show>
+  );
+  const code = createMemo(() =>
+    props.text.length > COLOUR_LIMIT
+      ? escapeHtml(props.text)
+      : highlightCode(props.text, fileType(props.path).language),
+  );
+  const lineCount = createMemo(() => {
+    const count = props.text.split("\n").length - (props.text.endsWith("\n") ? 1 : 0);
+    return Math.max(count, 1);
+  });
+  const numbers = createMemo(() => Array.from({ length: lineCount() }, (_, at) => at + 1).join("\n"));
+  let listing!: HTMLDivElement;
+  createEffect(
+    () => (props.text ? (mark() ?? props.line ?? 0) : 0),
+    (line) => {
+      if (!line) return;
+      const frame = requestAnimationFrame(() => {
+        const mark = listing.querySelector<HTMLElement>(".viewer-mark");
+        const room = listing.closest<HTMLElement>(".dock-scroll");
+        if (!mark || !room) return;
+        room.scrollTop += mark.getBoundingClientRect().top - room.getBoundingClientRect().top - room.clientHeight * 0.3;
+      });
+      return () => cancelAnimationFrame(frame);
+    },
+  );
+  return (
+    <>
+    <div class="code-nav">
+      <form onSubmit={(event) => { event.preventDefault(); void search(term().trim()); }}>
+        <input placeholder={t.git.locate} aria-label={t.git.locate} value={term()} maxlength={160}
+          onInput={(event) => { clear(); setTerm(event.currentTarget.value); }} />
+        <button type="submit">{t.git.go}</button>
+        <span class="muted">{t.git.hint}</span>
+        <Show when={hits()}><IconButton icon="close" label={t.common.close} onClick={clear} /></Show>
+      </form>
+      <Show when={hits()}>{(found) => (
+        <div class="code-hits">
+          {results(t.git.definitions, found().definitions)}
+          {results(t.git.references, found().references)}
+          <Show when={message()}><p class="hint">{message()}</p></Show>
+        </div>
+      )}</Show>
+    </div>
+    <div class="viewer-code" ref={listing}>
+      <pre class="viewer-gutter" aria-hidden="true">
+        {numbers()}
+      </pre>
+      <pre>
+        <code innerHTML={code()} onClick={(event) => {
+          const name = symbolAt(event);
+          if (name) void search(name);
+        }} />
+      </pre>
+      <Show when={mark() ?? props.line}>{(line) => <div class="viewer-mark" style={{ "--line": line() }} />}</Show>
+    </div>
+    </>
+  );
+}
+
 function FileBody(props: { file: LoadedFile; sessionId: string; line?: number }): JSX.Element {
   const kind = createMemo(() => {
     const { mime, blob } = props.file;
@@ -293,28 +416,6 @@ function FileBody(props: { file: LoadedFile; sessionId: string; line?: number })
         .text()
         .then(setText)
         .catch(() => {});
-    },
-  );
-  const code = createMemo(() => highlightCode(text(), fileType(props.file.path).language));
-  // The numbers of the lines, one a line: a last line that is empty has none.
-  const numbers = createMemo(() => {
-    const count = text().split("\n").length - (text().endsWith("\n") ? 1 : 0);
-    return Array.from({ length: Math.max(count, 1) }, (_, at) => at + 1).join("\n");
-  });
-  // The line that was asked for: marked, and brought into the upper part of
-  // the viewer once the text is there. A file shown as prose has no lines.
-  let listing: HTMLDivElement | undefined;
-  createEffect(
-    () => (props.line && kind() === "text" && text() ? props.line : 0),
-    (line) => {
-      if (!line) return;
-      const frame = requestAnimationFrame(() => {
-        const mark = listing?.querySelector<HTMLElement>(".viewer-mark");
-        const room = listing?.closest<HTMLElement>(".dock-scroll");
-        if (!mark || !room) return;
-        room.scrollTop += mark.getBoundingClientRect().top - room.getBoundingClientRect().top - room.clientHeight * 0.3;
-      });
-      return () => cancelAnimationFrame(frame);
     },
   );
   return (
@@ -337,15 +438,7 @@ function FileBody(props: { file: LoadedFile; sessionId: string; line?: number })
           </div>
         </Match>
         <Match when={kind() === "text"}>
-          <div class="viewer-code" ref={listing}>
-            <pre class="viewer-gutter" aria-hidden="true">
-              {numbers()}
-            </pre>
-            <pre>
-              <code innerHTML={code()} />
-            </pre>
-            <Show when={props.line}>{(line) => <div class="viewer-mark" style={{ "--line": line() }} />}</Show>
-          </div>
+          <Listing text={text()} sessionId={props.sessionId} path={props.file.path} line={props.line} />
           <Show when={props.file.size > TEXT_LIMIT}>
             <p class="hint">{t.viewer.cut}</p>
           </Show>
