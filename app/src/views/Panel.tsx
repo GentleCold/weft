@@ -128,7 +128,7 @@ function Changes(props: { sessionId: string }): JSX.Element {
           <div aria-busy={net.busy() ? "true" : "false"}>
             <div class="panel-line change-summary">
               <code title={result().head ?? undefined}>{result().head ? "HEAD" : t.panel.emptyTree}</code>
-              <span>{t.panel.changed(result().files?.length ?? 0)}</span>
+              <span>{result().truncated ? t.panel.truncated : t.panel.changed(result().files?.length ?? 0)}</span>
             </div>
             <ul class="changes">
               <For each={result().files ?? []} keyed={(file) => file.path}>
@@ -147,7 +147,6 @@ function Changes(props: { sessionId: string }): JSX.Element {
                 )}
               </For>
             </ul>
-            <Show when={result().truncated}><p class="hint">{t.panel.truncated}</p></Show>
           </div>
         )}</Match>
       </Switch>

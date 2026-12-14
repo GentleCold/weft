@@ -306,14 +306,14 @@ impl Node {
         let result = match query {
             Query::ReadFile { path } => workspace::read_file(cwd, &path).await,
             Query::ListDir { path } => workspace::list_dir(cwd, &path).await,
-            Query::NetChanges => workspace::net_changes(cwd).await,
+            Query::NetChanges => workspace::net_changes(cwd, &self.data_dir).await,
             Query::GitStatus { reference, limit } => {
                 workspace::git_status(cwd, reference.as_deref(), limit).await
             }
             Query::GitTree { commit, path } => workspace::git_tree(cwd, &commit, &path).await,
             Query::GitBlob { commit, path } => workspace::git_blob(cwd, &commit, &path).await,
             Query::Symbols { name, commit } => search::symbols(cwd, &name, commit.as_deref()).await,
-            Query::GitDiff { path } => workspace::git_diff(cwd, &path).await,
+            Query::GitDiff { path } => workspace::git_diff(cwd, &self.data_dir, &path).await,
             Query::GitShow { commit } => workspace::git_show(cwd, &commit).await,
             Query::Extensions => agent::extensions(&launch).await,
             Query::Memory => agent::memory(&launch).await,

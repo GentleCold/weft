@@ -4,7 +4,7 @@
 //! agent can already read these files through it, so nothing here widens
 //! what a paired device may do.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -100,7 +100,57 @@ async fn diff_base(cwd: &Path) -> Result<(Option<String>, String), String> {
     Ok((None, empty.trim().into()))
 }
 
-pub async fn net_changes(cwd: &Path) -> Result<Reply, String> {
+async fn untracked(cwd: &Path, path: &str) -> Result<String, String> {
+    git(
+        cwd,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+            "--",
+            path,
+        ],
+        GIT_LIMIT,
+    )
+    .await
+}
+
+async fn diff_from_head(
+    cwd: &Path,
+    data: &Path,
+    base: &str,
+    args: &[&str],
+) -> Result<String, String> {
+    let scratch = tempfile::tempdir_in(data).map_err(|error| problem(data, error))?;
+    let index = scratch.path().join("index");
+    git_with_index(
+        cwd,
+        &["read-tree", "--no-sparse-checkout", base],
+        GIT_LIMIT,
+        Some(&index),
+    )
+    .await?;
+    git_with_index(cwd, args, GIT_LIMIT, Some(&index)).await
+}
+
+fn numstat(stats: &str) -> impl Iterator<Item = NetChange> + '_ {
+    stats.split_terminator('\0').filter_map(|record| {
+        let mut values = record.splitn(3, '\t');
+        let added = values.next()?.parse().ok();
+        let removed = values.next()?.parse().ok();
+        Some(NetChange {
+            path: values.next()?.into(),
+            untracked: false,
+            added,
+            removed,
+        })
+    })
+}
+
+pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
     let (head, base) = match diff_base(cwd).await {
         Err(reason)
             if reason
@@ -127,49 +177,49 @@ pub async fn net_changes(cwd: &Path) -> Result<Reply, String> {
         "--",
         ".",
     ];
-    let (stats, others) = tokio::try_join!(
-        git(cwd, &args, GIT_LIMIT),
-        git(
-            cwd,
-            &[
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "--full-name",
-                "-z",
-                "--",
-                "."
-            ],
-            GIT_LIMIT
-        ),
-    )?;
-    let tracked = stats.split_terminator('\0').filter_map(|record| {
-        let mut values = record.splitn(3, '\t');
-        let added = values.next()?.parse().ok();
-        let removed = values.next()?.parse().ok();
-        Some(NetChange {
-            path: values.next()?.into(),
-            untracked: false,
-            added,
-            removed,
-        })
-    });
-    let new = others.split_terminator('\0').map(|path| NetChange {
-        path: path.into(),
-        untracked: true,
-        added: None,
-        removed: None,
-    });
-    let mut files = BTreeMap::new();
-    for file in tracked.chain(new) {
-        files.entry(file.path.clone()).or_insert(file);
-        if files.len() > DIR_LIMIT {
-            break;
+    let (stats, others) = tokio::try_join!(git(cwd, &args, GIT_LIMIT), untracked(cwd, "."))?;
+    let mut files: BTreeMap<_, _> = numstat(&stats)
+        .take(DIR_LIMIT + 1)
+        .map(|file| (file.path.clone(), file))
+        .collect();
+    let more_tracked = files.len() > DIR_LIMIT;
+    let mut truncated = more_tracked;
+    let mut replaced = BTreeSet::new();
+    for path in others.split_terminator('\0') {
+        if files.remove(path).is_some() {
+            replaced.insert(path);
+        } else if more_tracked || files.len() >= DIR_LIMIT {
+            truncated = true;
+        } else {
+            files.insert(
+                path.to_string(),
+                NetChange {
+                    path: path.into(),
+                    untracked: true,
+                    added: None,
+                    removed: None,
+                },
+            );
+        }
+    }
+    if !replaced.is_empty() {
+        let mut selected = args.to_vec();
+        let paths: Vec<_> = replaced
+            .iter()
+            .map(|path| format!(":(top,literal){path}"))
+            .collect();
+        if paths.iter().map(|path| path.len() + 1).sum::<usize>() < 8192 {
+            selected.pop();
+            selected.extend(paths.iter().map(String::as_str));
+        }
+        let actual = diff_from_head(cwd, data, &base, &selected).await?;
+        for file in numstat(&actual).filter(|file| replaced.contains(file.path.as_str())) {
+            files.insert(file.path.clone(), file);
         }
     }
     Ok(Reply::NetChanges {
         head,
-        truncated: files.len() > DIR_LIMIT,
+        truncated: truncated || files.len() > DIR_LIMIT,
         files: Some(files.into_values().take(DIR_LIMIT).collect()),
     })
 }
@@ -336,60 +386,46 @@ pub async fn git_blob(cwd: &Path, commit: &str, path: &str) -> Result<Reply, Str
 
 /// The uncommitted changes to one file. A file git does not track yet is
 /// shown as all new.
-pub async fn git_diff(cwd: &Path, path: &str) -> Result<Reply, String> {
+pub async fn git_diff(cwd: &Path, data: &Path, path: &str) -> Result<Reply, String> {
     // `git status` names files from the top of the checkout, which `cwd`
     // may be below.
     let top = git(cwd, &["rev-parse", "--show-toplevel"], GIT_LIMIT).await?;
     let top = Path::new(top.trim_end());
     check_path(path)?;
     let (parent, base) = diff_base(top).await?;
-    let mut patch = git(
-        top,
-        &[
-            "--literal-pathspecs",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--no-color",
-            &base,
-            "--",
-            path,
-        ],
-        GIT_LIMIT,
-    )
-    .await?;
-    if patch.is_empty()
-        && !git(
-            top,
-            &[
-                "--literal-pathspecs",
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "--",
-                path,
-            ],
-            GIT_LIMIT,
-        )
-        .await?
-        .is_empty()
-    {
-        patch = git(
-            top,
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-index",
-                "--no-color",
-                "--",
-                "/dev/null",
-                path,
-            ],
-            GIT_LIMIT,
-        )
-        .await?;
+    let args = [
+        "--literal-pathspecs",
+        "--no-optional-locks",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--no-color",
+        &base,
+        "--",
+        path,
+    ];
+    let (mut patch, others) = tokio::try_join!(git(top, &args, GIT_LIMIT), untracked(top, path))?;
+    if others.split_terminator('\0').any(|other| other == path) {
+        patch = if patch.is_empty() {
+            git(
+                top,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-index",
+                    "--no-color",
+                    "--",
+                    "/dev/null",
+                    path,
+                ],
+                GIT_LIMIT,
+            )
+            .await?
+        } else {
+            diff_from_head(top, data, &base, &args).await?
+        };
     }
     let mut diffs = split_patch(&patch);
     if let [file] = diffs.as_mut_slice() {
@@ -467,17 +503,32 @@ pub fn mime_of(path: &Path) -> Option<&'static str> {
 /// Runs git in `cwd` for at most `limit` and returns what it printed. A diff
 /// that found differences exits with 1; that counts as success.
 pub async fn git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
-    let output = git_output(
-        Command::new("git")
-            .env("LC_ALL", "C")
-            .arg("-C")
-            .arg(cwd)
-            .args(["-c", "core.quotepath=false", "--no-pager"])
-            .args(args),
-        limit,
-        None,
-    )
-    .await?;
+    git_with_index(cwd, args, limit, None).await
+}
+
+async fn git_with_index(
+    cwd: &Path,
+    args: &[&str],
+    limit: Duration,
+    index: Option<&Path>,
+) -> Result<String, String> {
+    let mut command = Command::new("git");
+    command.env("LC_ALL", "C").arg("-C").arg(cwd).args([
+        "-c",
+        "core.quotepath=false",
+        "--no-pager",
+    ]);
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index).args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.splitIndex=false",
+        ]);
+    }
+    let output = git_output(command.args(args), limit, None).await?;
     if output.status.success()
         || (output.status.code() == Some(1)
             && args.contains(&"--no-index")
