@@ -164,6 +164,19 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
     page.hold();
     requestAnimationFrame(() => requestAnimationFrame(page.onScroll));
   };
+  // The turn of the bot whose time a finger asked for, by the item it
+  // begins with. A pointer asks by pointing, which the style sheet sees.
+  const [timed, setTimed] = createSignal<number>();
+  const onTap = (event: PointerEvent) => {
+    if (event.pointerType === "mouse") return;
+    // What was tapped belongs to the speaker above it.
+    let part = (event.target as Element).closest<HTMLElement>(".chat-column > *");
+    while (part && !part.matches(".speaker")) {
+      part = part.matches('[data-kind="user"]') ? null : (part.previousElementSibling as HTMLElement | null);
+    }
+    const ord = part?.dataset.ord ? Number(part.dataset.ord) : undefined;
+    setTimed((was) => (was === ord ? undefined : ord));
+  };
   onSettled(() => page.watch(list));
 
   // A message the user asked for, once the session is here: brought to the
@@ -342,7 +355,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
       </header>
 
       <div class="chat-body">
-        <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick}>
+        <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick} onPointerUp={onTap}>
           <div class="chat-column">
             <Show when={view()?.loaded} fallback={<p class="hint">{t.chat.loading}</p>}>
               <For each={page.shown()} fallback={<p class="hint">{t.chat.emptySession}</p>}>
@@ -350,7 +363,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                   <>
                     <Show when={leads(item.ord) && bot()}>
                       {(current) => (
-                        <div class="speaker">
+                        <div class={{ speaker: true, timed: timed() === item.ord }} data-ord={item.ord}>
                           <Avatar index={current().avatar} size={24} />
                           <strong>{current().name}</strong>
                           <Show when={item.at}>{(at) => <time class="item-time">{clockTime(at())}</time>}</Show>

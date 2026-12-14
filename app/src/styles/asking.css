@@ -67,7 +67,7 @@
 .ask-mark > .icon {
   width: 10px;
   height: 10px;
-  stroke-width: 3;
+  stroke-width: 2px;
   visibility: hidden;
 }
 .ask-row.on .ask-mark > .icon {

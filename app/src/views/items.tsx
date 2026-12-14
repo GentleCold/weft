@@ -97,9 +97,9 @@ export function ItemView(props: {
   );
 }
 
-/** What the user said. With `onRewind`, a button beside it goes back to
- *  before it; the button shows under the pointer, or once a finger has
- *  tapped the message. */
+/** What the user said, and beside it when. With `onRewind`, a button beside
+ *  it goes back to before it. The time and the button show under the
+ *  pointer, or once a finger has tapped the message. */
 function UserMessage(props: {
   text: string;
   attachments: Attachment[];
@@ -108,6 +108,9 @@ function UserMessage(props: {
   onRewind?: () => void;
 }): JSX.Element {
   const [tapped, setTapped] = createSignal(false);
+  // Whether a finger pressed last. The tap counts once its click arrives:
+  // what it shows moves the message, and must not come under the same tap.
+  let finger = false;
   return (
     <>
       <Show when={props.onRewind}>
@@ -123,12 +126,16 @@ function UserMessage(props: {
       </Show>
       <Show when={props.at}>
         {(at) => (
-          <time class="item-time" title={t.chat.sentAt(new Date(at()).toLocaleString())}>
+          <time class={{ "item-time": true, on: tapped() }} title={t.chat.sentAt(new Date(at()).toLocaleString())}>
             {clockTime(at())}
           </time>
         )}
       </Show>
-      <div class="user" onPointerUp={(event) => event.pointerType !== "mouse" && setTapped((was) => !was)}>
+      <div
+        class="user"
+        onPointerUp={(event) => (finger = event.pointerType !== "mouse")}
+        onClick={() => finger && setTapped((was) => !was)}
+      >
         <Show when={props.attachments.length > 0}>
           <SentFiles sessionId={props.sessionId} attachments={props.attachments} />
         </Show>
@@ -141,11 +148,12 @@ function UserMessage(props: {
   );
 }
 
-/** Stands for the user beside what they said, as a bot's avatar does for the bot. */
+/** Stands for the user beside what they said, as a bot's avatar does for
+ *  the bot: a star with four points, on the highlight no bot's tile has. */
 function UserMark(): JSX.Element {
   return (
     <svg class="avatar user-mark" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">
-      <path class="avatar-paper" d="M24 9a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM7 50c0-10 7.5-17 17-17s17 7 17 17z" />
+      <path class="avatar-paper" d="M24 4Q28 20 44 24Q28 28 24 44Q20 28 4 24Q20 20 24 4z" />
     </svg>
   );
 }

@@ -38,4 +38,4 @@ README 里的架构图由 `docs/design/architecture.html` 截图得到。
 
 界面沿用知识库站点的主题：白底、近黑墨色文字、2 px 墨色描边、直角、OKLCH 粉彩色板、中文优先的无衬线字体。只有可以按下的东西带硬朗的偏移阴影，悬停时抬起、按下时下沉。系统开启 `prefers-reduced-motion` 时不播放动效。
 
-代码、命令、路径、分支和模型 id 用 [JetBrains Mono](https://www.jetbrains.com/lp/mono/)（OFL-1.1）显示，字体随应用打包，所以在每台设备上都一样，不用连字。Bot 的头像是 16 张方块小脸之一，颜色取自色板。
+代码、命令、路径、分支和模型 id 用 [JetBrains Mono](https://www.jetbrains.com/lp/mono/)（OFL-1.1）显示，字体随应用打包，所以在每台设备上都一样，不用连字。Bot 的头像是 16 个方块图案之一，颜色取自色板。图标是线条画，在任何尺寸下线宽一致，线端和转角都是方的。
