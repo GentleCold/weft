@@ -46,9 +46,9 @@ struct Inner {
     /// Where a notice is posted when the user is at no device.
     push: Option<String>,
     /// The version of the newest release the hub has learnt of, and when
-    /// it last asked.
+    /// it asks again.
     release: Option<String>,
-    release_asked: Option<Instant>,
+    release_due: Option<Instant>,
     /// Counts the state changes daemons report, and says which one each
     /// session saw last. A notice is about one of them and is dropped when
     /// the session has changed again.

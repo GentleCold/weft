@@ -4,6 +4,7 @@
 import { createSignal } from "solid-js";
 
 import { appVersion, newer } from "../lib/update";
+import type { Release } from "../proto";
 import { hub } from "./hub";
 
 const [own, setOwn] = createSignal("");
@@ -13,7 +14,7 @@ void appVersion().then(setOwn);
 export const ownVersion = own;
 
 /** The newest release, when this app is older than it. */
-export function appUpdate(): { version: string; page: string; apk: string } | null {
+export function appUpdate(): Release | null {
   return hub.release && newer(hub.release.version, own()) ? hub.release : null;
 }
 

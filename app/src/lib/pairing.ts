@@ -2,7 +2,7 @@
 // trades for its token once. `crates/hub/src/pairing.rs` writes the code and
 // says how.
 
-import { PROTOCOL_VERSION } from "../proto";
+import { PROTOCOL_VERSION, type Release } from "../proto";
 import { hex } from "./bytes";
 import type { Socket } from "./socket";
 import { HUB_NODE, openTunnel, WrongSecret } from "./tunnel";
@@ -14,9 +14,14 @@ export interface PairingCode {
   secret: string;
 }
 
-/** How a try to join with a code went. `spent` says the hub is there and no
+/** How a try to join with a code went. A hub that refuses names a release,
+ *  unless it is from before 0.1.5. `spent` says the hub is there and no
  *  longer knows the code: it was used, or its ten minutes are over. */
-export type Joined = { token: string } | { refused: string } | { spent: true } | { unreachable: true };
+export type Joined =
+  | { token: string }
+  | { refused: string; release: Release | null }
+  | { spent: true }
+  | { unreachable: true };
 
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /** The hub answers at once; this long without a word means it is not there.
@@ -63,9 +68,9 @@ export function join(code: PairingCode): Promise<Joined> {
     const timer = window.setTimeout(() => settle({ unreachable: true }), ANSWER_LIMIT);
     const events = {
       onText: (text: string) => {
-        const answer = JSON.parse(text) as { type: string; token?: string; reason?: string };
+        const answer = JSON.parse(text) as { type: string; token?: string; reason?: string; release?: Release };
         if (answer.type === "paired" && answer.token) settle({ token: answer.token });
-        else settle({ refused: answer.reason ?? "" });
+        else settle({ refused: answer.reason ?? "", release: answer.release ?? null });
       },
       onClose: () => settle({ unreachable: true }),
     };

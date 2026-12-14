@@ -257,7 +257,7 @@ room, before it reaches the relay.
 ## Updating
 
 When a device connects, the hub asks GitHub which release is the newest, at
-most once an hour, and tells the apps. If the app, the hub or a machine is
+most once a day, and tells the apps. If the app, the hub or a machine is
 older, the settings button carries a dot and settings says what to do:
 
 - **Windows and macOS app**: Update and restart downloads the new version,
@@ -280,6 +280,11 @@ older, the settings button carries a dot and settings says what to do:
 Nothing replaces itself unasked: a restart of the daemon ends the turn that
 is running, and the app would close under your hands. A hub that cannot
 reach GitHub says nothing about releases.
+
+An app that is too old for the hub does not get as far as the settings: the
+hub turns it away, and the app's first screen says why and offers the same
+update. For that the hub must be 0.1.5 or newer, and so must the app; an
+older app is installed anew from the release's page.
 
 - **Check**: `weft-hub --version` and `weftd --version` print the new
   version, and after the restart the logs show it too

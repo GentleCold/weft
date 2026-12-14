@@ -23,6 +23,7 @@ import type {
   Project,
   ProjectInput,
   ProviderView,
+  Release,
   Session,
 } from "../proto";
 import { loadPairing, savePairing, type Pairing } from "./pairing";
@@ -52,8 +53,9 @@ interface HubState {
   provider: ProviderView;
   /** Where the hub posts a notice when the user is at no device; "" for nowhere. */
   push: string;
-  /** The newest release of Weft, once the hub has learnt of it. */
-  release: { version: string; page: string; apk: string } | null;
+  /** The newest release of Weft, once the hub has learnt of it, or the one
+   *  a hub named as it refused this device. */
+  release: Release | null;
 }
 
 function blank(pairing: Pairing | null): HubState {
@@ -94,6 +96,15 @@ export function pair(pairing: Pairing): void {
   savePairing(pairing);
   reset(pairing);
   connect(pairing);
+}
+
+/** Keeps the release a hub named as it refused this device, so an app that
+ *  is too old for the hub can offer it. */
+export function keepRelease(release: Release | null | undefined): void {
+  if (!release) return;
+  setHub((draft) => {
+    draft.release = release;
+  });
 }
 
 /** Forgets the hub. */
@@ -323,6 +334,7 @@ function connect(pairing: Pairing): void {
         if (status === "online") draft.version = note.version ?? "";
         else draft.delay = null;
       });
+      keepRelease(note.release);
     },
     onDelay: (ms) =>
       setHub((draft) => {

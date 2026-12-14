@@ -1,5 +1,7 @@
 // First run: join a hub with a pairing code, pasted or read with the camera.
-// The code says where the hub listens and lets this device in once.
+// The code says where the hub listens and lets this device in once. A device
+// the hub refuses is here too, and an app that is too old for the hub finds
+// its update here: it reaches the settings no more.
 
 import { createSignal, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -7,8 +9,9 @@ import type { JSX } from "@solidjs/web";
 import { join, readCode } from "../lib/pairing";
 import { canScan, watchQr } from "../lib/scan";
 import { bareRelay } from "../lib/tunnel";
-import { hub, pair } from "../state/hub";
+import { hub, keepRelease, pair } from "../state/hub";
 import { t } from "../strings";
+import { AppUpdate } from "./AppUpdate";
 import { Button, Field, Weave } from "./ui";
 
 export function Pair(): JSX.Element {
@@ -25,8 +28,10 @@ export function Pair(): JSX.Element {
     const joined = await join(read);
     setJoining(false);
     if ("token" in joined) return pair({ relay: read.relay, token: joined.token });
-    if ("refused" in joined) setProblem(t.pair.rejected(joined.refused));
-    else if ("spent" in joined) setProblem(t.pair.spent);
+    if ("refused" in joined) {
+      keepRelease(joined.release);
+      setProblem(t.pair.rejected(joined.refused));
+    } else if ("spent" in joined) setProblem(t.pair.spent);
     else setProblem(t.pair.unreachable(bareRelay(read.relay)));
   };
   const scanned = (seen: string) => {
@@ -63,6 +68,7 @@ export function Pair(): JSX.Element {
         <Show when={problem() || (hub.status === "rejected" && t.pair.rejected(hub.reason))}>
           {(text) => <p class="problem">{text()}</p>}
         </Show>
+        <AppUpdate />
         <div class="form-foot">
           <Show when={canScan}>
             <Button onClick={() => (setProblem(""), setScanning(true))} disabled={joining()}>

@@ -35,6 +35,7 @@ export type * from "./ProviderView";
 export type * from "./Query";
 export type * from "./Question";
 export type * from "./Queued";
+export type * from "./Release";
 export type * from "./Reply";
 export type * from "./Session";
 export type * from "./SessionState";
