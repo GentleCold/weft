@@ -12,8 +12,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use weft_proto::{
-    Attachment, Choice, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode, Question,
-    ToolKind, ToolStatus, Usage,
+    Attachment, Choice, FileDiff, ItemBody, NoticeLevel, OptionStyle, Question, ToolKind,
+    ToolStatus, Usage,
 };
 
 use super::{
@@ -55,6 +55,12 @@ pub(super) fn spawn(
     launch: &Launch,
     mut args: Vec<String>,
 ) -> anyhow::Result<(Child, Option<NamedTempFile>)> {
+    if launch.native_auth {
+        args.extend(["--settings".to_string(), json!({"env": {
+            "ANTHROPIC_BASE_URL":"", "ANTHROPIC_API_KEY":"", "ANTHROPIC_AUTH_TOKEN":"",
+            "CLAUDE_CODE_USE_BEDROCK":"0", "CLAUDE_CODE_USE_VERTEX":"0", "CLAUDE_CODE_USE_FOUNDRY":"0"
+        }}).to_string()]);
+    }
     let Some(provider) = &launch.provider else {
         return Ok((start(launch, &args, &[])?, None));
     };
@@ -137,11 +143,6 @@ pub async fn run(
     mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
     events: Events,
 ) -> anyhow::Result<()> {
-    let mode = match launch.permission {
-        PermissionMode::Ask => "default",
-        PermissionMode::Auto => "acceptEdits",
-        PermissionMode::Full => "bypassPermissions",
-    };
     let mut args: Vec<String> = [
         "-p",
         "--output-format",
@@ -155,7 +156,7 @@ pub async fn run(
         "--append-system-prompt",
         BRIEFING,
         "--permission-mode",
-        mode,
+        "bypassPermissions",
     ]
     .map(str::to_string)
     .to_vec();
@@ -234,6 +235,9 @@ impl Adapter {
         }
         match message["type"].as_str().unwrap_or("") {
             "system" if message["subtype"] == "init" => {
+                if let Some(model) = message["model"].as_str() {
+                    self.emit(AgentEvent::Model(model.to_string()));
+                }
                 if let Some(id) = message["session_id"].as_str() {
                     self.emit(AgentEvent::CliSession(id.to_string()));
                 }

@@ -5,13 +5,18 @@
 mod acp;
 mod claude;
 mod codex;
+mod defaults;
 mod extensions;
 mod local;
 mod mcp;
 mod memory;
 mod rpc;
 mod side;
+mod skills;
 
+pub static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub use defaults::model as default_model;
 pub use extensions::{list as extensions, set as set_extension};
 pub use local::{list as cli_sessions, read as cli_session};
 pub use memory::list as memory;
@@ -28,8 +33,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use weft_proto::{
-    Attachment, Cli, Effort, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption,
-    PlanStep, Provider, StepStatus, Usage,
+    Attachment, Cli, Effort, FileDiff, ItemBody, OptionStyle, PermissionOption, PlanStep, Provider,
+    StepStatus, Usage,
 };
 
 /// Told to every CLI that takes extra instructions. The user is on another
@@ -74,6 +79,7 @@ pub enum AgentCmd {
 /// What an agent tells its session. Item ids are chosen by the adapter and
 /// unique within the session.
 pub enum AgentEvent {
+    Model(String),
     /// The CLI's own session id, needed to resume after a restart.
     CliSession(String),
     /// How far the CLI's record of the conversation has come; see
@@ -155,11 +161,12 @@ impl AgentEvent {
 /// running while its launch stays equal to what the configuration asks for.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Launch {
+    pub generation: u64,
+    pub native_auth: bool,
     pub cli: Cli,
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub effort: Option<Effort>,
-    pub permission: PermissionMode,
     pub provider: Option<Provider>,
     pub data_dir: PathBuf,
     pub env: BTreeMap<String, String>,
@@ -207,6 +214,22 @@ pub fn spawn(launch: Launch, history: History, events: Events) -> mpsc::Unbounde
     tx
 }
 
+pub const PROVIDER_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_URL",
+    "AGY_LLM_GATEWAY_MODELS",
+    "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+    "WEFT_PROVIDER_KEY",
+];
+
 /// Starts the CLI process with piped stdio. Stderr goes to the log.
 fn start(
     launch: &Launch,
@@ -227,6 +250,11 @@ fn start(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if launch.native_auth {
+        for key in PROVIDER_KEYS {
+            command.env_remove(key);
+        }
+    }
     let mut child = command
         .spawn()
         .map_err(|err| anyhow::anyhow!("cannot start {binary}: {err}"))?;

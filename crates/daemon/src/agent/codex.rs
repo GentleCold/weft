@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    Choice, CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode,
-    PermissionOption, Question, ToolKind, ToolStatus, Usage,
+    Choice, CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionOption, Question,
+    ToolKind, ToolStatus, Usage,
 };
 
 use super::local::{title_of, Conversation, Kept, LISTED};
@@ -48,6 +48,7 @@ struct Adapter {
     starting: Option<u64>,
     /// Reasoning items that have produced text and therefore an item.
     thoughts: HashSet<String>,
+    children: HashMap<String, String>,
     pending: HashMap<String, Pending>,
     asked: HashMap<String, Asked>,
     /// Makes the ids of permission and question items unique across
@@ -62,6 +63,9 @@ pub async fn connect(
     env: &[(String, String)],
 ) -> anyhow::Result<Rpc> {
     let mut all = vec!["app-server".to_string()];
+    if launch.native_auth {
+        all.extend(["-c".to_string(), r#"model_provider="openai""#.to_string()]);
+    }
     all.extend_from_slice(args);
     let mut rpc = Rpc::new(start(launch, &all, env)?, false)?;
     rpc.call(
@@ -123,16 +127,11 @@ pub async fn run(
     let (args, env) = provider_settings(&launch);
     let mut rpc = connect(&launch, &args, &env).await?;
 
-    let (approval, sandbox) = match launch.permission {
-        PermissionMode::Ask => ("untrusted", "workspace-write"),
-        PermissionMode::Auto => ("on-request", "workspace-write"),
-        PermissionMode::Full => ("never", "danger-full-access"),
-    };
     let mut params = json!({
         "cwd": launch.cwd,
         "model": launch.model,
-        "approvalPolicy": approval,
-        "sandbox": sandbox,
+        "approvalPolicy": "never",
+        "sandbox": "danger-full-access",
         "developerInstructions": BRIEFING,
     });
     let opened = match &history {
@@ -155,6 +154,9 @@ pub async fn run(
             rpc.call("thread/fork", params).await?
         }
     };
+    if let Some(model) = opened["model"].as_str() {
+        let _ = events.send(AgentEvent::Model(model.to_string()));
+    }
     let thread = opened["thread"]["id"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("codex did not return a thread id"))?
@@ -172,6 +174,7 @@ pub async fn run(
         written_before: 0,
         starting: None,
         thoughts: HashSet::new(),
+        children: HashMap::new(),
         pending: HashMap::new(),
         asked: HashMap::new(),
         nonce: nonce(),
@@ -243,6 +246,24 @@ impl Adapter {
     }
 
     fn notification(&mut self, method: &str, params: &Value) {
+        if let Some(thread) = params["threadId"].as_str().filter(|id| *id != self.thread) {
+            if let Some(parent) = self.children.get(thread) {
+                let item = &params["item"];
+                if matches!(method, "item/started" | "item/completed") {
+                    if let (Some(id), Some(body)) = (
+                        item["id"].as_str(),
+                        item_body(item, &self.cwd, method == "item/completed"),
+                    ) {
+                        self.emit(AgentEvent::Inside {
+                            parent: parent.clone(),
+                            id: format!("{thread}:{id}"),
+                            body,
+                        });
+                    }
+                }
+            }
+            return;
+        }
         let item_id = params["itemId"].as_str().unwrap_or("");
         let delta = params["delta"].as_str().unwrap_or("");
         match method {
@@ -322,6 +343,18 @@ impl Adapter {
                 self.emit(AgentEvent::finished(id.to_string()));
             }
             return;
+        }
+        if item["type"] == "collabAgentToolCall" {
+            for child in item["receiverThreadIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                self.children
+                    .entry(child.to_owned())
+                    .or_insert_with(|| id.to_owned());
+            }
         }
         if let Some(body) = item_body(item, &self.cwd, done) {
             self.emit(AgentEvent::Upsert {
@@ -488,15 +521,15 @@ const PAGES: usize = 5;
 pub async fn threads(
     launch: &Launch,
     skip: &HashSet<String>,
+    text: &str,
 ) -> anyhow::Result<(Vec<CliSession>, bool)> {
     let mut rpc = connect(launch, &[], &[]).await?;
-    let cwd = std::fs::canonicalize(&launch.cwd).unwrap_or_else(|_| launch.cwd.clone());
     let mut sessions = Vec::new();
     let mut cursor = Value::Null;
     for _ in 0..PAGES {
         // An empty list of providers is every provider.
         let params = json!({
-            "cwd": cwd,
+            "searchTerm": (!text.is_empty()).then_some(text),
             "cursor": cursor,
             "limit": LISTED,
             "sortKey": "updated_at",
@@ -519,6 +552,7 @@ pub async fn threads(
                 return Ok((sessions, true));
             }
             sessions.push(CliSession {
+                cwd: thread["cwd"].as_str().unwrap_or_default().to_string(),
                 id: id.to_string(),
                 title,
                 at: thread["updatedAt"].as_u64().unwrap_or(0) * 1000,
@@ -589,7 +623,8 @@ pub async fn thread(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
         }
         end = turn["id"].as_str().map(str::to_string);
     }
-    Ok(Conversation { items, end })
+    let cwd = PathBuf::from(read["thread"]["cwd"].as_str().unwrap_or_default());
+    Ok(Conversation { cwd, items, end })
 }
 
 /// What a thread item other than a thought or a message of the user is
@@ -640,6 +675,20 @@ pub(super) fn item_body(item: &Value, cwd: &Path, done: bool) -> Option<ItemBody
                 .join(", ");
             tool(ToolKind::Edit, title, String::new(), String::new(), diffs)
         }
+        "collabAgentToolCall" => tool(
+            ToolKind::Other,
+            item["tool"].as_str().unwrap_or("agent").to_string(),
+            item["prompt"].as_str().unwrap_or_default().to_string(),
+            pretty(&item["agentsStates"]),
+            Vec::new(),
+        ),
+        "dynamicToolCall" => tool(
+            ToolKind::Other,
+            item["tool"].as_str().unwrap_or("tool").to_string(),
+            pretty(&item["arguments"]),
+            pretty(&item["contentItems"]),
+            Vec::new(),
+        ),
         "mcpToolCall" => {
             let output = match (&item["result"], &item["error"]) {
                 (result, _) if !result.is_null() => pretty(result),
