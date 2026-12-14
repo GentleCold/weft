@@ -13,14 +13,14 @@ use crate::state::Hub;
 use crate::store::{Store, BOTS, MACHINES, PROJECTS, SESSIONS, SETTINGS};
 
 #[derive(Serialize, Deserialize)]
-struct Snapshot {
+pub struct Snapshot {
     protocol: u32,
-    created: u64,
-    records: Vec<(String, String, String)>,
+    pub created: u64,
+    pub records: Vec<(String, String, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Archive {
+pub struct Archive {
     snapshot: Snapshot,
     checksum: String,
 }
@@ -30,18 +30,22 @@ fn checksum(snapshot: &Snapshot) -> anyhow::Result<String> {
         .encode(Sha256::digest(serde_json::to_vec(snapshot)?)))
 }
 
-pub fn save(store: &Store) -> anyhow::Result<PathBuf> {
+pub fn archive(store: &Store) -> anyhow::Result<Archive> {
     let snapshot = Snapshot {
         protocol: PROTOCOL_VERSION,
         created: now_ms(),
         records: store.snapshot()?,
     };
-    let directory = weft_common::data_dir(Some(store.directory.join("backups")))?;
-    let destination = directory.join(format!("hub-{}.json", snapshot.created));
-    let archive = Archive {
+    Ok(Archive {
         checksum: checksum(&snapshot)?,
         snapshot,
-    };
+    })
+}
+
+pub fn save(store: &Store) -> anyhow::Result<PathBuf> {
+    let archive = archive(store)?;
+    let directory = weft_common::data_dir(Some(store.directory.join("backups")))?;
+    let destination = directory.join(format!("hub-{}.json", archive.snapshot.created));
     let mut output = NamedTempFile::new_in(&directory)?;
     serde_json::to_writer(&mut output, &archive)?;
     output.as_file().sync_all()?;
@@ -50,7 +54,7 @@ pub fn save(store: &Store) -> anyhow::Result<PathBuf> {
     Ok(destination)
 }
 
-fn read(path: &Path) -> anyhow::Result<Snapshot> {
+pub fn read(path: &Path) -> anyhow::Result<Snapshot> {
     let archive: Archive =
         serde_json::from_reader(File::open(path)?).context("not a Weft hub backup")?;
     let snapshot = archive.snapshot;

@@ -281,6 +281,31 @@ A restore starts a new deletion history. Sessions newer than the snapshot
 are not listed, but their absence alone does not erase daemon data. An old
 snapshot cannot bring back messages already deleted on a daemon.
 
+## One primary and multiple standby hubs
+
+Only the primary serves devices and accepts changes. To enable replication,
+run `weft-hub replica-key` in the primary data directory and restart that hub.
+Transfer the resulting `replica.json` privately to a new data directory on each
+standby. It contains the hub token and a separate replication secret. Keep it
+and the replicas private. Replication uses a separate Noise tunnel in the
+same relay room; device and pairing credentials alone cannot fetch backups.
+
+On each standby run `weft-hub --data-dir <dir> standby`. It pulls every 30
+seconds, verifies snapshots before replacing them and keeps the previous
+changed copy. Use `standby --once` for a single sync and `replica-status`
+to check the last successful sync. This is asynchronous: changes since that
+sync may be lost. Daemon data needs its own backup as above.
+
+For a planned handover pause edits and sync once more. Stop the old primary
+and prevent its service from restarting. Stop the standby loop on **one**
+chosen machine, check its status, then run `weft-hub --data-dir <dir>
+promote --primary-stopped` and start it normally. Its identity stays the
+same; devices, daemons and the other standbys reconnect. There is no automatic
+election or fencing: never promote during a network partition without first
+disabling the old writer. Rejoin an old primary as a standby with a **fresh**
+data directory. To revoke a replication key, remove it and restart the primary;
+rotate the hub token too if the file was exposed.
+
 ## Updating
 
 **0.1.6 uses protocol 5, incompatible with 0.1.5.** Finish running turns,
