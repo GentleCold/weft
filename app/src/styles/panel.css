@@ -64,6 +64,12 @@
   gap: 8px;
   padding: 0 4px 4px 10px;
 }
+.change-mode { gap: 4px; padding-left: 6px; }
+.change-mode .git-toggle { padding-inline: 8px; color: var(--muted); }
+.change-mode [aria-pressed="true"] { color: var(--ink); background: var(--hl-soft); }
+.change-summary { padding: 6px 12px 10px; color: var(--muted); font-size: 12px; }
+.change-summary code { color: var(--ink); }
+.change small { white-space: nowrap; }
 .panel-title {
   margin: 12px 10px 4px;
   color: var(--muted);

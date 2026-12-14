@@ -15,10 +15,12 @@ import { content, query, readAll } from "../state/sessions";
 import { panel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
 import { ChangeList } from "./changes";
+import { Delta } from "./Diff";
 import { Extensions } from "./Extensions";
 import { FileIcon, FolderIcon, PathLabel } from "./fileicon";
 import { Select } from "./pick";
 import { Icon, IconButton } from "./ui";
+import { useWorkingCopy } from "./workingCopy";
 
 export function Panel(props: { sessionId: string }): JSX.Element {
   // A panel belongs to one session for its whole life.
@@ -96,6 +98,64 @@ function Waiting(props: { load: Load<unknown> }): JSX.Element {
 }
 
 function Changes(props: { sessionId: string }): JSX.Element {
+  const sessionId = untrack(() => props.sessionId);
+  const [history, setHistory] = createSignal(false);
+  const net = createLoad(() => query(sessionId, { kind: "net_changes" }, "net_changes"));
+  useWorkingCopy(sessionId, net, () => !history());
+  const open = (path: string) => view({ kind: "git", sessionId, title: path, query: { kind: "git_diff", path } });
+  return (
+    <>
+      <header class="panel-line change-mode">
+        <button type="button" class="git-toggle" aria-pressed={history() ? "false" : "true"} onClick={() => setHistory(false)}>
+          {t.panel.net}
+        </button>
+        <button type="button" class="git-toggle" aria-pressed={history() ? "true" : "false"} onClick={() => setHistory(true)}>
+          {t.panel.history}
+        </button>
+        <span class="grow" />
+        <Show when={!history()}>
+          <IconButton icon="refresh" label={t.viewer.reload} disabled={net.busy()} onClick={net.reload} />
+        </Show>
+      </header>
+      <Switch>
+        <Match when={history()}><ChangeHistory sessionId={sessionId} /></Match>
+        <Match when={net.problem() || !net.data()}><Waiting load={net} /></Match>
+        <Match when={net.data()?.files === null}>
+          <p class="hint">{t.panel.noRepository}</p>
+          <ChangeHistory sessionId={sessionId} />
+        </Match>
+        <Match when={net.data()}>{(result) => (
+          <div aria-busy={net.busy() ? "true" : "false"}>
+            <div class="panel-line change-summary">
+              <code title={result().head ?? undefined}>{result().head ? "HEAD" : t.panel.emptyTree}</code>
+              <span>{t.panel.changed(result().files?.length ?? 0)}</span>
+            </div>
+            <ul class="changes">
+              <For each={result().files ?? []} keyed={(file) => file.path}>
+                {(file) => (
+                  <li>
+                    <button type="button" class="change" title={file().path} onClick={() => open(file().path)}>
+                      <FileIcon path={file().path} />
+                      <PathLabel path={file().path} />
+                      <Show when={file().added || file().removed} fallback={
+                        <small class="muted">{file().untracked ? t.panel.newFile : t.panel.metadata}</small>
+                      }>
+                        <Delta added={file().added ?? 0} removed={file().removed ?? 0} />
+                      </Show>
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={result().truncated}><p class="hint">{t.panel.truncated}</p></Show>
+          </div>
+        )}</Match>
+      </Switch>
+    </>
+  );
+}
+
+function ChangeHistory(props: { sessionId: string }): JSX.Element {
   const changes = createMemo(() => readAll(props.sessionId, collectChanges));
   return (
     <Show when={changes().length > 0} fallback={<p class="hint">{t.panel.noChanges}</p>}>

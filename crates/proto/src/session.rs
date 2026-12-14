@@ -41,6 +41,7 @@ pub enum Query {
     ListDir {
         path: String,
     },
+    NetChanges,
     /// Branch, changed files and recent commits of the working directory.
     GitStatus {
         reference: Option<String>,
@@ -227,6 +228,14 @@ pub struct DirEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct NetChange {
+    pub path: String,
+    pub untracked: bool,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct GitFile {
     pub path: String,
     /// The two status letters of `git status --porcelain`.
@@ -343,6 +352,11 @@ pub enum Reply {
     Dir {
         path: String,
         entries: Vec<DirEntry>,
+    },
+    NetChanges {
+        head: Option<String>,
+        files: Option<Vec<NetChange>>,
+        truncated: bool,
     },
     Git {
         branch: String,

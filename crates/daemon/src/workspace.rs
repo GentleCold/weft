@@ -4,6 +4,7 @@
 //! agent can already read these files through it, so nothing here widens
 //! what a paired device may do.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use base64::Engine;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use weft_proto::{DirEntry, FileDiff, GitCommit, GitFile, Reply, UPLOAD_LIMIT};
+use weft_proto::{DirEntry, FileDiff, GitCommit, GitFile, NetChange, Reply, UPLOAD_LIMIT};
 
 /// Larger files are described but not sent: a file travels as one message.
 /// What a client may send along with a message, it can also fetch back.
@@ -86,6 +87,91 @@ pub async fn list_dir(cwd: &Path, path: &str) -> Result<Reply, String> {
     });
     let lost = |_| "the directory was not read to its end".to_string();
     listing.await.map_err(lost)?
+}
+
+async fn diff_base(cwd: &Path) -> Result<(Option<String>, String), String> {
+    let head = git(cwd, &["rev-parse", "--revs-only", "HEAD"], GIT_LIMIT).await?;
+    let head = head.trim();
+    if !head.is_empty() {
+        check_revision(head)?;
+        return Ok((Some(head.into()), head.into()));
+    }
+    let empty = git(cwd, &["hash-object", "-t", "tree", "--stdin"], GIT_LIMIT).await?;
+    Ok((None, empty.trim().into()))
+}
+
+pub async fn net_changes(cwd: &Path) -> Result<Reply, String> {
+    let (head, base) = match diff_base(cwd).await {
+        Err(reason)
+            if reason
+                .starts_with("fatal: not a git repository (or any of the parent directories)") =>
+        {
+            return Ok(Reply::NetChanges {
+                head: None,
+                files: None,
+                truncated: false,
+            });
+        }
+        result => result?,
+    };
+    let args = [
+        "--no-optional-locks",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--no-relative",
+        "--numstat",
+        "-z",
+        &base,
+        "--",
+        ".",
+    ];
+    let (stats, others) = tokio::try_join!(
+        git(cwd, &args, GIT_LIMIT),
+        git(
+            cwd,
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--full-name",
+                "-z",
+                "--",
+                "."
+            ],
+            GIT_LIMIT
+        ),
+    )?;
+    let tracked = stats.split_terminator('\0').filter_map(|record| {
+        let mut values = record.splitn(3, '\t');
+        let added = values.next()?.parse().ok();
+        let removed = values.next()?.parse().ok();
+        Some(NetChange {
+            path: values.next()?.into(),
+            untracked: false,
+            added,
+            removed,
+        })
+    });
+    let new = others.split_terminator('\0').map(|path| NetChange {
+        path: path.into(),
+        untracked: true,
+        added: None,
+        removed: None,
+    });
+    let mut files = BTreeMap::new();
+    for file in tracked.chain(new) {
+        files.entry(file.path.clone()).or_insert(file);
+        if files.len() > DIR_LIMIT {
+            break;
+        }
+    }
+    Ok(Reply::NetChanges {
+        head,
+        truncated: files.len() > DIR_LIMIT,
+        files: Some(files.into_values().take(DIR_LIMIT).collect()),
+    })
 }
 
 /// Branch, changed files and recent commits.
@@ -256,11 +342,7 @@ pub async fn git_diff(cwd: &Path, path: &str) -> Result<Reply, String> {
     let top = git(cwd, &["rev-parse", "--show-toplevel"], GIT_LIMIT).await?;
     let top = Path::new(top.trim_end());
     check_path(path)?;
-    let parent = git(top, &["rev-parse", "--verify", "HEAD"], GIT_LIMIT)
-        .await
-        .ok()
-        .map(|hash| hash.trim().to_string());
-    let base = if parent.is_some() { "HEAD" } else { "--cached" };
+    let (parent, base) = diff_base(top).await?;
     let mut patch = git(
         top,
         &[
@@ -268,7 +350,9 @@ pub async fn git_diff(cwd: &Path, path: &str) -> Result<Reply, String> {
             "diff",
             "--no-ext-diff",
             "--no-textconv",
-            base,
+            "--no-renames",
+            "--no-color",
+            &base,
             "--",
             path,
         ],
@@ -276,9 +360,16 @@ pub async fn git_diff(cwd: &Path, path: &str) -> Result<Reply, String> {
     )
     .await?;
     if patch.is_empty()
-        && git(
+        && !git(
             top,
-            &["--literal-pathspecs", "ls-files", "--", path],
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--",
+                path,
+            ],
             GIT_LIMIT,
         )
         .await?
@@ -291,6 +382,7 @@ pub async fn git_diff(cwd: &Path, path: &str) -> Result<Reply, String> {
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-index",
+                "--no-color",
                 "--",
                 "/dev/null",
                 path,
@@ -299,11 +391,15 @@ pub async fn git_diff(cwd: &Path, path: &str) -> Result<Reply, String> {
         )
         .await?;
     }
+    let mut diffs = split_patch(&patch);
+    if let [file] = diffs.as_mut_slice() {
+        file.path = path.to_string();
+    }
     Ok(Reply::Diff {
         message: String::new(),
         parent,
         root: top.to_string_lossy().into_owned(),
-        diffs: split_patch(&patch),
+        diffs,
     })
 }
 
@@ -373,6 +469,7 @@ pub fn mime_of(path: &Path) -> Option<&'static str> {
 pub async fn git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
     let output = git_output(
         Command::new("git")
+            .env("LC_ALL", "C")
             .arg("-C")
             .arg(cwd)
             .args(["-c", "core.quotepath=false", "--no-pager"])
@@ -469,6 +566,19 @@ fn split_patch(patch: &str) -> Vec<FileDiff> {
                 current.path = path.to_string();
             }
             in_hunks = line.starts_with("@@");
+            if in_hunks {
+                current.patch.clear();
+            }
+            if !in_hunks
+                && (line.starts_with("old mode ")
+                    || line.starts_with("new mode ")
+                    || line.starts_with("new file mode ")
+                    || line.starts_with("deleted file mode "))
+            {
+                current.patch.push_str(line);
+                current.patch.push('\n');
+                continue;
+            }
             if !in_hunks && !line.starts_with("Binary files") {
                 continue;
             }

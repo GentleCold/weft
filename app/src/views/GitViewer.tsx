@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { createLoad } from "../lib/load";
@@ -9,12 +9,16 @@ import { t } from "../strings";
 import { Diff } from "./Diff";
 import { FileIcon, FolderIcon } from "./fileicon";
 import { Icon, IconButton } from "./ui";
+import { useWorkingCopy } from "./workingCopy";
 
-export function GitViewer(props: { sessionId: string; query: Query; pan: (event: PointerEvent) => void }): JSX.Element {
+export function GitViewer(props: {
+  sessionId: string; query: Query; pan: (event: PointerEvent) => void; active: boolean;
+}): JSX.Element {
   const diff = createLoad(() => query(props.sessionId, props.query, "diff"));
   const commit = () => props.query.kind === "git_show" ? props.query.commit : undefined;
   const [tree, setTree] = createSignal(false);
-  onSettled(diff.reload);
+  if (untrack(commit)) onSettled(diff.reload);
+  else useWorkingCopy(untrack(() => props.sessionId), diff, () => props.active);
   const open = (path: string, line?: number, before = false) => {
     const revision = before ? diff.data()?.parent : commit();
     if (before && !revision) return;
@@ -22,7 +26,7 @@ export function GitViewer(props: { sessionId: string; query: Query; pan: (event:
     view({ kind: "file", sessionId: props.sessionId, path: source, line, commit: revision ?? undefined });
   };
   return (
-    <Show when={diff.data()} fallback={<p class="hint">{diff.problem() || t.chat.loading}</p>}>
+    <Show when={!diff.problem() && diff.data()} fallback={<p class="hint">{diff.problem() || t.chat.loading}</p>}>
       {(loaded) => (
         <>
           <Show when={commit()}>{(hash) => (

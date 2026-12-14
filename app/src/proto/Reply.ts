@@ -9,6 +9,7 @@ import type { GitFile } from "./GitFile";
 import type { LineHit } from "./LineHit";
 import type { MemoryFile } from "./MemoryFile";
 import type { MessageHit } from "./MessageHit";
+import type { NetChange } from "./NetChange";
 
 export type Reply = { "kind": "project_snapshot", id: string, bytes: number, digest: string, files: number, skipped: number, git: boolean, } | { "kind": "receiving", id: string, } | { "kind": "project_chunk", data: string, } | { "kind": "transferred" } | { "kind": "harness", installed: string, latest: string | null, automatic: boolean, } | { "kind": "updating" } | { "kind": "queue_edited", saved: boolean, } | { "kind": "file", 
 /**
@@ -18,4 +19,4 @@ path: string, mime: string, size: number,
 /**
  * Base64. `None` when the file is larger than the daemon sends.
  */
-data: string | null, } | { "kind": "dir", path: string, entries: Array<DirEntry>, } | { "kind": "git", branch: string, branches: Array<string>, more: boolean, files: Array<GitFile>, commits: Array<GitCommit>, } | { "kind": "source", text: string, } | { "kind": "diff", message: string, parent: string | null, root: string, diffs: Array<FileDiff>, } | { "kind": "extensions", extensions: Array<Extension>, } | { "kind": "memory", files: Array<MemoryFile>, } | { "kind": "stored", attachment: Attachment, } | { "kind": "messages", hits: Array<MessageHit>, more: boolean, } | { "kind": "excerpt", text: string, } | { "kind": "cli_sessions", sessions: Array<CliSession>, more: boolean, } | { "kind": "lines", files: Array<string>, lines: Array<LineHit>, more: boolean, } | { "kind": "model_default", model: string | null, } | { "kind": "failed", text: string, };
+data: string | null, } | { "kind": "dir", path: string, entries: Array<DirEntry>, } | { "kind": "net_changes", head: string | null, files: Array<NetChange> | null, truncated: boolean, } | { "kind": "git", branch: string, branches: Array<string>, more: boolean, files: Array<GitFile>, commits: Array<GitCommit>, } | { "kind": "source", text: string, } | { "kind": "diff", message: string, parent: string | null, root: string, diffs: Array<FileDiff>, } | { "kind": "extensions", extensions: Array<Extension>, } | { "kind": "memory", files: Array<MemoryFile>, } | { "kind": "stored", attachment: Attachment, } | { "kind": "messages", hits: Array<MessageHit>, more: boolean, } | { "kind": "excerpt", text: string, } | { "kind": "cli_sessions", sessions: Array<CliSession>, more: boolean, } | { "kind": "lines", files: Array<string>, lines: Array<LineHit>, more: boolean, } | { "kind": "model_default", model: string | null, } | { "kind": "failed", text: string, };

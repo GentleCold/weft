@@ -24,6 +24,7 @@ export type * from "./MachineQuery";
 export type * from "./MemoryFile";
 export type * from "./MemoryScope";
 export type * from "./MessageHit";
+export type * from "./NetChange";
 export type * from "./NoticeLevel";
 export type * from "./OptionStyle";
 export type * from "./PermissionOption";

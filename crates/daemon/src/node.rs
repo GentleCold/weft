@@ -306,6 +306,7 @@ impl Node {
         let result = match query {
             Query::ReadFile { path } => workspace::read_file(cwd, &path).await,
             Query::ListDir { path } => workspace::list_dir(cwd, &path).await,
+            Query::NetChanges => workspace::net_changes(cwd).await,
             Query::GitStatus { reference, limit } => {
                 workspace::git_status(cwd, reference.as_deref(), limit).await
             }

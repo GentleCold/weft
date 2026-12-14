@@ -167,7 +167,7 @@ export function Viewer(): JSX.Element {
                 {(diff) => <DiffList diffs={diff.diffs} />}
               </Match>
               <Match when={one.kind === "git" && one} keyed>
-                {(git) => <GitViewer sessionId={git.sessionId} query={git.query} pan={pan} />}
+                {(git) => <GitViewer sessionId={git.sessionId} query={git.query} pan={pan} active={one === viewing()} />}
               </Match>
               <Match when={one.kind === "terminal" && one} keyed>
                 {(terminal) => (
