@@ -5,13 +5,18 @@
 mod acp;
 mod claude;
 mod codex;
+mod defaults;
 mod extensions;
 mod local;
 mod mcp;
 mod memory;
 mod rpc;
 mod side;
+mod skills;
 
+pub static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub use defaults::model as default_model;
 pub use extensions::{list as extensions, set as set_extension};
 pub use local::{list as cli_sessions, read as cli_session};
 pub use memory::list as memory;
@@ -28,8 +33,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use weft_proto::{
-    Attachment, Cli, Effort, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption,
-    PlanStep, Provider, StepStatus, Usage,
+    Attachment, Choice, Cli, Effort, FileDiff, ItemBody, OptionStyle, PermissionOption, PlanStep,
+    Provider, Question, StepStatus, Usage,
 };
 
 /// Told to every CLI that takes extra instructions. The user is on another
@@ -74,11 +79,12 @@ pub enum AgentCmd {
 /// What an agent tells its session. Item ids are chosen by the adapter and
 /// unique within the session.
 pub enum AgentEvent {
+    Model(String),
     /// The CLI's own session id, needed to resume after a restart.
     CliSession(String),
     /// How far the CLI's record of the conversation has come; see
     /// `Origin::at`.
-    Mark(String),
+    Mark(Option<String>),
     /// Insert an item, or replace the one with the same id.
     Upsert {
         id: String,
@@ -155,11 +161,12 @@ impl AgentEvent {
 /// running while its launch stays equal to what the configuration asks for.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Launch {
+    pub generation: u64,
+    pub native_auth: bool,
     pub cli: Cli,
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub effort: Option<Effort>,
-    pub permission: PermissionMode,
     pub provider: Option<Provider>,
     pub data_dir: PathBuf,
     pub env: BTreeMap<String, String>,
@@ -192,9 +199,13 @@ pub enum History {
 
 /// Starts the CLI and returns the channel that drives it. The agent stops
 /// when the returned sender is dropped.
-pub fn spawn(launch: Launch, history: History, events: Events) -> mpsc::UnboundedSender<AgentCmd> {
+pub fn spawn(
+    launch: Launch,
+    history: History,
+    events: Events,
+) -> (mpsc::UnboundedSender<AgentCmd>, tokio::task::JoinHandle<()>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let result = match launch.cli {
             Cli::Claude => claude::run(launch, history, rx, events.clone()).await,
             Cli::Codex => codex::run(launch, history, rx, events.clone()).await,
@@ -204,8 +215,24 @@ pub fn spawn(launch: Launch, history: History, events: Events) -> mpsc::Unbounde
             error: result.err().map(|err| format!("{err:#}")),
         });
     });
-    tx
+    (tx, task)
 }
+
+pub const PROVIDER_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_URL",
+    "AGY_LLM_GATEWAY_MODELS",
+    "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+    "WEFT_PROVIDER_KEY",
+];
 
 /// Starts the CLI process with piped stdio. Stderr goes to the log.
 fn start(
@@ -227,6 +254,11 @@ fn start(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if launch.native_auth {
+        for key in PROVIDER_KEYS {
+            command.env_remove(key);
+        }
+    }
     let mut child = command
         .spawn()
         .map_err(|err| anyhow::anyhow!("cannot start {binary}: {err}"))?;
@@ -285,17 +317,27 @@ fn with_files(
         return text.to_string();
     }
     let mut said = text.trim_end().to_string();
-    if !said.is_empty() {
-        said.push_str("\n\n");
-    }
-    said.push_str("Files attached to this message:");
+    let mut remaining = Vec::new();
     for attachment in attachments {
         let note = if shown(attachment) {
-            " (a picture, shown in this message)"
+            " (picture shown)"
         } else {
             ""
         };
-        said.push_str(&format!("\n- {}{note}", attachment.path));
+        let path = format!("{}{}", attachment.path, note);
+        if let Some(marker) = attachment
+            .marker
+            .as_deref()
+            .filter(|marker| !marker.is_empty() && said.contains(marker))
+        {
+            said = said.replace(marker, &format!("[{}: {path}]", attachment.name));
+        } else {
+            remaining.push(path);
+        }
+    }
+    if !remaining.is_empty() {
+        said.push_str("\n\nFiles attached to this message:\n- ");
+        said.push_str(&remaining.join("\n- "));
     }
     said
 }
@@ -348,6 +390,29 @@ fn plan_steps(entries: &Value, text_key: &str) -> Vec<PlanStep> {
                 Some("in_progress" | "inProgress") => StepStatus::Active,
                 _ => StepStatus::Pending,
             },
+        })
+        .collect()
+}
+
+fn questions(input: &Value) -> Vec<Question> {
+    let text = |value: &Value| value.as_str().unwrap_or("").to_string();
+    input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|question| Question {
+            header: text(&question["header"]),
+            text: text(&question["question"]),
+            options: question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|option| Choice {
+                    label: text(&option["label"]),
+                    description: text(&option["description"]),
+                })
+                .collect(),
+            multi: question["multiSelect"].as_bool().unwrap_or(false),
         })
         .collect()
 }

@@ -33,4 +33,4 @@ chosen: string | null, } | { "kind": "question", questions: Array<Question>,
  * One answer per question, in order; `None` while the agent waits.
  * Empty when the questions were dismissed.
  */
-answers: Array<string> | null, } | { "kind": "notice", level: NoticeLevel, text: string, };
+answers: Array<string> | null, } | { "kind": "compaction", status: ToolStatus, automatic: boolean | null, before: number | null, after: number | null, } | { "kind": "notice", level: NoticeLevel, text: string, };

@@ -12,7 +12,8 @@
   --tint: oklch(97% 0.001 106.42);
   --soft: oklch(62% 0.003 48.72 / 0.4);
   /* The bars across the top, so they read apart from what scrolls under them. */
-  --bar: oklch(94.6% 0.022 60);
+  --bar: oklch(97.6% 0.013 72);
+  --threads: repeating-linear-gradient(90deg, var(--sky) 0 16px, var(--pink) 16px 32px, var(--yellow) 32px 48px, var(--red) 48px 64px);
   --scrim: oklch(21.8% 0 89.88 / 0.32);
   /* The primary: what is current or selected; its tint is every hover. */
   --hl: oklch(88.1% 0.058 46.93);
@@ -37,7 +38,7 @@
   --sans: "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system,
     "Segoe UI", sans-serif;
   /* The first is bundled with the app, so code looks the same on every device. */
-  --mono: "JetBrains Mono Variable", "SF Mono", Menlo, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace;
+  --mono: "JetBrains Mono Variable", "SF Mono", Menlo, "Cascadia Mono", Consolas, var(--sans);
 }
 
 * {
@@ -46,7 +47,7 @@
      shorthand resets this, so it is set on every element and cannot be undone. */
   font-variant-ligatures: none !important;
   scrollbar-width: thin;
-  scrollbar-color: var(--soft) transparent;
+  scrollbar-color: #88868466 transparent;
 }
 html {
   font: 15px/1.6 var(--sans);
@@ -149,11 +150,11 @@ textarea {
 /* A drawing of lines: as heavy at every size it is shown at, its ends and
    corners square. The marks of files are drawn to the same rule. */
 .icon {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8px;
+  stroke-width: 2px;
   stroke-linecap: square;
   flex: none;
 }
@@ -164,12 +165,12 @@ textarea {
 
 /* ------------------------------------------------------------ buttons */
 .btn {
-  --lift: 3px;
+  --lift: 2px;
   padding: 6px 16px;
   border: var(--line);
   background: var(--paper);
   color: var(--ink);
-  font-weight: 700;
+  font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
   box-shadow: var(--lift) var(--lift) 0 var(--ink);
@@ -181,8 +182,8 @@ textarea {
   }
 }
 .btn:not(:disabled):active {
-  transform: translate(2px, 2px);
-  box-shadow: 1px 1px 0 var(--ink);
+  transform: translate(1px, 1px);
+  box-shadow: none;
 }
 .btn-primary,
 .btn[data-style="allow"] {
@@ -191,6 +192,23 @@ textarea {
 .btn-danger,
 .btn[data-style="deny"] {
   background: var(--red-soft);
+}
+.btn:disabled { box-shadow: none; }
+.btn-plain, .form-foot:has(.btn-primary) .btn-danger {
+  border-color: var(--soft);
+  box-shadow: none;
+  background: var(--paper);
+}
+.form-foot:has(.btn-primary) .btn-danger { color: var(--red-t); border-color: transparent; }
+.form-foot > .btn-plain { border-color: transparent; }
+@media (hover: hover) {
+  .btn-plain:not(:disabled):hover, .form-foot:has(.btn-primary) .btn-danger:not(:disabled):hover {
+    transform: none;
+    box-shadow: none;
+    border-color: var(--soft);
+    background: var(--tint);
+  }
+  .form-foot:has(.btn-primary) .btn-danger:not(:disabled):hover { background: var(--red-soft); }
 }
 .icon-btn {
   display: inline-grid;
@@ -203,8 +221,8 @@ textarea {
   flex: none;
 }
 @media (hover: hover) {
-  .icon-btn:hover {
-    border-color: var(--ink);
+  .icon-btn:not(:disabled):hover {
+    border-color: transparent;
     background: var(--hl-soft);
   }
 }
@@ -314,7 +332,7 @@ textarea {
   color: var(--muted);
 }
 .choice-note {
-  font-size: 12.5px;
+  font-size: 13px;
   flex: none;
 }
 /* In a line of other things: no box until it is pointed at. */
@@ -328,7 +346,7 @@ textarea {
   padding: 1px 4px 1px 6px;
   border: 2px solid transparent;
   background: none;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .select.small.open > .select-field {
   border-color: var(--ink);
@@ -420,7 +438,9 @@ textarea {
   background: var(--pink);
 }
 .chip-branch {
-  background: var(--green);
+  border-color: transparent;
+  background: var(--green-soft);
+  color: oklch(37% 0.07 154);
   font-family: var(--mono);
   font-weight: 600;
 }
@@ -441,7 +461,9 @@ textarea {
   flex: none;
 }
 .state-mark[data-state="running"] {
-  background: var(--sky);
+  border: none;
+  border-radius: 50%;
+  background: #5562be;
 }
 .state-mark[data-state="needs_input"] {
   background: var(--yellow);
@@ -450,45 +472,31 @@ textarea {
   background: var(--red);
 }
 .state-mark.unread {
-  background: var(--ink);
+  width: 9px;
+  height: 9px;
+  border: none;
+  border-radius: 50%;
+  background: #5562be;
 }
 
-/* The logo, or while busy its four colours taking turns. */
 .weave {
-  display: inline-grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
+  display: inline-block;
   width: 22px;
   height: 22px;
   flex: none;
   background: url("/logo.svg") center / contain no-repeat;
 }
-.weave i {
-  display: none;
-  border: 1.5px solid var(--ink);
+.busy-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #5562be;
 }
-.weave.busy {
-  width: 16px;
-  height: 16px;
-  background: none;
-}
-.weave.busy i {
-  display: block;
-}
-.weave i {
-  background: var(--tile);
-}
-.weave i:nth-child(1) {
-  --tile: var(--sky);
-}
-.weave i:nth-child(2) {
-  --tile: var(--yellow);
-}
-.weave i:nth-child(3) {
-  --tile: var(--red);
-}
-.weave i:nth-child(4) {
-  --tile: var(--pink);
+.busy-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 /* ------------------------------------------------------------ forms and dialogs */
@@ -503,7 +511,7 @@ textarea {
   font-weight: 700;
 }
 .field-hint {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 .form {
@@ -526,6 +534,54 @@ textarea {
 .form > .form-foot:last-child {
   margin-top: 4px;
 }
+.transfer-card {
+  display: grid;
+  gap: 18px;
+  overflow-wrap: anywhere;
+}
+.transfer-route > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 10px;
+  position: relative;
+  padding-left: 24px;
+}
+.transfer-route > div::before {
+  content: "";
+  position: absolute;
+  inset: 7px auto auto 0;
+  width: 8px;
+  height: 8px;
+  border: var(--line);
+  background: var(--violet);
+}
+.transfer-route > div:first-child { padding-bottom: 16px; }
+.transfer-route > div:first-child::after {
+  content: "";
+  position: absolute;
+  inset: 19px auto -7px 5px;
+  border-left: 2px dotted var(--soft);
+}
+.transfer-route > div:last-child::before { background: var(--green); }
+.transfer-route span, .transfer-stats dt { color: var(--muted); font-size: 13px; }
+.transfer-route code { grid-column: span 2; font-size: 12px; margin-top: 3px; }
+.transfer-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding-block: 12px;
+  background: var(--bar);
+}
+.transfer-stats > div { padding-inline: 12px; }
+.transfer-stats > div + div { border-left: 1px solid var(--soft); }
+.transfer-stats dd { margin: 2px 0 0; font: 600 15px/1.45 var(--mono); }
+.transfer-progress, .transfer-status { display: flex; align-items: center; gap: 10px; }
+.transfer-progress progress { flex: 1; min-width: 0; height: 8px; accent-color: var(--link); }
+.transfer-status:empty { display: none; }
+.transfer-status.complete { color: var(--green-t); }
+.transfer-scope { display: grid; gap: 7px; font-size: 14px; }
+
 /* The parts of a dialog that holds several things, ruled apart. */
 .section > h3 {
   margin-top: 0;
@@ -547,6 +603,23 @@ textarea {
   background: var(--paper);
   font-weight: 600;
 }
+.dialog-body > .segmented {
+  position: sticky;
+  top: -20px;
+  z-index: 2;
+  border: 0;
+  background: var(--paper);
+  box-shadow: 0 -20px var(--paper);
+}
+.dialog-body > .segmented button {
+  border: 0;
+  border-bottom: 2px solid var(--soft);
+  padding: 10px 3px;
+  font-size: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dialog-body > .segmented button.on { background: var(--paper); color: var(--ink); border-color: var(--ink); }
 .segmented button:last-child {
   border-right: 0;
 }
@@ -559,6 +632,15 @@ textarea {
   }
 }
 
+.manual-copy {
+  flex: 0 0 100%;
+  order: 1;
+  font-size: 13px;
+  padding: 4px 0;
+  color: var(--muted);
+}
+.manual-copy textarea { display: block; margin-top: 4px; color: var(--ink); }
+.dialog:focus { outline: none; }
 .scrim {
   position: fixed;
   inset: 0;
@@ -578,7 +660,6 @@ textarea {
   max-height: 100%;
   border: var(--line);
   background: var(--paper);
-  box-shadow: 6px 6px 0 var(--ink);
 }
 .dialog.compact {
   width: min(420px, 100%);
@@ -588,8 +669,9 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 8px 8px 20px;
-  border-bottom: var(--line);
+  padding: 9px 10px 9px 20px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--soft);
   flex: none;
 }
 .dialog-head > h2 {
@@ -667,19 +749,11 @@ textarea {
   .state-mark[data-state="running"] {
     animation: pulse 1.2s ease-in-out infinite;
   }
-  /* The colour goes round the four tiles, one after the other. */
-  .weave.busy i {
-    animation: weave 1.6s ease-in-out infinite backwards;
+  .busy-dots i {
+    animation: pulse 1.2s ease-in-out infinite;
   }
-  .weave.busy i:nth-child(2) {
-    animation-delay: 0.4s;
-  }
-  .weave.busy i:nth-child(4) {
-    animation-delay: 0.8s;
-  }
-  .weave.busy i:nth-child(3) {
-    animation-delay: 1.2s;
-  }
+  .busy-dots i:nth-child(2) { animation-delay: 0.15s; }
+  .busy-dots i:nth-child(3) { animation-delay: 0.3s; }
 }
 @keyframes rise {
   from {
@@ -701,16 +775,5 @@ textarea {
 @keyframes pulse {
   50% {
     opacity: 0.35;
-  }
-}
-@keyframes weave {
-  0%,
-  55%,
-  100% {
-    background: var(--paper);
-  }
-  15%,
-  35% {
-    background: var(--tile);
   }
 }

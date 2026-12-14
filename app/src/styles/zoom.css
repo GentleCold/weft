@@ -6,8 +6,8 @@
   inset: 0;
   z-index: 60;
   overflow: hidden;
-  /* Nearly opaque: what lies under it would read as part of the picture. */
-  background: color-mix(in oklch, var(--tint) 94%, transparent);
+  background: var(--tint);
+  outline: none;
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -19,15 +19,58 @@
   position: absolute;
   top: 0;
   left: 0;
-  border: var(--line);
-  background: var(--paper);
-  box-shadow: 6px 6px 0 var(--ink);
-  box-sizing: content-box;
   visibility: hidden;
   will-change: transform;
 }
 .zoom-body.ready {
   visibility: visible;
+}
+.zoom-head {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--soft);
+  padding: calc(6px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+    6px max(16px, env(safe-area-inset-left));
+  cursor: default;
+}
+.zoom-title {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+.zoom-title > * {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.zoom-head small {
+  font: 600 13px var(--mono);
+  white-space: nowrap;
+  padding-right: 12px;
+  border-right: 1px solid var(--soft);
+}
+.zoom-head .icon-btn { width: 44px; height: 44px; }
+.zoom-title output {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.zoom-message {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: 90%;
+  cursor: default;
 }
 .zoom-body > img,
 .zoom-body > svg {
@@ -45,15 +88,14 @@
   display: flex;
   border: var(--line);
   background: var(--paper);
-  box-shadow: 4px 4px 0 var(--ink);
   transform: translateX(-50%);
   cursor: default;
 }
 .zoom-bar > button {
   display: grid;
   place-items: center;
-  min-width: 40px;
-  height: 38px;
+  min-width: 44px;
+  height: 44px;
   padding: 0 8px;
   border: 0;
   background: none;
@@ -61,7 +103,7 @@
   font-variant-numeric: tabular-nums;
 }
 .zoom-bar > button + button {
-  border-left: var(--line);
+  border-left: 1px solid var(--soft);
 }
 .zoom-bar > .zoom-figure {
   min-width: 62px;
@@ -71,7 +113,7 @@
   height: 16px;
 }
 @media (hover: hover) {
-  .zoom-bar > button:hover {
+  .zoom-bar > button:not(:disabled):hover {
     background: var(--hl-soft);
   }
 }

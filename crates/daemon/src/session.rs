@@ -22,7 +22,7 @@ use weft_proto::{
 };
 
 use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin};
-use crate::store::{Meta, Points, Store};
+use crate::store::{Change, Meta, Points, Store};
 use crate::via;
 use crate::workspace;
 
@@ -74,9 +74,13 @@ pub enum Cmd {
         text: String,
         attachments: Vec<Attachment>,
         key: Option<String>,
+        interrupt_turn: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    Interrupt,
+    Interrupt {
+        turn: Option<String>,
+        next: Option<String>,
+    },
     Permission {
         item_id: String,
         option_id: String,
@@ -88,13 +92,23 @@ pub enum Cmd {
     Unqueue {
         id: String,
     },
-    SendNow {
+    EditQueued {
+        previous: Queued,
+        text: String,
+        attachments: Vec<Attachment>,
+        reply: oneshot::Sender<bool>,
+    },
+    SendNext {
         id: String,
+        now: bool,
+        turn: Option<String>,
     },
     /// The unsent text of the message box, as the device `origin` has it.
     Draft {
         text: String,
+        attachments: Vec<Attachment>,
         origin: String,
+        base: String,
     },
     /// Asks a side question, replacing the one the session shows.
     Side {
@@ -130,8 +144,11 @@ pub struct Opened {
     pub items: Vec<Item>,
     pub state: SessionState,
     pub usage: Usage,
+    pub default_model: Option<String>,
     pub queue: Vec<Queued>,
     pub draft: String,
+    pub draft_files: Vec<Attachment>,
+    pub draft_origin: String,
     pub side: Option<SideNote>,
     /// How many items the session has.
     pub len: u64,
@@ -140,6 +157,7 @@ pub struct Opened {
 
 struct Agent {
     tx: mpsc::UnboundedSender<AgentCmd>,
+    task: tokio::task::JoinHandle<()>,
     events: mpsc::UnboundedReceiver<AgentEvent>,
     /// What it was started with. When the configuration asks for something
     /// else, an idle agent is stopped so the next turn starts a new one.
@@ -162,10 +180,9 @@ struct Session {
     /// Items with streamed text that is not on disk yet.
     dirty: HashSet<usize>,
     flush_at: Option<Instant>,
-    interrupted: bool,
-    /// The queued prompt that starts the next turn whatever way this one
-    /// ends: the user asked to send it now.
-    urgent: Option<String>,
+    activity: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+    stop_at: Option<Instant>,
+    insert: Option<String>,
     /// Where the answer to a side question comes back to this task.
     side_answers: mpsc::UnboundedSender<SideAnswer>,
     last_active: Instant,
@@ -202,8 +219,9 @@ pub fn spawn(id: String, shared: Shared) -> mpsc::UnboundedSender<Cmd> {
             agent: None,
             dirty: HashSet::new(),
             flush_at: None,
-            interrupted: false,
-            urgent: None,
+            activity: None,
+            stop_at: None,
+            insert: None,
             side_answers,
             last_active: Instant::now(),
         };
@@ -220,14 +238,22 @@ impl Session {
         mut side_answers: mpsc::UnboundedReceiver<SideAnswer>,
     ) {
         let mut config = self.shared.config.clone();
-        loop {
+        while self.exists() {
             let wake = self.flush_at.unwrap_or_else(|| Instant::now() + IDLE_CHECK);
+            let deadline = self.stop_at.unwrap_or(wake);
             tokio::select! {
+                _ = tokio::time::sleep_until(deadline), if self.stop_at.is_some() => {
+                    if let Some(agent) = self.agent.take() {
+                        agent.task.abort();
+                        let _ = agent.task.await;
+                    }
+                    self.turn_end(None).await;
+                }
                 cmd = cmds.recv() => match cmd {
-                    Some(cmd) => self.command(cmd),
+                    Some(cmd) => self.command(cmd).await,
                     None => break,
                 },
-                Some(event) = next_event(&mut self.agent) => self.agent_event(event),
+                Some(event) = next_event(&mut self.agent) => self.agent_event(event).await,
                 Some((question, answer)) = side_answers.recv() => self.side_answered(&question, answer),
                 changed = config.changed() => {
                     if changed.is_err() || !self.exists() {
@@ -247,15 +273,10 @@ impl Session {
                 }
             }
         }
-        if self.exists() {
-            self.flush();
-        } else {
-            // The session was deleted; nothing of it may stay on disk.
-            self.shared.store.delete(&self.id);
-        }
+        self.flush();
     }
 
-    fn command(&mut self, cmd: Cmd) {
+    async fn command(&mut self, cmd: Cmd) {
         self.last_active = Instant::now();
         match cmd {
             Cmd::Open { after, reply } => {
@@ -269,8 +290,11 @@ impl Session {
                     items,
                     state: self.state,
                     usage: self.meta.usage,
+                    default_model: self.meta.default_model.clone(),
                     queue: self.meta.queue.clone(),
                     draft: self.meta.draft.clone(),
+                    draft_files: self.meta.draft_files.clone(),
+                    draft_origin: self.meta.draft_origin.clone(),
                     side: self.meta.side.clone(),
                     len: self.items.len() as u64,
                     live: self.live.subscribe(),
@@ -280,11 +304,12 @@ impl Session {
                 text,
                 attachments,
                 key,
+                interrupt_turn,
                 reply,
             } => {
-                let _ = reply.send(self.prompt(text, attachments, key));
+                let _ = reply.send(self.prompt(text, attachments, key, interrupt_turn).await);
             }
-            Cmd::Interrupt => self.interrupt(),
+            Cmd::Interrupt { turn, next } => self.interrupt(turn.as_deref(), next),
             Cmd::Permission { item_id, option_id } => {
                 self.tell_agent(AgentCmd::Permission { item_id, option_id });
             }
@@ -292,26 +317,79 @@ impl Session {
                 self.tell_agent(AgentCmd::Answer { item_id, answers });
             }
             Cmd::Unqueue { id } => {
-                self.take_queued(&id);
-            }
-            Cmd::SendNow { id } => {
-                if self.in_turn() {
-                    self.urgent = Some(id);
-                    self.interrupt();
-                } else if let Some(queued) = self.take_queued(&id) {
-                    self.start_or_report(queued);
+                let mut next = self.meta.clone();
+                next.queue.retain(|entry| entry.id != id);
+                if next.queue.len() != self.meta.queue.len() {
+                    self.update_queue(next).await;
                 }
             }
-            Cmd::Draft { text, origin } => {
-                if self.meta.draft != text {
-                    self.meta.draft = text.clone();
-                    self.save_meta();
-                    self.send(DaemonToClient::Draft {
-                        session_id: self.id.clone(),
-                        text,
-                        origin,
+            Cmd::EditQueued {
+                previous,
+                text,
+                attachments,
+                reply,
+            } => {
+                let mut next = self.meta.clone();
+                let target = next.queue.iter_mut().find(|entry| **entry == previous);
+                let saved = if let Some(entry) =
+                    target.filter(|_| !text.trim().is_empty() || !attachments.is_empty())
+                {
+                    entry.text = text;
+                    entry.attachments = attachments;
+                    self.update_queue(next).await
+                } else {
+                    false
+                };
+                let _ = reply.send(saved);
+            }
+            Cmd::SendNext { id, now, turn } => {
+                let at = self.meta.queue.iter().position(|entry| entry.id == id);
+                if now == self.in_turn() || turn.as_deref() != self.last_turn() {
+                    self.send(DaemonToClient::Error {
+                        session_id: Some(self.id.clone()),
+                        text: "Turn changed. Check the queue and try again.".into(),
+                        key: None,
                     });
+                } else if let Some(at) = at {
+                    if now {
+                        self.start_queued(at).await;
+                    } else if at > 0 {
+                        let mut next = self.meta.clone();
+                        next.queue[..=at].rotate_right(1);
+                        self.update_queue(next).await;
+                    }
                 }
+            }
+            Cmd::Draft {
+                text,
+                attachments,
+                origin,
+                base,
+            } => {
+                if !origin.is_empty()
+                    && origin != self.meta.draft_origin
+                    && base == self.meta.draft_origin
+                {
+                    let mut next = self.meta.clone();
+                    next.draft_files = attachments;
+                    next.draft = text;
+                    next.draft_origin = origin;
+                    if let Err(text) = self
+                        .shared
+                        .store
+                        .commit(&self.id, &next, Change::Meta)
+                        .await
+                    {
+                        self.send(DaemonToClient::Error {
+                            session_id: Some(self.id.clone()),
+                            text,
+                            key: None,
+                        });
+                        return;
+                    }
+                    self.meta = next;
+                }
+                self.broadcast_draft();
             }
             Cmd::Side { text } => self.ask_side(text),
             Cmd::DismissSide => {
@@ -324,7 +402,7 @@ impl Session {
                 let _ = reply.send(self.excerpt());
             }
             Cmd::Rewind { item_id, reply } => {
-                let _ = reply.send(self.rewind(&item_id));
+                let _ = reply.send(self.rewind(&item_id).await);
             }
         }
     }
@@ -348,9 +426,12 @@ impl Session {
     /// Goes back to before the user's message `item_id`: drops it and what
     /// follows, hands its text back to an empty message box, and has the
     /// next turn start from the CLI's conversation as it stood then.
-    fn rewind(&mut self, item_id: &str) -> Result<(), String> {
+    async fn rewind(&mut self, item_id: &str) -> Result<(), String> {
         if self.in_turn() {
             return Err("the session is in the middle of a turn".to_string());
+        }
+        if !self.meta.draft.is_empty() || !self.meta.draft_files.is_empty() {
+            return Err("clear the draft before rewinding".to_string());
         }
         if self.launch()?.cli == Cli::Agy {
             return Err("Antigravity cannot go back in a conversation".to_string());
@@ -359,51 +440,66 @@ impl Session {
             .index
             .get(item_id)
             .map(|&at| (at, &self.items[at].body));
-        let Some((at, ItemBody::User { text, .. })) = found else {
+        let Some((
+            at,
+            ItemBody::User {
+                text, attachments, ..
+            },
+        )) = found
+        else {
             return Err("there is no such message".to_string());
         };
         let text = text.clone();
+        let attachments = attachments.clone();
         let Some(point) = self.points.get(&(at as u64)).cloned() else {
             return Err("this message is from before Weft could go back to one".to_string());
         };
         self.flush();
-        self.agent = None;
-        match (self.meta.cli_session.clone(), point) {
+        let mut next = self.meta.clone();
+        match (next.cli_session.clone(), point) {
             // The conversation itself goes back: its next turn leaves out
             // what came after the point. A copy keeps the names of what it
             // copied, so the point is one of this conversation too.
             (Some(session), Some(Origin { at, .. })) => {
-                self.meta.mark = at.clone();
-                self.meta.origin = Some(Origin { session, at });
+                next.mark = at.clone();
+                next.origin = Some(Origin { session, at });
             }
             // Back to the empty conversation, or a fork that has not had a
             // turn of its own.
             (_, point) => {
-                self.meta.cli_session = None;
-                self.meta.mark = None;
-                self.meta.origin = point;
+                next.cli_session = None;
+                next.mark = None;
+                next.origin = point;
             }
         }
+        next.draft_files = attachments;
+        next.draft = text;
+        next.draft_origin = weft_common::new_id();
+        self.shared
+            .store
+            .commit(&self.id, &next, Change::Cut(at as u64))
+            .await?;
+        self.meta = next;
+        self.agent = None;
         self.items.truncate(at);
         self.index.retain(|_, held| *held < at);
         self.points.retain(|ord, _| *ord < at as u64);
-        self.shared.store.cut(&self.id, at as u64);
         self.send(DaemonToClient::Cut {
             session_id: self.id.clone(),
             len: at as u64,
         });
-        // What is being typed is newer than the message; it stays.
-        if self.meta.draft.is_empty() {
-            self.meta.draft = text.clone();
-            self.send(DaemonToClient::Draft {
-                session_id: self.id.clone(),
-                text,
-                origin: String::new(),
-            });
-        }
-        self.save_meta();
+        self.broadcast_draft();
         self.set_state(SessionState::Idle);
         Ok(())
+    }
+
+    fn broadcast_draft(&self) {
+        self.send(DaemonToClient::Draft {
+            session_id: self.id.clone(),
+            text: self.meta.draft.clone(),
+            attachments: self.meta.draft_files.clone(),
+            origin: self.meta.draft_origin.clone(),
+        });
     }
 
     /// Stores the fork `target`: this session's items with a line under
@@ -412,8 +508,8 @@ impl Session {
     fn copy_to(&mut self, target: String, reply: oneshot::Sender<Result<(), String>>) {
         let refusal = match self.launch() {
             _ if self.in_turn() => Some("the session is in the middle of a turn".to_string()),
-            Ok(launch) if launch.cli == Cli::Agy => {
-                Some("Antigravity cannot copy a conversation".to_string())
+            Ok(launch) if launch.cli == Cli::Claude && self.point().is_none() => {
+                Some("wait for a new Claude reply before forking".to_string())
             }
             Ok(_) => None,
             Err(problem) => Some(problem),
@@ -451,6 +547,7 @@ impl Session {
             title: self.meta.title.clone(),
             seq,
             usage: self.meta.usage,
+            default_model: self.meta.default_model.clone(),
             ..Meta::default()
         };
         self.shared.store.copy(&self.id, target, line, meta, reply);
@@ -518,9 +615,32 @@ impl Session {
         }
     }
 
-    fn interrupt(&mut self) {
-        if self.in_turn() {
-            self.interrupted = true;
+    fn last_turn(&self) -> Option<&str> {
+        self.items
+            .iter()
+            .rev()
+            .find(|item| item.parent.is_none() && matches!(item.body, ItemBody::User { .. }))
+            .map(|item| item.id.as_str())
+    }
+
+    fn is_current_turn(&self, id: &str) -> bool {
+        self.in_turn() && self.last_turn() == Some(id)
+    }
+
+    fn interrupt(&mut self, turn: Option<&str>, next: Option<String>) {
+        if !self.in_turn()
+            || next
+                .as_ref()
+                .is_some_and(|id| !self.meta.queue.iter().any(|entry| &entry.id == id))
+        {
+            return;
+        }
+        if turn.is_some_and(|id| !self.is_current_turn(id)) {
+            return;
+        }
+        self.insert = next;
+        if self.stop_at.is_none() {
+            self.stop_at = Some(Instant::now() + Duration::from_secs(4));
             self.tell_agent(AgentCmd::Interrupt);
         }
     }
@@ -559,11 +679,12 @@ impl Session {
     /// Starts a turn, or queues the prompt when one is running. The message
     /// or the queued prompt has `key` as its id; a prompt the session
     /// already holds under its key arrived before and is not taken again.
-    fn prompt(
+    async fn prompt(
         &mut self,
         text: String,
         attachments: Vec<Attachment>,
         key: Option<String>,
+        interrupt_turn: Option<String>,
     ) -> Result<(), String> {
         let held = |key: &String| {
             self.index.contains_key(key) || self.meta.queue.iter().any(|queued| &queued.id == key)
@@ -571,28 +692,52 @@ impl Session {
         if key.as_ref().is_some_and(held) {
             return Ok(());
         }
-        if !self.in_turn() {
-            return self.start_turn(text, attachments, key);
+        if interrupt_turn
+            .as_ref()
+            .is_some_and(|turn| !self.is_current_turn(turn))
+        {
+            return Err("the turn to interrupt has ended; retry as a normal message".into());
         }
-        self.meta.queue.push(Queued {
-            id: key.unwrap_or_else(weft_common::new_id),
+        if !self.in_turn() {
+            return self.start_turn(text, attachments, key).await;
+        }
+        let id = key.unwrap_or_else(weft_common::new_id);
+        let mut next = self.meta.clone();
+        next.queue.push(Queued {
+            id: id.clone(),
             text,
             attachments,
         });
+        self.commit_queue(next).await?;
+        if let Some(turn) = interrupt_turn {
+            self.interrupt(Some(&turn), Some(id));
+        }
+        Ok(())
+    }
+
+    async fn update_queue(&mut self, next: Meta) -> bool {
+        if let Err(text) = self.commit_queue(next).await {
+            self.send(DaemonToClient::Error {
+                session_id: Some(self.id.clone()),
+                text,
+                key: None,
+            });
+            return false;
+        }
+        true
+    }
+
+    async fn commit_queue(&mut self, next: Meta) -> Result<(), String> {
+        self.shared
+            .store
+            .commit(&self.id, &next, Change::Meta)
+            .await?;
+        self.meta = next;
         self.queue_changed();
         Ok(())
     }
 
-    /// Removes a prompt from the queue and returns it.
-    fn take_queued(&mut self, id: &str) -> Option<Queued> {
-        let at = self.meta.queue.iter().position(|queued| queued.id == id)?;
-        let queued = self.meta.queue.remove(at);
-        self.queue_changed();
-        Some(queued)
-    }
-
-    fn queue_changed(&mut self) {
-        self.save_meta();
+    fn queue_changed(&self) {
         self.send(DaemonToClient::Queue {
             session_id: self.id.clone(),
             queue: self.meta.queue.clone(),
@@ -601,8 +746,12 @@ impl Session {
 
     /// Starts a turn nobody is waiting on an answer for; a failure to start
     /// is shown in the session.
-    fn start_or_report(&mut self, queued: Queued) {
-        if let Err(problem) = self.start_turn(queued.text, queued.attachments, Some(queued.id)) {
+    async fn start_queued(&mut self, at: usize) {
+        let queued = self.meta.queue[at].clone();
+        if let Err(problem) = self
+            .start_turn(queued.text, queued.attachments, Some(queued.id))
+            .await
+        {
             self.notice(NoticeLevel::Error, problem);
             self.set_state(SessionState::Error);
         }
@@ -610,12 +759,15 @@ impl Session {
 
     /// Starts a turn with a message of the user's, which has the id `id`
     /// when it was given one before: a queued prompt keeps its own.
-    fn start_turn(
+    async fn start_turn(
         &mut self,
         text: String,
         attachments: Vec<Attachment>,
         id: Option<String>,
     ) -> Result<(), String> {
+        let activity = weft_common::release::ACTIVITY
+            .try_read()
+            .map_err(|_| "an update is in progress; retry shortly")?;
         // Settings that changed in the middle of the last turn count now.
         self.drop_stale_agent();
         if self.agent.is_none() {
@@ -627,46 +779,91 @@ impl Session {
                 (None, None) => History::Empty,
             };
             let (events_tx, events) = mpsc::unbounded_channel();
+            let (tx, task) = agent::spawn(launch.clone(), history, events_tx);
             self.agent = Some(Agent {
-                tx: agent::spawn(launch.clone(), history, events_tx),
+                tx,
+                task,
                 events,
                 launch,
             });
         }
-        if self.meta.title.is_empty() {
+        let mut next = self.meta.clone();
+        if next.title.is_empty() {
             // A message that is its attachments is named after the first.
             let said = match (text.trim(), attachments.first()) {
                 ("", Some(first)) => &first.name,
                 _ => &text,
             };
-            self.meta.title = title_from(said);
+            next.title = title_from(said);
         }
         let point = self.point();
-        self.upsert(
-            id.unwrap_or_else(|| format!("user-{}", self.meta.seq + 1)),
-            ItemBody::User {
+        next.seq += 1;
+        let item = Item {
+            id: id.unwrap_or_else(|| format!("user-{}", next.seq)),
+            seq: next.seq,
+            ord: self.items.len() as u64,
+            at: now_ms(),
+            parent: None,
+            body: ItemBody::User {
                 text: text.clone(),
                 attachments: attachments.clone(),
             },
-        );
+        };
+        next.queue.retain(|entry| entry.id != item.id);
+        let dequeued = next.queue.len() != self.meta.queue.len();
+        self.shared
+            .store
+            .commit(
+                &self.id,
+                &next,
+                Change::Start(Box::new(item.clone()), point.clone()),
+            )
+            .await?;
+        self.meta = next;
         if let Some(point) = point {
-            let ord = self.items.len() as u64 - 1;
-            self.shared.store.put_point(&self.id, ord, &point);
-            self.points.insert(ord, point);
+            self.points.insert(item.ord, point);
         }
-        self.interrupted = false;
+        self.index.insert(item.id.clone(), self.items.len());
+        self.items.push(item.clone());
+        self.send(DaemonToClient::Upsert {
+            session_id: self.id.clone(),
+            item,
+        });
+        if dequeued {
+            self.queue_changed();
+        }
+        self.activity = Some(activity);
         self.tell_agent(AgentCmd::Prompt { text, attachments });
         self.set_state(SessionState::Running);
         Ok(())
     }
 
     fn launch(&self) -> Result<Launch, String> {
-        launch(&self.shared.config.borrow(), &self.id)
+        let config = self.shared.config.borrow();
+        if config
+            .sessions
+            .get(&self.id)
+            .is_some_and(|spec| spec.needs_access)
+        {
+            return Err("confirm full access before continuing this session".into());
+        }
+        launch(&config, &self.id)
     }
 
-    fn agent_event(&mut self, event: AgentEvent) {
+    async fn agent_event(&mut self, event: AgentEvent) {
         self.last_active = Instant::now();
         match event {
+            AgentEvent::Model(model) => {
+                if self
+                    .agent
+                    .as_ref()
+                    .is_some_and(|agent| agent.launch.model.is_none())
+                {
+                    self.meta.default_model = Some(model);
+                    self.save_meta();
+                    self.send_state();
+                }
+            }
             AgentEvent::CliSession(id) => {
                 // A conversation the session did not go on with is one the
                 // CLI began for it.
@@ -679,8 +876,12 @@ impl Session {
                 self.meta.origin = None;
                 self.save_meta();
             }
-            // Stored when the turn ends.
-            AgentEvent::Mark(mark) => self.meta.mark = Some(mark),
+            AgentEvent::Mark(mark) => {
+                self.meta.mark = mark;
+                if self.meta.mark.is_none() {
+                    self.save_meta();
+                }
+            }
             AgentEvent::Upsert { id, body } => self.upsert(id, body),
             AgentEvent::Inside { parent, id, body } => self.place(id, body, Some(parent)),
             AgentEvent::Append { id, text } => {
@@ -718,11 +919,12 @@ impl Session {
                 self.save_meta();
                 self.report();
             }
-            AgentEvent::TurnEnd { error } => self.turn_end(error),
+            AgentEvent::TurnEnd { error } => self.turn_end(error).await,
             AgentEvent::Exited { error } => {
                 self.agent = None;
                 if self.in_turn() {
-                    self.turn_end(Some(error.unwrap_or_else(|| "the CLI exited".to_string())));
+                    self.turn_end(Some(error.unwrap_or_else(|| "the CLI exited".to_string())))
+                        .await;
                 } else if let Some(error) = error {
                     tracing::warn!("agent of session {} stopped: {error}", self.id);
                 }
@@ -747,22 +949,21 @@ impl Session {
         }
     }
 
-    fn turn_end(&mut self, error: Option<String>) {
+    async fn turn_end(&mut self, error: Option<String>) {
         self.settle();
-        let interrupted = std::mem::take(&mut self.interrupted);
+        self.activity = None;
+        let interrupted = self.stop_at.take().is_some();
         if interrupted {
             self.notice(NoticeLevel::Info, "interrupted".to_string());
         }
-        let next = match self.urgent.take() {
-            Some(id) => self.take_queued(&id),
-            None if error.is_none() && !interrupted && !self.meta.queue.is_empty() => {
-                let queued = self.meta.queue.remove(0);
-                self.queue_changed();
-                Some(queued)
-            }
-            None => None,
+        let next = if interrupted {
+            self.insert
+                .take()
+                .and_then(|id| self.meta.queue.iter().position(|entry| entry.id == id))
+        } else {
+            (error.is_none() && !self.meta.queue.is_empty()).then_some(0)
         };
-        let state = match error {
+        let state = match error.filter(|_| !interrupted) {
             Some(text) => {
                 self.notice(NoticeLevel::Error, text);
                 SessionState::Error
@@ -772,8 +973,8 @@ impl Session {
         self.flush();
         self.save_meta();
         self.set_state(state);
-        if let Some(queued) = next {
-            self.start_or_report(queued);
+        if let Some(at) = next {
+            self.start_queued(at).await;
         }
     }
 
@@ -790,7 +991,9 @@ impl Session {
         for at in open {
             match &mut self.items[at].body {
                 ItemBody::Agent { done, .. } | ItemBody::Thought { done, .. } => *done = true,
-                ItemBody::Tool { status, .. } => *status = ToolStatus::Failed,
+                ItemBody::Tool { status, .. } | ItemBody::Compaction { status, .. } => {
+                    *status = ToolStatus::Failed
+                }
                 ItemBody::Permission { chosen, .. } => *chosen = Some("cancelled".to_string()),
                 ItemBody::Question { answers, .. } => *answers = Some(Vec::new()),
                 _ => {}
@@ -807,6 +1010,13 @@ impl Session {
             .iter()
             .map(|item| item.seq)
             .fold(self.meta.seq, u64::max);
+        let count = self.meta.queue.len();
+        self.meta
+            .queue
+            .retain(|entry| !self.index.contains_key(&entry.id));
+        if self.meta.queue.len() != count {
+            self.save_meta();
+        }
         if self.items.iter().any(|item| is_open(&item.body)) {
             self.settle();
             self.notice(NoticeLevel::Warn, "daemon_restarted".to_string());
@@ -926,6 +1136,7 @@ impl Session {
             session_id: self.id.clone(),
             state: self.state,
             usage: self.meta.usage,
+            default_model: self.meta.default_model.clone(),
         });
     }
 
@@ -944,18 +1155,17 @@ impl Session {
     }
 }
 
-/// The launch settings of session `id`: its own directory, its own model,
-/// effort and permission where it has them, the rest from the bot it
-/// belongs to.
 pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
-    let spec = config.sessions.get(id).ok_or("unknown session")?;
+    let spec = config
+        .sessions
+        .get(id)
+        .filter(|spec| !spec.recycled)
+        .ok_or("unknown session")?;
     let unknown = |_| "this session's bot no longer exists".to_string();
     let bot = bot_launch(config, &spec.bot_id, &spec.cwd).map_err(unknown)?;
     Ok(Launch {
-        model: spec.model.clone().or(bot.model),
-        // A level the CLI does not take is left out.
-        effort: (spec.effort.or(bot.effort)).filter(|effort| bot.cli.efforts().contains(effort)),
-        permission: spec.permission.unwrap_or(bot.permission),
+        model: spec.model.clone(),
+        effort: bot.cli.effort(spec.effort),
         ..bot
     })
 }
@@ -964,21 +1174,24 @@ pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
 /// model or effort of its own.
 pub fn bot_launch(config: &Config, bot_id: &str, cwd: &str) -> Result<Launch, String> {
     let bot = config.bots.get(bot_id).ok_or("unknown bot")?;
-    let mut provider = config.provider.clone();
+    let mut provider = if bot.native_auth {
+        None
+    } else {
+        config.provider.clone()
+    };
     let mut env = bot.env.clone();
     if let (Some(provider), Some(_)) = (&mut provider, &config.via) {
         provider.base_url = config.door.clone();
         via::skip_proxy(&mut env);
     }
     Ok(Launch {
+        generation: agent::GENERATION.load(std::sync::atomic::Ordering::Relaxed),
+        native_auth: bot.native_auth,
         cli: bot.cli,
         cwd: workspace::expand_home(cwd),
         data_dir: config.data_dir.clone(),
-        model: bot.model.clone(),
-        effort: bot
-            .effort
-            .filter(|effort| bot.cli.efforts().contains(effort)),
-        permission: bot.permission,
+        model: None,
+        effort: bot.cli.effort(None),
         provider,
         env,
     })
@@ -998,6 +1211,10 @@ fn is_open(body: &ItemBody) -> bool {
         ItemBody::Agent { done: false, .. }
             | ItemBody::Thought { done: false, .. }
             | ItemBody::Tool {
+                status: ToolStatus::Running,
+                ..
+            }
+            | ItemBody::Compaction {
                 status: ToolStatus::Running,
                 ..
             }

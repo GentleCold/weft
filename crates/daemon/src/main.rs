@@ -4,6 +4,7 @@
 //! the hub, and clients find it, through the relay.
 
 mod agent;
+mod harness;
 mod hub_link;
 mod node;
 mod search;
@@ -11,6 +12,7 @@ mod server;
 mod session;
 mod store;
 mod terminal;
+mod transfer;
 mod uploads;
 mod via;
 mod workspace;
@@ -121,6 +123,7 @@ async fn main() -> anyhow::Result<()> {
     let (status_tx, status_rx) = mpsc::unbounded_channel();
     let meeting = Meeting::new(&saved.relay, &saved.token);
     let door = via::door::Door::new(meeting.clone(), saved.token.clone());
+    tokio::spawn(harness::daily(data_dir.clone()));
     let node = node::Node::new(
         store,
         uploads,

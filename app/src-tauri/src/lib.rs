@@ -6,6 +6,8 @@
 
 #[cfg(windows)]
 mod storage;
+#[cfg(desktop)]
+mod tray;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -19,12 +21,21 @@ pub fn run() {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
                 app.handle().plugin(tauri_plugin_process::init())?;
+                use tauri_plugin_notification::NotificationExt;
+                let handle = app.handle().clone();
+                app.notification().on_action(move |_| tray::show(&handle))?;
             }
             open_window(app)?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("cannot start Weft");
+        .build(tauri::generate_context!())
+        .expect("cannot start Weft")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::RunEvent::Reopen { .. }) {
+                tray::show(_app);
+            }
+        });
 }
 
 /// Opens the window tauri.conf.json describes. It is opened here and not
@@ -39,5 +50,9 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
         None => window,
     };
     window.build()?;
+    #[cfg(desktop)]
+    if let Err(error) = tray::install(app) {
+        eprintln!("Cannot install the tray icon; closing the window will quit Weft: {error}");
+    }
     Ok(())
 }

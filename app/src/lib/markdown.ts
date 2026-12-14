@@ -3,18 +3,15 @@
 // math, diagrams, highlighted code and images from the agent's machine. They
 // are built here from escaped text by libraries that produce markup, so they
 // are safe to add after the sanitizer and would not survive it.
-//
-// KaTeX, highlight.js and mermaid are large; each is fetched the first time a
-// message needs it. `renderMarkdown` reads `revision`, so whatever shows its
-// result renders again when a library or a diagram arrives.
 
 import DOMPurify from "dompurify";
-import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked";
+import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } from "marked";
 import { createSignal } from "solid-js";
 
 import { t } from "../strings";
 import { inTauri } from "./device";
 import { fenceLanguage } from "./filetypes";
+import { escapeHtml } from "./format";
 import { baseName, localPath } from "./paths";
 
 /** How far an image on the agent's machine has come. */
@@ -36,7 +33,7 @@ export type ProseAction =
   | { kind: "file"; path: string }
   | { kind: "link"; href: string }
   /** A closer look at a picture or a diagram. */
-  | { kind: "image"; url: string; label: string }
+  | { kind: "image"; path: string; label: string }
   | { kind: "drawing"; svg: string };
 
 const [revision, setRevision] = createSignal(0);
@@ -120,9 +117,6 @@ const mermaid = lazy<Mermaid>(async () => {
 });
 
 // --------------------------------------------------------------- parsing ----
-
-const escapeHtml = (text: string) =>
-  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** Undoes `escapeHtml` and what the sanitizer's serializer escapes. */
 const unescapeHtml = (text: string) =>
@@ -214,10 +208,18 @@ export function fileProse(text: string): string {
   return block ? `\`\`\`yaml\n${block[1]}\n\`\`\`\n\n${text.slice(block[0].length)}` : text;
 }
 
-export function renderMarkdown(text: string, options: RenderOptions): string {
-  revision();
-  const parsed = marked.parse(text, { async: false });
+interface Block {
+  clean: string;
+  open: boolean;
+}
+
+function parseBlock(tokens: Token[]): Block {
+  const parsed = marked.parser(tokens);
   const clean = DOMPurify.sanitize(parsed, { FORBID_TAGS: FORBIDDEN, FORBID_ATTR: ["style", "class", "id"] });
+  return { clean, open: / data-(?:mermaid|lang|math)=| data-file="image"/.test(clean) };
+}
+
+function fill(clean: string, options: RenderOptions): string {
   return clean
     .replace(/<pre data-mermaid="true"><code>([\s\S]*?)<\/code><\/pre>/g, (_, source: string) =>
       diagram(unescapeHtml(source), options.final),
@@ -231,6 +233,33 @@ export function renderMarkdown(text: string, options: RenderOptions): string {
     .replace(/<span data-file="image" data-path="([^"]*)">([\s\S]*?)<\/span>/g, (_, path: string, label: string) =>
       image(path, label, options),
     );
+}
+
+export function blockRenderer(): (text: string, options: RenderOptions) => string[] {
+  let kept = new Map<string, Block>();
+  return (text, options) => {
+    revision();
+    const tokens = marked.lexer(text);
+    const linked = Object.keys(tokens.links).length > 0;
+    const seen = new Map<string, Block>();
+    const blocks: string[] = [];
+    for (let at = 0; at < tokens.length; at++) {
+      const first = tokens[at];
+      if (first.type === "space" || first.type === "def") continue;
+      const group = [first];
+      if (first.type === "html") {
+        for (let next = at + 1; next < tokens.length; next++) group.push(tokens[next]);
+        at = tokens.length;
+      }
+      while (first.type === "text" && tokens[at + 1]?.type === "text") group.push(tokens[++at]);
+      const raw = group.length === 1 ? first.raw : group.map((token) => token.raw).join("");
+      const block = (!linked && kept.get(raw)) || parseBlock(group);
+      if (!linked) seen.set(raw, block);
+      blocks.push(block.open ? fill(block.clean, options) : block.clean);
+    }
+    kept = seen;
+    return blocks;
+  };
 }
 
 // ------------------------------------------------------------- the parts ----
@@ -319,11 +348,13 @@ function draw(source: string): void {
   });
 }
 
-function image(path: string, label: string, options: RenderOptions): string {
-  const state = options.image(unescapeHtml(path));
-  const name = label || escapeHtml(baseName(unescapeHtml(path)));
+function image(encodedPath: string, label: string, options: RenderOptions): string {
+  const path = unescapeHtml(encodedPath);
+  const state = options.image(path);
+  const attribute = escapeHtml(path);
+  const name = escapeHtml(unescapeHtml(label) || baseName(path));
   if (state.status === "ready" && state.url) {
-    return `<img class="shot" src="${state.url}" alt="${label}" title="${path}" data-open="${path}">`;
+    return `<img class="shot" src="${escapeHtml(state.url)}" alt="${name}" title="${attribute}" data-open="${attribute}">`;
   }
   const note =
     state.status === "loading"
@@ -331,7 +362,7 @@ function image(path: string, label: string, options: RenderOptions): string {
       : state.status === "failed"
         ? escapeHtml(state.reason)
         : t.item.tooLarge;
-  return `<a class="shot-note" data-file="link" data-path="${path}" href="#">${name} · ${note}</a>`;
+  return `<a class="shot-note" data-file="link" data-path="${attribute}" href="#">${name} · ${note}</a>`;
 }
 
 // ---------------------------------------------------------------- clicks ----
@@ -345,7 +376,10 @@ export function proseAction(event: MouseEvent): ProseAction | null {
     return code ? { kind: "copy", text: code.textContent ?? "" } : null;
   }
   const shot = target.closest("img.shot");
-  if (shot instanceof HTMLImageElement) return { kind: "image", url: shot.src, label: shot.alt };
+  if (shot instanceof HTMLImageElement && shot.dataset.open) {
+    event.preventDefault();
+    return { kind: "image", path: shot.dataset.open, label: shot.alt };
+  }
   const drawing = target.closest(".diagram")?.querySelector("svg");
   if (drawing) return { kind: "drawing", svg: drawing.outerHTML };
   const file = target.closest("[data-open], [data-file]");

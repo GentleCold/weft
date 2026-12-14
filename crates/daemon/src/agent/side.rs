@@ -2,8 +2,6 @@
 //! sees. The CLI answers once from a copy of its conversation, without
 //! changing anything, while the session carries on.
 //!
-//! Claude Code and Codex can copy a conversation. ACP cannot, so Antigravity
-//! has no side questions.
 
 use std::time::Duration;
 
@@ -20,11 +18,14 @@ const LIMIT: Duration = Duration::from_secs(180);
 /// conversation when the session has none yet. Returns the answer as
 /// Markdown.
 pub async fn ask(launch: &Launch, from: Option<&Origin>, text: &str) -> Result<String, String> {
+    let _activity = weft_common::release::ACTIVITY
+        .try_read()
+        .map_err(|_| "an update is in progress")?;
     let asking = async {
         match launch.cli {
             Cli::Claude => from_claude(launch, from, text).await,
             Cli::Codex => from_codex(launch, from, text).await,
-            Cli::Agy => anyhow::bail!("this agent cannot answer side questions"),
+            Cli::Agy => super::acp::side(launch, from, text).await,
         }
     };
     tokio::time::timeout(LIMIT, asking)
@@ -48,6 +49,9 @@ async fn from_claude(launch: &Launch, from: Option<&Origin>, text: &str) -> anyh
     .to_vec();
     if let Some(model) = &launch.model {
         args.extend(["--model".to_string(), model.clone()]);
+    }
+    if let Some(effort) = launch.effort {
+        args.extend(["--effort".to_string(), effort.name().to_string()]);
     }
     if let Some(origin) = from {
         args.extend(claude::copy_args(origin));
@@ -87,8 +91,11 @@ async fn from_codex(launch: &Launch, from: Option<&Origin>, text: &str) -> anyho
     };
     let thread = opened["thread"]["id"].clone();
     let input = json!([{ "type": "text", "text": text }]);
-    rpc.request("turn/start", json!({ "threadId": thread, "input": input }))
-        .await?;
+    rpc.request(
+        "turn/start",
+        json!({ "threadId": thread, "input": input, "effort": launch.effort }),
+    )
+    .await?;
     let mut answer = String::new();
     loop {
         match rpc.next().await? {

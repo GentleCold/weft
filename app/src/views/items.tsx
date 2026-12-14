@@ -13,11 +13,11 @@ import { view } from "../state/ui";
 import { clockTime } from "../lib/format";
 import { t } from "../strings";
 import { Permission, Questions } from "./asking";
-import { SentFiles } from "./attachments";
+import { SentFile, SentFiles } from "./attachments";
 import { ChangeList } from "./changes";
 import { Delta, Diff } from "./Diff";
 import { Markdown } from "./Markdown";
-import { Icon } from "./ui";
+import { BusyDots, Icon } from "./ui";
 
 /** One item. `folded` says the item is a step of a run that reads as one
  *  line: `"in"` shows it under that line, `"away"` keeps it out of sight.
@@ -75,6 +75,9 @@ export function ItemView(props: {
             <Questions body={body()} onAnswer={(answers) => answerQuestion(props.sessionId, props.item.id, answers)} />
           )}
         </Match>
+        <Match when={as("compaction") ?? oldCompaction(as("notice"))}>
+          {(body) => <Compaction body={body()} />}
+        </Match>
         <Match when={as("notice")}>
           {(body) => (
             <Show
@@ -93,6 +96,42 @@ export function ItemView(props: {
           )}
         </Match>
       </Switch>
+    </div>
+  );
+}
+
+function oldCompaction(notice?: Body<"notice">): Body<"compaction"> | undefined {
+  if (notice?.level !== "info") return;
+  const match = /^Context compacted(?:: (\d+) → (\d+) tokens)?$/.exec(notice.text);
+  if (!match) return;
+  return {
+    kind: "compaction", status: "done", automatic: null,
+    before: Number(match[1]) || null, after: Number(match[2]) || null,
+  };
+}
+
+function Compaction(props: { body: Body<"compaction"> }) {
+  const labels = t.item.compaction;
+  const label = () => {
+    const { status, automatic } = props.body;
+    if (status !== "done") return labels[status];
+    return automatic == null ? labels.done : automatic ? labels.auto : labels.manual;
+  };
+  const counts = () => {
+    const { before, after } = props.body;
+    if (before != null && after != null) return labels.change(before.toLocaleString(), after.toLocaleString());
+    if (before != null) return labels.before(before.toLocaleString());
+    if (after != null) return labels.after(after.toLocaleString());
+  };
+  return (
+    <div class="compact-mark" data-status={props.body.status} role="status">
+      <div>
+        <span>
+          <Show when={props.body.status === "running"} fallback={<Icon name="context" />}><BusyDots /></Show>
+          {label()}
+        </span>
+        <Show when={counts()}>{(text) => <small>{text()}</small>}</Show>
+      </div>
     </div>
   );
 }
@@ -136,16 +175,39 @@ function UserMessage(props: {
         onPointerUp={(event) => (finger = event.pointerType !== "mouse")}
         onClick={() => finger && setTapped((was) => !was)}
       >
-        <Show when={props.attachments.length > 0}>
-          <SentFiles sessionId={props.sessionId} attachments={props.attachments} />
-        </Show>
-        <Show when={props.text}>
-          <div innerHTML={sourceHtml(props.text)} />
-        </Show>
+        <UserText sessionId={props.sessionId} text={props.text} attachments={props.attachments} />
       </div>
       <UserMark />
     </>
   );
+}
+
+function UserText(props: { sessionId: string; text: string; attachments: Attachment[] }): JSX.Element {
+  const parts = createMemo(() => {
+    const missing = props.attachments.filter((file) => !file.marker || !props.text.includes(file.marker));
+    const pieces: (string | Attachment)[] = [];
+    let tail = props.text;
+    while (tail) {
+      let next: Attachment | undefined;
+      let at = tail.length;
+      for (const file of props.attachments) {
+        if (!file.marker) continue;
+        const found = tail.indexOf(file.marker);
+        if (found >= 0 && found < at) { at = found; next = file; }
+      }
+      if (at) pieces.push(tail.slice(0, at));
+      if (!next) break;
+      pieces.push(next);
+      tail = tail.slice(at + next.marker!.length);
+    }
+    return { missing, pieces };
+  });
+  return <>
+    <Show when={parts().missing.length}><SentFiles sessionId={props.sessionId} attachments={parts().missing} /></Show>
+    <For each={parts().pieces}>{(part) => typeof part === "string"
+      ? <span class="sent-source" innerHTML={sourceHtml(part)} />
+      : <SentFile sessionId={props.sessionId} sent={part} />}</For>
+  </>;
 }
 
 /** Stands for the user beside what they said, as a bot's avatar does for
@@ -299,7 +361,7 @@ function Tool(props: {
           </Show>
           <Show when={props.body.status !== "done"}>
             <span class="tool-status" data-status={props.body.status}>
-              <Show when={props.body.status === "failed"}>
+              <Show when={props.body.status === "failed"} fallback={<BusyDots />}>
                 <Icon name="close" />
               </Show>
             </span>

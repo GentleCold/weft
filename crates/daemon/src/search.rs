@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use weft_proto::{LineHit, Reply};
 
@@ -152,7 +152,7 @@ pub async fn lines(cwd: &Path, text: &str) -> Result<Reply, String> {
             .filter(|path| !path.is_empty() && needle.find(path).is_some())
             .map(str::to_string)
             .collect();
-        let (lines, more) = git_grep(cwd, text.trim(), &needle).await?;
+        let (lines, more) = git_grep(cwd, text.trim(), &needle, false, None).await?;
         (files, lines, more)
     } else {
         let (cwd, needle) = (cwd.to_path_buf(), needle.clone());
@@ -171,24 +171,73 @@ pub async fn lines(cwd: &Path, text: &str) -> Result<Reply, String> {
     Ok(Reply::Lines { files, lines, more })
 }
 
+pub async fn symbols(cwd: &Path, name: &str, commit: Option<&str>) -> Result<Reply, String> {
+    if name.is_empty()
+        || name.len() > 256
+        || !name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+    {
+        return Err("invalid symbol".into());
+    }
+    if let Some(commit) = commit {
+        workspace::check_revision(commit)?;
+    }
+    let needle = Needle { folded: fold(name) };
+    let root = workspace::git(cwd, &["rev-parse", "--show-toplevel"], SEARCH_LIMIT).await;
+    let (lines, more) = match root {
+        Ok(root) => {
+            let root = Path::new(root.trim_end());
+            let (mut lines, more) = git_grep(root, name, &needle, true, commit).await?;
+            if commit.is_none() {
+                for hit in &mut lines {
+                    hit.path = root.join(&hit.path).to_string_lossy().into_owned();
+                }
+            }
+            (lines, more)
+        }
+        Err(error) if commit.is_some() => return Err(error),
+        Err(_) => {
+            let cwd = cwd.to_owned();
+            let (_, lines, more) = tokio::task::spawn_blocking(move || walk(&cwd, &needle))
+                .await
+                .map_err(|_| "search did not finish")?;
+            (lines, more)
+        }
+    };
+    Ok(Reply::Lines {
+        files: Vec::new(),
+        lines,
+        more,
+    })
+}
+
 /// The lines git finds `text` in, and whether there are more than are
 /// returned. Git is stopped once there are enough.
-async fn git_grep(cwd: &Path, text: &str, needle: &Needle) -> Result<(Vec<LineHit>, bool), String> {
-    let mut child = Command::new("git")
+async fn git_grep(
+    cwd: &Path,
+    text: &str,
+    needle: &Needle,
+    symbol: bool,
+    commit: Option<&str>,
+) -> Result<(Vec<LineHit>, bool), String> {
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(cwd)
-        .args(["-c", "core.quotepath=false", "--no-pager", "grep"])
-        .args([
-            "--untracked",
-            "-n",
-            "-I",
-            "-F",
-            "-i",
-            "-z",
-            "--no-color",
-            "-e",
-        ])
-        .arg(text)
+        .args(["-c", "core.quotepath=false", "--no-pager", "grep"]);
+    if commit.is_none() {
+        command.arg("--untracked");
+    }
+    if symbol {
+        command.arg("-w");
+    } else {
+        command.arg("-i");
+    }
+    let mut child = command
+        .args(["-n", "-I", "-F", "-z", "--no-color", "-e", text])
+        .args(commit)
+        .arg("--")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -198,7 +247,7 @@ async fn git_grep(cwd: &Path, text: &str, needle: &Needle) -> Result<(Vec<LineHi
     let printed = child.stdout.take().ok_or("cannot read from git")?;
     let read = async {
         let mut found = Vec::new();
-        let mut reader = BufReader::new(printed);
+        let mut reader = BufReader::new(printed.take(12 * 1024 * 1024));
         let mut record = Vec::new();
         // One line of output: the path, the number and the line, the first two closed by a NUL.
         while found.len() <= LINE_HITS {
@@ -215,6 +264,11 @@ async fn git_grep(cwd: &Path, text: &str, needle: &Needle) -> Result<(Vec<LineHi
                 continue;
             };
             let Ok(line) = line.parse() else { continue };
+            let path = if commit.is_some() {
+                path.split_once(':').map_or(path, |(_, relative)| relative)
+            } else {
+                path
+            };
             found.push(LineHit {
                 path: path.to_string(),
                 line,
@@ -292,6 +346,7 @@ fn walk(cwd: &Path, needle: &Needle) -> (Vec<String>, Vec<LineHit>, bool) {
                 .then(|| std::fs::read(&path).ok())
                 .flatten()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
+                .filter(|text| needle.find(text).is_some())
             else {
                 continue;
             };

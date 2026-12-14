@@ -109,7 +109,7 @@ export function createPage(sessionId: string): Page {
   /** Adds the turns beyond an end of the page the reader is near, and lets
    *  go of as many at the other end once those are far off. */
   const fill = () => {
-    if (travelling) return;
+    if (travelling || list.scrollTop < 0 || fromBottom() < -1) return;
     // The page has come to the end of the session: it goes on with it.
     if (stop() !== null && attached()) setStop(null);
     if (from() > 0 && list.scrollTop < REACH) {
@@ -136,6 +136,7 @@ export function createPage(sessionId: string): Page {
     }
     setStart(null);
   };
+  let seen = 0;
   const toEnd = () => {
     pinned = true;
     setAway(false);
@@ -145,7 +146,7 @@ export function createPage(sessionId: string): Page {
     list.scrollTop = list.scrollHeight;
   };
   const onScroll = () => {
-    pinned = attached() && fromBottom() < AT_BOTTOM;
+    if (list.scrollHeight === seen) pinned = attached() && fromBottom() < AT_BOTTOM;
     setAway(!pinned);
     if (pinned) trim();
     // Away from the end the page begins where it does, whatever is added.
@@ -193,6 +194,7 @@ export function createPage(sessionId: string): Page {
         trim();
       }
       fill();
+      seen = list.scrollHeight;
     });
     watcher.observe(list);
     watcher.observe(list.firstElementChild!);

@@ -1,14 +1,15 @@
 //! agy, driven through the Agent Client Protocol (`agy acp`): JSON-RPC over
 //! stdio with `session/update` notifications.
 
-use std::collections::HashMap;
+use super::local::{stamp, Conversation, Kept, LISTED};
+use std::collections::{HashMap, HashSet};
+use weft_proto::CliSession;
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    Attachment, FileDiff, ItemBody, OptionStyle, PermissionMode, PermissionOption, ToolKind,
-    ToolStatus, Usage,
+    Attachment, FileDiff, ItemBody, OptionStyle, PermissionOption, ToolKind, ToolStatus, Usage,
 };
 
 use super::rpc::{error_text, Incoming, Rpc};
@@ -29,6 +30,7 @@ struct Adapter {
     /// thought. ACP chunks carry no item id, so a new item starts whenever
     /// the kind changes or a tool call comes between.
     open: Option<(String, bool)>,
+    compactions: HashSet<String>,
     /// Open permission requests: item id to request id.
     pending: HashMap<String, Value>,
     /// Makes item ids unique across restarts of the CLI.
@@ -36,15 +38,10 @@ struct Adapter {
     items: u64,
 }
 
-pub async fn run(
-    launch: Launch,
-    history: History,
-    mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
-    events: Events,
-) -> anyhow::Result<()> {
+async fn connect(launch: &Launch, interactive: bool) -> anyhow::Result<(Rpc, bool)> {
     let mut args = vec!["acp".to_string()];
-    if launch.permission == PermissionMode::Full {
-        args.push("--dangerously-skip-permissions".to_string());
+    if interactive {
+        args.push("--dangerously-skip-permissions".into());
     }
     let mut env = Vec::new();
     if let Some(provider) = &launch.provider {
@@ -60,11 +57,11 @@ pub async fn run(
             "AGY_LLM_GATEWAY_WIRE_PROTOCOL".to_string(),
             "openai".to_string(),
         ));
-        if let Some(model) = &launch.model {
-            env.push(("AGY_LLM_GATEWAY_MODELS".to_string(), model.clone()));
-        }
     }
-    let child = start(&launch, &args, &env)?;
+    if let Some(model) = &launch.model {
+        env.push(("AGY_LLM_GATEWAY_MODELS".to_string(), model.clone()));
+    }
+    let child = start(launch, &args, &env)?;
     let mut rpc = Rpc::new(child, true)?;
     let agent = rpc
         .call(
@@ -74,19 +71,35 @@ pub async fn run(
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
+                    "session": { "compaction": {} },
                 },
                 "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION },
             }),
         )
         .await?;
     let takes_pictures = agent["agentCapabilities"]["promptCapabilities"]["image"] == true;
-    let session = match history {
+    Ok((rpc, takes_pictures))
+}
+
+pub async fn run(
+    launch: Launch,
+    history: History,
+    mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
+    events: Events,
+) -> anyhow::Result<()> {
+    let (mut rpc, takes_pictures) = connect(&launch, true).await?;
+    let (session, opened) = match history {
         History::Resume(id) => {
             let params = json!({ "sessionId": id, "cwd": launch.cwd, "mcpServers": [] });
-            rpc.call("session/resume", params).await?;
-            id
+            (id, rpc.call("session/resume", params).await?)
         }
-        History::Copy(_) => anyhow::bail!("Antigravity cannot copy a conversation"),
+        History::Copy(origin) => {
+            let opened = fork(&mut rpc, &launch, &origin.session).await?;
+            let id = opened["sessionId"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("missing fork id"))?;
+            (id.to_string(), opened)
+        }
         History::Back(_) => anyhow::bail!("Antigravity cannot go back in a conversation"),
         History::Empty => {
             let opened = rpc
@@ -95,19 +108,26 @@ pub async fn run(
                     json!({ "cwd": launch.cwd, "mcpServers": [] }),
                 )
                 .await?;
-            opened["sessionId"]
+            let id = opened["sessionId"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("agy did not return a session id"))?
-                .to_string()
+                .to_string();
+            (id, opened)
         }
     };
     let _ = events.send(AgentEvent::CliSession(session.clone()));
-    if launch.permission == PermissionMode::Auto {
-        rpc.request(
-            "session/set_mode",
-            json!({ "sessionId": session, "modeId": "accept-edits" }),
-        )
-        .await?;
+    if let Some(model) = opened["models"]["currentModelId"].as_str() {
+        if let Some(chosen) = &launch.model {
+            if chosen != model {
+                rpc.call(
+                    "session/set_model",
+                    json!({"sessionId": session, "modelId": chosen}),
+                )
+                .await?;
+            }
+        } else {
+            let _ = events.send(AgentEvent::Model(model.to_string()));
+        }
     }
 
     let mut adapter = Adapter {
@@ -117,6 +137,7 @@ pub async fn run(
         pictures: takes_pictures,
         prompting: None,
         open: None,
+        compactions: HashSet::new(),
         pending: HashMap::new(),
         nonce: nonce(),
         items: 0,
@@ -159,6 +180,23 @@ pub async fn run(
     }
 }
 
+fn compaction(update: &Value) -> Option<(&str, ToolStatus)> {
+    let id = update["compactionId"]
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let status = match update["sessionUpdate"].as_str()? {
+        "compaction_summary_chunk" => ToolStatus::Running,
+        "compaction_update" => match update["status"].as_str()? {
+            "in_progress" => ToolStatus::Running,
+            "completed" => ToolStatus::Done,
+            "failed" | "cancelled" => ToolStatus::Failed,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((id, status))
+}
+
 impl Adapter {
     async fn handle(&mut self, incoming: Incoming) -> anyhow::Result<()> {
         match incoming {
@@ -176,7 +214,7 @@ impl Adapter {
                 _ => self.rpc.refuse(id, &method).await?,
             },
             Incoming::Notification { method, params } => {
-                if method == "session/update" {
+                if method == "session/update" && params["sessionId"] == self.session {
                     self.update(&params["update"]);
                 }
             }
@@ -185,6 +223,18 @@ impl Adapter {
     }
 
     fn update(&mut self, update: &Value) {
+        if let Some((id, status)) = compaction(update) {
+            if self.compactions.insert(id.to_owned()) {
+                self.close_prose();
+            } else if status == ToolStatus::Running {
+                return;
+            }
+            self.emit(AgentEvent::Upsert {
+                id: format!("compact-{}-{id}", self.nonce),
+                body: ItemBody::compaction(status),
+            });
+            return;
+        }
         match update["sessionUpdate"].as_str().unwrap_or("") {
             "agent_message_chunk" => {
                 self.prose(update["content"]["text"].as_str().unwrap_or(""), false)
@@ -195,17 +245,27 @@ impl Adapter {
             "tool_call" => {
                 self.close_prose();
                 let (output, diffs) = tool_content(&update["content"]);
-                self.emit(AgentEvent::Upsert {
-                    id: self.tool_id(update),
-                    body: ItemBody::Tool {
-                        tool: tool_kind(update["kind"].as_str()),
-                        title: update["title"].as_str().unwrap_or("tool").to_string(),
-                        detail: detail(&update["rawInput"]),
-                        output,
-                        status: tool_status(update["status"].as_str()),
-                        diffs,
-                    },
-                });
+                let id = self.tool_id(update);
+                let body = ItemBody::Tool {
+                    tool: tool_kind(update["kind"].as_str()),
+                    title: update["title"].as_str().unwrap_or("tool").to_string(),
+                    detail: detail(&update["rawInput"]),
+                    output,
+                    status: tool_status(update["status"].as_str()),
+                    diffs,
+                };
+                let parent = update["parentToolCallId"]
+                    .as_str()
+                    .or_else(|| update["_meta"]["parentToolCallId"].as_str());
+                if let Some(parent) = parent {
+                    self.emit(AgentEvent::Inside {
+                        parent: format!("{}-{parent}", self.nonce),
+                        id,
+                        body,
+                    });
+                } else {
+                    self.emit(AgentEvent::Upsert { id, body });
+                }
             }
             "tool_call_update" => {
                 let update = update.clone();
@@ -332,6 +392,168 @@ impl Adapter {
 
     fn emit(&self, event: AgentEvent) {
         let _ = self.events.send(event);
+    }
+}
+
+async fn fork(rpc: &mut Rpc, launch: &Launch, id: &str) -> anyhow::Result<Value> {
+    let params = json!({"sessionId": id, "cwd": launch.cwd, "mcpServers": []});
+    let opened = rpc.call("session/fork", params).await?;
+    anyhow::ensure!(
+        opened["sessionId"].as_str().is_some_and(|new| new != id),
+        "agy did not make a copy"
+    );
+    Ok(opened)
+}
+
+pub async fn sessions(
+    launch: &Launch,
+    skip: &HashSet<String>,
+    text: &str,
+) -> anyhow::Result<(Vec<CliSession>, bool)> {
+    let (mut rpc, _) = connect(launch, false).await?;
+    let mut sessions = Vec::new();
+    let needle = text.to_lowercase();
+    let mut cursor = Value::Null;
+    loop {
+        let page = rpc.call("session/list", json!({"cursor": cursor})).await?;
+        for entry in page["sessions"].as_array().into_iter().flatten() {
+            let Some(id) = entry["sessionId"].as_str().filter(|id| !skip.contains(*id)) else {
+                continue;
+            };
+            let title = entry["title"].as_str().unwrap_or(id);
+            let cwd = entry["cwd"].as_str().unwrap_or_default();
+            if !format!("{title} {cwd}").to_lowercase().contains(&needle) {
+                continue;
+            }
+            sessions.push(CliSession {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                cwd: cwd.to_owned(),
+                at: stamp(entry["updatedAt"].as_str().unwrap_or_default()),
+            });
+            if sessions.len() > LISTED {
+                sessions.truncate(LISTED);
+                return Ok((sessions, true));
+            }
+        }
+        if !page["nextCursor"].is_string() || page["nextCursor"] == cursor {
+            break;
+        }
+        cursor = page["nextCursor"].clone();
+    }
+    Ok((sessions, false))
+}
+
+pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
+    let (mut rpc, _) = connect(launch, false).await?;
+    let wanted = rpc
+        .request(
+            "session/load",
+            json!({"sessionId": id, "cwd": launch.cwd, "mcpServers": []}),
+        )
+        .await?;
+    let mut items: Vec<Kept> = Vec::new();
+    let mut compactions = HashMap::new();
+    loop {
+        match rpc.next().await? {
+            Incoming::Response { id, result } if id == wanted => {
+                result.map_err(|err| anyhow::anyhow!(error_text(&err)))?;
+                break;
+            }
+            Incoming::Notification { method, params }
+                if method == "session/update" && params["sessionId"] == id =>
+            {
+                let update = &params["update"];
+                if let Some((id, status)) = compaction(update) {
+                    let at = *compactions.entry(id.to_owned()).or_insert_with(|| {
+                        items.push(Kept::new(0, ItemBody::compaction(ToolStatus::Failed), None));
+                        items.len() - 1
+                    });
+                    if status != ToolStatus::Running {
+                        items[at].body = ItemBody::compaction(status);
+                    }
+                    continue;
+                }
+                let text = update["content"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let body = match update["sessionUpdate"].as_str() {
+                    Some("user_message_chunk") => ItemBody::User {
+                        text,
+                        attachments: Vec::new(),
+                    },
+                    Some("agent_message_chunk") => ItemBody::Agent { text, done: true },
+                    Some("agent_thought_chunk") => ItemBody::Thought { text, done: true },
+                    Some("tool_call") => {
+                        let (output, diffs) = tool_content(&update["content"]);
+                        ItemBody::Tool {
+                            tool: tool_kind(update["kind"].as_str()),
+                            title: update["title"].as_str().unwrap_or("tool").to_owned(),
+                            detail: detail(&update["rawInput"]),
+                            output,
+                            diffs,
+                            status: ToolStatus::Done,
+                        }
+                    }
+                    _ => continue,
+                };
+                items.push(Kept::new(0, body, None));
+            }
+            Incoming::Request { id, method, .. } => rpc.refuse(id, &method).await?,
+            _ => {}
+        }
+    }
+    Ok(Conversation {
+        items,
+        end: None,
+        cwd: Default::default(),
+    })
+}
+
+pub async fn side(
+    launch: &Launch,
+    from: Option<&super::Origin>,
+    text: &str,
+) -> anyhow::Result<String> {
+    let (mut rpc, _) = connect(launch, false).await?;
+    let opened = match from {
+        Some(from) => fork(&mut rpc, launch, &from.session).await?,
+        None => {
+            rpc.call("session/new", json!({"cwd": launch.cwd, "mcpServers": []}))
+                .await?
+        }
+    };
+    let session = opened["sessionId"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("missing session id"))?;
+    let question = format!("Answer in text only, without running tools or editing files.\n{text}");
+    let wanted = rpc
+        .request(
+            "session/prompt",
+            json!({"sessionId": session, "prompt":[{"type":"text","text": question}]}),
+        )
+        .await?;
+    let mut answer = String::new();
+    loop {
+        match rpc.next().await? {
+            Incoming::Response { id, result } if id == wanted => {
+                result.map_err(|err| anyhow::anyhow!(error_text(&err)))?;
+                return Ok(answer);
+            }
+            Incoming::Notification { params, .. }
+                if params["sessionId"] == session
+                    && params["update"]["sessionUpdate"] == "agent_message_chunk" =>
+            {
+                answer.push_str(
+                    params["update"]["content"]["text"]
+                        .as_str()
+                        .unwrap_or_default(),
+                );
+            }
+            Incoming::Request { id, method, .. } => rpc.refuse(id, &method).await?,
+            _ => {}
+        }
     }
 }
 

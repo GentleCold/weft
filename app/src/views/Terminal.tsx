@@ -1,4 +1,4 @@
-// A terminal: a shell on a session's machine, drawn by xterm.js. The shell
+// A terminal: a shell on a machine, drawn by xterm.js. The shell
 // belongs to the machine and runs on when this view is shut; the view shows
 // what it wrote and types into it.
 
@@ -8,7 +8,7 @@ import type { ITheme, Terminal as Xterm } from "@xterm/xterm";
 
 import { byId } from "../lib/list";
 import { openExternal } from "../lib/markdown";
-import { hub, targetOf } from "../state/hub";
+import { hub } from "../state/hub";
 import { content } from "../state/sessions";
 import {
   end,
@@ -17,6 +17,7 @@ import {
   resize,
   restart,
   type Screen,
+  type Shell,
   type Size,
   type as typeInto,
   unfollow,
@@ -107,14 +108,15 @@ interface Note {
 type Status = "waiting" | "running" | Note;
 
 export function TerminalView(props: {
-  sessionId: string;
-  termId: string;
-  start: boolean;
+  terminal: Shell;
   /** Shuts the tab of this terminal. */
   onShut: () => void;
 }): JSX.Element {
   // A view shows one terminal for as long as it lives.
-  const { sessionId, termId, start } = untrack(() => ({ ...props }));
+  const shell = untrack(() => props.terminal);
+  const { machineId, termId } = shell;
+  let command!: HTMLInputElement;
+  const [problem, setProblem] = createSignal("");
   let box!: HTMLDivElement;
   let term: Xterm | undefined;
   // A shell that is over leaves a note.
@@ -127,7 +129,7 @@ export function TerminalView(props: {
   const [size, setSize] = createSignal<Size>();
 
   const send = (data: string) => {
-    typeInto(termId, ctrl() ? withCtrl(data) : data);
+    if (!typeInto(termId, ctrl() ? withCtrl(data) : data)) setProblem(t.term.disconnected);
     setCtrl(false);
   };
   const press = (key: (typeof KEYS)[number]) => {
@@ -151,7 +153,7 @@ export function TerminalView(props: {
         fontFamily: family,
         fontSize: FONT_SIZE,
         // As code reads in the rest of the app.
-        fontWeight: "500",
+        fontWeight: "400",
         fontWeightBold: "700",
         lineHeight: 1.3,
         theme: THEME,
@@ -173,6 +175,7 @@ export function TerminalView(props: {
             catchingUp++;
             made.write(bytes, () => catchingUp--);
           } else made.write(bytes);
+          if (old) setProblem("");
           setStatus("running");
         },
         ended(code, error) {
@@ -190,8 +193,8 @@ export function TerminalView(props: {
         if (following) return;
         following = true;
         setSize(sized());
-        follow(termId, sessionId, sized(), start, screen);
-        made.focus();
+        follow(shell, sized(), screen);
+        if (!window.matchMedia("(pointer: coarse)").matches) command.focus();
       };
       made.onResize((next) => {
         setSize(next);
@@ -236,7 +239,7 @@ export function TerminalView(props: {
     term.reset();
     setStatus("waiting");
     restart(termId);
-    term.focus();
+    command.focus();
   };
   const finish = async () => {
     if (!over()) {
@@ -245,10 +248,30 @@ export function TerminalView(props: {
     }
     props.onShut();
   };
-  const cwd = () => byId(hub.sessions, sessionId)?.cwd ?? "";
-  const offline = () => {
-    const machineId = targetOf(sessionId)?.machineId;
-    return !machineId || content.daemons[machineId] !== "online";
+  const cwd = () => content.terminals[machineId]?.find((entry) => entry.id === termId)?.cwd ?? shell.cwd;
+  const machine = () => byId(hub.machines, machineId)?.name;
+  const offline = () => content.daemons[machineId] !== "online";
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    if (!command.value || over()) return;
+    if (!typeInto(termId, `${command.value}\r`)) return setProblem(t.term.disconnected);
+    setProblem("");
+    command.value = "";
+    command.focus();
+  };
+  const paste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || !term) return;
+      if (/[\r\n\x1b]/.test(text) && !(await confirm(t.term.multiline, t.term.paste))) return;
+      if (offline() || catchingUp || status() !== "running") return setProblem(t.term.disconnected);
+      setProblem("");
+      term.focus();
+      term.paste(text);
+    } catch {
+      setProblem(t.term.pasteFailed);
+      term?.focus();
+    }
   };
   const over = () => {
     const current = status();
@@ -270,7 +293,7 @@ export function TerminalView(props: {
     <>
       <header class="viewer-bar term-bar">
         <span class="state-mark" data-term={mark()} />
-        <code title={cwd()}>
+        <code title={`${machine()} · ${cwd()}`}>
           <bdi>{cwd()}</bdi>
         </code>
         <Show when={note()}>{(said) => <span class={said().failed ? "problem" : "muted"}>{said().text}</span>}</Show>
@@ -279,10 +302,42 @@ export function TerminalView(props: {
         <Show when={over()}>
           <IconButton icon="refresh" label={t.term.restart} onClick={again} />
         </Show>
-        <IconButton icon="plus" label={t.term.another} onClick={() => newTerminal(sessionId)} />
+        <Show when={!over()}>
+          <IconButton icon="paste" label={t.term.paste} onClick={() => void paste()} />
+        </Show>
+        <IconButton icon="plus" label={t.term.another} onClick={() => newTerminal(machineId, cwd())} />
         <IconButton icon="trash" label={t.term.end} onClick={() => void finish()} />
       </header>
       <div class={{ term: true, over: !!over() }} ref={box} />
+      <Show when={problem()}><div class="term-problem problem" role="alert">{problem()}</div></Show>
+      <form class="term-command" onSubmit={submit} hidden={!!over()}>
+        <Icon name="terminal" />
+        <input
+          ref={command}
+          aria-label={t.term.input}
+          placeholder={t.term.input}
+          title={t.term.inputHint}
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck={false}
+          onKeyDown={(event) => {
+            if (event.isComposing || event.keyCode === 229) return;
+            if (event.key === "Escape") term?.focus();
+            if (event.key === "Tab" && !event.shiftKey && command.value) {
+              event.preventDefault();
+              if (!typeInto(termId, `${command.value}\t`)) return setProblem(t.term.disconnected);
+              command.value = "";
+              term?.focus();
+            }
+            if (!command.value && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+              event.preventDefault();
+              press(event.key === "ArrowUp" ? KEYS[5] : KEYS[4]);
+            }
+          }}
+        />
+        <button type="submit" class="icon-btn" aria-label={t.term.send} title={t.term.send}><Icon name="send" /></button>
+      </form>
       <div class="term-keys" role="toolbar" aria-label={t.term.keys}>
         <For each={KEYS}>
           {(key) => (

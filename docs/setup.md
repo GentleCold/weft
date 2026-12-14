@@ -214,10 +214,10 @@ Settings → Add a device.
    hub and an exit to use this fallback. Weft's provider takes priority over
    a bot's provider variables. A machine that cannot reach the
    provider can leave through one that can: pick it under Machines (see
-   the [guide](guide.md#projects-bots-and-permission-modes)).
+   the [guide](guide.md#projects-bots-and-access)).
 2. **Project, bot and session.** Create a project (a machine and a
-   directory on it), add a bot to it (CLI, model, permission mode), then
-   start a session under the bot.
+   directory on it), add a bot to it (CLI and environment), then
+   start a session and choose its model and effort.
 3. **Notifications.** The app asks for leave to show them at the first
    message you send; settings has the same switch. For a phone, also set a
    push address there (see the [guide](guide.md#across-devices)).
@@ -257,7 +257,68 @@ room, before it reaches the relay.
 - The free plan allows five custom rules; this is one of them. A relay on a
   `workers.dev` address cannot have one.
 
+## Back up or move the hub
+
+In Settings, open Connection and updates and choose **Back up hub**, or
+run `weft-hub backup` with the running hub's data directory. It writes a
+checksummed snapshot under `backups/` there. Protect it like a password:
+it contains the token, provider key, bot environments and push settings in
+plain text. It includes machines, projects, bots, session metadata and pins,
+not outstanding pairing codes, messages, uploaded files, Git trees or CLI
+logins. Back up each daemon and its working files separately.
+
+1. Finish active turns and pause edits. Make a fresh backup. Transfer it
+   privately to a machine running the same Weft version.
+2. Run `weft-hub verify <backup>` there. Verification checks for corruption,
+   not authorship: restore only a file you trust.
+3. Stop the old hub. Run `weft-hub --data-dir <new-dir> restore <backup>`.
+   It refuses to overwrite a database. Start `weft-hub --data-dir <new-dir>`
+   with no new relay or token. Daemons and paired devices reconnect.
+4. Check the machine list and open a conversation. Never run both hubs
+   together. To roll back, stop the new one before starting the old one.
+
+A restore starts a new deletion history. Sessions newer than the snapshot
+are not listed, but their absence alone does not erase daemon data. An old
+snapshot cannot bring back messages already deleted on a daemon.
+
+## One primary and multiple standby hubs
+
+Only the primary serves devices and accepts changes. To enable replication,
+run `weft-hub replica-key` in the primary data directory and restart that hub.
+Transfer the resulting `replica.json` privately to a new data directory on each
+standby. It contains the hub token and a separate replication secret. Keep it
+and the replicas private. Replication uses a separate Noise tunnel in the
+same relay room; device and pairing credentials alone cannot fetch backups.
+
+On each standby run `weft-hub --data-dir <dir> standby`. It pulls every 30
+seconds, verifies snapshots before replacing them and keeps the previous
+changed copy. Use `standby --once` for a single sync and `replica-status`
+to check the last successful sync. This is asynchronous: changes since that
+sync may be lost. Daemon data needs its own backup as above.
+
+For a planned handover pause edits and sync once more. Stop the old primary
+and prevent its service from restarting. Stop the standby loop on **one**
+chosen machine, check its status, then run `weft-hub --data-dir <dir>
+promote --primary-stopped` and start it normally. Its identity stays the
+same; devices, daemons and the other standbys reconnect. There is no automatic
+election or fencing: never promote during a network partition without first
+disabling the old writer. Rejoin an old primary as a standby with a **fresh**
+data directory. To revoke a replication key, remove it and restart the primary;
+rotate the hub token too if the file was exposed. Stop the primary before
+rotating its token, then replace the replication credentials and initialize
+fresh standbys. An unreadable snapshot is set aside only after its replacement
+passes verification.
+
 ## Updating
+
+**0.1.6 uses protocol 5, incompatible with 0.1.5.** Finish running turns,
+back up each data directory and upgrade every app, daemon and hub together.
+Keep the old binaries and matching data copies for rollback. Older hubs
+without a backup command should be stopped before copying their data.
+
+From 0.1.6, connection settings can install signed server updates. Upgrade
+idle machines before the hub. Agent CLI updates are separate: check manually
+or opt into a daily check and update for each supported CLI on a machine.
 
 When a device connects, the hub asks GitHub which release is the newest, at
 most once a day, and tells the apps. If the app, the hub or a machine is
@@ -356,7 +417,7 @@ relay is fenced.
 | `cannot learn which release is the newest`, `cannot download …` | no route to github.com from this machine, or the newest release is from before `update` existed | check `curl -sI https://github.com`; set `HTTPS_PROXY` if it works only through a proxy; otherwise install the release by hand (step 2) |
 | `the release's … does not start on this machine` | the release is built for a newer system (glibc) than this one; nothing was replaced | build the new version from source (step 2) |
 
-If a device is lost: `weft-hub token --new`, restart the hub, run
+If a device is lost: stop the hub, run `weft-hub token --new`, start the hub, run
 `weftd --token <new token>` once on every daemon's machine, pair every
 device again, and renew the fence if there is one (step 8).
 

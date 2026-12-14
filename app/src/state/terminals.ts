@@ -7,10 +7,10 @@
 import { untrack } from "solid-js";
 
 import { fromBase64, hex } from "../lib/bytes";
-import type { ClientToDaemon } from "../proto";
-import { targetOf } from "./hub";
-import { listen, query, tell } from "./sessions";
-import { opened, showView, view } from "./ui";
+import type { Cli, ClientToDaemon, Terminal } from "../proto";
+import { targetOfMachine } from "./hub";
+import { content, listen, tell } from "./sessions";
+import { opened, showView, view, type Viewing } from "./ui";
 
 export interface Size {
   cols: number;
@@ -29,7 +29,9 @@ export interface Screen {
 }
 
 interface Followed {
-  sessionId: string;
+  machineId: string;
+  cwd: string;
+  login?: Cli;
   screen: Screen;
   size: Size;
   /** How much of all the shell wrote the screen holds. */
@@ -44,21 +46,19 @@ interface Followed {
 const followed = new Map<string, Followed>();
 
 function send(held: Followed, message: ClientToDaemon): boolean {
-  const target = untrack(() => targetOf(held.sessionId));
+  const target = untrack(() => targetOfMachine(held.machineId));
   return !!target && tell(target, message);
 }
 
 /** Asks the daemon for what the screen does not hold, and for what comes. */
 function open(termId: string, held: Followed): void {
-  const { sessionId, start, have, size } = held;
-  held.asked = send(held, { type: "term_open", session_id: sessionId, term_id: termId, start, ...size, after: have });
+  const { cwd, start, have, size } = held;
+  held.asked = send(held, { type: "term_open", login: held.login ?? null, cwd, term_id: termId, start, ...size, after: have });
 }
 
-/** Shows the terminal `termId` of a session on `screen`, which is `size`
- *  large. With `start`, a shell is started under the id when none runs. While
- *  the machine is out of reach the screen waits, and fills when it is back. */
-export function follow(termId: string, sessionId: string, size: Size, start: boolean, screen: Screen): void {
-  const held: Followed = { sessionId, screen, size, have: 0, start, asked: false, over: false };
+export function follow(terminal: Shell, size: Size, screen: Screen): void {
+  const { machineId, cwd, termId, start } = terminal;
+  const held: Followed = { machineId, cwd, login: terminal.login, screen, size, have: 0, start, asked: false, over: false };
   followed.set(termId, held);
   open(termId, held);
 }
@@ -81,9 +81,9 @@ export function restart(termId: string): void {
 }
 
 /** Hands a terminal what was typed. */
-export function type(termId: string, data: string): void {
+export function type(termId: string, data: string): boolean {
   const held = followed.get(termId);
-  if (held && !held.over) send(held, { type: "term_input", term_id: termId, data });
+  return !!held && !held.over && !held.asked && send(held, { type: "term_input", term_id: termId, data });
 }
 
 /** Tells a terminal how large this device shows it. The shell has one size:
@@ -102,9 +102,9 @@ export function end(termId: string): void {
 }
 
 listen({
-  heard(message) {
+  heard(machineId, message) {
     const held = followed.get(message.term_id);
-    if (!held) return;
+    if (!held || machineId !== held.machineId) return;
     const old = held.asked;
     held.asked = false;
     held.start = false;
@@ -119,30 +119,30 @@ listen({
     const follows = known >= 0 && known <= bytes.length;
     held.have = message.offset + bytes.length;
     if (!follows) held.screen.write(bytes, true, old);
-    else if (known < bytes.length) held.screen.write(bytes.subarray(known), false, old);
+    else if (old || known < bytes.length) held.screen.write(bytes.subarray(known), false, old);
   },
   online(machineId) {
     for (const [termId, held] of followed) {
-      if (!held.over && untrack(() => targetOf(held.sessionId))?.machineId === machineId) open(termId, held);
+      if (!held.over && held.machineId === machineId) open(termId, held);
     }
   },
 });
 
-/** Opens a terminal of a session that was not there before. */
-export function newTerminal(sessionId: string): void {
+export type Shell = Extract<Viewing, { kind: "terminal" }>;
+
+export function newTerminal(machineId: string, cwd = "~", login?: Cli): void {
   const termId = hex(crypto.getRandomValues(new Uint8Array(16)));
-  view({ kind: "terminal", sessionId, termId, start: true });
+  view({ kind: "terminal", machineId, cwd, termId, start: true, login });
 }
 
-/** Shows the terminals of a session: the ones that run on its machine, or a
- *  new one when none does. */
-export async function showTerminals(sessionId: string): Promise<void> {
-  const asked = query(sessionId, { kind: "terminals" }, "terminals");
-  const running = await asked.then((reply) => reply.terminals).catch(() => undefined);
-  // A machine that did not say: the one this device has open is the one meant.
-  const mine = untrack(opened).filter((one) => one.kind === "terminal" && one.sessionId === sessionId);
-  const had = mine.at(-1);
-  if (running?.length) for (const { id } of running) view({ kind: "terminal", sessionId, termId: id, start: false });
-  else if (had && !running) showView(had);
-  else newTerminal(sessionId);
+export function resumeTerminal(machineId: string, terminal: Terminal): void {
+  view({ kind: "terminal", machineId, cwd: terminal.cwd, termId: terminal.id, start: false });
+}
+
+export function showTerminals(machineId: string): void {
+  const last = opened().slice().reverse().find((tab) => tab.kind === "terminal" && tab.machineId === machineId);
+  if (last) return showView(last);
+  const running = content.terminals[machineId]?.at(-1);
+  if (running) resumeTerminal(machineId, running);
+  else newTerminal(machineId);
 }

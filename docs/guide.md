@@ -1,47 +1,111 @@
 # Using Weft
 
-What a session can do, how your devices stay in step, and what a bot's
-permission mode means. The app's interface is in Chinese; this page names
+What a session can do, how your devices stay in step, and what agents
+can do on a machine. The app's interface is in Chinese; this page names
 its buttons by what they mean.
+
+## Switching hubs
+
+In Settings, under Connection and updates, add another hub with its own
+pairing code. Pick a saved hub to switch. Only one is connected at a time;
+its cache, pending messages and layout stay separate on this device.
+Finish uploads and sync drafts before switching. Unpairing forgets only the
+current hub. A standby taking over the same identity is not another pairing.
+
+## Organizing a machine
+
+Drag a directory by its handle, or focus the handle and press Up or Down.
+The order stays with that machine across devices. Deleting a session, bot or
+project moves it to the recycle bin. Restore it there, or confirm permanent
+removal. A deleted bot or project hides all its sessions; restore both if
+both were deleted. A separately deleted session stays in the bin. Permanent
+removal includes those sessions, but never the original project directory.
+Only then can the last reference release a clean worktree and a merged
+Weft branch. Stop running sessions before deleting them.
+
+### Moving a project between machines
+
+Use the project settings to prepare a snapshot and choose a **new**
+directory on another machine on this hub. The app streams it between the two
+encrypted daemon connections. The hub receives only the new project record.
+Keep the app open until the copy finishes. The source directory and its
+sessions remain available on the original machine. Bots, logins, uploads,
+CLI history and other worktrees are not moved. Start a new session with a
+bot on the destination. Recycle the original project only after checking
+the copy. Select the project root or a session worktree. Pause writers
+first: file reads do not constitute a filesystem-wide point-in-time snapshot.
+Keep the original until you verify the copy. A transfer is not a backup
+against power loss.
+
+Git roots include local branches, tags, HEAD and current files, not remotes,
+hooks, stashes, other checkouts or a separate staging area. Staged edits
+survive only as present in the working files. Git ignores untracked files
+matched by its exclude rules, even when the selected folder is a subdirectory
+of a repository. A subdirectory does not carry the parent repository's history.
+Ordinary folders copy regular files, not nested
+repositories. Links, empty directories, dependency caches, `.weft`, `.env*`
+and common key files are omitted. Omitted tracked files, including links, show
+as deletions in the destination working tree. Check them before committing.
+This is not secret detection: other files
+and **the entire selected Git history** may contain secrets. Only transfer
+to a trusted machine. Reconfigure remotes and credentials there.
+
+Snapshots are limited to 8 GiB and 200,000 files. Provide free temporary
+space on both machines, including room to restore the destination. Keep the
+dialog open to retry a dropped connection within ten minutes of inactivity.
+Closing before verification cancels the transfer; after verification begins,
+the destination may finish even if the app disconnects. If registration was
+not confirmed, check the new folder before adding it manually.
 
 ## In a session
 
-- **The message box.** What you type is Markdown, and the box shows it as it
-  will read while every character stays where you typed it: bold, code, a
-  heading, a list with its dots. Enter sends; Shift+Enter starts a new line
-  and carries a list on. On a phone Enter is a new line and the button
-  sends. Typing `/` on an empty line lists the commands of the agent, the
+Concurrent draft edits never silently overwrite a different saved revision.
+If two devices edit offline, choose which draft to keep when reconnecting.
+If withdrawal fails, the message stays visible. Retry before closing the app:
+the device may still hold the old outgoing message.
+
+- **The message box.** Enter starts a line, Shift+Enter or the send button
+  sends. Heading marks stay in the source, not in the preview. Typing `/` on an empty line lists the commands of the agent, the
   skills that are on and, with Claude Code, the commands written for it
   (yours, the project's and those of its plugins): the arrow keys move,
-  Enter or Tab takes one.
-- **Model, effort and permission.** The bar under the text names the
-  model, the thinking effort and the permission mode of the session's next
-  turns. They start as the bot's; a pick there holds for this session
-  only, on every device, from the next turn on. A long list of models
-  narrows as you type.
+  Tab takes one.
+- **Model and effort.** Pick a model under the message box or type its full
+  identifier and press Enter, even without a list. Changes take effect next
+  turn and follow only this session across devices. A CLI that does not name
+  its model until startup is identified as such. Claude Code starts at `high`,
+  Codex at `xhigh`; Antigravity has no effort control. Existing sessions keep
+  their previous model and effort, including those inherited from a bot.
 - **Times.** Every message of yours carries the time it was sent, and the
   bot's name the time it began to answer. A time shows while the pointer is
   over the message or the answer, and on a phone once it is tapped.
 - **Attachments.** The clip in the message box picks pictures and files to
   send along with a message; a copied picture can be pasted, and files can
   be dropped on the session. A file goes to the session's machine as soon as
-  it is chosen (20 MiB at most) and waits over the text until the message is
-  sent. The agent sees a picture as a picture; any other file, and a picture
-  of more than 3.5 MB, it is told the place of and reads itself. In the
-  session a sent picture opens for a closer look and a file opens in the
-  viewer. Files not sent yet show on the device that chose them only. The
-  machine keeps a sent file until the last session that shows it is deleted,
-  and drops one that was never sent after a day.
+  it is chosen (20 MiB at most). It appears at the caret and is selected
+  with the text, including by Ctrl+A or Cmd+A. Uploaded files follow the
+  draft across devices. The agent sees small images directly and gets a
+  path for other files. Files remain while referenced by a message, queue
+  or draft. On startup the daemon clears unreferenced uploads over a day old.
 - **Queue.** A message sent while the agent works waits in a queue above the
   message box. When the turn ends well, the oldest queued message starts the
-  next one. A queued message can be withdrawn, or sent at once, which stops
-  the running turn. After a failed or stopped turn the queue waits for you.
+  next one. Edit a waiting message in place or move it to the front without
+  interrupting the agent. **Stop** pauses the queue. **Stop and insert**
+  interrupts just the current turn and starts the selected queued message or
+  the draft instead. After a failed turn the queue waits for you.
+- **Delivery.** The daemon commits a prompt or queue change before confirming
+  it. A refused message stays on this device to retry, copy or withdraw.
+  If the connection drops or the app closes before confirmation, a message
+  missing on reconnect may already have been withdrawn or rewound on
+  another device. Check before retrying it manually. Messages left on a
+  device by 0.1.5 also need this check: the old format did not distinguish
+  an offline message from one already sent.
+  A delayed insertion never interrupts a different turn. Retrying it after
+  that turn has ended sends it as an ordinary message.
 - **A machine out of reach.** A message can be sent all the same. It waits
   above the message box, marked as waiting to go out, and goes out by
   itself once the machine answers again; until then it can be withdrawn. It
   is kept on the device, so it also waits through a restart of the app and
-  goes out when its session is next opened. The daemon takes a message
-  once, however often a bad link made the device send it.
+  goes out when its session is next opened.
 - **Long sessions.** The page holds a part of a long session: its last
   turns, and the turns before them as you scroll up. A message reached from
   the search or the rail comes with the turns around it. The button above
@@ -52,7 +116,7 @@ its buttons by what they mean.
 - **Side questions.** `/btw <question>` asks a copy of the conversation. The
   answer appears above the message box, on every device, until you dismiss
   it; the running turn is not interrupted and the conversation keeps no
-  record of it. Claude Code and Codex.
+  record of it. Antigravity requires a CLI that supports ACP session forks.
 - **Under the last answer.** Once a turn is over, a line under it copies
   the answer, forks the session, and says what the turn cost: how long it
   took, how long the conversation now is in tokens, what share of them the
@@ -62,14 +126,15 @@ its buttons by what they mean.
   From there the two go their own ways: neither hears what the other is
   told. The fork works in the same directory, and in the same worktree if
   the session has one. In the list a fork stands under the session it was
-  forked from, one step in, and a fork of a fork one step further. Claude
-  Code and Codex.
+  forked from, one step in, and a fork of a fork one step further.
+  If Claude Code has no exact fork point after import or compaction, send
+  another message and wait for a reply before forking.
 - **Deleting.** The bin on a session's row in the list (under the pointer)
-  or Delete in the session's ⋯ menu.
+  or Move to recycle bin in the session menu.
 - **Going back.** The arrow beside one of your messages (under the pointer,
   or after a tap on the message) takes the session back to before it: that
   message and everything after it leave the session and the CLI's
-  conversation, and its text returns to the message box. Files the agent
+  conversation. Its text and files return to an empty message box. Files the agent
   changed stay as they are. Claude Code and Codex.
 - **Your messages at the side.** Once a session holds two of your messages,
   ticks run down the left edge of the conversation, one per message, the
@@ -78,23 +143,27 @@ its buttons by what they mean.
   the ticks: the message under it shows, and lifting the finger goes
   there. Sliding off to the side first leaves the conversation where it
   is.
-- **Side by side.** Split right in the same menu opens a pane beside the
-  session; the next session you pick in the list fills it.
-  Ctrl+click (⌘+click) on a session opens it in a pane of its own. The
-  window shows as many panes as fit and brings the rest back when it
-  widens; the workspace panel follows the pane you are in. Drag the line
-  between two panes to give one more of the width; a double click on it
-  makes all panes equal again. The layout belongs to the device.
+- **Split panes.** Split right or below from the title bar. Ctrl+click
+  (Cmd+click) opens a session in another pane. Drag a divider to resize;
+  double-click to reset. The viewer, including terminals, can sit to the
+  right or below independently. Layout stays on the device. Drag files and
+  diffs to pan; hold Shift to select text. Images open centered and fitted.
 - **Slash commands.** A message that is a slash command of the CLI, such as
   `/compact`, `/context` or `/usage`, is passed to it. Claude Code's output
   is shown in the session.
+- **Context compaction.** A marker stays in the conversation when the CLI
+  reports compaction. Progress and completion share one line. The marker
+  shows the trigger and token counts only when reported. An interrupted
+  compaction is not counted as complete. Claude Code and Codex report
+  boundaries; Antigravity needs a version that sends ACP compaction updates.
+  Weft does not infer a boundary from a drop in usage or an agent's prose.
 - **Rendering.** Markdown, highlighted code, math (`$..$`, `$$..$$`) and
   Mermaid diagrams.
 - **Steps.** The thoughts and tool calls of a turn show while the agent
   works. Once it has moved on they read as one line that counts them, such
   as two commands run and one edit, with the failed ones counted apart; a
   click opens them again.
-- **Sub-agents.** When Claude Code hands work to a sub-agent, the call
+- **Sub-agents.** When a CLI identifies a child and its parent, the call
   that started it says what the sub-agent is at while it runs. Opened, the
   call shows what the sub-agent said and each tool it used, and under them
   its report.
@@ -106,18 +175,27 @@ its buttons by what they mean.
   size; a double click switches between the whole of it and its real size.
   `+`, `-` and `0` do the same from the keyboard. Esc, a click beside it or
   the phone's back button returns to the session.
-- **Changes.** A file edit shows its diff with line numbers. Each finished
-  turn lists the files it changed.
-- **Directories and worktrees.** A session works in its project's
-  directory and stays there. It can also get a git worktree of its own (the
-  ⋯ menu of a bot): the machine checks a branch out under `.weft/worktrees/`
-  in the repository, so several sessions can change one repository at the
-  same time. Deleting the session removes the worktree if nothing in it is
-  uncommitted, and the branch if nothing on it is unmerged.
+- **Pictures.** Use the arrows, Left/Right keys or a horizontal swipe at
+  fit size to browse pictures in a session, draft or folder. Pin a picture
+  to the top of Workspace > Files. On a wide screen it also opens beside
+  the conversation. Pins belong to this device and hub, and remember a
+  path, not a copy of the image. Send a draft before pinning its pictures.
+- **Git.** The Git tab compares the current working files under the
+  session directory with `HEAD` (the empty tree before the first commit).
+  Staged and unstaged edits that cancel out disappear. New, non-ignored
+  files are included. In a shared directory this includes other writers.
+  Click a file to load its current patch. Refresh after external edits.
+  Tool edits with line numbers stay under each finished turn, even after a
+  revert or commit, and also outside Git.
+- **Directories and worktrees.** A new session uses a new branch under
+  `.weft/worktrees/` in a Git repository with a commit. Otherwise it uses
+  the directory itself. Permanently deleting the last session removes a clean checkout; local
+  edits and unmerged commits are preserved. A detached checkout or one
+  switched to a different branch stays in place.
 - **Workspace panel** (the button at the right of the title bar; with
   panes side by side, of the last pane's):
-  the files the session changed, the images and files the agent handed over,
-  the directory tree, git status and recent commits with their diffs, the
+  the directory tree, Git working files and recent commits with their diffs,
+  the images and files the agent handed over, the
   extensions the CLI loads, and its memory. The extensions are its plugins
   and skills, the commands written for Claude Code, and the MCP servers
   the CLI is set up with: a field filters them by name, source or
@@ -125,33 +203,39 @@ its buttons by what they mean.
   (a plugin's README, a skill's or a command's own file), and plugins of
   Claude Code and Antigravity, skills of Codex and MCP servers of
   Antigravity can be switched on and off. An MCP server is listed by the
-  program it is started as or the host it is reached at. The memory is the files the CLI reads
-  before a conversation: the instructions you wrote for every project,
-  those of this project, and what the agent noted down itself. A click
-  opens one.
+  program it is started as or the host it is reached at. Context separates user and project rules, indexes, long-term notes,
+  session summaries and intermediate files. The last two groups start
+  collapsed. Codex raw notes and merge diffs are not finished memories.
+  Claude Code's memory index is separate from its topic files. Antigravity
+  lists readable rules and knowledge, not private binary history. These are
+  discovered sources, not a claim that the CLI loaded them all.
+- **Git and code navigation.** Browse local and remote branches without checking
+  them out. Open a commit to read its message, patch and snapshot. Click a
+  diff line number to open that line, or a symbol in source to see likely
+  definitions and references. Results are based on names and declaration
+  patterns, not compiler type resolution. Historical searches use the
+  selected commit, not today's files. No language server or project code
+  is started by the viewer.
 - **The viewer.** A file from the tree, a diff, a commit, a file the agent
   named and a line the search found open beside the session, each under a
-  tab; up to twelve stay open. A tab shows again where it was left, a click
+  tab; up to 24 stay open. A tab shows again where it was left, a click
   on its cross or with the middle button shuts it, and the tree marks the
   file that shows. Drag the viewer's left edge to make it wider or
   narrower; a double click gives it half the room again. A window without
   the room for both shows the viewer over the session, and so does a
   phone: Esc or the back button returns to the session. Files are read
   there, not edited.
-- **A terminal.** "Terminal" in a session's ⋯ menu, or Ctrl+`, opens a
-  shell on the session's machine, in the session's directory, under a tab
-  of the viewer. It is the shell you log in with there, started as a
-  terminal of that machine starts it. The shell belongs to the machine: it
-  runs on when its tab or the app is closed, and every device that opens
-  the session's terminal has the same shell, with the last of what it
-  wrote (1 MiB). The + in its bar starts one more, the bin ends the shell
-  and what runs in it, and a shell that exited is started again in its
-  tab. Deleting the session ends its terminals. The shell is as large as
-  the device you typed on last shows it. Ctrl+Shift+C copies what is
-  selected and Ctrl+Shift+V pastes (Cmd+C and Cmd+V on a Mac). On a phone
-  a row of keys under the terminal has Esc, Tab, Ctrl and the arrows; Ctrl
-  holds for the next key. The agent does not see the terminal, and nothing
-  in it becomes part of the session.
+- **Terminals.** Open the terminal list next to a machine in the sidebar.
+  Start in the home directory or a project, or resume one running shell
+  with its last 1 MiB of output. Closing a tab or deleting a session does
+  not kill a shell. Use the bin to end it; a shell that exited can restart
+  in its tab. The daemon owns the shells and stops them when it exits.
+  Use the local command field for lag-free editing; Enter sends the line.
+  For passwords, completion and interactive programs, click the terminal
+  itself. Paste with the toolbar or Ctrl+Shift+V (Cmd+V on Mac).
+- **Desktop.** Closing the window hides it in the tray or menu bar. Click
+  the icon to return. Right-click for Show or Quit. If the tray is not
+  available, closing the window quits normally.
 
 ## Across devices
 
@@ -177,7 +261,9 @@ its buttons by what they mean.
   device, every device shows one. A turn that ends only to start the next
   queued message raises nothing. A notification says how the turn ended:
   the last thing the agent said, or what it asks. The device gets that line
-  from the session's machine; the hub does not see it.
+  from the session's machine; the hub does not see it. Click a system
+  notification to bring Weft forward and select its session where the
+  platform delivers the click. A dialog in progress stays open first.
 - **Push address.** A phone's system may freeze the app, and a frozen app
   hears nothing. With a push address set in settings, the hub also posts the
   notice there while you are at no device. It speaks
@@ -186,25 +272,18 @@ its buttons by what they mean.
   it is: subscribe to the topic in the ntfy app on the phone. Whoever knows
   the topic can read the notices, so give it a long random name.
 
-## Projects, bots and permission modes
+## Projects, bots and access
 
-A project is a directory on a machine. A bot is a CLI with its launch
-options (model, thinking effort, permission mode, environment) in a
-project. A project can
-have several bots, and a bot any number of sessions; all of them work in
-the project's directory.
+Each machine has its own bots and directories. Choose any bot in the same
+space when starting a session in a directory. The session keeps both choices.
 
-- **A new project** names a machine and a directory. The form lists the
-  machine's directories as you type, and can copy the bots of another
-  project. Machine and directory stay as they are; the name can change.
-- **Deleting a project** deletes its bots and sessions. The files in the
-  directory stay.
-- **The list** folds a project at a click on its line (kept per device).
-- **Pin** keeps a session first among its bot's sessions. **Archive** moves
-  it behind the line "Archived" under its bot. Both are on the row under the
-  pointer, in the menu a right click or a long press on the row opens, and
-  in the session's ⋯ menu, and are the same on every device.
-- **Search** (the line under the title of the list, or Ctrl+K, Cmd+K on a
+- **A new project** names a machine and a directory. You can rename it.
+- **The list** folds machines, projects and bots independently on each device.
+  Rename a machine in Settings to change its name on every device.
+- **Pin** puts a session in its machine's pinned group with the project
+  and bot named. Archiving unpins it. Use the pin in the session header,
+  hover over a row, or long press the row on a phone.
+- **Search** (the line under the title of the list, or Ctrl+F or Ctrl+K, Cmd+F or Cmd+K on a
   Mac) has two sides. *Messages* looks through what you and the agents
   wrote in every session of every machine that is online, whatever the
   case; a session whose title holds the words is listed at once. A click
@@ -213,14 +292,11 @@ the project's directory.
   lines, in a git checkout the files git does not ignore. A click on a
   line opens the file at that line. The search opens with what was looked
   for last.
-- **The CLI's own sessions.** A conversation you began with Claude Code
-  or Codex in a terminal, in the project's directory, can go on in Weft:
-  "Open the CLI's own sessions" in a bot's ⋯ menu lists them, the newest
-  first, under how each begins. A click opens one as a session of the bot:
-  what was said and done in it is there, and what you say next goes on
-  with that same conversation, so resuming it in the terminal later shows
-  what was said in Weft. You can go back to a message of it, and fork it. Conversations Weft itself began, and
-  those already open as a session, are not listed.
+- **The CLI's own sessions.** Use the history button beside the bot or
+  open the CLI history in the new session dialog. Search across directories
+  on that machine. A conversation from another directory or checkout is
+  copied into the selected workspace, not moved. Availability and fidelity
+  depend on the CLI's own history and fork support.
 - **On a phone** the back button of the system closes what is open, one
   thing at a time: a picture, a file, a dialog, the workspace panel, the
   session. From the list it leaves the app. What a tool printed keeps its
@@ -237,11 +313,20 @@ the project's directory.
   Claude Code's local gateway settings. Without it, the CLI keeps its own settings.
   While the other machine is offline a turn fails at once and says why.
 
-| Mode | Claude Code | Codex | Antigravity |
-| --- | --- | --- | --- |
-| Ask | asks before edits and commands | asks before anything untrusted, writes limited to the workspace | asks |
-| Auto edit | edits allowed, the rest asks | asks on request, writes limited to the workspace | edits allowed |
-| Full | never asks | never asks, no sandbox | never asks |
+**Upgrade:** Protocol 5 requires updating the hub, daemons and clients
+together. All regular sessions, including existing ones, now run without
+approval prompts or a Weft-imposed sandbox. Use a dedicated OS user for
+untrusted projects. See [Security](security.md).
 
-New bots default to Full, so a session does not stall on a prompt nobody
-sees.
+## Machine settings
+
+- Use the login button beside a CLI to sign in through its own terminal.
+  Choose account authentication on a bot to bypass the shared API provider.
+- Check versions per machine. Daily CLI updates are opt-in; Weft checks again
+  after a restart and skips installations while a turn is running. Hub and
+  daemon updates require confirmation, verify the signed server archive and
+  restart the updated service. Update all peers together for protocol changes.
+- Manage shared user skills under `~/.agents/skills` in Extensions. Turning a
+  skill off moves it to `~/.agents/skills-disabled`; enabling it restores it
+  and links it for Claude Code. Project and bundled skills are separate.
+  The next CLI process reads changes. Keep private skills out of the repo.

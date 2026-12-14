@@ -13,7 +13,7 @@ use crate::agent;
 use crate::search::{self, Needle};
 use crate::session::{self, Cmd, Config, Opened, Shared, Status};
 use crate::store::{Meta, Points, Store};
-use crate::terminal::{Terminal, Terminals};
+use crate::terminal::Terminals;
 use crate::uploads::Uploads;
 use crate::workspace;
 use crate::worktree;
@@ -24,6 +24,7 @@ const NEW_SESSION_WAIT: Duration = Duration::from_secs(3);
 pub struct Node {
     shared: Shared,
     uploads: Uploads,
+    transfers: crate::transfer::Transfers,
     data_dir: PathBuf,
     /// See `Config::door`.
     door: String,
@@ -50,6 +51,7 @@ impl Node {
                 status,
             },
             uploads,
+            transfers: crate::transfer::Transfers::default(),
             data_dir,
             door,
             terminals: Arc::default(),
@@ -58,13 +60,10 @@ impl Node {
         }
     }
 
-    /// Replaces the configuration with what the hub sent. Sessions that were
-    /// known and are no longer listed have been deleted: their data goes too,
-    /// and so does a worktree that was made for one, if it is clean.
-    /// Stored sessions the hub never listed in this run are left alone, so
-    /// pointing the daemon at another hub cannot wipe history.
-    pub fn apply_config(
+    pub async fn apply_config(
         &self,
+        room: &str,
+        deletions: (u64, Vec<String>),
         bots: Vec<Bot>,
         sessions: Vec<SessionSpec>,
         provider: Option<Provider>,
@@ -82,24 +81,58 @@ impl Node {
             data_dir: self.data_dir.clone(),
         });
         let previous = self.config.send_replace(next.clone());
-        let mut live = self.live.lock().unwrap();
-        for (id, spec) in previous
-            .sessions
-            .iter()
-            .filter(|(id, _)| !next.sessions.contains_key(*id))
-        {
-            // A running task sees the change, stops and deletes as well.
-            live.remove(id);
-            self.shared.store.delete(id);
-            self.terminals.end_session(id);
-            if let Some(branch) = &spec.worktree {
-                let others = next
-                    .sessions
-                    .values()
-                    .map(|other| workspace::expand_home(&other.cwd))
-                    .collect();
-                let cwd = workspace::expand_home(&spec.cwd);
-                tokio::spawn(worktree::remove(cwd, branch.clone(), others));
+        let (generation, purged) = deletions;
+        let path = self.data_dir.join(format!("sessions-{room}.json"));
+        let restored = tokio::fs::read(&path).await.ok().and_then(|bytes| {
+            serde_json::from_slice::<(u64, HashMap<String, SessionSpec>)>(&bytes).ok()
+        });
+        let (epoch, mut remembered) =
+            restored.unwrap_or_else(|| (generation, previous.sessions.clone()));
+        if epoch == generation && remembered == next.sessions {
+            return;
+        }
+        remembered.extend(next.sessions.clone());
+        if epoch == generation {
+            let mut removed = Vec::new();
+            for id in purged {
+                if next.sessions.contains_key(&id) || !remembered.contains_key(&id) {
+                    continue;
+                }
+                let task = self.live.lock().unwrap().remove(&id);
+                if let Some(task) = task {
+                    task.closed().await;
+                }
+                if let Err(error) = self.shared.store.delete(&id).await {
+                    tracing::warn!(%error, "could not remove session");
+                    continue;
+                }
+                if let Some(spec) = remembered.remove(&id) {
+                    removed.push(spec);
+                }
+            }
+            for spec in removed {
+                if let Some(branch) = spec.worktree {
+                    let others = remembered
+                        .values()
+                        .map(|other| workspace::expand_home(&other.cwd))
+                        .collect();
+                    tokio::spawn(worktree::remove(
+                        workspace::expand_home(&spec.cwd),
+                        branch,
+                        others,
+                    ));
+                }
+            }
+        }
+        let temp = path.with_extension("tmp");
+        if let Ok(bytes) = serde_json::to_vec(&(generation, remembered)) {
+            if let Err(error) = async {
+                tokio::fs::write(&temp, bytes).await?;
+                tokio::fs::rename(&temp, &path).await
+            }
+            .await
+            {
+                tracing::warn!(%error, "could not remember session worktrees");
             }
         }
     }
@@ -128,12 +161,14 @@ impl Node {
         text: &str,
         attachments: &[Attachment],
         key: Option<String>,
+        interrupt_turn: Option<String>,
     ) -> Result<(), String> {
         self.uploads.check(attachments).await?;
         self.ask(id, |reply| Cmd::Prompt {
             text: text.to_string(),
             attachments: attachments.to_vec(),
             key: key.clone(),
+            interrupt_turn: interrupt_turn.clone(),
             reply,
         })
         .await?
@@ -184,9 +219,16 @@ impl Node {
                 }
             })
             .collect();
-        // The session goes on with the conversation itself, not a copy.
+        let destination = tokio::fs::canonicalize(&launch.cwd)
+            .await
+            .unwrap_or(launch.cwd);
+        let copy = read.cwd != destination;
         let meta = Meta {
-            cli_session: Some(cli_session.to_string()),
+            cli_session: (!copy).then(|| cli_session.to_owned()),
+            origin: copy.then(|| agent::Origin {
+                session: cli_session.to_owned(),
+                at: read.end.clone(),
+            }),
             mark: read.end,
             title,
             seq: items.len() as u64,
@@ -196,6 +238,51 @@ impl Node {
         self.shared.store.import(target, items, points, meta, done);
         let lost = |_| "the conversation could not be stored".to_string();
         stored.await.map_err(lost)?
+    }
+
+    pub async fn save_draft(
+        &self,
+        id: &str,
+        text: String,
+        attachments: Vec<Attachment>,
+        origin: String,
+        base: String,
+    ) -> Result<(), String> {
+        self.uploads.check(&attachments).await?;
+        self.wake(
+            id,
+            Cmd::Draft {
+                text,
+                attachments,
+                origin,
+                base,
+            },
+        );
+        Ok(())
+    }
+
+    pub async fn edit_queued(
+        &self,
+        session: &str,
+        previous: &weft_proto::Queued,
+        text: &str,
+        attachments: &[Attachment],
+    ) -> Reply {
+        if let Err(text) = self.uploads.check(attachments).await {
+            return Reply::Failed { text };
+        }
+        match self
+            .ask(session, |reply| Cmd::EditQueued {
+                previous: previous.clone(),
+                text: text.to_owned(),
+                attachments: attachments.to_vec(),
+                reply,
+            })
+            .await
+        {
+            Ok(saved) => Reply::QueueEdited { saved },
+            Err(text) => Reply::Failed { text },
+        }
     }
 
     /// Goes back to before one of the user's messages; see `Cmd::Rewind`.
@@ -219,8 +306,14 @@ impl Node {
         let result = match query {
             Query::ReadFile { path } => workspace::read_file(cwd, &path).await,
             Query::ListDir { path } => workspace::list_dir(cwd, &path).await,
-            Query::GitStatus => workspace::git_status(cwd).await,
-            Query::GitDiff { path } => workspace::git_diff(cwd, &path).await,
+            Query::NetChanges => workspace::net_changes(cwd, &self.data_dir).await,
+            Query::GitStatus { reference, limit } => {
+                workspace::git_status(cwd, reference.as_deref(), limit).await
+            }
+            Query::GitTree { commit, path } => workspace::git_tree(cwd, &commit, &path).await,
+            Query::GitBlob { commit, path } => workspace::git_blob(cwd, &commit, &path).await,
+            Query::Symbols { name, commit } => search::symbols(cwd, &name, commit.as_deref()).await,
+            Query::GitDiff { path } => workspace::git_diff(cwd, &self.data_dir, &path).await,
             Query::GitShow { commit } => workspace::git_show(cwd, &commit).await,
             Query::Extensions => agent::extensions(&launch).await,
             Query::Memory => agent::memory(&launch).await,
@@ -229,31 +322,33 @@ impl Node {
             }
             Query::Put { name, data } => self.uploads.put(&name, &data).await,
             Query::Search { text } => search::lines(cwd, &text).await,
-            Query::Terminals => Ok(Reply::Terminals {
-                terminals: self.terminals.list(id),
+            Query::ModelDefault => Ok(Reply::ModelDefault {
+                model: agent::default_model(&launch).await,
             }),
         };
         result.unwrap_or_else(|text| Reply::Failed { text })
-    }
-
-    /// The terminal `term_id` of session `id`; see `Terminals::open`.
-    pub async fn terminal(
-        &self,
-        id: &str,
-        term_id: &str,
-        start: Option<(u16, u16)>,
-    ) -> Result<Arc<Terminal>, Option<String>> {
-        // A session this machine does not know has no directory; a terminal
-        // of it that runs is still found.
-        let launch = session::launch(&self.config.borrow(), id);
-        let cwd = launch.map(|launch| launch.cwd).unwrap_or_default();
-        self.terminals.open(term_id, id, &cwd, start).await
     }
 
     /// Answers a question about this machine that is about no session.
     /// Paths are taken from the home directory.
     pub async fn machine(&self, query: MachineQuery) -> Reply {
         let result = match query {
+            MachineQuery::ProjectTransfer { action } => {
+                self.transfers.run(&self.data_dir, action).await
+            }
+            MachineQuery::Harness {
+                cli,
+                check,
+                install,
+                automatic,
+            } => crate::harness::manage(&self.data_dir, cli, check, install, automatic)
+                .await
+                .map_err(|error| format!("{error:#}")),
+            MachineQuery::UpdateServer { version } => {
+                weft_common::release::update_running(&version)
+                    .await
+                    .map(|()| Reply::Updating)
+            }
             MachineQuery::ListDir { path } => {
                 let home = dirs::home_dir().unwrap_or_default();
                 workspace::list_dir(&home, &path).await
@@ -264,11 +359,16 @@ impl Node {
                     .store
                     .search(needle)
                     .await
-                    .map(|(hits, more)| Reply::Messages { hits, more })
+                    .map(|(mut hits, more)| {
+                        hits.retain(|hit| self.available(&hit.session_id));
+                        Reply::Messages { hits, more }
+                    })
                     .map_err(|error| format!("cannot search the sessions: {error}")),
                 None => Err("type two characters or more".to_string()),
             },
-            MachineQuery::CliSessions { bot_id, cwd } => self.cli_sessions(&bot_id, &cwd).await,
+            MachineQuery::CliSessions { bot_id, cwd, text } => {
+                self.cli_sessions(&bot_id, &cwd, text).await
+            }
             MachineQuery::Excerpt { session_id } => self
                 .ask(&session_id, |reply| Cmd::Excerpt { reply })
                 .await
@@ -279,17 +379,20 @@ impl Node {
 
     /// The conversations the CLI of bot `bot_id` keeps for `cwd` that it
     /// did not begin for a session of Weft.
-    async fn cli_sessions(&self, bot_id: &str, cwd: &str) -> Result<Reply, String> {
+    async fn cli_sessions(&self, bot_id: &str, cwd: &str, text: String) -> Result<Reply, String> {
         let launch = session::bot_launch(&self.config.borrow(), bot_id, cwd)?;
         let taken = self.shared.store.taken().await;
         let taken = taken.map_err(|error| format!("cannot read the sessions: {error}"))?;
-        let (sessions, more) = agent::cli_sessions(&launch, taken).await?;
+        let (sessions, more) = agent::cli_sessions(&launch, taken, text).await?;
         Ok(Reply::CliSessions { sessions, more })
     }
 
     /// Sends a command that only matters to a session whose task is
     /// running.
     pub fn tell(&self, id: &str, cmd: Cmd) {
+        if !self.available(id) {
+            return;
+        }
         if let Some(task) = self.live.lock().unwrap().get(id) {
             let _ = task.send(cmd);
         }
@@ -297,7 +400,9 @@ impl Node {
 
     /// Sends a command to a session, starting its task if needed.
     pub fn wake(&self, id: &str, cmd: Cmd) {
-        let _ = self.task(id).send(cmd);
+        if self.available(id) {
+            let _ = self.task(id).send(cmd);
+        }
     }
 
     /// Sends a command and waits for its answer, starting the session task if
@@ -330,9 +435,17 @@ impl Node {
             tokio::time::timeout(NEW_SESSION_WAIT, listed).await,
             Ok(Ok(_))
         );
-        found
+        (found && self.available(id))
             .then_some(())
             .ok_or_else(|| "unknown session".to_string())
+    }
+
+    fn available(&self, id: &str) -> bool {
+        self.config
+            .borrow()
+            .sessions
+            .get(id)
+            .is_some_and(|spec| !spec.recycled)
     }
 
     fn task(&self, id: &str) -> mpsc::UnboundedSender<Cmd> {

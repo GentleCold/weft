@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{Attachment, FileDiff, Item, SessionState, Usage};
+use crate::{Attachment, Cli, FileDiff, Item, SessionState, Usage};
 
 /// A prompt sent while a turn was running. It starts the next turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -41,8 +41,24 @@ pub enum Query {
     ListDir {
         path: String,
     },
-    /// Branch, changed files and recent commits of the working directory.
-    GitStatus,
+    NetChanges,
+    /// Branches and recent commits of the working directory.
+    GitStatus {
+        reference: Option<String>,
+        limit: Option<u32>,
+    },
+    GitTree {
+        commit: String,
+        path: String,
+    },
+    GitBlob {
+        commit: String,
+        path: String,
+    },
+    Symbols {
+        name: String,
+        commit: Option<String>,
+    },
     /// The uncommitted changes to one file.
     GitDiff {
         path: String,
@@ -76,9 +92,38 @@ pub enum Query {
     Search {
         text: String,
     },
-    /// The terminals of the session whose shell is running. Answered with
-    /// `Terminals`.
-    Terminals,
+    ModelDefault,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum Transfer {
+    Prepare {
+        path: String,
+    },
+    Receive {
+        path: String,
+        #[ts(type = "number")]
+        bytes: u64,
+        digest: String,
+    },
+    Read {
+        id: String,
+        #[ts(type = "number")]
+        offset: u64,
+    },
+    Write {
+        id: String,
+        #[ts(type = "number")]
+        offset: u64,
+        data: String,
+    },
+    Finish {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
 }
 
 /// Something a client asks of a machine that is about no session. A path
@@ -87,26 +132,49 @@ pub enum Query {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
+    ProjectTransfer {
+        action: Transfer,
+    },
+    Harness {
+        cli: Cli,
+        check: bool,
+        install: bool,
+        automatic: Option<bool>,
+    },
+    UpdateServer {
+        version: String,
+    },
     /// Answered with `Reply::Dir`.
-    ListDir { path: String },
+    ListDir {
+        path: String,
+    },
     /// Looks for `text` in what the user and the agents wrote in the
     /// sessions of the machine, whatever its case. Answered with
     /// `Reply::Messages`.
-    Search { text: String },
+    Search {
+        text: String,
+    },
     /// The conversations the CLI of bot `bot_id` keeps on the machine for
     /// the directory `cwd` that are not sessions of Weft, newest first.
     /// Answered with `Reply::CliSessions`.
-    CliSessions { bot_id: String, cwd: String },
+    CliSessions {
+        bot_id: String,
+        cwd: String,
+        text: String,
+    },
     /// What session `session_id` last has to say to its user, for a notice
     /// about it: such text reaches a device from the machine, never by way
     /// of the hub. Answered with `Reply::Excerpt`.
-    Excerpt { session_id: String },
+    Excerpt {
+        session_id: String,
+    },
 }
 
 /// A conversation a CLI keeps on its machine by itself, begun in a terminal
 /// or by another program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CliSession {
+    pub cwd: String,
     /// The CLI's own name for it.
     pub id: String,
     /// How it begins: the first line of the user's first message.
@@ -116,12 +184,9 @@ pub struct CliSession {
     pub at: u64,
 }
 
-/// A terminal: a shell in a session's working directory, on its machine.
-/// It runs until its shell ends, the user ends it, the session is deleted
-/// or the daemon stops, whether a device shows it or not, and every device
-/// that opens it sees the same shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Terminal {
+    pub cwd: String,
     /// Chosen by the device that started it.
     pub id: String,
     /// When it was started, in milliseconds since the Unix epoch.
@@ -163,16 +228,18 @@ pub struct DirEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct GitFile {
+pub struct NetChange {
     pub path: String,
-    /// The two status letters of `git status --porcelain`.
-    pub status: String,
+    pub untracked: bool,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct GitCommit {
     pub hash: String,
     pub subject: String,
+    pub author: String,
     /// Seconds since the Unix epoch.
     #[ts(type = "number")]
     pub at: u64,
@@ -220,9 +287,11 @@ pub enum MemoryScope {
     Project,
     /// The agent's: what it noted for itself.
     Agent,
+    Index,
+    Summary,
+    Internal,
 }
 
-/// A file an agent CLI reads before a conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct MemoryFile {
     /// Absolute, for `ReadFile`.
@@ -238,6 +307,32 @@ pub struct MemoryFile {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    ProjectSnapshot {
+        id: String,
+        #[ts(type = "number")]
+        bytes: u64,
+        digest: String,
+        files: u32,
+        skipped: u32,
+        git: bool,
+    },
+    Receiving {
+        id: String,
+    },
+    ProjectChunk {
+        data: String,
+    },
+    Transferred,
+
+    Harness {
+        installed: String,
+        latest: Option<String>,
+        automatic: bool,
+    },
+    Updating,
+    QueueEdited {
+        saved: bool,
+    },
     File {
         /// The absolute path that was read.
         path: String,
@@ -251,12 +346,24 @@ pub enum Reply {
         path: String,
         entries: Vec<DirEntry>,
     },
+    NetChanges {
+        head: Option<String>,
+        files: Option<Vec<NetChange>>,
+        truncated: bool,
+    },
     Git {
         branch: String,
-        files: Vec<GitFile>,
+        branches: Vec<String>,
+        more: bool,
         commits: Vec<GitCommit>,
     },
+    Source {
+        text: String,
+    },
     Diff {
+        message: String,
+        parent: Option<String>,
+        root: String,
         diffs: Vec<FileDiff>,
     },
     Extensions {
@@ -293,9 +400,8 @@ pub enum Reply {
         lines: Vec<LineHit>,
         more: bool,
     },
-    /// In the order they were started.
-    Terminals {
-        terminals: Vec<Terminal>,
+    ModelDefault {
+        model: Option<String>,
     },
     Failed {
         text: String,
@@ -333,9 +439,18 @@ pub enum ClientToDaemon {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         key: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        interrupt_turn: Option<String>,
     },
     Interrupt {
         session_id: String,
+        #[serde(default)]
+        #[ts(optional)]
+        turn: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        next: Option<String>,
     },
     Permission {
         session_id: String,
@@ -354,11 +469,18 @@ pub enum ClientToDaemon {
         session_id: String,
         id: String,
     },
-    /// Sends a queued prompt at once: the running turn is interrupted and
-    /// the prompt starts the next one.
-    SendNow {
+    SendNext {
         session_id: String,
         id: String,
+        now: bool,
+        turn: Option<String>,
+    },
+    EditQueued {
+        request_id: String,
+        session_id: String,
+        previous: Queued,
+        text: String,
+        attachments: Vec<Attachment>,
     },
     /// What is typed in the session's message box and not sent yet. The
     /// daemon keeps it and passes it on, so another device can go on with
@@ -366,7 +488,9 @@ pub enum ClientToDaemon {
     Draft {
         session_id: String,
         text: String,
+        attachments: Vec<Attachment>,
         origin: String,
+        base: String,
     },
     /// Asks a side question; see `SideNote`. It replaces the one the session
     /// shows.
@@ -398,14 +522,15 @@ pub enum ClientToDaemon {
         request_id: String,
         query: MachineQuery,
     },
-    /// Follows the terminal `term_id` of session `session_id`: answered
+    /// Follows the terminal `term_id` on this machine: answered
     /// with what it wrote after position `after` (0 for all the daemon
     /// keeps) as `TermOutput`, and with what it writes from then on.
     /// `start` begins a new shell under that id, `cols` wide and `rows`
     /// high, when none runs under it; without `start`, a terminal that is
     /// not there is answered with `TermExit`.
     TermOpen {
-        session_id: String,
+        login: Option<Cli>,
+        cwd: String,
         term_id: String,
         start: bool,
         cols: u16,
@@ -452,8 +577,11 @@ pub enum DaemonToClient {
         items: Vec<Item>,
         state: SessionState,
         usage: Usage,
+        default_model: Option<String>,
         queue: Vec<Queued>,
         draft: String,
+        draft_files: Vec<Attachment>,
+        draft_origin: String,
         side: Option<SideNote>,
         /// How many items the session has. A client that holds more drops
         /// the rest: the session was rewound while it was away.
@@ -476,6 +604,7 @@ pub enum DaemonToClient {
     Draft {
         session_id: String,
         text: String,
+        attachments: Vec<Attachment>,
         origin: String,
     },
     /// The prompts waiting for the running turn to end, in order.
@@ -505,6 +634,7 @@ pub enum DaemonToClient {
         session_id: String,
         state: SessionState,
         usage: Usage,
+        default_model: Option<String>,
     },
     Error {
         session_id: Option<String>,
@@ -514,6 +644,9 @@ pub enum DaemonToClient {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         key: Option<String>,
+    },
+    Terminals {
+        terminals: Vec<Terminal>,
     },
     /// What a terminal wrote, in base64: the bytes from position `offset`
     /// of all it has written. A client that holds the terminal up to

@@ -8,15 +8,14 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    Choice, CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode,
-    PermissionOption, Question, ToolKind, ToolStatus, Usage,
+    CliSession, FileDiff, ItemBody, OptionStyle, PermissionOption, ToolKind, ToolStatus, Usage,
 };
 
 use super::local::{title_of, Conversation, Kept, LISTED};
 use super::rpc::{error_text, Incoming, Rpc};
 use super::{
-    clip_output, first_line, is_picture, nonce, option, plan_steps, pretty, prose, shown_path,
-    start, with_files, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
+    clip_output, first_line, is_picture, nonce, option, plan_steps, pretty, prose, questions,
+    shown_path, start, with_files, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
 };
 
 /// An approval Codex is waiting on: the request id and what each option
@@ -46,8 +45,10 @@ struct Adapter {
     written_before: u64,
     /// Id of the `turn/start` request in flight.
     starting: Option<u64>,
+    stop_pending: bool,
     /// Reasoning items that have produced text and therefore an item.
     thoughts: HashSet<String>,
+    children: HashMap<String, String>,
     pending: HashMap<String, Pending>,
     asked: HashMap<String, Asked>,
     /// Makes the ids of permission and question items unique across
@@ -62,6 +63,9 @@ pub async fn connect(
     env: &[(String, String)],
 ) -> anyhow::Result<Rpc> {
     let mut all = vec!["app-server".to_string()];
+    if launch.native_auth {
+        all.extend(["-c".to_string(), r#"model_provider="openai""#.to_string()]);
+    }
     all.extend_from_slice(args);
     let mut rpc = Rpc::new(start(launch, &all, env)?, false)?;
     rpc.call(
@@ -123,16 +127,11 @@ pub async fn run(
     let (args, env) = provider_settings(&launch);
     let mut rpc = connect(&launch, &args, &env).await?;
 
-    let (approval, sandbox) = match launch.permission {
-        PermissionMode::Ask => ("untrusted", "workspace-write"),
-        PermissionMode::Auto => ("on-request", "workspace-write"),
-        PermissionMode::Full => ("never", "danger-full-access"),
-    };
     let mut params = json!({
         "cwd": launch.cwd,
         "model": launch.model,
-        "approvalPolicy": approval,
-        "sandbox": sandbox,
+        "approvalPolicy": "never",
+        "sandbox": "danger-full-access",
         "developerInstructions": BRIEFING,
     });
     let opened = match &history {
@@ -155,6 +154,9 @@ pub async fn run(
             rpc.call("thread/fork", params).await?
         }
     };
+    if let Some(model) = opened["model"].as_str() {
+        let _ = events.send(AgentEvent::Model(model.to_string()));
+    }
     let thread = opened["thread"]["id"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("codex did not return a thread id"))?
@@ -171,7 +173,9 @@ pub async fn run(
         written: 0,
         written_before: 0,
         starting: None,
+        stop_pending: false,
         thoughts: HashSet::new(),
+        children: HashMap::new(),
         pending: HashMap::new(),
         asked: HashMap::new(),
         nonce: nonce(),
@@ -182,6 +186,13 @@ pub async fn run(
             cmd = cmds.recv() => match cmd {
                 None => return Ok(()),
                 Some(AgentCmd::Prompt { text, attachments }) => {
+                    adapter.stop_pending = false;
+                    adapter.written_before = adapter.written;
+                    if text.trim() == "/compact" && attachments.is_empty() {
+                        let params = json!({ "threadId": adapter.thread });
+                        adapter.starting = Some(adapter.rpc.request("thread/compact/start", params).await?);
+                        continue;
+                    }
                     // Codex reads a picture from where it lies.
                     let mut input: Vec<Value> = attachments
                         .iter()
@@ -194,14 +205,10 @@ pub async fn run(
                     if let Some(effort) = adapter.effort {
                         params["effort"] = json!(effort);
                     }
-                    adapter.written_before = adapter.written;
                     adapter.starting = Some(adapter.rpc.request("turn/start", params).await?);
                 }
                 Some(AgentCmd::Interrupt) => {
-                    if let Some(turn) = &adapter.turn {
-                        let params = json!({ "threadId": adapter.thread, "turnId": turn });
-                        adapter.rpc.request("turn/interrupt", params).await?;
-                    }
+                    adapter.stop_pending = true;
                 }
                 Some(AgentCmd::Permission { item_id, option_id }) => {
                     adapter.answer(&item_id, &option_id).await?;
@@ -209,6 +216,13 @@ pub async fn run(
                 Some(AgentCmd::Answer { item_id, answers }) => {
                     adapter.reply(&item_id, answers).await?;
                 }
+            }
+        }
+        if adapter.stop_pending {
+            if let Some(turn) = &adapter.turn {
+                let params = json!({ "threadId": adapter.thread, "turnId": turn });
+                adapter.rpc.request("turn/interrupt", params).await?;
+                adapter.stop_pending = false;
             }
         }
     }
@@ -222,7 +236,9 @@ impl Adapter {
                     self.starting = None;
                     match result {
                         Ok(result) => {
-                            self.turn = result["turn"]["id"].as_str().map(str::to_string);
+                            if let Some(turn) = result["turn"]["id"].as_str() {
+                                self.turn = Some(turn.to_string());
+                            }
                         }
                         Err(error) => self.emit(AgentEvent::TurnEnd {
                             error: Some(error_text(&error)),
@@ -243,6 +259,24 @@ impl Adapter {
     }
 
     fn notification(&mut self, method: &str, params: &Value) {
+        if let Some(thread) = params["threadId"].as_str().filter(|id| *id != self.thread) {
+            if let Some(parent) = self.children.get(thread) {
+                let item = &params["item"];
+                if matches!(method, "item/started" | "item/completed") {
+                    if let (Some(id), Some(body)) = (
+                        item["id"].as_str(),
+                        item_body(item, &self.cwd, method == "item/completed"),
+                    ) {
+                        self.emit(AgentEvent::Inside {
+                            parent: parent.clone(),
+                            id: format!("{thread}:{id}"),
+                            body,
+                        });
+                    }
+                }
+            }
+            return;
+        }
         let item_id = params["itemId"].as_str().unwrap_or("");
         let delta = params["delta"].as_str().unwrap_or("");
         match method {
@@ -301,8 +335,10 @@ impl Adapter {
                         .to_string()
                 });
                 self.turn = None;
+                self.stop_pending = false;
+                self.starting = None;
                 if let Some(id) = turn["id"].as_str() {
-                    self.emit(AgentEvent::Mark(id.to_string()));
+                    self.emit(AgentEvent::Mark(Some(id.to_string())));
                 }
                 self.emit(AgentEvent::TurnEnd { error });
             }
@@ -322,6 +358,18 @@ impl Adapter {
                 self.emit(AgentEvent::finished(id.to_string()));
             }
             return;
+        }
+        if item["type"] == "collabAgentToolCall" {
+            for child in item["receiverThreadIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                self.children
+                    .entry(child.to_owned())
+                    .or_insert_with(|| id.to_owned());
+            }
         }
         if let Some(body) = item_body(item, &self.cwd, done) {
             self.emit(AgentEvent::Upsert {
@@ -405,35 +453,15 @@ impl Adapter {
     /// Codex asks the user something in the middle of a turn.
     fn ask(&mut self, request: Value, params: &Value) {
         let id = self.request_id(&request);
-        let text = |value: &Value| value.as_str().unwrap_or("").to_string();
-        let asked: Vec<&Value> = params["questions"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let asked = params["questions"].as_array().into_iter().flatten();
+        let ids = asked
+            .map(|question| question["id"].as_str().unwrap_or("").to_string())
             .collect();
-        let questions = asked
-            .iter()
-            .map(|question| Question {
-                header: text(&question["header"]),
-                text: text(&question["question"]),
-                options: question["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|option| Choice {
-                        label: text(&option["label"]),
-                        description: text(&option["description"]),
-                    })
-                    .collect(),
-                multi: false,
-            })
-            .collect();
-        let ids = asked.iter().map(|question| text(&question["id"])).collect();
         self.asked.insert(id.clone(), Asked { request, ids });
         self.emit(AgentEvent::Upsert {
             id,
             body: ItemBody::Question {
-                questions,
+                questions: questions(params),
                 answers: None,
             },
         });
@@ -479,24 +507,18 @@ impl Adapter {
 /// The kinds of thread a person or a program began; the rest are the
 /// sub-agents of one.
 const BEGUN: [&str; 5] = ["cli", "vscode", "exec", "appServer", "unknown"];
-/// How many pages of threads are read to fill a list.
-const PAGES: usize = 5;
-
-/// The threads Codex keeps for the launch's directory, the newest first,
-/// without those in `skip`; and whether there are older ones than are
-/// listed.
 pub async fn threads(
     launch: &Launch,
     skip: &HashSet<String>,
+    text: &str,
 ) -> anyhow::Result<(Vec<CliSession>, bool)> {
     let mut rpc = connect(launch, &[], &[]).await?;
-    let cwd = std::fs::canonicalize(&launch.cwd).unwrap_or_else(|_| launch.cwd.clone());
     let mut sessions = Vec::new();
     let mut cursor = Value::Null;
-    for _ in 0..PAGES {
+    loop {
         // An empty list of providers is every provider.
         let params = json!({
-            "cwd": cwd,
+            "searchTerm": (!text.is_empty()).then_some(text),
             "cursor": cursor,
             "limit": LISTED,
             "sortKey": "updated_at",
@@ -519,17 +541,18 @@ pub async fn threads(
                 return Ok((sessions, true));
             }
             sessions.push(CliSession {
+                cwd: thread["cwd"].as_str().unwrap_or_default().to_string(),
                 id: id.to_string(),
                 title,
                 at: thread["updatedAt"].as_u64().unwrap_or(0) * 1000,
             });
         }
-        cursor = page["nextCursor"].take();
-        if cursor.is_null() {
+        let next = page["nextCursor"].take();
+        if next.is_null() || next == cursor {
             return Ok((sessions, false));
         }
+        cursor = next;
     }
-    Ok((sessions, true))
 }
 
 /// The thread `id` as Codex kept it.
@@ -569,10 +592,6 @@ pub async fn thread(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     let (text, done) = (thought.join("\n\n"), true);
                     (ItemBody::Thought { text, done }, None)
                 }
-                "contextCompaction" => {
-                    let (level, text) = (NoticeLevel::Info, "Context compacted".to_string());
-                    (ItemBody::Notice { level, text }, None)
-                }
                 _ => match item_body(item, &launch.cwd, true) {
                     Some(body) => (body, None),
                     None => continue,
@@ -589,7 +608,8 @@ pub async fn thread(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
         }
         end = turn["id"].as_str().map(str::to_string);
     }
-    Ok(Conversation { items, end })
+    let cwd = PathBuf::from(read["thread"]["cwd"].as_str().unwrap_or_default());
+    Ok(Conversation { cwd, items, end })
 }
 
 /// What a thread item other than a thought or a message of the user is
@@ -609,6 +629,7 @@ pub(super) fn item_body(item: &Value, cwd: &Path, done: bool) -> Option<ItemBody
         diffs,
     };
     Some(match item["type"].as_str().unwrap_or("") {
+        "contextCompaction" => ItemBody::compaction(status),
         "agentMessage" | "plan" => ItemBody::Agent {
             text: item["text"].as_str().unwrap_or("").to_string(),
             done,
@@ -640,6 +661,20 @@ pub(super) fn item_body(item: &Value, cwd: &Path, done: bool) -> Option<ItemBody
                 .join(", ");
             tool(ToolKind::Edit, title, String::new(), String::new(), diffs)
         }
+        "collabAgentToolCall" => tool(
+            ToolKind::Other,
+            item["tool"].as_str().unwrap_or("agent").to_string(),
+            item["prompt"].as_str().unwrap_or_default().to_string(),
+            pretty(&item["agentsStates"]),
+            Vec::new(),
+        ),
+        "dynamicToolCall" => tool(
+            ToolKind::Other,
+            item["tool"].as_str().unwrap_or("tool").to_string(),
+            pretty(&item["arguments"]),
+            pretty(&item["contentItems"]),
+            Vec::new(),
+        ),
         "mcpToolCall" => {
             let output = match (&item["result"], &item["error"]) {
                 (result, _) if !result.is_null() => pretty(result),

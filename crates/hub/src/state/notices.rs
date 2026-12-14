@@ -55,7 +55,7 @@ impl Hub {
         let Some(session) = inner.sessions.get(id) else {
             return;
         };
-        if !session.unread || inner.last_event.get(id) != Some(&event) {
+        if inner.recycled(session) || !session.unread || inner.last_event.get(id) != Some(&event) {
             return;
         }
         let state = session.state;

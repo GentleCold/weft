@@ -122,6 +122,15 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+@media (pointer: fine) {
+  .dock-scroll:not([data-kind="image"]) {
+    cursor: grab;
+  }
+  .dock-scroll.panning {
+    cursor: grabbing;
+    user-select: none;
+  }
+}
 .viewer-diffs {
   display: flex;
   flex-direction: column;
@@ -130,6 +139,43 @@
 }
 .viewer-diffs > * {
   flex: none;
+}
+.viewer-diffs[hidden] { display: none; }
+.git-toggle, .code-nav form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.git-toggle, .code-nav button, button.diff-no {
+  border: 0;
+  background: transparent;
+  font: inherit;
+}
+button.diff-no { color: var(--link); padding-block: 0; }
+.git-toggle { font-size: 13px; font-weight: 650; min-height: 32px; }
+.commit-message { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--mono); }
+.code-nav {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  background: var(--paper);
+  border-bottom: 1px solid var(--soft);
+  cursor: auto;
+}
+.code-nav form { padding: 4px 10px; min-height: 40px; }
+.code-nav input { width: 9em; min-width: 60px; font: 13px var(--mono); padding: 5px; background: var(--tint); border: 0; }
+.code-nav form > button { flex: none; color: var(--link); min-height: 30px; }
+.code-nav form > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex: 1; }
+.code-hits { position: absolute; inset: 100% 0 auto; background: var(--paper); max-height: 35vh; overflow: auto; border-bottom: var(--line); }
+.code-hits strong { display: block; padding: 6px 12px; background: var(--tint); font-size: 12px; }
+.code-hits button { display: flex; width: 100%; gap: 12px; align-items: baseline; text-align: left; padding: 8px 12px; }
+.code-hits small { color: var(--link); flex: none; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
+.code-hits code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.viewer-code code { cursor: text; user-select: text; }
+@media (hover: hover) {
+  button.diff-no:hover, .git-toggle:hover, .code-hits button:hover { background: var(--hl-soft); }
 }
 .viewer-bar {
   display: flex;
@@ -190,7 +236,7 @@
   width: max-content;
   min-width: 100%;
   min-height: 100%;
-  font: 500 12.5px/1.6 var(--mono);
+  font: 500 13px/1.6 var(--mono);
 }
 .viewer-code > pre {
   flex: 1;
@@ -240,6 +286,35 @@
 .term-bar {
   gap: 8px;
 }
+.term-command:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 14px;
+  border-top: 1px solid var(--soft);
+  background: var(--tint);
+}
+.term-command input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 0;
+  background: transparent;
+  border: 0;
+  font: 14px/1.5 var(--mono);
+}
+.term-command > .icon {
+  color: var(--muted);
+}
+.term-problem {
+  font-size: 13px;
+  padding: 2px 12px;
+}
+.term .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 7px !important;
+  left: auto !important;
+  right: 1px;
+  border-radius: 4px;
+}
 /* Whether a shell runs behind the screen. */
 .state-mark[data-term="running"] {
   background: var(--green);
@@ -253,7 +328,7 @@
 /* How many characters wide and lines high the shell is. */
 .term-size {
   color: var(--muted);
-  font: 500 11.5px var(--mono);
+  font: 500 12px var(--mono);
   white-space: nowrap;
   flex: none;
 }

@@ -5,6 +5,7 @@ mod notices;
 mod projects;
 mod release;
 mod sessions;
+mod trash;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -16,16 +17,17 @@ use weft_common::new_id;
 use weft_common::relay::Meeting;
 use weft_proto::{
     Bot, ClientToHub, Exit, HubToClient, HubToDaemon, Machine, Project, Provider, ProviderView,
-    Session, SessionSpec, SessionState,
+    Session, SessionSpec,
 };
 
 use self::sessions::{abandon, Waiting};
 use crate::pairing;
-use crate::store::{Store, MACHINES, SESSIONS, SETTINGS};
+use crate::store::{Store, MACHINES, SETTINGS};
 
 type Reply = mpsc::UnboundedSender<HubToClient>;
 
 pub struct Hub {
+    generation: u64,
     store: Store,
     token: String,
     /// The relay the hub listens in and its room there; none until the hub
@@ -99,20 +101,45 @@ impl Hub {
             inner.machines.insert(machine.id.clone(), machine);
         }
         projects::load(&store, &mut inner)?;
-        for mut session in store.load::<Session>(SESSIONS)? {
-            // No daemon is connected yet, so nothing is running.
-            if session.state != SessionState::Error {
-                session.state = SessionState::Idle;
-            }
-            inner.sessions.insert(session.id.clone(), session);
-        }
         Ok(Self {
+            generation: store.get(SETTINGS, "generation")?.unwrap_or(0),
             store,
             token,
             meeting,
             inner: Mutex::new(inner),
             changes: broadcast::channel(256).0,
         })
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let inner = self.inner.lock().unwrap();
+        for project in inner.projects.values() {
+            anyhow::ensure!(
+                inner.machines.contains_key(&project.machine_id),
+                "a project has no machine"
+            );
+        }
+        for bot in inner.bots.values() {
+            anyhow::ensure!(
+                inner.machines.contains_key(&bot.machine_id),
+                "a bot has no machine"
+            );
+        }
+        for session in inner.sessions.values() {
+            let bot = inner
+                .bots
+                .get(&session.bot_id)
+                .context("a session has no bot")?;
+            let project = inner
+                .projects
+                .get(&session.project_id)
+                .context("a session has no project")?;
+            anyhow::ensure!(
+                bot.machine_id == project.machine_id,
+                "a session crosses machines"
+            );
+        }
+        Ok(())
     }
 
     /// The token clients and daemons join with.
@@ -207,6 +234,33 @@ impl Hub {
     pub fn handle_client(self: &Arc<Self>, client: u64, msg: ClientToHub, reply: &Reply) {
         let result = match msg {
             ClientToHub::Hello { .. } | ClientToHub::Pair { .. } => Ok(()),
+            ClientToHub::BackupHub { request_id } => {
+                let store = self.store.clone();
+                let reply = reply.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (path, error) = match crate::backup::save(&store) {
+                        Ok(file) => (Some(file.display().to_string()), None),
+                        Err(problem) => (None, Some(problem.to_string())),
+                    };
+                    let _ = reply.send(HubToClient::HubBackup {
+                        request_id,
+                        path,
+                        error,
+                    });
+                });
+                Ok(())
+            }
+            ClientToHub::UpdateHub {
+                request_id,
+                version,
+            } => {
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let error = weft_common::release::update_running(&version).await.err();
+                    let _ = reply.send(HubToClient::HubUpdating { request_id, error });
+                });
+                Ok(())
+            }
             ClientToHub::NewPairing { request_id } => {
                 self.new_pairing(request_id, reply.clone());
                 Ok(())
@@ -215,6 +269,7 @@ impl Hub {
                 self.presence(client, present);
                 Ok(())
             }
+            ClientToHub::RenameMachine { id, name } => self.rename_machine(&id, &name),
             ClientToHub::RouteMachine { id, via } => self.route_machine(&id, via),
             ClientToHub::SetPush { url } => self.set_push(url),
             ClientToHub::TestPush { request_id } => {
@@ -225,33 +280,42 @@ impl Hub {
                 let _ = reply.send(HubToClient::Pong);
                 Ok(())
             }
-            ClientToHub::SaveProject { project, bots_from } => {
-                self.save_project(project, bots_from)
-            }
-            ClientToHub::DeleteProject { id } => {
-                self.delete_project(&id);
-                Ok(())
+            ClientToHub::SaveProject {
+                project,
+                request_id,
+            } => {
+                let saved = self.save_project(project, request_id.is_some());
+                if let Some(request_id) = request_id {
+                    let _ = reply.send(HubToClient::ProjectSaved {
+                        request_id,
+                        error: saved.err().map(str::to_string),
+                    });
+                    Ok(())
+                } else {
+                    saved
+                }
             }
             ClientToHub::SaveBot { bot } => self.save_bot(bot),
-            ClientToHub::DeleteBot { id } => {
-                self.delete_bot(&id);
-                Ok(())
+            ClientToHub::OrderProjects { machine_id, ids } => {
+                self.order_projects(&machine_id, ids, reply)
+            }
+            ClientToHub::Recycle { id } => self.recycle(&id, trash::Action::Recycle),
+            ClientToHub::Restore { id } => self.recycle(&id, trash::Action::Restore),
+            ClientToHub::Purge { id, deleted_at } => {
+                self.recycle(&id, trash::Action::Purge(deleted_at))
             }
             ClientToHub::CreateSession {
                 request_id,
                 bot_id,
+                project_id,
                 worktree,
             } => {
-                self.create_session(request_id, bot_id, worktree, reply);
+                self.create_session(request_id, bot_id, project_id, worktree, reply);
                 Ok(())
             }
-            ClientToHub::TuneSession {
-                id,
-                model,
-                effort,
-                permission,
-            } => {
-                self.tune_session(&id, model, effort, permission);
+            ClientToHub::ConfirmAccess { id } => self.confirm_access(&id),
+            ClientToHub::TuneSession { id, model, effort } => {
+                self.tune_session(&id, model, effort);
                 Ok(())
             }
             ClientToHub::SetSession {
@@ -260,8 +324,8 @@ impl Hub {
                 archived,
             } => {
                 self.update_session(&id, |s| {
-                    s.pinned = pinned.unwrap_or(s.pinned);
-                    s.archived = archived.unwrap_or(s.archived);
+                    s.archived = archived.unwrap_or(s.archived && pinned != Some(true));
+                    s.pinned = !s.archived && pinned.unwrap_or(s.pinned);
                 });
                 Ok(())
             }
@@ -272,10 +336,11 @@ impl Hub {
             ClientToHub::ImportSession {
                 request_id,
                 bot_id,
+                project_id,
                 cli_session,
                 title,
             } => {
-                self.import_session(request_id, bot_id, cli_session, title, reply);
+                self.import_session(request_id, bot_id, project_id, cli_session, title, reply);
                 Ok(())
             }
             ClientToHub::RenameSession { id, title } => {
@@ -289,10 +354,6 @@ impl Hub {
             }
             ClientToHub::MarkRead { id } => {
                 self.update_session(&id, |s| s.unread = false);
-                Ok(())
-            }
-            ClientToHub::DeleteSession { id } => {
-                self.delete_session(&id);
                 Ok(())
             }
             ClientToHub::SetProvider { base_url, api_key } => {
@@ -317,12 +378,22 @@ impl Hub {
         mut machine: Machine,
         tx: mpsc::UnboundedSender<HubToDaemon>,
         model_lookup: bool,
-    ) -> u64 {
+    ) -> Result<u64, &'static str> {
         let mut inner = self.inner.lock().unwrap();
         // A daemon says what the machine is; where its model requests
         // leave is the hub's to keep.
         let known = inner.machines.get(&machine.id);
+        if let Some(saved) = known.filter(|saved| saved.named) {
+            machine.name.clone_from(&saved.name);
+            machine.named = true;
+        }
+        if let Some(saved) = known {
+            machine.project_order.clone_from(&saved.project_order);
+            machine.trash.clone_from(&saved.trash);
+            machine.purged.clone_from(&saved.purged);
+        }
         machine.via = known.and_then(|known| known.via.clone());
+        self.store.commit(MACHINES, &machine.id, &machine)?;
         inner.next_link += 1;
         let link = inner.next_link;
         // A reconnect replaces the old connection; dropping its sender ends it.
@@ -335,11 +406,10 @@ impl Hub {
             inner.model_readers.remove(&machine.id);
         }
         abandon(&mut inner, &machine.id);
-        self.store.put(MACHINES, &machine.id, &machine);
         inner.machines.insert(machine.id.clone(), machine.clone());
         self.push_config(&inner, &machine.id);
         self.emit(HubToClient::MachineChanged { machine });
-        link
+        Ok(link)
     }
 
     pub fn daemon_disconnected(&self, machine_id: &str, link: u64) {
@@ -357,6 +427,22 @@ impl Hub {
             let machine = machine.clone();
             self.emit(HubToClient::MachineChanged { machine });
         }
+    }
+
+    fn rename_machine(&self, id: &str, name: &str) -> Result<(), &'static str> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err("use a machine name of 1 to 80 characters");
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let machine = inner.machines.get_mut(id).ok_or("unknown machine")?;
+        machine.name = name.to_string();
+        machine.named = true;
+        self.store.put(MACHINES, id, machine);
+        self.emit(HubToClient::MachineChanged {
+            machine: machine.clone(),
+        });
+        Ok(())
     }
 
     /// Has the model requests of machine `id` leave through `via`, or from
@@ -510,22 +596,21 @@ impl Hub {
         let Some((_, tx)) = inner.daemons.get(machine_id) else {
             return;
         };
-        let here = |bot: &&Bot| {
-            let project = inner.projects.get(&bot.project_id);
-            project.is_some_and(|project| project.machine_id == machine_id)
-        };
+        let here = |bot: &&Bot| bot.machine_id == machine_id;
         let bots: Vec<Bot> = inner.bots.values().filter(here).cloned().collect();
+        let ids: HashSet<&str> = bots.iter().map(|bot| bot.id.as_str()).collect();
         let sessions = inner
             .sessions
             .values()
-            .filter(|s| bots.iter().any(|b| b.id == s.bot_id))
+            .filter(|s| ids.contains(s.bot_id.as_str()))
             .map(|s| SessionSpec {
+                recycled: inner.recycled(s),
+                needs_access: s.needs_access,
                 id: s.id.clone(),
                 bot_id: s.bot_id.clone(),
                 cwd: s.cwd.clone(),
                 model: s.model.clone(),
                 effort: s.effort,
-                permission: s.permission,
                 worktree: s.worktree.clone(),
             })
             .collect();
@@ -535,6 +620,8 @@ impl Hub {
             name: (inner.machines.get(exit)).map_or_else(String::new, |m| m.name.clone()),
         });
         let _ = tx.send(HubToDaemon::Config {
+            generation: self.generation,
+            purged: inner.machines[machine_id].purged.clone(),
             bots,
             sessions,
             provider: inner.provider.clone(),

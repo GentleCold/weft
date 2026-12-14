@@ -14,7 +14,7 @@ export interface FileChange {
 }
 
 /** The files the tools in `items` edited, in the order they were first touched. */
-export function collectChanges(items: readonly Item[]): FileChange[] {
+function collectChanges(items: readonly Item[]): FileChange[] {
   const byPath = new Map<string, FileChange>();
   for (const item of items) {
     if (item.body.kind !== "tool") continue;
@@ -60,9 +60,16 @@ const LINK = /(!?)\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g;
 
 /** The local images and files linked from the agent messages in `items`,
  *  newest first, each path once. */
-export function sharedFiles(items: readonly Item[]): SharedFile[] {
+export function sharedFiles(items: readonly Item[], includeSentImages = false): SharedFile[] {
   const seen = new Map<string, SharedFile>();
   for (const item of items) {
+    if (includeSentImages && item.body.kind === "user") {
+      for (const file of item.body.attachments) {
+        if (!file.mime.startsWith("image/")) continue;
+        seen.delete(file.path);
+        seen.set(file.path, { path: file.path, label: file.name, image: true });
+      }
+    }
     if (item.body.kind !== "agent") continue;
     for (const [, bang, label, href] of item.body.text.matchAll(LINK)) {
       const path = localPath(href);

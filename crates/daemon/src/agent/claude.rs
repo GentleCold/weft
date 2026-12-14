@@ -3,7 +3,7 @@
 //! `control_request` messages because of `--permission-prompt-tool stdio`;
 //! so do the questions of `AskUserQuestion` and the plan of `ExitPlanMode`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -11,14 +11,12 @@ use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
-use weft_proto::{
-    Attachment, Choice, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionMode, Question,
-    ToolKind, ToolStatus, Usage,
-};
+use weft_proto::{Attachment, FileDiff, ItemBody, OptionStyle, ToolKind, ToolStatus, Usage};
 
 use super::{
-    clip_output, diff, first_line, option, pictures, pipes, plan_steps, pretty, prose, shown_path,
-    start, with_files, write_line, AgentCmd, AgentEvent, Events, History, Launch, Origin, BRIEFING,
+    clip_output, diff, first_line, option, pictures, pipes, plan_steps, pretty, prose, questions,
+    shown_path, start, with_files, write_line, AgentCmd, AgentEvent, Events, History, Launch,
+    Origin, BRIEFING,
 };
 
 /// Tools that are shown as something other than a tool card: the todo list
@@ -47,6 +45,8 @@ struct Adapter {
     blocks: HashMap<u64, Block>,
     pending: HashMap<String, Pending>,
     usage: Usage,
+    compacting: Option<String>,
+    boundaries: HashSet<String>,
     interrupting: bool,
     requests: u64,
 }
@@ -55,6 +55,12 @@ pub(super) fn spawn(
     launch: &Launch,
     mut args: Vec<String>,
 ) -> anyhow::Result<(Child, Option<NamedTempFile>)> {
+    if launch.native_auth {
+        args.extend(["--settings".to_string(), json!({"env": {
+            "ANTHROPIC_BASE_URL":"", "ANTHROPIC_API_KEY":"", "ANTHROPIC_AUTH_TOKEN":"",
+            "CLAUDE_CODE_USE_BEDROCK":"0", "CLAUDE_CODE_USE_VERTEX":"0", "CLAUDE_CODE_USE_FOUNDRY":"0"
+        }}).to_string()]);
+    }
     let Some(provider) = &launch.provider else {
         return Ok((start(launch, &args, &[])?, None));
     };
@@ -137,11 +143,6 @@ pub async fn run(
     mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
     events: Events,
 ) -> anyhow::Result<()> {
-    let mode = match launch.permission {
-        PermissionMode::Ask => "default",
-        PermissionMode::Auto => "acceptEdits",
-        PermissionMode::Full => "bypassPermissions",
-    };
     let mut args: Vec<String> = [
         "-p",
         "--output-format",
@@ -155,7 +156,7 @@ pub async fn run(
         "--append-system-prompt",
         BRIEFING,
         "--permission-mode",
-        mode,
+        "bypassPermissions",
     ]
     .map(str::to_string)
     .to_vec();
@@ -181,6 +182,8 @@ pub async fn run(
         blocks: HashMap::new(),
         pending: HashMap::new(),
         usage: Usage::default(),
+        compacting: None,
+        boundaries: HashSet::new(),
         interrupting: false,
         requests: 0,
     };
@@ -226,6 +229,27 @@ pub async fn run(
     }
 }
 
+fn compaction_id() -> String {
+    format!("compact-{}", weft_common::new_id())
+}
+
+pub(super) fn boundary(metadata: &Value) -> ItemBody {
+    ItemBody::Compaction {
+        status: ToolStatus::Done,
+        automatic: match metadata["trigger"].as_str() {
+            Some("auto") => Some(true),
+            Some("manual") => Some(false),
+            _ => None,
+        },
+        before: metadata["pre_tokens"]
+            .as_u64()
+            .or_else(|| metadata["preTokens"].as_u64()),
+        after: metadata["post_tokens"]
+            .as_u64()
+            .or_else(|| metadata["postTokens"].as_u64()),
+    }
+}
+
 impl Adapter {
     async fn handle(&mut self, message: Value) -> anyhow::Result<()> {
         if let Some(parent) = message["parent_tool_use_id"].as_str() {
@@ -234,28 +258,40 @@ impl Adapter {
         }
         match message["type"].as_str().unwrap_or("") {
             "system" if message["subtype"] == "init" => {
+                if let Some(model) = message["model"].as_str() {
+                    self.emit(AgentEvent::Model(model.to_string()));
+                }
                 if let Some(id) = message["session_id"].as_str() {
                     self.emit(AgentEvent::CliSession(id.to_string()));
                 }
             }
+            "system" if message["subtype"] == "status" && message["status"] == "compacting" => {
+                if self.compacting.is_none() {
+                    let id = compaction_id();
+                    self.compacting = Some(id.clone());
+                    self.emit(AgentEvent::Upsert {
+                        id,
+                        body: ItemBody::compaction(ToolStatus::Running),
+                    });
+                }
+            }
             "system" if message["subtype"] == "compact_boundary" => {
-                let tokens = |key: &str| message["compact_metadata"][key].as_u64().unwrap_or(0);
+                if let Some(uuid) = message["uuid"].as_str().filter(|uuid| !uuid.is_empty()) {
+                    if !self.boundaries.insert(uuid.to_owned()) {
+                        return Ok(());
+                    }
+                }
+                self.emit(AgentEvent::Mark(None));
+                let id = self.compacting.take().unwrap_or_else(compaction_id);
                 self.emit(AgentEvent::Upsert {
-                    id: format!("compact-{}", message["uuid"].as_str().unwrap_or("")),
-                    body: ItemBody::Notice {
-                        level: NoticeLevel::Info,
-                        text: format!(
-                            "Context compacted: {} → {} tokens",
-                            tokens("pre_tokens"),
-                            tokens("post_tokens")
-                        ),
-                    },
+                    id,
+                    body: boundary(&message["compact_metadata"]),
                 });
             }
             "stream_event" => self.stream(&message),
             "assistant" => {
                 if let Some(uuid) = message["uuid"].as_str() {
-                    self.emit(AgentEvent::Mark(uuid.to_string()));
+                    self.emit(AgentEvent::Mark(Some(uuid.to_string())));
                 }
                 // What a slash command printed comes as a whole message that
                 // no model wrote, so it was never streamed.
@@ -310,6 +346,7 @@ impl Adapter {
                             message["subtype"].as_str().unwrap_or("failed").to_string()
                         })
                 });
+                self.compacting = None;
                 self.interrupting = false;
                 self.emit(AgentEvent::TurnEnd { error });
             }
@@ -486,15 +523,16 @@ impl Adapter {
         }
         let name = request["tool_name"].as_str().unwrap_or("tool");
         let suggestions = request["permission_suggestions"].clone();
+        let suggested = suggestions.as_array().is_some_and(|s| !s.is_empty());
+        self.pending.insert(
+            id.to_string(),
+            Pending {
+                input: request["input"].clone(),
+                suggestions,
+            },
+        );
         if name == "AskUserQuestion" {
             let questions = questions(&request["input"]);
-            self.pending.insert(
-                id.to_string(),
-                Pending {
-                    input: request["input"].clone(),
-                    suggestions,
-                },
-            );
             return self.emit(AgentEvent::Upsert {
                 id: id.to_string(),
                 body: ItemBody::Question {
@@ -512,17 +550,10 @@ impl Adapter {
             }
         };
         let mut options = vec![option(OptionStyle::Allow)];
-        if suggestions.as_array().is_some_and(|s| !s.is_empty()) {
+        if suggested {
             options.push(option(OptionStyle::AllowAlways));
         }
         options.push(option(OptionStyle::Deny));
-        self.pending.insert(
-            id.to_string(),
-            Pending {
-                input: request["input"].clone(),
-                suggestions,
-            },
-        );
         self.emit(AgentEvent::Upsert {
             id: id.to_string(),
             body: ItemBody::Permission {
@@ -548,11 +579,7 @@ impl Adapter {
             _ => json!({ "behavior": "deny", "message": "The user denied this request." }),
         };
         self.emit(AgentEvent::chosen(request_id, option_id));
-        self.write(json!({
-            "type": "control_response",
-            "response": { "subtype": "success", "request_id": request_id, "response": response },
-        }))
-        .await
+        self.respond(request_id, response).await
     }
 
     /// Hands Claude the answers to an `AskUserQuestion`, keyed by question.
@@ -577,6 +604,10 @@ impl Adapter {
             json!({ "behavior": "allow", "updatedInput": pending.input })
         };
         self.emit(AgentEvent::answered(request_id, answers));
+        self.respond(request_id, response).await
+    }
+
+    async fn respond(&mut self, request_id: &str, response: Value) -> anyhow::Result<()> {
         self.write(json!({
             "type": "control_response",
             "response": { "subtype": "success", "request_id": request_id, "response": response },
@@ -706,30 +737,6 @@ impl Outcome {
 
 fn uncarded(name: &Value) -> bool {
     name.as_str().is_some_and(|name| UNCARDED.contains(&name))
-}
-
-/// The questions of an `AskUserQuestion` call.
-pub(super) fn questions(input: &Value) -> Vec<Question> {
-    let text = |value: &Value| value.as_str().unwrap_or("").to_string();
-    input["questions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|question| Question {
-            header: text(&question["header"]),
-            text: text(&question["question"]),
-            options: question["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|option| Choice {
-                    label: text(&option["label"]),
-                    description: text(&option["description"]),
-                })
-                .collect(),
-            multi: question["multiSelect"].as_bool().unwrap_or(false),
-        })
-        .collect()
 }
 
 /// The patch Claude applied to a file, from an edit's structured result.

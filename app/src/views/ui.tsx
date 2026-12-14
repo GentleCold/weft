@@ -1,6 +1,6 @@
 // Building blocks every screen shares.
 
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { pieces } from "../lib/find";
@@ -9,6 +9,10 @@ import { t } from "../strings";
 
 const ICONS = {
   plus: "M10 4v12M4 10h12",
+  up: "M4 10l6-6 6 6M10 4v12",
+  home: "M2 10l8-7 8 7M5 8v9h10V8M9 17v-5h2v5",
+  context: "M3 6l7-3 7 3-7 3zM3 10l7 3 7-3M3 14l7 3 7-3",
+  history: "M3 4v5h5M3 9a7 7 0 1 1 1 5M10 6v5l3 1",
   minus: "M4 10h12",
   sliders: "M3 6h6M13 6h4M9 4v4h4V4zM3 14h4M11 14h6M7 12v4h4v-4z",
   send: "M10 16V4M4.5 9.5L10 4l5.5 5.5",
@@ -17,10 +21,15 @@ const ICONS = {
   down: "M4 8l6 6 6-6",
   chevron: "M7 4l6 6-6 6",
   edit: "M4 16h3l9-9-3-3-9 9zM12 5l3 3",
+  grip: "M6 5h2m4 0h2M6 10h2m4 0h2M6 15h2m4 0h2",
   trash: "M4 6.5h12M8 3.5h4M6 6.5l.8 10h6.4l.8-10",
   close: "M5 5l10 10M15 5L5 15",
   check: "M4 10.5l4 4 8-9",
-  refresh: "M16.5 10a6.5 6.5 0 1 1-2.2-4.9M16.5 3v4h-4",
+  refresh: "M16 12a6.4 6.4 0 1 1-1.5-6.5L16 7M16 3v4h-4",
+  terminal: "M2 4h16v12H2zM5 8l2 2-2 2M10 12h4",
+  paste: "M6 5H4v12h12V5h-2M7 3h6v4H7zM8 11h4",
+  columns: "M2 3h16v14H2zM10 3v14",
+  rows: "M2 3h16v14H2zM2 10h16",
   file: "M5.5 3h5.5l4 4v10h-9.5zM11 3v4h4",
   download: "M10 3v10M5.5 8.5L10 13l4.5-4.5M4 16.5h12",
   panel: "M3 4h14v12H3zM12 4v12",
@@ -47,16 +56,12 @@ export function Icon(props: { name: IconName }): JSX.Element {
   );
 }
 
-/** The logo's four ribbons. `busy` makes them take turns lifting. */
-export function Weave(props: { busy?: boolean }): JSX.Element {
-  return (
-    <span class={{ weave: true, busy: !!props.busy }} aria-hidden="true">
-      <i />
-      <i />
-      <i />
-      <i />
-    </span>
-  );
+export function Weave(): JSX.Element {
+  return <span class="weave" aria-hidden="true" />;
+}
+
+export function BusyDots(): JSX.Element {
+  return <span class="busy-dots" aria-hidden="true"><i /><i /><i /></span>;
 }
 
 export function Button(props: {
@@ -86,6 +91,7 @@ export function IconButton(props: {
   icon: IconName;
   label: string;
   mark?: string;
+  disabled?: boolean;
   /** Whether what the button shows is on screen now. */
   on?: boolean;
   onClick: () => void;
@@ -97,10 +103,44 @@ export function IconButton(props: {
       class={{ "icon-btn": true, marked: !!props.mark, on: !!props.on }}
       title={label()}
       aria-label={label()}
+      disabled={props.disabled}
+      aria-pressed={props.on === undefined ? undefined : props.on ? "true" : "false"}
       onClick={() => props.onClick()}
     >
       <Icon name={props.icon} />
     </button>
+  );
+}
+
+export function CopyMessage(props: { text: () => string; compact?: boolean }): JSX.Element {
+  const [copied, setCopied] = createSignal(false);
+  const [manual, setManual] = createSignal(false);
+  let timer: number | undefined;
+  onCleanup(() => window.clearTimeout(timer));
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(props.text());
+      setManual(false);
+      setCopied(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+      setManual(true);
+    }
+  };
+  const label = () => copied() ? t.join.copied : t.item.copy;
+  return (
+    <>
+      <Show when={props.compact} fallback={<Button onClick={copy}>{label()}</Button>}>
+        <IconButton icon={copied() ? "check" : "copy"} label={label()} onClick={copy} />
+      </Show>
+      <Show when={manual()}>
+        <label class="manual-copy">{t.chat.manualCopy}
+          <textarea readonly value={props.text()} onFocus={(event) => event.currentTarget.select()} />
+        </label>
+      </Show>
+    </>
   );
 }
 
@@ -219,27 +259,39 @@ export function Segmented<T extends string>(props: {
 export function DragLine(props: {
   class?: string;
   title: string;
+  horizontal?: boolean;
   edge: (line: HTMLElement) => number;
   onMove: (line: HTMLElement, x: number, keep: boolean) => void;
   onReset: () => void;
 }): JSX.Element {
   let line!: HTMLDivElement;
   // How far from the line it was taken hold of.
+  const position = (event: PointerEvent) => props.horizontal ? event.clientY : event.clientX;
   let grip = 0;
   const [dragging, setDragging] = createSignal(false);
   const move = (event: PointerEvent, keep: boolean) => {
-    if (line.hasPointerCapture(event.pointerId)) props.onMove(line, event.clientX - grip, keep);
+    if (line.hasPointerCapture(event.pointerId)) props.onMove(line, position(event) - grip, keep);
   };
   return (
     <div
       ref={line}
-      class={["pane-line", props.class, { dragging: dragging() }]}
+      class={["pane-line", props.class, { dragging: dragging(), horizontal: props.horizontal }]}
       role="separator"
-      aria-orientation="vertical"
+      tabindex={0}
+      aria-label={props.title}
+      aria-orientation={props.horizontal ? "horizontal" : "vertical"}
+      onKeyDown={(event) => {
+        const keys = props.horizontal ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+        if (event.key === "Enter") return props.onReset();
+        const at = keys.indexOf(event.key);
+        if (at < 0) return;
+        event.preventDefault();
+        props.onMove(line, props.edge(line) + (at ? 24 : -24), true);
+      }}
       title={props.title}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
-        grip = event.clientX - props.edge(line);
+        grip = position(event) - props.edge(line);
         line.setPointerCapture(event.pointerId);
         setDragging(true);
       }}
@@ -259,19 +311,41 @@ export function Dialog(props: {
   /** For a short question: stays a small box on a phone too. */
   compact?: boolean;
 }): JSX.Element {
+  const opener = document.activeElement;
   let scrim!: HTMLDivElement;
+  let dialog!: HTMLElement;
   onSettled(() => {
-    // Of several open dialogs, Escape closes the one on top.
+    const top = () => scrim === [...document.querySelectorAll(".scrim")].at(-1);
+    if (top() && !scrim.contains(document.activeElement)) dialog.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && scrim === [...document.querySelectorAll(".scrim")].at(-1)) props.onClose();
+      if (event.defaultPrevented || !["Tab", "Escape"].includes(event.key) || !top()) return;
+      if (event.key === "Escape") return props.onClose();
+      const targets = [...scrim.querySelectorAll<HTMLElement>(
+        'button, input, textarea, a[href], [tabindex], [contenteditable="true"]',
+      )].filter((node) => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
+      const first = targets[0];
+      const last = targets.at(-1);
+      const active = document.activeElement;
+      if (!targets.some((node) => node === active) || active === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (opener instanceof HTMLElement && opener.isConnected &&
+          (document.activeElement === document.body || scrim.contains(document.activeElement))) {
+        opener.focus({ preventScroll: true });
+      }
+    };
   });
   return (
     <div class="scrim" ref={scrim} onClick={(event) => event.target === event.currentTarget && props.onClose()}>
       <section
         class={{ dialog: true, compact: !!props.compact }}
+        ref={dialog}
+        tabindex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={props.title}
@@ -324,7 +398,6 @@ export function QrCode(props: { rows: string[]; label: string }): JSX.Element {
   );
 }
 
-/** The small square that says what a session is doing. */
 /** A text with every place `needle` stands in it marked. */
 export function Marked(props: { text: string; needle: string }): JSX.Element {
   return (

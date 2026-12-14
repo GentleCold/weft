@@ -1,0 +1,219 @@
+import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+
+import { branchLabel, compactBytes, reasonOf } from "../lib/format";
+import { byId } from "../lib/list";
+import type { Project, ProjectInput, Reply, Transfer } from "../proto";
+import { hub, registerCopy, targetOfMachine } from "../state/hub";
+import { ask, type Target } from "../state/sessions";
+import { setDialog } from "../state/ui";
+import { t } from "../strings";
+import { Select } from "./pick";
+import { BusyDots, Button, Field, Icon } from "./ui";
+
+type Snapshot = Extract<Reply, { kind: "project_snapshot" }>;
+type Phase = "choose" | "preparing" | "start" | "copying" | "checking" | "registering" | "done";
+
+function transfer<K extends Reply["kind"]>(target: Target, action: Transfer, kind: K) {
+  return ask(target, { kind: "project_transfer", action }, kind);
+}
+
+function cancel(target: Target, id: string): void {
+  void transfer(target, { step: "cancel", id }, "transferred").catch(() => {});
+}
+
+function transferProblem(error: unknown): string {
+  const reason = reasonOf(error);
+  const messages = t.project;
+  if (reason.startsWith("destination already exists")) return messages.duplicate;
+  if (reason.startsWith("transfer expired")) return messages.expired;
+  if (reason.startsWith("project exceeds")) return messages.tooLarge;
+  if (reason.startsWith("file changed during snapshot")) return messages.changed;
+  if (reason.startsWith("no transferable files")) return messages.noFiles;
+  if (/^(choose a new directory|choose an absolute destination|destination parent)/.test(reason)) return messages.invalidPath;
+  if (/^(external Git|Git worktree belongs|Git root does not match|linked Git metadata)/.test(reason)) return messages.unsafeGit;
+  return reason;
+}
+
+export function TransferForm(props: {
+  project: Project; machineId: string; cwd: string; name: string; children: JSX.Element; onClose: () => void;
+}): JSX.Element {
+  const [source, setSource] = createSignal(untrack(() => props.project.cwd));
+  const [phase, setPhase] = createSignal<Phase>("choose");
+  const [ready, setReady] = createSignal<Snapshot>();
+  const [problem, setProblem] = createSignal("");
+  const [progress, setProgress] = createSignal(0);
+  const [copied, setCopied] = createSignal(false);
+  const sources = createMemo(() => {
+    const paths = new Map([[props.project.cwd, t.project.projectRoot]]);
+    for (const session of hub.sessions) {
+      if (session.project_id === props.project.id && session.worktree) {
+        paths.set(session.cwd, branchLabel(session.worktree));
+      }
+    }
+    return [...paths].map(([value, label]) => ({ value, label, note: value }));
+  });
+  const machine = () => byId(hub.machines, props.machineId);
+  const origin = () => byId(hub.machines, props.project.machine_id);
+  const online = () => origin()?.online && machine()?.online && hub.status === "online";
+  const path = () => props.cwd.trim().replace(/[\\/]+$/, "");
+  let job: { from: Target; to: Target; project: ProjectInput; snapshot: Snapshot; receiver?: string; offset: number } | undefined;
+  let closed = false;
+  let busy = false;
+  const reset = () => {
+    if (job) {
+      cancel(job.from, job.snapshot.id);
+      if (job.receiver) cancel(job.to, job.receiver);
+    }
+    job = undefined;
+    if (closed) return;
+    setReady(undefined);
+    setProblem("");
+    setProgress(0);
+    setPhase("choose");
+  };
+  onCleanup(() => { closed = true; reset(); });
+
+  const prepare = async () => {
+    const from = targetOfMachine(props.project.machine_id);
+    const to = targetOfMachine(props.machineId);
+    if (!from || !to || !online() || !path() || from.machineId === to.machineId) return;
+    const project = { id: null, machine_id: to.machineId, cwd: path(), name: props.name.trim() || props.project.name };
+    if (hub.projects.some((entry) => entry.machine_id === project.machine_id && entry.cwd === project.cwd)) {
+      throw new Error(t.project.duplicate);
+    }
+    setPhase("preparing");
+    const snapshot = await transfer(from, { step: "prepare", path: source() }, "project_snapshot");
+    if (closed) return cancel(from, snapshot.id);
+    job = { from, to, project, snapshot, offset: 0 };
+    setReady(snapshot);
+    setPhase("start");
+  };
+  const copy = async (current: NonNullable<typeof job>) => {
+    const { from, to, project, snapshot: { id, bytes, digest } } = current;
+    setPhase("copying");
+    if (!current.receiver) {
+      const incoming = await transfer(to, { step: "receive", path: project.cwd, bytes, digest }, "receiving");
+      if (closed) return cancel(to, incoming.id);
+      current.receiver = incoming.id;
+    }
+    const read = (offset: number) => offset < bytes ? transfer(from, { step: "read", id, offset }, "project_chunk") : null;
+    let chunk = await read(current.offset);
+    while (chunk && !closed) {
+      const { data } = chunk;
+      const offset = current.offset;
+      const next = offset + (data.length / 4) * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+      const [, following] = await Promise.all([
+        transfer(to, { step: "write", id: current.receiver, offset, data }, "transferred"), read(next),
+      ]);
+      current.offset = next;
+      setProgress(next);
+      chunk = following;
+    }
+    if (closed) return;
+    setPhase("checking");
+    try {
+      await transfer(to, { step: "finish", id: current.receiver }, "transferred");
+    } catch (error) {
+      current.receiver = undefined;
+      current.offset = 0;
+      setProgress(0);
+      throw new Error(`${t.project.uncertain} ${reasonOf(error)}`);
+    }
+    current.receiver = undefined;
+    setCopied(true);
+    cancel(from, id);
+    await register(project);
+  };
+  const register = async (project: ProjectInput) => {
+    setPhase("registering");
+    await registerCopy(project);
+    setPhase("done");
+  };
+  const submit = async (event: SubmitEvent) => {
+    event.preventDefault();
+    if (busy || phase() === "done") return;
+    busy = true;
+    setProblem("");
+    try {
+      if (!job) await prepare();
+      else if (!copied()) await copy(job);
+      else await register(job.project);
+    } catch (error) {
+      setProblem(transferProblem(error));
+      setPhase(job ? "start" : "choose");
+    } finally {
+      busy = false;
+    }
+  };
+  const status = () => {
+    const current = phase();
+    return current === "choose" || current === "start" ? "" : t.project[current];
+  };
+  const destination = () => hub.projects.find((entry) => entry.machine_id === props.machineId && entry.cwd === path());
+  const choosing = () => phase() === "choose";
+  const idle = () => choosing() || phase() === "start";
+  return (
+    <form class="form" onSubmit={submit}>
+      <Show when={choosing()}>
+        <Field label={t.project.source}>
+          <Select value={source()} options={sources()} onChange={setSource} />
+        </Field>
+        {props.children}
+        <p class="form-note">{t.project.scope}</p>
+        <Show when={!online()}><p class="problem">{origin()?.online ? t.project.otherMachine : t.link.machineOffline}</p></Show>
+      </Show>
+      <Show when={!choosing()}>
+        <section class="transfer-card">
+          <div class="transfer-route">
+            <div><span>{t.project.from}</span><strong>{origin()?.name}</strong><code>{source()}</code></div>
+            <div><span>{t.project.to}</span><strong>{machine()?.name}</strong><code>{path()}</code></div>
+          </div>
+          <Show when={ready()}>{(item) => <>
+            <dl class="transfer-stats">
+              <div><dt>{t.project.files}</dt><dd>{item().files.toLocaleString()}</dd></div>
+              <div><dt>{t.project.size}</dt><dd>{compactBytes(item().bytes)}</dd></div>
+              <div><dt>{t.project.skipped}</dt><dd>{item().skipped.toLocaleString()}</dd></div>
+            </dl>
+            <Show when={phase() === "copying" || (progress() > 0 && phase() === "start" && !copied())}>
+              <div class="transfer-progress">
+                <progress value={progress()} max={item().bytes} aria-label={t.project.copying} />
+                <code>{Math.floor(100 * progress() / item().bytes)}%</code>
+              </div>
+            </Show>
+          </>}</Show>
+          <div role="status" class={{ "transfer-status": true, complete: phase() === "done" }}>
+            <Show when={status()}>
+              <Show when={phase() === "done"} fallback={<BusyDots />}><Icon name="check" /></Show>
+              <strong>{status()}</strong>
+            </Show>
+          </div>
+        </section>
+        <Show when={phase() === "start" && !copied()}>
+          <div class="transfer-scope">
+            <p>{ready()?.git ? t.project.history : t.project.filesOnly}</p>
+            <p class="form-note">{t.project.excluded}</p>
+            <Show when={ready()?.git && ready()?.skipped}><p class="form-note">{t.project.tracked}</p></Show>
+          </div>
+        </Show>
+      </Show>
+      <Show when={problem()}><p role="alert" class="problem">{copied() ? t.project.notRegistered : ""} {problem()}</p></Show>
+      <Show when={phase() === "done"}><p class="form-note">{t.project.kept}</p></Show>
+      <footer class="form-foot">
+        <Show when={phase() === "start" && !copied()}><Button onClick={reset}>{t.project.reset}</Button></Show>
+        <span class="grow" />
+        <Button onClick={props.onClose}>{copied() || phase() === "checking" ? t.common.close : t.common.cancel}</Button>
+        <Show when={phase() === "done" && destination()}>{(project) => (
+          <Button kind="primary" onClick={() => setDialog({ kind: "session", project: project() })}>
+            {t.side.newSession}
+          </Button>
+        )}</Show>
+        <Show when={idle()}>
+          <Button type="submit" kind="primary" disabled={copied() ? hub.status !== "online" : !online() || !path()}>
+            {choosing() ? t.project.prepare : copied() ? t.project.register : progress() ? t.project.resume : t.project.start}
+          </Button>
+        </Show>
+      </footer>
+    </form>
+  );
+}

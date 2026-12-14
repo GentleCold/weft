@@ -13,9 +13,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use weft_proto::{Cli, CliSession, ItemBody, NoticeLevel, ToolStatus};
 
-use super::{claude, clip, codex, Launch, Origin};
+use super::{acp, claude, clip, codex, questions, Launch, Origin};
 
-const UNREAD: &str = "Weft cannot read the conversations Antigravity keeps";
 /// How many conversations are listed, the newest.
 pub const LISTED: usize = 100;
 /// A conversation is listed under the first line of its first message, cut
@@ -43,6 +42,7 @@ impl Kept {
 
 /// A conversation as a CLI kept it.
 pub struct Conversation {
+    pub cwd: PathBuf,
     pub items: Vec<Kept>,
     /// Where it ends, by the CLI's name for that (see `Origin::at`).
     pub end: Option<String>,
@@ -54,18 +54,21 @@ pub struct Conversation {
 pub async fn list(
     launch: &Launch,
     skip: HashSet<String>,
+    text: String,
 ) -> Result<(Vec<CliSession>, bool), String> {
     match launch.cli {
         Cli::Claude => {
-            let dir = claude_dir(launch);
-            tokio::task::spawn_blocking(move || claude_list(&dir, &skip))
+            let dir = claude::config_dir(launch).join("projects");
+            tokio::task::spawn_blocking(move || claude_list(&dir, &skip, &text.to_lowercase()))
                 .await
                 .map_err(|_| "the list was not finished".to_string())
         }
-        Cli::Codex => codex::threads(launch, &skip)
+        Cli::Codex => codex::threads(launch, &skip, &text)
             .await
             .map_err(|error| format!("{error:#}")),
-        Cli::Agy => Err(UNREAD.to_string()),
+        Cli::Agy => acp::sessions(launch, &skip, &text)
+            .await
+            .map_err(|error| format!("{error:#}")),
     }
 }
 
@@ -78,16 +81,25 @@ pub async fn read(launch: &Launch, id: &str) -> Result<Conversation, String> {
     }
     let read = match launch.cli {
         Cli::Claude => {
-            let path = claude_dir(launch).join(format!("{id}.jsonl"));
-            let (id, cwd) = (id.to_string(), launch.cwd.clone());
-            tokio::task::spawn_blocking(move || claude_read(&path, &id, &cwd))
-                .await
-                .map_err(|_| "the conversation was not read to its end".to_string())?
+            let root = claude::config_dir(launch).join("projects");
+            let id = id.to_string();
+            tokio::task::spawn_blocking(move || {
+                let path = project_dirs(&root)
+                    .map(|dir| dir.join(format!("{id}.jsonl")))
+                    .find(|path| path.is_file())
+                    .ok_or("conversation not found")?;
+                let (_, cwd) = claude_title(&path).ok_or("no conversation found")?;
+                claude_read(&path, &id, Path::new(&cwd))
+            })
+            .await
+            .map_err(|_| "the conversation was not read to its end".to_string())?
         }
         Cli::Codex => codex::thread(launch, id)
             .await
             .map_err(|error| format!("{error:#}")),
-        Cli::Agy => Err(UNREAD.to_string()),
+        Cli::Agy => acp::read(launch, id)
+            .await
+            .map_err(|error| format!("{error:#}")),
     }?;
     if read.items.is_empty() {
         return Err("there is nothing in this conversation".to_string());
@@ -101,18 +113,18 @@ pub(super) fn title_of(text: &str) -> String {
     clip(line.unwrap_or(""), TITLE_MAX)
 }
 
-/// Where Claude Code keeps the conversations of the launch's directory.
-fn claude_dir(launch: &Launch) -> PathBuf {
-    let cwd = std::fs::canonicalize(&launch.cwd).unwrap_or_else(|_| launch.cwd.clone());
-    claude::project_dir(launch, &cwd)
-}
-
-/// Blocking. A directory that is not there holds no conversations.
-fn claude_list(dir: &Path, skip: &HashSet<String>) -> (Vec<CliSession>, bool) {
-    let mut files: Vec<(u64, String, PathBuf)> = std::fs::read_dir(dir)
+fn project_dirs(root: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+}
+
+fn claude_list(dir: &Path, skip: &HashSet<String>, text: &str) -> (Vec<CliSession>, bool) {
+    let mut files: Vec<(u64, String, PathBuf)> = project_dirs(dir)
+        .flat_map(|path| std::fs::read_dir(path).into_iter().flatten().flatten())
         .filter_map(|entry| {
             let path = entry.path();
             let id = path.file_stem()?.to_str()?.to_string();
@@ -131,15 +143,18 @@ fn claude_list(dir: &Path, skip: &HashSet<String>) -> (Vec<CliSession>, bool) {
             return (sessions, true);
         }
         // A file without a message of the user is no conversation yet.
-        if let Some(title) = claude_title(&path) {
-            sessions.push(CliSession { id, title, at });
+        if let Some((title, cwd)) = claude_title(&path) {
+            if !text.is_empty() && !format!("{title} {cwd}").to_lowercase().contains(text) {
+                continue;
+            }
+            sessions.push(CliSession { id, title, cwd, at });
         }
     }
     (sessions, false)
 }
 
 /// What the user said first in the conversation kept at `path`.
-fn claude_title(path: &Path) -> Option<String> {
+fn claude_title(path: &Path) -> Option<(String, String)> {
     let file = std::fs::File::open(path).ok()?;
     let mut read = 0;
     for line in BufReader::new(file).lines() {
@@ -147,12 +162,16 @@ fn claude_title(path: &Path) -> Option<String> {
         read += line.len() as u64;
         // Most lines are something else, and some of those are long.
         if line.contains(r#""type":"user""#) {
-            let said = serde_json::from_str::<Value>(&line)
-                .ok()
-                .filter(|entry| entry["isSidechain"] != true)
-                .and_then(|entry| said(&entry));
-            if let Some(text) = said {
-                return Some(title_of(&text));
+            let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if entry["isSidechain"] != true {
+                if let Some(text) = said(&entry) {
+                    return Some((
+                        title_of(&text),
+                        entry["cwd"].as_str().unwrap_or_default().to_string(),
+                    ));
+                }
             }
         }
         if read > HEAD_LIMIT {
@@ -287,7 +306,7 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
                         },
                         "tool_use" => {
                             claude::tool_body(block, cwd).unwrap_or_else(|| ItemBody::Question {
-                                questions: claude::questions(&block["input"]),
+                                questions: questions(&block["input"]),
                                 answers: None,
                             })
                         }
@@ -302,14 +321,11 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
                 }
             }
             "system" if on_branch.contains(&at) && entry["subtype"] == "compact_boundary" => {
-                let tokens = |key: &str| entry["compactMetadata"][key].as_u64().unwrap_or(0);
-                let text = format!(
-                    "Context compacted: {} → {} tokens",
-                    tokens("preTokens"),
-                    tokens("postTokens")
-                );
-                let level = NoticeLevel::Info;
-                items.push(Kept::new(when, ItemBody::Notice { level, text }, None));
+                items.push(Kept::new(
+                    when,
+                    claude::boundary(&entry["compactMetadata"]),
+                    None,
+                ));
                 (last, compacted) = (None, true);
             }
             _ => {}
@@ -325,7 +341,11 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
             _ => {}
         }
     }
-    Ok(Conversation { items, end: last })
+    Ok(Conversation {
+        cwd: cwd.to_owned(),
+        items,
+        end: last,
+    })
 }
 
 /// The lines of the branch the last line is on. Where the context was
@@ -405,7 +425,7 @@ fn tagged(text: &str, tag: &str) -> Option<String> {
 
 /// A time as Claude Code writes it, `2026-01-31T12:34:56.789Z`, in
 /// milliseconds since the Unix epoch; 0 for anything else.
-fn stamp(text: &str) -> u64 {
+pub(super) fn stamp(text: &str) -> u64 {
     let number = |from: usize, to: usize| text.get(from..to)?.parse::<u64>().ok();
     let parsed = || {
         let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);

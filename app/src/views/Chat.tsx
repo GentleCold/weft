@@ -6,18 +6,19 @@ import type { JSX } from "@solidjs/web";
 
 import { changesByTurn } from "../lib/changes";
 import { touch } from "../lib/device";
-import { clockTime, compactNumber, reasonOf, spanText } from "../lib/format";
+import { branchLabel, clockTime, compactNumber, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
 import { byId } from "../lib/list";
 import { briefPath } from "../lib/paths";
 import { insideCalls, type Run, stepRuns } from "../lib/steps";
 import type { Session } from "../proto";
-import { attach } from "../state/attachments";
-import { forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
+import { outbox } from "../state/outbox";
+import { attach, pendingOf } from "../state/attachments";
+import { confirmAccess, forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
 import { content, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
-import { showTerminals } from "../state/terminals";
 import {
   canSplit,
+  narrow,
   closePane,
   confirm,
   focusPane,
@@ -27,11 +28,14 @@ import {
   select,
   selected,
   setPane,
+  setDialog,
   setSought,
   showPanel,
   shown,
   sought,
   split,
+  stacked,
+  stackPanes,
 } from "../state/ui";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
@@ -40,7 +44,7 @@ import { ItemView, StepsHead, TurnChanges } from "./items";
 import { createPage } from "./page";
 import { removeSession } from "./session";
 import { TurnRail } from "./TurnRail";
-import { Icon, IconButton, Menu, StateMark, Weave } from "./ui";
+import { Button, Icon, IconButton, Menu, StateMark, BusyDots, Weave } from "./ui";
 
 /** The button that shows and shuts the panel. The panel is about the pane
  *  the user is in, whichever pane's bar the button stands in: pressing it
@@ -52,7 +56,7 @@ function PanelToggle(): JSX.Element {
         icon="panel"
         label={t.panel.title}
         on={!!panel()}
-        onClick={() => showPanel(panel() ? null : "changes")}
+        onClick={() => showPanel(panel() && !narrow() ? null : "tree")}
       />
     </span>
   );
@@ -120,7 +124,22 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
             </Show>
             <div class="chat-empty">
               <Weave />
-              <p>{hub.loaded ? t.chat.empty : t.link.connecting}</p>
+              <strong>Weft</strong>
+              <Show when={hub.loaded} fallback={<p>{t.link.connecting}</p>}>
+                <p>{hub.machines.length ? t.chat.empty : t.chat.firstSteps}</p>
+                <div class="start-actions">
+                  <Show when={hub.machines.length} fallback={
+                    <Button kind="primary" onClick={() => setDialog({ kind: "settings" })}>{t.side.settings}</Button>
+                  }>
+                    <Button kind="primary" onClick={() => {
+                      const project = hub.projects.find((item) => byId(hub.machines, item.machine_id)?.online) ?? hub.projects[0];
+                      setDialog(project ? { kind: "session", project } : { kind: "project", project: null });
+                    }}><Icon name="plus" />{hub.projects.length ? t.side.newSession : t.side.newProject}</Button>
+                    <Button onClick={() => setDialog({ kind: "search" })}><Icon name="search" />{t.search.open}</Button>
+                  </Show>
+                </div>
+                <Show when={narrow()}><Button onClick={() => setPane("list")}>{t.side.home}</Button></Show>
+              </Show>
             </div>
           </>
         }
@@ -141,9 +160,9 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
 
   // Follow the session to the machine it lives on.
   const target = createMemo(() => targetOf(id), { equals: (a, b) => a?.machineId === b?.machineId });
-  createEffect(target, (where) => {
+  createEffect(() => ({ where: target(), blocked: props.session.needs_access !== false }), ({ where, blocked }) => {
     if (!where) return;
-    watch(id, where);
+    watch(id, where, blocked);
     return () => unwatch(id);
   });
 
@@ -250,7 +269,10 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   // middle of a turn.
   const canRewind = () => bot()?.cli !== "agy" && !busy();
   const goBack = async (itemId: string) => {
-    if (await confirm(t.chat.rewindConfirm, t.chat.rewind)) rewind(id, itemId);
+    const occupied = () => view()?.draft || view()?.draftFiles.length || pendingOf(id).length ||
+      outbox.list.some((sent) => sent.sessionId === id);
+    if (occupied()) return void confirm(t.chat.draftBusy, t.common.close);
+    if (await confirm(t.chat.rewindConfirm, t.chat.rewind) && !occupied()) rewind(id, itemId);
   };
 
   const [renaming, setRenaming] = createSignal(false);
@@ -310,7 +332,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
         </span>
         <Show when={bot()}>{(current) => <Avatar index={current().avatar} size={32} />}</Show>
         <div class="chat-title">
-          <Show when={renaming()} fallback={<strong>{props.session.title || t.side.untitled}</strong>}>
+          <Show when={renaming()} fallback={<strong title={props.session.title}>{props.session.title || t.side.untitled}</strong>}>
             <TitleInput title={props.session.title} onDone={rename} />
           </Show>
           <span class="chat-meta">
@@ -326,27 +348,34 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               }
             >
               {(branch) => (
-                <span class="chip chip-branch" title={props.session.cwd}>
-                  {branch()}
-                </span>
+                <span class="chip chip-branch" title={`${branch()} · ${props.session.cwd}`}>{branchLabel(branch())}</span>
               )}
             </Show>
           </span>
         </div>
+        <IconButton icon="pin" label={props.session.pinned ? t.side.unpin : t.side.pin} on={props.session.pinned}
+          onClick={() => setSession(id, { pinned: !props.session.pinned })} />
+        <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
+        <IconButton icon="context" label={t.panel.context} on={panel() === "memory" && selected() === id}
+          onClick={() => showPanel(panel() === "memory" && !narrow() ? null : "memory")} />
+        <Show when={canSplit(false)}>
+          <IconButton icon="columns" label={t.chat.split} onClick={() => split(id, null, false)} />
+        </Show>
+        <Show when={canSplit(true)}>
+          <IconButton icon="rows" label={t.chat.splitBelow} onClick={() => split(id, null, true)} />
+        </Show>
         <Menu
           label={t.chat.more}
           items={[
             { label: t.chat.rename, onSelect: () => setRenaming(true) },
             {
-              label: props.session.pinned ? t.side.unpin : t.side.pin,
-              onSelect: () => setSession(id, { pinned: !props.session.pinned }),
-            },
-            {
               label: props.session.archived ? t.side.unarchive : t.side.archive,
               onSelect: () => setSession(id, { archived: !props.session.archived }),
             },
-            { label: t.term.name, onSelect: () => void showTerminals(id) },
-            ...(canSplit() ? [{ label: t.chat.split, onSelect: () => split(id) }] : []),
+            ...(paneCount() > 1 && !narrow() ? [{
+              label: stacked() ? t.chat.columns : t.chat.rows,
+              onSelect: () => stackPanes(!stacked()),
+            }] : []),
             ...(paneCount() > 1 ? [{ label: t.chat.closePane, onSelect: () => closePane(id) }] : []),
             { label: t.chat.delete, danger: true, onSelect: () => removeSession(props.session) },
           ]}
@@ -359,8 +388,19 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
       <div class="chat-body">
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick} onPointerUp={onTap}>
           <div class="chat-column">
-            <Show when={view()?.loaded} fallback={<p class="hint">{t.chat.loading}</p>}>
-              <For each={page.shown()} fallback={<p class="hint">{t.chat.emptySession}</p>}>
+            <Show when={view()?.loaded} fallback={<div class="sync-placeholder" role="status"><BusyDots />{t.chat.waiting}</div>}>
+              <For each={page.shown()} fallback={
+                <section class="first-turn">
+                  <Weave />
+                  <h2>{t.chat.emptySession}</h2>
+                  <p>{t.chat.ready(bot()?.name ?? "", byId(hub.projects, props.session.project_id)?.name ?? "")}</p>
+                  <div class="start-actions">
+                    <button type="button" onClick={() => showPanel("tree")}><Icon name="folder" />{t.panel.tabs.tree}</button>
+                    <button type="button" onClick={() => showPanel("git")}><Icon name="branch" />{t.panel.tabs.git}</button>
+                    <button type="button" onClick={() => showPanel("memory")}><Icon name="context" />{t.panel.context}</button>
+                  </div>
+                </section>
+              }>
                 {(item) => (
                   <>
                     <Show when={leads(item.ord) && bot()}>
@@ -423,8 +463,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                       <Icon name={copied() ? "check" : "copy"} />
                     </button>
                   </Show>
-                  {/* Antigravity cannot copy a conversation. */}
-                  <Show when={bot()?.cli !== "agy"}>
                     <button
                       type="button"
                       class="foot-act"
@@ -434,7 +472,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                     >
                       <Icon name="fork" />
                     </button>
-                  </Show>
                   <span
                     class="foot-facts"
                     title={usage() && t.chat.usageHint(usage()!.input, usage()!.cached, usage()!.output)}
@@ -463,8 +500,8 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               <Switch>
                 <Match when={view()?.state === "running"}>
                   <p class="activity">
-                    <Weave busy />
-                    <span class="shimmer">{t.chat.running}</span>
+                    <BusyDots />
+                    {t.chat.running}
                   </p>
                 </Match>
                 <Match when={view()?.state === "needs_input"}>
@@ -499,6 +536,14 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
           <Match when={view()?.error}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>
           <Match when={forkProblem()}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>
         </Switch>
+        <Show when={props.session.needs_access}>
+          <div class="notice-line">
+            {t.chat.restricted}
+            <Button disabled={hub.status !== "online"} onClick={async () => {
+              if (await confirm(t.chat.restricted, t.chat.confirmAccess)) confirmAccess(id);
+            }}>{t.chat.confirmAccess}</Button>
+          </div>
+        </Show>
         <Composer
           sessionId={id}
           cli={bot()?.cli ?? "claude"}

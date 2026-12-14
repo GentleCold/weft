@@ -159,6 +159,8 @@ export function Select<T extends string>(props: {
   placeholder?: string;
   mono?: boolean;
   find?: string;
+  custom?: (value: string) => Choice<T>;
+  onOpen?: () => void;
   lead?: string;
 }): JSX.Element {
   const [open, setOpen] = createSignal(false);
@@ -170,9 +172,14 @@ export function Select<T extends string>(props: {
   const listed = createMemo(() => {
     const words = sought().trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length === 0) return props.options;
-    return props.options.filter((option) => words.every((word) => option.label.toLowerCase().includes(word)));
+    const matches = props.options.filter((option) => words.every((word) => option.label.toLowerCase().includes(word)));
+    const value = sought().trim();
+    if (!props.custom) return matches;
+    const exact = matches.find((option) => option.value === value);
+    return [exact ?? props.custom(value), ...matches.filter((option) => option !== exact)];
   });
   const show = () => {
+    props.onOpen?.();
     setSought("");
     setActive(Math.max(0, props.options.findIndex((option) => option.value === props.value)));
     setOpen(true);
@@ -192,6 +199,7 @@ export function Select<T extends string>(props: {
   };
   shutOutside(open, () => root, () => setOpen(false));
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return;
     const { key } = event;
     if (!open()) {
       if (key !== "ArrowDown" && key !== "ArrowUp") return;
@@ -297,6 +305,7 @@ export function Combo(props: {
     props.onInput(choice.value);
   };
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return;
     const { key } = event;
     if (!open()) {
       if (key === "ArrowDown" && matches().length > 0) {

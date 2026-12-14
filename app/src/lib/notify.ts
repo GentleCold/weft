@@ -9,13 +9,24 @@ export interface Note {
   tag: string;
   title: string;
   body: string;
-  /** Runs when the notification is clicked, where the system reports that. */
-  onClick(): void;
 }
 
 const plugin = () => import("@tauri-apps/plugin-notification");
 /** The notifications a browser still shows, by tag. */
 const shown = new Map<string, Notification>();
+let open: (session: string) => void;
+let listening: Promise<unknown> | undefined;
+
+export function followNotifications(select: (session: string) => void): void {
+  open = select;
+  if (!inTauri) return;
+  listening = plugin().then(({ onAction }) => onAction(({ notification }) => {
+    const session = notification?.extra?.session;
+    if (typeof session === "string") open(session);
+  })).catch(() => {});
+}
+
+const notificationId = (tag: string) => parseInt(tag.slice(0, 8), 16) & 0x7fffffff;
 
 /** Whether this device may show notifications. With `ask`, the system asks
  *  the user first if it has not yet. */
@@ -38,13 +49,17 @@ export async function notify(note: Note): Promise<void> {
   if (!(await allowed(false))) return;
   try {
     if (inTauri) {
+      await listening;
       const { sendNotification } = await plugin();
-      return sendNotification({ title: note.title, body: note.body });
+      return sendNotification({
+        id: notificationId(note.tag), title: note.title, body: note.body, autoCancel: true,
+        extra: { session: note.tag },
+      });
     }
     const made = new Notification(note.title, { body: note.body, tag: note.tag });
     made.onclick = () => {
       window.focus();
-      note.onClick();
+      open(note.tag);
       made.close();
     };
     made.onclose = () => shown.get(note.tag) === made && shown.delete(note.tag);
@@ -57,6 +72,10 @@ export async function notify(note: Note): Promise<void> {
 /** Takes back the notification with this tag, where the system lets a page
  *  do that. */
 export function dismiss(tag: string): void {
+  if (inTauri) {
+    void plugin().then(({ removeActive }) => removeActive([{ id: notificationId(tag) }])).catch(() => {});
+    return;
+  }
   shown.get(tag)?.close();
   shown.delete(tag);
 }

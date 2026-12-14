@@ -8,6 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use weft_proto::{Cli, Extension, ExtensionKind, Reply};
 
@@ -32,6 +33,7 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
     let mut extensions = tokio::time::timeout(LIMIT, listing)
         .await
         .map_err(|_| "the CLI took too long to answer".to_string())??;
+    super::skills::include(&mut extensions).await;
     extensions.extend(mcp::servers(launch).await);
     Ok(Reply::Extensions { extensions })
 }
@@ -41,6 +43,7 @@ pub async fn set(launch: &Launch, id: &str, enabled: bool) -> Result<Reply, Stri
     let (kind, name) = id.split_once(':').ok_or("unknown extension")?;
     let verb = if enabled { "enable" } else { "disable" };
     match (launch.cli, kind) {
+        (_, "shared") => super::skills::change(name.to_owned(), enabled).await?,
         (Cli::Claude | Cli::Agy, "plugin") => {
             run(launch, &["plugin", verb, name]).await?;
         }
@@ -60,6 +63,7 @@ pub async fn set(launch: &Launch, id: &str, enabled: bool) -> Result<Reply, Stri
         }
         _ => return Err("this extension cannot be switched from here".to_string()),
     }
+    super::GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     list(launch).await
 }
 
@@ -180,7 +184,6 @@ async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
     // with the CLI are left out: it loads only some of them.
     if let Some(home) = dirs::home_dir() {
         extensions.extend(skills_in(&home.join(".gemini/config/skills"), "user", true).await);
-        extensions.extend(skills_in(&home.join(".agents/skills"), "shared", true).await);
     }
     extensions.extend(skills_in(&launch.cwd.join(".agents/skills"), "project", true).await);
     Ok(extensions)
@@ -222,17 +225,26 @@ async fn run(launch: &Launch, args: &[&str]) -> Result<String, String> {
 }
 
 /// The skills in a directory of skills: every subdirectory with a `SKILL.md`.
-async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
+pub(super) async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
     let mut skills = Vec::new();
     let Ok(mut reader) = tokio::fs::read_dir(dir).await else {
         return skills;
     };
     while let Ok(Some(entry)) = reader.next_entry().await {
         let file = entry.path().join("SKILL.md");
-        let Ok(text) = tokio::fs::read(&file).await else {
+        let Ok(input) = tokio::fs::File::open(&file).await else {
             continue;
         };
-        let header = String::from_utf8_lossy(&text[..text.len().min(HEADER_BYTES)]).into_owned();
+        let mut text = Vec::new();
+        if input
+            .take(HEADER_BYTES as u64)
+            .read_to_end(&mut text)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let header = String::from_utf8_lossy(&text);
         let folder = entry.file_name().to_string_lossy().into_owned();
         skills.push(Extension {
             id: format!("skill:{}", entry.path().display()),
@@ -279,7 +291,8 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
             };
             let header =
                 String::from_utf8_lossy(&text[..text.len().min(HEADER_BYTES)]).into_owned();
-            let said = front_matter(&header, "description").unwrap_or_else(|| first_line(&header));
+            let said =
+                front_matter(&header, "description").unwrap_or_else(|| opening_line(&header));
             commands.push(Extension {
                 id: format!("command:{}", file.display()),
                 kind: ExtensionKind::Command,
@@ -298,7 +311,7 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
 
 /// The first line of a file's own text, after the block at its top and
 /// without the signs of a heading.
-fn first_line(text: &str) -> String {
+fn opening_line(text: &str) -> String {
     let mut lines = text.lines().peekable();
     if lines.peek().is_some_and(|line| line.trim() == "---") {
         lines.next();

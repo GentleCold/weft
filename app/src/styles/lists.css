@@ -209,7 +209,12 @@
   padding: 0;
   list-style: none;
 }
-.machines li {
+.machines > li + li {
+  border-top: var(--line);
+  margin-top: 6px;
+  padding-top: 14px;
+}
+.machines > li {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -219,4 +224,36 @@
 .machine-route {
   flex-basis: 100%;
   font-size: 13px;
+}
+
+.harness, .harness-actions {
+  display: flex;
+  align-items: center;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.harness > .btn { padding: 5px 9px; font-size: 13px; }
+.harness > code { font-size: 12px; color: var(--muted); }
+.harness > .problem { flex-basis: 100%; overflow-wrap: anywhere; }
+.harness {
+  padding-block: 10px;
+  row-gap: 5px;
+  border-top: 1px solid var(--soft);
+}
+.harness-actions {
+  justify-content: space-between;
+  color: var(--muted);
+}
+.harness-actions label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.harness-actions input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink);
+  margin: 0;
 }

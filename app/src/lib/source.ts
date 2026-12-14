@@ -5,6 +5,8 @@
 
 import { markdownLanguage } from "@codemirror/lang-markdown";
 
+import { escapeHtml } from "./format";
+
 /** The class a node of the Markdown tree is set with. */
 export const INLINE: Record<string, string> = {
   StrongEmphasis: "cm-strong",
@@ -25,8 +27,6 @@ export const INLINE: Record<string, string> = {
 };
 export const HEADING = /^ATXHeading(\d)$/;
 export const isCodeBlock = (name: string) => name === "FencedCode" || name === "CodeBlock";
-
-const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 interface Span {
   from: number;
@@ -62,6 +62,10 @@ export function sourceHtml(text: string): string {
   markdownLanguage.parser.parse(text).iterate({
     enter(node) {
       const { name, from, to } = node;
+      if (name === "HeaderMark" && node.node.parent?.name.startsWith("ATXHeading")) {
+        spans.push({ from, to: text[to] === " " ? to + 1 : to, name: "cm-heading-prefix" });
+        return;
+      }
       const inline = INLINE[name];
       if (inline && to > from) spans.push({ from, to, name: inline });
       const heading = HEADING.exec(name);

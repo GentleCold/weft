@@ -17,10 +17,28 @@ const QUICK: Duration = Duration::from_secs(15);
 /// Checking out a large repository takes a while.
 const CHECKOUT: Duration = Duration::from_secs(180);
 
+pub async fn prepare(directory: &str, branch: &str, automatic: bool) -> Result<String, String> {
+    let cwd = crate::workspace::expand_home(directory);
+    if automatic
+        && cwd.is_dir()
+        && line(&cwd, &["rev-parse", "--verify", "HEAD"])
+            .await
+            .is_err()
+        && (!cwd.ancestors().any(|dir| dir.join(".git").exists())
+            || line(&cwd, &["rev-parse", "--is-inside-work-tree"])
+                .await
+                .as_deref()
+                == Ok("true"))
+    {
+        return Ok(directory.to_string());
+    }
+    make(&cwd, branch, automatic).await
+}
+
 /// Checks out `branch` in a new worktree of the repository `cwd` is in,
 /// creating the branch from the commit `cwd` is on when it does not exist.
 /// Returns the directory in the worktree that corresponds to `cwd`.
-pub async fn make(cwd: &Path, branch: &str) -> Result<String, String> {
+async fn make(cwd: &Path, branch: &str, automatic: bool) -> Result<String, String> {
     if !cwd.is_dir() {
         return Err(format!("directory {} does not exist", cwd.display()));
     }
@@ -59,12 +77,27 @@ pub async fn make(cwd: &Path, branch: &str) -> Result<String, String> {
     };
     git(cwd, add, CHECKOUT).await?;
     // `cwd` may be a directory below the top of its checkout.
-    let inside = if prefix.is_empty() {
-        root
-    } else {
-        root.join(prefix.trim_end_matches('/'))
-    };
+    let inside = root.join(prefix.trim_end_matches('/'));
+    if !inside.is_dir() {
+        let _ = git(cwd, &["worktree", "remove", &at], QUICK).await;
+        if !exists {
+            let _ = git(cwd, &["branch", "-d", branch], QUICK).await;
+        }
+        return Err("the selected directory is not in this commit".to_string());
+    }
+    if automatic && !exists {
+        if let Ok(marker) = owner_file(&root).await {
+            if let Err(error) = tokio::fs::write(marker, format!("{branch}\n{at}")).await {
+                tracing::warn!(%error, "cannot record automatic branch ownership");
+            }
+        }
+    }
     Ok(inside.to_string_lossy().into_owned())
+}
+
+async fn owner_file(top: &Path) -> Result<PathBuf, String> {
+    let gitdir = line(top, &["rev-parse", "--absolute-git-dir"]).await?;
+    Ok(PathBuf::from(gitdir).join("weft-owner"))
 }
 
 /// Removes the worktree a deleted session worked in, and its branch when
@@ -83,7 +116,19 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
         return;
     }
     let shown = top.display();
-    match git(&top, &["status", "--porcelain"], QUICK).await {
+    match git(
+        &top,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+        QUICK,
+    )
+    .await
+    {
         Ok(changes) if changes.is_empty() => {}
         _ => return tracing::info!("kept worktree {shown}: it has uncommitted changes"),
     }
@@ -91,10 +136,23 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
         return;
     };
     let at = top.to_string_lossy();
+    let owned = match owner_file(&top).await {
+        Ok(marker) => tokio::fs::read_to_string(marker)
+            .await
+            .is_ok_and(|owner| owner == format!("{branch}\n{at}")),
+        Err(_) => false,
+    };
+    let current = line(&top, &["symbolic-ref", "--quiet", "HEAD"]).await;
+    if current != Ok(format!("refs/heads/{branch}")) {
+        return tracing::info!("kept worktree {shown}: no longer on branch {branch}");
+    }
     if let Err(problem) = git(&top, &["worktree", "remove", &at], CHECKOUT).await {
         return tracing::warn!("kept worktree {shown}: {problem}");
     }
     tracing::info!("removed worktree {shown}");
+    if !owned || !branch.starts_with("weft/") {
+        return;
+    }
     // `-d` refuses a branch with commits that are not merged anywhere.
     if let Err(problem) = git(Path::new(&common), &["branch", "-d", &branch], QUICK).await {
         tracing::info!("kept branch {branch}: {problem}");
@@ -110,7 +168,11 @@ async fn hide(cwd: &Path) {
     // Relative when `cwd` is in the main checkout.
     let info = cwd.join(common).join("info");
     let file = info.join("exclude");
-    let known = tokio::fs::read_to_string(&file).await.unwrap_or_default();
+    let known = match tokio::fs::read_to_string(&file).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return tracing::warn!("cannot read {}: {error}", file.display()),
+    };
     if known.lines().any(|pattern| pattern.trim() == EXCLUDE) {
         return;
     }
@@ -120,7 +182,18 @@ async fn hide(cwd: &Path) {
         "\n"
     };
     let _ = tokio::fs::create_dir_all(&info).await;
-    if let Err(error) = tokio::fs::write(&file, format!("{known}{gap}{EXCLUDE}\n")).await {
+    let append = async {
+        use tokio::io::AsyncWriteExt;
+        let mut target = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .await?;
+        target
+            .write_all(format!("{gap}{EXCLUDE}\n").as_bytes())
+            .await
+    };
+    if let Err(error) = append.await {
         tracing::warn!("cannot write {}: {error}", file.display());
     }
 }

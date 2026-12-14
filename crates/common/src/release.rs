@@ -5,12 +5,18 @@
 //! The file names here are the ones `.github/workflows/release.yml` gives
 //! them. Change the two together.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use anyhow::Context;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use minisign_verify::{PublicKey, Signature};
+use tokio::sync::{Mutex, RwLock};
+
+static UPDATING: Mutex<()> = Mutex::const_new(());
+pub static ACTIVITY: RwLock<()> = RwLock::const_new(());
 
 use crate::{http_client, VERSION};
 
@@ -83,12 +89,31 @@ pub fn apk(version: &str) -> String {
 /// those of the newest release, and prints what it did. The programs that
 /// are running keep running the old version until they are restarted.
 pub async fn update() -> anyhow::Result<()> {
+    install(None).await
+}
+
+pub async fn update_running(version: &str) -> Result<(), String> {
+    let _updating = UPDATING
+        .try_lock()
+        .map_err(|_| "an update is already in progress")?;
+    install(Some(version))
+        .await
+        .map_err(|error| format!("{error:#}"))
+}
+
+async fn install(requested: Option<&str>) -> anyhow::Result<()> {
     let target = TARGET.context(
         "no release is built for this kind of machine; build the new version from source",
     )?;
     let latest = latest()
         .await
         .context("cannot learn which release is the newest")?;
+    if let Some(version) = requested {
+        anyhow::ensure!(
+            latest == version && newer(version, VERSION),
+            "release changed; check for updates again"
+        );
+    }
     if !newer(&latest, VERSION) {
         println!("Weft {VERSION} is the newest release.");
         return Ok(());
@@ -99,7 +124,9 @@ pub async fn update() -> anyhow::Result<()> {
     let files: Vec<String> = PROGRAMS
         .iter()
         .map(|program| format!("{program}{suffix}"))
-        .filter(|file| dir.join(file).is_file())
+        .filter(|file| {
+            dir.join(file).is_file() && (requested.is_none() || running == dir.join(file))
+        })
         .collect();
 
     let name = format!("weft-server-v{latest}-{target}");
@@ -115,38 +142,96 @@ pub async fn update() -> anyhow::Result<()> {
         .bytes()
         .await
         .with_context(|| format!("the download of {url} broke off"))?;
-    for file in &files {
-        let program = unpack(&archive, &format!("{name}/{file}"))
-            .with_context(|| format!("cannot read {file} from the release"))?;
-        replace(&dir.join(file), &program, &latest)?;
-    }
-    println!(
-        "Updated {} in {} to Weft {latest}. Restart what is running to use it; under \
-         systemd: systemctl --user restart weft-hub weftd",
-        files.join(" and "),
-        dir.display()
+    let signature = http_client(ASK_LIMIT)?
+        .get(format!("{url}.sig"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    anyhow::ensure!(
+        !files.is_empty(),
+        "run the updater from the original server installation"
     );
+    let dir = dir.to_path_buf();
+    let restart = requested.is_some();
+    let guard = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../../app/src-tauri/tauri.conf.json"))?;
+        let key = config["plugins"]["updater"]["pubkey"]
+            .as_str()
+            .context("missing release key")?;
+        let key = PublicKey::decode(&String::from_utf8(STANDARD.decode(key)?)?)?;
+        let signature = Signature::decode(&String::from_utf8(STANDARD.decode(signature.trim())?)?)?;
+        key.verify(&archive, &signature, true)
+            .context("invalid server signature")?;
+        let guard = ACTIVITY
+            .try_write()
+            .context("finish running turns and close terminals before updating")?;
+        for file in &files {
+            let program = unpack(&archive, &format!("{name}/{file}"))
+                .with_context(|| format!("cannot read {file} from the release"))?;
+            replace(&dir.join(file), &program, &latest)?;
+        }
+        if !restart {
+            println!(
+                "Updated {} in {} to Weft {latest}. Restart the running services.",
+                files.join(" and "),
+                dir.display()
+            );
+        }
+        anyhow::Ok(guard)
+    })
+    .await??;
+    if restart {
+        tokio::spawn(async move {
+            let _guard = guard;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut command = Command::new(running);
+            command.args(std::env::args_os().skip(1));
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                let error = command.exec();
+                tracing::error!(%error, "could not restart after update");
+            }
+            #[cfg(windows)]
+            match command.spawn() {
+                Ok(_) => std::process::exit(0),
+                Err(error) => tracing::error!(%error, "could not restart after update"),
+            }
+        });
+    }
     Ok(())
 }
 
 /// Puts `program` where `path` is, after checking that it starts on this
 /// machine and is release `version`.
 fn replace(path: &Path, program: &[u8], version: &str) -> anyhow::Result<()> {
-    let mut fresh = path.as_os_str().to_owned();
-    fresh.push(".new");
-    let fresh = Path::new(&fresh);
-    write_program(fresh, program).with_context(|| format!("cannot write {}", fresh.display()))?;
+    let mut staged = tempfile::Builder::new()
+        .suffix(std::env::consts::EXE_SUFFIX)
+        .tempfile_in(path.parent().context("missing installation directory")?)?;
+    staged.write_all(program)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    }
+    staged.as_file().sync_all()?;
+    let fresh = staged.into_temp_path();
     // A release is built against a newer system than some machines have;
     // a program that does not start must not take the place of one that does.
-    let said = Command::new(fresh).arg("--version").output();
+    let said = Command::new(&fresh).arg("--version").output();
     let starts = said.as_ref().is_ok_and(|output| {
         output.status.success()
             && String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .ends_with(version)
+                .split_whitespace()
+                .next_back()
+                == Some(version)
     });
     if !starts {
-        let _ = std::fs::remove_file(fresh);
         let why = match said {
             Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
             Err(err) => err.to_string(),
@@ -159,23 +244,18 @@ fn replace(path: &Path, program: &[u8], version: &str) -> anyhow::Result<()> {
     }
     // Windows does not let go of a program that is running, but lets it be
     // renamed: the old one steps aside and is removed by the next update.
+    let mut old = path.as_os_str().to_owned();
+    old.push(".old");
     if cfg!(windows) {
-        let mut old = path.as_os_str().to_owned();
-        old.push(".old");
         let _ = std::fs::remove_file(&old);
         std::fs::rename(path, &old)
             .with_context(|| format!("cannot move {} aside", path.display()))?;
     }
-    std::fs::rename(fresh, path).with_context(|| format!("cannot replace {}", path.display()))
-}
-
-/// Writes a file that may be run.
-fn write_program(path: &Path, program: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, program)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    if let Err(problem) = fresh.persist(path) {
+        if cfg!(windows) {
+            std::fs::rename(&old, path).context("cannot restore the previous executable")?;
+        }
+        return Err(problem.error).with_context(|| format!("cannot replace {}", path.display()));
     }
     Ok(())
 }

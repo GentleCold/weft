@@ -3,4 +3,4 @@
 /**
  * Whose a memory file is.
  */
-export type MemoryScope = "user" | "project" | "agent";
+export type MemoryScope = "user" | "project" | "agent" | "index" | "summary" | "internal";

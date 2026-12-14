@@ -16,7 +16,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use rusqlite::{params, Connection, OpenFlags, Transaction};
 use tokio::sync::oneshot;
-use weft_proto::{Item, ItemBody, MessageHit, Queued, SideNote, Usage};
+use weft_proto::{Attachment, Item, ItemBody, MessageHit, Queued, SideNote, Usage};
 
 use crate::agent::Origin;
 use crate::search::{Needle, MESSAGE_HITS};
@@ -39,10 +39,13 @@ pub struct Meta {
     /// The session-wide version counter.
     pub seq: u64,
     pub usage: Usage,
+    pub default_model: Option<String>,
     /// Prompts sent while a turn was running, oldest first.
     pub queue: Vec<Queued>,
     /// What is typed in the message box and not sent yet.
     pub draft: String,
+    pub draft_files: Vec<Attachment>,
+    pub draft_origin: String,
     /// The side question the session shows, if any.
     pub side: Option<SideNote>,
 }
@@ -51,6 +54,12 @@ pub struct Meta {
 /// the message's position: `None` is the empty conversation. A message
 /// without an entry cannot be gone back to.
 pub type Points = BTreeMap<u64, Option<Origin>>;
+
+pub enum Change {
+    Meta,
+    Start(Box<Item>, Option<Option<Origin>>),
+    Cut(u64),
+}
 
 enum Write {
     Item {
@@ -63,17 +72,15 @@ enum Write {
         session: String,
         meta: Meta,
     },
-    Point {
+    Commit {
         session: String,
-        ord: u64,
-        point: Option<Origin>,
-    },
-    Cut {
-        session: String,
-        len: u64,
+        meta: Meta,
+        change: Change,
+        done: oneshot::Sender<Result<(), String>>,
     },
     Delete {
         session: String,
+        done: oneshot::Sender<Result<(), String>>,
     },
     Copy {
         source: String,
@@ -131,6 +138,9 @@ impl Store {
                  cli_session TEXT PRIMARY KEY
              ) WITHOUT ROWID;",
         )?;
+        add_column(&conn, "sessions", "draft_origin TEXT NOT NULL DEFAULT ''")?;
+        add_column(&conn, "sessions", "draft_files TEXT NOT NULL DEFAULT '[]'")?;
+        add_column(&conn, "sessions", "default_model TEXT")?;
         add_column(&conn, "sessions", "usage_cached INTEGER NOT NULL DEFAULT 0")?;
         add_column(&conn, "items", "at INTEGER NOT NULL DEFAULT 0")?;
         add_column(&conn, "items", "parent TEXT")?;
@@ -162,28 +172,28 @@ impl Store {
         });
     }
 
-    /// Records where the CLI's conversation stood before the user's
-    /// message at `ord`, which is stored already.
-    pub fn put_point(&self, session: &str, ord: u64, point: &Option<Origin>) {
-        let _ = self.writes.send(Write::Point {
+    pub async fn commit(&self, session: &str, meta: &Meta, change: Change) -> Result<(), String> {
+        let (done, result) = oneshot::channel();
+        let _ = self.writes.send(Write::Commit {
             session: session.to_string(),
-            ord,
-            point: point.clone(),
+            meta: meta.clone(),
+            change,
+            done,
         });
+        result
+            .await
+            .map_err(|_| "session storage stopped".to_string())?
     }
 
-    /// Drops the items of a session from position `len` on.
-    pub fn cut(&self, session: &str, len: u64) {
-        let _ = self.writes.send(Write::Cut {
-            session: session.to_string(),
-            len,
-        });
-    }
-
-    pub fn delete(&self, session: &str) {
+    pub async fn delete(&self, session: &str) -> Result<(), String> {
+        let (done, result) = oneshot::channel();
         let _ = self.writes.send(Write::Delete {
             session: session.to_string(),
+            done,
         });
+        result
+            .await
+            .map_err(|_| "session storage stopped".to_string())?
     }
 
     /// Stores a new session `target` with the items `source` has on disk
@@ -257,12 +267,13 @@ impl Store {
             let meta = conn
                 .query_row(
                     "SELECT cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
-                            usage_cached
+                            usage_cached, default_model, draft_files, draft_origin
                      FROM sessions WHERE id = ?1",
                     [&session],
                     |row| {
                         Ok(Meta {
                             cli_session: row.get(0)?,
+                            default_model: row.get(11)?,
                             title: row.get(1)?,
                             seq: row.get::<_, i64>(2)? as u64,
                             usage: Usage {
@@ -273,6 +284,8 @@ impl Store {
                             queue: serde_json::from_str(&row.get::<_, String>(5)?)
                                 .unwrap_or_default(),
                             draft: row.get(6)?,
+                            draft_origin: row.get(13)?,
+                            draft_files: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or_default(),
                             side: serde_json::from_str(&row.get::<_, String>(7)?)
                                 .unwrap_or_default(),
                             mark: row.get(8)?,
@@ -396,20 +409,32 @@ fn write_loop(conn: Arc<Mutex<Connection>>, queue: mpsc::Receiver<Write>, upload
                             [&cli_session],
                         )?;
                     }
-                    Write::Point {
+                    Write::Commit {
                         session,
-                        ord,
-                        point,
+                        meta,
+                        change,
+                        done,
                     } => {
-                        put_point(&tx, &session, ord, &point)?;
+                        waiting.push(done);
+                        put_meta(&tx, &session, &meta)?;
+                        match change {
+                            Change::Meta => (),
+                            Change::Start(item, point) => {
+                                put_item(&tx, &session, &item)?;
+                                if let Some(point) = point {
+                                    put_point(&tx, &session, item.ord, &point)?;
+                                }
+                            }
+                            Change::Cut(len) => {
+                                tx.execute(
+                                    "DELETE FROM items WHERE session = ?1 AND ord >= ?2",
+                                    params![session, len as i64],
+                                )?;
+                            }
+                        }
                     }
-                    Write::Cut { session, len } => {
-                        tx.execute(
-                            "DELETE FROM items WHERE session = ?1 AND ord >= ?2",
-                            params![session, len as i64],
-                        )?;
-                    }
-                    Write::Delete { session } => {
+                    Write::Delete { session, done } => {
+                        waiting.push(done);
                         let own = attachments(&tx, Some(&session))?;
                         tx.execute("DELETE FROM items WHERE session = ?1", [&session])?;
                         tx.execute("DELETE FROM sessions WHERE id = ?1", [&session])?;
@@ -498,6 +523,13 @@ fn attachments(conn: &Connection, session: Option<&str>) -> anyhow::Result<HashS
             paths.extend(attachments.into_iter().map(|attachment| attachment.path));
         }
     }
+    for draft in rows(format!(
+        "SELECT draft_files FROM sessions WHERE {} draft_files != '[]'",
+        of("id")
+    ))? {
+        let files: Vec<Attachment> = serde_json::from_str(&draft)?;
+        paths.extend(files.into_iter().map(|file| file.path));
+    }
     let queues = format!(
         "SELECT queue FROM sessions WHERE {} queue {HOLDS}",
         of("id")
@@ -518,13 +550,13 @@ fn put_item(tx: &Transaction, session: &str, item: &Item) -> anyhow::Result<()> 
          ON CONFLICT (session, ord) DO UPDATE SET seq = excluded.seq, body = excluded.body",
     )?
     .execute(params![
-            session,
-            item.ord as i64,
-            item.seq as i64,
-            item.id,
-            serde_json::to_string(&item.body)?,
-            item.at as i64,
-            item.parent
+        session,
+        item.ord as i64,
+        item.seq as i64,
+        item.id,
+        serde_json::to_string(&item.body)?,
+        item.at as i64,
+        item.parent
     ])?;
     Ok(())
 }
@@ -544,13 +576,14 @@ fn put_point(
 fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> {
     tx.prepare_cached(
         "INSERT INTO sessions (id, cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
-                               usage_cached)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                               usage_cached, default_model, draft_files, draft_origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (id) DO UPDATE SET cli_session = excluded.cli_session,
              title = excluded.title, seq = excluded.seq,
              usage_in = excluded.usage_in, usage_out = excluded.usage_out,
-             usage_cached = excluded.usage_cached,
-             queue = excluded.queue, draft = excluded.draft, side = excluded.side,
+             usage_cached = excluded.usage_cached, default_model = excluded.default_model,
+             queue = excluded.queue, draft = excluded.draft, draft_files = excluded.draft_files,
+             draft_origin = excluded.draft_origin, side = excluded.side,
              mark = excluded.mark, origin = excluded.origin",
     )?
     .execute(params![
@@ -565,7 +598,10 @@ fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> 
             serde_json::to_string(&meta.side)?,
             meta.mark,
             serde_json::to_string(&meta.origin)?,
-            meta.usage.cached as i64
+            meta.usage.cached as i64,
+            meta.default_model,
+            serde_json::to_string(&meta.draft_files)?,
+            meta.draft_origin
     ])?;
     Ok(())
 }

@@ -4,13 +4,20 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    Bot, BotInput, Cli, Effort, Machine, PermissionMode, Project, ProjectInput, Provider,
-    ProviderView, Session, SessionState,
+    Bot, BotInput, Cli, Effort, Machine, Project, ProjectInput, Provider, ProviderView, Session,
+    SessionState,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
+    BackupHub {
+        request_id: String,
+    },
+    UpdateHub {
+        request_id: String,
+        version: String,
+    },
     Hello {
         protocol: u32,
         token: String,
@@ -27,21 +34,29 @@ pub enum ClientToHub {
     NewPairing {
         request_id: String,
     },
-    /// Creates a project or renames one. `bots_from` names a project whose
-    /// bots a new project starts with, as copies.
     SaveProject {
+        #[serde(default)]
+        #[ts(optional)]
+        request_id: Option<String>,
         project: ProjectInput,
-        bots_from: Option<String>,
     },
-    /// Deletes a project with its bots and their sessions.
-    DeleteProject {
+    OrderProjects {
+        machine_id: String,
+        ids: Vec<String>,
+    },
+    Recycle {
         id: String,
+    },
+    Restore {
+        id: String,
+    },
+    Purge {
+        id: String,
+        #[ts(type = "number")]
+        deleted_at: u64,
     },
     SaveBot {
         bot: BotInput,
-    },
-    DeleteBot {
-        id: String,
     },
     /// Answered with `SessionCreated` carrying the same `request_id`. The
     /// session works in its project's directory. `worktree` names a branch:
@@ -49,6 +64,7 @@ pub enum ClientToHub {
     /// that directory is in, creating the branch if needed, and the session
     /// works there.
     CreateSession {
+        project_id: String,
         request_id: String,
         bot_id: String,
         worktree: Option<String>,
@@ -68,15 +84,13 @@ pub enum ClientToHub {
     ImportSession {
         request_id: String,
         bot_id: String,
+        project_id: String,
         cli_session: String,
         title: String,
     },
     RenameSession {
         id: String,
         title: String,
-    },
-    DeleteSession {
-        id: String,
     },
     /// Pins or archives a session, or takes that back. `None` leaves the
     /// mark as it is.
@@ -85,14 +99,17 @@ pub enum ClientToHub {
         pinned: Option<bool>,
         archived: Option<bool>,
     },
-    /// Sets the model, the effort and the permission of a session's next
-    /// turns; `None` is its bot's.
+    RenameMachine {
+        id: String,
+        name: String,
+    },
+    ConfirmAccess {
+        id: String,
+    },
     TuneSession {
         id: String,
         model: Option<String>,
         effort: Option<Effort>,
-        #[serde(default)]
-        permission: Option<PermissionMode>,
     },
     MarkRead {
         id: String,
@@ -146,6 +163,19 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    ProjectSaved {
+        request_id: String,
+        error: Option<String>,
+    },
+    HubBackup {
+        request_id: String,
+        path: Option<String>,
+        error: Option<String>,
+    },
+    HubUpdating {
+        request_id: String,
+        error: Option<String>,
+    },
     Welcome {
         version: String,
     },
@@ -284,14 +314,16 @@ pub enum DaemonToHub {
 /// A session as the daemon needs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSpec {
+    #[serde(default)]
+    pub needs_access: bool,
+    #[serde(default)]
+    pub recycled: bool,
     pub id: String,
     pub bot_id: String,
     pub cwd: String,
-    /// See `Session::model`, `Session::effort` and `Session::permission`.
+    /// See `Session::model` and `Session::effort`.
     pub model: Option<String>,
     pub effort: Option<Effort>,
-    #[serde(default)]
-    pub permission: Option<PermissionMode>,
     /// See `Session::worktree`. The machine removes the worktree when the
     /// session is deleted and nothing uncommitted is left in it.
     pub worktree: Option<String>,
@@ -320,6 +352,8 @@ pub enum HubToDaemon {
     /// Everything this machine should know, sent after `Welcome` and again on
     /// every change. It replaces the previous one.
     Config {
+        generation: u64,
+        purged: Vec<String>,
         bots: Vec<Bot>,
         sessions: Vec<SessionSpec>,
         provider: Option<Provider>,
@@ -333,6 +367,7 @@ pub enum HubToDaemon {
         request_id: String,
         cwd: String,
         branch: String,
+        automatic: bool,
     },
     /// Store a copy of session `source` as it stands under the id `target`,
     /// which the hub lists once the copy exists. Answered with

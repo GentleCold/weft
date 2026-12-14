@@ -27,6 +27,16 @@ impl Cli {
         }
     }
 
+    pub fn effort(self, requested: Option<Effort>) -> Option<Effort> {
+        requested
+            .filter(|level| self.efforts().contains(level))
+            .or(match self {
+                Self::Claude => Some(Effort::High),
+                Self::Codex => Some(Effort::Xhigh),
+                Self::Agy => None,
+            })
+    }
+
     /// The efforts the CLI can be started with; none when it has no such
     /// setting.
     pub fn efforts(self) -> &'static [Effort] {
@@ -37,19 +47,6 @@ impl Cli {
             Cli::Agy => &[],
         }
     }
-}
-
-/// How much an agent may do without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionMode {
-    /// Ask before every edit and command.
-    #[default]
-    Ask,
-    /// Edit files in the working directory freely; ask for the rest.
-    Auto,
-    /// Never ask.
-    Full,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
@@ -68,23 +65,32 @@ pub enum SessionState {
 pub struct Machine {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub named: bool,
     pub os: String,
     pub clis: Vec<Cli>,
     pub version: String,
     pub online: bool,
+    #[serde(default)]
+    pub project_order: Vec<String>,
+    #[serde(default)]
+    #[ts(type = "Record<string, number>")]
+    pub trash: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,
     /// for a machine that cannot reach the provider itself. `None` when
     /// they leave from the machine itself.
     pub via: Option<String>,
 }
 
-/// A project: a directory on a machine. Its bots work there.
+/// A project: a directory on a machine.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Project {
     pub id: String,
     pub name: String,
     pub machine_id: String,
-    /// The directory a new session of its bots starts in.
+    /// The directory new sessions start from.
     pub cwd: String,
     #[ts(type = "number")]
     pub created_at: u64,
@@ -126,20 +132,15 @@ impl Effort {
     }
 }
 
-/// A bot: one CLI with its launch options, in a project.
+/// A bot: a CLI profile on a machine.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Bot {
     pub id: String,
     pub name: String,
-    pub project_id: String,
-    pub cli: Cli,
-    pub model: Option<String>,
-    /// `None` leaves the effort to the CLI.
+    pub machine_id: String,
     #[serde(default)]
-    pub effort: Option<Effort>,
-    pub permission: PermissionMode,
-    /// Extra environment variables for the CLI process. They win over the
-    /// variables derived from the global provider.
+    pub native_auth: bool,
+    pub cli: Cli,
     pub env: BTreeMap<String, String>,
     /// Which of the app's `AVATARS` pictures stands for this bot.
     pub avatar: u8,
@@ -152,18 +153,19 @@ pub struct Bot {
 pub struct BotInput {
     pub id: Option<String>,
     pub name: String,
-    /// An existing bot stays in its project and keeps its CLI: its sessions
-    /// are in that CLI's format, in that project's directory.
-    pub project_id: String,
+    pub machine_id: String,
+    #[serde(default)]
+    pub native_auth: bool,
     pub cli: Cli,
-    pub model: Option<String>,
-    pub effort: Option<Effort>,
-    pub permission: PermissionMode,
     pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Session {
+    #[serde(default)]
+    pub needs_access: bool,
+    #[serde(default)]
+    pub project_id: String,
     pub id: String,
     pub bot_id: String,
     /// The directory the session works in, on its project's machine. Set when
@@ -180,21 +182,17 @@ pub struct Session {
     /// the title follows what the session's daemon reports.
     #[serde(default)]
     pub named: bool,
-    /// Kept at the head of its bot's list.
     #[serde(default)]
     pub pinned: bool,
     /// Put away: listed apart from the rest until it is taken back.
     #[serde(default)]
     pub archived: bool,
-    /// The model of this session's next turns; `None` is its bot's.
+    /// The model of this session's next turns.
     #[serde(default)]
     pub model: Option<String>,
-    /// The effort of this session's next turns; `None` is its bot's.
+    /// The effort of this session's next turns.
     #[serde(default)]
     pub effort: Option<Effort>,
-    /// What this session's next turns may do unasked; `None` is its bot's.
-    #[serde(default)]
-    pub permission: Option<PermissionMode>,
     pub state: SessionState,
     /// Set when a turn ends or needs input; cleared when any device reads it.
     pub unread: bool,

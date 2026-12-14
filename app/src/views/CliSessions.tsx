@@ -3,20 +3,19 @@
 // that is picked becomes a session of the bot that begins with a copy of
 // it; the CLI's own conversation stays as it is.
 
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
+import { createEffect, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { clockTime, reasonOf } from "../lib/format";
-import { byId } from "../lib/list";
 import { walk } from "../lib/walk";
-import type { Bot, CliSession } from "../proto";
-import { hub, importSession, targetOfMachine } from "../state/hub";
+import type { Bot, CliSession, Project } from "../proto";
+import { importSession, targetOfMachine } from "../state/hub";
 import { ask } from "../state/sessions";
 import { select } from "../state/ui";
 import { t } from "../strings";
 import { Dialog, Icon, Marked } from "./ui";
 
-export function CliSessions(props: { bot: Bot; onClose: () => void }): JSX.Element {
+export function CliSessions(props: { bot: Bot; project: Project; onClose: () => void }): JSX.Element {
   const bot = untrack(() => props.bot);
   const [listed, setListed] = createSignal<{ sessions: CliSession[]; more: boolean } | null>(null);
   const [problem, setProblem] = createSignal("");
@@ -26,29 +25,31 @@ export function CliSessions(props: { bot: Bot; onClose: () => void }): JSX.Eleme
   let field!: HTMLInputElement;
   let rows!: HTMLDivElement;
 
-  onSettled(() => {
-    field.focus();
-    const project = untrack(() => byId(hub.projects, bot.project_id));
-    const target = project && untrack(() => targetOfMachine(project.machine_id));
-    if (!project || !target) {
-      setProblem(t.local.offline);
-      return;
-    }
-    ask(target, { kind: "cli_sessions", bot_id: bot.id, cwd: project.cwd }, "cli_sessions")
-      .then(setListed)
-      .catch((error) => setProblem(reasonOf(error) === "offline" ? t.local.offline : reasonOf(error)));
+  onSettled(() => field.focus());
+  let revision = 0;
+  createEffect(() => text().trim(), (needle) => {
+    const current = ++revision;
+    const project = untrack(() => props.project);
+    const target = untrack(() => targetOfMachine(project.machine_id));
+    if (!target) return void setProblem(t.local.offline);
+    setProblem("");
+    setListed(null);
+    const timer = window.setTimeout(() => {
+      ask(target, { kind: "cli_sessions", bot_id: bot.id, cwd: project.cwd, text: needle }, "cli_sessions")
+        .then((reply) => { if (revision === current) setListed(reply); })
+        .catch((error) => {
+          if (revision === current) setProblem(reasonOf(error) === "offline" ? t.local.offline : reasonOf(error));
+        });
+    }, needle ? 250 : 0);
+    return () => window.clearTimeout(timer);
   });
-
-  const shown = createMemo(() => {
-    const needle = text().trim().toLowerCase();
-    return (listed()?.sessions ?? []).filter((each) => each.title.toLowerCase().includes(needle));
-  });
+  const shown = () => listed()?.sessions ?? [];
   const open = async (session: CliSession) => {
     if (untrack(opening)) return;
     setOpening(session.id);
     setProblem("");
     try {
-      select(await importSession(bot.id, session.id, session.title));
+      select(await importSession(bot.id, props.project.id, session.id, session.title));
       props.onClose();
     } catch (error) {
       setProblem(t.local.failed(reasonOf(error)));
@@ -84,9 +85,6 @@ export function CliSessions(props: { bot: Bot; onClose: () => void }): JSX.Eleme
             <Match when={listed()?.sessions.length === 0}>
               <p class="hint">{t.local.none}</p>
             </Match>
-            <Match when={shown().length === 0}>
-              <p class="hint">{t.local.noMatch}</p>
-            </Match>
           </Switch>
           <For each={shown()}>
             {(session) => (
@@ -98,6 +96,7 @@ export function CliSessions(props: { bot: Bot; onClose: () => void }): JSX.Eleme
               >
                 <span class="found-text">
                   <Marked text={session.title} needle={text().trim()} />
+                  <code class="cli-location" title={session.cwd}>{session.cwd}</code>
                 </span>
                 <time class="muted">{opening() === session.id ? t.local.opening : clockTime(session.at)}</time>
               </button>
