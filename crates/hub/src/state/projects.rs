@@ -78,7 +78,8 @@ pub(super) fn load(store: &Store, inner: &mut Inner) -> anyhow::Result<()> {
     }
     for session in inner.sessions.values_mut() {
         if let Some(bot) = inner.bots.get(&session.bot_id) {
-            let previous = session.effort;
+            let previous = (session.effort, session.pinned);
+            session.pinned &= !session.archived;
             let inherited = legacy.get(&bot.id);
             if let Some((project_id, model, effort)) = inherited {
                 if session.project_id.is_empty() {
@@ -90,7 +91,7 @@ pub(super) fn load(store: &Store, inner: &mut Inner) -> anyhow::Result<()> {
                 session.effort = session.effort.or(*effort);
             }
             session.effort = bot.cli.effort(session.effort);
-            if inherited.is_some() || previous != session.effort {
+            if inherited.is_some() || previous != (session.effort, session.pinned) {
                 store.put_now(SESSIONS, &session.id, session)?;
             }
         }
@@ -150,17 +151,6 @@ impl Hub {
         Ok(())
     }
 
-    pub(super) fn delete_project(&self, id: &str) {
-        let mut inner = self.inner.lock().unwrap();
-        let Some(project) = inner.projects.remove(id) else {
-            return;
-        };
-        self.store.delete(PROJECTS, id);
-        self.drop_sessions(&mut inner, |session| session.project_id == id);
-        self.push_config(&inner, &project.machine_id);
-        self.emit(HubToClient::ProjectDeleted { id: id.to_string() });
-    }
-
     /// Creates a bot, or changes the one `input.id` names.
     pub(super) fn save_bot(&self, input: BotInput) -> Result<(), &'static str> {
         let mut inner = self.inner.lock().unwrap();
@@ -192,46 +182,10 @@ impl Hub {
         Ok(())
     }
 
-    /// Deletes a bot and its sessions.
-    pub(super) fn delete_bot(&self, id: &str) {
-        let mut inner = self.inner.lock().unwrap();
-        let machine_id = inner.machine_of(id);
-        self.drop_bot(&mut inner, id);
-        if let Some(machine_id) = machine_id {
-            self.push_config(&inner, &machine_id);
-        }
-    }
-
     fn put_bot(&self, inner: &mut Inner, bot: Bot) {
         self.store.put(BOTS, &bot.id, &bot);
         inner.bots.insert(bot.id.clone(), bot.clone());
         self.emit(HubToClient::BotChanged { bot });
-    }
-
-    /// Takes a bot and its sessions out of the state and the store, and
-    /// tells the clients. Its machine is told by the caller.
-    fn drop_bot(&self, inner: &mut Inner, id: &str) {
-        if inner.bots.remove(id).is_none() {
-            return;
-        }
-        self.store.delete(BOTS, id);
-        self.drop_sessions(inner, |session| session.bot_id == id);
-        self.emit(HubToClient::BotDeleted { id: id.to_string() });
-    }
-
-    fn drop_sessions(&self, inner: &mut Inner, matches: impl Fn(&weft_proto::Session) -> bool) {
-        let gone: Vec<String> = inner
-            .sessions
-            .values()
-            .filter(|session| matches(session))
-            .map(|session| session.id.clone())
-            .collect();
-        for session_id in gone {
-            inner.sessions.remove(&session_id);
-            inner.last_event.remove(&session_id);
-            self.store.delete(SESSIONS, &session_id);
-            self.emit(HubToClient::SessionDeleted { id: session_id });
-        }
     }
 }
 

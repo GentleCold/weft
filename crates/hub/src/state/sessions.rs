@@ -15,7 +15,7 @@ pub(super) struct Waiting {
     machine_id: String,
     /// The session as it will be. The directory of a worktree comes with
     /// the machine's answer.
-    session: Session,
+    pub(super) session: Session,
     /// The client's own id for its request, and where the answer goes.
     request_id: String,
     reply: Reply,
@@ -147,10 +147,11 @@ impl Hub {
     ) {
         let mut inner = self.inner.lock().unwrap();
         let project = inner.projects.get(&project_id).filter(|project| {
-            inner
-                .bots
-                .get(&bot_id)
-                .is_some_and(|bot| bot.machine_id == project.machine_id)
+            !inner.hidden(&project.machine_id, &[&project_id, &bot_id])
+                && inner
+                    .bots
+                    .get(&bot_id)
+                    .is_some_and(|bot| bot.machine_id == project.machine_id)
         });
         let Some(project) = project else {
             return answer(reply, request_id, Err("unknown bot".to_string()));
@@ -158,26 +159,20 @@ impl Hub {
         let (machine_id, cwd) = (project.machine_id.clone(), project.cwd.clone());
         let automatic = worktree.is_none();
         let branch = worktree.unwrap_or_else(|| format!("weft/{}", new_id()));
-        let Some((_, daemon)) = inner.daemons.get(&machine_id) else {
-            let problem = "the machine is offline; it has to be online to make a worktree";
-            return answer(reply, request_id, Err(problem.to_string()));
+        let waiting = Waiting {
+            machine_id,
+            session: new_session(bot_id, project_id, cwd.clone(), Some(branch.clone())),
+            request_id,
+            reply: reply.clone(),
         };
-        let asked = new_id();
-        let _ = daemon.send(HubToDaemon::MakeWorktree {
-            request_id: asked.clone(),
-            cwd: cwd.clone(),
-            branch: branch.clone(),
-            automatic,
-        });
-        inner.waiting.insert(
-            asked,
-            Waiting {
-                machine_id,
-                session: new_session(bot_id, project_id, cwd, Some(branch)),
+        ask_machine(&mut inner, waiting, "make a worktree", |request_id| {
+            HubToDaemon::MakeWorktree {
+                automatic,
                 request_id,
-                reply: reply.clone(),
-            },
-        );
+                cwd,
+                branch,
+            }
+        });
     }
 
     /// Forks session `id` and answers `reply` with the id of the fork: a
@@ -186,15 +181,16 @@ impl Hub {
     /// the machine refuses in the middle of a turn.
     pub(super) fn fork_session(&self, request_id: String, id: &str, reply: &Reply) {
         let mut inner = self.inner.lock().unwrap();
-        let Some(source) = inner.sessions.get(id).cloned() else {
+        let Some(source) = inner
+            .sessions
+            .get(id)
+            .filter(|session| !inner.recycled(session))
+            .cloned()
+        else {
             return answer(reply, request_id, Err("unknown session".to_string()));
         };
         let Some(machine_id) = inner.machine_of(&source.bot_id) else {
             return answer(reply, request_id, Err("unknown bot".to_string()));
-        };
-        let Some((_, daemon)) = inner.daemons.get(&machine_id) else {
-            let problem = "the machine is offline; it has to be online to fork a session";
-            return answer(reply, request_id, Err(problem.to_string()));
         };
         // A fork in a worktree shares it: the last of the two to be deleted
         // takes the worktree with it.
@@ -211,21 +207,20 @@ impl Hub {
                 source.worktree,
             )
         };
-        let asked = new_id();
-        let _ = daemon.send(HubToDaemon::CopySession {
-            request_id: asked.clone(),
-            source: id.to_string(),
-            target: session.id.clone(),
-        });
-        inner.waiting.insert(
-            asked,
-            Waiting {
-                machine_id,
-                session,
+        let (source, target) = (id.to_string(), session.id.clone());
+        let waiting = Waiting {
+            machine_id,
+            session,
+            request_id,
+            reply: reply.clone(),
+        };
+        ask_machine(&mut inner, waiting, "fork a session", |request_id| {
+            HubToDaemon::CopySession {
                 request_id,
-                reply: reply.clone(),
-            },
-        );
+                source,
+                target,
+            }
+        });
     }
 
     /// Creates a session of bot `bot_id` that goes on with `cli_session`,
@@ -243,40 +238,38 @@ impl Hub {
     ) {
         let mut inner = self.inner.lock().unwrap();
         let project = inner.projects.get(&project_id).filter(|project| {
-            inner
-                .bots
-                .get(&bot_id)
-                .is_some_and(|bot| bot.machine_id == project.machine_id)
+            !inner.hidden(&project.machine_id, &[&project_id, &bot_id])
+                && inner
+                    .bots
+                    .get(&bot_id)
+                    .is_some_and(|bot| bot.machine_id == project.machine_id)
         });
         let Some(project) = project else {
             return answer(reply, request_id, Err("unknown bot".to_string()));
         };
         let (machine_id, cwd) = (project.machine_id.clone(), project.cwd.clone());
-        let Some((_, daemon)) = inner.daemons.get(&machine_id) else {
-            let problem = "the machine is offline; it has to be online to open its CLI's sessions";
-            return answer(reply, request_id, Err(problem.to_string()));
-        };
         let title = title.trim().to_string();
-        let session = Session {
-            title: title.clone(),
-            ..new_session(bot_id.clone(), project_id, cwd.clone(), None)
+        let mut session = new_session(bot_id.clone(), project_id, cwd.clone(), None);
+        session.title = title.clone();
+        session.worktree = Some(format!("weft/{}", session.id));
+        let target = session.id.clone();
+        let waiting = Waiting {
+            machine_id,
+            session,
+            request_id,
+            reply: reply.clone(),
         };
-        let asked = new_id();
-        let _ = daemon.send(HubToDaemon::ImportSession {
-            request_id: asked.clone(),
-            bot_id,
-            cwd,
-            cli_session,
-            target: session.id.clone(),
-            title,
-        });
-        inner.waiting.insert(
-            asked,
-            Waiting {
-                machine_id,
-                session,
+        ask_machine(
+            &mut inner,
+            waiting,
+            "open its CLI's sessions",
+            |request_id| HubToDaemon::ImportSession {
                 request_id,
-                reply: reply.clone(),
+                bot_id,
+                cwd,
+                cli_session,
+                target,
+                title,
             },
         );
     }
@@ -294,19 +287,6 @@ impl Hub {
         }
         self.emit(HubToClient::SessionChanged { session });
         id
-    }
-
-    pub(super) fn delete_session(&self, id: &str) {
-        let mut inner = self.inner.lock().unwrap();
-        let Some(session) = inner.sessions.remove(id) else {
-            return;
-        };
-        inner.last_event.remove(id);
-        self.store.delete(SESSIONS, id);
-        if let Some(machine_id) = inner.machine_of(&session.bot_id) {
-            self.push_config(&inner, &machine_id);
-        }
-        self.emit(HubToClient::SessionDeleted { id: id.to_string() });
     }
 
     /// Sets the model and effort of a session's next turns and
@@ -391,6 +371,27 @@ fn answer(reply: &Reply, request_id: String, made: Result<String, String>) {
         session_id,
         error,
     });
+}
+
+fn ask_machine(
+    inner: &mut Inner,
+    waiting: Waiting,
+    purpose: &str,
+    ask: impl FnOnce(String) -> HubToDaemon,
+) {
+    let Some((_, daemon)) = inner.daemons.get(&waiting.machine_id) else {
+        let problem = format!("the machine is offline; it has to be online to {purpose}");
+        return answer(&waiting.reply, waiting.request_id, Err(problem));
+    };
+    let asked = new_id();
+    if daemon.send(ask(asked.clone())).is_err() {
+        return answer(
+            &waiting.reply,
+            waiting.request_id,
+            Err("the machine went offline".to_string()),
+        );
+    }
+    inner.waiting.insert(asked, waiting);
 }
 
 /// Fails the sessions that wait for a machine whose connection is gone: its

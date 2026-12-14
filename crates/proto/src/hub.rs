@@ -11,6 +11,9 @@ use crate::{
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
+    BackupHub {
+        request_id: String,
+    },
     UpdateHub {
         request_id: String,
         version: String,
@@ -34,14 +37,23 @@ pub enum ClientToHub {
     SaveProject {
         project: ProjectInput,
     },
-    DeleteProject {
+    OrderProjects {
+        machine_id: String,
+        ids: Vec<String>,
+    },
+    Recycle {
         id: String,
+    },
+    Restore {
+        id: String,
+    },
+    Purge {
+        id: String,
+        #[ts(type = "number")]
+        deleted_at: u64,
     },
     SaveBot {
         bot: BotInput,
-    },
-    DeleteBot {
-        id: String,
     },
     /// Answered with `SessionCreated` carrying the same `request_id`. The
     /// session works in its project's directory. `worktree` names a branch:
@@ -76,9 +88,6 @@ pub enum ClientToHub {
     RenameSession {
         id: String,
         title: String,
-    },
-    DeleteSession {
-        id: String,
     },
     /// Pins or archives a session, or takes that back. `None` leaves the
     /// mark as it is.
@@ -148,6 +157,11 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    HubBackup {
+        request_id: String,
+        path: Option<String>,
+        error: Option<String>,
+    },
     HubUpdating {
         request_id: String,
         error: Option<String>,
@@ -290,6 +304,8 @@ pub enum DaemonToHub {
 /// A session as the daemon needs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSpec {
+    #[serde(default)]
+    pub recycled: bool,
     pub id: String,
     pub bot_id: String,
     pub cwd: String,
@@ -324,6 +340,7 @@ pub enum HubToDaemon {
     /// Everything this machine should know, sent after `Welcome` and again on
     /// every change. It replaces the previous one.
     Config {
+        generation: u64,
         bots: Vec<Bot>,
         sessions: Vec<SessionSpec>,
         provider: Option<Provider>,

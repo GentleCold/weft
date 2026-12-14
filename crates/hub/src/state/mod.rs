@@ -5,6 +5,7 @@ mod notices;
 mod projects;
 mod release;
 mod sessions;
+mod trash;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,7 @@ use crate::store::{Store, MACHINES, SESSIONS, SETTINGS};
 type Reply = mpsc::UnboundedSender<HubToClient>;
 
 pub struct Hub {
+    generation: u64,
     store: Store,
     token: String,
     /// The relay the hub listens in and its room there; none until the hub
@@ -107,12 +109,44 @@ impl Hub {
         }
         projects::load(&store, &mut inner)?;
         Ok(Self {
+            generation: store.get(SETTINGS, "generation")?.unwrap_or(0),
             store,
             token,
             meeting,
             inner: Mutex::new(inner),
             changes: broadcast::channel(256).0,
         })
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let inner = self.inner.lock().unwrap();
+        for project in inner.projects.values() {
+            anyhow::ensure!(
+                inner.machines.contains_key(&project.machine_id),
+                "a project has no machine"
+            );
+        }
+        for bot in inner.bots.values() {
+            anyhow::ensure!(
+                inner.machines.contains_key(&bot.machine_id),
+                "a bot has no machine"
+            );
+        }
+        for session in inner.sessions.values() {
+            let bot = inner
+                .bots
+                .get(&session.bot_id)
+                .context("a session has no bot")?;
+            let project = inner
+                .projects
+                .get(&session.project_id)
+                .context("a session has no project")?;
+            anyhow::ensure!(
+                bot.machine_id == project.machine_id,
+                "a session crosses machines"
+            );
+        }
+        Ok(())
     }
 
     /// The token clients and daemons join with.
@@ -207,6 +241,22 @@ impl Hub {
     pub fn handle_client(self: &Arc<Self>, client: u64, msg: ClientToHub, reply: &Reply) {
         let result = match msg {
             ClientToHub::Hello { .. } | ClientToHub::Pair { .. } => Ok(()),
+            ClientToHub::BackupHub { request_id } => {
+                let store = self.store.clone();
+                let reply = reply.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (path, error) = match crate::backup::save(&store) {
+                        Ok(file) => (Some(file.display().to_string()), None),
+                        Err(problem) => (None, Some(problem.to_string())),
+                    };
+                    let _ = reply.send(HubToClient::HubBackup {
+                        request_id,
+                        path,
+                        error,
+                    });
+                });
+                Ok(())
+            }
             ClientToHub::UpdateHub {
                 request_id,
                 version,
@@ -238,14 +288,14 @@ impl Hub {
                 Ok(())
             }
             ClientToHub::SaveProject { project } => self.save_project(project),
-            ClientToHub::DeleteProject { id } => {
-                self.delete_project(&id);
-                Ok(())
-            }
             ClientToHub::SaveBot { bot } => self.save_bot(bot),
-            ClientToHub::DeleteBot { id } => {
-                self.delete_bot(&id);
-                Ok(())
+            ClientToHub::OrderProjects { machine_id, ids } => {
+                self.order_projects(&machine_id, ids, reply)
+            }
+            ClientToHub::Recycle { id } => self.recycle(&id, trash::Action::Recycle),
+            ClientToHub::Restore { id } => self.recycle(&id, trash::Action::Restore),
+            ClientToHub::Purge { id, deleted_at } => {
+                self.recycle(&id, trash::Action::Purge(deleted_at))
             }
             ClientToHub::CreateSession {
                 request_id,
@@ -266,8 +316,8 @@ impl Hub {
                 archived,
             } => {
                 self.update_session(&id, |s| {
-                    s.pinned = pinned.unwrap_or(s.pinned);
-                    s.archived = archived.unwrap_or(s.archived);
+                    s.archived = archived.unwrap_or(s.archived && pinned != Some(true));
+                    s.pinned = !s.archived && pinned.unwrap_or(s.pinned);
                 });
                 Ok(())
             }
@@ -296,10 +346,6 @@ impl Hub {
             }
             ClientToHub::MarkRead { id } => {
                 self.update_session(&id, |s| s.unread = false);
-                Ok(())
-            }
-            ClientToHub::DeleteSession { id } => {
-                self.delete_session(&id);
                 Ok(())
             }
             ClientToHub::SetProvider { base_url, api_key } => {
@@ -332,6 +378,10 @@ impl Hub {
         if let Some(saved) = known.filter(|saved| saved.named) {
             machine.name.clone_from(&saved.name);
             machine.named = true;
+        }
+        if let Some(saved) = known {
+            machine.project_order.clone_from(&saved.project_order);
+            machine.trash.clone_from(&saved.trash);
         }
         machine.via = known.and_then(|known| known.via.clone());
         inner.next_link += 1;
@@ -539,16 +589,13 @@ impl Hub {
         };
         let here = |bot: &&Bot| bot.machine_id == machine_id;
         let bots: Vec<Bot> = inner.bots.values().filter(here).cloned().collect();
+        let ids: HashSet<&str> = bots.iter().map(|bot| bot.id.as_str()).collect();
         let sessions = inner
             .sessions
             .values()
-            .filter(|s| {
-                inner
-                    .bots
-                    .get(&s.bot_id)
-                    .is_some_and(|bot| bot.machine_id == machine_id)
-            })
+            .filter(|s| ids.contains(s.bot_id.as_str()))
             .map(|s| SessionSpec {
+                recycled: inner.recycled(s),
                 id: s.id.clone(),
                 bot_id: s.bot_id.clone(),
                 cwd: s.cwd.clone(),
@@ -563,6 +610,7 @@ impl Hub {
             name: (inner.machines.get(exit)).map_or_else(String::new, |m| m.name.clone()),
         });
         let _ = tx.send(HubToDaemon::Config {
+            generation: self.generation,
             bots,
             sessions,
             provider: inner.provider.clone(),

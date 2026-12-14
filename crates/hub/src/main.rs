@@ -2,6 +2,7 @@
 //! status. Clients and daemons each keep one connection to it, a tunnel
 //! through the relay that ends at the hub's own listener on this machine.
 
+mod backup;
 mod pairing;
 mod push;
 mod server;
@@ -43,6 +44,12 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Save a private snapshot in the hub data directory")]
+    Backup,
+    #[command(about = "Check a backup without changing the current hub")]
+    Verify { backup: PathBuf },
+    #[command(about = "Restore a backup into a new data directory")]
+    Restore { backup: PathBuf },
     /// Print the token that daemons use to join, then exit.
     Token {
         /// Replace the token with a new one first, which shuts out every
@@ -71,7 +78,30 @@ async fn main() -> anyhow::Result<()> {
         return weft_common::release::update().await;
     }
     let data_dir = weft_common::data_dir(args.data_dir)?;
-    let store = store::Store::open(&data_dir.join("hub.db"))?;
+    let database = data_dir.join("hub.db");
+    match &args.command {
+        Some(Command::Backup) => {
+            anyhow::ensure!(database.is_file(), "no hub in this data directory");
+            let path = backup::save(&store::Store::open(&database)?)?;
+            println!("Private backup: {}", path.display());
+            return Ok(());
+        }
+        Some(Command::Verify { backup } | Command::Restore { backup }) => {
+            let check = matches!(args.command, Some(Command::Verify { .. }));
+            backup::restore(&data_dir, backup, check)?;
+            println!(
+                "{}",
+                if check {
+                    "Backup verified"
+                } else {
+                    "Hub restored. Stop the old hub before starting this one."
+                }
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
+    let store = store::Store::open(&database)?;
     // The relay is chosen where the hub is started; the other commands
     // read what it remembered.
     if let (Some(given), None) = (&args.relay, &args.command) {
@@ -103,7 +133,8 @@ async fn main() -> anyhow::Result<()> {
             );
             return Ok(());
         }
-        Some(Command::Update) | None => {}
+        None => {}
+        _ => unreachable!(),
     }
     let meeting = hub.meeting()?.clone();
 
