@@ -17,7 +17,7 @@ import { SentFile, SentFiles } from "./attachments";
 import { ChangeList } from "./changes";
 import { Delta, Diff } from "./Diff";
 import { Markdown } from "./Markdown";
-import { Icon } from "./ui";
+import { BusyDots, Icon } from "./ui";
 
 /** One item. `folded` says the item is a step of a run that reads as one
  *  line: `"in"` shows it under that line, `"away"` keeps it out of sight.
@@ -143,8 +143,6 @@ function UserMessage(props: {
   );
 }
 
-/** Stands for the user beside what they said, as a bot's avatar does for
- *  the bot: a star with four points, on the highlight no bot's tile has. */
 function UserText(props: { sessionId: string; text: string; attachments: Attachment[] }): JSX.Element {
   const parts = createMemo(() => {
     const missing = props.attachments.filter((file) => !file.marker || !props.text.includes(file.marker));
@@ -173,6 +171,8 @@ function UserText(props: { sessionId: string; text: string; attachments: Attachm
   </>;
 }
 
+/** Stands for the user beside what they said, as a bot's avatar does for
+ *  the bot: a star with four points, on the highlight no bot's tile has. */
 function UserMark(): JSX.Element {
   return (
     <svg class="avatar user-mark" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">
@@ -322,7 +322,7 @@ function Tool(props: {
           </Show>
           <Show when={props.body.status !== "done"}>
             <span class="tool-status" data-status={props.body.status}>
-              <Show when={props.body.status === "failed"}>
+              <Show when={props.body.status === "failed"} fallback={<BusyDots />}>
                 <Icon name="close" />
               </Show>
             </span>

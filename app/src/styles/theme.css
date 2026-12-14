@@ -12,7 +12,8 @@
   --tint: oklch(97% 0.001 106.42);
   --soft: oklch(62% 0.003 48.72 / 0.4);
   /* The bars across the top, so they read apart from what scrolls under them. */
-  --bar: oklch(94.6% 0.022 60);
+  --bar: oklch(97.6% 0.013 72);
+  --threads: repeating-linear-gradient(90deg, var(--sky) 0 16px, var(--pink) 16px 32px, var(--yellow) 32px 48px, var(--red) 48px 64px);
   --scrim: oklch(21.8% 0 89.88 / 0.32);
   /* The primary: what is current or selected; its tint is every hover. */
   --hl: oklch(88.1% 0.058 46.93);
@@ -441,7 +442,9 @@ textarea {
   flex: none;
 }
 .state-mark[data-state="running"] {
-  background: var(--sky);
+  border: none;
+  border-radius: 50%;
+  background: #5562be;
 }
 .state-mark[data-state="needs_input"] {
   background: var(--yellow);
@@ -457,42 +460,24 @@ textarea {
   background: #5562be;
 }
 
-/* The logo, or while busy its four colours taking turns. */
 .weave {
-  display: inline-grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
+  display: inline-block;
   width: 22px;
   height: 22px;
   flex: none;
   background: url("/logo.svg") center / contain no-repeat;
 }
-.weave i {
-  display: none;
-  border: 1.5px solid var(--ink);
+.busy-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #5562be;
 }
-.weave.busy {
-  width: 16px;
-  height: 16px;
-  background: none;
-}
-.weave.busy i {
-  display: block;
-}
-.weave i {
-  background: var(--tile);
-}
-.weave i:nth-child(1) {
-  --tile: var(--sky);
-}
-.weave i:nth-child(2) {
-  --tile: var(--yellow);
-}
-.weave i:nth-child(3) {
-  --tile: var(--red);
-}
-.weave i:nth-child(4) {
-  --tile: var(--violet);
+.busy-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 /* ------------------------------------------------------------ forms and dialogs */
@@ -671,19 +656,11 @@ textarea {
   .state-mark[data-state="running"] {
     animation: pulse 1.2s ease-in-out infinite;
   }
-  /* The colour goes round the four tiles, one after the other. */
-  .weave.busy i {
-    animation: weave 1.6s ease-in-out infinite backwards;
+  .busy-dots i {
+    animation: pulse 1.2s ease-in-out infinite;
   }
-  .weave.busy i:nth-child(2) {
-    animation-delay: 0.4s;
-  }
-  .weave.busy i:nth-child(4) {
-    animation-delay: 0.8s;
-  }
-  .weave.busy i:nth-child(3) {
-    animation-delay: 1.2s;
-  }
+  .busy-dots i:nth-child(2) { animation-delay: 0.15s; }
+  .busy-dots i:nth-child(3) { animation-delay: 0.3s; }
 }
 @keyframes rise {
   from {
@@ -705,16 +682,5 @@ textarea {
 @keyframes pulse {
   50% {
     opacity: 0.35;
-  }
-}
-@keyframes weave {
-  0%,
-  55%,
-  100% {
-    background: var(--paper);
-  }
-  15%,
-  35% {
-    background: var(--tile);
   }
 }

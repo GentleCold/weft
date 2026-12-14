@@ -9,7 +9,10 @@ import { allowed } from "../lib/notify";
 import { bareRelay } from "../lib/tunnel";
 import { newer } from "../lib/update";
 import type { Cli, Machine, Reply } from "../proto";
-import { hub, listModels, newPairing, renameMachine, routeMachine, setProvider, setPush, targetOfMachine, testPush, unpair, updateHub } from "../state/hub";
+import {
+  backupHub, hub, listModels, newPairing, renameMachine, routeMachine, setProvider, setPush,
+  targetOfMachine, testPush, unpair, updateHub,
+} from "../state/hub";
 import { ask, content } from "../state/sessions";
 import { newTerminal } from "../state/terminals";
 import { confirm } from "../state/ui";
@@ -22,8 +25,7 @@ import { Button, CliChip, Dialog, Field, IconButton, QrCode, Segmented } from ".
 
 export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
   type Tab = keyof typeof t.settings.tabs;
-  const [tab, setTab] = createSignal<Tab>(behindOnOpen());
-  function behindOnOpen(): Tab { return untrack(() => behind().length ? "hub" : "machines"); }
+  const [tab, setTab] = createSignal<Tab>(untrack(() => behind().length ? "hub" : "machines"));
   return (
     <Dialog title={t.settings.title} onClose={props.onClose}>
       <Segmented value={tab()} onChange={setTab} options={
@@ -354,6 +356,21 @@ function MachinesSection(props: { close: () => void }): JSX.Element {
 /** This device's hub: the relay, one more device, the versions and what is
  *  newer than them. */
 function HubSection(): JSX.Element {
+  const [saving, setSaving] = createSignal(false);
+  const [archive, setArchive] = createSignal("");
+  const [problem, setProblem] = createSignal("");
+  const backup = async () => {
+    setSaving(true);
+    setProblem("");
+    setArchive("");
+    try {
+      setArchive(await backupHub());
+    } catch (error) {
+      setProblem(t.settings.backupFailed(reasonOf(error)));
+    } finally {
+      setSaving(false);
+    }
+  };
   const [updating, setUpdating] = createSignal(false);
   const [outcome, report] = createOutcome();
   const upgrade = async () => {
@@ -436,6 +453,18 @@ function HubSection(): JSX.Element {
             </div>
           </div>
         )}
+      </Show>
+      <h3>{t.settings.backupTitle}</h3>
+      <p class="muted">{t.settings.backupHint}</p>
+      <Button disabled={saving() || hub.status !== "online"} onClick={backup}>
+        {saving() ? t.settings.backingUp : t.settings.backup}
+      </Button>
+      <Show when={problem()}><p role="alert" class="problem">{problem()}</p></Show>
+      <Show when={archive()}>
+        <p role="status">{t.settings.backupSaved}</p>
+        <pre class="command">{archive()}</pre>
+        <p class="muted">{t.settings.migrate}</p>
+        <pre class="command">{"weft-hub verify <backup>\nweft-hub --data-dir <new-dir> restore <backup>"}</pre>
       </Show>
       <Show when={inviteProblem()}>{(text) => <p class="problem">{text()}</p>}</Show>
     </section>

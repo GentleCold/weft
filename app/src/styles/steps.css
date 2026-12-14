@@ -104,13 +104,6 @@
   height: 18px;
   flex: none;
 }
-.tool-status[data-status="running"]::after {
-  content: "";
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--ink);
-  border-right-color: transparent;
-}
 .tool-status[data-status="failed"] {
   color: var(--red-t);
 }

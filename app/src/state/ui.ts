@@ -3,7 +3,7 @@
 
 import { createSignal } from "solid-js";
 
-import type { Bot, Cli, FileDiff, Project, Query } from "../proto";
+import type { Bot, Cli, FileDiff, Project, Query, Queued } from "../proto";
 import { present } from "./presence";
 
 /** A narrow window shows one part at a time. */
@@ -223,7 +223,7 @@ export function showPanel(tab: PanelTab | null): void {
  *  for), diffs already in hand, diffs git is asked for, or a terminal on a
  *  session's machine (with `start`, one whose shell is still to be started). */
 export type Viewing =
-  | { kind: "file"; sessionId: string; path: string; name?: string; line?: number }
+  | { kind: "file"; sessionId: string; path: string; name?: string; line?: number; commit?: string }
   | { kind: "diff"; title: string; diffs: FileDiff[] }
   | { kind: "git"; sessionId: string; title: string; query: Query }
   | { kind: "terminal"; machineId: string; cwd: string; termId: string; start: boolean; login?: Cli };
@@ -249,12 +249,17 @@ function show(list: Viewing[], shown: Viewing | null): void {
   setViewingNow(shown);
 }
 
-/** Two of these are the same thing to look at. */
+export function revealSession(id: string): void {
+  if (!docked()) show(open, null);
+  setZoomed(null);
+  select(id);
+}
+
 function same(a: Viewing, b: Viewing): boolean {
-  if (a.kind === "file") return b.kind === "file" && a.sessionId === b.sessionId && a.path === b.path;
+  if (a.kind === "file") return b.kind === "file" && a.sessionId === b.sessionId && a.path === b.path && a.commit === b.commit;
   if (a.kind === "diff") return b.kind === "diff" && a.title === b.title;
   if (a.kind === "terminal") return b.kind === "terminal" && a.machineId === b.machineId && a.termId === b.termId;
-  return b.kind === "git" && a.sessionId === b.sessionId && a.title === b.title;
+  return b.kind === "git" && a.sessionId === b.sessionId && JSON.stringify(a.query) === JSON.stringify(b.query);
 }
 
 /** Shows something in the viewer. What is open already shows where it was
@@ -263,7 +268,7 @@ export function view(next: Viewing): void {
   const had = open.find((one) => same(one, next));
   if (!had) return show([...open.slice(open.length < MOST_OPEN ? 0 : 1), next], next);
   const changed = "diffs" in next && "diffs" in had && next.diffs !== had.diffs;
-  const anew = next.kind === "file" ? next.line !== undefined : changed;
+  const anew = next.kind === "file" ? next.line !== undefined : changed || (next.kind === "git" && next.query.kind === "git_diff");
   if (anew) show(open.map((one) => (one === had ? next : one)), next);
   else show(open, had);
 }
@@ -284,6 +289,10 @@ export function closeView(one: Viewing): void {
 /** Shuts the viewer. */
 export function closeViews(): void {
   show([], null);
+}
+
+export function closeSessionViews(sessionId: string): void {
+  for (const entry of open) if ("sessionId" in entry && entry.sessionId === sessionId) closeView(entry);
 }
 
 const DOCK_KEY = "weft.dock";
@@ -341,6 +350,8 @@ export function fold(projectId: string): void {
 
 export type Dialog =
   | { kind: "settings" }
+  | { kind: "trash" }
+  | { kind: "queue"; sessionId: string; entry: Queued }
   | { kind: "project"; project: Project | null; machineId?: string }
   | { kind: "bot"; bot: Bot | null; machineId: string }
   | { kind: "session"; project: Project; bot?: Bot }

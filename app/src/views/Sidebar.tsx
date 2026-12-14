@@ -1,13 +1,11 @@
-// Projects, their bots and the bots' sessions.
-
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { mac, touch } from "../lib/device";
 import { delayText, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
 import type { Bot, Machine, Project, Session } from "../proto";
-import { hub, setSession, targetOfMachine } from "../state/hub";
+import { hub, orderProjects, setSession, targetOf, targetOfMachine, trash } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import { newTerminal, resumeTerminal } from "../state/terminals";
 import { fold, isFolded, select, selected, setDialog, shown, split } from "../state/ui";
@@ -30,17 +28,17 @@ import {
   Weave,
 } from "./ui";
 
-/** A bot's sessions in the order the list shows them, and how deep each
- *  stands: a fork comes right under the session it began as a copy of, one
- *  step in. A family stands where its newest member would among the rest,
- *  and the pinned ones stand first. */
 function lineage(sessions: Session[]): { order: Session[]; depths: Map<string, number> } {
+  const ids = new Set(sessions.map((session) => session.id));
   const forks = new Map<string, Session[]>();
   const roots: Session[] = [];
   for (const session of sessions) {
     const source = session.forked_from;
-    if (source && byId(sessions, source)) forks.set(source, [...(forks.get(source) ?? []), session]);
-    else roots.push(session);
+    if (source && ids.has(source)) {
+      const siblings = forks.get(source) ?? [];
+      siblings.push(session);
+      forks.set(source, siblings);
+    } else roots.push(session);
   }
   const newest = new Map<string, number>();
   const stamp = (session: Session): number => {
@@ -49,8 +47,8 @@ function lineage(sessions: Session[]): { order: Session[]; depths: Map<string, n
     return at;
   };
   roots.forEach(stamp);
-  const newestFirst = (a: Session, b: Session) =>
-    Number(b.pinned) - Number(a.pinned) || newest.get(b.id)! - newest.get(a.id)!;
+  const newestFirst = (left: Session, right: Session) =>
+    newest.get(right.id)! - newest.get(left.id)! || left.id.localeCompare(right.id);
   const order: Session[] = [];
   const depths = new Map<string, number>();
   const place = (session: Session, depth: number) => {
@@ -92,8 +90,11 @@ export function Sidebar(): JSX.Element {
         <span class="grow" />
         <IconButton
           icon="plus"
-          label={t.side.newProject}
-          onClick={() => setDialog({ kind: "project", project: null })}
+          label={hub.projects.length ? t.side.newSession : t.side.newProject}
+          onClick={() => {
+            const project = byId(hub.projects, byId(hub.sessions, selected() ?? undefined)?.project_id) ?? hub.projects[0];
+            setDialog(project ? { kind: "session", project } : { kind: "project", project: null });
+          }}
         />
         <IconButton
           icon="sliders"
@@ -128,6 +129,9 @@ export function Sidebar(): JSX.Element {
           <For each={hub.machines}>{(machine) => <MachineGroup machine={machine} />}</For>
         </Show>
       </div>
+      <button class="side-trash" type="button" onClick={() => setDialog({ kind: "trash" })}>
+        <Icon name="trash" />{t.trash.title}<Show when={trash().length}><b>{trash().length}</b></Show>
+      </button>
     </aside>
   );
 }
@@ -136,6 +140,11 @@ function MachineGroup(props: { machine: Machine }): JSX.Element {
   const id = () => props.machine.id;
   const bots = createMemo(() => hub.bots.filter((bot) => bot.machine_id === id()));
   const projects = createMemo(() => hub.projects.filter((project) => project.machine_id === id()));
+  const pinned = createMemo(() => {
+    const ids = new Set(projects().map((project) => project.id));
+    return hub.sessions.filter((session) => session.pinned && !session.archived && ids.has(session.project_id))
+      .sort((left, right) => right.updated_at - left.updated_at || left.id.localeCompare(right.id));
+  });
   const open = () => !isFolded(id());
   const [list, setList] = createSignal(false);
   const running = () => content.terminals[id()];
@@ -150,13 +159,14 @@ function MachineGroup(props: { machine: Machine }): JSX.Element {
         <button type="button" class={{ "project-fold": true, open: open() }} title={props.machine.name}
           aria-expanded={open() ? "true" : "false"} onClick={() => fold(id())}>
           <Icon name="chevron" />
+          <Show when={props.machine.online}><span class="online-thread" title={t.side.online} /></Show>
           <strong class="machine-name">{props.machine.name}</strong>
           <Show when={!props.machine.online}><span class="chip chip-off">{t.side.offline}</span></Show>
         </button>
         <button type="button" class="machine-shell" title={t.term.list(props.machine.name)}
           aria-expanded={list() ? "true" : "false"} onClick={toggle}>
           <Icon name="terminal" />{t.term.name}
-          <Show when={running() && content.daemons[id()] === "online"}><b>{running().length}</b></Show>
+          <Show when={running()?.length && content.daemons[id()] === "online"}><b>{running().length}</b></Show>
         </button>
       </header>
       <Show when={list()}>
@@ -200,14 +210,80 @@ function MachineGroup(props: { machine: Machine }): JSX.Element {
             </button>
           )}</For>
         </div>
-        <For each={projects()}>{(project) => <ProjectGroup project={project} />}</For>
+        <Show when={pinned().length > 0}>
+          <section class="space-pinned" aria-label={t.side.pinned}>
+            <strong><Icon name="pin" />{t.side.pinned}</strong>
+            <For each={pinned()} keyed={(entry) => entry.id}>
+              {(session) => <SessionRow session={session()} depth={0} />}
+            </For>
+          </section>
+        </Show>
+        <For each={projects()}>{(project) => <ProjectGroup project={project} siblings={projects()} />}</For>
       </Show>
     </section>
   );
 }
 
-function ProjectGroup(props: { project: Project }): JSX.Element {
-  const sessions = createMemo(() => hub.sessions.filter((session) => session.project_id === props.project.id));
+function ProjectGrip(props: { project: Project; siblings: Project[] }): JSX.Element {
+  let target: HTMLElement | undefined;
+  let frame = 0;
+  const move = (to: number) => {
+    const ids = props.siblings.map((project) => project.id);
+    const from = ids.indexOf(props.project.id);
+    if (from === to || from < 0 || to < 0 || to >= ids.length) return;
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    orderProjects(props.project.machine_id, ids);
+  };
+  const clear = () => {
+    cancelAnimationFrame(frame);
+    target?.removeAttribute("data-drop");
+    target = undefined;
+  };
+  onCleanup(clear);
+  const drag = (button: HTMLElement, clientX: number, clientY: number) => {
+    clear();
+    const list = button.closest<HTMLElement>(".side-list");
+    if (!list) return;
+    const bounds = list.getBoundingClientRect();
+    const speed = clientY < bounds.top + 32 ? -8 : clientY > bounds.bottom - 32 ? 8 : 0;
+    if (speed) {
+      list.scrollTop += speed;
+      frame = requestAnimationFrame(() => drag(button, clientX, clientY));
+    }
+    const row = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-project]");
+    if (!row || row.dataset.project === props.project.id) return;
+    const index = props.siblings.findIndex((project) => project.id === row.dataset.project);
+    if (index < 0) return;
+    target = row;
+    target.dataset.drop = index < props.siblings.indexOf(props.project) ? "before" : "after";
+  };
+  return (
+    <button type="button" class="project-grip" title={t.trash.reorder} aria-label={t.trash.reorder}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        event.preventDefault();
+        move(props.siblings.indexOf(props.project) + (event.key === "ArrowUp" ? -1 : 1));
+      }}
+      onPointerDown={(event) => {
+        if (event.button === 0 && event.isPrimary) event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) drag(event.currentTarget, event.clientX, event.clientY);
+      }}
+      onPointerUp={(event) => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        move(props.siblings.findIndex((project) => project.id === target?.dataset.project));
+        clear();
+      }}
+      onLostPointerCapture={clear} onPointerCancel={clear}>
+      <Icon name="grip" />
+    </button>
+  );
+}
+
+function ProjectGroup(props: { project: Project; siblings: Project[] }): JSX.Element {
+  const sessions = createMemo(() => hub.sessions.filter((session) =>
+    session.project_id === props.project.id && !session.pinned));
   const bots = createMemo(() => {
     const used = new Set(sessions().map((session) => session.bot_id));
     return hub.bots.filter((bot) => used.has(bot.id));
@@ -219,8 +295,9 @@ function ProjectGroup(props: { project: Project }): JSX.Element {
     setDialog({ kind: "session", project: props.project });
   };
   return (
-    <section class="project">
+    <section class="project" data-project={props.project.id}>
       <header class="project-head">
+        <Show when={props.siblings.length > 1}><ProjectGrip project={props.project} siblings={props.siblings} /></Show>
         <button
           type="button"
           class={{ "project-fold": true, open: open() }}
@@ -324,21 +401,23 @@ function SessionRow(props: { session: Session; depth: number }): JSX.Element {
   // a finger has nothing to point with.
   const [menu, setMenu] = createSignal(false);
   let row!: HTMLDivElement;
-  const acts = (): MenuItem[] => [
-    ...(props.session.archived
-      ? []
-      : [
-          {
-            label: props.session.pinned ? t.side.unpin : t.side.pin,
-            onSelect: () => setSession(props.session.id, { pinned: !props.session.pinned }),
-          },
-        ]),
-    {
-      label: props.session.archived ? t.side.unarchive : t.side.archive,
-      onSelect: () => setSession(props.session.id, { archived: !props.session.archived }),
-    },
-    { label: t.chat.delete, danger: true, onSelect: () => removeSession(props.session) },
-  ];
+  const acts = createMemo((): (MenuItem & { icon: IconName })[] => {
+    const { id, pinned, archived } = props.session;
+    const pin = {
+      icon: "pin" as const,
+      label: pinned ? t.side.unpin : t.side.pin,
+      onSelect: () => setSession(id, { pinned: !pinned }),
+    };
+    return [
+      ...(archived ? [] : [pin]),
+      {
+        icon: "archive",
+        label: archived ? t.side.unarchive : t.side.archive,
+        onSelect: () => setSession(id, { archived: !archived }),
+      },
+      { icon: "trash", label: t.chat.delete, danger: true, onSelect: () => removeSession(props.session) },
+    ];
+  });
   return (
     <div
       ref={row}
@@ -360,6 +439,10 @@ function SessionRow(props: { session: Session; depth: number }): JSX.Element {
       <button
         type="button"
         class="row-main"
+        onPointerDown={() => {
+          const target = targetOf(props.session.id);
+          if (target) connectMachine(target);
+        }}
         onClick={(event) =>
           event.ctrlKey || event.metaKey ? split(selected(), props.session.id) : select(props.session.id)
         }
@@ -368,7 +451,12 @@ function SessionRow(props: { session: Session; depth: number }): JSX.Element {
           <span class="row-elbow" title={forkTitle(props.session.forked_from ?? "")} />
         </Show>
         <StateMark state={props.session.state} unread={props.session.unread} />
-        <span class="row-title">{props.session.title || t.side.untitled}</span>
+        <span class="row-title">
+          {props.session.title || t.side.untitled}
+          <Show when={props.session.pinned}>
+            <small>{byId(hub.projects, props.session.project_id)?.name} · {byId(hub.bots, props.session.bot_id)?.name}</small>
+          </Show>
+        </span>
         {/* A fork whose source is gone has nothing to hang from: a mark says what it is. */}
         <Show when={props.depth === 0 && props.session.forked_from}>
           {(source) => (
@@ -384,45 +472,26 @@ function SessionRow(props: { session: Session; depth: number }): JSX.Element {
             </span>
           )}
         </Show>
-        <Show when={props.session.pinned && !props.session.archived}>
-          <span class="row-branch" title={t.side.pinned}>
-            <Icon name="pin" />
-          </span>
-        </Show>
         <span class="row-time">{relativeTime(props.session.updated_at)}</span>
       </button>
       <span class="row-acts">
-        <Show when={!props.session.archived}>
-          <RowAct
-            icon="pin"
-            label={props.session.pinned ? t.side.unpin : t.side.pin}
-            onClick={() => setSession(props.session.id, { pinned: !props.session.pinned })}
-          />
-        </Show>
-        <RowAct
-          icon="archive"
-          label={props.session.archived ? t.side.unarchive : t.side.archive}
-          onClick={() => setSession(props.session.id, { archived: !props.session.archived })}
-        />
-        <RowAct icon="trash" label={t.chat.delete} danger onClick={() => removeSession(props.session)} />
+        <For each={acts()}>
+          {(act) => (
+            <button
+              type="button"
+              class={{ "row-act": true, danger: !!act.danger }}
+              title={act.label}
+              aria-label={act.label}
+              onClick={act.onSelect}
+            >
+              <Icon name={act.icon} />
+            </button>
+          )}
+        </For>
       </span>
       <Show when={menu()}>
         <MenuList items={acts()} within={() => row} onClose={() => setMenu(false)} />
       </Show>
     </div>
-  );
-}
-
-function RowAct(props: { icon: IconName; label: string; danger?: boolean; onClick: () => void }): JSX.Element {
-  return (
-    <button
-      type="button"
-      class={{ "row-act": true, danger: !!props.danger }}
-      title={props.label}
-      aria-label={props.label}
-      onClick={props.onClick}
-    >
-      <Icon name={props.icon} />
-    </button>
   );
 }

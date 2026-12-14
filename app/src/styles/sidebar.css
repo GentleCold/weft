@@ -8,6 +8,7 @@
   background: var(--tint);
 }
 .side-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -18,6 +19,9 @@
   font-size: 17px;
   flex: none;
 }
+.side-head::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--threads); }
+.side-head strong { letter-spacing: -0.5px; font-size: 18px; }
+.online-thread { width: 7px; height: 7px; flex: none; background: var(--green-t); border-radius: 50%; }
 /* The hub's delay: small beside the name, marked when it is felt. */
 .side-delay {
   color: var(--muted);
@@ -90,13 +94,14 @@
   gap: 6px;
 }
 .machine-head {
-  background: var(--stone);
+  background: var(--paper);
+  border-top: 1px solid var(--soft);
   border-bottom: 1px solid var(--soft);
   padding-right: 8px;
 }
 .machine-head .project-fold {
-  height: 36px;
-  font-size: 14px;
+  height: 42px;
+  font-size: 15px;
 }
 .machine-edit {
   width: 100%;
@@ -160,6 +165,47 @@
 }
 .project-head > .project-fold {
   padding-left: 18px;
+}
+.project-grip {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 4px;
+  height: 40px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.project-grip:active { background: var(--hl); cursor: grabbing; }
+.project-grip + .project-fold { padding-left: 0; }
+.project[data-drop="before"] .project-head { box-shadow: inset 0 3px var(--ink); }
+.project[data-drop="after"] .project-head { box-shadow: inset 0 -3px var(--ink); }
+.side-trash {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-top: 1px solid var(--soft);
+  padding: 11px 16px;
+  background: var(--bar);
+  font-size: 13px;
+}
+.side-trash b { margin-left: auto; }
+.trash-entry { display: grid; gap: 6px; border-bottom: 1px solid var(--soft); padding: 14px 0; overflow-wrap: anywhere; }
+.trash-entry > div { display: flex; justify-content: end; gap: 10px; }
+.trash-entry span { font-size: 12px; }
+.hub-error {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90vw;
+  width: max-content;
+  z-index: 200;
+  background: var(--yellow-soft);
+  border: var(--line);
+  padding: 12px;
 }
 .bot-head > .project-fold {
   height: 34px;
@@ -286,7 +332,8 @@
   background: var(--red-soft);
 }
 .row.current {
-  background: var(--hl);
+  background: var(--hl-soft);
+  box-shadow: inset 3px 0 var(--link);
 }
 /* On screen in a pane the user is not in. */
 .row.beside {
@@ -339,11 +386,31 @@
   height: 14px;
 }
 
+.space-pinned {
+  padding-block: 4px;
+  border-bottom: 1px solid var(--soft);
+}
+.space-pinned > strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+.space-pinned .row-main { padding-left: 14px; }
+.space-pinned .row-title small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
 .space-tools, .space-bots {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 10px;
+  gap: 6px;
+  padding: 5px 10px;
 }
 .space-tools button, .space-bots button, .project-start {
   display: inline-flex;
@@ -354,12 +421,20 @@
   font-size: 13px;
   min-height: 32px;
   padding: 4px 8px;
+  border: 1px solid transparent;
+  background: transparent;
 }
 .space-tools button {
   flex: 1;
-  background: var(--tint);
+  background: var(--paper);
+  border-color: var(--soft);
   font-weight: 600;
 }
+.space-bots { padding-top: 0; }
+.space-bots button { background: var(--stone); }
+.space-bots:empty { display: none; }
+.session-directory { margin-bottom: 14px; }
+.session-directory code { color: var(--muted); overflow-wrap: anywhere; }
 .space-bots bdi {
   overflow: hidden;
   white-space: nowrap;

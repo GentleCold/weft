@@ -1,6 +1,13 @@
 /* Motion, for those who have not asked for less of it. */
 
 @media (prefers-reduced-motion: no-preference) {
+  .first-turn .weave, .chat-empty .weave { animation: thread-in 320ms ease-out; }
+  .first-turn button, .space-tools button, .project-grip { transition: background-color 120ms, border-color 120ms; }
+  .code-hits, .trash-entry, .context-group[open] > ul { animation: arrive 140ms ease-out; }
+  @keyframes thread-in {
+    from { clip-path: inset(0 100% 0 0); transform: translateX(-4px); }
+    to { clip-path: inset(0); transform: none; }
+  }
   .item.fresh,
   .speaker.fresh,
   .turn-foot,
@@ -82,9 +89,6 @@
   .md.streaming > :last-child::after {
     animation: blink 1s steps(2, start) infinite;
   }
-  .tool-status[data-status="running"]::after {
-    animation: spin 0.9s linear infinite;
-  }
   .shimmer {
     background: linear-gradient(90deg, var(--muted) 35%, var(--ink) 50%, var(--muted) 65%) 0 0 / 200% 100%;
     -webkit-background-clip: text;
@@ -94,9 +98,6 @@
   }
   .composer-box {
     transition: box-shadow 0.1s ease;
-  }
-  .attachment.waiting::after {
-    animation: shimmer 1.2s linear infinite;
   }
 }
 @keyframes arrive {
@@ -114,11 +115,6 @@
 @keyframes blink {
   to {
     visibility: hidden;
-  }
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
   }
 }
 @keyframes shimmer {

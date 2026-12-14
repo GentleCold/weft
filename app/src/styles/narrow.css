@@ -31,7 +31,12 @@
     display: inline-flex;
   }
   .chat-head {
-    padding-left: 4px;
+    gap: 2px;
+    padding-inline: 4px;
+  }
+  .chat-head .icon-btn {
+    width: 38px;
+    height: 42px;
   }
   /* A phone's title bar has room for who and which branch, not for where. */
   .chat-dir {

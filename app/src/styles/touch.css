@@ -2,8 +2,12 @@
    hit, and a small mark takes taps around itself. */
 
 @media (pointer: coarse) {
+  .project-grip { min-width: 36px; min-height: 44px; }
+  .code-nav input { font-size: 16px; }
+  .code-hits button, .git-toggle, .side-trash { min-height: 44px; }
   .space-tools button, .space-bots button, .project-start,
   .queue .icon-btn, .tree-nav .icon-btn { min-height: 40px; min-width: 40px; }
+  .row-main,
   .row-line,
   .tree-row,
   .change {
@@ -39,25 +43,5 @@
   .viewer-bar > .btn {
     position: relative;
   }
-  /* The corner buttons of a chosen file, large enough for a finger. */
-  .attached {
-    gap: 14px;
-    padding-top: 14px;
-  }
-  .attachment-act {
-    top: -13px;
-    right: -13px;
-    width: 28px;
-    height: 28px;
-  }
-  .attachment-act.retry {
-    bottom: -13px;
-  }
-  .attachment-file {
-    padding-right: 20px;
-  }
-  .attachment-act > .icon {
-    width: 12px;
-    height: 12px;
-  }
+  .inline-upload button { min-height: 36px; min-width: 36px; }
 }

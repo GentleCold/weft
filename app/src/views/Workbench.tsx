@@ -8,7 +8,7 @@ import type { JSX } from "@solidjs/web";
 
 import { byId } from "../lib/list";
 import { followBack } from "../state/back";
-import { hub, targetOf } from "../state/hub";
+import { hub, hubError, setHubError, targetOf } from "../state/hub";
 import { showTerminals } from "../state/terminals";
 import {
   asking,
@@ -33,6 +33,7 @@ import {
 import { t } from "../strings";
 import { BotDialog } from "./BotDialog";
 import { Chat } from "./Chat";
+import { QueueEditor } from "./Composer";
 import { CliSessions } from "./CliSessions";
 import { Panel } from "./Panel";
 import { ProjectDialog } from "./ProjectDialog";
@@ -41,6 +42,7 @@ import { SessionDialog } from "./SessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { Confirm, DragLine } from "./ui";
+import { TrashDialog } from "./TrashDialog";
 import { Viewer } from "./Viewer";
 import { Zoom } from "./Zoom";
 
@@ -122,6 +124,12 @@ export function Workbench(): JSX.Element {
         {(sessionId) => <Panel sessionId={sessionId} />}
       </Show>
       <Switch>
+        <Match when={dialog()?.kind === "trash"}>
+          <TrashDialog onClose={close} />
+        </Match>
+        <Match when={dialog()?.kind === "queue" && dialog()} keyed>
+          {(open) => open.kind === "queue" && <QueueEditor sessionId={open.sessionId} entry={open.entry} close={close} />}
+        </Match>
         <Match when={dialog()?.kind === "settings"}>
           <SettingsDialog onClose={close} />
         </Match>
@@ -146,6 +154,12 @@ export function Workbench(): JSX.Element {
             <SessionDialog project={open.project} bot={open.bot} onClose={close} />}
         </Match>
       </Switch>
+      <Show when={hubError()}>
+        <button type="button" class="hub-error" onClick={() => setHubError("")}>
+          {hubError().startsWith("stop running") ? t.trash.busy : hubError().includes("changed") ? t.trash.changed : hubError()}
+          <span> ×</span>
+        </button>
+      </Show>
       <Show when={asking()} keyed>
         {(ask) => <Confirm text={ask.text} action={ask.action} onSettle={ask.settle} />}
       </Show>

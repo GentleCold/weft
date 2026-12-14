@@ -17,6 +17,7 @@ import { t } from "../strings";
 import { ChangeList } from "./changes";
 import { Extensions } from "./Extensions";
 import { FileIcon, FolderIcon, PathLabel } from "./fileicon";
+import { Select } from "./pick";
 import { Icon, IconButton } from "./ui";
 
 export function Panel(props: { sessionId: string }): JSX.Element {
@@ -261,7 +262,14 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
 }
 
 function Git(props: { sessionId: string }): JSX.Element {
-  const status = createLoad(() => query(props.sessionId, { kind: "git_status" }, "git"));
+  const [reference, setReference] = createSignal("HEAD");
+  const [limit, setLimit] = createSignal(30);
+  const status = createLoad(() => query(props.sessionId, { kind: "git_status", reference: untrack(reference), limit: untrack(limit) }, "git"));
+  const load = (branch: string, count: number) => {
+    setReference(branch);
+    setLimit(count);
+    queueMicrotask(status.reload);
+  };
   useFresh(props.sessionId, status);
   const diffs = (title: string, what: Parameters<typeof query>[1]) =>
     view({ kind: "git", sessionId: props.sessionId, title, query: what });
@@ -270,7 +278,7 @@ function Git(props: { sessionId: string }): JSX.Element {
       {(git) => (
         <>
           <header class="panel-line">
-            <span class="chip chip-branch">{git().branch || "HEAD"}</span>
+            <span class="chip chip-branch" title={git().branch}>{git().branch || "HEAD"}</span>
             <span class="muted">{t.panel.changed(git().files.length)}</span>
             <span class="grow" />
             <IconButton icon="refresh" label={t.viewer.reload} onClick={status.reload} />
@@ -298,6 +306,14 @@ function Git(props: { sessionId: string }): JSX.Element {
             </For>
           </ul>
           <h3 class="panel-title">{t.panel.commits}</h3>
+          <div class="git-branches">
+            <Select value={reference()} label={t.git.branch} find={t.git.branch} onChange={(name) => load(name, 30)}
+              options={[{ value: "HEAD", label: t.git.current }, ...git().branches.map((name) => ({
+                value: name, label: name.replace(/^refs\/(heads|remotes)\//, ""), icon: "branch" as const,
+              }))]} />
+          </div>
+          <Show when={status.problem()}><p class="hint problem">{status.problem()}</p></Show>
+          <Show when={status.busy()}><p class="hint">{t.chat.loading}</p></Show>
           <ul class="rows">
             <For
               each={git().commits}
@@ -311,17 +327,21 @@ function Git(props: { sessionId: string }): JSX.Element {
                     class="row-line"
                     title={commit().subject}
                     onClick={() =>
-                      diffs(`${commit().hash} ${commit().subject}`, { kind: "git_show", commit: commit().hash })
+                      diffs(`${commit().hash.slice(0, 8)} ${commit().subject}`, { kind: "git_show", commit: commit().hash })
                     }
                   >
-                    <code class="muted">{commit().hash}</code>
-                    <span class="row-name">{commit().subject}</span>
-                    <span class="muted row-note">{relativeTime(commit().at)}</span>
+                    <span class="commit-summary">
+                      <strong>{commit().subject}</strong>
+                      <small><code>{commit().hash.slice(0, 8)}</code> · {commit().author} · {relativeTime(commit().at)}</small>
+                    </span>
                   </button>
                 </li>
               )}
             </For>
           </ul>
+          <Show when={git().more}>
+            <button class="row-line" disabled={status.busy()} onClick={() => load(reference(), limit() + 30)}>{t.git.more}</button>
+          </Show>
         </>
       )}
     </Show>
@@ -338,7 +358,15 @@ function Memory(props: { sessionId: string }): JSX.Element {
   const enabled = createMemo(() => skills.data()?.extensions.filter((item) => item.kind === "skill" && item.enabled));
   const usage = () => content.views[props.sessionId]?.usage;
   const cached = () => Math.min(100, Math.round(100 * (usage()?.cached ?? 0) / Math.max(1, usage()?.input ?? 0)));
-  const of = (scope: MemoryFile["scope"]) => (listing.data()?.files ?? []).filter((file) => file.scope === scope);
+  const groups = createMemo(() => {
+    const result = new Map<MemoryFile["scope"], MemoryFile[]>();
+    for (const file of listing.data()?.files ?? []) {
+      if (!result.has(file.scope)) result.set(file.scope, []);
+      result.get(file.scope)!.push(file);
+    }
+    return result;
+  });
+  const of = (scope: MemoryFile["scope"]) => groups().get(scope) ?? [];
   return (
     <Show when={listing.data()} fallback={<Waiting load={listing} />}>
       {(memory) => (
@@ -366,19 +394,24 @@ function Memory(props: { sessionId: string }): JSX.Element {
               </button>
             )}</Show>
           </section>
+          <Show when={of("internal").length > 0 && !of("agent").length && !of("index").length}>
+            <p class="context-pending">{t.panel.memoryPending}</p>
+          </Show>
           <div class="context-sources">
-            <strong>{t.panel.memoryCount(memory().files.length)}</strong>
+            <strong>{t.panel.memoryCount(memory().files.length - of("internal").length)}</strong>
             <span class="grow" />
-            <code>{compactBytes(memory().files.reduce((sum, file) => sum + file.size, 0))}</code>
+            <code>{compactBytes(memory().files.reduce((sum, file) => sum + (file.scope === "internal" ? 0 : file.size), 0))}</code>
           </div>
           <p class="context-caption muted">{t.panel.memoryHint}</p>
         <Show when={memory().files.length > 0} fallback={<p class="hint">{t.panel.noMemory}</p>}>
-          <For each={(["user", "project", "agent"] as const).filter((scope) => of(scope).length > 0)}>
+          <For each={(["index", "agent", "project", "user", "summary", "internal"] as const).filter((scope) => of(scope).length > 0)}>
             {(scope) => (
-              <>
-                <h3 class="panel-title context-scope" data-scope={scope}>
+              <details class="context-group" open={scope !== "summary" && scope !== "internal"}>
+                <summary class="panel-title context-scope" data-scope={scope}>
                   {t.panel.memoryScopes[scope]} · {of(scope).length}
-                </h3>
+                  <Icon name="chevron" />
+                </summary>
+                <Show when={scope === "internal"}><p class="context-caption muted">{t.panel.internalHint}</p></Show>
                 <ul class="rows">
                   <For each={of(scope)} keyed={(file) => file.path}>
                     {(file) => (
@@ -397,7 +430,7 @@ function Memory(props: { sessionId: string }): JSX.Element {
                     )}
                   </For>
                 </ul>
-              </>
+              </details>
             )}
           </For>
         </Show>

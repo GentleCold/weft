@@ -13,6 +13,37 @@
   gap: 12px;
   flex: 1;
   color: var(--muted);
+  padding: 20px;
+  text-align: center;
+  overflow: auto;
+}
+.chat-empty strong { font-size: 26px; color: var(--ink); letter-spacing: -1px; }
+.first-turn, .sync-placeholder {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  padding: clamp(24px, 15vh, 160px) 0 24px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+.first-turn h2 { font-size: 21px; color: var(--ink); margin: 0; }
+.first-turn p { margin: 0; overflow-wrap: anywhere; }
+.first-turn .weave { width: 42px; height: 42px; margin-bottom: 6px; }
+.start-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 9px; margin-top: 10px; }
+.start-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.first-turn button { background: var(--paper); border: 1px solid var(--soft); padding: 7px 11px; min-height: 38px; }
+.first-turn button .icon { width: 16px; }
+.first-turn button:nth-child(1) .icon { color: var(--link); }
+.first-turn button:nth-child(2) .icon { color: var(--green-t); }
+.first-turn button:nth-child(3) .icon { color: #655095; }
+.send-hint, .delivery { font-size: 12px; color: var(--muted); white-space: nowrap; margin-right: 6px; }
+.delivery { display: inline-flex; align-items: center; gap: 6px; }
+.composer-box { container-type: inline-size; }
+@container (max-width: 620px) { .send-hint { display: none; } }
+@media (hover: hover) {
+  .first-turn button:hover { background: var(--hl-soft); border-color: var(--ink); }
 }
 .chat-empty .weave {
   width: 56px;
@@ -301,40 +332,6 @@
   outline: 2px dashed var(--ink);
   outline-offset: 3px;
 }
-/* The files of the message being written, over its text. */
-.attached {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 10px 2px;
-}
-.attachment {
-  position: relative;
-  display: flex;
-  height: 56px;
-  max-width: 220px;
-  border: var(--line);
-  background: var(--paper);
-}
-.attachment > .thumb {
-  width: 52px;
-  border: 0;
-}
-/* On its way to the machine. */
-.attachment.waiting > :first-child {
-  opacity: 0.45;
-}
-.attachment.waiting::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  height: 3px;
-  background: linear-gradient(90deg, var(--soft) 35%, var(--ink) 50%, var(--soft) 65%) 0 0 / 200% 100%;
-}
-.attachment.failed {
-  border-color: var(--red-t);
-}
-.attachment-file,
 .sent-file {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -346,11 +343,9 @@
   line-height: 1.35;
   text-align: left;
 }
-.attachment-file > .file-icon,
 .sent-file > .file-icon {
   grid-row: span 2;
 }
-.attachment-file > .muted,
 .sent-file > .muted {
   font-size: 11.5px;
 }
@@ -358,33 +353,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* Takes the file out, or tries again: on the corner of its tile. */
-.attachment-act {
-  position: absolute;
-  top: -9px;
-  right: -9px;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: var(--line);
-  background: var(--paper);
-}
-.attachment-act.retry {
-  top: auto;
-  bottom: -9px;
-  background: var(--hl);
-}
-.attachment-act > .icon {
-  width: 10px;
-  height: 10px;
-}
-@media (hover: hover) {
-  .attachment-act:hover {
-    background: var(--hl);
-  }
 }
 .queue-files {
   display: inline-flex;
@@ -616,6 +584,7 @@
   opacity: 0.6;
 }
 
+.cm-heading-prefix { display: none; }
 .inline-upload {
   display: inline-flex;
   max-width: 100%;
@@ -627,7 +596,7 @@
 .inline-upload button { padding: 3px 7px; background: none; border: 0; font-size: 13px; }
 .inline-upload button:first-child { min-width: 0; max-width: 25em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-upload button:last-child { font-size: 18px; min-width: 30px; }
-.inline-upload img { max-width: 144px; max-height: 76px; vertical-align: middle; }
+.inline-upload img { min-width: 24px; min-height: 24px; max-width: 144px; max-height: 76px; object-fit: contain; vertical-align: middle; }
 .inline-upload.failed { background: var(--red-soft); }
 .cm-selectionBackground + .inline-upload, .inline-upload:focus-within { background: var(--sky); }
 .sent-source > :only-child:not(.cm-fence):not(.cm-h) { display: inline; }

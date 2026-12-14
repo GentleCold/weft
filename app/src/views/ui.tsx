@@ -21,6 +21,7 @@ const ICONS = {
   down: "M4 8l6 6 6-6",
   chevron: "M7 4l6 6-6 6",
   edit: "M4 16h3l9-9-3-3-9 9zM12 5l3 3",
+  grip: "M6 5h2m4 0h2M6 10h2m4 0h2M6 15h2m4 0h2",
   trash: "M4 6.5h12M8 3.5h4M6 6.5l.8 10h6.4l.8-10",
   close: "M5 5l10 10M15 5L5 15",
   check: "M4 10.5l4 4 8-9",
@@ -55,16 +56,12 @@ export function Icon(props: { name: IconName }): JSX.Element {
   );
 }
 
-/** The logo's four ribbons. `busy` makes them take turns lifting. */
-export function Weave(props: { busy?: boolean }): JSX.Element {
-  return (
-    <span class={{ weave: true, busy: !!props.busy }} aria-hidden="true">
-      <i />
-      <i />
-      <i />
-      <i />
-    </span>
-  );
+export function Weave(): JSX.Element {
+  return <span class="weave" aria-hidden="true" />;
+}
+
+export function BusyDots(): JSX.Element {
+  return <span class="busy-dots" aria-hidden="true"><i /><i /><i /></span>;
 }
 
 export function Button(props: {
@@ -105,6 +102,7 @@ export function IconButton(props: {
       class={{ "icon-btn": true, marked: !!props.mark, on: !!props.on }}
       title={label()}
       aria-label={label()}
+      aria-pressed={props.on === undefined ? undefined : props.on ? "true" : "false"}
       onClick={() => props.onClick()}
     >
       <Icon name={props.icon} />
@@ -344,7 +342,6 @@ export function QrCode(props: { rows: string[]; label: string }): JSX.Element {
   );
 }
 
-/** The small square that says what a session is doing. */
 /** A text with every place `needle` stands in it marked. */
 export function Marked(props: { text: string; needle: string }): JSX.Element {
   return (

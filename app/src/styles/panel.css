@@ -17,6 +17,14 @@
   background: var(--bar);
   flex: none;
 }
+.git-branches { padding: 6px 12px; }
+.panel-line .chip-branch { min-width: 0; flex: 0 1 auto; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.panel-line .chip-branch + .muted { flex: none; white-space: nowrap; }
+.commit-summary { display: grid; min-width: 0; gap: 4px; padding: 3px 0; }
+.commit-summary strong, .commit-summary small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commit-summary strong { font-size: 13px; }
+.commit-summary small { color: var(--muted); font-size: 12px; }
+.commit-summary code { color: var(--link); }
 .tabs {
   display: flex;
   flex: 1;
@@ -266,12 +274,18 @@
 .context-overview .muted, .context-caption { font-size: 12px; }
 .context-totals { display: grid; grid-template-columns: repeat(3, 1fr); margin-block: 12px; font-size: 12px; }
 .context-totals b { display: block; font: 600 19px/1.5 var(--mono); }
-.context-meter { height: 8px; background: var(--sky); margin-bottom: 12px; }
+.context-meter { height: 8px; background: var(--stone); margin-bottom: 12px; }
 .context-meter i { display: block; height: 100%; background: #4b8c74; }
 .context-link { width: 100%; padding: 8px 0 0; border: 0; border-top: 1px solid var(--soft); background: none; }
 .context-link .icon { margin-left: auto; }
 .context-sources { padding: 4px 14px; font-size: 14px; }
 .context-caption { padding-inline: 14px; }
+.context-group summary { cursor: pointer; list-style: none; }
+.context-group summary::-webkit-details-marker { display: none; }
+.context-group summary svg { margin-left: auto; width: 15px; }
+.context-group[open] summary svg { transform: rotate(90deg); }
+.context-pending { margin: 10px 14px; padding: 10px; background: var(--hl); font-size: 13px; }
+.context-scope[data-scope="internal"]::before { background: currentColor; }
 .context-scope::before { content: ""; width: 9px; height: 9px; background: var(--violet); }
 .context-scope[data-scope="project"]::before { background: var(--hl); }
 .context-scope[data-scope="agent"]::before { background: var(--green); }

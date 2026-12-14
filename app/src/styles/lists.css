@@ -231,7 +231,7 @@
 }
 .harness {
   padding-block: 10px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--soft);
 }
 .harness-actions {
   justify-content: space-between;

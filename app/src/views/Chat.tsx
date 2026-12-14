@@ -43,7 +43,7 @@ import { ItemView, StepsHead, TurnChanges } from "./items";
 import { createPage } from "./page";
 import { removeSession } from "./session";
 import { TurnRail } from "./TurnRail";
-import { Icon, IconButton, Menu, StateMark, Weave } from "./ui";
+import { Button, Icon, IconButton, Menu, StateMark, BusyDots, Weave } from "./ui";
 
 /** The button that shows and shuts the panel. The panel is about the pane
  *  the user is in, whichever pane's bar the button stands in: pressing it
@@ -123,7 +123,22 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
             </Show>
             <div class="chat-empty">
               <Weave />
-              <p>{hub.loaded ? t.chat.empty : t.link.connecting}</p>
+              <strong>Weft</strong>
+              <Show when={hub.loaded} fallback={<p>{t.link.connecting}</p>}>
+                <p>{hub.machines.length ? t.chat.empty : t.chat.firstSteps}</p>
+                <div class="start-actions">
+                  <Show when={hub.machines.length} fallback={
+                    <Button kind="primary" onClick={() => setDialog({ kind: "settings" })}>{t.side.settings}</Button>
+                  }>
+                    <Button kind="primary" onClick={() => {
+                      const project = hub.projects.find((item) => byId(hub.machines, item.machine_id)?.online) ?? hub.projects[0];
+                      setDialog(project ? { kind: "session", project } : { kind: "project", project: null });
+                    }}><Icon name="plus" />{hub.projects.length ? t.side.newSession : t.side.newProject}</Button>
+                    <Button onClick={() => setDialog({ kind: "search" })}><Icon name="search" />{t.search.open}</Button>
+                  </Show>
+                </div>
+                <Show when={narrow()}><Button onClick={() => setPane("list")}>{t.side.home}</Button></Show>
+              </Show>
             </div>
           </>
         }
@@ -336,6 +351,8 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
             </Show>
           </span>
         </div>
+        <IconButton icon="pin" label={props.session.pinned ? t.side.unpin : t.side.pin} on={props.session.pinned}
+          onClick={() => setSession(id, { pinned: !props.session.pinned })} />
         <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
         <IconButton icon="context" label={t.panel.context} on={panel() === "memory" && selected() === id}
           onClick={() => showPanel(panel() === "memory" && !narrow() ? null : "memory")} />
@@ -349,10 +366,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
           label={t.chat.more}
           items={[
             { label: t.chat.rename, onSelect: () => setRenaming(true) },
-            {
-              label: props.session.pinned ? t.side.unpin : t.side.pin,
-              onSelect: () => setSession(id, { pinned: !props.session.pinned }),
-            },
             {
               label: props.session.archived ? t.side.unarchive : t.side.archive,
               onSelect: () => setSession(id, { archived: !props.session.archived }),
@@ -373,8 +386,19 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
       <div class="chat-body">
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick} onPointerUp={onTap}>
           <div class="chat-column">
-            <Show when={view()?.loaded} fallback={<p class="hint">{t.chat.loading}</p>}>
-              <For each={page.shown()} fallback={<p class="hint">{t.chat.emptySession}</p>}>
+            <Show when={view()?.loaded} fallback={<div class="sync-placeholder" role="status"><BusyDots />{t.chat.waiting}</div>}>
+              <For each={page.shown()} fallback={
+                <section class="first-turn">
+                  <Weave />
+                  <h2>{t.chat.emptySession}</h2>
+                  <p>{t.chat.ready(bot()?.name ?? "", byId(hub.projects, props.session.project_id)?.name ?? "")}</p>
+                  <div class="start-actions">
+                    <button type="button" onClick={() => showPanel("tree")}><Icon name="folder" />{t.panel.tabs.tree}</button>
+                    <button type="button" onClick={() => showPanel("git")}><Icon name="branch" />{t.panel.tabs.git}</button>
+                    <button type="button" onClick={() => showPanel("memory")}><Icon name="context" />{t.panel.context}</button>
+                  </div>
+                </section>
+              }>
                 {(item) => (
                   <>
                     <Show when={leads(item.ord) && bot()}>
@@ -474,8 +498,8 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               <Switch>
                 <Match when={view()?.state === "running"}>
                   <p class="activity">
-                    <Weave busy />
-                    <span class="shimmer">{t.chat.running}</span>
+                    <BusyDots />
+                    {t.chat.running}
                   </p>
                 </Match>
                 <Match when={view()?.state === "needs_input"}>
