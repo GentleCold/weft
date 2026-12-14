@@ -21,7 +21,7 @@ pub struct Snapshot {
 
 #[derive(Serialize, Deserialize)]
 pub struct Archive {
-    snapshot: Snapshot,
+    pub snapshot: Snapshot,
     checksum: String,
 }
 

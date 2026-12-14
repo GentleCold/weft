@@ -197,7 +197,7 @@ weft-hub pair
 
 在各从机上运行 `weft-hub --data-dir <目录> standby`，每 30 秒拉取一次，验证后原子替换，保留前一份有变化的副本。`standby --once` 只同步一次，`replica-status` 查看最后成功同步时间。复制是异步的，最后一次同步后的变更可能丢失。各 daemon 的数据仍需单独备份。
 
-计划切换时先暂停修改，再同步一次。停旧主并禁止服务自动重启，只选一台从机，停下它的同步进程，核对状态后执行 `weft-hub --data-dir <目录> promote --primary-stopped`，再正常启动。身份不变，设备、daemon 和其他从机会自动重连。没有自动选主或隔离旧主的机制，网络分区时必须先确保旧主不能写入。旧主要重新作为从机加入，请用全新数据目录。撤销复制密钥需移除密钥文件并重启主机；如果文件泄漏，还要更换 Hub 令牌。
+计划切换时先暂停修改，再同步一次。停旧主并禁止服务自动重启，只选一台从机，停下它的同步进程，核对状态后执行 `weft-hub --data-dir <目录> promote --primary-stopped`，再正常启动。身份不变，设备、daemon 和其他从机会自动重连。没有自动选主或隔离旧主的机制，网络分区时必须先确保旧主不能写入。旧主要重新作为从机加入，请用全新数据目录。撤销复制密钥需移除密钥文件并重启主机；如果文件泄漏，还要更换 Hub 令牌。更换令牌前先停主机，之后重新生成复制凭据，用新目录初始化从机。旧副本无法读取时，只有在新副本通过验证后才隔离旧文件。
 
 ## 更新
 
@@ -271,7 +271,7 @@ App 比 Hub 旧到连不上时，进不了设置：Hub 会拒绝它，App 的第
 | `cannot learn which release is the newest`、`cannot download …` | 这台机器连不上 github.com，或者最新版本早于有 `update` 的版本 | 试 `curl -sI https://github.com`；只有走代理才通的话设置 `HTTPS_PROXY`；否则手动安装（第 2 步） |
 | `the release's … does not start on this machine` | 发布构建需要比这台机器更新的系统（glibc），什么都没有替换 | 从源码构建新版本（第 2 步） |
 
-设备丢了的话：执行 `weft-hub token --new`，重启 Hub，在每台 daemon 的机器上运行一次 `weftd --token <新令牌>`，每台设备重新配对；加过围栏的话还要更新规则（第 8 步）。
+设备丢了的话：先停 Hub，执行 `weft-hub token --new`，启动 Hub，在每台 daemon 的机器上运行一次 `weftd --token <新令牌>`，每台设备重新配对；加过围栏的话还要更新规则（第 8 步）。
 
 ## 如果你是 agent
 

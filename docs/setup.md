@@ -304,7 +304,10 @@ same; devices, daemons and the other standbys reconnect. There is no automatic
 election or fencing: never promote during a network partition without first
 disabling the old writer. Rejoin an old primary as a standby with a **fresh**
 data directory. To revoke a replication key, remove it and restart the primary;
-rotate the hub token too if the file was exposed.
+rotate the hub token too if the file was exposed. Stop the primary before
+rotating its token, then replace the replication credentials and initialize
+fresh standbys. An unreadable snapshot is set aside only after its replacement
+passes verification.
 
 ## Updating
 
@@ -414,7 +417,7 @@ relay is fenced.
 | `cannot learn which release is the newest`, `cannot download …` | no route to github.com from this machine, or the newest release is from before `update` existed | check `curl -sI https://github.com`; set `HTTPS_PROXY` if it works only through a proxy; otherwise install the release by hand (step 2) |
 | `the release's … does not start on this machine` | the release is built for a newer system (glibc) than this one; nothing was replaced | build the new version from source (step 2) |
 
-If a device is lost: `weft-hub token --new`, restart the hub, run
+If a device is lost: stop the hub, run `weft-hub token --new`, start the hub, run
 `weftd --token <new token>` once on every daemon's machine, pair every
 device again, and renew the fence if there is one (step 8).
 

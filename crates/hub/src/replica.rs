@@ -99,7 +99,7 @@ pub fn listen(
     let psk = relay::psk(&keys.secret);
     let router = Router::new()
         .route("/ws", any(upgrade))
-        .with_state(Arc::new((store, keys.secret)));
+        .with_state(Arc::new((store, keys)));
     let meeting = meeting.clone();
     tokio::spawn(async move {
         let local = ([127, 0, 0, 1], 0).into();
@@ -112,18 +112,24 @@ pub fn listen(
     Ok(())
 }
 
-async fn upgrade(ws: WebSocketUpgrade, State(source): State<Arc<(Store, String)>>) -> Response {
+async fn upgrade(
+    ws: WebSocketUpgrade,
+    State(source): State<Arc<(Store, Credentials)>>,
+) -> Response {
     ws.max_message_size(256)
         .on_upgrade(move |mut socket| async move {
             let Some(secret) = serve::hello(&mut socket).await else {
                 return;
             };
-            if !same(secret.as_str(), &source.1) {
+            if !same(secret.as_str(), &source.1.secret) {
                 return;
             }
-            let result =
-                tokio::task::spawn_blocking(move || serve::frame(&backup::archive(&source.0)?))
-                    .await;
+            let result = tokio::task::spawn_blocking(move || {
+                let archive = backup::archive(&source.0)?;
+                source.1.check(&archive.snapshot)?;
+                serve::frame(&archive)
+            })
+            .await;
             if let Ok(Ok(frame)) = result {
                 let _ = socket.send(frame).await;
             }
@@ -168,7 +174,13 @@ fn accept(directory: &Path, keys: &Credentials, text: &str) -> anyhow::Result<()
     let next = backup::read(staged.path())?;
     keys.check(&next)?;
     let previous = if current.try_exists()? {
-        Some(backup::read(&current)?)
+        match backup::read(&current) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                tracing::warn!(%error, "unreadable snapshot; verifying a replacement");
+                None
+            }
+        }
     } else {
         None
     };
@@ -179,13 +191,21 @@ fn accept(directory: &Path, keys: &Credentials, text: &str) -> anyhow::Result<()
             "older snapshot refused; check primary clock"
         );
     }
-    if previous.is_none_or(|older| older.records != next.records) {
+    if previous
+        .as_ref()
+        .is_none_or(|older| older.records != next.records)
+    {
         backup::restore(directory, staged.path(), true)?;
         if current.exists() {
             let mut preserved = NamedTempFile::new_in(directory)?;
             std::io::copy(&mut File::open(&current)?, &mut preserved)?;
             preserved.as_file().sync_all()?;
-            preserved.persist(directory.join(PREVIOUS))?;
+            let name = if previous.is_some() {
+                PREVIOUS
+            } else {
+                "standby-invalid.json"
+            };
+            preserved.persist(directory.join(name))?;
         }
         tracing::info!(
             records = next.records.len(),
