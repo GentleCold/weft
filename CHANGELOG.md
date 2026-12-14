@@ -3,6 +3,19 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.5 - 2026-12-14
+
+### Features
+
+- **release**: Ship an unsigned arm64 IPA for iPhone and iPad
+
+### Fixes
+
+- **app**: Offer updates when the hub refuses an older app
+- **core**: Prefer Weft routes and read models through an online machine
+- **release**: Pass the archived app to lipo before the architecture list
+- **release**: Align the iOS bundle version with the release tag
+
 ## 0.1.4 - 2026-12-14
 
 ### Features
