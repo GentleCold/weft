@@ -5919,6 +5919,7 @@ dependencies = [
  "dirs",
  "flate2",
  "futures-util",
+ "minisign-verify",
  "reqwest",
  "rusqlite",
  "rustls",

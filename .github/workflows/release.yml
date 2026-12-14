@@ -122,16 +122,31 @@ jobs:
             tar czf "$name.tar.gz" "$name"
             echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - name: Sign server archive
+        working-directory: app
+        run: npx tauri signer sign --app-version "${{ inputs.version }}" "../${{ steps.package.outputs.file }}"
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
       - name: Upload
         if: ${{ !inputs.dry_run }}
         shell: bash
-        run: gh release upload "$TAG" "${{ steps.package.outputs.file }}"
+        run: gh release upload "$TAG" "${{ steps.package.outputs.file }}" "${{ steps.package.outputs.file }}.sig"
       - name: Keep with the run
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v7
         with:
           name: server-${{ matrix.target }}
-          path: ${{ steps.package.outputs.file }}
+          path: |
+            ${{ steps.package.outputs.file }}
+            ${{ steps.package.outputs.file }}.sig
           retention-days: 3
 
   desktop:
