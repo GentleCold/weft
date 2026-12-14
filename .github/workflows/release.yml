@@ -232,15 +232,17 @@ jobs:
           npm ci
           command -v xcodegen || brew install xcodegen
           command -v pod || brew install cocoapods
-          npx tauri ios init --ci --skip-targets-install
+          config=$(jq -cn --arg version "${TAG#v}" '{version: $version}')
+          npx tauri ios init --ci --skip-targets-install --config "$config"
           npx tauri icon ../docs/design/icon.json
-          npx tauri ios build --ci --target aarch64 --no-sign --archive-only
+          npx tauri ios build --ci --target aarch64 --no-sign --archive-only --config "$config"
       - name: Package and verify the unsigned IPA
         run: |
           bundle=$(find app/src-tauri/gen/apple/build -type d -path '*.xcarchive/Products/Applications/*.app' -print -quit)
           test -n "$bundle"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")
           lipo "$bundle/$executable" -verify_arch arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Info.plist")" = "${TAG#v}"
           /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$bundle/Info.plist"
           mkdir Payload
           ditto "$bundle" "Payload/$(basename "$bundle")"
