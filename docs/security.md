@@ -46,9 +46,10 @@ that have not shown the key and drops the oldest for a newer one, so a
 flood does not lock you out of a relay that still answers. A relay on a
 `workers.dev` address cannot be fenced: the rule belongs to a domain.
 
-There is one token for everything, and no way to take it back from one
-device. If a device is lost, run `weft-hub token --new` and restart the
-hub: whatever holds the old token is shut out. Then join every daemon again
+Each hub has its own token shared by its devices and machines. If a device
+is lost, stop each affected primary, run `weft-hub token --new` there and
+replace any standby credentials before restarting. The old token can no
+longer connect. Then join every daemon again
 (`weftd --token <new token>`) and pair every device again.
 
 On a machine other people log into, the local ports are open to them, and

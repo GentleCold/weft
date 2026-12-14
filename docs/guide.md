@@ -55,6 +55,8 @@ Weft branch. Stop running sessions before deleting them.
   the draft instead. After a failed turn the queue waits for you.
 - **Delivery.** The daemon commits a prompt or queue change before confirming
   it. A refused message stays on this device to retry, copy or withdraw.
+  If the app closes during delivery and the machine still has no record
+  when you reopen it, check the message and retry it manually.
   A delayed insertion never interrupts a different turn. Retrying it after
   that turn has ended sends it as an ordinary message.
 - **A machine out of reach.** A message can be sent all the same. It waits

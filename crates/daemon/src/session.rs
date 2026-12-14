@@ -354,16 +354,30 @@ impl Session {
                 origin,
             } => {
                 if self.meta.draft != text || self.meta.draft_files != attachments {
-                    self.meta.draft_files = attachments.clone();
-                    self.meta.draft = text.clone();
-                    self.save_meta();
-                    self.send(DaemonToClient::Draft {
-                        session_id: self.id.clone(),
-                        text,
-                        attachments,
-                        origin,
-                    });
+                    let mut next = self.meta.clone();
+                    next.draft_files = attachments.clone();
+                    next.draft = text.clone();
+                    if let Err(text) = self
+                        .shared
+                        .store
+                        .commit(&self.id, &next, Change::Meta)
+                        .await
+                    {
+                        self.send(DaemonToClient::Error {
+                            session_id: Some(self.id.clone()),
+                            text,
+                            key: None,
+                        });
+                        return;
+                    }
+                    self.meta = next;
                 }
+                self.send(DaemonToClient::Draft {
+                    session_id: self.id.clone(),
+                    text,
+                    attachments,
+                    origin,
+                });
             }
             Cmd::Side { text } => self.ask_side(text),
             Cmd::DismissSide => {

@@ -418,6 +418,7 @@ export const t = {
     switchHub: "切换 Hub",
     waitDraft: "还有草稿或附件未同步，请等机器连上并完成上传后再切换。",
     saveFailed: "无法保存配对，请检查设备存储空间。",
+    clearFailed: "设备缓存清理失败，尚未解除配对。请检查设备存储后重试。",
     pendingMessages: "此 Hub 还有待发消息。请先重试、复制或撤回，再解除配对。",
     unpairConfirm: "这台设备会忘掉这个 Hub，之后要重新配对。",
     online: "在线",

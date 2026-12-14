@@ -13,7 +13,7 @@ import { createRequests, type Requests } from "../lib/requests";
 import type { Meeting } from "../lib/tunnel";
 import { t } from "../strings";
 import { orderedFiles } from "./attachments";
-import { hold, outgoingOf, refused, release, retryOutgoing, type Outgoing } from "./outbox";
+import { hold, markPosted, outgoingOf, refused, release, type Outgoing } from "./outbox";
 import type {
   Attachment,
   ClientToDaemon,
@@ -131,6 +131,8 @@ interface Track {
   /** The draft typed here that the daemon does not have yet, if any. */
   unsentDraft: string | null;
   blocked?: boolean;
+  closing?: boolean;
+  draftOrigin?: string;
   draftTimer?: number;
   /** Settles once what the device kept of the session is in the view. */
   restored: Promise<void>;
@@ -146,6 +148,7 @@ const KEEP_DELAY = 1000;
 const DRAFT_DELAY = 400;
 /** Names this device in draft updates, so it knows the echo of its own typing. */
 const DEVICE = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+let draftSequence = 0;
 
 const daemons = new Map<string, Daemon>();
 const tracks = new Map<string, Track>();
@@ -186,6 +189,7 @@ export function watch(sessionId: string, target: Target, blocked: boolean): void
   const held = track(sessionId);
   held.machineId = target.machineId;
   held.blocked = blocked;
+  held.closing = false;
   if (!daemons.has(target.machineId)) return void daemonAt(target);
   open(sessionId);
   arrived();
@@ -257,9 +261,15 @@ function expected<K extends Reply["kind"]>(reply: Reply, expect: K): Extract<Rep
 
 export function unwatch(sessionId: string): void {
   const held = tracks.get(sessionId);
-  // A session with a message on its way is watched until the message arrived.
-  if (!held?.machineId || outgoingOf(sessionId).length > 0) return;
+  if (!held?.machineId) return;
+  held.closing = true;
   sendDraft(sessionId, held);
+  closeIfDone(sessionId, held);
+}
+
+function closeIfDone(sessionId: string, held: Track): void {
+  if (!held.closing || !held.machineId || held.unsentDraft !== null) return;
+  if (outgoingOf(sessionId).some((entry) => !entry.failed)) return;
   send(sessionId, { type: "close", session_id: sessionId });
   held.machineId = undefined;
 }
@@ -270,6 +280,7 @@ export function setDraft(sessionId: string, text: string): void {
   const held = track(sessionId);
   showDraft(sessionId, text, text ? undefined : []);
   held.unsentDraft = text;
+  held.draftOrigin = undefined;
   window.clearTimeout(held.draftTimer);
   // An emptied box means the text was sent or dropped: say so right away.
   if (text) held.draftTimer = window.setTimeout(() => sendDraft(sessionId, held), DRAFT_DELAY);
@@ -294,7 +305,8 @@ export function prompt(sessionId: string, text: string, attachments: Attachment[
     showError(sessionId, t.chat.storageFull);
     return false;
   }
-  if (!post(entry) && insert) {
+  const sent = online && post(entry);
+  if (insert && !sent) {
     release(entry.key);
     showError(sessionId, t.chat.stopOffline);
     return false;
@@ -309,7 +321,7 @@ export function withdraw(key: string): void {
 
 export function resend(sessionId: string, key: string): void {
   if (tracks.get(sessionId)?.blocked) return;
-  const entry = retryOutgoing(key);
+  const entry = markPosted(key);
   showError(sessionId, entry ? "" : t.chat.storageFull);
   if (entry) post(entry);
 }
@@ -463,13 +475,14 @@ function sendDraft(sessionId: string, held: Track): void {
   const text = held.unsentDraft;
   if (text === null) return;
   const attachments = orderedFiles(sessionId, text, content.views[sessionId]?.draftFiles ?? []);
-  if (attachments && send(sessionId, { type: "draft", session_id: sessionId, text, attachments, origin: DEVICE })) {
-    held.unsentDraft = null;
+  const origin = `${DEVICE}:${++draftSequence}`;
+  if (attachments && send(sessionId, { type: "draft", session_id: sessionId, text, attachments, origin })) {
+    held.draftOrigin = origin;
   }
 }
 
 export function draftsSynced(): boolean {
-  return !Array.from(tracks.values()).some((held) => !!held.unsentDraft);
+  return !Array.from(tracks.values()).some((held) => held.unsentDraft !== null);
 }
 
 export function resumeDraft(sessionId: string): void {
@@ -584,16 +597,26 @@ function receive(message: DaemonToClient): void {
       setSide(sessionId, message.side);
       // What was sent and is not here did not arrive: it goes again.
       if (!held.blocked) {
-        for (const outgoing of outgoingOf(sessionId)) if (!outgoing.failed) post(outgoing);
+        for (const outgoing of outgoingOf(sessionId)) {
+          if (outgoing.failed) continue;
+          const entry = markPosted(outgoing.key);
+          if (entry) post(entry);
+          else showError(sessionId, t.chat.storageFull);
+        }
       }
       break;
     case "side":
       setSide(sessionId, message.side);
       break;
     case "draft":
-      if (message.origin === DEVICE) break;
-      window.clearTimeout(held.draftTimer);
-      held.unsentDraft = null;
+      if (message.origin.startsWith(`${DEVICE}:`)) {
+        if (message.origin === held.draftOrigin) {
+          held.unsentDraft = null;
+          held.draftOrigin = undefined;
+        }
+        break;
+      }
+      if (held.unsentDraft !== null) break;
       showDraft(sessionId, message.text, message.attachments);
       break;
     case "queue":
@@ -604,10 +627,11 @@ function receive(message: DaemonToClient): void {
       break;
     case "error": {
       showError(sessionId, message.text);
-      if (message.key) refused(message.key, message.text);
+      if (message.key) refused(message.key);
       break;
     }
   }
+  if (held.closing) closeIfDone(sessionId, held);
 }
 
 /** Records what the daemon says the session is doing. It only says so once

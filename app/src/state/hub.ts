@@ -154,8 +154,13 @@ export async function unpair(): Promise<void> {
   closeViews();
   setZoomed(null);
   clearFiles();
-  await clearCache();
-  forgetHub();
+  try {
+    await clearCache();
+    forgetHub();
+  } catch (error) {
+    resume();
+    throw error;
+  }
 }
 
 /** Connects to the hub this device was paired with earlier, if any, and

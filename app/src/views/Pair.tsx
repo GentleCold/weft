@@ -3,7 +3,7 @@
 // the hub refuses is here too, and an app that is too old for the hub finds
 // its update here: it reaches the settings no more.
 
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { join, readCode } from "../lib/pairing";
@@ -44,6 +44,8 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
   const [joining, setJoining] = createSignal(false);
   const [scanning, setScanning] = createSignal(false);
 
+  let closed = false;
+  onCleanup(() => { closed = true; });
   const use = async (text: string) => {
     if (joining()) return;
     if (!draftsSynced()) return setProblem(t.settings.waitDraft);
@@ -52,7 +54,9 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
     setProblem("");
     setJoining(true);
     const joined = await join(read);
+    if (closed) return;
     setJoining(false);
+    if (!draftsSynced()) return setProblem(t.settings.waitDraft);
     if ("token" in joined) {
       try {
         return addHub({ relay: read.relay, token: joined.token }, label());

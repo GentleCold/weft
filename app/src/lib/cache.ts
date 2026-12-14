@@ -138,12 +138,8 @@ export async function pruneSessions(keep: (sessionId: string) => boolean): Promi
 
 /** Forgets everything: the device leaves its hub. */
 export async function clearCache(): Promise<void> {
-  try {
-    const db = await database();
-    const transaction = db.transaction([LISTS, SESSIONS, ITEMS], "readwrite");
-    for (const name of [LISTS, SESSIONS, ITEMS]) transaction.objectStore(name).clear();
-    await finished(transaction);
-  } catch {
-    // Nothing was kept.
-  }
+  const db = await database();
+  const transaction = db.transaction([LISTS, SESSIONS, ITEMS], "readwrite");
+  for (const name of [LISTS, SESSIONS, ITEMS]) transaction.objectStore(name).clear();
+  await finished(transaction);
 }

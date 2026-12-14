@@ -325,7 +325,7 @@ export function Composer(props: {
         <ul class="queue">
           <For each={outgoing()} keyed={(sent) => sent.key}>
             {(sent) => (
-              <li title={sent().failed || t.chat.outgoingHint}>
+              <li title={sent().failed ? t.chat.failed : t.chat.outgoingHint}>
                 <span class={sent().failed ? "problem" : "muted"}>{sent().failed ? t.chat.failed : t.chat.outgoing}</span>
                 <span class="queue-text">{preview(sent())}</span>
                 <Show when={sent().failed}>

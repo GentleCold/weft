@@ -406,7 +406,12 @@ function HubSection(): JSX.Element {
   const leave = async () => {
     if (!draftsSynced()) return setProblem(t.settings.waitDraft);
     if (outbox.list.length) return setProblem(t.settings.pendingMessages);
-    if (await confirm(t.settings.unpairConfirm, t.settings.unpair)) await unpair();
+    if (!await confirm(t.settings.unpairConfirm, t.settings.unpair)) return;
+    try {
+      await unpair();
+    } catch {
+      setProblem(t.settings.clearFailed);
+    }
   };
   // The code that lets one more device in, shown until it runs out.
   const [invite, setInvite] = createSignal<{ code: string; qr: string[]; seconds: number } | null>(null);
