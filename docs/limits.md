@@ -44,15 +44,13 @@ What does not work yet, and what has not been tested.
 - Model requests that leave through another machine: a request is at most
   32 MiB, only plain HTTP requests pass (no WebSocket), and a turn fails
   when the other machine is offline; it is not kept for later. The hub
-  still reads the model list itself. On one machine with a relay beside
+  tries the model list directly before asking an online daemon. On one machine with a relay beside
   it, a small request took 1.1 ms longer through the other daemon (median
   of 30, 1.7 ms against 0.6 ms) and 20 MB went there and back in 0.27 s;
-  through a deployed relay it has not been measured. A turn of Claude Code
-  was run this way; Codex and Antigravity were not.
-- Antigravity (ACP) has no questions, no side questions, no forks and no
-  going back, no thinking effort to set, and is not told how to hand over
-  files. It reports the length of the conversation, not cached or written
-  tokens.
+  through a deployed relay it has not been measured. Claude Code, Codex and Antigravity
+  were exercised with a local test provider, not live account logins.
+- Antigravity depends on the installed ACP implementation for session
+  forks and side questions. It has no rewind or effort control here.
 - The share of cached tokens is what the provider reports; one that reports
   none shows none.
 - A session cannot be forked in the middle of a turn, or while its machine
@@ -65,25 +63,21 @@ What does not work yet, and what has not been tested.
 - Only a phone scans a QR code, with its back camera; a desktop takes the
   code as text.
 - A phone shows one pane.
-- Going back to before a message returns its text to the message box, not
-  its attachments.
-- Deleting a session while its machine's daemon is not running leaves the
-  session's worktree on disk.
+- Rewind requires an empty draft. It restores the text and attachments.
+- Offline machines reconcile permanent deletions on reconnect. A shared
+  or dirty worktree, or a branch with unmerged commits, is not discarded.
 - A file larger than 20 MiB is not transferred, to the client or from it.
 - The search of messages covers what you and the agents wrote, not what
   tools printed, and only the machines that are online. It names the 100
   newest messages, the search of code 200 lines.
-- The CLI's own sessions are listed for the project's directory as the
-  CLI names it, the 100 newest; Antigravity's are not read. A session
-  opened from one shows the text of the messages, not the pictures sent
-  with them, and what a sub-agent did only as the call that started it.
-  What is said in the terminal after it was opened reaches the agent but
-  not the session's list: delete the session and open the conversation
-  again to read it anew.
-  Whether the CLI can go on from a conversation begun under another
-  provider is up to that provider.
-- What a sub-agent does is shown for Claude Code. A sub-agent of Codex or
-  Antigravity shows as the one call that started it.
+- CLI history crosses directories on one machine. An import is not a live
+  mirror of the terminal. Images, tool output and nested turns may be
+  missing, and resuming a conversation depends on CLI and provider support.
+- Nested activity appears when the adapter receives a parent call or a
+  thread it can associate with one. Other calls show as single steps.
+- The Git browser shows up to 500 commits and previews text blobs up to
+  2 MB. Symbol lookup searches names and declaration patterns, not types
+  or lexical scope. Repository results cover up to 200 matching lines.
 - The memory tab lists the files a CLI reads by where they are kept, not
   by asking the CLI which of them it loaded. Antigravity's are listed by
   the names it is known to look for.
@@ -104,11 +98,11 @@ What does not work yet, and what has not been tested.
 - The Android app keeps no connection once the system freezes it, so on a
   phone the push address is what tells you about a session. Only ntfy's
   format is supported.
-- A notification on Windows and macOS does not open its session when
-  clicked, and stays after the session was read on another device.
-- The hub and the daemon have only been run on Linux so far. Their macOS
-  and Windows builds, and the daemon's handling of the CLIs there, are
-  untested.
+- Opening a session from a notification requires a system action with
+  the session identifier. Cold starts, the Windows notification center
+  and external ntfy notifications may not supply it.
+- The hub and daemon have run on Linux and macOS. Windows runtime
+  behavior, including CLI integration, still needs verification.
 - The macOS app is not notarized and the Windows installer is not signed
   (see the [downloads](setup.md#downloads)). There is no build for Intel
   Macs.

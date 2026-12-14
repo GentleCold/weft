@@ -257,7 +257,40 @@ room, before it reaches the relay.
 - The free plan allows five custom rules; this is one of them. A relay on a
   `workers.dev` address cannot have one.
 
+## Back up or move the hub
+
+In Settings, open Connection and updates and choose **Back up hub**, or
+run `weft-hub backup` with the running hub's data directory. It writes a
+checksummed snapshot under `backups/` there. Protect it like a password:
+it contains the token, provider key, bot environments and push settings in
+plain text. It includes machines, projects, bots, session metadata and pins,
+not outstanding pairing codes, messages, uploaded files, Git trees or CLI
+logins. Back up each daemon and its working files separately.
+
+1. Finish active turns and pause edits. Make a fresh backup. Transfer it
+   privately to a machine running the same Weft version.
+2. Run `weft-hub verify <backup>` there. Verification checks for corruption,
+   not authorship: restore only a file you trust.
+3. Stop the old hub. Run `weft-hub --data-dir <new-dir> restore <backup>`.
+   It refuses to overwrite a database. Start `weft-hub --data-dir <new-dir>`
+   with no new relay or token. Daemons and paired devices reconnect.
+4. Check the machine list and open a conversation. Never run both hubs
+   together. To roll back, stop the new one before starting the old one.
+
+A restore starts a new deletion history. Sessions newer than the snapshot
+are not listed, but their absence alone does not erase daemon data. An old
+snapshot cannot bring back messages already deleted on a daemon.
+
 ## Updating
+
+**0.1.6 uses protocol 5, incompatible with 0.1.5.** Finish running turns,
+back up each data directory and upgrade every app, daemon and hub together.
+Keep the old binaries and matching data copies for rollback. Older hubs
+without a backup command should be stopped before copying their data.
+
+From 0.1.6, connection settings can install signed server updates. Upgrade
+idle machines before the hub. Agent CLI updates are separate: check manually
+or opt into a daily check and update for each supported CLI on a machine.
 
 When a device connects, the hub asks GitHub which release is the newest, at
 most once a day, and tells the apps. If the app, the hub or a machine is
