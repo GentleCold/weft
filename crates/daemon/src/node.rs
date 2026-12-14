@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
-use weft_proto::{
-    Attachment, Bot, DaemonToClient, Exit, Item, MachineQuery, Provider, Query, Reply, SessionSpec,
-};
+use weft_proto::{Attachment, Bot, Exit, Item, MachineQuery, Provider, Query, Reply, SessionSpec};
 
 use crate::agent;
 use crate::search::{self, Needle};
@@ -239,7 +237,7 @@ impl Node {
         id: &str,
         term_id: &str,
         start: Option<(u16, u16)>,
-    ) -> Result<Arc<Terminal>, DaemonToClient> {
+    ) -> Result<Arc<Terminal>, Option<String>> {
         // A session this machine does not know has no directory; a terminal
         // of it that runs is still found.
         let launch = session::launch(&self.config.borrow(), id);
