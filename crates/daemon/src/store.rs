@@ -54,6 +54,12 @@ pub struct Meta {
 /// without an entry cannot be gone back to.
 pub type Points = BTreeMap<u64, Option<Origin>>;
 
+pub enum Change {
+    Meta,
+    Start(Box<Item>, Option<Option<Origin>>),
+    Cut(u64),
+}
+
 enum Write {
     Item {
         session: String,
@@ -65,15 +71,11 @@ enum Write {
         session: String,
         meta: Meta,
     },
-    Point {
+    Commit {
         session: String,
-        ord: u64,
-        point: Option<Origin>,
-    },
-    Cut {
-        session: String,
-        len: u64,
         meta: Meta,
+        change: Change,
+        done: oneshot::Sender<Result<(), String>>,
     },
     Delete {
         session: String,
@@ -168,23 +170,17 @@ impl Store {
         });
     }
 
-    /// Records where the CLI's conversation stood before the user's
-    /// message at `ord`, which is stored already.
-    pub fn put_point(&self, session: &str, ord: u64, point: &Option<Origin>) {
-        let _ = self.writes.send(Write::Point {
+    pub async fn commit(&self, session: &str, meta: &Meta, change: Change) -> Result<(), String> {
+        let (done, result) = oneshot::channel();
+        let _ = self.writes.send(Write::Commit {
             session: session.to_string(),
-            ord,
-            point: point.clone(),
-        });
-    }
-
-    /// Drops the items of a session from position `len` on.
-    pub fn cut(&self, session: &str, len: u64, meta: &Meta) {
-        let _ = self.writes.send(Write::Cut {
-            session: session.to_string(),
-            len,
             meta: meta.clone(),
+            change,
+            done,
         });
+        result
+            .await
+            .map_err(|_| "session storage stopped".to_string())?
     }
 
     pub async fn delete(&self, session: &str) -> Result<(), String> {
@@ -410,19 +406,29 @@ fn write_loop(conn: Arc<Mutex<Connection>>, queue: mpsc::Receiver<Write>, upload
                             [&cli_session],
                         )?;
                     }
-                    Write::Point {
+                    Write::Commit {
                         session,
-                        ord,
-                        point,
+                        meta,
+                        change,
+                        done,
                     } => {
-                        put_point(&tx, &session, ord, &point)?;
-                    }
-                    Write::Cut { session, len, meta } => {
+                        waiting.push(done);
                         put_meta(&tx, &session, &meta)?;
-                        tx.execute(
-                            "DELETE FROM items WHERE session = ?1 AND ord >= ?2",
-                            params![session, len as i64],
-                        )?;
+                        match change {
+                            Change::Meta => (),
+                            Change::Start(item, point) => {
+                                put_item(&tx, &session, &item)?;
+                                if let Some(point) = point {
+                                    put_point(&tx, &session, item.ord, &point)?;
+                                }
+                            }
+                            Change::Cut(len) => {
+                                tx.execute(
+                                    "DELETE FROM items WHERE session = ?1 AND ord >= ?2",
+                                    params![session, len as i64],
+                                )?;
+                            }
+                        }
                     }
                     Write::Delete { session, done } => {
                         waiting.push(done);

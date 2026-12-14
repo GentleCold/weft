@@ -22,7 +22,7 @@ use weft_proto::{
 };
 
 use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin};
-use crate::store::{Meta, Points, Store};
+use crate::store::{Change, Meta, Points, Store};
 use crate::via;
 use crate::workspace;
 
@@ -243,13 +243,13 @@ impl Session {
                         agent.task.abort();
                         let _ = agent.task.await;
                     }
-                    self.turn_end(None);
+                    self.turn_end(None).await;
                 }
                 cmd = cmds.recv() => match cmd {
-                    Some(cmd) => self.command(cmd),
+                    Some(cmd) => self.command(cmd).await,
                     None => break,
                 },
-                Some(event) = next_event(&mut self.agent) => self.agent_event(event),
+                Some(event) = next_event(&mut self.agent) => self.agent_event(event).await,
                 Some((question, answer)) = side_answers.recv() => self.side_answered(&question, answer),
                 changed = config.changed() => {
                     if changed.is_err() || !self.exists() {
@@ -272,7 +272,7 @@ impl Session {
         self.flush();
     }
 
-    fn command(&mut self, cmd: Cmd) {
+    async fn command(&mut self, cmd: Cmd) {
         self.last_active = Instant::now();
         match cmd {
             Cmd::Open { after, reply } => {
@@ -302,7 +302,7 @@ impl Session {
                 interrupt_turn,
                 reply,
             } => {
-                let _ = reply.send(self.prompt(text, attachments, key, interrupt_turn));
+                let _ = reply.send(self.prompt(text, attachments, key, interrupt_turn).await);
             }
             Cmd::Interrupt { turn, next } => self.interrupt(turn.as_deref(), next),
             Cmd::Permission { item_id, option_id } => {
@@ -312,7 +312,11 @@ impl Session {
                 self.tell_agent(AgentCmd::Answer { item_id, answers });
             }
             Cmd::Unqueue { id } => {
-                self.take_queued(&id);
+                let mut next = self.meta.clone();
+                next.queue.retain(|entry| entry.id != id);
+                if next.queue.len() != self.meta.queue.len() {
+                    self.update_queue(next).await;
+                }
             }
             Cmd::EditQueued {
                 previous,
@@ -320,14 +324,14 @@ impl Session {
                 attachments,
                 reply,
             } => {
-                let target = self.meta.queue.iter_mut().find(|entry| **entry == previous);
+                let mut next = self.meta.clone();
+                let target = next.queue.iter_mut().find(|entry| **entry == previous);
                 let saved = if let Some(entry) =
                     target.filter(|_| !text.trim().is_empty() || !attachments.is_empty())
                 {
                     entry.text = text;
                     entry.attachments = attachments;
-                    self.queue_changed();
-                    true
+                    self.update_queue(next).await
                 } else {
                     false
                 };
@@ -336,10 +340,11 @@ impl Session {
             Cmd::SendNext { id } => {
                 if let Some(at) = self.meta.queue.iter().position(|entry| entry.id == id) {
                     if !self.in_turn() {
-                        self.start_queued(at);
+                        self.start_queued(at).await;
                     } else if at > 0 {
-                        self.meta.queue[..=at].rotate_right(1);
-                        self.queue_changed();
+                        let mut next = self.meta.clone();
+                        next.queue[..=at].rotate_right(1);
+                        self.update_queue(next).await;
                     }
                 }
             }
@@ -371,7 +376,7 @@ impl Session {
                 let _ = reply.send(self.excerpt());
             }
             Cmd::Rewind { item_id, reply } => {
-                let _ = reply.send(self.rewind(&item_id));
+                let _ = reply.send(self.rewind(&item_id).await);
             }
         }
     }
@@ -395,7 +400,7 @@ impl Session {
     /// Goes back to before the user's message `item_id`: drops it and what
     /// follows, hands its text back to an empty message box, and has the
     /// next turn start from the CLI's conversation as it stood then.
-    fn rewind(&mut self, item_id: &str) -> Result<(), String> {
+    async fn rewind(&mut self, item_id: &str) -> Result<(), String> {
         if self.in_turn() {
             return Err("the session is in the middle of a turn".to_string());
         }
@@ -424,29 +429,34 @@ impl Session {
             return Err("this message is from before Weft could go back to one".to_string());
         };
         self.flush();
-        self.agent = None;
-        match (self.meta.cli_session.clone(), point) {
+        let mut next = self.meta.clone();
+        match (next.cli_session.clone(), point) {
             // The conversation itself goes back: its next turn leaves out
             // what came after the point. A copy keeps the names of what it
             // copied, so the point is one of this conversation too.
             (Some(session), Some(Origin { at, .. })) => {
-                self.meta.mark = at.clone();
-                self.meta.origin = Some(Origin { session, at });
+                next.mark = at.clone();
+                next.origin = Some(Origin { session, at });
             }
             // Back to the empty conversation, or a fork that has not had a
             // turn of its own.
             (_, point) => {
-                self.meta.cli_session = None;
-                self.meta.mark = None;
-                self.meta.origin = point;
+                next.cli_session = None;
+                next.mark = None;
+                next.origin = point;
             }
         }
+        next.draft_files = attachments.clone();
+        next.draft = text.clone();
+        self.shared
+            .store
+            .commit(&self.id, &next, Change::Cut(at as u64))
+            .await?;
+        self.meta = next;
+        self.agent = None;
         self.items.truncate(at);
         self.index.retain(|_, held| *held < at);
         self.points.retain(|ord, _| *ord < at as u64);
-        self.meta.draft_files = attachments.clone();
-        self.meta.draft = text.clone();
-        self.shared.store.cut(&self.id, at as u64, &self.meta);
         self.send(DaemonToClient::Cut {
             session_id: self.id.clone(),
             len: at as u64,
@@ -571,6 +581,16 @@ impl Session {
         }
     }
 
+    fn is_current_turn(&self, id: &str) -> bool {
+        self.in_turn()
+            && self
+                .items
+                .iter()
+                .rev()
+                .find(|item| item.parent.is_none() && matches!(item.body, ItemBody::User { .. }))
+                .is_some_and(|item| item.id == id)
+    }
+
     fn interrupt(&mut self, turn: Option<&str>, next: Option<String>) {
         if !self.in_turn()
             || next
@@ -579,14 +599,8 @@ impl Session {
         {
             return;
         }
-        if let Some(turn) = turn {
-            let current =
-                self.items.iter().rev().find(|item| {
-                    item.parent.is_none() && matches!(item.body, ItemBody::User { .. })
-                });
-            if current.is_none_or(|item| item.id != turn) {
-                return;
-            }
+        if turn.is_some_and(|id| !self.is_current_turn(id)) {
+            return;
         }
         self.insert = next;
         if self.stop_at.is_none() {
@@ -629,7 +643,7 @@ impl Session {
     /// Starts a turn, or queues the prompt when one is running. The message
     /// or the queued prompt has `key` as its id; a prompt the session
     /// already holds under its key arrived before and is not taken again.
-    fn prompt(
+    async fn prompt(
         &mut self,
         text: String,
         attachments: Vec<Attachment>,
@@ -642,32 +656,52 @@ impl Session {
         if key.as_ref().is_some_and(held) {
             return Ok(());
         }
+        if interrupt_turn
+            .as_ref()
+            .is_some_and(|turn| !self.is_current_turn(turn))
+        {
+            return Err("the turn to interrupt has ended; retry as a normal message".into());
+        }
         if !self.in_turn() {
-            return self.start_turn(text, attachments, key);
+            return self.start_turn(text, attachments, key).await;
         }
         let id = key.unwrap_or_else(weft_common::new_id);
-        self.meta.queue.push(Queued {
+        let mut next = self.meta.clone();
+        next.queue.push(Queued {
             id: id.clone(),
             text,
             attachments,
         });
-        self.queue_changed();
+        self.commit_queue(next).await?;
         if let Some(turn) = interrupt_turn {
             self.interrupt(Some(&turn), Some(id));
         }
         Ok(())
     }
 
-    /// Removes a prompt from the queue and returns it.
-    fn take_queued(&mut self, id: &str) -> Option<Queued> {
-        let at = self.meta.queue.iter().position(|queued| queued.id == id)?;
-        let queued = self.meta.queue.remove(at);
-        self.queue_changed();
-        Some(queued)
+    async fn update_queue(&mut self, next: Meta) -> bool {
+        if let Err(text) = self.commit_queue(next).await {
+            self.send(DaemonToClient::Error {
+                session_id: Some(self.id.clone()),
+                text,
+                key: None,
+            });
+            return false;
+        }
+        true
     }
 
-    fn queue_changed(&mut self) {
-        self.save_meta();
+    async fn commit_queue(&mut self, next: Meta) -> Result<(), String> {
+        self.shared
+            .store
+            .commit(&self.id, &next, Change::Meta)
+            .await?;
+        self.meta = next;
+        self.queue_changed();
+        Ok(())
+    }
+
+    fn queue_changed(&self) {
         self.send(DaemonToClient::Queue {
             session_id: self.id.clone(),
             queue: self.meta.queue.clone(),
@@ -676,23 +710,20 @@ impl Session {
 
     /// Starts a turn nobody is waiting on an answer for; a failure to start
     /// is shown in the session.
-    fn start_queued(&mut self, at: usize) {
+    async fn start_queued(&mut self, at: usize) {
         let queued = self.meta.queue[at].clone();
-        match self.start_turn(queued.text, queued.attachments, Some(queued.id)) {
-            Ok(()) => {
-                self.meta.queue.remove(at);
-                self.queue_changed();
-            }
-            Err(problem) => {
-                self.notice(NoticeLevel::Error, problem);
-                self.set_state(SessionState::Error);
-            }
+        if let Err(problem) = self
+            .start_turn(queued.text, queued.attachments, Some(queued.id))
+            .await
+        {
+            self.notice(NoticeLevel::Error, problem);
+            self.set_state(SessionState::Error);
         }
     }
 
     /// Starts a turn with a message of the user's, which has the id `id`
     /// when it was given one before: a queued prompt keeps its own.
-    fn start_turn(
+    async fn start_turn(
         &mut self,
         text: String,
         attachments: Vec<Attachment>,
@@ -720,26 +751,50 @@ impl Session {
                 launch,
             });
         }
-        if self.meta.title.is_empty() {
+        let mut next = self.meta.clone();
+        if next.title.is_empty() {
             // A message that is its attachments is named after the first.
             let said = match (text.trim(), attachments.first()) {
                 ("", Some(first)) => &first.name,
                 _ => &text,
             };
-            self.meta.title = title_from(said);
+            next.title = title_from(said);
         }
         let point = self.point();
-        self.upsert(
-            id.unwrap_or_else(|| format!("user-{}", self.meta.seq + 1)),
-            ItemBody::User {
+        next.seq += 1;
+        let item = Item {
+            id: id.unwrap_or_else(|| format!("user-{}", next.seq)),
+            seq: next.seq,
+            ord: self.items.len() as u64,
+            at: now_ms(),
+            parent: None,
+            body: ItemBody::User {
                 text: text.clone(),
                 attachments: attachments.clone(),
             },
-        );
+        };
+        next.queue.retain(|entry| entry.id != item.id);
+        let dequeued = next.queue.len() != self.meta.queue.len();
+        self.shared
+            .store
+            .commit(
+                &self.id,
+                &next,
+                Change::Start(Box::new(item.clone()), point.clone()),
+            )
+            .await?;
+        self.meta = next;
         if let Some(point) = point {
-            let ord = self.items.len() as u64 - 1;
-            self.shared.store.put_point(&self.id, ord, &point);
-            self.points.insert(ord, point);
+            self.points.insert(item.ord, point);
+        }
+        self.index.insert(item.id.clone(), self.items.len());
+        self.items.push(item.clone());
+        self.send(DaemonToClient::Upsert {
+            session_id: self.id.clone(),
+            item,
+        });
+        if dequeued {
+            self.queue_changed();
         }
         self.activity = Some(activity);
         self.tell_agent(AgentCmd::Prompt { text, attachments });
@@ -759,7 +814,7 @@ impl Session {
         launch(&config, &self.id)
     }
 
-    fn agent_event(&mut self, event: AgentEvent) {
+    async fn agent_event(&mut self, event: AgentEvent) {
         self.last_active = Instant::now();
         match event {
             AgentEvent::Model(model) => {
@@ -824,11 +879,12 @@ impl Session {
                 self.save_meta();
                 self.report();
             }
-            AgentEvent::TurnEnd { error } => self.turn_end(error),
+            AgentEvent::TurnEnd { error } => self.turn_end(error).await,
             AgentEvent::Exited { error } => {
                 self.agent = None;
                 if self.in_turn() {
-                    self.turn_end(Some(error.unwrap_or_else(|| "the CLI exited".to_string())));
+                    self.turn_end(Some(error.unwrap_or_else(|| "the CLI exited".to_string())))
+                        .await;
                 } else if let Some(error) = error {
                     tracing::warn!("agent of session {} stopped: {error}", self.id);
                 }
@@ -853,7 +909,7 @@ impl Session {
         }
     }
 
-    fn turn_end(&mut self, error: Option<String>) {
+    async fn turn_end(&mut self, error: Option<String>) {
         self.settle();
         self.activity = None;
         let interrupted = self.stop_at.take().is_some();
@@ -878,7 +934,7 @@ impl Session {
         self.save_meta();
         self.set_state(state);
         if let Some(at) = next {
-            self.start_queued(at);
+            self.start_queued(at).await;
         }
     }
 
