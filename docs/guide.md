@@ -23,7 +23,40 @@ removal includes those sessions, but never the original project directory.
 Only then can the last reference release a clean worktree and a merged
 Weft branch. Stop running sessions before deleting them.
 
+### Moving a project between machines
+
+Use the project settings to prepare a snapshot and choose a **new**
+directory on another machine on this hub. The app streams it between the two
+encrypted daemon connections. The hub receives only the new project record.
+Keep the app open until the copy finishes. The source directory and its
+sessions remain available on the original machine. Bots, logins, uploads,
+CLI history and other worktrees are not moved. Start a new session with a
+bot on the destination. Recycle the original project only after checking
+the copy. Select the project root or a session worktree. Pause writers
+first: file reads do not constitute a filesystem-wide point-in-time snapshot.
+
+Git roots include local branches, tags, HEAD and current files, not remotes,
+hooks, stashes, other checkouts or a separate staging area. Staged edits
+survive only as present in the working files. Git ignores untracked files
+matched by its exclude rules. Ordinary folders copy regular files, not nested
+repositories. Links, empty directories, dependency caches, `.weft`, `.env*`
+and common key files are omitted. This is not secret detection: other files
+and **the entire selected Git history** may contain secrets. Only transfer
+to a trusted machine. Reconfigure remotes and credentials there.
+
+Snapshots are limited to 8 GiB and 200,000 files. Provide free temporary
+space on both machines, including room to restore the destination. Keep the
+dialog open to retry a dropped connection within ten minutes of inactivity.
+Closing before verification cancels the transfer; after verification begins,
+the destination may finish even if the app disconnects. If registration was
+not confirmed, check the new folder before adding it manually.
+
 ## In a session
+
+Concurrent draft edits never silently overwrite a different saved revision.
+If two devices edit offline, choose which draft to keep when reconnecting.
+If withdrawal fails, the message stays visible. Retry before closing the app:
+the device may still hold the old outgoing message.
 
 - **The message box.** Enter starts a line, Shift+Enter or the send button
   sends. Heading marks stay in the source, not in the preview. Typing `/` on an empty line lists the commands of the agent, the

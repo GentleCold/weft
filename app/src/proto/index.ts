@@ -43,5 +43,6 @@ export type * from "./StepStatus";
 export type * from "./Terminal";
 export type * from "./ToolKind";
 export type * from "./ToolStatus";
+export type * from "./Transfer";
 export type * from "./Usage";
 export * from "./constants";

@@ -131,7 +131,8 @@ Update the docs first if one of these has to change.
 16. **An installation is one directory.** The binaries write in their data
     directory only (`data/` beside them, `weft_common::data_dir`), the
     Windows app in `data\` of its folder (`src-tauri/src/storage.rs`), and
-    the daemon besides in `.weft/worktrees/` of a repository. Nothing new
+    the daemon besides in `.weft/worktrees/` of a repository and, on an
+    explicit transfer, a new project directory staged beside it. Nothing new
     goes into the user's home or the system's cache directories except
     explicitly managed user skills in `.agents/skills` and `skills-disabled`,
     their CLI links and the CLIs' own login and update operations.

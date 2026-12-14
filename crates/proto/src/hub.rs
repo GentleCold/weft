@@ -35,6 +35,9 @@ pub enum ClientToHub {
         request_id: String,
     },
     SaveProject {
+        #[serde(default)]
+        #[ts(optional)]
+        request_id: Option<String>,
         project: ProjectInput,
     },
     OrderProjects {
@@ -160,6 +163,10 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    ProjectSaved {
+        request_id: String,
+        error: Option<String>,
+    },
     HubBackup {
         request_id: String,
         path: Option<String>,

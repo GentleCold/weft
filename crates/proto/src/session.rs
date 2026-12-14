@@ -94,12 +94,46 @@ pub enum Query {
     ModelDefault,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum Transfer {
+    Prepare {
+        path: String,
+    },
+    Receive {
+        path: String,
+        #[ts(type = "number")]
+        bytes: u64,
+        digest: String,
+    },
+    Read {
+        id: String,
+        #[ts(type = "number")]
+        offset: u64,
+    },
+    Write {
+        id: String,
+        #[ts(type = "number")]
+        offset: u64,
+        data: String,
+    },
+    Finish {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+}
+
 /// Something a client asks of a machine that is about no session. A path
 /// may begin with `~`, the home directory, which is also what a relative
 /// path is taken from.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
+    ProjectTransfer {
+        action: Transfer,
+    },
     Harness {
         cli: Cli,
         check: bool,
@@ -271,6 +305,23 @@ pub struct MemoryFile {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    ProjectSnapshot {
+        id: String,
+        #[ts(type = "number")]
+        bytes: u64,
+        digest: String,
+        files: u32,
+        skipped: u32,
+        git: bool,
+    },
+    Receiving {
+        id: String,
+    },
+    ProjectChunk {
+        data: String,
+    },
+    Transferred,
+
     Harness {
         installed: String,
         latest: Option<String>,

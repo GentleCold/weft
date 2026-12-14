@@ -515,6 +515,19 @@ textarea {
 .form > .form-foot:last-child {
   margin-top: 4px;
 }
+.transfer-card {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--tint);
+  border-left: var(--line);
+  overflow-wrap: anywhere;
+}
+.transfer-card progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--ink);
+}
 /* The parts of a dialog that holds several things, ruled apart. */
 .section > h3 {
   margin-top: 0;

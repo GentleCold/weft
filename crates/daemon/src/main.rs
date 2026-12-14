@@ -12,6 +12,7 @@ mod server;
 mod session;
 mod store;
 mod terminal;
+mod transfer;
 mod uploads;
 mod via;
 mod workspace;

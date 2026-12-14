@@ -200,6 +200,11 @@ function keepSoon(): void {
   }, KEEP_DELAY);
 }
 
+export async function registerCopy(project: ProjectInput): Promise<void> {
+  const saved = await request((request_id) => ({ type: "save_project", project, request_id }), "project_saved");
+  if (saved.error) throw new Error(saved.error);
+}
+
 export function saveProject(project: ProjectInput): void {
   link?.send({ type: "save_project", project });
 }

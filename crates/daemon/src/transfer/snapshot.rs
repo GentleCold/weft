@@ -1,0 +1,423 @@
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use walkdir::WalkDir;
+
+use super::MAX_BYTES;
+
+const MAX_FILES: u32 = 200_000;
+const MAX_HEADER: u64 = 32 * 1024;
+
+pub(super) struct Stats {
+    pub files: u32,
+    pub skipped: u32,
+    pub git: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Record {
+    Repository {
+        branch: Option<String>,
+        bytes: u64,
+    },
+    File {
+        path: String,
+        bytes: u64,
+        executable: bool,
+    },
+    End,
+}
+
+fn header(out: &mut impl Write, record: &Record) -> Result<()> {
+    let line = serde_json::to_vec(record)?;
+    ensure!(line.len() < MAX_HEADER as usize, "project path too long");
+    out.write_all(&line)?;
+    out.write_all(b"\n")?;
+    Ok(())
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<Output> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .args([
+            "--no-replace-objects",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "maintenance.auto=false",
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .context("Git is required on both machines")?;
+    ensure!(
+        output.status.success() || (args[0] == "symbolic-ref" && output.status.code() == Some(1)),
+        "git {}: {}",
+        args[0],
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(output)
+}
+
+fn history(root: &Path, data: &Path, out: &mut impl Write) -> Result<u64> {
+    let reference = git(root, &["symbolic-ref", "-q", "HEAD"])?;
+    let branch = reference
+        .status
+        .success()
+        .then(|| String::from_utf8(reference.stdout))
+        .transpose()?
+        .map(|name| name.trim().to_owned());
+    let empty = branch.is_some() && git(root, &["for-each-ref", "--count=1"])?.stdout.is_empty();
+    let temp = tempfile::tempdir_in(data)?;
+    let bundle = temp.path().canonicalize()?.join("history.bundle");
+    let bytes = if empty {
+        0
+    } else {
+        git(
+            root,
+            &[
+                "bundle",
+                "create",
+                bundle.to_str().context("invalid bundle path")?,
+                "--branches",
+                "--tags",
+                "HEAD",
+            ],
+        )?;
+        fs::metadata(&bundle)?.len()
+    };
+    ensure!(bytes <= MAX_BYTES, "Git history exceeds 8 GiB");
+    header(out, &Record::Repository { branch, bytes })?;
+    if bytes > 0 {
+        copy(&mut File::open(bundle)?, out, bytes)?;
+    }
+    Ok(bytes)
+}
+
+fn allowed(path: &str) -> bool {
+    path.len() <= 4096
+        && path.split('/').all(|part| {
+            let name = part.to_ascii_lowercase();
+            !name.is_empty()
+                && !name.ends_with(['.', ' '])
+                && !name.contains(['\\', ':'])
+                && !name.chars().any(char::is_control)
+                && !name.starts_with("git~")
+                && !name.starts_with(".env")
+                && ![".key", ".pem", ".p12", ".pfx"]
+                    .iter()
+                    .any(|ext| name.ends_with(ext))
+                && !matches!(
+                    name.as_str(),
+                    ".git"
+                        | ".weft"
+                        | ".ssh"
+                        | ".gnupg"
+                        | ".aws"
+                        | ".kube"
+                        | ".docker"
+                        | ".npmrc"
+                        | ".netrc"
+                        | ".git-credentials"
+                        | "id_rsa"
+                        | "id_ed25519"
+                        | "node_modules"
+                        | "__pycache__"
+                        | ".venv"
+                )
+        })
+}
+
+fn linked(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+
+#[cfg(unix)]
+fn open(root: &Path, path: &str) -> Result<File> {
+    use rustix::fs::{openat, Mode, OFlags};
+    let mut handle = File::open(root)?;
+    for part in path.split('/') {
+        handle = openat(
+            &handle,
+            part,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+        .into();
+    }
+    Ok(handle)
+}
+
+#[cfg(windows)]
+fn open(root: &Path, path: &str) -> Result<File> {
+    let path = root.join(path);
+    ensure!(
+        path.canonicalize()?.starts_with(root),
+        "file left the project"
+    );
+    Ok(File::open(path)?)
+}
+
+pub(super) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
+    let mut out = BufWriter::new(file);
+    let git_dir = root.join(".git");
+    let mut stats = Stats {
+        files: 0,
+        skipped: 0,
+        git: git_dir.try_exists()?,
+    };
+    let mut size = 0;
+    if stats.git {
+        ensure!(
+            !linked(&fs::symlink_metadata(&git_dir)?),
+            "linked Git metadata is not supported"
+        );
+        size = history(root, data, &mut out)?;
+    }
+    let mut directories_skipped = 0;
+    let mut add = |path: &str| -> Result<()> {
+        if !allowed(path) {
+            stats.skipped += 1;
+            return Ok(());
+        }
+        let mut location = root.to_owned();
+        for part in path.split('/') {
+            location.push(part);
+            match fs::symlink_metadata(&location) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.into()),
+                Ok(meta) if linked(&meta) || !(meta.is_dir() || meta.is_file()) => {
+                    stats.skipped += 1;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        if location.is_dir() {
+            stats.skipped += 1;
+            return Ok(());
+        }
+        let mut input = open(root, path)?;
+        let meta = input.metadata()?;
+        ensure!(meta.is_file(), "file type changed during snapshot");
+        let bytes = meta.len();
+        ensure!(
+            bytes <= MAX_BYTES - size && stats.files < MAX_FILES,
+            "project exceeds 8 GiB or 200,000 files"
+        );
+        size += bytes;
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o111 != 0
+        };
+        #[cfg(windows)]
+        let executable = false;
+        header(
+            &mut out,
+            &Record::File {
+                path: path.into(),
+                bytes,
+                executable,
+            },
+        )?;
+        copy(&mut input, &mut out, bytes)?;
+        let after = input.metadata()?;
+        ensure!(
+            after.len() == bytes && after.modified()? == meta.modified()?,
+            "file changed during snapshot; retry when idle"
+        );
+        stats.files += 1;
+        Ok(())
+    };
+    if stats.git {
+        let entries = git(
+            root,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--deduplicate",
+            ],
+        )?;
+        for path in entries
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+        {
+            add(std::str::from_utf8(path).context("a project path is not UTF-8")?)?;
+        }
+    } else {
+        let mut entries = WalkDir::new(root).min_depth(1).into_iter();
+        while let Some(entry) = entries.next() {
+            let entry = entry?;
+            let path = entry
+                .path()
+                .strip_prefix(root)?
+                .to_str()
+                .context("a project path is not UTF-8")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if entry.file_type().is_dir() {
+                if !allowed(&path)
+                    || linked(&entry.metadata()?)
+                    || entry.path().join(".git").try_exists()?
+                {
+                    entries.skip_current_dir();
+                    directories_skipped += 1;
+                }
+            } else {
+                add(&path)?;
+            }
+        }
+    }
+    stats.skipped += directories_skipped;
+    header(&mut out, &Record::End)?;
+    out.flush()?;
+    Ok(stats)
+}
+
+fn copy(input: &mut impl Read, out: &mut impl Write, bytes: u64) -> Result<()> {
+    ensure!(
+        bytes <= MAX_BYTES && io::copy(&mut input.take(bytes), out)? == bytes,
+        "truncated project snapshot"
+    );
+    Ok(())
+}
+
+fn restore(root: &Path, bundle: &Path, branch: Option<String>) -> Result<()> {
+    git(root, &["init", "--template="])?;
+    if let Some(name) = &branch {
+        ensure!(name.starts_with("refs/heads/"), "invalid branch name");
+        git(root, &["check-ref-format", name])?;
+        git(root, &["symbolic-ref", "HEAD", name])?;
+    }
+    if bundle.metadata()?.len() == 0 {
+        return Ok(());
+    }
+    git(
+        root,
+        &[
+            "fetch",
+            "--no-recurse-submodules",
+            "--no-tags",
+            "--update-head-ok",
+            "--no-write-fetch-head",
+            bundle.to_str().context("invalid bundle path")?,
+            "refs/heads/*:refs/heads/*",
+            "refs/tags/*:refs/tags/*",
+            "HEAD:refs/weft/import",
+        ],
+    )?;
+    if branch.is_none() {
+        git(
+            root,
+            &["update-ref", "--no-deref", "HEAD", "refs/weft/import"],
+        )?;
+    }
+    ensure!(
+        git(root, &["rev-parse", "HEAD"])?.stdout
+            == git(root, &["rev-parse", "refs/weft/import"])?.stdout,
+        "branch changed during snapshot"
+    );
+    git(root, &["update-ref", "-d", "refs/weft/import"])?;
+    git(root, &["read-tree", "HEAD"])?;
+    Ok(())
+}
+
+pub(super) fn unpack(file: &mut File, destination: &Path) -> Result<()> {
+    let parent = destination.parent().context("missing destination parent")?;
+    ensure!(
+        parent.canonicalize()? == parent,
+        "destination parent changed"
+    );
+    let staging = tempfile::Builder::new()
+        .prefix(".weft-transfer-")
+        .tempdir_in(parent)?;
+    let root = staging.path().join("project");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))?;
+    }
+    fs::create_dir(&root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+    }
+    let bundle: PathBuf = staging.path().join("history.bundle");
+    let mut stream = BufReader::new(file);
+    let mut repo = None;
+    let mut files = 0;
+    loop {
+        let mut line = Vec::new();
+        (&mut stream)
+            .take(MAX_HEADER)
+            .read_until(b'\n', &mut line)?;
+        ensure!(line.last() == Some(&b'\n'), "invalid project snapshot");
+        match serde_json::from_slice(&line)? {
+            Record::Repository { branch, bytes } => {
+                ensure!(repo.is_none() && files == 0, "unexpected repository");
+                copy(&mut stream, &mut File::create_new(&bundle)?, bytes)?;
+                repo = Some(branch);
+            }
+            Record::File {
+                path,
+                bytes,
+                executable,
+            } => {
+                ensure!(
+                    allowed(&path) && files < MAX_FILES,
+                    "invalid project path or file count"
+                );
+                let target = root.join(path);
+                fs::create_dir_all(target.parent().context("invalid project path")?)?;
+                let mut output = File::create_new(&target)
+                    .context("cannot create file; check for case conflicts")?;
+                copy(&mut stream, &mut output, bytes)?;
+                #[cfg(unix)]
+                if executable {
+                    use std::os::unix::fs::PermissionsExt;
+                    output.set_permissions(fs::Permissions::from_mode(0o700))?;
+                }
+                #[cfg(windows)]
+                let _ = executable;
+                files += 1;
+            }
+            Record::End => break,
+        }
+    }
+    ensure!(stream.fill_buf()?.is_empty(), "trailing project data");
+    super::vacant(&root.join(".git"))?;
+    if let Some(branch) = repo {
+        restore(&root, &bundle, branch)?;
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        renameat_with(CWD, &root, CWD, destination, RenameFlags::NOREPLACE)?;
+    }
+    #[cfg(windows)]
+    fs::rename(root, destination)?;
+    Ok(())
+}

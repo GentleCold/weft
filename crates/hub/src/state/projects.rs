@@ -125,7 +125,11 @@ fn name_of(cwd: &str) -> String {
 }
 
 impl Hub {
-    pub(super) fn save_project(&self, input: ProjectInput) -> Result<(), &'static str> {
+    pub(super) fn save_project(
+        &self,
+        input: ProjectInput,
+        registering_copy: bool,
+    ) -> Result<(), &'static str> {
         let mut inner = self.inner.lock().unwrap();
         let name = input.name.trim().to_string();
         let project = match input.id.as_ref().map(|id| inner.projects.get(id)) {
@@ -145,6 +149,15 @@ impl Hub {
                 }
                 if cwd.is_empty() {
                     return Err("a project needs a directory");
+                }
+                if registering_copy
+                    && inner.projects.values().any(|existing| {
+                        existing.machine_id == input.machine_id
+                            && existing.cwd == cwd
+                            && !inner.hidden(&input.machine_id, &[&existing.id])
+                    })
+                {
+                    return Ok(());
                 }
                 Project {
                     id: new_id(),

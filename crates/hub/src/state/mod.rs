@@ -280,7 +280,21 @@ impl Hub {
                 let _ = reply.send(HubToClient::Pong);
                 Ok(())
             }
-            ClientToHub::SaveProject { project } => self.save_project(project),
+            ClientToHub::SaveProject {
+                project,
+                request_id,
+            } => {
+                let saved = self.save_project(project, request_id.is_some());
+                if let Some(request_id) = request_id {
+                    let _ = reply.send(HubToClient::ProjectSaved {
+                        request_id,
+                        error: saved.err().map(str::to_string),
+                    });
+                    Ok(())
+                } else {
+                    saved
+                }
+            }
             ClientToHub::SaveBot { bot } => self.save_bot(bot),
             ClientToHub::OrderProjects { machine_id, ids } => {
                 self.order_projects(&machine_id, ids, reply)

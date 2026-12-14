@@ -10,7 +10,7 @@ import type { LineHit } from "./LineHit";
 import type { MemoryFile } from "./MemoryFile";
 import type { MessageHit } from "./MessageHit";
 
-export type Reply = { "kind": "harness", installed: string, latest: string | null, automatic: boolean, } | { "kind": "updating" } | { "kind": "queue_edited", saved: boolean, } | { "kind": "file", 
+export type Reply = { "kind": "project_snapshot", id: string, bytes: number, digest: string, files: number, skipped: number, git: boolean, } | { "kind": "receiving", id: string, } | { "kind": "project_chunk", data: string, } | { "kind": "transferred" } | { "kind": "harness", installed: string, latest: string | null, automatic: boolean, } | { "kind": "updating" } | { "kind": "queue_edited", saved: boolean, } | { "kind": "file", 
 /**
  * The absolute path that was read.
  */

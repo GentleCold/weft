@@ -24,6 +24,7 @@ const NEW_SESSION_WAIT: Duration = Duration::from_secs(3);
 pub struct Node {
     shared: Shared,
     uploads: Uploads,
+    transfers: crate::transfer::Transfers,
     data_dir: PathBuf,
     /// See `Config::door`.
     door: String,
@@ -50,6 +51,7 @@ impl Node {
                 status,
             },
             uploads,
+            transfers: crate::transfer::Transfers::default(),
             data_dir,
             door,
             terminals: Arc::default(),
@@ -330,6 +332,9 @@ impl Node {
     /// Paths are taken from the home directory.
     pub async fn machine(&self, query: MachineQuery) -> Reply {
         let result = match query {
+            MachineQuery::ProjectTransfer { action } => {
+                self.transfers.run(&self.data_dir, action).await
+            }
             MachineQuery::Harness {
                 cli,
                 check,
