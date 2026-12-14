@@ -270,7 +270,9 @@ export function view(next: Viewing): void {
   const had = open.find((one) => same(one, next));
   if (!had) return show([...open.slice(open.length < MOST_OPEN ? 0 : 1), next], next);
   const changed = "diffs" in next && "diffs" in had && next.diffs !== had.diffs;
-  const anew = next.kind === "file" ? next.line !== undefined : changed || (next.kind === "git" && next.query.kind === "git_diff");
+  const anew = next.kind === "file" && had.kind === "file"
+    ? next.line !== undefined || next.siblings !== had.siblings
+    : changed || (next.kind === "git" && next.query.kind === "git_diff");
   if (anew) show(open.map((one) => (one === had ? next : one)), next);
   else show(open, had);
 }

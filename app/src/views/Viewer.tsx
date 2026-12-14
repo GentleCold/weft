@@ -15,7 +15,7 @@ import { classify, symbolAt } from "../lib/symbols";
 import type { FileDiff, LineHit } from "../proto";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
 import { hub } from "../state/hub";
-import { isPinned, showPicture, togglePicture } from "../state/pictures";
+import { isPinned, showPicture, temporaryPins, togglePicture } from "../state/pictures";
 import { content, query } from "../state/sessions";
 import {
   canMoveDock,
@@ -286,6 +286,9 @@ function FileView(props: {
         </Show>
         <IconButton icon="refresh" label={t.viewer.reload} onClick={() => reloadFile(props.sessionId, props.path)} />
       </header>
+      <Show when={temporaryPins() && file()?.mime.startsWith("image/")}>
+        <p class="hint problem" role="status">{t.zoom.temporary}</p>
+      </Show>
       <Switch>
         <Match when={state().status === "loading"}>
           <p class="hint">{t.chat.loading}</p>

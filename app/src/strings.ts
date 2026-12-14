@@ -291,6 +291,7 @@ export const t = {
     unpin: "取消固定图片",
     pinned: "已固定 · 本机",
     kept: "已固定 · 工作区 › 文件",
+    temporary: "固定设置仅本次有效",
     failed: "无法显示这张图片",
     larger: "放大",
     smaller: "缩小",

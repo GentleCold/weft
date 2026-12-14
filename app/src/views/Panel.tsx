@@ -7,7 +7,7 @@ import { createLoad, type Load } from "../lib/load";
 import { baseName, isImagePath } from "../lib/paths";
 import type { DirEntry, MemoryFile } from "../proto";
 import { fileOf } from "../state/files";
-import { pinnedPictures, showPicture, togglePicture } from "../state/pictures";
+import { pinnedPictures, showPicture, temporaryPins, togglePicture } from "../state/pictures";
 import { content, query, readAll } from "../state/sessions";
 import { panel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
@@ -50,6 +50,7 @@ export function Panel(props: { sessionId: string }): JSX.Element {
       <div class="panel-body">
         <Switch>
           <Match when={tab() === "files"}>
+            <Show when={temporaryPins()}><p class="hint problem" role="status">{t.zoom.temporary}</p></Show>
             <Shared sessionId={sessionId} />
           </Match>
           <Match when={tab() === "tree"}>
@@ -94,6 +95,11 @@ function Shared(props: { sessionId: string }): JSX.Element {
   const files = createMemo(() => readAll(props.sessionId, sharedFiles));
   const pins = createMemo(() => pinnedPictures(props.sessionId));
   const open = (file: SharedFile) => view({ kind: "file", sessionId: props.sessionId, path: file.path });
+  const visible = new WeakMap<Element, (show: boolean) => void>();
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) visible.get(entry.target)?.(entry.isIntersecting);
+  });
+  onSettled(() => () => observer.disconnect());
   return (
     <Show when={files().length || pins().length} fallback={<p class="hint">{t.panel.noFiles}</p>}>
       <Show when={pins().length > 0}>
@@ -112,18 +118,25 @@ function Shared(props: { sessionId: string }): JSX.Element {
         </ul>
       </Show>
       <div class="shared">
-        <For each={files().filter((file) => file.image)}>
+        <For each={files().filter((file) => file.image)} keyed={(file) => file.path}>
           {(file) => {
-            const state = () => fileOf(props.sessionId, file.path);
+            let thumb!: HTMLButtonElement;
+            const [shown, setShown] = createSignal(false);
+            onSettled(() => {
+              visible.set(thumb, setShown);
+              observer.observe(thumb);
+              return () => observer.unobserve(thumb);
+            });
             const url = () => {
-              const current = state();
+              if (!shown()) return null;
+              const current = fileOf(props.sessionId, file().path);
               return current.status === "ready" ? current.file.url : null;
             };
             return (
-              <button type="button" class="thumb" title={file.path}
-                onClick={() => url() ? showPicture(props.sessionId, file.path, file.label) : open(file)}>
-                <Show when={url()} fallback={<span class="muted">{baseName(file.path)}</span>}>
-                  {(source) => <img src={source()} alt={file.label} />}
+              <button ref={thumb} type="button" class="thumb" title={file().path}
+                onClick={() => showPicture(props.sessionId, file().path, file().label)}>
+                <Show when={url()} fallback={<span class="muted">{baseName(file().path)}</span>}>
+                  {(source) => <img src={source()} alt={file().label} />}
                 </Show>
               </button>
             );

@@ -7,8 +7,8 @@ import type { JSX } from "@solidjs/web";
 
 import { baseName } from "../lib/paths";
 import { fileOf, reloadFile } from "../state/files";
-import { isPinned, openPictureFile, togglePicture } from "../state/pictures";
-import { setZoomed, type Zoomed } from "../state/ui";
+import { isPinned, temporaryPins, togglePicture } from "../state/pictures";
+import { docked, setZoomed, view, type Zoomed } from "../state/ui";
 import { t } from "../strings";
 import { Icon, IconButton } from "./ui";
 
@@ -21,6 +21,18 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
   const picture = slide && "path" in slide ? slide : null;
   const label = slide?.label || (picture ? baseName(picture.path) : "");
   const pinned = () => !!gallery && !!picture && isPinned(gallery.sessionId, picture.path);
+  const openFile = () => {
+    if (!gallery || !picture) return;
+    const { path } = picture;
+    const name = label && baseName(path).endsWith(`-${label}`) ? label : undefined;
+    const siblings = gallery.slides.filter((entry) => "path" in entry);
+    view({ kind: "file", sessionId: gallery.sessionId, path, name, siblings });
+  };
+  const toggle = () => {
+    if (!gallery || !picture) return;
+    if (!pinned() && docked()) openFile();
+    togglePicture(gallery.sessionId, picture);
+  };
   const [broken, setBroken] = createSignal(false);
   const file = () => gallery && picture ? fileOf(gallery.sessionId, picture.path) : null;
   const source = () => {
@@ -237,12 +249,13 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
           <Show when={several}><small>{index + 1} / {count}</small></Show>
           <div class="zoom-title">
             <span title={label}>{label}</span>
-            <Show when={pinned()}><output>{t.zoom.kept}</output></Show>
+            <Show when={picture && (pinned() || temporaryPins())}>
+              <output>{temporaryPins() ? t.zoom.temporary : t.zoom.kept}</output>
+            </Show>
           </div>
           <Show when={picture}>
             <IconButton icon="pin" on={pinned()} label={pinned() ? t.zoom.unpin : t.zoom.pin}
-              disabled={!pinned() && (!source() || broken())}
-              onClick={() => gallery && picture && togglePicture(gallery.sessionId, picture)} />
+              disabled={!pinned() && (!source() || broken())} onClick={toggle} />
           </Show>
           <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
         </header>
@@ -261,12 +274,7 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
           <Icon name="plus" />
         </button>
         <Show when={picture}>
-          <IconButton icon="folder" label={t.zoom.file} onClick={() => {
-            if (gallery && picture) {
-              openPictureFile(gallery.sessionId, picture, gallery.slides.filter((entry) => "path" in entry));
-            }
-            props.onClose();
-          }} />
+          <IconButton icon="folder" label={t.zoom.file} onClick={() => { openFile(); props.onClose(); }} />
         </Show>
         <Show when={several}>
           <IconButton icon="chevron" label={t.zoom.next} disabled={index === count - 1} onClick={() => step(1)} />

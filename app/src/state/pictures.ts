@@ -4,7 +4,7 @@ import { sharedFiles } from "../lib/changes";
 import { baseName } from "../lib/paths";
 import { profileKey } from "./pairing";
 import { readAll } from "./sessions";
-import { docked, setZoomed, view, type Picture } from "./ui";
+import { setZoomed, type Picture } from "./ui";
 
 type Pin = Picture & { sessionId: string };
 const KEY = profileKey("weft.pictures");
@@ -20,6 +20,8 @@ function saved(): Pin[] {
 
 let pins = saved();
 const [pinned, setPinned] = createSignal(pins);
+const [temporary, setTemporary] = createSignal(false);
+export const temporaryPins = temporary;
 export const pinnedPictures = (sessionId: string) => pinned().filter((entry) => entry.sessionId === sessionId);
 export const isPinned = (sessionId: string, path: string) =>
   pinned().some((entry) => entry.sessionId === sessionId && entry.path === path);
@@ -27,7 +29,12 @@ export const isPinned = (sessionId: string, path: string) =>
 function keep(next: Pin[]): void {
   pins = next;
   setPinned(next);
-  try { localStorage.setItem(KEY, JSON.stringify(next)); } catch {}
+  try {
+    localStorage.setItem(KEY, JSON.stringify(next));
+    setTemporary(false);
+  } catch {
+    setTemporary(true);
+  }
 }
 
 export function forgetPictures(gone: Set<string>): void {
@@ -38,14 +45,7 @@ export function forgetPictures(gone: Set<string>): void {
 export function togglePicture(sessionId: string, picture: Picture): void {
   const { path, label } = picture;
   const rest = pins.filter((entry) => entry.sessionId !== sessionId || entry.path !== path);
-  if (rest.length !== pins.length) return keep(rest);
-  keep([{ sessionId, path, label }, ...rest]);
-  if (docked()) openPictureFile(sessionId, picture);
-}
-
-export function openPictureFile(sessionId: string, { path, label }: Picture, siblings?: Picture[]): void {
-  const name = label && baseName(path).endsWith(`-${label}`) ? label : undefined;
-  view({ kind: "file", sessionId, path, name, siblings });
+  keep(rest.length !== pins.length ? rest : [{ sessionId, path, label }, ...rest]);
 }
 
 export function showPicture(sessionId: string, path: string, label: string, siblings?: Picture[]): void {
