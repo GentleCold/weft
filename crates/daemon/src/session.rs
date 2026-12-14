@@ -38,7 +38,6 @@ const AGENT_IDLE: Duration = Duration::from_secs(20 * 60);
 /// What the hub last told this machine.
 #[derive(Default)]
 pub struct Config {
-    pub generation: u64,
     pub bots: HashMap<String, Bot>,
     pub sessions: HashMap<String, SessionSpec>,
     pub provider: Option<Provider>,
@@ -75,9 +74,13 @@ pub enum Cmd {
         text: String,
         attachments: Vec<Attachment>,
         key: Option<String>,
+        interrupt_turn: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    Interrupt,
+    Interrupt {
+        turn: Option<String>,
+        next: Option<String>,
+    },
     Permission {
         item_id: String,
         option_id: String,
@@ -150,6 +153,7 @@ pub struct Opened {
 
 struct Agent {
     tx: mpsc::UnboundedSender<AgentCmd>,
+    task: tokio::task::JoinHandle<()>,
     events: mpsc::UnboundedReceiver<AgentEvent>,
     /// What it was started with. When the configuration asks for something
     /// else, an idle agent is stopped so the next turn starts a new one.
@@ -173,7 +177,8 @@ struct Session {
     dirty: HashSet<usize>,
     flush_at: Option<Instant>,
     activity: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
-    interrupted: bool,
+    stop_at: Option<Instant>,
+    insert: Option<String>,
     /// Where the answer to a side question comes back to this task.
     side_answers: mpsc::UnboundedSender<SideAnswer>,
     last_active: Instant,
@@ -211,7 +216,8 @@ pub fn spawn(id: String, shared: Shared) -> mpsc::UnboundedSender<Cmd> {
             dirty: HashSet::new(),
             flush_at: None,
             activity: None,
-            interrupted: false,
+            stop_at: None,
+            insert: None,
             side_answers,
             last_active: Instant::now(),
         };
@@ -228,10 +234,17 @@ impl Session {
         mut side_answers: mpsc::UnboundedReceiver<SideAnswer>,
     ) {
         let mut config = self.shared.config.clone();
-        let mut generation = config.borrow().generation;
-        loop {
+        while self.exists() {
             let wake = self.flush_at.unwrap_or_else(|| Instant::now() + IDLE_CHECK);
+            let deadline = self.stop_at.unwrap_or(wake);
             tokio::select! {
+                _ = tokio::time::sleep_until(deadline), if self.stop_at.is_some() => {
+                    if let Some(agent) = self.agent.take() {
+                        agent.task.abort();
+                        let _ = agent.task.await;
+                    }
+                    self.turn_end(None);
+                }
                 cmd = cmds.recv() => match cmd {
                     Some(cmd) => self.command(cmd),
                     None => break,
@@ -242,7 +255,6 @@ impl Session {
                     if changed.is_err() || !self.exists() {
                         break;
                     }
-                    generation = config.borrow().generation;
                     self.config_changed();
                 }
                 _ = tokio::time::sleep_until(wake) => {
@@ -257,12 +269,7 @@ impl Session {
                 }
             }
         }
-        if self.exists() || generation != config.borrow().generation {
-            self.flush();
-        } else {
-            // The session was deleted; nothing of it may stay on disk.
-            self.shared.store.delete(&self.id);
-        }
+        self.flush();
     }
 
     fn command(&mut self, cmd: Cmd) {
@@ -292,11 +299,12 @@ impl Session {
                 text,
                 attachments,
                 key,
+                interrupt_turn,
                 reply,
             } => {
-                let _ = reply.send(self.prompt(text, attachments, key));
+                let _ = reply.send(self.prompt(text, attachments, key, interrupt_turn));
             }
-            Cmd::Interrupt => self.interrupt(),
+            Cmd::Interrupt { turn, next } => self.interrupt(turn.as_deref(), next),
             Cmd::Permission { item_id, option_id } => {
                 self.tell_agent(AgentCmd::Permission { item_id, option_id });
             }
@@ -326,19 +334,13 @@ impl Session {
                 let _ = reply.send(saved);
             }
             Cmd::SendNext { id } => {
-                if self.in_turn() {
-                    if let Some(at) = self
-                        .meta
-                        .queue
-                        .iter()
-                        .position(|entry| entry.id == id)
-                        .filter(|at| *at > 0)
-                    {
+                if let Some(at) = self.meta.queue.iter().position(|entry| entry.id == id) {
+                    if !self.in_turn() {
+                        self.start_queued(at);
+                    } else if at > 0 {
                         self.meta.queue[..=at].rotate_right(1);
                         self.queue_changed();
                     }
-                } else if let Some(queued) = self.take_queued(&id) {
-                    self.start_or_report(queued);
                 }
             }
             Cmd::Draft {
@@ -397,6 +399,9 @@ impl Session {
         if self.in_turn() {
             return Err("the session is in the middle of a turn".to_string());
         }
+        if !self.meta.draft.is_empty() || !self.meta.draft_files.is_empty() {
+            return Err("clear the draft before rewinding".to_string());
+        }
         if self.launch()?.cli == Cli::Agy {
             return Err("Antigravity cannot go back in a conversation".to_string());
         }
@@ -439,23 +444,19 @@ impl Session {
         self.items.truncate(at);
         self.index.retain(|_, held| *held < at);
         self.points.retain(|ord, _| *ord < at as u64);
-        self.shared.store.cut(&self.id, at as u64);
+        self.meta.draft_files = attachments.clone();
+        self.meta.draft = text.clone();
+        self.shared.store.cut(&self.id, at as u64, &self.meta);
         self.send(DaemonToClient::Cut {
             session_id: self.id.clone(),
             len: at as u64,
         });
-        // What is being typed is newer than the message; it stays.
-        if self.meta.draft.is_empty() && self.meta.draft_files.is_empty() {
-            self.meta.draft_files = attachments.clone();
-            self.meta.draft = text.clone();
-            self.send(DaemonToClient::Draft {
-                session_id: self.id.clone(),
-                text,
-                attachments,
-                origin: String::new(),
-            });
-        }
-        self.save_meta();
+        self.send(DaemonToClient::Draft {
+            session_id: self.id.clone(),
+            text,
+            attachments,
+            origin: String::new(),
+        });
         self.set_state(SessionState::Idle);
         Ok(())
     }
@@ -570,9 +571,26 @@ impl Session {
         }
     }
 
-    fn interrupt(&mut self) {
-        if self.in_turn() {
-            self.interrupted = true;
+    fn interrupt(&mut self, turn: Option<&str>, next: Option<String>) {
+        if !self.in_turn()
+            || next
+                .as_ref()
+                .is_some_and(|id| !self.meta.queue.iter().any(|entry| &entry.id == id))
+        {
+            return;
+        }
+        if let Some(turn) = turn {
+            let current =
+                self.items.iter().rev().find(|item| {
+                    item.parent.is_none() && matches!(item.body, ItemBody::User { .. })
+                });
+            if current.is_none_or(|item| item.id != turn) {
+                return;
+            }
+        }
+        self.insert = next;
+        if self.stop_at.is_none() {
+            self.stop_at = Some(Instant::now() + Duration::from_secs(4));
             self.tell_agent(AgentCmd::Interrupt);
         }
     }
@@ -616,6 +634,7 @@ impl Session {
         text: String,
         attachments: Vec<Attachment>,
         key: Option<String>,
+        interrupt_turn: Option<String>,
     ) -> Result<(), String> {
         let held = |key: &String| {
             self.index.contains_key(key) || self.meta.queue.iter().any(|queued| &queued.id == key)
@@ -626,12 +645,16 @@ impl Session {
         if !self.in_turn() {
             return self.start_turn(text, attachments, key);
         }
+        let id = key.unwrap_or_else(weft_common::new_id);
         self.meta.queue.push(Queued {
-            id: key.unwrap_or_else(weft_common::new_id),
+            id: id.clone(),
             text,
             attachments,
         });
         self.queue_changed();
+        if let Some(turn) = interrupt_turn {
+            self.interrupt(Some(&turn), Some(id));
+        }
         Ok(())
     }
 
@@ -653,10 +676,17 @@ impl Session {
 
     /// Starts a turn nobody is waiting on an answer for; a failure to start
     /// is shown in the session.
-    fn start_or_report(&mut self, queued: Queued) {
-        if let Err(problem) = self.start_turn(queued.text, queued.attachments, Some(queued.id)) {
-            self.notice(NoticeLevel::Error, problem);
-            self.set_state(SessionState::Error);
+    fn start_queued(&mut self, at: usize) {
+        let queued = self.meta.queue[at].clone();
+        match self.start_turn(queued.text, queued.attachments, Some(queued.id)) {
+            Ok(()) => {
+                self.meta.queue.remove(at);
+                self.queue_changed();
+            }
+            Err(problem) => {
+                self.notice(NoticeLevel::Error, problem);
+                self.set_state(SessionState::Error);
+            }
         }
     }
 
@@ -682,8 +712,10 @@ impl Session {
                 (None, None) => History::Empty,
             };
             let (events_tx, events) = mpsc::unbounded_channel();
+            let (tx, task) = agent::spawn(launch.clone(), history, events_tx);
             self.agent = Some(Agent {
-                tx: agent::spawn(launch.clone(), history, events_tx),
+                tx,
+                task,
                 events,
                 launch,
             });
@@ -710,14 +742,21 @@ impl Session {
             self.points.insert(ord, point);
         }
         self.activity = Some(activity);
-        self.interrupted = false;
         self.tell_agent(AgentCmd::Prompt { text, attachments });
         self.set_state(SessionState::Running);
         Ok(())
     }
 
     fn launch(&self) -> Result<Launch, String> {
-        launch(&self.shared.config.borrow(), &self.id)
+        let config = self.shared.config.borrow();
+        if config
+            .sessions
+            .get(&self.id)
+            .is_some_and(|spec| spec.needs_access)
+        {
+            return Err("confirm full access before continuing this session".into());
+        }
+        launch(&config, &self.id)
     }
 
     fn agent_event(&mut self, event: AgentEvent) {
@@ -817,18 +856,18 @@ impl Session {
     fn turn_end(&mut self, error: Option<String>) {
         self.settle();
         self.activity = None;
-        let interrupted = std::mem::take(&mut self.interrupted);
+        let interrupted = self.stop_at.take().is_some();
         if interrupted {
             self.notice(NoticeLevel::Info, "interrupted".to_string());
         }
-        let next = if error.is_none() && !interrupted && !self.meta.queue.is_empty() {
-            let queued = self.meta.queue.remove(0);
-            self.queue_changed();
-            Some(queued)
+        let next = if interrupted {
+            self.insert
+                .take()
+                .and_then(|id| self.meta.queue.iter().position(|entry| entry.id == id))
         } else {
-            None
+            (error.is_none() && !self.meta.queue.is_empty()).then_some(0)
         };
-        let state = match error {
+        let state = match error.filter(|_| !interrupted) {
             Some(text) => {
                 self.notice(NoticeLevel::Error, text);
                 SessionState::Error
@@ -838,8 +877,8 @@ impl Session {
         self.flush();
         self.save_meta();
         self.set_state(state);
-        if let Some(queued) = next {
-            self.start_or_report(queued);
+        if let Some(at) = next {
+            self.start_queued(at);
         }
     }
 
@@ -873,6 +912,13 @@ impl Session {
             .iter()
             .map(|item| item.seq)
             .fold(self.meta.seq, u64::max);
+        let count = self.meta.queue.len();
+        self.meta
+            .queue
+            .retain(|entry| !self.index.contains_key(&entry.id));
+        if self.meta.queue.len() != count {
+            self.save_meta();
+        }
         if self.items.iter().any(|item| is_open(&item.body)) {
             self.settle();
             self.notice(NoticeLevel::Warn, "daemon_restarted".to_string());

@@ -2,7 +2,8 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { clockTime } from "../lib/format";
-import { hub, purge, restore, trash } from "../state/hub";
+import { release } from "../state/outbox";
+import { hub, missingMessages, purge, restore, trash } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
 import { Button, Dialog } from "./ui";
@@ -12,7 +13,25 @@ export function TrashDialog(props: { onClose: () => void }): JSX.Element {
   return (
     <Dialog title={t.trash.title} onClose={props.onClose}>
       <Show when={offline()}><p class="hint">{t.link.hubOffline}</p></Show>
-      <For each={trash()} keyed={(item) => item.id} fallback={<p class="hint">{t.trash.empty}</p>}>
+      <Show when={missingMessages().length}><p class="hint">{t.trash.missing}</p></Show>
+      <For each={missingMessages()} keyed={(entry) => entry.key}>
+        {(entry) => {
+          const text = () => [entry().text, ...entry().attachments.map((file) => file.path)].join("\n");
+          const remove = async () => {
+            const key = entry().key;
+            if (await confirm(t.trash.withdraw, t.chat.unqueue)) release(key);
+          };
+          return <article class="trash-entry">
+            <pre class="command">{text()}</pre>
+            <div>
+              <Button onClick={() => navigator.clipboard?.writeText(text()).catch(() => {})}>{t.item.copy}</Button>
+              <Button kind="danger" onClick={remove}>{t.chat.unqueue}</Button>
+            </div>
+          </article>;
+        }}
+      </For>
+      <Show when={!trash().length && !missingMessages().length}><p class="hint">{t.trash.empty}</p></Show>
+      <For each={trash()} keyed={(item) => item.id}>
         {(item) => {
           const name = () => item().name || t.side.untitled;
           const remove = async () => {

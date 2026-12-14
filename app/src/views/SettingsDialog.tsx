@@ -373,12 +373,14 @@ function HubSection(): JSX.Element {
   };
   const [updating, setUpdating] = createSignal(false);
   const [outcome, report] = createOutcome();
-  const upgrade = async () => {
+  const upgrade = async (onlyHub = false) => {
     const version = hub.release?.version;
-    if (!version || !(await confirm(t.update.confirm, t.update.servers))) return;
+    const allowed = onlyHub ? () => confirm(t.update.hubWarning, t.update.hubOnly)
+      : () => confirm(t.update.confirm, t.update.servers);
+    if (!version || !(await allowed())) return;
     setUpdating(true);
     const failures: string[] = [];
-    const pending = behind().reverse();
+    const pending = behind().filter((entry) => !onlyHub || !entry.machineId).reverse();
     for (const { name, machineId } of pending) {
       report(t.update.progress(name));
       try {
@@ -393,6 +395,7 @@ function HubSection(): JSX.Element {
         failures.push(`${name}: ${reasonOf(error)}`);
       }
     }
+    if (failures.length && !onlyHub && pending.some((entry) => !entry.machineId)) failures.push(t.update.resume);
     report(failures.join(" · ") || t.update.restarting, !!failures.length);
     setUpdating(false);
   };
@@ -439,7 +442,10 @@ function HubSection(): JSX.Element {
             hub.release?.version ?? "",
           )}
         </p>
-        <Button disabled={updating()} onClick={upgrade}>{t.update.servers}</Button>
+        <Button disabled={updating()} onClick={() => upgrade()}>{t.update.servers}</Button>
+        <Show when={behind().some((entry) => !entry.machineId) && behind().length > 1}>
+          <Button disabled={updating()} onClick={() => upgrade(true)}>{t.update.hubOnly}</Button>
+        </Show>
         <pre class="command">{[...new Set(behind().map((entry) => entry.command))].join("\n")}</pre>
       </Show>
       <Outcome outcome={outcome()} />

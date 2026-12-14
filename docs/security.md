@@ -82,7 +82,8 @@ as or the host it is reached at. Arguments, environment, headers and the
 rest of an address stay on the machine.
 
 Regular agent turns run without approval or sandbox restrictions imposed by
-Weft. This applies to existing sessions after upgrade. Run the daemon as a
+Weft. Legacy sessions with restricted access require explicit confirmation
+before their next unrestricted turn. Run the daemon as a
 dedicated, least-privileged OS user. Do not pair an untrusted device.
 
 A paired device can also open a terminal on any machine: a shell

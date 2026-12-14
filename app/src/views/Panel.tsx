@@ -6,7 +6,7 @@ import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Sw
 import type { JSX } from "@solidjs/web";
 
 import { collectChanges, sharedFiles, type SharedFile } from "../lib/changes";
-import { compactBytes, compactNumber, relativeTime } from "../lib/format";
+import { branchLabel, compactBytes, compactNumber, relativeTime } from "../lib/format";
 import { createLoad, type Load } from "../lib/load";
 import { baseName } from "../lib/paths";
 import type { DirEntry, MemoryFile } from "../proto";
@@ -278,7 +278,7 @@ function Git(props: { sessionId: string }): JSX.Element {
       {(git) => (
         <>
           <header class="panel-line">
-            <span class="chip chip-branch" title={git().branch}>{git().branch || "HEAD"}</span>
+            <span class="chip chip-branch" title={git().branch}>{branchLabel(git().branch) || "HEAD"}</span>
             <span class="muted">{t.panel.changed(git().files.length)}</span>
             <span class="grow" />
             <IconButton icon="refresh" label={t.viewer.reload} onClick={status.reload} />

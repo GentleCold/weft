@@ -73,9 +73,11 @@ enum Write {
     Cut {
         session: String,
         len: u64,
+        meta: Meta,
     },
     Delete {
         session: String,
+        done: oneshot::Sender<Result<(), String>>,
     },
     Copy {
         source: String,
@@ -177,17 +179,23 @@ impl Store {
     }
 
     /// Drops the items of a session from position `len` on.
-    pub fn cut(&self, session: &str, len: u64) {
+    pub fn cut(&self, session: &str, len: u64, meta: &Meta) {
         let _ = self.writes.send(Write::Cut {
             session: session.to_string(),
             len,
+            meta: meta.clone(),
         });
     }
 
-    pub fn delete(&self, session: &str) {
+    pub async fn delete(&self, session: &str) -> Result<(), String> {
+        let (done, result) = oneshot::channel();
         let _ = self.writes.send(Write::Delete {
             session: session.to_string(),
+            done,
         });
+        result
+            .await
+            .map_err(|_| "session storage stopped".to_string())?
     }
 
     /// Stores a new session `target` with the items `source` has on disk
@@ -409,13 +417,15 @@ fn write_loop(conn: Arc<Mutex<Connection>>, queue: mpsc::Receiver<Write>, upload
                     } => {
                         put_point(&tx, &session, ord, &point)?;
                     }
-                    Write::Cut { session, len } => {
+                    Write::Cut { session, len, meta } => {
+                        put_meta(&tx, &session, &meta)?;
                         tx.execute(
                             "DELETE FROM items WHERE session = ?1 AND ord >= ?2",
                             params![session, len as i64],
                         )?;
                     }
-                    Write::Delete { session } => {
+                    Write::Delete { session, done } => {
+                        waiting.push(done);
                         let own = attachments(&tx, Some(&session))?;
                         tx.execute("DELETE FROM items WHERE session = ?1", [&session])?;
                         tx.execute("DELETE FROM sessions WHERE id = ?1", [&session])?;

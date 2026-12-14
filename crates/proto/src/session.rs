@@ -382,9 +382,18 @@ pub enum ClientToDaemon {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         key: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        interrupt_turn: Option<String>,
     },
     Interrupt {
         session_id: String,
+        #[serde(default)]
+        #[ts(optional)]
+        turn: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        next: Option<String>,
     },
     Permission {
         session_id: String,

@@ -64,6 +64,7 @@
   flex-direction: column;
   flex: 1;
   min-width: 0;
+  container-type: inline-size;
   line-height: 1.35;
 }
 .chat-title strong,
@@ -82,6 +83,16 @@
 /* When the title bar is short of room, the bot and machine names give way. */
 .chat-meta > * {
   flex: none;
+}
+.chat-meta .chip-branch {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+@container (max-width: 172px) {
+  .chat-meta:has(.chip-branch) .chat-who { display: none; }
+  .chat-meta .chip-branch { font-size: 10px; padding-inline: 3px; }
 }
 .chat-who {
   flex: 0 1 auto;
@@ -407,6 +418,15 @@
   border: var(--line);
   background: var(--hl);
   flex: none;
+}
+.insert-next {
+  flex: none;
+  padding: 0 5px;
+  min-height: 32px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--paper, white);
+  border: 1px solid currentColor;
 }
 .send.stop {
   background: var(--red);

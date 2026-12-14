@@ -223,7 +223,8 @@ export function Composer(props: {
     edit(value);
     editor?.focus();
   };
-  const send = () => {
+  const send = (insert = false) => {
+    if (props.session.needs_access) return;
     const message = (editor?.text() ?? "").trim();
     const side = SIDE.exec(message);
     const files = orderedFiles(sessionId, message, content.views[sessionId]?.draftFiles ?? []);
@@ -233,7 +234,7 @@ export function Composer(props: {
       if (!askSide(sessionId, side[1])) return setUnsent(true);
     } else {
       // A message goes out at once or waits for its machine; either way it is sent.
-      prompt(sessionId, message, files);
+      if (!prompt(sessionId, message, files, insert)) return;
       dropPending(sessionId);
       props.onSend();
     }
@@ -347,6 +348,10 @@ export function Composer(props: {
                   onClick={() => setDialog({ kind: "queue", sessionId, entry: snapshot(queued) })} />
                 <IconButton icon="up" label={props.busy ? t.chat.sendNext : t.chat.sendNow}
                   onClick={() => sendNext(sessionId, queued.id)} />
+                <Show when={props.busy}>
+                  <button class="insert-next" title={t.chat.interruptAndSend} aria-label={t.chat.interruptAndSend}
+                    onClick={() => interrupt(sessionId, queued.id)}>{t.chat.insert}</button>
+                </Show>
                 <IconButton icon="close" label={t.chat.unqueue} onClick={() => unqueue(sessionId, queued.id)} />
               </li>
             )}
@@ -368,6 +373,12 @@ export function Composer(props: {
             <span class="delivery" role="status"><BusyDots /><Show when={!tight()}>{t.chat.sending}</Show></span>
           </Show>
           <Show when={props.busy}>
+            <Show when={text().trim() && !SIDE.test(text().trim())}>
+              <button type="button" class="insert-next" title={t.chat.interruptAndSend}
+                aria-label={t.chat.interruptAndSend} disabled={waiting()} onClick={() => send(true)}>
+                {tight() ? t.chat.insert : t.chat.interruptAndSend}
+              </button>
+            </Show>
             <button
               type="button"
               class="send stop"
@@ -383,8 +394,8 @@ export function Composer(props: {
             class="send"
             title={props.busy ? t.chat.queue : t.chat.send}
             aria-label={props.busy ? t.chat.queue : t.chat.send}
-            disabled={waiting() || !text().trim()}
-            onClick={send}
+            disabled={props.session.needs_access || waiting() || !text().trim()}
+            onClick={() => send()}
           >
             <Icon name="send" />
           </button>

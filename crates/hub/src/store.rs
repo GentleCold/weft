@@ -57,27 +57,55 @@ impl Store {
         })
     }
 
-    pub fn snapshot(&self) -> anyhow::Result<Vec<(String, String, String)>> {
+    fn ordered<Output: Send + 'static>(
+        &self,
+        write: impl FnOnce(&Connection) -> rusqlite::Result<Output> + Send + 'static,
+    ) -> anyhow::Result<Output> {
         let (send, receive) = mpsc::sync_channel(1);
         self.writes
             .send((
                 self.conn.clone(),
                 Box::new(move |conn| {
-                    let records = (|| {
-                        let mut read = conn.prepare(
-                            "SELECT kind, id, body FROM records WHERE kind != ?1 ORDER BY kind, id",
-                        )?;
-                        let rows = read.query_map([PAIRINGS], |row| {
-                            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                        })?;
-                        rows.collect::<rusqlite::Result<Vec<_>>>()
-                    })();
-                    let _ = send.send(records);
+                    let _ = send.send(write(conn));
                     Ok(0)
                 }),
             ))
             .map_err(|_| anyhow::anyhow!("hub storage is closed"))?;
         Ok(receive.recv()??)
+    }
+
+    pub fn snapshot(&self) -> anyhow::Result<Vec<(String, String, String)>> {
+        self.ordered(|conn| {
+            let mut read = conn
+                .prepare("SELECT kind, id, body FROM records WHERE kind != ?1 ORDER BY kind, id")?;
+            let rows = read.query_map([PAIRINGS], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub fn commit<T: Serialize>(
+        &self,
+        kind: &'static str,
+        id: &str,
+        value: &T,
+    ) -> Result<(), &'static str> {
+        let body = serde_json::to_string(value).map_err(|_| "cannot serialize hub record")?;
+        let id = id.to_owned();
+        self.durable(move |conn| conn.execute(PUT, params![kind, id, body]))
+    }
+
+    fn durable(
+        &self,
+        write: impl FnOnce(&Connection) -> rusqlite::Result<usize> + Send + 'static,
+    ) -> Result<(), &'static str> {
+        tokio::task::block_in_place(|| self.ordered(write))
+            .map(|_| ())
+            .map_err(|error| {
+                tracing::error!(%error, "cannot commit hub change");
+                "hub storage failed; check disk space and retry"
+            })
     }
 
     /// Reads every record of one kind. Used once at startup.
@@ -152,10 +180,14 @@ impl Store {
         });
     }
 
-    pub fn purge(&self, machine: &weft_proto::Machine, records: Vec<(&'static str, String)>) {
+    pub fn purge(
+        &self,
+        machine: &weft_proto::Machine,
+        records: Vec<(&'static str, String)>,
+    ) -> Result<(), &'static str> {
         let id = machine.id.clone();
         let body = serde_json::to_string(machine).expect("serializable machine");
-        self.run(move |conn| {
+        self.durable(move |conn| {
             let transaction = conn.unchecked_transaction()?;
             for (kind, key) in records {
                 transaction.execute(
@@ -166,7 +198,7 @@ impl Store {
             transaction.execute(PUT, params![MACHINES, id, body])?;
             transaction.commit()?;
             Ok(0)
-        });
+        })
     }
 
     fn run(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<usize> + Send + 'static) {

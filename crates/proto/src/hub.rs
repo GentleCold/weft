@@ -100,6 +100,9 @@ pub enum ClientToHub {
         id: String,
         name: String,
     },
+    ConfirmAccess {
+        id: String,
+    },
     TuneSession {
         id: String,
         model: Option<String>,
@@ -305,6 +308,8 @@ pub enum DaemonToHub {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSpec {
     #[serde(default)]
+    pub needs_access: bool,
+    #[serde(default)]
     pub recycled: bool,
     pub id: String,
     pub bot_id: String,
@@ -341,6 +346,7 @@ pub enum HubToDaemon {
     /// every change. It replaces the previous one.
     Config {
         generation: u64,
+        purged: Vec<String>,
         bots: Vec<Bot>,
         sessions: Vec<SessionSpec>,
         provider: Option<Provider>,

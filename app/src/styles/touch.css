@@ -6,7 +6,7 @@
   .code-nav input { font-size: 16px; }
   .code-hits button, .git-toggle, .side-trash { min-height: 44px; }
   .space-tools button, .space-bots button, .project-start,
-  .queue .icon-btn, .tree-nav .icon-btn { min-height: 40px; min-width: 40px; }
+  .insert-next, .composer-bar .send, .queue .icon-btn, .tree-nav .icon-btn { min-height: 40px; min-width: 40px; }
   .row-main,
   .row-line,
   .tree-row,

@@ -11,6 +11,7 @@ import { pruneSessions, readSession, writeSession } from "../lib/cache";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { createRequests, type Requests } from "../lib/requests";
 import type { Meeting } from "../lib/tunnel";
+import { t } from "../strings";
 import { orderedFiles } from "./attachments";
 import { hold, outgoingOf, release, type Outgoing } from "./outbox";
 import type {
@@ -277,11 +278,22 @@ export function setDraft(sessionId: string, text: string): void {
  *  the files the daemon was handed for it. The message is held until the
  *  daemon has it: while the machine is out of reach it waits, and goes out
  *  when the machine is back. */
-export function prompt(sessionId: string, text: string, attachments: Attachment[] = []): void {
+export function prompt(sessionId: string, text: string, attachments: Attachment[] = [], insert = false): boolean {
   showError(sessionId, "");
   const machineId = tracks.get(sessionId)?.machineId;
   const online = !!machineId && !!daemons.get(machineId)?.online;
-  post(hold(sessionId, text, attachments, !online));
+  const turn = insert ? currentTurn(sessionId) : undefined;
+  if (insert && (!online || !turn)) {
+    showError(sessionId, t.chat.stopOffline);
+    return false;
+  }
+  const entry = hold(sessionId, text, attachments, !online);
+  if (!post(entry, turn) && insert) {
+    release(entry.key);
+    showError(sessionId, t.chat.stopOffline);
+    return false;
+  }
+  return true;
 }
 
 /** Takes back a message that is still on its way. */
@@ -289,8 +301,8 @@ export function withdraw(key: string): void {
   release(key);
 }
 
-function post({ sessionId, key, text, attachments }: Outgoing): void {
-  send(sessionId, { type: "prompt", session_id: sessionId, text, attachments, key });
+function post({ sessionId, key, text, attachments }: Outgoing, interrupt_turn?: string): boolean {
+  return send(sessionId, { type: "prompt", session_id: sessionId, text, attachments, key, interrupt_turn });
 }
 
 /** Goes back to before the user's message `itemId`: that message and all
@@ -301,8 +313,17 @@ export function rewind(sessionId: string, itemId: string): boolean {
   return send(sessionId, { type: "rewind", session_id: sessionId, item_id: itemId });
 }
 
-export function interrupt(sessionId: string): void {
-  send(sessionId, { type: "interrupt", session_id: sessionId });
+function currentTurn(sessionId: string): string | undefined {
+  const items = content.views[sessionId]?.items ?? [];
+  for (let at = items.length - 1; at >= 0; at--) {
+    if (!items[at].parent && items[at].body.kind === "user") return items[at].id;
+  }
+}
+
+export function interrupt(sessionId: string, next?: string): void {
+  const turn = currentTurn(sessionId);
+  const sent = turn && send(sessionId, { type: "interrupt", session_id: sessionId, turn, next });
+  showError(sessionId, sent ? "" : t.chat.stopOffline);
 }
 
 /** Answers the permission request `itemId` with one of its options. */

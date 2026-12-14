@@ -141,9 +141,16 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 text,
                 attachments,
                 key,
+                interrupt_turn,
             }) => {
                 let started = node
-                    .prompt(&session_id, &text, &attachments, key.clone())
+                    .prompt(
+                        &session_id,
+                        &text,
+                        &attachments,
+                        key.clone(),
+                        interrupt_turn,
+                    )
                     .await;
                 failure(session_id, started, key)
             }
@@ -381,7 +388,11 @@ async fn follow(
 fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
     use ClientToDaemon as Msg;
     Some(match message {
-        Msg::Interrupt { session_id } => (session_id, Cmd::Interrupt),
+        Msg::Interrupt {
+            session_id,
+            turn,
+            next,
+        } => (session_id, Cmd::Interrupt { turn, next }),
         Msg::Permission {
             session_id,
             item_id,

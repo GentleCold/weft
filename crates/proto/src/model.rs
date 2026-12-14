@@ -76,6 +76,8 @@ pub struct Machine {
     #[serde(default)]
     #[ts(type = "Record<string, number>")]
     pub trash: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,
     /// for a machine that cannot reach the provider itself. `None` when
     /// they leave from the machine itself.
@@ -160,6 +162,8 @@ pub struct BotInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Session {
+    #[serde(default)]
+    pub needs_access: bool,
     #[serde(default)]
     pub project_id: String,
     pub id: String,

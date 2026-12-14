@@ -23,6 +23,16 @@ pub(super) fn load(store: &Store, inner: &mut Inner) -> anyhow::Result<()> {
         inner.projects.insert(project.id.clone(), project);
     }
     let mut legacy = HashMap::new();
+    let mut permissions = HashMap::new();
+    for stored in store.load::<Value>(SESSIONS)? {
+        let permission = stored["permission"].as_str().map(|mode| mode != "full");
+        let mut session: weft_proto::Session = serde_json::from_value(stored)?;
+        if session.state != weft_proto::SessionState::Error {
+            session.state = weft_proto::SessionState::Idle;
+        }
+        permissions.insert(session.id.clone(), permission);
+        inner.sessions.insert(session.id.clone(), session);
+    }
     for mut stored in store.load::<Value>(BOTS)? {
         if stored.get("project_id").is_none() && stored.get("cwd").is_none() {
             let bot: Bot = serde_json::from_value(stored)?;
@@ -68,11 +78,12 @@ pub(super) fn load(store: &Store, inner: &mut Inner) -> anyhow::Result<()> {
             .get_mut("effort")
             .map(Value::take)
             .unwrap_or_default();
+        let restricted = stored["permission"] != "full";
         let bot: Bot = serde_json::from_value(stored)?;
         {
             let model = serde_json::from_value::<Option<String>>(model)?;
             let effort = serde_json::from_value::<Option<weft_proto::Effort>>(effort)?;
-            legacy.insert(bot.id.clone(), (project_id, model, effort));
+            legacy.insert(bot.id.clone(), (project_id, model, effort, restricted));
         }
         inner.bots.insert(bot.id.clone(), bot);
     }
@@ -81,7 +92,8 @@ pub(super) fn load(store: &Store, inner: &mut Inner) -> anyhow::Result<()> {
             let previous = (session.effort, session.pinned);
             session.pinned &= !session.archived;
             let inherited = legacy.get(&bot.id);
-            if let Some((project_id, model, effort)) = inherited {
+            if let Some((project_id, model, effort, restricted)) = inherited {
+                session.needs_access |= permissions[&session.id].unwrap_or(*restricted);
                 if session.project_id.is_empty() {
                     session.project_id.clone_from(project_id);
                 }
@@ -143,7 +155,7 @@ impl Hub {
                 }
             }
         };
-        self.store.put(PROJECTS, &project.id, &project);
+        self.store.commit(PROJECTS, &project.id, &project)?;
         inner.projects.insert(project.id.clone(), project.clone());
         self.emit(HubToClient::ProjectChanged {
             project: project.clone(),
@@ -177,15 +189,11 @@ impl Hub {
                 .unwrap_or_else(|| spare_avatar(inner.bots.values())),
             created_at: existing.map(|bot| bot.created_at).unwrap_or_else(now),
         };
-        self.put_bot(&mut inner, bot);
-        self.push_config(&inner, &machine_id);
-        Ok(())
-    }
-
-    fn put_bot(&self, inner: &mut Inner, bot: Bot) {
-        self.store.put(BOTS, &bot.id, &bot);
+        self.store.commit(BOTS, &bot.id, &bot)?;
         inner.bots.insert(bot.id.clone(), bot.clone());
         self.emit(HubToClient::BotChanged { bot });
+        self.push_config(&inner, &machine_id);
+        Ok(())
     }
 }
 

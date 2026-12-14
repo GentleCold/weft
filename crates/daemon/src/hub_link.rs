@@ -102,8 +102,8 @@ async fn connection(
                         tracing::info!("connected to the hub (weft {version})");
                     }
                     Ok(HubToDaemon::Rejected { reason }) => anyhow::bail!("the hub refused: {reason}"),
-                    Ok(HubToDaemon::Config { generation, bots, sessions, provider, via }) => {
-                        node.apply_config(&identity.meeting.room, generation, bots, sessions, provider, via).await;
+                    Ok(HubToDaemon::Config { generation, purged, bots, sessions, provider, via }) => {
+                        node.apply_config(&identity.meeting.room, (generation, purged), bots, sessions, provider, via).await;
                         if synced {
                             continue;
                         }

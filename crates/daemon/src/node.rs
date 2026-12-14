@@ -58,20 +58,16 @@ impl Node {
         }
     }
 
-    /// Replaces the configuration with what the hub sent. Sessions that were
-    /// known and are no longer listed have been deleted: their data goes too,
-    /// and so does a worktree that was made for one, if it is clean.
     pub async fn apply_config(
         &self,
         room: &str,
-        generation: u64,
+        deletions: (u64, Vec<String>),
         bots: Vec<Bot>,
         sessions: Vec<SessionSpec>,
         provider: Option<Provider>,
         via: Option<Exit>,
     ) {
         let next = Arc::new(Config {
-            generation,
             bots: bots.into_iter().map(|bot| (bot.id.clone(), bot)).collect(),
             sessions: sessions
                 .into_iter()
@@ -83,28 +79,51 @@ impl Node {
             data_dir: self.data_dir.clone(),
         });
         let previous = self.config.send_replace(next.clone());
+        let (generation, purged) = deletions;
         let path = self.data_dir.join(format!("sessions-{room}.json"));
-        let restored: Option<(u64, HashMap<String, SessionSpec>)>;
-        let before = if previous.data_dir.as_os_str().is_empty() {
-            restored = tokio::fs::read(&path)
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-            restored
-                .as_ref()
-                .filter(|(epoch, _)| *epoch == generation)
-                .map(|(_, sessions)| sessions)
-        } else {
-            (previous.generation == generation).then_some(&previous.sessions)
-        };
-        if let Some(before) = before {
-            if *before == next.sessions {
-                return;
+        let restored = tokio::fs::read(&path).await.ok().and_then(|bytes| {
+            serde_json::from_slice::<(u64, HashMap<String, SessionSpec>)>(&bytes).ok()
+        });
+        let (epoch, mut remembered) =
+            restored.unwrap_or_else(|| (generation, previous.sessions.clone()));
+        if epoch == generation && remembered == next.sessions {
+            return;
+        }
+        remembered.extend(next.sessions.clone());
+        if epoch == generation {
+            let mut removed = Vec::new();
+            for id in purged {
+                if next.sessions.contains_key(&id) || !remembered.contains_key(&id) {
+                    continue;
+                }
+                let task = self.live.lock().unwrap().remove(&id);
+                if let Some(task) = task {
+                    task.closed().await;
+                }
+                if let Err(error) = self.shared.store.delete(&id).await {
+                    tracing::warn!(%error, "could not remove session");
+                    continue;
+                }
+                if let Some(spec) = remembered.remove(&id) {
+                    removed.push(spec);
+                }
             }
-            self.remove_deleted(before, &next);
+            for spec in removed {
+                if let Some(branch) = spec.worktree {
+                    let others = remembered
+                        .values()
+                        .map(|other| workspace::expand_home(&other.cwd))
+                        .collect();
+                    tokio::spawn(worktree::remove(
+                        workspace::expand_home(&spec.cwd),
+                        branch,
+                        others,
+                    ));
+                }
+            }
         }
         let temp = path.with_extension("tmp");
-        if let Ok(bytes) = serde_json::to_vec(&(generation, &next.sessions)) {
+        if let Ok(bytes) = serde_json::to_vec(&(generation, remembered)) {
             if let Err(error) = async {
                 tokio::fs::write(&temp, bytes).await?;
                 tokio::fs::rename(&temp, &path).await
@@ -112,27 +131,6 @@ impl Node {
             .await
             {
                 tracing::warn!(%error, "could not remember session worktrees");
-            }
-        }
-    }
-
-    fn remove_deleted(&self, before: &HashMap<String, SessionSpec>, next: &Config) {
-        let mut live = self.live.lock().unwrap();
-        for (id, spec) in before
-            .iter()
-            .filter(|(id, _)| !next.sessions.contains_key(*id))
-        {
-            // A running task sees the change, stops and deletes as well.
-            live.remove(id);
-            self.shared.store.delete(id);
-            if let Some(branch) = &spec.worktree {
-                let others = next
-                    .sessions
-                    .values()
-                    .map(|other| workspace::expand_home(&other.cwd))
-                    .collect();
-                let cwd = workspace::expand_home(&spec.cwd);
-                tokio::spawn(worktree::remove(cwd, branch.clone(), others));
             }
         }
     }
@@ -161,12 +159,14 @@ impl Node {
         text: &str,
         attachments: &[Attachment],
         key: Option<String>,
+        interrupt_turn: Option<String>,
     ) -> Result<(), String> {
         self.uploads.check(attachments).await?;
         self.ask(id, |reply| Cmd::Prompt {
             text: text.to_string(),
             attachments: attachments.to_vec(),
             key: key.clone(),
+            interrupt_turn: interrupt_turn.clone(),
             reply,
         })
         .await?

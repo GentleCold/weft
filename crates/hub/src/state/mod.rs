@@ -17,12 +17,12 @@ use weft_common::new_id;
 use weft_common::relay::Meeting;
 use weft_proto::{
     Bot, ClientToHub, Exit, HubToClient, HubToDaemon, Machine, Project, Provider, ProviderView,
-    Session, SessionSpec, SessionState,
+    Session, SessionSpec,
 };
 
 use self::sessions::{abandon, Waiting};
 use crate::pairing;
-use crate::store::{Store, MACHINES, SESSIONS, SETTINGS};
+use crate::store::{Store, MACHINES, SETTINGS};
 
 type Reply = mpsc::UnboundedSender<HubToClient>;
 
@@ -99,13 +99,6 @@ impl Hub {
         for mut machine in store.load::<Machine>(MACHINES)? {
             machine.online = false;
             inner.machines.insert(machine.id.clone(), machine);
-        }
-        for mut session in store.load::<Session>(SESSIONS)? {
-            // No daemon is connected yet, so nothing is running.
-            if session.state != SessionState::Error {
-                session.state = SessionState::Idle;
-            }
-            inner.sessions.insert(session.id.clone(), session);
         }
         projects::load(&store, &mut inner)?;
         Ok(Self {
@@ -306,6 +299,7 @@ impl Hub {
                 self.create_session(request_id, bot_id, project_id, worktree, reply);
                 Ok(())
             }
+            ClientToHub::ConfirmAccess { id } => self.confirm_access(&id),
             ClientToHub::TuneSession { id, model, effort } => {
                 self.tune_session(&id, model, effort);
                 Ok(())
@@ -370,7 +364,7 @@ impl Hub {
         mut machine: Machine,
         tx: mpsc::UnboundedSender<HubToDaemon>,
         model_lookup: bool,
-    ) -> u64 {
+    ) -> Result<u64, &'static str> {
         let mut inner = self.inner.lock().unwrap();
         // A daemon says what the machine is; where its model requests
         // leave is the hub's to keep.
@@ -382,8 +376,10 @@ impl Hub {
         if let Some(saved) = known {
             machine.project_order.clone_from(&saved.project_order);
             machine.trash.clone_from(&saved.trash);
+            machine.purged.clone_from(&saved.purged);
         }
         machine.via = known.and_then(|known| known.via.clone());
+        self.store.commit(MACHINES, &machine.id, &machine)?;
         inner.next_link += 1;
         let link = inner.next_link;
         // A reconnect replaces the old connection; dropping its sender ends it.
@@ -396,11 +392,10 @@ impl Hub {
             inner.model_readers.remove(&machine.id);
         }
         abandon(&mut inner, &machine.id);
-        self.store.put(MACHINES, &machine.id, &machine);
         inner.machines.insert(machine.id.clone(), machine.clone());
         self.push_config(&inner, &machine.id);
         self.emit(HubToClient::MachineChanged { machine });
-        link
+        Ok(link)
     }
 
     pub fn daemon_disconnected(&self, machine_id: &str, link: u64) {
@@ -596,6 +591,7 @@ impl Hub {
             .filter(|s| ids.contains(s.bot_id.as_str()))
             .map(|s| SessionSpec {
                 recycled: inner.recycled(s),
+                needs_access: s.needs_access,
                 id: s.id.clone(),
                 bot_id: s.bot_id.clone(),
                 cwd: s.cwd.clone(),
@@ -611,6 +607,7 @@ impl Hub {
         });
         let _ = tx.send(HubToDaemon::Config {
             generation: self.generation,
+            purged: inner.machines[machine_id].purged.clone(),
             bots,
             sessions,
             provider: inner.provider.clone(),

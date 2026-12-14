@@ -126,7 +126,7 @@ impl Hub {
                     }
                     waiting.session.cwd = cwd;
                 }
-                Ok(self.add_session(&mut inner, waiting.session))
+                self.add_session(&mut inner, waiting.session)
             }
             Err(problem) => Err(problem),
         };
@@ -195,6 +195,7 @@ impl Hub {
         // A fork in a worktree shares it: the last of the two to be deleted
         // takes the worktree with it.
         let session = Session {
+            needs_access: source.needs_access,
             forked_from: Some(source.id),
             title: source.title,
             named: source.named,
@@ -275,18 +276,30 @@ impl Hub {
     }
 
     /// Adds a session and tells its machine and every client.
-    fn add_session(&self, inner: &mut Inner, mut session: Session) -> String {
+    fn add_session(&self, inner: &mut Inner, mut session: Session) -> Result<String, String> {
         if let Some(bot) = inner.bots.get(&session.bot_id) {
             session.effort = bot.cli.effort(session.effort);
         }
         let id = session.id.clone();
-        self.store.put(SESSIONS, &id, &session);
+        self.store.commit(SESSIONS, &id, &session)?;
         inner.sessions.insert(id.clone(), session.clone());
         if let Some(machine_id) = inner.machine_of(&session.bot_id) {
             self.push_config(inner, &machine_id);
         }
         self.emit(HubToClient::SessionChanged { session });
-        id
+        Ok(id)
+    }
+
+    pub(super) fn confirm_access(&self, id: &str) -> Result<(), &'static str> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut session = inner.sessions.get(id).ok_or("unknown session")?.clone();
+        let machine = inner.machine_of(&session.bot_id).ok_or("unknown bot")?;
+        session.needs_access = false;
+        self.store.commit(SESSIONS, id, &session)?;
+        inner.sessions.insert(id.to_owned(), session.clone());
+        self.push_config(&inner, &machine);
+        self.emit(HubToClient::SessionChanged { session });
+        Ok(())
     }
 
     /// Sets the model and effort of a session's next turns and
@@ -341,6 +354,7 @@ fn new_session(
     worktree: Option<String>,
 ) -> Session {
     Session {
+        needs_access: false,
         id: new_id(),
         project_id,
         bot_id,

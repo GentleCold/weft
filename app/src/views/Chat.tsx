@@ -6,14 +6,15 @@ import type { JSX } from "@solidjs/web";
 
 import { changesByTurn } from "../lib/changes";
 import { touch } from "../lib/device";
-import { clockTime, compactNumber, reasonOf, spanText } from "../lib/format";
+import { branchLabel, clockTime, compactNumber, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
 import { byId } from "../lib/list";
 import { briefPath } from "../lib/paths";
 import { insideCalls, type Run, stepRuns } from "../lib/steps";
 import type { Session } from "../proto";
-import { attach } from "../state/attachments";
-import { forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
+import { outbox } from "../state/outbox";
+import { attach, pendingOf } from "../state/attachments";
+import { confirmAccess, forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
 import { content, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
 import {
   canSplit,
@@ -268,7 +269,10 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   // middle of a turn.
   const canRewind = () => bot()?.cli !== "agy" && !busy();
   const goBack = async (itemId: string) => {
-    if (await confirm(t.chat.rewindConfirm, t.chat.rewind)) rewind(id, itemId);
+    const occupied = () => view()?.draft || view()?.draftFiles.length || pendingOf(id).length ||
+      outbox.list.some((sent) => sent.sessionId === id);
+    if (occupied()) return void confirm(t.chat.draftBusy, t.common.close);
+    if (await confirm(t.chat.rewindConfirm, t.chat.rewind) && !occupied()) rewind(id, itemId);
   };
 
   const [renaming, setRenaming] = createSignal(false);
@@ -344,9 +348,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               }
             >
               {(branch) => (
-                <span class="chip chip-branch" title={props.session.cwd}>
-                  {branch().replace(/^(weft\/[a-f0-9]{8})[a-f0-9]{24}$/, "$1")}
-                </span>
+                <span class="chip chip-branch" title={`${branch()} · ${props.session.cwd}`}>{branchLabel(branch())}</span>
               )}
             </Show>
           </span>
@@ -534,6 +536,14 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
           <Match when={view()?.error}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>
           <Match when={forkProblem()}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>
         </Switch>
+        <Show when={props.session.needs_access}>
+          <div class="notice-line">
+            {t.chat.restricted}
+            <Button disabled={hub.status !== "online"} onClick={async () => {
+              if (await confirm(t.chat.restricted, t.chat.confirmAccess)) confirmAccess(id);
+            }}>{t.chat.confirmAccess}</Button>
+          </div>
+        </Show>
         <Composer
           sessionId={id}
           cli={bot()?.cli ?? "claude"}

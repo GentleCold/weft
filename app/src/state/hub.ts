@@ -103,6 +103,11 @@ export const hub = merge(raw, {
   get sessions() { return sessions(); },
 });
 
+export const missingMessages = createMemo(() => {
+  const listed = new Set(raw.sessions.map((session) => session.id));
+  return outbox.list.filter((entry) => !listed.has(entry.sessionId));
+});
+
 export const trash = createMemo(() => raw.machines.flatMap((machine) =>
   Object.entries(machine.trash ?? {}).flatMap(([id, at]) => {
     const project = byId(raw.projects, id);
@@ -117,6 +122,10 @@ export const trash = createMemo(() => raw.machines.flatMap((machine) =>
   })).sort((left, right) => right.at - left.at));
 
 export const [hubError, setHubError] = createSignal("");
+
+export function confirmAccess(id: string): void {
+  link?.send({ type: "confirm_access", id });
+}
 
 export function restore(id: string): void {
   link?.send({ type: "restore", id });
@@ -477,7 +486,7 @@ function receive(message: HubToClient): void {
   if (message.type === "error") return void setHubError(message.text);
   if (message.type === "snapshot" || message.type === "machine_changed") {
     const machines = message.type === "snapshot" ? message.machines : [message.machine];
-    const gone = new Set(machines.flatMap((machine) => Object.keys(machine.trash)));
+    const gone = new Set(machines.flatMap((machine) => Object.keys(machine.trash ?? {})));
     if (gone.size) for (const session of message.type === "snapshot" ? message.sessions : raw.sessions) {
       if (gone.has(session.id) || gone.has(session.bot_id) || gone.has(session.project_id)) {
         dismiss(session.id);
@@ -489,11 +498,12 @@ function receive(message: HubToClient): void {
   if (message.type !== "release") keepSoon();
   if (message.type === "session_deleted") discard(message.id);
   if (message.type === "snapshot") {
-    const listed = new Set(message.sessions.map((session) => session.id));
+    const purged = new Set(message.machines.flatMap((machine) => machine.purged ?? []));
+    for (const session of message.sessions) purged.delete(session.id);
     const previous = new Set(raw.sessions.map((session) => session.id));
     for (const entry of outbox.list) previous.add(entry.sessionId);
-    for (const id of previous) if (!listed.has(id)) discard(id);
-    void pruneSessions((id) => listed.has(id));
+    for (const id of previous) if (purged.has(id)) discard(id);
+    void pruneSessions((id) => !purged.has(id));
   }
   // A session read on any device needs no notification on this one.
   if (message.type === "session_changed" && !message.session.unread) dismiss(message.session.id);

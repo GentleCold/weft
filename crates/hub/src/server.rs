@@ -169,13 +169,16 @@ async fn serve_daemon(
         version,
         online: true,
         trash: Default::default(),
+        purged: Vec::new(),
         project_order: Vec::new(),
         named: false,
         // The hub keeps what it was told about the machine's way out.
         via: None,
     };
     let (tx, mut rx) = mpsc::unbounded_channel::<HubToDaemon>();
-    let link = hub.daemon_connected(machine, tx, model_lookup);
+    let link = hub
+        .daemon_connected(machine, tx, model_lookup)
+        .map_err(anyhow::Error::msg)?;
     tracing::info!("daemon {machine_id} connected");
     let result = async {
         loop {

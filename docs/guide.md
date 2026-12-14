@@ -42,7 +42,9 @@ Weft branch. Stop running sessions before deleting them.
 - **Queue.** A message sent while the agent works waits in a queue above the
   message box. When the turn ends well, the oldest queued message starts the
   next one. Edit a waiting message in place or move it to the front without
-  interrupting the agent. After a failed or stopped turn the queue waits for you.
+  interrupting the agent. **Stop** pauses the queue. **Stop and insert**
+  interrupts just the current turn and starts the selected queued message or
+  the draft instead. After a failed turn the queue waits for you.
 - **A machine out of reach.** A message can be sent all the same. It waits
   above the message box, marked as waiting to go out, and goes out by
   itself once the machine answers again; until then it can be withdrawn. It

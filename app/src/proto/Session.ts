@@ -2,7 +2,7 @@
 import type { Effort } from "./Effort";
 import type { SessionState } from "./SessionState";
 
-export type Session = { project_id: string, id: string, bot_id: string, 
+export type Session = { needs_access: boolean, project_id: string, id: string, bot_id: string, 
 /**
  * The directory the session works in, on its project's machine. Set when
  * the session is created and never changed: the CLI keeps its own

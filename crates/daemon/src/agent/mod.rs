@@ -199,9 +199,13 @@ pub enum History {
 
 /// Starts the CLI and returns the channel that drives it. The agent stops
 /// when the returned sender is dropped.
-pub fn spawn(launch: Launch, history: History, events: Events) -> mpsc::UnboundedSender<AgentCmd> {
+pub fn spawn(
+    launch: Launch,
+    history: History,
+    events: Events,
+) -> (mpsc::UnboundedSender<AgentCmd>, tokio::task::JoinHandle<()>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let result = match launch.cli {
             Cli::Claude => claude::run(launch, history, rx, events.clone()).await,
             Cli::Codex => codex::run(launch, history, rx, events.clone()).await,
@@ -211,7 +215,7 @@ pub fn spawn(launch: Launch, history: History, events: Events) -> mpsc::Unbounde
             error: result.err().map(|err| format!("{err:#}")),
         });
     });
-    tx
+    (tx, task)
 }
 
 pub const PROVIDER_KEYS: &[&str] = &[

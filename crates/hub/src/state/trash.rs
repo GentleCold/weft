@@ -113,27 +113,34 @@ impl Hub {
                     .filter(|session| affected(session))
                     .map(|session| session.id.clone())
                     .collect();
+                for session in &sessions {
+                    machine.trash.remove(session);
+                    records.push((SESSIONS, session.clone()));
+                }
+                machine.purged.extend(sessions.iter().cloned());
+                if inner.projects.contains_key(id) {
+                    records.push((PROJECTS, id.to_owned()));
+                    machine.project_order.retain(|project| project != id);
+                }
+                if inner.bots.contains_key(id) {
+                    records.push((BOTS, id.to_owned()));
+                }
+                self.store.purge(&machine, records)?;
                 for session in sessions {
-                    machine.trash.remove(&session);
                     inner.sessions.remove(&session);
                     inner.last_event.remove(&session);
-                    records.push((SESSIONS, session.clone()));
                     self.emit(HubToClient::SessionDeleted { id: session });
                 }
                 if inner.projects.remove(id).is_some() {
-                    records.push((PROJECTS, id.to_owned()));
-                    machine.project_order.retain(|project| project != id);
                     self.emit(HubToClient::ProjectDeleted { id: id.to_owned() });
                 }
                 if inner.bots.remove(id).is_some() {
-                    records.push((BOTS, id.to_owned()));
                     self.emit(HubToClient::BotDeleted { id: id.to_owned() });
                 }
-                self.store.purge(&machine, records);
             }
         }
         if !matches!(action, Action::Purge(_)) {
-            self.store.put(MACHINES, &owner, &machine);
+            self.store.commit(MACHINES, &owner, &machine)?;
         }
         inner.machines.insert(owner.clone(), machine.clone());
         self.push_config(&inner, &owner);

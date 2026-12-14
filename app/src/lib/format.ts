@@ -4,6 +4,10 @@ import { createSignal } from "solid-js";
 
 import { t } from "../strings";
 
+export function branchLabel(name: string): string {
+  return name.replace(/^(weft\/[a-f0-9]{7})[a-f0-9]{25}$/, "$1");
+}
+
 const [clock, setClock] = createSignal(Date.now() / 1000);
 window.setInterval(() => setClock(Date.now() / 1000), 30_000);
 

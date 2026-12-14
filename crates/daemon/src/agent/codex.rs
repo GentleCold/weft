@@ -46,6 +46,7 @@ struct Adapter {
     written_before: u64,
     /// Id of the `turn/start` request in flight.
     starting: Option<u64>,
+    stop_pending: bool,
     /// Reasoning items that have produced text and therefore an item.
     thoughts: HashSet<String>,
     children: HashMap<String, String>,
@@ -173,6 +174,7 @@ pub async fn run(
         written: 0,
         written_before: 0,
         starting: None,
+        stop_pending: false,
         thoughts: HashSet::new(),
         children: HashMap::new(),
         pending: HashMap::new(),
@@ -185,6 +187,7 @@ pub async fn run(
             cmd = cmds.recv() => match cmd {
                 None => return Ok(()),
                 Some(AgentCmd::Prompt { text, attachments }) => {
+                    adapter.stop_pending = false;
                     // Codex reads a picture from where it lies.
                     let mut input: Vec<Value> = attachments
                         .iter()
@@ -201,10 +204,7 @@ pub async fn run(
                     adapter.starting = Some(adapter.rpc.request("turn/start", params).await?);
                 }
                 Some(AgentCmd::Interrupt) => {
-                    if let Some(turn) = &adapter.turn {
-                        let params = json!({ "threadId": adapter.thread, "turnId": turn });
-                        adapter.rpc.request("turn/interrupt", params).await?;
-                    }
+                    adapter.stop_pending = true;
                 }
                 Some(AgentCmd::Permission { item_id, option_id }) => {
                     adapter.answer(&item_id, &option_id).await?;
@@ -212,6 +212,13 @@ pub async fn run(
                 Some(AgentCmd::Answer { item_id, answers }) => {
                     adapter.reply(&item_id, answers).await?;
                 }
+            }
+        }
+        if adapter.stop_pending {
+            if let Some(turn) = &adapter.turn {
+                let params = json!({ "threadId": adapter.thread, "turnId": turn });
+                adapter.rpc.request("turn/interrupt", params).await?;
+                adapter.stop_pending = false;
             }
         }
     }
@@ -322,6 +329,8 @@ impl Adapter {
                         .to_string()
                 });
                 self.turn = None;
+                self.stop_pending = false;
+                self.starting = None;
                 if let Some(id) = turn["id"].as_str() {
                     self.emit(AgentEvent::Mark(id.to_string()));
                 }
