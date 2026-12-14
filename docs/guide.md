@@ -38,9 +38,13 @@ first: file reads do not constitute a filesystem-wide point-in-time snapshot.
 Git roots include local branches, tags, HEAD and current files, not remotes,
 hooks, stashes, other checkouts or a separate staging area. Staged edits
 survive only as present in the working files. Git ignores untracked files
-matched by its exclude rules. Ordinary folders copy regular files, not nested
+matched by its exclude rules, even when the selected folder is a subdirectory
+of a repository. A subdirectory does not carry the parent repository's history.
+Ordinary folders copy regular files, not nested
 repositories. Links, empty directories, dependency caches, `.weft`, `.env*`
-and common key files are omitted. This is not secret detection: other files
+and common key files are omitted. Omitted tracked files, including links, show
+as deletions in the destination working tree. Check them before committing.
+This is not secret detection: other files
 and **the entire selected Git history** may contain secrets. Only transfer
 to a trusted machine. Reconfigure remotes and credentials there.
 

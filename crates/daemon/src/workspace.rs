@@ -5,11 +5,11 @@
 //! what a paired device may do.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use base64::Engine;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use weft_proto::{DirEntry, FileDiff, GitCommit, GitFile, Reply, UPLOAD_LIMIT};
 
@@ -371,29 +371,25 @@ pub fn mime_of(path: &Path) -> Option<&'static str> {
 /// Runs git in `cwd` for at most `limit` and returns what it printed. A diff
 /// that found differences exits with 1; that counts as success.
 pub async fn git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(["-c", "core.quotepath=false", "--no-pager"])
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| format!("cannot run git: {error}"))?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let run = async { tokio::try_join!(read_output(stdout), read_output(stderr), child.wait()) };
-    let (printed, complaint, status) = tokio::time::timeout(limit, run)
-        .await
-        .map_err(|_| "git took too long".to_string())?
-        .map_err(|error| format!("cannot run git: {error}"))?;
-    if status.success()
-        || (status.code() == Some(1) && args.contains(&"--no-index") && !printed.is_empty())
+    let output = git_output(
+        Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(["-c", "core.quotepath=false", "--no-pager"])
+            .args(args),
+        limit,
+        None,
+    )
+    .await?;
+    if output.status.success()
+        || (output.status.code() == Some(1)
+            && args.contains(&"--no-index")
+            && !output.stdout.is_empty())
     {
-        return Ok(printed);
+        return Ok(String::from_utf8(output.stdout)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()));
     }
+    let complaint = String::from_utf8_lossy(&output.stderr);
     // Progress lines may come before the line that says what went wrong.
     let reason = complaint
         .lines()
@@ -402,14 +398,51 @@ pub async fn git(cwd: &Path, args: &[&str], limit: Duration) -> Result<String, S
     Err(reason.unwrap_or("git failed").to_string())
 }
 
-async fn read_output(pipe: impl AsyncRead + Unpin) -> std::io::Result<String> {
+pub async fn git_output(
+    command: &mut Command,
+    limit: Duration,
+    destination: Option<(tokio::fs::File, u64)>,
+) -> Result<Output, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let collect = async move {
+        let Some((mut file, max)) = destination else {
+            return read_output(stdout).await;
+        };
+        if tokio::io::copy(&mut stdout.take(max + 1), &mut file).await? > max {
+            return Err(std::io::Error::other(
+                "Git bundle exceeds the project size limit",
+            ));
+        }
+        file.flush().await?;
+        Ok(Vec::new())
+    };
+    let run = async { tokio::try_join!(collect, read_output(stderr), child.wait()) };
+    let (stdout, stderr, status) = tokio::time::timeout(limit, run)
+        .await
+        .map_err(|_| "git took too long".to_string())?
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+async fn read_output(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
     const LIMIT: u64 = 12 * 1024 * 1024;
     let mut bytes = Vec::new();
     if pipe.take(LIMIT + 1).read_to_end(&mut bytes).await? as u64 > LIMIT {
         return Err(std::io::Error::other("git output exceeds 12 MiB"));
     }
-    Ok(String::from_utf8(bytes)
-        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+    Ok(bytes)
 }
 
 /// Splits what `git diff` printed into one diff per file. Each keeps its

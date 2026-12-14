@@ -1,7 +1,10 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
+use std::time::Duration;
+use tokio::process::Command;
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -41,7 +44,12 @@ fn header(out: &mut impl Write, record: &Record) -> Result<()> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Output> {
-    let output = Command::new("git")
+    run_git(root, args, None)
+}
+
+fn run_git(root: &Path, args: &[&str], bundle: Option<File>) -> Result<Output> {
+    let mut command = Command::new("git");
+    command
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -57,10 +65,19 @@ fn git(root: &Path, args: &[&str]) -> Result<Output> {
             "-c",
             "maintenance.auto=false",
         ])
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .context("Git is required on both machines")?;
+        .args(args);
+    let limit = if matches!(args[0], "bundle" | "fetch") {
+        300
+    } else {
+        30
+    };
+    let output = tokio::runtime::Handle::current()
+        .block_on(crate::workspace::git_output(
+            &mut command,
+            Duration::from_secs(limit),
+            bundle.map(|file| (tokio::fs::File::from_std(file), MAX_BYTES)),
+        ))
+        .map_err(anyhow::Error::msg)?;
     ensure!(
         output.status.success() || (args[0] == "symbolic-ref" && output.status.code() == Some(1)),
         "git {}: {}",
@@ -79,28 +96,19 @@ fn history(root: &Path, data: &Path, out: &mut impl Write) -> Result<u64> {
         .transpose()?
         .map(|name| name.trim().to_owned());
     let empty = branch.is_some() && git(root, &["for-each-ref", "--count=1"])?.stdout.is_empty();
-    let temp = tempfile::tempdir_in(data)?;
-    let bundle = temp.path().canonicalize()?.join("history.bundle");
-    let bytes = if empty {
-        0
-    } else {
-        git(
+    let mut bundle = tempfile::tempfile_in(data)?;
+    if !empty {
+        run_git(
             root,
-            &[
-                "bundle",
-                "create",
-                bundle.to_str().context("invalid bundle path")?,
-                "--branches",
-                "--tags",
-                "HEAD",
-            ],
+            &["bundle", "create", "-", "--branches", "--tags", "HEAD"],
+            Some(bundle.try_clone()?),
         )?;
-        fs::metadata(&bundle)?.len()
-    };
-    ensure!(bytes <= MAX_BYTES, "Git history exceeds 8 GiB");
+    }
+    let bytes = bundle.metadata()?.len();
+    bundle.rewind()?;
     header(out, &Record::Repository { branch, bytes })?;
     if bytes > 0 {
-        copy(&mut File::open(bundle)?, out, bytes)?;
+        copy(&mut bundle, out, bytes)?;
     }
     Ok(bytes)
 }
@@ -176,20 +184,60 @@ fn open(root: &Path, path: &str) -> Result<File> {
     Ok(File::open(path)?)
 }
 
+fn repository(root: &Path) -> Result<Option<&Path>> {
+    for ancestor in root.ancestors() {
+        let marker = ancestor.join(".git");
+        let meta = match fs::symlink_metadata(&marker) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        ensure!(!linked(&meta), "linked Git metadata is not supported");
+        if !meta.is_dir() {
+            ensure!(
+                meta.is_file() && meta.len() < MAX_HEADER,
+                "invalid Git worktree marker"
+            );
+            let line = fs::read_to_string(&marker)?;
+            let dir = ancestor
+                .join(
+                    line.trim_end()
+                        .strip_prefix("gitdir: ")
+                        .context("invalid Git marker")?,
+                )
+                .canonicalize()?;
+            let back = dir.join("gitdir");
+            ensure!(
+                back.is_file() && back.metadata()?.len() < MAX_HEADER,
+                "external Git directories cannot be migrated"
+            );
+            ensure!(
+                dir.join(fs::read_to_string(back)?.trim_end())
+                    .canonicalize()?
+                    == marker.canonicalize()?,
+                "Git worktree belongs to a different directory"
+            );
+        }
+        let top = git(root, &["rev-parse", "--show-toplevel"])?;
+        let top = String::from_utf8(top.stdout)?;
+        ensure!(
+            Path::new(top.trim_end()).canonicalize()? == ancestor,
+            "Git root does not match the project"
+        );
+        return Ok(Some(ancestor));
+    }
+    Ok(None)
+}
+
 pub(super) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
     let mut out = BufWriter::new(file);
-    let git_dir = root.join(".git");
+    let repository = repository(root)?;
     let mut stats = Stats {
         files: 0,
         skipped: 0,
-        git: git_dir.try_exists()?,
+        git: repository == Some(root),
     };
     let mut size = 0;
     if stats.git {
-        ensure!(
-            !linked(&fs::symlink_metadata(&git_dir)?),
-            "linked Git metadata is not supported"
-        );
         size = history(root, data, &mut out)?;
     }
     let mut directories_skipped = 0;
@@ -248,7 +296,7 @@ pub(super) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
         stats.files += 1;
         Ok(())
     };
-    if stats.git {
+    if repository.is_some() {
         let entries = git(
             root,
             &[
@@ -258,6 +306,8 @@ pub(super) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
                 "--others",
                 "--exclude-standard",
                 "--deduplicate",
+                "--",
+                ".",
             ],
         )?;
         for path in entries
@@ -290,6 +340,7 @@ pub(super) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
             }
         }
     }
+    ensure!(stats.git || stats.files > 0, "no transferable files");
     stats.skipped += directories_skipped;
     header(&mut out, &Record::End)?;
     out.flush()?;
@@ -369,6 +420,7 @@ pub(super) fn unpack(file: &mut File, destination: &Path) -> Result<()> {
     let mut stream = BufReader::new(file);
     let mut repo = None;
     let mut files = 0;
+    let mut directories = HashSet::new();
     loop {
         let mut line = Vec::new();
         (&mut stream)
@@ -390,8 +442,19 @@ pub(super) fn unpack(file: &mut File, destination: &Path) -> Result<()> {
                     allowed(&path) && files < MAX_FILES,
                     "invalid project path or file count"
                 );
-                let target = root.join(path);
-                fs::create_dir_all(target.parent().context("invalid project path")?)?;
+                let mut target = root.clone();
+                let mut parts = path.split('/').peekable();
+                while let Some(part) = parts.next() {
+                    target.push(part);
+                    if parts.peek().is_some() && directories.insert(target.clone()) {
+                        ensure!(
+                            directories.len() <= MAX_FILES as usize,
+                            "too many project directories"
+                        );
+                        fs::create_dir(&target)
+                            .context("cannot create directory; check for case conflicts")?;
+                    }
+                }
                 let mut output = File::create_new(&target)
                     .context("cannot create file; check for case conflicts")?;
                 copy(&mut stream, &mut output, bytes)?;
@@ -402,6 +465,7 @@ pub(super) fn unpack(file: &mut File, destination: &Path) -> Result<()> {
                 }
                 #[cfg(windows)]
                 let _ = executable;
+                output.sync_data()?;
                 files += 1;
             }
             Record::End => break,
@@ -415,7 +479,9 @@ pub(super) fn unpack(file: &mut File, destination: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use rustix::fs::{renameat_with, RenameFlags, CWD};
+        File::open(&root)?.sync_all()?;
         renameat_with(CWD, &root, CWD, destination, RenameFlags::NOREPLACE)?;
+        File::open(parent)?.sync_all()?;
     }
     #[cfg(windows)]
     fs::rename(root, destination)?;

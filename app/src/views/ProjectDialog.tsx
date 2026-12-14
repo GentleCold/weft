@@ -112,7 +112,7 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
       </Show>
       <Show when={!moving()}>
         <form class="form" onSubmit={submit}>
-          <Field label={t.project.machine} hint={editing ? t.project.fixedHint : undefined}>
+          <Field label={t.project.machine}>
             <Select
               value={machineId()}
               options={hub.machines.map((entry) => ({

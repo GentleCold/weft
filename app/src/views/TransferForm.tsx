@@ -6,9 +6,10 @@ import { byId } from "../lib/list";
 import type { Project, ProjectInput, Reply, Transfer } from "../proto";
 import { hub, registerCopy, targetOfMachine } from "../state/hub";
 import { ask, type Target } from "../state/sessions";
+import { setDialog } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
-import { Button, Field } from "./ui";
+import { BusyDots, Button, Field, Icon } from "./ui";
 
 type Snapshot = Extract<Reply, { kind: "project_snapshot" }>;
 type Phase = "choose" | "preparing" | "start" | "copying" | "checking" | "registering" | "done";
@@ -19,6 +20,19 @@ function transfer<K extends Reply["kind"]>(target: Target, action: Transfer, kin
 
 function cancel(target: Target, id: string): void {
   void transfer(target, { step: "cancel", id }, "transferred").catch(() => {});
+}
+
+function transferProblem(error: unknown): string {
+  const reason = reasonOf(error);
+  const messages = t.project;
+  if (reason.startsWith("destination already exists")) return messages.duplicate;
+  if (reason.startsWith("transfer expired")) return messages.expired;
+  if (reason.startsWith("project exceeds")) return messages.tooLarge;
+  if (reason.startsWith("file changed during snapshot")) return messages.changed;
+  if (reason.startsWith("no transferable files")) return messages.noFiles;
+  if (/^(choose a new directory|choose an absolute destination|destination parent)/.test(reason)) return messages.invalidPath;
+  if (/^(external Git|Git worktree belongs|Git root does not match|linked Git metadata)/.test(reason)) return messages.unsafeGit;
+  return reason;
 }
 
 export function TransferForm(props: {
@@ -126,7 +140,7 @@ export function TransferForm(props: {
       else if (!copied()) await copy(job);
       else await register(job.project);
     } catch (error) {
-      setProblem(reasonOf(error));
+      setProblem(transferProblem(error));
       setPhase(job ? "start" : "choose");
     } finally {
       busy = false;
@@ -136,6 +150,7 @@ export function TransferForm(props: {
     const current = phase();
     return current === "choose" || current === "start" ? "" : t.project[current];
   };
+  const destination = () => hub.projects.find((entry) => entry.machine_id === props.machineId && entry.cwd === path());
   const choosing = () => phase() === "choose";
   const idle = () => choosing() || phase() === "start";
   return (
@@ -149,21 +164,37 @@ export function TransferForm(props: {
         <Show when={!online()}><p class="problem">{origin()?.online ? t.project.otherMachine : t.link.machineOffline}</p></Show>
       </Show>
       <Show when={!choosing()}>
-        <section class="transfer-card" aria-live="polite">
-          <strong>{origin()?.name} → {machine()?.name}</strong>
-          <code>{source()} → {path()}</code>
+        <section class="transfer-card">
+          <div class="transfer-route">
+            <div><span>{t.project.from}</span><strong>{origin()?.name}</strong><code>{source()}</code></div>
+            <div><span>{t.project.to}</span><strong>{machine()?.name}</strong><code>{path()}</code></div>
+          </div>
           <Show when={ready()}>{(item) => <>
-            <span>{t.project.snapshot(item().files, compactBytes(item().bytes), item().skipped)}</span>
-            <Show when={phase() === "copying" || progress() > 0}>
-              <progress value={progress()} max={item().bytes} aria-label={t.project.copying} />
-              <span>{compactBytes(progress())} / {compactBytes(item().bytes)}</span>
+            <dl class="transfer-stats">
+              <div><dt>{t.project.files}</dt><dd>{item().files.toLocaleString()}</dd></div>
+              <div><dt>{t.project.size}</dt><dd>{compactBytes(item().bytes)}</dd></div>
+              <div><dt>{t.project.skipped}</dt><dd>{item().skipped.toLocaleString()}</dd></div>
+            </dl>
+            <Show when={phase() === "copying" || (progress() > 0 && phase() === "start" && !copied())}>
+              <div class="transfer-progress">
+                <progress value={progress()} max={item().bytes} aria-label={t.project.copying} />
+                <code>{Math.floor(100 * progress() / item().bytes)}%</code>
+              </div>
             </Show>
           </>}</Show>
-          <Show when={status()}><strong>{status()}</strong></Show>
+          <div role="status" class={{ "transfer-status": true, complete: phase() === "done" }}>
+            <Show when={status()}>
+              <Show when={phase() === "done"} fallback={<BusyDots />}><Icon name="check" /></Show>
+              <strong>{status()}</strong>
+            </Show>
+          </div>
         </section>
         <Show when={phase() === "start" && !copied()}>
-          <p class="form-note">{t.project.excluded}</p>
-          <Show when={ready()?.git}><p class="form-note">{t.project.history}</p></Show>
+          <div class="transfer-scope">
+            <p>{ready()?.git ? t.project.history : t.project.filesOnly}</p>
+            <p class="form-note">{t.project.excluded}</p>
+            <Show when={ready()?.git && ready()?.skipped}><p class="form-note">{t.project.tracked}</p></Show>
+          </div>
         </Show>
       </Show>
       <Show when={problem()}><p role="alert" class="problem">{copied() ? t.project.notRegistered : ""} {problem()}</p></Show>
@@ -172,6 +203,11 @@ export function TransferForm(props: {
         <Show when={phase() === "start" && !copied()}><Button onClick={reset}>{t.project.reset}</Button></Show>
         <span class="grow" />
         <Button onClick={props.onClose}>{copied() || phase() === "checking" ? t.common.close : t.common.cancel}</Button>
+        <Show when={phase() === "done" && destination()}>{(project) => (
+          <Button kind="primary" onClick={() => setDialog({ kind: "session", project: project() })}>
+            {t.side.newSession}
+          </Button>
+        )}</Show>
         <Show when={idle()}>
           <Button type="submit" kind="primary" disabled={copied() ? hub.status !== "online" : !online() || !path()}>
             {choosing() ? t.project.prepare : copied() ? t.project.register : progress() ? t.project.resume : t.project.start}
