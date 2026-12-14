@@ -121,7 +121,13 @@ async fn main() -> anyhow::Result<()> {
     let (status_tx, status_rx) = mpsc::unbounded_channel();
     let meeting = Meeting::new(&saved.relay, &saved.token);
     let door = via::door::Door::new(meeting.clone(), saved.token.clone());
-    let node = node::Node::new(store, uploads, door.address(args.listen), status_tx);
+    let node = node::Node::new(
+        store,
+        uploads,
+        std::path::absolute(data_dir)?,
+        door.address(args.listen),
+        status_tx,
+    );
     let node = Arc::new(node);
     // Whoever comes through the relay holds the token.
     let key = relay::psk(&saved.token);

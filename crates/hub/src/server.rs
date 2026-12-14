@@ -148,6 +148,7 @@ async fn serve_daemon(
         os,
         clis,
         version,
+        model_lookup,
         ..
     } = hello
     else {
@@ -171,7 +172,7 @@ async fn serve_daemon(
         via: None,
     };
     let (tx, mut rx) = mpsc::unbounded_channel::<HubToDaemon>();
-    let link = hub.daemon_connected(machine, tx);
+    let link = hub.daemon_connected(machine, tx, model_lookup);
     tracing::info!("daemon {machine_id} connected");
     let result = async {
         loop {
@@ -186,6 +187,9 @@ async fn serve_daemon(
                         Some(Ok(_)) => continue,
                     };
                     match serde_json::from_str(&text) {
+                        Ok(DaemonToHub::Models { request_id, models }) => {
+                            hub.models_read(link, request_id, models);
+                        }
                         Ok(DaemonToHub::SessionStatus { id, state, title }) => {
                             hub.session_status(&machine_id, &id, state, title);
                         }

@@ -81,7 +81,10 @@ pub fn provider_settings(launch: &Launch) -> (Vec<String>, Vec<(String, String)>
         for setting in [
             "model_provider=\"weft\"".to_string(),
             "model_providers.weft.name=\"Weft\"".to_string(),
-            format!("model_providers.weft.base_url=\"{}/v1\"", provider.root()),
+            format!(
+                "model_providers.weft.base_url={}",
+                json!(format!("{}/v1", provider.root()))
+            ),
             "model_providers.weft.env_key=\"WEFT_PROVIDER_KEY\"".to_string(),
             "model_providers.weft.wire_api=\"responses\"".to_string(),
         ] {

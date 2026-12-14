@@ -233,7 +233,8 @@ the project's directory.
   passes each request on to the provider and the answer back as it
   arrives, through the relay like everything else. One machine can be the
   way out of several; a machine others leave through leaves from itself.
-  A bot whose environment names a provider of its own is not led through.
+  The provider in Weft takes priority over a bot's provider variables and
+  Claude Code's local gateway settings. Without it, the CLI keeps its own settings.
   While the other machine is offline a turn fails at once and says why.
 
 | Mode | Claude Code | Codex | Antigravity |

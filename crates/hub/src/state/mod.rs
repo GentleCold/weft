@@ -6,11 +6,11 @@ mod projects;
 mod release;
 mod sessions;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::Instant;
 use weft_common::new_id;
 use weft_common::relay::Meeting;
@@ -20,7 +20,6 @@ use weft_proto::{
 };
 
 use self::sessions::{abandon, Waiting};
-use crate::models;
 use crate::pairing;
 use crate::store::{Store, MACHINES, SESSIONS, SETTINGS};
 
@@ -58,6 +57,8 @@ struct Inner {
     clients: HashMap<u64, Client>,
     /// Connected daemons by machine id, each with the id of its connection.
     daemons: HashMap<String, (u64, mpsc::UnboundedSender<HubToDaemon>)>,
+    model_readers: HashSet<String>,
+    lookups: HashMap<(u64, String), oneshot::Sender<Option<Vec<String>>>>,
     /// The last id given to a connection, of a client or of a daemon.
     next_link: u64,
     /// Sessions that wait for their machine to make a worktree or to copy
@@ -315,6 +316,7 @@ impl Hub {
         &self,
         mut machine: Machine,
         tx: mpsc::UnboundedSender<HubToDaemon>,
+        model_lookup: bool,
     ) -> u64 {
         let mut inner = self.inner.lock().unwrap();
         // A daemon says what the machine is; where its model requests
@@ -324,7 +326,14 @@ impl Hub {
         inner.next_link += 1;
         let link = inner.next_link;
         // A reconnect replaces the old connection; dropping its sender ends it.
-        inner.daemons.insert(machine.id.clone(), (link, tx));
+        if let Some((previous, _)) = inner.daemons.insert(machine.id.clone(), (link, tx)) {
+            inner.lookups.retain(|(owner, _), _| *owner != previous);
+        }
+        if model_lookup {
+            inner.model_readers.insert(machine.id.clone());
+        } else {
+            inner.model_readers.remove(&machine.id);
+        }
         abandon(&mut inner, &machine.id);
         self.store.put(MACHINES, &machine.id, &machine);
         inner.machines.insert(machine.id.clone(), machine.clone());
@@ -340,6 +349,8 @@ impl Hub {
             return;
         }
         inner.daemons.remove(machine_id);
+        inner.model_readers.remove(machine_id);
+        inner.lookups.retain(|(owner, _), _| *owner != link);
         abandon(&mut inner, machine_id);
         if let Some(machine) = inner.machines.get_mut(machine_id) {
             machine.online = false;
@@ -399,22 +410,99 @@ impl Hub {
     }
 
     /// Asks the provider for its models and answers `reply` when it has.
-    fn list_models(&self, request_id: String, reply: Reply) {
+    fn list_models(self: &Arc<Self>, request_id: String, reply: Reply) {
         let provider = self.inner.lock().unwrap().provider.clone();
+        let hub = self.clone();
         tokio::spawn(async move {
-            let (models, error) = match provider {
+            let (models, error) = match provider.as_ref() {
                 None => (Vec::new(), Some("no provider is set".to_string())),
-                Some(provider) => match models::list(&provider).await {
+                Some(provider) => match weft_common::models::list(provider).await {
                     Ok(models) => (models, None),
-                    Err(err) => (Vec::new(), Some(format!("{err:#}"))),
+                    Err(err) => match hub.read_elsewhere(provider).await {
+                        Some(models) => (models, None),
+                        None => (Vec::new(), Some(format!("{err:#}"))),
+                    },
                 },
             };
+            if hub.inner.lock().unwrap().provider != provider {
+                let _ = reply.send(HubToClient::Models {
+                    request_id,
+                    models: Vec::new(),
+                    error: Some("provider changed; read the list again".into()),
+                });
+                return;
+            }
             let _ = reply.send(HubToClient::Models {
                 request_id,
                 models,
                 error,
             });
         });
+    }
+
+    async fn read_elsewhere(&self, provider: &Provider) -> Option<Vec<String>> {
+        let readers = {
+            let inner = self.inner.lock().unwrap();
+            let mut readers: Vec<_> = inner
+                .model_readers
+                .iter()
+                .filter(|id| inner.machines[*id].via.is_none())
+                .cloned()
+                .collect();
+            readers.sort_by_key(|id| {
+                !inner
+                    .machines
+                    .values()
+                    .any(|machine| machine.via.as_ref() == Some(id))
+            });
+            readers
+        };
+        let deadline = Instant::now() + std::time::Duration::from_secs(19);
+        for machine in readers {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let (answer, result) = oneshot::channel();
+            let key = {
+                let mut inner = self.inner.lock().unwrap();
+                if inner.provider.as_ref() != Some(provider) {
+                    return None;
+                }
+                let Some((link, daemon)) = inner.daemons.get(&machine) else {
+                    continue;
+                };
+                let key = (*link, new_id());
+                if daemon
+                    .send(HubToDaemon::ListModels {
+                        request_id: key.1.clone(),
+                    })
+                    .is_err()
+                {
+                    continue;
+                }
+                inner.lookups.insert(key.clone(), answer);
+                key
+            };
+            let until = deadline.min(Instant::now() + std::time::Duration::from_secs(9));
+            let response = tokio::time::timeout_at(until, result).await;
+            self.inner.lock().unwrap().lookups.remove(&key);
+            if let Ok(Ok(Some(models))) = response {
+                return Some(models);
+            }
+        }
+        None
+    }
+
+    pub fn models_read(&self, link: u64, request_id: String, models: Option<Vec<String>>) {
+        if let Some(answer) = self
+            .inner
+            .lock()
+            .unwrap()
+            .lookups
+            .remove(&(link, request_id))
+        {
+            let _ = answer.send(models);
+        }
     }
 
     /// Sends a machine everything it should know.

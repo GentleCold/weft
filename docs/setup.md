@@ -208,8 +208,10 @@ Settings → Add a device.
 
 1. **Provider.** In settings, enter the address and key of your model
    provider. Every CLI is pointed at it, and the hub reads its model list
-   (`GET /v1/models`) for the model field of a bot. A bot's own environment
-   variables override the provider. A machine that cannot reach the
+   (`GET /v1/models`). If the hub cannot read it, it asks online daemons
+   with a direct route, starting with the designated exits. Update both the
+   hub and an exit to use this fallback. Weft's provider takes priority over
+   a bot's provider variables. A machine that cannot reach the
    provider can leave through one that can: pick it under Machines (see
    the [guide](guide.md#projects-bots-and-permission-modes)).
 2. **Project, bot and session.** Create a project (a machine and a
