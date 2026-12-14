@@ -45,6 +45,7 @@ pub struct Meta {
     /// What is typed in the message box and not sent yet.
     pub draft: String,
     pub draft_files: Vec<Attachment>,
+    pub draft_origin: String,
     /// The side question the session shows, if any.
     pub side: Option<SideNote>,
 }
@@ -137,6 +138,7 @@ impl Store {
                  cli_session TEXT PRIMARY KEY
              ) WITHOUT ROWID;",
         )?;
+        add_column(&conn, "sessions", "draft_origin TEXT NOT NULL DEFAULT ''")?;
         add_column(&conn, "sessions", "draft_files TEXT NOT NULL DEFAULT '[]'")?;
         add_column(&conn, "sessions", "default_model TEXT")?;
         add_column(&conn, "sessions", "usage_cached INTEGER NOT NULL DEFAULT 0")?;
@@ -265,7 +267,7 @@ impl Store {
             let meta = conn
                 .query_row(
                     "SELECT cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
-                            usage_cached, default_model, draft_files
+                            usage_cached, default_model, draft_files, draft_origin
                      FROM sessions WHERE id = ?1",
                     [&session],
                     |row| {
@@ -282,6 +284,7 @@ impl Store {
                             queue: serde_json::from_str(&row.get::<_, String>(5)?)
                                 .unwrap_or_default(),
                             draft: row.get(6)?,
+                            draft_origin: row.get(13)?,
                             draft_files: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or_default(),
                             side: serde_json::from_str(&row.get::<_, String>(7)?)
                                 .unwrap_or_default(),
@@ -573,13 +576,14 @@ fn put_point(
 fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> {
     tx.prepare_cached(
         "INSERT INTO sessions (id, cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
-                               usage_cached, default_model, draft_files)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                               usage_cached, default_model, draft_files, draft_origin)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (id) DO UPDATE SET cli_session = excluded.cli_session,
              title = excluded.title, seq = excluded.seq,
              usage_in = excluded.usage_in, usage_out = excluded.usage_out,
              usage_cached = excluded.usage_cached, default_model = excluded.default_model,
-             queue = excluded.queue, draft = excluded.draft, draft_files = excluded.draft_files, side = excluded.side,
+             queue = excluded.queue, draft = excluded.draft, draft_files = excluded.draft_files,
+             draft_origin = excluded.draft_origin, side = excluded.side,
              mark = excluded.mark, origin = excluded.origin",
     )?
     .execute(params![
@@ -596,7 +600,8 @@ fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> 
             serde_json::to_string(&meta.origin)?,
             meta.usage.cached as i64,
             meta.default_model,
-            serde_json::to_string(&meta.draft_files)?
+            serde_json::to_string(&meta.draft_files)?,
+            meta.draft_origin
     ])?;
     Ok(())
 }

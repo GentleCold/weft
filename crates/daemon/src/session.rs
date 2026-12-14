@@ -106,6 +106,7 @@ pub enum Cmd {
         text: String,
         attachments: Vec<Attachment>,
         origin: String,
+        base: String,
     },
     /// Asks a side question, replacing the one the session shows.
     Side {
@@ -145,6 +146,7 @@ pub struct Opened {
     pub queue: Vec<Queued>,
     pub draft: String,
     pub draft_files: Vec<Attachment>,
+    pub draft_origin: String,
     pub side: Option<SideNote>,
     /// How many items the session has.
     pub len: u64,
@@ -290,6 +292,7 @@ impl Session {
                     queue: self.meta.queue.clone(),
                     draft: self.meta.draft.clone(),
                     draft_files: self.meta.draft_files.clone(),
+                    draft_origin: self.meta.draft_origin.clone(),
                     side: self.meta.side.clone(),
                     len: self.items.len() as u64,
                     live: self.live.subscribe(),
@@ -352,11 +355,16 @@ impl Session {
                 text,
                 attachments,
                 origin,
+                base,
             } => {
-                if self.meta.draft != text || self.meta.draft_files != attachments {
+                if !origin.is_empty()
+                    && origin != self.meta.draft_origin
+                    && base == self.meta.draft_origin
+                {
                     let mut next = self.meta.clone();
-                    next.draft_files = attachments.clone();
-                    next.draft = text.clone();
+                    next.draft_files = attachments;
+                    next.draft = text;
+                    next.draft_origin = origin;
                     if let Err(text) = self
                         .shared
                         .store
@@ -372,12 +380,7 @@ impl Session {
                     }
                     self.meta = next;
                 }
-                self.send(DaemonToClient::Draft {
-                    session_id: self.id.clone(),
-                    text,
-                    attachments,
-                    origin,
-                });
+                self.broadcast_draft();
             }
             Cmd::Side { text } => self.ask_side(text),
             Cmd::DismissSide => {
@@ -460,8 +463,9 @@ impl Session {
                 next.origin = point;
             }
         }
-        next.draft_files = attachments.clone();
-        next.draft = text.clone();
+        next.draft_files = attachments;
+        next.draft = text;
+        next.draft_origin = weft_common::new_id();
         self.shared
             .store
             .commit(&self.id, &next, Change::Cut(at as u64))
@@ -475,14 +479,18 @@ impl Session {
             session_id: self.id.clone(),
             len: at as u64,
         });
-        self.send(DaemonToClient::Draft {
-            session_id: self.id.clone(),
-            text,
-            attachments,
-            origin: String::new(),
-        });
+        self.broadcast_draft();
         self.set_state(SessionState::Idle);
         Ok(())
+    }
+
+    fn broadcast_draft(&self) {
+        self.send(DaemonToClient::Draft {
+            session_id: self.id.clone(),
+            text: self.meta.draft.clone(),
+            attachments: self.meta.draft_files.clone(),
+            origin: self.meta.draft_origin.clone(),
+        });
     }
 
     /// Stores the fork `target`: this session's items with a line under

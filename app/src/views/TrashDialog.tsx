@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { clockTime } from "../lib/format";
-import { messageCopy, release } from "../state/outbox";
+import { messageCopy, withdraw } from "../state/outbox";
 import { hub, missingMessages, purge, restore, trash } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
@@ -19,10 +19,11 @@ export function TrashDialog(props: { onClose: () => void }): JSX.Element {
           const text = () => messageCopy(entry());
           const remove = async () => {
             const key = entry().key;
-            if (await confirm(t.trash.withdraw, t.chat.unqueue)) release(key);
+            if (await confirm(t.trash.withdraw, t.chat.unqueue)) withdraw(key);
           };
           return <article class="trash-entry">
             <pre class="command">{text()}</pre>
+            <Show when={entry().withdrawalFailed}><span class="problem">{t.chat.withdrawFailed}</span></Show>
             <div>
               <Button onClick={() => navigator.clipboard?.writeText(text()).catch(() => {})}>{t.item.copy}</Button>
               <Button kind="danger" onClick={remove}>{t.chat.unqueue}</Button>

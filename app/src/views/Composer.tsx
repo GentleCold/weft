@@ -20,9 +20,9 @@ import {
   extensionVersion,
   setDraft,
   unqueue,
-  withdraw,
+  resolveDraft,
 } from "../state/sessions";
-import { messageCopy, outbox } from "../state/outbox";
+import { messageCopy, outbox, withdraw } from "../state/outbox";
 import { t } from "../strings";
 import { fileOf } from "../state/files";
 import { setDialog, setZoomed, view } from "../state/ui";
@@ -225,7 +225,7 @@ export function Composer(props: {
     editor?.focus();
   };
   const send = (insert = false) => {
-    if (props.session.needs_access) return;
+    if (props.session.needs_access || content.views[sessionId]?.conflict) return;
     const message = (editor?.text() ?? "").trim();
     const side = SIDE.exec(message);
     const files = orderedFiles(sessionId, message, content.views[sessionId]?.draftFiles ?? []);
@@ -301,6 +301,16 @@ export function Composer(props: {
 
   return (
     <div class="composer">
+      <Show when={content.views[sessionId]?.conflict}>
+        {(other) => <section class="side-note">
+          <strong>{t.chat.draftConflict}</strong>
+          <pre class="command">{messageCopy(other()) || t.chat.emptyDraft}</pre>
+          <footer class="form-foot">
+            <Button onClick={() => resolveDraft(sessionId, true)}>{t.chat.keepLocal}</Button>
+            <Button onClick={() => resolveDraft(sessionId, false)}>{t.chat.keepSaved}</Button>
+          </footer>
+        </section>}
+      </Show>
       <Show when={unsent()}>
         <p class="notice-line problem">{t.chat.notSent}</p>
       </Show>
@@ -336,6 +346,7 @@ export function Composer(props: {
                       onClick={() => resend(sessionId, sent().key)} />
                   </Show>
                 </Show>
+                <Show when={sent().withdrawalFailed}><span class="problem">{t.chat.withdrawFailed}</span></Show>
                 <IconButton icon="close" label={t.chat.unqueue} onClick={() => withdraw(sent().key)} />
               </li>
             )}

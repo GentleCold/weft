@@ -8,7 +8,7 @@ import type { SideNote } from "./SideNote";
 import type { Terminal } from "./Terminal";
 import type { Usage } from "./Usage";
 
-export type DaemonToClient = { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "opened", session_id: string, items: Array<Item>, state: SessionState, usage: Usage, default_model: string | null, queue: Array<Queued>, draft: string, draft_files: Array<Attachment>, side: SideNote | null, 
+export type DaemonToClient = { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "opened", session_id: string, items: Array<Item>, state: SessionState, usage: Usage, default_model: string | null, queue: Array<Queued>, draft: string, draft_files: Array<Attachment>, draft_origin: string, side: SideNote | null, 
 /**
  * How many items the session has. A client that holds more drops
  * the rest: the session was rewound while it was away.

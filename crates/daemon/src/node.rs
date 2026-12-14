@@ -244,6 +244,7 @@ impl Node {
         text: String,
         attachments: Vec<Attachment>,
         origin: String,
+        base: String,
     ) -> Result<(), String> {
         self.uploads.check(&attachments).await?;
         self.wake(
@@ -252,6 +253,7 @@ impl Node {
                 text,
                 attachments,
                 origin,
+                base,
             },
         );
         Ok(())

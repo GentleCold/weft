@@ -12,7 +12,7 @@ import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { createRequests, type Requests } from "../lib/requests";
 import type { Meeting } from "../lib/tunnel";
 import { t } from "../strings";
-import { orderedFiles } from "./attachments";
+import { dropPending, orderedFiles } from "./attachments";
 import { hold, markPosted, outgoingOf, refused, release, type Outgoing } from "./outbox";
 import type {
   Attachment,
@@ -49,6 +49,7 @@ export interface SessionView {
   /** What is typed in the message box and not sent, on whichever device. */
   draft: string;
   draftFiles: Attachment[];
+  conflict?: { text: string; attachments: Attachment[] };
   /** The side question asked with `/btw` and its answer, on whichever device. */
   side: SideNote | null;
   /** False until the view holds the session: as the device kept it, or as
@@ -133,6 +134,9 @@ interface Track {
   blocked?: boolean;
   closing?: boolean;
   draftOrigin?: string;
+  draftBase?: string;
+  sendingDraft?: string;
+  conflict?: { text: string; attachments: Attachment[] };
   draftTimer?: number;
   /** Settles once what the device kept of the session is in the view. */
   restored: Promise<void>;
@@ -280,7 +284,7 @@ export function setDraft(sessionId: string, text: string): void {
   const held = track(sessionId);
   showDraft(sessionId, text, text ? undefined : []);
   held.unsentDraft = text;
-  held.draftOrigin = undefined;
+  held.draftOrigin = `${DEVICE}:${++draftSequence}`;
   window.clearTimeout(held.draftTimer);
   // An emptied box means the text was sent or dropped: say so right away.
   if (text) held.draftTimer = window.setTimeout(() => sendDraft(sessionId, held), DRAFT_DELAY);
@@ -312,11 +316,6 @@ export function prompt(sessionId: string, text: string, attachments: Attachment[
     return false;
   }
   return true;
-}
-
-/** Takes back a message that is still on its way. */
-export function withdraw(key: string): void {
-  release(key);
 }
 
 export function resend(sessionId: string, key: string): void {
@@ -475,9 +474,54 @@ function sendDraft(sessionId: string, held: Track): void {
   const text = held.unsentDraft;
   if (text === null) return;
   const attachments = orderedFiles(sessionId, text, content.views[sessionId]?.draftFiles ?? []);
-  const origin = `${DEVICE}:${++draftSequence}`;
-  if (attachments && send(sessionId, { type: "draft", session_id: sessionId, text, attachments, origin })) {
-    held.draftOrigin = origin;
+  const { draftBase: base, draftOrigin: origin } = held;
+  if (base === undefined || !origin || held.sendingDraft || held.conflict) return;
+  if (attachments && send(sessionId, { type: "draft", session_id: sessionId, text, attachments, origin, base })) {
+    held.sendingDraft = origin;
+  }
+}
+
+function receiveDraft(
+  sessionId: string, held: Track, origin: string, text: string, attachments: Attachment[], opened = false,
+): void {
+  const own = origin === held.sendingDraft;
+  const unchanged = held.draftBase === undefined ? !text && !attachments.length : held.draftBase === origin;
+  if (!opened && unchanged && !own) return;
+  held.draftBase = origin;
+  held.sendingDraft = undefined;
+  if (origin === held.draftOrigin) {
+    held.unsentDraft = null;
+    held.draftOrigin = undefined;
+    return;
+  }
+  if (held.unsentDraft !== null && (own || unchanged) && !held.conflict) {
+    sendDraft(sessionId, held);
+    return;
+  }
+  if (held.unsentDraft) {
+    held.conflict = { text, attachments };
+    setContent((state) => { state.views[sessionId].conflict = { text, attachments }; });
+    return;
+  }
+  held.unsentDraft = null;
+  held.draftOrigin = undefined;
+  held.conflict = undefined;
+  setContent((state) => { state.views[sessionId].conflict = undefined; });
+  showDraft(sessionId, text, attachments);
+}
+
+export function resolveDraft(sessionId: string, local: boolean): void {
+  const held = tracks.get(sessionId);
+  if (!held?.conflict) return;
+  const { text, attachments } = held.conflict;
+  held.conflict = undefined;
+  setContent((state) => { state.views[sessionId].conflict = undefined; });
+  if (local) sendDraft(sessionId, held);
+  else {
+    held.unsentDraft = null;
+    held.draftOrigin = undefined;
+    dropPending(sessionId);
+    showDraft(sessionId, text, attachments);
   }
 }
 
@@ -591,9 +635,7 @@ function receive(message: DaemonToClient): void {
       if (!place(sessionId, held, message.items, false)) resync(sessionId, held);
       setStatus(sessionId, message.state, message.usage, message.default_model);
       setQueue(sessionId, message.queue);
-      // What was typed here while the daemon was out of reach is the newer text.
-      if (held.unsentDraft !== null) sendDraft(sessionId, held);
-      else showDraft(sessionId, message.draft, message.draft_files);
+      receiveDraft(sessionId, held, message.draft_origin, message.draft, message.draft_files, true);
       setSide(sessionId, message.side);
       // What was sent and is not here did not arrive: it goes again.
       if (!held.blocked) {
@@ -609,15 +651,7 @@ function receive(message: DaemonToClient): void {
       setSide(sessionId, message.side);
       break;
     case "draft":
-      if (message.origin.startsWith(`${DEVICE}:`)) {
-        if (message.origin === held.draftOrigin) {
-          held.unsentDraft = null;
-          held.draftOrigin = undefined;
-        }
-        break;
-      }
-      if (held.unsentDraft !== null) break;
-      showDraft(sessionId, message.text, message.attachments);
+      receiveDraft(sessionId, held, message.origin, message.text, message.attachments);
       break;
     case "queue":
       setQueue(sessionId, message.queue);
@@ -628,6 +662,7 @@ function receive(message: DaemonToClient): void {
     case "error": {
       showError(sessionId, message.text);
       if (message.key) refused(message.key);
+      else held.sendingDraft = undefined;
       break;
     }
   }

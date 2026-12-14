@@ -244,9 +244,10 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 text,
                 attachments,
                 origin,
+                base,
             }) => {
                 let result = node
-                    .save_draft(&session_id, text, attachments, origin)
+                    .save_draft(&session_id, text, attachments, origin, base)
                     .await;
                 failure(session_id, result, None)
             }
@@ -316,6 +317,7 @@ async fn forward(
             queue: opened.queue,
             draft: opened.draft,
             draft_files: opened.draft_files,
+            draft_origin: opened.draft_origin,
             side: opened.side,
             len: opened.len,
         };

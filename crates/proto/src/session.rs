@@ -431,6 +431,7 @@ pub enum ClientToDaemon {
         text: String,
         attachments: Vec<Attachment>,
         origin: String,
+        base: String,
     },
     /// Asks a side question; see `SideNote`. It replaces the one the session
     /// shows.
@@ -521,6 +522,7 @@ pub enum DaemonToClient {
         queue: Vec<Queued>,
         draft: String,
         draft_files: Vec<Attachment>,
+        draft_origin: String,
         side: Option<SideNote>,
         /// How many items the session has. A client that holds more drops
         /// the rest: the session was rewound while it was away.

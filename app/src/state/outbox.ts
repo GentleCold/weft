@@ -14,6 +14,7 @@ export interface Outgoing {
   interrupt_turn?: string;
   posted: boolean;
   failed?: boolean;
+  withdrawalFailed?: boolean;
   sessionId: string;
   text: string;
   attachments: Attachment[];
@@ -47,7 +48,7 @@ export const [outbox, setOutbox] = createStore<{ list: Outgoing[] }>({ list: lis
 function put(next: Outgoing[], required = false): boolean {
   try {
     if (next.length > 0) {
-      const stored = next.map(({ shown, failed, ...entry }) => entry);
+      const stored = next.map(({ shown, failed, withdrawalFailed, ...entry }) => entry);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
     } else localStorage.removeItem(STORAGE_KEY);
   } catch {
@@ -90,12 +91,20 @@ export function markPosted(key: string): Outgoing | undefined {
   const old = list.find((entry) => entry.key === key);
   if (!old) return;
   if (old.posted && !old.failed) return old;
-  const next = { ...old, posted: true, failed: false, interrupt_turn: old.failed ? undefined : old.interrupt_turn };
+  const next = { ...old, posted: true, failed: false, withdrawalFailed: false, interrupt_turn: old.failed ? undefined : old.interrupt_turn };
   if (put(list.map((entry) => entry === old ? next : entry), true)) return next;
 }
 
-export function messageCopy(entry: Outgoing): string {
+export function messageCopy(entry: Pick<Outgoing, "text" | "attachments">): string {
   return [entry.text, ...entry.attachments.map((file) => file.path)].join("\n");
+}
+
+export function withdraw(key: string): void {
+  if (!list.some((entry) => entry.key === key)) return;
+  if (put(list.filter((entry) => entry.key !== key), true)) return;
+  const paused = list.map((entry) => entry.key === key
+    ? { ...entry, posted: true, failed: true, shown: true, withdrawalFailed: true } : entry);
+  put(paused);
 }
 
 export function release(key: string): Outgoing | undefined {
