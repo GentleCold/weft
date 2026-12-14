@@ -56,7 +56,7 @@ function PanelToggle(): JSX.Element {
         icon="panel"
         label={t.panel.title}
         on={!!panel()}
-        onClick={() => showPanel(panel() && !narrow() ? null : "changes")}
+        onClick={() => showPanel(panel() && !narrow() ? null : "tree")}
       />
     </span>
   );

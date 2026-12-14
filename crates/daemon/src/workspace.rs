@@ -12,7 +12,7 @@ use std::time::Duration;
 use base64::Engine;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use weft_proto::{DirEntry, FileDiff, GitCommit, GitFile, NetChange, Reply, UPLOAD_LIMIT};
+use weft_proto::{DirEntry, FileDiff, GitCommit, NetChange, Reply, UPLOAD_LIMIT};
 
 /// Larger files are described but not sent: a file travels as one message.
 /// What a client may send along with a message, it can also fetch back.
@@ -224,25 +224,14 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
     })
 }
 
-/// Branch, changed files and recent commits.
+/// Branches and recent commits.
 pub async fn git_status(
     cwd: &Path,
     reference: Option<&str>,
     limit: Option<u32>,
 ) -> Result<Reply, String> {
-    let (status, branches) = tokio::try_join!(
-        git(
-            cwd,
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "-b",
-                "-uall"
-            ],
-            GIT_LIMIT
-        ),
+    let (branch, branches) = tokio::try_join!(
+        git(cwd, &["branch", "--show-current"], GIT_LIMIT),
         git(
             cwd,
             &[
@@ -259,30 +248,6 @@ pub async fn git_status(
     let reference = reference.unwrap_or("HEAD");
     if reference != "HEAD" && !branches.iter().any(|name| name == reference) {
         return Err("branch no longer exists".into());
-    }
-    let mut records = status.split('\0').filter(|record| !record.is_empty());
-    let head = records.next().unwrap_or("").trim_start_matches("## ");
-    let branch = head
-        .strip_prefix("No commits yet on ")
-        .unwrap_or(head)
-        .split("...")
-        .next()
-        .unwrap_or("")
-        .to_string();
-    let mut files = Vec::new();
-    while let Some(record) = records.next() {
-        let Some((status, path)) = record.split_at_checked(3) else {
-            continue;
-        };
-        let status = status.trim_end().to_string();
-        // A rename or copy is followed by the path it came from.
-        if status.contains(['R', 'C']) {
-            records.next();
-        }
-        files.push(GitFile {
-            path: path.to_string(),
-            status,
-        });
     }
     let limit = limit.unwrap_or(30).clamp(1, 500) as usize;
     let log = git(
@@ -315,8 +280,7 @@ pub async fn git_status(
     let more = commits.len() > limit && limit < 500;
     commits.truncate(limit);
     Ok(Reply::Git {
-        branch,
-        files,
+        branch: branch.trim_end().to_owned(),
         commits,
         branches,
         more,

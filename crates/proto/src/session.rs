@@ -42,7 +42,7 @@ pub enum Query {
         path: String,
     },
     NetChanges,
-    /// Branch, changed files and recent commits of the working directory.
+    /// Branches and recent commits of the working directory.
     GitStatus {
         reference: Option<String>,
         limit: Option<u32>,
@@ -236,13 +236,6 @@ pub struct NetChange {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct GitFile {
-    pub path: String,
-    /// The two status letters of `git status --porcelain`.
-    pub status: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct GitCommit {
     pub hash: String,
     pub subject: String,
@@ -362,7 +355,6 @@ pub enum Reply {
         branch: String,
         branches: Vec<String>,
         more: bool,
-        files: Vec<GitFile>,
         commits: Vec<GitCommit>,
     },
     Source {

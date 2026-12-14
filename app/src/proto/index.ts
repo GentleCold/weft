@@ -14,7 +14,6 @@ export type * from "./Extension";
 export type * from "./ExtensionKind";
 export type * from "./FileDiff";
 export type * from "./GitCommit";
-export type * from "./GitFile";
 export type * from "./HubToClient";
 export type * from "./Item";
 export type * from "./ItemBody";

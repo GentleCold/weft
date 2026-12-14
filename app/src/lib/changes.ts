@@ -14,7 +14,7 @@ export interface FileChange {
 }
 
 /** The files the tools in `items` edited, in the order they were first touched. */
-export function collectChanges(items: readonly Item[]): FileChange[] {
+function collectChanges(items: readonly Item[]): FileChange[] {
   const byPath = new Map<string, FileChange>();
   for (const item of items) {
     if (item.body.kind !== "tool") continue;

@@ -1,11 +1,7 @@
-// The panel beside a session: what the agent changed, the files it handed
-// over, the working directory, git, the CLI's skills and plugins (in
-// Extensions.tsx), and the files it reads before a conversation.
-
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { collectChanges, sharedFiles, type SharedFile } from "../lib/changes";
+import { sharedFiles, type SharedFile } from "../lib/changes";
 import { branchLabel, compactBytes, compactNumber, relativeTime } from "../lib/format";
 import { createLoad, type Load } from "../lib/load";
 import { baseName } from "../lib/paths";
@@ -14,7 +10,6 @@ import { fileOf } from "../state/files";
 import { content, query, readAll } from "../state/sessions";
 import { panel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
-import { ChangeList } from "./changes";
 import { Delta } from "./Diff";
 import { Extensions } from "./Extensions";
 import { FileIcon, FolderIcon, PathLabel } from "./fileicon";
@@ -25,7 +20,7 @@ import { useWorkingCopy } from "./workingCopy";
 export function Panel(props: { sessionId: string }): JSX.Element {
   // A panel belongs to one session for its whole life.
   const sessionId = untrack(() => props.sessionId);
-  const tab = (): PanelTab => panel() ?? "changes";
+  const tab = (): PanelTab => panel() ?? PANEL_TABS[0];
   return (
     <aside class="panel">
       <header class="panel-head">
@@ -53,9 +48,6 @@ export function Panel(props: { sessionId: string }): JSX.Element {
       </header>
       <div class="panel-body">
         <Switch>
-          <Match when={tab() === "changes"}>
-            <Changes sessionId={sessionId} />
-          </Match>
           <Match when={tab() === "files"}>
             <Shared sessionId={sessionId} />
           </Match>
@@ -95,72 +87,6 @@ function useFresh(sessionId: string, load: Load<unknown>): void {
 /** The line a tab shows instead of its content while there is none. */
 function Waiting(props: { load: Load<unknown> }): JSX.Element {
   return <p class={{ hint: true, problem: !!props.load.problem() }}>{props.load.problem() || t.chat.loading}</p>;
-}
-
-function Changes(props: { sessionId: string }): JSX.Element {
-  const sessionId = untrack(() => props.sessionId);
-  const [history, setHistory] = createSignal(false);
-  const net = createLoad(() => query(sessionId, { kind: "net_changes" }, "net_changes"));
-  useWorkingCopy(sessionId, net, () => !history());
-  const open = (path: string) => view({ kind: "git", sessionId, title: path, query: { kind: "git_diff", path } });
-  return (
-    <>
-      <header class="panel-line change-mode">
-        <button type="button" class="git-toggle" aria-pressed={history() ? "false" : "true"} onClick={() => setHistory(false)}>
-          {t.panel.net}
-        </button>
-        <button type="button" class="git-toggle" aria-pressed={history() ? "true" : "false"} onClick={() => setHistory(true)}>
-          {t.panel.history}
-        </button>
-        <span class="grow" />
-        <Show when={!history()}>
-          <IconButton icon="refresh" label={t.viewer.reload} disabled={net.busy()} onClick={net.reload} />
-        </Show>
-      </header>
-      <Switch>
-        <Match when={history()}><ChangeHistory sessionId={sessionId} /></Match>
-        <Match when={net.problem() || !net.data()}><Waiting load={net} /></Match>
-        <Match when={net.data()?.files === null}>
-          <p class="hint">{t.panel.noRepository}</p>
-          <ChangeHistory sessionId={sessionId} />
-        </Match>
-        <Match when={net.data()}>{(result) => (
-          <div aria-busy={net.busy() ? "true" : "false"}>
-            <div class="panel-line change-summary">
-              <code title={result().head ?? undefined}>{result().head ? "HEAD" : t.panel.emptyTree}</code>
-              <span>{result().truncated ? t.panel.truncated : t.panel.changed(result().files?.length ?? 0)}</span>
-            </div>
-            <ul class="changes">
-              <For each={result().files ?? []} keyed={(file) => file.path}>
-                {(file) => (
-                  <li>
-                    <button type="button" class="change" title={file().path} onClick={() => open(file().path)}>
-                      <FileIcon path={file().path} />
-                      <PathLabel path={file().path} />
-                      <Show when={file().added || file().removed} fallback={
-                        <small class="muted">{file().untracked ? t.panel.newFile : t.panel.metadata}</small>
-                      }>
-                        <Delta added={file().added ?? 0} removed={file().removed ?? 0} />
-                      </Show>
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </div>
-        )}</Match>
-      </Switch>
-    </>
-  );
-}
-
-function ChangeHistory(props: { sessionId: string }): JSX.Element {
-  const changes = createMemo(() => readAll(props.sessionId, collectChanges));
-  return (
-    <Show when={changes().length > 0} fallback={<p class="hint">{t.panel.noChanges}</p>}>
-      <ChangeList changes={changes()} />
-    </Show>
-  );
 }
 
 function Shared(props: { sessionId: string }): JSX.Element {
@@ -323,87 +249,108 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
 function Git(props: { sessionId: string }): JSX.Element {
   const [reference, setReference] = createSignal("HEAD");
   const [limit, setLimit] = createSignal(30);
-  const status = createLoad(() => query(props.sessionId, { kind: "git_status", reference: untrack(reference), limit: untrack(limit) }, "git"));
+  const sessionId = untrack(() => props.sessionId);
+  const net = createLoad(() => query(sessionId, { kind: "net_changes" }, "net_changes"));
+  const status = createLoad(() => query(sessionId, {
+    kind: "git_status", reference: untrack(reference), limit: untrack(limit),
+  }, "git"));
+  useWorkingCopy(sessionId, net);
+  useFresh(sessionId, status);
   const load = (branch: string, count: number) => {
     setReference(branch);
     setLimit(count);
     queueMicrotask(status.reload);
   };
-  useFresh(props.sessionId, status);
   const diffs = (title: string, what: Parameters<typeof query>[1]) =>
-    view({ kind: "git", sessionId: props.sessionId, title, query: what });
+    view({ kind: "git", sessionId, title, query: what });
+  const reload = () => { net.reload(); status.reload(); };
+  const branch = () => status.data()?.branch;
+  const summary = () => {
+    const result = net.data();
+    if (net.problem() || !result?.files) return;
+    return result.truncated ? t.panel.truncated : t.panel.changed(result.files.length);
+  };
   return (
-    <Show when={status.data()} fallback={<Waiting load={status} />}>
-      {(git) => (
-        <>
-          <header class="panel-line">
-            <span class="chip chip-branch" title={git().branch}>{branchLabel(git().branch) || "HEAD"}</span>
-            <span class="muted">{t.panel.changed(git().files.length)}</span>
-            <span class="grow" />
-            <IconButton icon="refresh" label={t.viewer.reload} onClick={status.reload} />
-          </header>
-          <ul class="rows">
-            <For each={git().files} keyed={(file) => file.path}>
+    <>
+      <header class="panel-line">
+        <Show when={status.data() && net.data()?.files}>
+          <span class="chip chip-branch" title={branch()}>{branchLabel(branch() ?? "") || "HEAD"}</span>
+        </Show>
+        <span class="git-summary" title={net.data()?.head ?? t.panel.emptyTree}>{summary()}</span>
+        <span class="grow" />
+        <IconButton icon="refresh" label={t.viewer.reload} disabled={net.busy() || status.busy()} onClick={reload} />
+      </header>
+      <Show when={net.problem() || !net.data()}><Waiting load={net} /></Show>
+      <Show when={net.data()?.files !== null} fallback={<p class="hint">{t.panel.noRepository}</p>}>
+        <Show when={!net.problem() && net.data()?.files}>{(files) => (
+          <ul class="changes" aria-busy={net.busy() ? "true" : "false"}>
+            <For each={files()} keyed={(file) => file.path}>
               {(file) => (
                 <li>
-                  <button
-                    type="button"
-                    class="row-line"
-                    title={file().path}
-                    onClick={() => diffs(file().path, { kind: "git_diff", path: file().path })}
-                  >
-                    <Show when={/[\\/]$/.test(file().path)} fallback={<FileIcon path={file().path} />}>
-                      <FolderIcon />
-                    </Show>
+                  <button type="button" class="change" title={file().path}
+                    onClick={() => diffs(file().path, { kind: "git_diff", path: file().path })}>
+                    <FileIcon path={file().path} />
                     <PathLabel path={file().path} />
-                    <span class="git-status" data-status={file().status.trim()[0]}>
-                      {file().status.trim() === "??" ? "U" : file().status.trim()}
-                    </span>
+                    <Show when={file().added || file().removed} fallback={
+                      <small class="muted">{file().untracked ? t.panel.newFile : t.panel.metadata}</small>
+                    }>
+                      <Delta added={file().added ?? 0} removed={file().removed ?? 0} />
+                    </Show>
                   </button>
                 </li>
               )}
             </For>
           </ul>
-          <h3 class="panel-title">{t.panel.commits}</h3>
-          <div class="git-branches">
-            <Select value={reference()} label={t.git.branch} find={t.git.branch} onChange={(name) => load(name, 30)}
-              options={[{ value: "HEAD", label: t.git.current }, ...git().branches.map((name) => ({
-                value: name, label: name.replace(/^refs\/(heads|remotes)\//, ""), icon: "branch" as const,
-              }))]} />
-          </div>
-          <Show when={status.problem()}><p class="hint problem">{status.problem()}</p></Show>
-          <Show when={status.busy()}><p class="hint">{t.chat.loading}</p></Show>
-          <ul class="rows">
-            <For
-              each={git().commits}
-              keyed={(commit) => commit.hash}
-              fallback={<p class="hint">{t.panel.noCommits}</p>}
-            >
-              {(commit) => (
-                <li>
-                  <button
-                    type="button"
-                    class="row-line"
-                    title={commit().subject}
-                    onClick={() =>
-                      diffs(`${commit().hash.slice(0, 8)} ${commit().subject}`, { kind: "git_show", commit: commit().hash })
-                    }
-                  >
-                    <span class="commit-summary">
-                      <strong>{commit().subject}</strong>
-                      <small><code>{commit().hash.slice(0, 8)}</code> · {commit().author} · {relativeTime(commit().at)}</small>
-                    </span>
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-          <Show when={git().more}>
-            <button class="row-line" disabled={status.busy()} onClick={() => load(reference(), limit() + 30)}>{t.git.more}</button>
-          </Show>
-        </>
-      )}
-    </Show>
+        )}</Show>
+        <Show when={status.data()} fallback={net.data() && !net.problem() && <Waiting load={status} />}>{(git) => (
+          <>
+            <h3 class="panel-title">{t.panel.commits}</h3>
+            <div class="git-branches">
+              <Select value={reference()} label={t.git.branch} find={t.git.branch} onChange={(name) => load(name, 30)}
+                options={[{ value: "HEAD", label: t.git.current }, ...git().branches.map((name) => ({
+                  value: name, label: name.replace(/^refs\/(heads|remotes)\//, ""), icon: "branch" as const,
+                }))]} />
+            </div>
+            <Show when={status.problem()}><p class="hint problem">{status.problem()}</p></Show>
+            <Show when={status.busy()}><p class="hint">{t.chat.loading}</p></Show>
+            <ul class="rows">
+              <For
+                each={git().commits}
+                keyed={(commit) => commit.hash}
+                fallback={<p class="hint">{t.panel.noCommits}</p>}
+              >
+                {(commit) => (
+                  <li>
+                    <button
+                      type="button"
+                      class="row-line"
+                      title={commit().subject}
+                      onClick={() =>
+                        diffs(`${commit().hash.slice(0, 8)} ${commit().subject}`, {
+                          kind: "git_show", commit: commit().hash,
+                        })
+                      }
+                    >
+                      <span class="commit-summary">
+                        <strong>{commit().subject}</strong>
+                        <small>
+                          <code>{commit().hash.slice(0, 8)}</code> · {commit().author} · {relativeTime(commit().at)}
+                        </small>
+                      </span>
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={git().more}>
+              <button class="row-line" disabled={status.busy()} onClick={() => load(reference(), limit() + 30)}>
+                  {t.git.more}
+                </button>
+            </Show>
+          </>
+        )}</Show>
+      </Show>
+    </>
   );
 }
 

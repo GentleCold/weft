@@ -173,21 +173,22 @@ the device may still hold the old outgoing message.
   size; a double click switches between the whole of it and its real size.
   `+`, `-` and `0` do the same from the keyboard. Esc, a click beside it or
   the phone's back button returns to the session.
-- **Changes.** The panel compares the current working files under the
+- **Git.** The Git tab compares the current working files under the
   session directory with `HEAD` (the empty tree before the first commit).
   Staged and unstaged edits that cancel out disappear. New, non-ignored
   files are included. In a shared directory this includes other writers.
   Click a file to load its current patch. Refresh after external edits.
-  Tool edits with line numbers stay in **History** and under each finished
-  turn, even after a revert or commit. Outside Git only history is available.
+  Tool edits with line numbers stay under each finished turn, even after a
+  revert or commit, and also outside Git.
 - **Directories and worktrees.** A new session uses a new branch under
   `.weft/worktrees/` in a Git repository with a commit. Otherwise it uses
   the directory itself. Permanently deleting the last session removes a clean checkout; local
-  edits and unmerged commits are preserved.
+  edits and unmerged commits are preserved. A detached checkout or one
+  switched to a different branch stays in place.
 - **Workspace panel** (the button at the right of the title bar; with
   panes side by side, of the last pane's):
-  working changes, the images and files the agent handed over,
-  the directory tree, git status and recent commits with their diffs, the
+  the directory tree, Git working files and recent commits with their diffs,
+  the images and files the agent handed over, the
   extensions the CLI loads, and its memory. The extensions are its plugins
   and skills, the commands written for Claude Code, and the MCP servers
   the CLI is set up with: a field filters them by name, source or

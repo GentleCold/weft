@@ -204,12 +204,13 @@ export function focusPane(sessionId: string | null): void {
 
 const PANEL_KEY = profileKey("weft.panel");
 
-export const PANEL_TABS = ["changes", "files", "tree", "git", "extensions", "memory"] as const;
+const savedPanel = localStorage.getItem(PANEL_KEY);
+export const PANEL_TABS = ["tree", "git", "files", "extensions", "memory"] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 
 /** The tab of the side panel about the session the user is in, or null while it is shut. */
 export const [panel, setPanelTab] = createSignal<PanelTab | null>(
-  PANEL_TABS.find((tab) => tab === localStorage.getItem(PANEL_KEY)) ?? null,
+  savedPanel === "changes" ? "git" : PANEL_TABS.find((tab) => tab === savedPanel) ?? null,
 );
 
 export function showPanel(tab: PanelTab | null): void {
