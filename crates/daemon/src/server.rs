@@ -145,23 +145,14 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 let started = node
                     .prompt(&session_id, &text, &attachments, key.clone())
                     .await;
-                failure(session_id, started).map(|error| match error {
-                    DaemonToClient::Error {
-                        session_id, text, ..
-                    } => DaemonToClient::Error {
-                        session_id,
-                        text,
-                        key,
-                    },
-                    other => other,
-                })
+                failure(session_id, started, key)
             }
             Ok(ClientToDaemon::Rewind {
                 session_id,
                 item_id,
             }) => {
                 let went_back = node.rewind(&session_id, &item_id).await;
-                failure(session_id, went_back)
+                failure(session_id, went_back, None)
             }
             Ok(ClientToDaemon::Request {
                 request_id,
@@ -232,12 +223,25 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             Ok(ClientToDaemon::EditQueued {
                 request_id,
                 session_id,
-                id,
                 previous,
                 text,
+                attachments,
             }) => {
-                let reply = node.edit_queued(&session_id, &id, &previous, &text).await;
+                let reply = node
+                    .edit_queued(&session_id, &previous, &text, &attachments)
+                    .await;
                 Some(DaemonToClient::Response { request_id, reply })
+            }
+            Ok(ClientToDaemon::Draft {
+                session_id,
+                text,
+                attachments,
+                origin,
+            }) => {
+                let result = node
+                    .save_draft(&session_id, text, attachments, origin)
+                    .await;
+                failure(session_id, result, None)
             }
             Ok(ClientToDaemon::SendNext { session_id, id }) => {
                 node.wake(&session_id, Cmd::SendNext { id });
@@ -304,6 +308,7 @@ async fn forward(
             default_model: opened.default_model,
             queue: opened.queue,
             draft: opened.draft,
+            draft_files: opened.draft_files,
             side: opened.side,
             len: opened.len,
         };
@@ -388,11 +393,7 @@ fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
             answers,
         } => (session_id, Cmd::Answer { item_id, answers }),
         Msg::Unqueue { session_id, id } => (session_id, Cmd::Unqueue { id }),
-        Msg::Draft {
-            session_id,
-            text,
-            origin,
-        } => (session_id, Cmd::Draft { text, origin }),
+        Msg::Draft { .. } => return None,
         Msg::Side { session_id, text } => (session_id, Cmd::Side { text }),
         Msg::DismissSide { session_id } => (session_id, Cmd::DismissSide),
         Msg::Hello { .. }
@@ -413,11 +414,14 @@ fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
     })
 }
 
-/// What a client hears when a command for session `session_id` failed.
-fn failure(session_id: String, done: Result<(), String>) -> Option<DaemonToClient> {
+fn failure(
+    session_id: String,
+    done: Result<(), String>,
+    key: Option<String>,
+) -> Option<DaemonToClient> {
     done.err().map(|text| DaemonToClient::Error {
         session_id: Some(session_id),
         text,
-        key: None,
+        key,
     })
 }

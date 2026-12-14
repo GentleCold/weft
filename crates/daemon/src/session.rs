@@ -38,6 +38,7 @@ const AGENT_IDLE: Duration = Duration::from_secs(20 * 60);
 /// What the hub last told this machine.
 #[derive(Default)]
 pub struct Config {
+    pub generation: u64,
     pub bots: HashMap<String, Bot>,
     pub sessions: HashMap<String, SessionSpec>,
     pub provider: Option<Provider>,
@@ -89,9 +90,9 @@ pub enum Cmd {
         id: String,
     },
     EditQueued {
-        id: String,
-        previous: String,
+        previous: Queued,
         text: String,
+        attachments: Vec<Attachment>,
         reply: oneshot::Sender<bool>,
     },
     SendNext {
@@ -100,6 +101,7 @@ pub enum Cmd {
     /// The unsent text of the message box, as the device `origin` has it.
     Draft {
         text: String,
+        attachments: Vec<Attachment>,
         origin: String,
     },
     /// Asks a side question, replacing the one the session shows.
@@ -139,6 +141,7 @@ pub struct Opened {
     pub default_model: Option<String>,
     pub queue: Vec<Queued>,
     pub draft: String,
+    pub draft_files: Vec<Attachment>,
     pub side: Option<SideNote>,
     /// How many items the session has.
     pub len: u64,
@@ -225,6 +228,7 @@ impl Session {
         mut side_answers: mpsc::UnboundedReceiver<SideAnswer>,
     ) {
         let mut config = self.shared.config.clone();
+        let mut generation = config.borrow().generation;
         loop {
             let wake = self.flush_at.unwrap_or_else(|| Instant::now() + IDLE_CHECK);
             tokio::select! {
@@ -238,6 +242,7 @@ impl Session {
                     if changed.is_err() || !self.exists() {
                         break;
                     }
+                    generation = config.borrow().generation;
                     self.config_changed();
                 }
                 _ = tokio::time::sleep_until(wake) => {
@@ -252,7 +257,7 @@ impl Session {
                 }
             }
         }
-        if self.exists() {
+        if self.exists() || generation != config.borrow().generation {
             self.flush();
         } else {
             // The session was deleted; nothing of it may stay on disk.
@@ -277,6 +282,7 @@ impl Session {
                     default_model: self.meta.default_model.clone(),
                     queue: self.meta.queue.clone(),
                     draft: self.meta.draft.clone(),
+                    draft_files: self.meta.draft_files.clone(),
                     side: self.meta.side.clone(),
                     len: self.items.len() as u64,
                     live: self.live.subscribe(),
@@ -301,21 +307,22 @@ impl Session {
                 self.take_queued(&id);
             }
             Cmd::EditQueued {
-                id,
                 previous,
                 text,
+                attachments,
                 reply,
             } => {
-                let target = self.meta.queue.iter_mut().find(|entry| {
-                    entry.id == id
-                        && entry.text == previous
-                        && (!text.trim().is_empty() || !entry.attachments.is_empty())
-                });
-                let saved = target.is_some();
-                if let Some(entry) = target {
+                let target = self.meta.queue.iter_mut().find(|entry| **entry == previous);
+                let saved = if let Some(entry) =
+                    target.filter(|_| !text.trim().is_empty() || !attachments.is_empty())
+                {
                     entry.text = text;
+                    entry.attachments = attachments;
                     self.queue_changed();
-                }
+                    true
+                } else {
+                    false
+                };
                 let _ = reply.send(saved);
             }
             Cmd::SendNext { id } => {
@@ -334,13 +341,19 @@ impl Session {
                     self.start_or_report(queued);
                 }
             }
-            Cmd::Draft { text, origin } => {
-                if self.meta.draft != text {
+            Cmd::Draft {
+                text,
+                attachments,
+                origin,
+            } => {
+                if self.meta.draft != text || self.meta.draft_files != attachments {
+                    self.meta.draft_files = attachments.clone();
                     self.meta.draft = text.clone();
                     self.save_meta();
                     self.send(DaemonToClient::Draft {
                         session_id: self.id.clone(),
                         text,
+                        attachments,
                         origin,
                     });
                 }
@@ -391,10 +404,17 @@ impl Session {
             .index
             .get(item_id)
             .map(|&at| (at, &self.items[at].body));
-        let Some((at, ItemBody::User { text, .. })) = found else {
+        let Some((
+            at,
+            ItemBody::User {
+                text, attachments, ..
+            },
+        )) = found
+        else {
             return Err("there is no such message".to_string());
         };
         let text = text.clone();
+        let attachments = attachments.clone();
         let Some(point) = self.points.get(&(at as u64)).cloned() else {
             return Err("this message is from before Weft could go back to one".to_string());
         };
@@ -425,11 +445,13 @@ impl Session {
             len: at as u64,
         });
         // What is being typed is newer than the message; it stays.
-        if self.meta.draft.is_empty() {
+        if self.meta.draft.is_empty() && self.meta.draft_files.is_empty() {
+            self.meta.draft_files = attachments.clone();
             self.meta.draft = text.clone();
             self.send(DaemonToClient::Draft {
                 session_id: self.id.clone(),
                 text,
+                attachments,
                 origin: String::new(),
             });
         }
@@ -990,7 +1012,11 @@ impl Session {
 }
 
 pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
-    let spec = config.sessions.get(id).ok_or("unknown session")?;
+    let spec = config
+        .sessions
+        .get(id)
+        .filter(|spec| !spec.recycled)
+        .ok_or("unknown session")?;
     let unknown = |_| "this session's bot no longer exists".to_string();
     let bot = bot_launch(config, &spec.bot_id, &spec.cwd).map_err(unknown)?;
     Ok(Launch {

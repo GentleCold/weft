@@ -102,8 +102,8 @@ async fn connection(
                         tracing::info!("connected to the hub (weft {version})");
                     }
                     Ok(HubToDaemon::Rejected { reason }) => anyhow::bail!("the hub refused: {reason}"),
-                    Ok(HubToDaemon::Config { bots, sessions, provider, via }) => {
-                        node.apply_config(bots, sessions, provider, via);
+                    Ok(HubToDaemon::Config { generation, bots, sessions, provider, via }) => {
+                        node.apply_config(&identity.meeting.room, generation, bots, sessions, provider, via).await;
                         if synced {
                             continue;
                         }
@@ -161,8 +161,24 @@ async fn connection(
                         // Reading a long conversation takes a while; the link keeps serving.
                         let (node, answer) = (node.clone(), answer.clone());
                         tokio::spawn(async move {
-                            let error = node.import(&bot_id, &cwd, &cli_session, target, title).await.err();
-                            let _ = answer.send(DaemonToHub::SessionCopied { request_id, error });
+                            let branch = format!("weft/{target}");
+                            let made = match worktree::prepare(&cwd, &branch, true).await {
+                                Ok(directory) => match node.import(&bot_id, &directory, &cli_session, target, title).await {
+                                    Ok(()) => Ok(directory),
+                                    Err(error) => {
+                                        if directory != cwd {
+                                            worktree::remove(directory.into(), branch, Vec::new()).await;
+                                        }
+                                        Err(error)
+                                    }
+                                },
+                                Err(error) => Err(error),
+                            };
+                            let (cwd, error) = match made {
+                                Ok(cwd) => (Some(cwd), None),
+                                Err(error) => (None, Some(error)),
+                            };
+                            let _ = answer.send(DaemonToHub::WorktreeMade { request_id, cwd, error });
                         });
                     }
                     Err(err) => tracing::debug!("ignored a hub message: {err}"),

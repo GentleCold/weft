@@ -1,8 +1,3 @@
-// Files chosen for a message that is not sent yet. A file goes to the
-// session's machine as soon as it is chosen, so sending the message waits
-// for nothing. They belong to this device: no other device shows them, and
-// they are gone when the app closes.
-
 import { createStore } from "solid-js";
 
 import { toBase64 } from "../lib/bytes";
@@ -10,11 +5,12 @@ import { reasonOf } from "../lib/format";
 import { UPLOAD_LIMIT, type Attachment } from "../proto";
 import { t } from "../strings";
 import { keepFile } from "./files";
-import { query } from "./sessions";
+import { query, resumeDraft } from "./sessions";
 
 export interface Pending {
   key: number;
   marker: string;
+  sessionId: string;
   file: File;
   /** For a picture, an address an `img` can show. */
   url: string | null;
@@ -26,7 +22,7 @@ export interface Pending {
 
 const [pending, setPending] = createStore<Record<string, Pending[]>>({});
 const NONE: Pending[] = [];
-let count = 0;
+let count = Date.now();
 
 /** The files chosen for the next message of a session, in the order chosen. */
 export const pendingOf = (sessionId: string): Pending[] => pending[sessionId] ?? NONE;
@@ -43,25 +39,34 @@ export function filesIn(id: string, text: string): Pending[] {
     .sort((left, right) => text.indexOf(left.marker) - text.indexOf(right.marker));
 }
 
+export function orderedFiles(id: string, text: string, saved: Attachment[]): Attachment[] | null {
+  const local = filesIn(id, text);
+  if (local.some((entry) => !entry.attachment)) return null;
+  const files = new Map(saved.map((file) => [file.marker, file]));
+  for (const entry of local) files.set(entry.marker, entry.attachment!);
+  return [...files.values()].filter((file) => file.marker && text.includes(file.marker))
+    .sort((left, right) => text.indexOf(left.marker!) - text.indexOf(right.marker!));
+}
+
 /** Adds files to the next message of a session and hands them to its machine. */
-export function attach(sessionId: string, files: Iterable<File> | null | undefined): void {
+export function attach(id: string, files: Iterable<File> | null | undefined, sessionId = id): void {
   const added = Array.from(files ?? [], (file) => {
     const url = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
     const key = ++count;
     const name = (file.name || "file").replace(/[\r\n【】]/g, " ");
-    return { key, marker: `【${name} · ${key}】`, file, url, attachment: null, problem: "" };
+    return { key, sessionId, marker: `【${name} · ${key}】`, file, url, attachment: null, problem: "" };
   });
   if (!added.length) return;
-  const insert = inserters.get(sessionId);
+  const insert = inserters.get(id);
   if (!insert) {
     for (const item of added) if (item.url) URL.revokeObjectURL(item.url);
     return;
   }
   setPending((draft) => {
-    (draft[sessionId] ??= []).push(...added);
+    (draft[id] ??= []).push(...added);
   });
   insert(added.map((item) => item.marker).join(""));
-  for (const { key, file } of added) void hand(sessionId, key, file);
+  for (const { key, file } of added) void hand(id, sessionId, key, file);
 }
 
 /** Tries again to hand over a file the machine did not get. */
@@ -69,7 +74,7 @@ export function retry(sessionId: string, key: number): void {
   const held = pendingOf(sessionId).find((one) => one.key === key);
   if (!held?.problem) return;
   change(sessionId, key, (one) => (one.problem = ""));
-  void hand(sessionId, key, held.file);
+  void hand(sessionId, held.sessionId, key, held.file);
 }
 
 /** Forgets the files chosen for a session that no longer exists. */
@@ -96,16 +101,18 @@ function change(sessionId: string, key: number, apply: (held: Pending) => void):
   });
 }
 
-async function hand(sessionId: string, key: number, file: File): Promise<void> {
+async function hand(id: string, sessionId: string, key: number, file: File): Promise<void> {
   try {
     if (file.size > UPLOAD_LIMIT) throw new Error(t.attach.tooLarge(UPLOAD_LIMIT >> 20));
     const data = toBase64(new Uint8Array(await file.arrayBuffer()));
     const { attachment } = await query(sessionId, { kind: "put", name: file.name || "file", data }, "stored");
+    if (!pendingOf(id).some((item) => item.key === key)) return;
     // The message that shows it need not fetch back what this device sent.
     keepFile(sessionId, attachment.path, attachment.mime, file);
-    change(sessionId, key, (held) => (held.attachment = { ...attachment, marker: held.marker }));
+    change(id, key, (held) => (held.attachment = { ...attachment, marker: held.marker }));
+    if (id === sessionId) window.setTimeout(() => resumeDraft(id), 0);
   } catch (error) {
     const reason = reasonOf(error);
-    change(sessionId, key, (held) => (held.problem = reason === "offline" ? t.attach.offline : reason));
+    change(id, key, (held) => (held.problem = reason === "offline" ? t.attach.offline : reason));
   }
 }

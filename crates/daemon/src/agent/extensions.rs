@@ -291,7 +291,8 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
             };
             let header =
                 String::from_utf8_lossy(&text[..text.len().min(HEADER_BYTES)]).into_owned();
-            let said = front_matter(&header, "description").unwrap_or_else(|| first_line(&header));
+            let said =
+                front_matter(&header, "description").unwrap_or_else(|| opening_line(&header));
             commands.push(Extension {
                 id: format!("command:{}", file.display()),
                 kind: ExtensionKind::Command,
@@ -310,7 +311,7 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
 
 /// The first line of a file's own text, after the block at its top and
 /// without the signs of a heading.
-fn first_line(text: &str) -> String {
+fn opening_line(text: &str) -> String {
     let mut lines = text.lines().peekable();
     if lines.peek().is_some_and(|line| line.trim() == "---") {
         lines.next();

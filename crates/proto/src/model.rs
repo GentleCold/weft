@@ -71,6 +71,11 @@ pub struct Machine {
     pub clis: Vec<Cli>,
     pub version: String,
     pub online: bool,
+    #[serde(default)]
+    pub project_order: Vec<String>,
+    #[serde(default)]
+    #[ts(type = "Record<string, number>")]
+    pub trash: BTreeMap<String, u64>,
     /// The machine the model requests of this one's agents leave through,
     /// for a machine that cannot reach the provider itself. `None` when
     /// they leave from the machine itself.
@@ -173,7 +178,6 @@ pub struct Session {
     /// the title follows what the session's daemon reports.
     #[serde(default)]
     pub named: bool,
-    /// Kept at the head of its bot's list.
     #[serde(default)]
     pub pinned: bool,
     /// Put away: listed apart from the rest until it is taken back.

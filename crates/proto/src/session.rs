@@ -42,7 +42,22 @@ pub enum Query {
         path: String,
     },
     /// Branch, changed files and recent commits of the working directory.
-    GitStatus,
+    GitStatus {
+        reference: Option<String>,
+        limit: Option<u32>,
+    },
+    GitTree {
+        commit: String,
+        path: String,
+    },
+    GitBlob {
+        commit: String,
+        path: String,
+    },
+    Symbols {
+        name: String,
+        commit: Option<String>,
+    },
     /// The uncommitted changes to one file.
     GitDiff {
         path: String,
@@ -188,6 +203,7 @@ pub struct GitFile {
 pub struct GitCommit {
     pub hash: String,
     pub subject: String,
+    pub author: String,
     /// Seconds since the Unix epoch.
     #[ts(type = "number")]
     pub at: u64,
@@ -235,9 +251,11 @@ pub enum MemoryScope {
     Project,
     /// The agent's: what it noted for itself.
     Agent,
+    Index,
+    Summary,
+    Internal,
 }
 
-/// A file an agent CLI reads before a conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct MemoryFile {
     /// Absolute, for `ReadFile`.
@@ -277,10 +295,18 @@ pub enum Reply {
     },
     Git {
         branch: String,
+        branches: Vec<String>,
+        more: bool,
         files: Vec<GitFile>,
         commits: Vec<GitCommit>,
     },
+    Source {
+        text: String,
+    },
     Diff {
+        message: String,
+        parent: Option<String>,
+        root: String,
         diffs: Vec<FileDiff>,
     },
     Extensions {
@@ -384,9 +410,9 @@ pub enum ClientToDaemon {
     EditQueued {
         request_id: String,
         session_id: String,
-        id: String,
-        previous: String,
+        previous: Queued,
         text: String,
+        attachments: Vec<Attachment>,
     },
     /// What is typed in the session's message box and not sent yet. The
     /// daemon keeps it and passes it on, so another device can go on with
@@ -394,6 +420,7 @@ pub enum ClientToDaemon {
     Draft {
         session_id: String,
         text: String,
+        attachments: Vec<Attachment>,
         origin: String,
     },
     /// Asks a side question; see `SideNote`. It replaces the one the session
@@ -484,6 +511,7 @@ pub enum DaemonToClient {
         default_model: Option<String>,
         queue: Vec<Queued>,
         draft: String,
+        draft_files: Vec<Attachment>,
         side: Option<SideNote>,
         /// How many items the session has. A client that holds more drops
         /// the rest: the session was rewound while it was away.
@@ -506,6 +534,7 @@ pub enum DaemonToClient {
     Draft {
         session_id: String,
         text: String,
+        attachments: Vec<Attachment>,
         origin: String,
     },
     /// The prompts waiting for the running turn to end, in order.

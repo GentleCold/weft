@@ -1,8 +1,3 @@
-//! The files a CLI reads before a conversation: what the user wrote for it
-//! to follow, for every project or for one, and what it noted for itself.
-//! Each CLI has its own names and places for them; only the files that
-//! exist are listed.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -52,7 +47,9 @@ fn files(launch: &Launch) -> Vec<MemoryFile> {
                 found.dir(here, &dir.join(".claude/rules"), DEPTH);
             }
             for dir in project.iter().chain([&cwd]) {
-                found.dir(agent, &claude::project_dir(launch, dir).join("memory"), 1);
+                let memory = claude::project_dir(launch, dir).join("memory");
+                found.file(MemoryScope::Index, memory.join("MEMORY.md"));
+                found.dir(agent, &memory, DEPTH);
             }
         }
         Cli::Codex => {
@@ -66,15 +63,28 @@ fn files(launch: &Launch) -> Vec<MemoryFile> {
                 found.file(here, dir.join("AGENTS.override.md"));
                 found.file(here, dir.join("AGENTS.md"));
             }
-            found.dir(agent, &own.join("memories"), 1);
+            let memory = own.join("memories");
+            found.file(MemoryScope::Index, memory.join("memory_summary.md"));
+            found.file(agent, memory.join("MEMORY.md"));
+            for name in ["raw_memories.md", "phase2_workspace_diff.md"] {
+                found.file(MemoryScope::Internal, memory.join(name));
+            }
+            found.dir(MemoryScope::Summary, &memory.join("rollout_summaries"), 1);
         }
         Cli::Agy => {
             found.file(user, home.join(".gemini/GEMINI.md"));
             found.file(user, home.join(".gemini/AGENTS.md"));
+            found.dir(user, &home.join(".gemini/antigravity-cli/rules"), DEPTH);
             for dir in within(&cwd, checkout) {
                 found.file(here, dir.join("AGENTS.md"));
                 found.file(here, dir.join("GEMINI.md"));
                 found.dir(here, &dir.join(".agents/rules"), DEPTH);
+                found.dir(here, &dir.join(".agent/rules"), DEPTH);
+            }
+            for root in ["antigravity-cli", "antigravity"] {
+                let knowledge = home.join(".gemini").join(root).join("knowledge");
+                found.file(MemoryScope::Index, knowledge.join("MEMORY.md"));
+                found.dir(agent, &knowledge, DEPTH);
             }
         }
     }
@@ -139,6 +149,9 @@ impl Found<'_> {
     /// Lists the Markdown files in `dir` and, `depth` levels down, in its
     /// directories: an index (`MEMORY.md`) first, the rest by name.
     fn dir(&mut self, scope: MemoryScope, dir: &Path, depth: usize) {
+        if self.files.len() >= LISTED || dir.is_symlink() {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -147,7 +160,13 @@ impl Found<'_> {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             (name != "MEMORY.md", path.is_dir(), name.into_owned())
         });
+        if scope == MemoryScope::Summary {
+            paths.reverse();
+        }
         for path in paths {
+            if self.files.len() >= LISTED {
+                break;
+            }
             if path.is_dir() {
                 if depth > 1 {
                     self.dir(scope, &path, depth - 1);

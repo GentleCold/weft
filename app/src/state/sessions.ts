@@ -11,6 +11,7 @@ import { pruneSessions, readSession, writeSession } from "../lib/cache";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { createRequests, type Requests } from "../lib/requests";
 import type { Meeting } from "../lib/tunnel";
+import { orderedFiles } from "./attachments";
 import { hold, outgoingOf, release, type Outgoing } from "./outbox";
 import type {
   Attachment,
@@ -46,6 +47,7 @@ export interface SessionView {
   queue: Queued[];
   /** What is typed in the message box and not sent, on whichever device. */
   draft: string;
+  draftFiles: Attachment[];
   /** The side question asked with `/btw` and its answer, on whichever device. */
   side: SideNote | null;
   /** False until the view holds the session: as the device kept it, or as
@@ -86,8 +88,6 @@ interface Daemon {
   link: Link<ClientToDaemon>;
   requests: Requests<Reply>;
   online: boolean;
-  /** Who waits for the link to come up. */
-  waiting: Array<(online: boolean) => void>;
 }
 
 /** What a machine says of a terminal. */
@@ -111,6 +111,8 @@ export function listen(to: Beside): void {
 export function tell(target: Target, message: ClientToDaemon): boolean {
   return daemonAt(target).link.send(message);
 }
+
+const arrivals = new Set<() => void>();
 
 /** How long a question waits for a machine that is not connected yet. */
 const CONNECT_WAIT = 8000;
@@ -167,6 +169,7 @@ function track(sessionId: string): Track {
         usage: { input: 0, cached: 0, output: 0 },
         queue: [],
         draft: "",
+        draftFiles: [],
         side: null,
         loaded: false,
         error: "",
@@ -180,8 +183,9 @@ function track(sessionId: string): Track {
 export function watch(sessionId: string, target: Target): void {
   const held = track(sessionId);
   held.machineId = target.machineId;
-  if (daemons.has(target.machineId)) return open(sessionId);
-  daemonAt(target);
+  if (!daemons.has(target.machineId)) return void daemonAt(target);
+  open(sessionId);
+  arrived();
 }
 
 export function connectMachine(target: Target): void {
@@ -192,7 +196,7 @@ export function connectMachine(target: Target): void {
 function daemonAt(target: Target): Daemon {
   let daemon = daemons.get(target.machineId);
   if (!daemon) {
-    const made: Daemon = { link: undefined!, requests: createRequests<Reply>(), online: false, waiting: [] };
+    const made: Daemon = { link: undefined!, requests: createRequests<Reply>(), online: false };
     made.link = connect(target, made);
     daemons.set(target.machineId, (daemon = made));
   }
@@ -203,6 +207,29 @@ const [extensionVersion, bumpExtensions] = createSignal(0);
 export { extensionVersion };
 export const invalidateExtensions = () => bumpExtensions((value) => value + 1);
 
+function arrived(): void {
+  for (const look of [...arrivals]) look();
+}
+
+function reached(find: () => Daemon | undefined): Promise<Daemon | undefined> {
+  const current = find();
+  if (current?.online) return Promise.resolve(current);
+  return new Promise((resolve) => {
+    const look = () => {
+      const daemon = find();
+      if (!daemon?.online) return;
+      window.clearTimeout(timeout);
+      arrivals.delete(look);
+      resolve(daemon);
+    };
+    const timeout = window.setTimeout(() => {
+      arrivals.delete(look);
+      resolve(undefined);
+    }, CONNECT_WAIT);
+    arrivals.add(look);
+  });
+}
+
 /** Asks a machine something that is about no session. Resolves with the
  *  reply of kind `expect`; rejects with the daemon's complaint, or when the
  *  machine cannot be reached. */
@@ -211,14 +238,9 @@ export async function ask<K extends Reply["kind"]>(
   what: MachineQuery,
   expect: K,
 ): Promise<Extract<Reply, { kind: K }>> {
-  const daemon = daemonAt(target);
-  if (!daemon.online) {
-    const online = await new Promise<boolean>((resolve) => {
-      daemon.waiting.push(resolve);
-      window.setTimeout(() => resolve(false), CONNECT_WAIT);
-    });
-    if (!online) throw new Error("offline");
-  }
+  const connection = daemonAt(target);
+  const daemon = await reached(() => connection);
+  if (!daemon) throw new Error("offline");
   const reply = await daemon.requests.ask((request_id) => daemon.link.send({ type: "ask", request_id, query: what }));
   return expected(reply, expect);
 }
@@ -243,7 +265,7 @@ export function unwatch(sessionId: string): void {
  *  daemon shortly after, where the other devices get it from. */
 export function setDraft(sessionId: string, text: string): void {
   const held = track(sessionId);
-  showDraft(sessionId, text);
+  showDraft(sessionId, text, text ? undefined : []);
   held.unsentDraft = text;
   window.clearTimeout(held.draftTimer);
   // An emptied box means the text was sent or dropped: say so right away.
@@ -314,29 +336,31 @@ export function sendNext(sessionId: string, id: string): void {
   send(sessionId, { type: "send_next", session_id: sessionId, id });
 }
 
-export async function editQueued(sessionId: string, entry: Queued, text: string): Promise<boolean> {
+export async function editQueued(sessionId: string, previous: Queued, text: string, attachments: Attachment[]): Promise<boolean> {
   const daemon = daemons.get(tracks.get(sessionId)?.machineId ?? "");
   if (!daemon) throw new Error("offline");
   const reply = await daemon.requests.ask((request_id) => daemon.link.send({
-    type: "edit_queued", session_id: sessionId, request_id, id: entry.id, previous: entry.text, text,
+    type: "edit_queued", session_id: sessionId, request_id, previous, text, attachments,
   }));
   return expected(reply, "queue_edited").saved;
 }
 
-/** Looks at the machine a session runs on. Resolves with the reply of kind
- *  `expect`; rejects with the daemon's complaint. */
 export async function query<K extends Reply["kind"]>(
   sessionId: string,
   what: Query,
   expect: K,
 ): Promise<Extract<Reply, { kind: K }>> {
-  const machineId = tracks.get(sessionId)?.machineId;
-  const daemon = machineId ? daemons.get(machineId) : undefined;
+  const daemon = await reached(() => daemons.get(tracks.get(sessionId)?.machineId ?? ""));
   if (!daemon) throw new Error("offline");
   const reply = await daemon.requests.ask((request_id) =>
     daemon.link.send({ type: "request", request_id, session_id: sessionId, query: what }),
   );
   return expected(reply, expect);
+}
+
+export function reachable(sessionId: string): boolean {
+  const machineId = tracks.get(sessionId)?.machineId;
+  return !!machineId && content.daemons[machineId] === "online";
 }
 
 /** Drops everything held for a session that no longer exists. */
@@ -354,6 +378,7 @@ export function forget(sessionId: string): void {
 export function closeAll(): void {
   for (const daemon of daemons.values()) daemon.link.close();
   daemons.clear();
+  arrivals.clear();
   tracks.clear();
   setContent((draft) => {
     draft.views = {};
@@ -380,7 +405,7 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
       });
       daemon.online = status === "online";
       if (!daemon.online) return daemon.requests.abandon();
-      for (const resolve of daemon.waiting.splice(0)) resolve(true);
+      arrived();
       for (const [sessionId, held] of tracks) {
         if (held.machineId === machineId) open(sessionId);
       }
@@ -403,12 +428,23 @@ function sendDraft(sessionId: string, held: Track): void {
   window.clearTimeout(held.draftTimer);
   const text = held.unsentDraft;
   if (text === null) return;
-  if (send(sessionId, { type: "draft", session_id: sessionId, text, origin: DEVICE })) held.unsentDraft = null;
+  const attachments = orderedFiles(sessionId, text, content.views[sessionId]?.draftFiles ?? []);
+  if (attachments && send(sessionId, { type: "draft", session_id: sessionId, text, attachments, origin: DEVICE })) {
+    held.unsentDraft = null;
+  }
 }
 
-function showDraft(sessionId: string, text: string): void {
+export function resumeDraft(sessionId: string): void {
+  const held = tracks.get(sessionId);
+  if (held) sendDraft(sessionId, held);
+}
+
+function showDraft(sessionId: string, text: string, saved?: Attachment[]): void {
+  const files = saved?.map((file, index) => ({ ...file, marker: file.marker || `【${file.name} · ${index + 1}】` }));
+  if (files) text += files.filter((file) => !text.includes(file.marker)).map((file) => file.marker).join("");
   setContent((draft) => {
     draft.views[sessionId].draft = text;
+    if (files) draft.views[sessionId].draftFiles = files;
   });
 }
 
@@ -506,7 +542,7 @@ function receive(message: DaemonToClient): void {
       setQueue(sessionId, message.queue);
       // What was typed here while the daemon was out of reach is the newer text.
       if (held.unsentDraft !== null) sendDraft(sessionId, held);
-      else showDraft(sessionId, message.draft);
+      else showDraft(sessionId, message.draft, message.draft_files);
       setSide(sessionId, message.side);
       // What was sent and is not here did not arrive: it goes again.
       for (const outgoing of outgoingOf(sessionId)) post(outgoing);
@@ -518,7 +554,7 @@ function receive(message: DaemonToClient): void {
       if (message.origin === DEVICE) break;
       window.clearTimeout(held.draftTimer);
       held.unsentDraft = null;
-      showDraft(sessionId, message.text);
+      showDraft(sessionId, message.text, message.attachments);
       break;
     case "queue":
       setQueue(sessionId, message.queue);
@@ -530,7 +566,7 @@ function receive(message: DaemonToClient): void {
       showError(sessionId, message.text);
       // A message the daemon would not take is back in the box, if the box is free.
       const refused = message.key ? release(message.key) : undefined;
-      if (refused && !content.views[sessionId]?.draft) setDraft(sessionId, refused.text);
+      if (refused && !content.views[sessionId]?.draft) showDraft(sessionId, refused.text, refused.attachments);
       break;
     }
   }

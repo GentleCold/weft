@@ -1,11 +1,11 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { snapshot, createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { touch } from "../lib/device";
 import { createEditor, type Editor } from "../lib/editor";
 import { allowed } from "../lib/notify";
-import { EFFORTS, type Bot, type Cli, type Effort, type Queued, type Session } from "../proto";
-import { attach, bindFiles, dropPending, filesIn, pendingOf, retry } from "../state/attachments";
+import { EFFORTS, type Attachment, type Bot, type Cli, type Effort, type Queued, type Session } from "../proto";
+import { attach, bindFiles, dropPending, filesIn, orderedFiles, pendingOf, retry } from "../state/attachments";
 import { models, targetOf, tuneSession, wantModels } from "../state/hub";
 import {
   askSide,
@@ -23,10 +23,11 @@ import {
 } from "../state/sessions";
 import { outbox } from "../state/outbox";
 import { t } from "../strings";
-import { setZoomed } from "../state/ui";
+import { fileOf } from "../state/files";
+import { setDialog, setZoomed, view } from "../state/ui";
 import { Markdown } from "./Markdown";
 import { Choices, type Choice, Select } from "./pick";
-import { Button, Dialog, Icon, IconButton } from "./ui";
+import { BusyDots, Button, Dialog, Icon, IconButton } from "./ui";
 
 const SIDE = /^\/btw\s+(\S[\s\S]*)$/;
 /** A message that is so far one word after a slash: a command being typed. */
@@ -54,6 +55,43 @@ let asked = false;
 
 /** A box narrower than this has a short bar. */
 const TIGHT = 560;
+
+function preview(message: { text: string; attachments: Attachment[] }): string {
+  let text = message.text;
+  for (const file of message.attachments) {
+    if (file.marker) text = text.replaceAll(file.marker, () => `【${file.name}】`);
+  }
+  return text || message.attachments.map((file) => file.name).join(", ");
+}
+
+function inlineWidgets(sessionId: string, scope: string, saved: Attachment[]) {
+  const local = uploadWidgets(scope);
+  const remote = saved.filter((file) => file.marker && !local.some((item) => item.marker === file.marker));
+  return [...local, ...remote.map((file) => {
+    const preview = file.mime.startsWith("image/") && file.size <= 4 << 20 ? fileOf(sessionId, file.path) : null;
+    const image = preview?.status === "ready" ? preview.file.url : null;
+    return {
+      marker: file.marker!, name: file.name, image, failed: false, status: "", remove: t.attach.remove,
+      open: () => image ? setZoomed({ kind: "image", url: image, label: file.name }) :
+        view({ kind: "file", sessionId, path: file.path, name: file.name }),
+    };
+  })];
+}
+
+function uploadWidgets(sessionId: string) {
+  return pendingOf(sessionId).map((item) => ({
+    marker: item.marker,
+    name: item.file.name,
+    image: item.url,
+    failed: !!item.problem,
+    status: item.problem ? `${item.problem} · ${t.attach.retry}` : item.attachment ? "" : t.attach.uploading,
+    remove: t.attach.remove,
+    open: () => {
+      if (item.problem) retry(sessionId, item.key);
+      else if (item.url) setZoomed({ kind: "image", url: item.url, label: item.file.name });
+    },
+  }));
+}
 
 function Tune(props: { session: Session; bot: Bot; tight: boolean }): JSX.Element {
   const [configured, setConfigured] = createSignal<string | null>(null);
@@ -128,12 +166,12 @@ export function Composer(props: {
   const sessionId = untrack(() => props.sessionId);
   const cli = untrack(() => props.cli);
   const text = () => content.views[sessionId]?.draft ?? "";
-  const [editing, setEditing] = createSignal<Queued>();
   const waiting = () => filesIn(sessionId, text()).some((file) => !file.attachment);
   const [unsent, setUnsent] = createSignal(false);
   const [tight, setTight] = createSignal(false);
   /** The messages that have not reached the machine and have waited a while. */
-  const outgoing = createMemo(() => outbox.list.filter((sent) => sent.sessionId === sessionId && sent.shown));
+  const pending = createMemo(() => outbox.list.filter((sent) => sent.sessionId === sessionId));
+  const outgoing = createMemo(() => pending().filter((sent) => sent.shown));
   let box!: HTMLDivElement;
   let holder!: HTMLDivElement;
   let picker!: HTMLInputElement;
@@ -188,10 +226,9 @@ export function Composer(props: {
   const send = () => {
     const message = (editor?.text() ?? "").trim();
     const side = SIDE.exec(message);
-    const attached = filesIn(sessionId, message);
-    if (!message || attached.some((item) => !item.attachment)) return;
-    if (side && attached.length) return setUnsent(true);
-    const files = attached.flatMap((item) => item.attachment ? [item.attachment] : []);
+    const files = orderedFiles(sessionId, message, content.views[sessionId]?.draftFiles ?? []);
+    if (!message || !files) return;
+    if (side && files.length) return setUnsent(true);
     if (side) {
       if (!askSide(sessionId, side[1])) return setUnsent(true);
     } else {
@@ -213,7 +250,7 @@ export function Composer(props: {
     const count = matches().length;
     if (key === "ArrowDown") setActive((at) => (at + 1) % count);
     else if (key === "ArrowUp") setActive((at) => (at + count - 1) % count);
-    else if (key === "Enter" || key === "Tab") take(matches()[Math.min(active(), count - 1)]);
+    else if (key === "Tab") take(matches()[Math.min(active(), count - 1)]);
     else if (key === "Escape") setShut(true);
     else return false;
     return true;
@@ -233,18 +270,7 @@ export function Composer(props: {
     event.preventDefault();
     editor?.focus();
   };
-  const widgets = () => pendingOf(sessionId).map((item) => ({
-    marker: item.marker,
-    name: item.file.name,
-    image: item.url,
-    failed: !!item.problem,
-    status: item.problem ? `${item.problem} · ${t.attach.retry}` : item.attachment ? "" : t.attach.uploading,
-    remove: t.attach.remove,
-    open: () => {
-      if (item.problem) retry(sessionId, item.key);
-      else if (item.url) setZoomed({ kind: "image", url: item.url, label: item.file.name });
-    },
-  }));
+  const widgets = () => inlineWidgets(sessionId, sessionId, content.views[sessionId]?.draftFiles ?? []);
   createEffect(widgets, (files) => editor?.setFiles(files));
   onSettled(() => {
     const made = createEditor(holder, {
@@ -299,7 +325,7 @@ export function Composer(props: {
             {(sent) => (
               <li title={t.chat.outgoingHint}>
                 <span class="muted">{t.chat.outgoing}</span>
-                <span class="queue-text">{sent().text || sent().attachments.map((file) => file.name).join(", ")}</span>
+                <span class="queue-text">{preview(sent())}</span>
                 <IconButton icon="close" label={t.chat.unqueue} onClick={() => withdraw(sent().key)} />
               </li>
             )}
@@ -309,7 +335,7 @@ export function Composer(props: {
               <li>
                 <span class="muted">{t.chat.queued}</span>
                 <span class="queue-text">
-                  {queued.text || queued.attachments.map((file) => file.name).join(", ")}
+                  {preview(queued)}
                 </span>
                 <Show when={queued.attachments.length > 0}>
                   <span class="queue-files muted" title={queued.attachments.map((file) => file.name).join("\n")}>
@@ -317,7 +343,8 @@ export function Composer(props: {
                     {queued.attachments.length}
                   </span>
                 </Show>
-                <IconButton icon="edit" label={t.chat.editQueued} onClick={() => setEditing({ ...queued })} />
+                <IconButton icon="edit" label={t.chat.editQueued}
+                  onClick={() => setDialog({ kind: "queue", sessionId, entry: snapshot(queued) })} />
                 <IconButton icon="up" label={props.busy ? t.chat.sendNext : t.chat.sendNow}
                   onClick={() => sendNext(sessionId, queued.id)} />
                 <IconButton icon="close" label={t.chat.unqueue} onClick={() => unqueue(sessionId, queued.id)} />
@@ -325,9 +352,6 @@ export function Composer(props: {
             )}
           </For>
         </ul>
-      </Show>
-      <Show when={editing()}>
-        {(entry) => <QueueEditor sessionId={sessionId} entry={entry()} close={() => setEditing(undefined)} />}
       </Show>
       <Show when={offering()}>
         <Choices anchor={box} choices={matches()} active={active()} onPick={take} />
@@ -338,6 +362,11 @@ export function Composer(props: {
           <IconButton icon="clip" label={t.attach.add} onClick={() => picker.click()} />
           <Show when={props.bot}>{(bot) => <Tune session={props.session} bot={bot()} tight={tight()} />}</Show>
           <span class="grow" />
+          <Show when={pending().some((sent) => !sent.shown)} fallback={
+            <Show when={!tight() && !touch && !props.busy}><small class="send-hint">{t.chat.shortcuts}</small></Show>
+          }>
+            <span class="delivery" role="status"><BusyDots /><Show when={!tight()}>{t.chat.sending}</Show></span>
+          </Show>
           <Show when={props.busy}>
             <button
               type="button"
@@ -376,16 +405,29 @@ export function Composer(props: {
   );
 }
 
-function QueueEditor(props: { sessionId: string; entry: Queued; close: () => void }): JSX.Element {
+export function QueueEditor(props: { sessionId: string; entry: Queued; close: () => void }): JSX.Element {
   const entry = untrack(() => props.entry);
-  const [text, setText] = createSignal(entry.text);
+  const sessionId = untrack(() => props.sessionId);
+  const scope = `${sessionId}:${entry.id}`;
+  const existing = entry.attachments.map((file, index) => ({
+    ...file, marker: file.marker || `【${file.name} · ${index + 1}】`,
+  }));
+  const original = entry.text + existing.filter((file) => !entry.text.includes(file.marker)).map((file) => file.marker).join("");
+  const [text, setText] = createSignal(original);
   const [error, setError] = createSignal("");
   const [saving, setSaving] = createSignal(false);
-  const save = async (event: SubmitEvent) => {
-    event.preventDefault();
+  const waiting = () => filesIn(scope, text()).some((file) => !file.attachment);
+  let holder!: HTMLDivElement;
+  let picker!: HTMLInputElement;
+  let editor: Editor | undefined;
+  const widgets = () => inlineWidgets(sessionId, scope, existing);
+  const save = async () => {
+    const message = editor?.text().trim() ?? "";
+    const remaining = orderedFiles(scope, message, existing);
+    if (!message || saving() || !remaining) return;
     setSaving(true);
     try {
-      if (await editQueued(props.sessionId, entry, text().trim())) props.close();
+      if (await editQueued(sessionId, entry, message, remaining)) props.close();
       else setError(t.chat.queueChanged);
     } catch {
       setError(t.chat.queueOffline);
@@ -393,20 +435,40 @@ function QueueEditor(props: { sessionId: string; entry: Queued; close: () => voi
       setSaving(false);
     }
   };
+  createEffect(widgets, (files) => editor?.setFiles(files));
+  onSettled(() => {
+    const made = createEditor(holder, {
+      text: original, placeholder: t.chat.editQueued, onChange: setText, onSubmit: () => void save(),
+    });
+    editor = made;
+    made.setFiles(untrack(widgets));
+    const unbind = bindFiles(scope, made.insert);
+    made.focus();
+    return () => { unbind(); dropPending(scope); made.destroy(); };
+  });
   return (
     <Dialog title={t.chat.editQueued} onClose={props.close}>
-      <form class="form" onSubmit={save}>
-        <textarea rows={6} value={text()} aria-label={t.chat.editQueued} disabled={saving()}
-          onInput={(event) => setText(event.currentTarget.value)} />
-        <Show when={entry.attachments.length}><p class="hint">{entry.attachments.map((file) => file.name).join(", ")}</p></Show>
+      <div class="form">
+        <div class="composer-box" inert={saving()} onPaste={(event) => {
+          if (event.clipboardData?.files.length && !event.clipboardData.types.includes("text/plain")) {
+            event.preventDefault();
+            attach(scope, event.clipboardData.files, sessionId);
+          }
+        }}>
+          <div class="composer-text" ref={holder} />
+        </div>
         <Show when={error()}><p class="problem" role="alert">{error()}</p></Show>
         <footer class="form-foot">
+          <IconButton icon="clip" label={t.attach.add} onClick={() => picker.click()} />
+          <input type="file" multiple hidden ref={picker} onChange={() => {
+            attach(scope, picker.files, sessionId);
+            picker.value = "";
+          }} />
+          <span class="grow" />
           <Button onClick={props.close}>{t.common.cancel}</Button>
-          <Button type="submit" kind="primary" disabled={saving() || (!text().trim() && !entry.attachments.length)}>
-            {t.bot.save}
-          </Button>
+          <Button onClick={save} kind="primary" disabled={saving() || !text().trim() || waiting()}>{t.bot.save}</Button>
         </footer>
-      </form>
+      </div>
     </Dialog>
   );
 }

@@ -116,6 +116,9 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
         return tracing::warn!("kept worktree {shown}: {problem}");
     }
     tracing::info!("removed worktree {shown}");
+    if !branch.starts_with("weft/") {
+        return;
+    }
     // `-d` refuses a branch with commits that are not merged anywhere.
     if let Err(problem) = git(Path::new(&common), &["branch", "-d", &branch], QUICK).await {
         tracing::info!("kept branch {branch}: {problem}");

@@ -22,11 +22,7 @@ forked_from: string | null, title: string,
  * Whether the user gave the title. One the user gave stays; otherwise
  * the title follows what the session's daemon reports.
  */
-named: boolean, 
-/**
- * Kept at the head of its bot's list.
- */
-pinned: boolean, 
+named: boolean, pinned: boolean, 
 /**
  * Put away: listed apart from the rest until it is taken back.
  */
