@@ -348,11 +348,13 @@ function draw(source: string): void {
   });
 }
 
-function image(path: string, label: string, options: RenderOptions): string {
-  const state = options.image(unescapeHtml(path));
-  const name = label || escapeHtml(baseName(unescapeHtml(path)));
+function image(encodedPath: string, label: string, options: RenderOptions): string {
+  const path = unescapeHtml(encodedPath);
+  const state = options.image(path);
+  const attribute = escapeHtml(path);
+  const name = escapeHtml(unescapeHtml(label) || baseName(path));
   if (state.status === "ready" && state.url) {
-    return `<img class="shot" src="${state.url}" alt="${label}" title="${path}" data-open="${path}">`;
+    return `<img class="shot" src="${escapeHtml(state.url)}" alt="${name}" title="${attribute}" data-open="${attribute}">`;
   }
   const note =
     state.status === "loading"
@@ -360,7 +362,7 @@ function image(path: string, label: string, options: RenderOptions): string {
       : state.status === "failed"
         ? escapeHtml(state.reason)
         : t.item.tooLarge;
-  return `<a class="shot-note" data-file="link" data-path="${path}" href="#">${name} · ${note}</a>`;
+  return `<a class="shot-note" data-file="link" data-path="${attribute}" href="#">${name} · ${note}</a>`;
 }
 
 // ---------------------------------------------------------------- clicks ----
