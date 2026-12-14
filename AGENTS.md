@@ -61,7 +61,7 @@ Update the docs first if one of these has to change.
 
 1. **The hub is the only source of truth** for machines, projects, bots,
    sessions and status. A project is a directory on a machine; a bot
-   belongs to a project and has no directory of its own
+   belongs to a machine; a session selects a bot and project on that machine
    (`crates/hub/src/state/projects.rs`). Clients cache it, on the device as
    well (`lib/cache.ts`), and show a change of their own before the hub
    confirms it (`change` in `state/hub.ts`). A name the user gave a session
@@ -110,8 +110,8 @@ Update the docs first if one of these has to change.
     `MachineQuery`.
     Forks and side questions work on copies of the CLI's conversation; a
     rewind cuts the conversation itself (`session.rs`, `agent/side.rs`).
-    A terminal is neither: a shell in a session's directory that belongs
-    to the machine, not to the session's content (`terminal.rs`). It is no
+    A terminal is neither: a shell started in a directory on its machine,
+    owned by the machine, not to the session's content (`terminal.rs`). It is no
     item, the agent does not see it, and it ends with the daemon. A device
     follows it by position in what it wrote (`term_open { after }`), and
     every device that follows it has the same shell.
@@ -127,12 +127,14 @@ Update the docs first if one of these has to change.
     client reports presence and shows what a `Notify` carries, with a line
     of the session that it asks the session's machine for.
 15. **Nothing replaces itself unasked.** The hub says which release is the
-    newest; apps update on a click, binaries by their `update` command.
+    newest; updates require a click or an explicit opt-in on the target machine.
 16. **An installation is one directory.** The binaries write in their data
     directory only (`data/` beside them, `weft_common::data_dir`), the
     Windows app in `data\` of its folder (`src-tauri/src/storage.rs`), and
     the daemon besides in `.weft/worktrees/` of a repository. Nothing new
-    goes into the user's home or the system's cache directories.
+    goes into the user's home or the system's cache directories except
+    explicitly managed user skills in `.agents/skills` and `skills-disabled`,
+    their CLI links and the CLIs' own login and update operations.
     Release names and addresses are in `crates/common/src/release.rs`.
 17. **An agent runs on its bot's machine, whatever way its model requests
     take.** A machine that cannot reach the provider leaves through one
@@ -161,7 +163,7 @@ read far more than it is operated, so the screen stays quiet.
   message box). Inside a step, a hairline.
 - **One mark per fact**, none for the ordinary case, no sentence where an
   icon says it.
-- **One menu per header** for rare actions, at most one other button. The
+- **Menus are for rare actions.** Keep frequent actions visible. The
   panel's button stands once, in the last pane's bar. Copy, fork and what is
   known of a turn stand on the line under it.
 - **Ask in the app**: `confirm()` from `state/ui.ts`, never `window.confirm`.
@@ -182,16 +184,15 @@ read far more than it is operated, so the screen stays quiet.
 - **What opens over the session is a layer** in `state/back.ts`, so a
   phone's back button closes it before it leaves the app.
 - **Files and diffs open in the viewer** with `view()` (`state/ui.ts`),
-  each under a tab: a column beside the sessions where the window has the
+  each under a tab: beside or below the sessions where the window has the
   room, a layer over them where it has not.
 - **Refetched lists are keyed** (`<For keyed>`), so rows keep what is open.
 - **The page holds a part of a session** (`views/page.ts`): whole turns
   around where the reader is. What is made from every item of a session
   reads them through `readAll` (`state/sessions.ts`) instead of following
   each one.
-- **What the user types is shown as typed.** The message box and a sent
-  message set Markdown source with the same classes (`lib/editor.ts`,
-  `lib/source.ts`); no character is hidden or rewritten.
+- **Preserve source.** Preview headings without their prefix and files as
+  inline objects. Editing and copying keep the original content.
 - Diagrams keep Mermaid's forest theme.
 
 ## Conventions

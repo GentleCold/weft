@@ -81,7 +81,11 @@ its servers in and sends each server's name and the program it is started
 as or the host it is reached at. Arguments, environment, headers and the
 rest of an address stay on the machine.
 
-A paired device can also open a terminal on a session's machine: a shell
+Regular agent turns run without approval or sandbox restrictions imposed by
+Weft. This applies to existing sessions after upgrade. Run the daemon as a
+dedicated, least-privileged OS user. Do not pair an untrusted device.
+
+A paired device can also open a terminal on any machine: a shell
 of the user the daemon runs as, with the daemon's environment. That is no
 more than it could have an agent do there, and it is everything that user
 can do. Pair only devices that are yours. A link that a program in a

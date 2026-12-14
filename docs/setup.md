@@ -214,10 +214,10 @@ Settings → Add a device.
    hub and an exit to use this fallback. Weft's provider takes priority over
    a bot's provider variables. A machine that cannot reach the
    provider can leave through one that can: pick it under Machines (see
-   the [guide](guide.md#projects-bots-and-permission-modes)).
+   the [guide](guide.md#projects-bots-and-access)).
 2. **Project, bot and session.** Create a project (a machine and a
-   directory on it), add a bot to it (CLI, model, permission mode), then
-   start a session under the bot.
+   directory on it), add a bot to it (CLI and environment), then
+   start a session and choose its model and effort.
 3. **Notifications.** The app asks for leave to show them at the first
    message you send; settings has the same switch. For a phone, also set a
    push address there (see the [guide](guide.md#across-devices)).

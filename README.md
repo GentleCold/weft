@@ -57,7 +57,7 @@ In a session:
 - Look into the workspace: changed files, the directory tree, git status
   and commits, the CLI's skills, plugins and commands, and the instruction
   and memory files it reads.
-- Open a terminal on the session's machine, in its directory: the shell
+- Open or rejoin a terminal on any machine, even without a session: it
   runs on there and is the same on every device.
 - Watch a sub-agent of Claude Code work, inside the call that started it.
 - Search what was said in every session, and the code of a project; a
@@ -90,8 +90,8 @@ Across devices:
 | App | Windows, macOS, Android, iOS | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
 | Relay (`relay/`) | your Cloudflare account | TypeScript: a Worker with one Durable Object | Where the app, the hub and the daemons meet. Joins two connections and passes what they send, which it cannot read. |
 
-A project is a directory on a machine. A bot is a CLI plus launch options
-(model, permission mode, environment) in a project; a project can have
+A project is a directory on a machine. A bot is a CLI and its environment
+in a project; a project can have
 several bots, and a bot any number of sessions.
 
 The hub carries the control plane only. Session content travels between the
@@ -139,7 +139,7 @@ written so that you can hand it to an agent and have it do the setup.
 
 | Page | What it covers |
 | --- | --- |
-| [Guide](docs/guide.md) | what a session can do, how devices stay in step, permission modes |
+| [Guide](docs/guide.md) | what a session can do, how devices stay in step, access |
 | [Setup](docs/setup.md) | installing, pairing, services, updating, troubleshooting |
 | [Network and security](docs/security.md) | what is encrypted, what the relay sees, what an outsider can do |
 | [Limits](docs/limits.md) | what does not work yet and what has not been tested |
