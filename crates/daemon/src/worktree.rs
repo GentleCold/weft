@@ -142,12 +142,15 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
             .is_ok_and(|owner| owner == format!("{branch}\n{at}")),
         Err(_) => false,
     };
-    let current = line(&top, &["symbolic-ref", "--short", "HEAD"]).await;
+    let current = line(&top, &["symbolic-ref", "--quiet", "HEAD"]).await;
+    if current != Ok(format!("refs/heads/{branch}")) {
+        return tracing::info!("kept worktree {shown}: no longer on branch {branch}");
+    }
     if let Err(problem) = git(&top, &["worktree", "remove", &at], CHECKOUT).await {
         return tracing::warn!("kept worktree {shown}: {problem}");
     }
     tracing::info!("removed worktree {shown}");
-    if !owned || current.as_ref() != Ok(&branch) || !branch.starts_with("weft/") {
+    if !owned || !branch.starts_with("weft/") {
         return;
     }
     // `-d` refuses a branch with commits that are not merged anywhere.
