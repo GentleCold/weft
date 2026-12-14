@@ -32,7 +32,7 @@ function kept(): Outgoing[] {
     const list = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]") as Outgoing[];
     // What waited through a restart has waited long enough.
     return list.map((entry) => {
-      const posted = !!(entry.posted || entry.failed);
+      const posted = entry.posted !== false || !!entry.failed;
       return { ...entry, posted, failed: posted, shown: true };
     });
   } catch {

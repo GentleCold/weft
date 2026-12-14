@@ -96,7 +96,9 @@ the device may still hold the old outgoing message.
   it. A refused message stays on this device to retry, copy or withdraw.
   If the connection drops or the app closes before confirmation, a message
   missing on reconnect may already have been withdrawn or rewound on
-  another device. Check before retrying it manually.
+  another device. Check before retrying it manually. Messages left on a
+  device by 0.1.5 also need this check: the old format did not distinguish
+  an offline message from one already sent.
   A delayed insertion never interrupts a different turn. Retrying it after
   that turn has ended sends it as an ordinary message.
 - **A machine out of reach.** A message can be sent all the same. It waits
