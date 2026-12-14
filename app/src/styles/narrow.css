@@ -1,6 +1,12 @@
 /* Narrow windows: the list, the session or the panel, one at a time. */
 
 @media (max-width: 760px) {
+  html, body, #root, .workbench {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  .chat, .panes { overflow: clip; }
+  .chat-foot { max-height: 52dvh; overflow-y: auto; overscroll-behavior: contain; }
   .workbench {
     grid-template-columns: minmax(0, 1fr);
   }

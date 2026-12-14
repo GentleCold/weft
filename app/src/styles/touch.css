@@ -2,6 +2,8 @@
    hit, and a small mark takes taps around itself. */
 
 @media (pointer: coarse) {
+  .space-tools button, .space-bots button, .project-start,
+  .queue .icon-btn, .tree-nav .icon-btn { min-height: 40px; min-width: 40px; }
   .row-line,
   .tree-row,
   .change {

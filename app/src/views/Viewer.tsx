@@ -14,9 +14,12 @@ import { baseName, extension } from "../lib/paths";
 import type { FileDiff } from "../proto";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
 import { hub } from "../state/hub";
-import { query } from "../state/sessions";
+import { content, query } from "../state/sessions";
 import {
+  canMoveDock,
   closeView,
+  dockBelow,
+  moveDock,
   closeViews,
   docked,
   opened,
@@ -40,10 +43,10 @@ const TEXT_LIMIT = 400_000;
 function nameOf(one: Viewing): { name: string; full: string } {
   if (one.kind === "file") return { name: one.name ?? baseName(one.path), full: one.path };
   if (one.kind === "terminal") {
-    // The terminals that are open go by their number among them.
-    const at = opened().filter((each) => each.kind === "terminal").indexOf(one);
-    const name = at > 0 ? t.term.numbered(at + 1) : t.term.name;
-    return { name, full: byId(hub.sessions, one.sessionId)?.cwd ?? name };
+    const machine = byId(hub.machines, one.machineId)?.name ?? "";
+    const at = content.terminals[one.machineId]?.findIndex((entry) => entry.id === one.termId) ?? -1;
+    const label = at < 0 ? t.term.name : t.term.numbered(at + 1);
+    return { name: `${machine} · ${label}`, full: `${machine} · ${one.cwd}` };
   }
   // Diffs of one file go by the file; a commit goes by its line.
   const file = one.kind === "diff" || one.query.kind === "git_diff";
@@ -87,12 +90,13 @@ export function Viewer(): JSX.Element {
         <DragLine
           class="dock-line"
           title={t.viewer.resize}
-          edge={(line) => line.parentElement!.getBoundingClientRect().left}
-          onMove={(line, x, keep) => {
+          horizontal={dockBelow()}
+          edge={(line) => line.parentElement!.getBoundingClientRect()[dockBelow() ? "top" : "left"]}
+          onMove={(line, position, keep) => {
             const dock = line.parentElement!;
-            const from = dock.previousElementSibling!.getBoundingClientRect().left;
-            const end = dock.getBoundingClientRect().right;
-            resizeDock((end - x) / (end - from), keep);
+            const from = dock.previousElementSibling!.getBoundingClientRect()[dockBelow() ? "top" : "left"];
+            const end = dock.getBoundingClientRect()[dockBelow() ? "bottom" : "right"];
+            resizeDock((end - position) / (end - from), keep);
           }}
           onReset={() => resizeDock(0.5, true)}
         />
@@ -128,6 +132,10 @@ export function Viewer(): JSX.Element {
             )}
           </For>
         </div>
+        <Show when={canMoveDock()}>
+          <IconButton icon={dockBelow() ? "columns" : "rows"}
+            label={dockBelow() ? t.viewer.beside : t.viewer.below} onClick={moveDock} />
+        </Show>
         <span class="not-narrow">
           <IconButton icon="close" label={t.viewer.closeAll} onClick={closeViews} />
         </span>
@@ -155,9 +163,7 @@ export function Viewer(): JSX.Element {
               <Match when={one.kind === "terminal" && one} keyed>
                 {(terminal) => (
                   <TerminalView
-                    sessionId={terminal.sessionId}
-                    termId={terminal.termId}
-                    start={terminal.start}
+                    terminal={terminal}
                     onShut={() => closeView(terminal)}
                   />
                 )}
@@ -170,9 +176,34 @@ export function Viewer(): JSX.Element {
   );
 }
 
+function pan(event: PointerEvent): void {
+  if (event.pointerType !== "mouse" || event.button !== 0 || event.shiftKey) return;
+  const target = event.target as Element;
+  if (target.closest("a, button, input, img, summary")) return;
+  const room = event.currentTarget as HTMLElement;
+  const across = target.closest<HTMLElement>(".diff-lines, .viewer-prose pre") ?? room;
+  if (room.scrollHeight <= room.clientHeight && across.scrollWidth <= across.clientWidth) return;
+  const box = room.getBoundingClientRect();
+  if (event.clientX - box.left >= room.clientWidth || event.clientY - box.top >= room.clientHeight) return;
+  event.preventDefault();
+  const left = across.scrollLeft + event.clientX;
+  const top = room.scrollTop + event.clientY;
+  room.setPointerCapture(event.pointerId);
+  room.classList.add("panning");
+  const move = (next: PointerEvent) => {
+    across.scrollLeft = left - next.clientX;
+    room.scrollTop = top - next.clientY;
+  };
+  room.addEventListener("pointermove", move);
+  room.addEventListener("lostpointercapture", () => {
+    room.removeEventListener("pointermove", move);
+    room.classList.remove("panning");
+  }, { once: true });
+}
+
 function DiffList(props: { diffs: FileDiff[] }): JSX.Element {
   return (
-    <div class="dock-scroll viewer-diffs">
+    <div class="dock-scroll viewer-diffs" onPointerDown={pan} aria-label={t.viewer.pan}>
       <For each={props.diffs} fallback={<p class="hint">{t.viewer.noChanges}</p>}>
         {(diff) => <Diff diff={diff} />}
       </For>
@@ -287,7 +318,7 @@ function FileBody(props: { file: LoadedFile; sessionId: string; line?: number })
     },
   );
   return (
-    <div class="dock-scroll viewer-file" data-kind={kind()}>
+    <div class="dock-scroll viewer-file" data-kind={kind()} onPointerDown={pan} aria-label={t.viewer.pan}>
       <Switch>
         <Match when={kind() === "image"}>
           <div class="viewer-image">

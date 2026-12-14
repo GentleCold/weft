@@ -6,9 +6,10 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { deleteMarkupBackward, insertNewlineContinueMarkup, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
-import { Compartment, EditorState, Prec, type Range } from "@codemirror/state";
+import { Compartment, EditorState, Prec, type Range, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
   Decoration,
+  WidgetType,
   type DecorationSet,
   EditorView,
   keymap,
@@ -22,8 +23,6 @@ import { HEADING, INLINE, isCodeBlock } from "./source";
 export interface EditorOptions {
   text: string;
   placeholder: string;
-  /** Whether Enter sends; where it does not, it is a new line. */
-  enterSends: boolean;
   /** The text changed under the user's hands. */
   onChange: (text: string) => void;
   onSubmit: () => void;
@@ -33,6 +32,8 @@ export interface EditorOptions {
 
 export interface Editor {
   text(): string;
+  insert(text: string): void;
+  setFiles(files: InlineFile[]): void;
   /** Replaces the text, as when another device typed; the caret goes to
    *  the end. Not reported to `onChange`. */
   setText(text: string): void;
@@ -89,6 +90,13 @@ function decorate(view: EditorView, widthOf: (text: string) => number): Decorati
   syntaxTree(view.state).iterate({
     enter(node) {
       const { name, from, to } = node;
+      if (name === "HeaderMark" && node.node.parent?.name.startsWith("ATXHeading")) {
+        const end = to + (doc.sliceString(to, to + 1) === " " ? 1 : 0);
+        if (!view.state.selection.ranges.some((range) => range.head >= from && range.head <= end)) {
+          found.push(Decoration.replace({}).range(from, end));
+          return;
+        }
+      }
       const inline = INLINE[name];
       if (inline && to > from) found.push(mark(inline).range(from, to));
       const heading = HEADING.exec(name);
@@ -123,13 +131,81 @@ const preview = ViewPlugin.fromClass(
       this.decorations = decorate(view, this.widthOf);
     }
     update(update: ViewUpdate) {
-      if (update.docChanged || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
+      if (update.docChanged || update.selectionSet || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
         this.decorations = decorate(update.view, this.widthOf);
       }
     }
   },
   { decorations: (plugin) => plugin.decorations },
 );
+
+export interface InlineFile {
+  marker: string;
+  name: string;
+  image: string | null;
+  status: string;
+  failed: boolean;
+  remove: string;
+  open: () => void;
+}
+
+class FileWidget extends WidgetType {
+  constructor(readonly file: InlineFile) { super(); }
+  eq(other: FileWidget): boolean {
+    return this.file.marker === other.file.marker && this.file.status === other.file.status;
+  }
+  toDOM(view: EditorView): HTMLElement {
+    const root = document.createElement("span");
+    root.className = `inline-upload${this.file.failed ? " failed" : ""}`;
+    const open = document.createElement("button");
+    open.type = "button";
+    open.title = this.file.status || this.file.name;
+    open.onclick = this.file.open;
+    if (this.file.image) {
+      const image = document.createElement("img");
+      image.src = this.file.image;
+      image.alt = this.file.name;
+      open.append(image);
+    } else open.textContent = this.file.name;
+    if (this.file.status) open.append(` · ${this.file.status}`);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.setAttribute("aria-label", this.file.remove);
+    remove.textContent = "×";
+    remove.onclick = () => {
+      const from = view.posAtDOM(root);
+      view.dispatch({ changes: { from, to: from + this.file.marker.length }, userEvent: "delete" });
+      view.focus();
+    };
+    root.append(open, remove);
+    return root;
+  }
+}
+
+const filesChanged = StateEffect.define<InlineFile[]>();
+const inlineFiles = StateField.define<{ files: InlineFile[]; ranges: DecorationSet }>({
+  create: () => ({ files: [], ranges: Decoration.none }),
+  update(previous, transaction) {
+    const effect = transaction.effects.find((event) => event.is(filesChanged));
+    if (!transaction.docChanged && !effect) return previous;
+    const files = effect?.value ?? previous.files;
+    const ranges: Range<Decoration>[] = [];
+    if (files.length) {
+      const text = transaction.newDoc.toString();
+      for (const file of files) {
+        const mark = Decoration.replace({ widget: new FileWidget(file) });
+        for (let at = text.indexOf(file.marker); at !== -1; at = text.indexOf(file.marker, at + file.marker.length)) {
+          ranges.push(mark.range(at, at + file.marker.length));
+        }
+      }
+    }
+    return { files, ranges: Decoration.set(ranges, true) };
+  },
+  provide: (field) => [
+    EditorView.decorations.from(field, (state) => state.ranges),
+    EditorView.atomicRanges.of((view) => view.state.field(field).ranges),
+  ],
+});
 
 export function createEditor(parent: HTMLElement, options: EditorOptions): Editor {
   const hint = new Compartment();
@@ -152,18 +228,15 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
         keymap.of([
           {
             key: "Enter",
-            run: (target) => {
-              if (!options.enterSends) return insertNewlineContinueMarkup(target);
-              options.onSubmit();
-              return true;
-            },
+            run: insertNewlineContinueMarkup,
           },
-          { key: "Shift-Enter", run: insertNewlineContinueMarkup },
+          { key: "Shift-Enter", run: () => { options.onSubmit(); return true; } },
           { key: "Backspace", run: deleteMarkupBackward },
           ...historyKeymap,
           ...defaultKeymap,
         ]),
         history(),
+        inlineFiles,
         markdownLanguage,
         preview,
         EditorView.lineWrapping,
@@ -177,12 +250,20 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
   });
   return {
     text: () => view.state.doc.toString(),
+    insert(text) {
+      view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" });
+      view.focus();
+    },
+    setFiles(files) {
+      view.dispatch({ effects: filesChanged.of(files) });
+    },
     setText(text) {
       if (text === view.state.doc.toString()) return;
       quiet = true;
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: text },
         selection: { anchor: text.length },
+        annotations: Transaction.addToHistory.of(false),
       });
       quiet = false;
     },

@@ -13,7 +13,7 @@ import { view } from "../state/ui";
 import { clockTime } from "../lib/format";
 import { t } from "../strings";
 import { Permission, Questions } from "./asking";
-import { SentFiles } from "./attachments";
+import { SentFile, SentFiles } from "./attachments";
 import { ChangeList } from "./changes";
 import { Delta, Diff } from "./Diff";
 import { Markdown } from "./Markdown";
@@ -136,12 +136,7 @@ function UserMessage(props: {
         onPointerUp={(event) => (finger = event.pointerType !== "mouse")}
         onClick={() => finger && setTapped((was) => !was)}
       >
-        <Show when={props.attachments.length > 0}>
-          <SentFiles sessionId={props.sessionId} attachments={props.attachments} />
-        </Show>
-        <Show when={props.text}>
-          <div innerHTML={sourceHtml(props.text)} />
-        </Show>
+        <UserText sessionId={props.sessionId} text={props.text} attachments={props.attachments} />
       </div>
       <UserMark />
     </>
@@ -150,6 +145,34 @@ function UserMessage(props: {
 
 /** Stands for the user beside what they said, as a bot's avatar does for
  *  the bot: a star with four points, on the highlight no bot's tile has. */
+function UserText(props: { sessionId: string; text: string; attachments: Attachment[] }): JSX.Element {
+  const parts = createMemo(() => {
+    const missing = props.attachments.filter((file) => !file.marker || !props.text.includes(file.marker));
+    const pieces: (string | Attachment)[] = [];
+    let tail = props.text;
+    while (tail) {
+      let next: Attachment | undefined;
+      let at = tail.length;
+      for (const file of props.attachments) {
+        if (!file.marker) continue;
+        const found = tail.indexOf(file.marker);
+        if (found >= 0 && found < at) { at = found; next = file; }
+      }
+      if (at) pieces.push(tail.slice(0, at));
+      if (!next) break;
+      pieces.push(next);
+      tail = tail.slice(at + next.marker!.length);
+    }
+    return { missing, pieces };
+  });
+  return <>
+    <Show when={parts().missing.length}><SentFiles sessionId={props.sessionId} attachments={parts().missing} /></Show>
+    <For each={parts().pieces}>{(part) => typeof part === "string"
+      ? <span class="sent-source" innerHTML={sourceHtml(part)} />
+      : <SentFile sessionId={props.sessionId} sent={part} />}</For>
+  </>;
+}
+
 function UserMark(): JSX.Element {
   return (
     <svg class="avatar user-mark" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">

@@ -22,6 +22,8 @@
   flex: 1;
   min-width: 0;
   align-self: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 .tabs button {
   padding: 0 9px;
@@ -251,3 +253,25 @@
       background-color 0.14s ease;
   }
 }
+
+.tree-nav { position: sticky; top: 0; z-index: 1; background: var(--paper); }
+.tree-nav code { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.context-overview { margin: 14px; padding: 10px 14px; background: var(--paper); border: var(--line); }
+.context-overview header, .context-link, .context-sources, .context-scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.context-overview header { font-size: 16px; }
+.context-overview .muted, .context-caption { font-size: 12px; }
+.context-totals { display: grid; grid-template-columns: repeat(3, 1fr); margin-block: 12px; font-size: 12px; }
+.context-totals b { display: block; font: 600 19px/1.5 var(--mono); }
+.context-meter { height: 8px; background: var(--sky); margin-bottom: 12px; }
+.context-meter i { display: block; height: 100%; background: #4b8c74; }
+.context-link { width: 100%; padding: 8px 0 0; border: 0; border-top: 1px solid var(--soft); background: none; }
+.context-link .icon { margin-left: auto; }
+.context-sources { padding: 4px 14px; font-size: 14px; }
+.context-caption { padding-inline: 14px; }
+.context-scope::before { content: ""; width: 9px; height: 9px; background: var(--violet); }
+.context-scope[data-scope="project"]::before { background: var(--hl); }
+.context-scope[data-scope="agent"]::before { background: var(--green); }

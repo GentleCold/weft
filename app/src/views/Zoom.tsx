@@ -9,11 +9,6 @@ import type { Zoomed } from "../state/ui";
 import { t } from "../strings";
 import { Icon } from "./ui";
 
-/** Room kept free around a picture that is shown whole. */
-const MARGIN = 20;
-/** Shown whole at less than this share of its real size, a picture cannot be read. */
-const READABLE = 0.6;
-
 export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Element {
   let stage!: HTMLDivElement;
   let body!: HTMLDivElement;
@@ -38,23 +33,11 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
   const fit = () => {
     const room = stage.getBoundingClientRect();
     const most = props.zoomed.kind === "drawing" ? 3 : 1;
-    whole = Math.min((room.width - 2 * MARGIN) / width, (room.height - 2 * MARGIN) / height, most);
+    const inset = Math.min(64, Math.max(20, room.width * 0.05));
+    whole = Math.max(0.001, Math.min((room.width - 2 * inset) / width, (room.height - 112) / height, most));
     scale = whole;
     x = (room.width - width * scale) / 2;
     y = (room.height - height * scale) / 2;
-    draw();
-  };
-  /** How a picture opens: whole, or, where that leaves it too small to read,
-   *  at its real size from its start, as far as its short side has room. */
-  const start = () => {
-    fit();
-    if (whole >= READABLE) return;
-    const room = stage.getBoundingClientRect();
-    const wide = room.width - 2 * MARGIN;
-    const high = room.height - 2 * MARGIN;
-    scale = Math.min(1, Math.max(wide / width, high / height));
-    x = width * scale > wide ? MARGIN : (room.width - width * scale) / 2;
-    y = height * scale > high ? MARGIN : (room.height - height * scale) / 2;
     draw();
   };
   /** Changes the size by `factor`, the point at (`px`, `py`) staying put. */
@@ -74,7 +57,7 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
     width = w;
     height = h;
     body.classList.add("ready");
-    start();
+    fit();
   };
 
   const fingers = new Map<number, { x: number; y: number }>();

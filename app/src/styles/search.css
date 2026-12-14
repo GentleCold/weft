@@ -197,3 +197,5 @@
   background: var(--hl-soft);
   box-shadow: 0 0 0 6px var(--hl-soft);
 }
+
+.cli-location { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }

@@ -16,29 +16,23 @@ import { Button, Dialog, Field } from "./ui";
 
 /** How many directories the list offers at once. */
 const OFFERED = 80;
-/** The value of "no bots" among the projects to take bots from. */
-const NONE = "";
-
 /** Where the last name of a typed path begins: after its last separator. */
 function lastPart(path: string): number {
   return Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
 }
 
-export function ProjectDialog(props: { project: Project | null; onClose: () => void }): JSX.Element {
+export function ProjectDialog(props: { project: Project | null; machineId?: string; onClose: () => void }): JSX.Element {
   // The form starts from the project as it is now, or from the first
   // machine that is online, and does not follow later changes.
   const start = untrack(() => {
     const project = props.project;
     const machine = hub.machines.find((entry) => entry.online) ?? hub.machines[0];
-    const machineId = project?.machine_id ?? machine?.id ?? "";
-    // A new project brings the bots of the newest one on the same machine.
-    const model = [...hub.projects].reverse().find((entry) => entry.machine_id === machineId);
+    const machineId = project?.machine_id ?? props.machineId ?? machine?.id ?? "";
     return {
       id: project?.id ?? null,
       name: project?.name ?? "",
       machineId,
       cwd: project?.cwd ?? "~/",
-      botsFrom: model?.id ?? NONE,
     };
   });
   const editing = start.id !== null;
@@ -46,7 +40,6 @@ export function ProjectDialog(props: { project: Project | null; onClose: () => v
   const [name, setName] = createSignal(start.name);
   const [machineId, setMachineId] = createSignal(start.machineId);
   const [cwd, setCwd] = createSignal(start.cwd);
-  const [botsFrom, setBotsFrom] = createSignal(start.botsFrom);
   // The directory whose entries are held, on which machine, and why there
   // are none when the machine could not list it.
   const [listed, setListed] = createSignal<{ key: string; entries: DirEntry[]; problem: string } | null>(null);
@@ -81,21 +74,12 @@ export function ProjectDialog(props: { project: Project | null; onClose: () => v
       .map((entry) => ({ value: `${parent()}${entry.name}${separator}`, label: entry.name, icon: "folder" }));
   });
   const cwdHint = () => current()?.problem || (machine()?.online ? t.project.cwdHint : t.project.cwdOffline);
-  const sources = createMemo((): Choice[] => [
-    { value: NONE, label: t.project.noBots },
-    ...hub.projects.map((entry) => ({
-      value: entry.id,
-      label: entry.name,
-      note: t.project.botCount(hub.bots.filter((bot) => bot.project_id === entry.id).length),
-    })),
-  ]);
-
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     const where = cwd().trim();
     // A directory is named without the separator the list leaves at its end.
     const dir = where.length > 1 ? where.replace(/[\\/]+$/, "") || where : where;
-    saveProject({ id: start.id, name: name().trim(), machine_id: machineId(), cwd: dir }, botsFrom() || null);
+    saveProject({ id: start.id, name: name().trim(), machine_id: machineId(), cwd: dir });
     props.onClose();
   };
   const remove = async () => {
@@ -132,11 +116,6 @@ export function ProjectDialog(props: { project: Project | null; onClose: () => v
             onInput={(event) => setName(event.currentTarget.value)}
           />
         </Field>
-        <Show when={!editing && hub.projects.length > 0}>
-          <Field label={t.project.bots} hint={t.project.botsHint}>
-            <Select value={botsFrom()} options={sources()} onChange={setBotsFrom} />
-          </Field>
-        </Show>
         <footer class="form-foot">
           <Show when={editing}>
             <Button kind="danger" onClick={remove}>

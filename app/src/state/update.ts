@@ -20,10 +20,10 @@ export function appUpdate(): Release | null {
 
 /** The hub and the machines that are older than the newest release, each
  *  with the command that updates it where it runs. */
-export function behind(): { name: string; version: string; command: string }[] {
+export function behind(): { name: string; version: string; command: string; machineId?: string }[] {
   const latest = hub.release?.version ?? "";
   return [
     { name: "Hub", version: hub.version, command: "weft-hub update" },
-    ...hub.machines.map((machine) => ({ name: machine.name, version: machine.version, command: "weftd update" })),
+    ...hub.machines.map((machine) => ({ name: machine.name, machineId: machine.id, version: machine.version, command: "weftd update" })),
   ].filter((entry) => newer(latest, entry.version));
 }

@@ -6,7 +6,7 @@ import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Sw
 import type { JSX } from "@solidjs/web";
 
 import { collectChanges, sharedFiles, type SharedFile } from "../lib/changes";
-import { compactBytes, relativeTime } from "../lib/format";
+import { compactBytes, compactNumber, relativeTime } from "../lib/format";
 import { createLoad, type Load } from "../lib/load";
 import { baseName } from "../lib/paths";
 import type { DirEntry, MemoryFile } from "../proto";
@@ -146,9 +146,12 @@ function Shared(props: { sessionId: string }): JSX.Element {
 }
 
 function Tree(props: { sessionId: string }): JSX.Element {
+  const [path, setPath] = createSignal(".");
   return (
     <div class="tree">
-      <TreeDir sessionId={props.sessionId} path="." depth={0} />
+      <Show when={path()} keyed>
+        {(root) => <TreeDir sessionId={props.sessionId} path={root} depth={0} navigate={setPath} />}
+      </Show>
     </div>
   );
 }
@@ -158,7 +161,7 @@ function Tree(props: { sessionId: string }): JSX.Element {
 const openedDirs = new Map<string, Set<string>>();
 
 /** A directory and, once opened, what is in it. The root is always open. */
-function TreeDir(props: { sessionId: string; path: string; name?: string; depth: number }): JSX.Element {
+function TreeDir(props: { sessionId: string; path: string; name?: string; depth: number; navigate?: (path: string) => void }): JSX.Element {
   const root = untrack(() => props.depth === 0);
   const kept = untrack(() => {
     const dirs = openedDirs.get(props.sessionId) ?? new Set<string>();
@@ -189,6 +192,19 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
   const guide = (depth: number) => ({ "--guide": `${8 + (depth - 1) * 14 + 6}px` });
   return (
     <>
+      <Show when={root}>
+        <div class="panel-line tree-nav">
+          <IconButton icon="up" label={t.panel.parentDir} onClick={() => {
+            const path = listing.data()?.path ?? props.path;
+            const parent = path.replace(/[\\/][^\\/]+[\\/]*$/, "");
+            props.navigate?.(/^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent || "/");
+          }} />
+          <IconButton icon="home" label={t.panel.homeDir} onClick={() => props.navigate?.("~")} />
+          <IconButton icon="folder" label={t.panel.workDir} onClick={() => props.navigate?.(".")} />
+          <code title={listing.data()?.path}>{baseName(listing.data()?.path ?? props.path)}</code>
+          <IconButton icon="refresh" label={t.viewer.reload} onClick={listing.reload} />
+        </div>
+      </Show>
       <Show when={!root}>
         <button
           type="button"
@@ -317,15 +333,52 @@ function Git(props: { sessionId: string }): JSX.Element {
 function Memory(props: { sessionId: string }): JSX.Element {
   const listing = createLoad(() => query(props.sessionId, { kind: "memory" }, "memory"));
   useFresh(props.sessionId, listing);
+  const skills = createLoad(() => query(props.sessionId, { kind: "extensions" }, "extensions"));
+  onSettled(skills.reload);
+  const enabled = createMemo(() => skills.data()?.extensions.filter((item) => item.kind === "skill" && item.enabled));
+  const usage = () => content.views[props.sessionId]?.usage;
+  const cached = () => Math.min(100, Math.round(100 * (usage()?.cached ?? 0) / Math.max(1, usage()?.input ?? 0)));
   const of = (scope: MemoryFile["scope"]) => (listing.data()?.files ?? []).filter((file) => file.scope === scope);
   return (
     <Show when={listing.data()} fallback={<Waiting load={listing} />}>
       {(memory) => (
+        <>
+          <section class="context-overview">
+            <header><Icon name="context" /><strong>{t.panel.context}</strong>
+              <span class="grow" /><IconButton icon="refresh" label={t.viewer.reload}
+                onClick={() => { listing.reload(); skills.reload(); }} />
+            </header>
+            <Show when={usage()?.input} fallback={<p class="muted">{t.panel.contextEmpty}</p>}>
+              <p class="muted">{t.panel.contextInfo}</p>
+              <div class="context-totals">
+                <div>{t.panel.usage.input}<b>{compactNumber(usage()?.input ?? 0)}</b></div>
+                <div>{t.panel.usage.output}<b>{compactNumber(usage()?.output ?? 0)}</b></div>
+                <div>{t.panel.usage.cached}<b>{cached()}%</b></div>
+              </div>
+              <div class="context-meter" role="meter" aria-label={t.panel.usage.cached}
+                aria-valuemin={0} aria-valuemax={100} aria-valuenow={cached()}>
+                <i style={{ width: `${cached()}%` }} />
+              </div>
+            </Show>
+            <Show when={enabled()}>{(list) => (
+              <button class="context-link" type="button" onClick={() => showPanel("extensions")}>
+                {t.panel.skillsOn(list().length)}<Icon name="chevron" />
+              </button>
+            )}</Show>
+          </section>
+          <div class="context-sources">
+            <strong>{t.panel.memoryCount(memory().files.length)}</strong>
+            <span class="grow" />
+            <code>{compactBytes(memory().files.reduce((sum, file) => sum + file.size, 0))}</code>
+          </div>
+          <p class="context-caption muted">{t.panel.memoryHint}</p>
         <Show when={memory().files.length > 0} fallback={<p class="hint">{t.panel.noMemory}</p>}>
           <For each={(["user", "project", "agent"] as const).filter((scope) => of(scope).length > 0)}>
             {(scope) => (
               <>
-                <h3 class="panel-title">{t.panel.memoryScopes[scope]}</h3>
+                <h3 class="panel-title context-scope" data-scope={scope}>
+                  {t.panel.memoryScopes[scope]} · {of(scope).length}
+                </h3>
                 <ul class="rows">
                   <For each={of(scope)} keyed={(file) => file.path}>
                     {(file) => (
@@ -348,6 +401,7 @@ function Memory(props: { sessionId: string }): JSX.Element {
             )}
           </For>
         </Show>
+        </>
       )}
     </Show>
   );

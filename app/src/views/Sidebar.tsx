@@ -6,8 +6,10 @@ import type { JSX } from "@solidjs/web";
 import { mac, touch } from "../lib/device";
 import { delayText, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
-import type { Bot, Project, Session } from "../proto";
-import { createSession, hub, setSession } from "../state/hub";
+import type { Bot, Machine, Project, Session } from "../proto";
+import { hub, setSession, targetOfMachine } from "../state/hub";
+import { connectMachine, content } from "../state/sessions";
+import { newTerminal, resumeTerminal } from "../state/terminals";
 import { fold, isFolded, select, selected, setDialog, shown, split } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
@@ -104,7 +106,7 @@ export function Sidebar(): JSX.Element {
         <Icon name="search" />
         <span>{t.search.open}</span>
         <Show when={!touch}>
-          <kbd>{mac ? "⌘K" : "Ctrl K"}</kbd>
+          <kbd>{mac ? "⌘F" : "Ctrl F"}</kbd>
         </Show>
       </button>
       <div class="side-list">
@@ -123,24 +125,99 @@ export function Sidebar(): JSX.Element {
               </Button>
             </div>
           </Show>
-          <For each={hub.projects}>{(project) => <ProjectGroup project={project} />}</For>
+          <For each={hub.machines}>{(machine) => <MachineGroup machine={machine} />}</For>
         </Show>
       </div>
     </aside>
   );
 }
 
-/** A directory on a machine, and the bots that work in it. A click on its
- *  line folds the bots away; a folded project still says that something in
- *  it waits to be read. */
-function ProjectGroup(props: { project: Project }): JSX.Element {
-  const machine = createMemo(() => byId(hub.machines, props.project.machine_id));
-  const bots = createMemo(() => hub.bots.filter((bot) => bot.project_id === props.project.id));
-  const open = () => !isFolded(props.project.id);
-  const unread = createMemo(() =>
-    hub.sessions.some((session) => session.unread && bots().some((bot) => bot.id === session.bot_id)),
+function MachineGroup(props: { machine: Machine }): JSX.Element {
+  const id = () => props.machine.id;
+  const bots = createMemo(() => hub.bots.filter((bot) => bot.machine_id === id()));
+  const projects = createMemo(() => hub.projects.filter((project) => project.machine_id === id()));
+  const open = () => !isFolded(id());
+  const [list, setList] = createSignal(false);
+  const running = () => content.terminals[id()];
+  const toggle = () => {
+    const target = targetOfMachine(id());
+    if (target) connectMachine(target);
+    setList((shown) => !shown);
+  };
+  return (
+    <section class="machine-group">
+      <header class="machine-head">
+        <button type="button" class={{ "project-fold": true, open: open() }} title={props.machine.name}
+          aria-expanded={open() ? "true" : "false"} onClick={() => fold(id())}>
+          <Icon name="chevron" />
+          <strong class="machine-name">{props.machine.name}</strong>
+          <Show when={!props.machine.online}><span class="chip chip-off">{t.side.offline}</span></Show>
+        </button>
+        <button type="button" class="machine-shell" title={t.term.list(props.machine.name)}
+          aria-expanded={list() ? "true" : "false"} onClick={toggle}>
+          <Icon name="terminal" />{t.term.name}
+          <Show when={running() && content.daemons[id()] === "online"}><b>{running().length}</b></Show>
+        </button>
+      </header>
+      <Show when={list()}>
+        <div class="shell-list">
+          <div class="shell-actions">
+            <button type="button" disabled={!props.machine.online} onClick={() => newTerminal(id())}>
+              <Icon name="plus" />{t.term.home}
+            </button>
+            <Show when={projects().length && props.machine.online}>
+              <Menu label={t.term.another} items={projects().map((project) => ({
+                label: t.term.project(project.name), onSelect: () => newTerminal(id(), project.cwd),
+              }))} />
+            </Show>
+          </div>
+          <Show when={content.daemons[id()] === "online" && running()}
+            fallback={<p class="muted">{props.machine.online ? t.term.waiting : t.term.offline}</p>}>
+            <For each={running()} keyed={(entry) => entry.id} fallback={<p class="muted">{t.term.empty}</p>}>
+              {(terminal, at) => (
+                <button type="button" class="shell-row" onClick={() => resumeTerminal(id(), terminal())} title={terminal().cwd}>
+                  <span class="state-mark" data-term="running" />{t.term.numbered(at() + 1)}
+                  <bdi>{terminal().cwd}</bdi><time>{relativeTime(terminal().at / 1000)}</time>
+                </button>
+              )}
+            </For>
+          </Show>
+        </div>
+      </Show>
+      <Show when={open()}>
+        <div class="space-tools">
+          <button type="button" onClick={() => setDialog({ kind: "bot", bot: null, machineId: id() })}>
+            <Icon name="plus" />{t.side.newBot}
+          </button>
+          <button type="button" onClick={() => setDialog({ kind: "project", project: null, machineId: id() })}>
+            <Icon name="folder" />{t.side.newProject}
+          </button>
+        </div>
+        <div class="space-bots">
+          <For each={bots()}>{(bot) => (
+            <button type="button" title={t.side.editBot} onClick={() => setDialog({ kind: "bot", bot, machineId: id() })}>
+              <Avatar index={bot.avatar} size={18} /><bdi>{bot.name}</bdi><Icon name="edit" />
+            </button>
+          )}</For>
+        </div>
+        <For each={projects()}>{(project) => <ProjectGroup project={project} />}</For>
+      </Show>
+    </section>
   );
-  const newBot = () => setDialog({ kind: "bot", bot: null, projectId: props.project.id });
+}
+
+function ProjectGroup(props: { project: Project }): JSX.Element {
+  const sessions = createMemo(() => hub.sessions.filter((session) => session.project_id === props.project.id));
+  const bots = createMemo(() => {
+    const used = new Set(sessions().map((session) => session.bot_id));
+    return hub.bots.filter((bot) => used.has(bot.id));
+  });
+  const open = () => !isFolded(props.project.id);
+  const unread = () => sessions().some((session) => session.unread);
+  const start = () => {
+    if (!open()) fold(props.project.id);
+    setDialog({ kind: "session", project: props.project });
+  };
   return (
     <section class="project">
       <header class="project-head">
@@ -154,78 +231,53 @@ function ProjectGroup(props: { project: Project }): JSX.Element {
           <Icon name="chevron" />
           <FolderIcon open={open()} />
           <strong class="project-name">{props.project.name}</strong>
-          <span class="muted project-where">{machine()?.name}</span>
-          <Show when={!machine()?.online}>
-            <span class="chip chip-off">{t.side.offline}</span>
-          </Show>
           <Show when={!open() && unread()}>
             <span class="state-mark unread" title={t.side.unread} />
           </Show>
         </button>
-        <Menu
-          label={t.side.more}
-          items={[
-            { label: t.side.newBot, onSelect: newBot },
-            { label: t.side.editProject, onSelect: () => setDialog({ kind: "project", project: props.project }) },
-          ]}
-        />
+        <IconButton icon="edit" label={t.side.editProject}
+          onClick={() => setDialog({ kind: "project", project: props.project })} />
+        <IconButton icon="plus" label={t.side.newSession} onClick={start} />
       </header>
       <Show when={open()}>
-        <For
-          each={bots()}
-          fallback={
-            <div class="hint project-empty">
-              <p>{t.side.noBots}</p>
-              <Button onClick={newBot}>{t.side.newBot}</Button>
-            </div>
-          }
-        >
-          {(bot) => <BotGroup bot={bot} />}
+        <For each={bots()} fallback={<button class="project-start" type="button" onClick={start}>
+          <Icon name="plus" />{t.side.newSession}
+        </button>}>
+          {(bot) => <BotGroup bot={bot} project={props.project} sessions={sessions()} />}
         </For>
       </Show>
     </section>
   );
 }
 
-function BotGroup(props: { bot: Bot }): JSX.Element {
-  const mine = createMemo(() => hub.sessions.filter((entry) => entry.bot_id === props.bot.id));
+function BotGroup(props: { bot: Bot; project: Project; sessions: Session[] }): JSX.Element {
+  const mine = createMemo(() => props.sessions.filter((entry) => entry.bot_id === props.bot.id));
   const sessions = createMemo(() => lineage(mine().filter((entry) => !entry.archived)));
   const archived = createMemo(() =>
     mine()
       .filter((entry) => entry.archived)
       .sort((a, b) => b.updated_at - a.updated_at),
   );
+  const group = () => `${props.project.id}:${props.bot.id}`;
+  const open = () => !isFolded(group());
   const [shelf, setShelf] = createSignal(false);
-  const start = async () => {
-    try {
-      select(await createSession(props.bot.id));
-    } catch {
-      // The hub is unreachable; the head of the list already says so.
-    }
-  };
+  const start = () => setDialog({ kind: "session", bot: props.bot, project: props.project });
   return (
     <section class="bot">
       <header class="bot-head">
-        <Avatar index={props.bot.avatar} size={26} />
-        <strong class="bot-name">{props.bot.name}</strong>
-        <CliChip cli={props.bot.cli} />
-        <span class="grow" />
-        <Menu
-          label={t.side.more}
-          items={[
-            { label: t.side.newSessionIn, onSelect: () => setDialog({ kind: "session", bot: props.bot }) },
-            // Antigravity cannot copy a conversation.
-            ...(props.bot.cli === "agy"
-              ? []
-              : [{ label: t.local.open, onSelect: () => setDialog({ kind: "local", bot: props.bot }) }]),
-            {
-              label: t.side.editBot,
-              onSelect: () => setDialog({ kind: "bot", bot: props.bot, projectId: props.bot.project_id }),
-            },
-          ]}
-        />
+        <button type="button" class={{ "project-fold": true, open: open() }} onClick={() => fold(group())}
+          aria-expanded={open() ? "true" : "false"}>
+          <Icon name="chevron" />
+          <Avatar index={props.bot.avatar} size={24} />
+          <strong class="bot-name">{props.bot.name}</strong>
+          <CliChip cli={props.bot.cli} />
+          <Show when={!open() && mine().some((session) => session.unread)}><span class="state-mark unread" /></Show>
+        </button>
+          <IconButton icon="history" label={t.local.open}
+            onClick={() => setDialog({ kind: "local", bot: props.bot, project: props.project })} />
         <IconButton icon="plus" label={t.side.newSession} onClick={start} />
       </header>
+      <Show when={open()}>
       <For
         each={sessions().order}
         fallback={
@@ -249,6 +301,7 @@ function BotGroup(props: { bot: Bot }): JSX.Element {
         <Show when={shelf()}>
           <For each={archived()}>{(session) => <SessionRow session={session} depth={0} />}</For>
         </Show>
+      </Show>
       </Show>
     </section>
   );

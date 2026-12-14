@@ -5,7 +5,7 @@
 // its daemon for what came after. A message goes through the outbox
 // (outbox.ts), which holds it until the daemon is known to have it.
 
-import { createStore, reconcile, snapshot, untrack } from "solid-js";
+import { createSignal, createStore, reconcile, snapshot, untrack } from "solid-js";
 
 import { pruneSessions, readSession, writeSession } from "../lib/cache";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
@@ -23,6 +23,7 @@ import type {
   Queued,
   Reply,
   SessionState,
+  Terminal,
   SideNote,
   Usage,
 } from "../proto";
@@ -40,6 +41,7 @@ export interface SessionView {
   rev: number;
   state: SessionState;
   usage: Usage;
+  defaultModel?: string | null;
   /** Prompts sent during a turn, waiting for it to end. */
   queue: Queued[];
   /** What is typed in the message box and not sent, on whichever device. */
@@ -62,13 +64,14 @@ export interface Target {
 
 interface ContentState {
   views: Record<string, SessionView>;
+  terminals: Record<string, Terminal[]>;
   /** Connection status per machine id. */
   daemons: Record<string, LinkStatus>;
   /** How long each machine takes to answer, in ms, by machine id. */
   delays: Record<string, number>;
 }
 
-export const [content, setContent] = createStore<ContentState>({ views: {}, daemons: {}, delays: {} });
+export const [content, setContent] = createStore<ContentState>({ views: {}, daemons: {}, delays: {}, terminals: {} });
 
 /** Reads a session's whole list of items, for something that is made from
  *  all of them. Inside a computation it is done again when the list's `rev`
@@ -92,7 +95,7 @@ export type TermMessage = Extract<DaemonToClient, { type: "term_output" | "term_
 
 /** Who hears what a machine says of terminals, and that it is connected. */
 export interface Beside {
-  heard(message: TermMessage): void;
+  heard(machineId: string, message: TermMessage): void;
   online(machineId: string): void;
 }
 
@@ -181,6 +184,10 @@ export function watch(sessionId: string, target: Target): void {
   daemonAt(target);
 }
 
+export function connectMachine(target: Target): void {
+  daemonAt(target);
+}
+
 /** The connection to a machine, made when there is none. */
 function daemonAt(target: Target): Daemon {
   let daemon = daemons.get(target.machineId);
@@ -191,6 +198,10 @@ function daemonAt(target: Target): Daemon {
   }
   return daemon;
 }
+
+const [extensionVersion, bumpExtensions] = createSignal(0);
+export { extensionVersion };
+export const invalidateExtensions = () => bumpExtensions((value) => value + 1);
 
 /** Asks a machine something that is about no session. Resolves with the
  *  reply of kind `expect`; rejects with the daemon's complaint, or when the
@@ -299,9 +310,17 @@ export function unqueue(sessionId: string, id: string): void {
   send(sessionId, { type: "unqueue", session_id: sessionId, id });
 }
 
-/** Sends a queued prompt at once, stopping the turn that is running. */
-export function sendNow(sessionId: string, id: string): void {
-  send(sessionId, { type: "send_now", session_id: sessionId, id });
+export function sendNext(sessionId: string, id: string): void {
+  send(sessionId, { type: "send_next", session_id: sessionId, id });
+}
+
+export async function editQueued(sessionId: string, entry: Queued, text: string): Promise<boolean> {
+  const daemon = daemons.get(tracks.get(sessionId)?.machineId ?? "");
+  if (!daemon) throw new Error("offline");
+  const reply = await daemon.requests.ask((request_id) => daemon.link.send({
+    type: "edit_queued", session_id: sessionId, request_id, id: entry.id, previous: entry.text, text,
+  }));
+  return expected(reply, "queue_edited").saved;
 }
 
 /** Looks at the machine a session runs on. Resolves with the reply of kind
@@ -338,6 +357,7 @@ export function closeAll(): void {
   tracks.clear();
   setContent((draft) => {
     draft.views = {};
+    draft.terminals = {};
     draft.daemons = {};
     draft.delays = {};
   });
@@ -349,7 +369,9 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
     meeting: target.meeting,
     onMessage: (message) => {
       if (message.type === "response") daemon.requests.settle(message.request_id, message.reply);
-      else if (message.type === "term_output" || message.type === "term_exit") beside?.heard(message);
+      else if (message.type === "terminals") {
+        setContent((draft) => { draft.terminals[machineId] = message.terminals; });
+      } else if (message.type === "term_output" || message.type === "term_exit") beside?.heard(machineId, message);
       else receive(message);
     },
     onStatus: (status) => {
@@ -480,7 +502,7 @@ function receive(message: DaemonToClient): void {
       // The session was rewound while this device was away.
       cut(sessionId, held, message.len);
       if (!place(sessionId, held, message.items, false)) resync(sessionId, held);
-      setStatus(sessionId, message.state, message.usage);
+      setStatus(sessionId, message.state, message.usage, message.default_model);
       setQueue(sessionId, message.queue);
       // What was typed here while the daemon was out of reach is the newer text.
       if (held.unsentDraft !== null) sendDraft(sessionId, held);
@@ -502,7 +524,7 @@ function receive(message: DaemonToClient): void {
       setQueue(sessionId, message.queue);
       break;
     case "state":
-      setStatus(sessionId, message.state, message.usage);
+      setStatus(sessionId, message.state, message.usage, message.default_model);
       break;
     case "error": {
       showError(sessionId, message.text);
@@ -516,10 +538,11 @@ function receive(message: DaemonToClient): void {
 
 /** Records what the daemon says the session is doing. It only says so once
  *  the view holds the session, so the view counts as loaded from then on. */
-function setStatus(sessionId: string, state: SessionState, usage: Usage): void {
+function setStatus(sessionId: string, state: SessionState, usage: Usage, defaultModel: string | null): void {
   setContent((draft) => {
     const view = draft.views[sessionId];
     view.state = state;
+    view.defaultModel = defaultModel;
     Object.assign(view.usage, usage);
     view.loaded = true;
   });

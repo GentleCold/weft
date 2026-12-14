@@ -80,6 +80,7 @@
   min-width: 0;
   overflow-y: auto;
   overflow-anchor: none;
+  overscroll-behavior-y: none;
 }
 /* The user's messages as ticks down the left edge; the one in view is longer. */
 .turn-rail {
@@ -262,6 +263,9 @@
 }
 /* The queue sits on the message box and reads as part of it. */
 .queue {
+  max-height: 22dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: var(--line);
   border-bottom: 0;
   background: var(--tint);
@@ -611,3 +615,19 @@
   background: var(--stone);
   opacity: 0.6;
 }
+
+.inline-upload {
+  display: inline-flex;
+  max-width: 100%;
+  margin: 2px 4px;
+  vertical-align: middle;
+  background: var(--tint);
+  border: 1px solid var(--soft);
+}
+.inline-upload button { padding: 3px 7px; background: none; border: 0; font-size: 13px; }
+.inline-upload button:first-child { min-width: 0; max-width: 25em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inline-upload button:last-child { font-size: 18px; min-width: 30px; }
+.inline-upload img { max-width: 144px; max-height: 76px; vertical-align: middle; }
+.inline-upload.failed { background: var(--red-soft); }
+.cm-selectionBackground + .inline-upload, .inline-upload:focus-within { background: var(--sky); }
+.sent-source > :only-child:not(.cm-fence):not(.cm-h) { display: inline; }

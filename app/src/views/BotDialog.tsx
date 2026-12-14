@@ -1,14 +1,13 @@
 // Create or edit a bot.
 
-import { createSignal, onSettled, Show, untrack } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { byId } from "../lib/list";
-import { EFFORTS, type Bot, type Cli, type Effort, type PermissionMode } from "../proto";
-import { deleteBot, hub, listModels, PERMISSIONS, saveBot } from "../state/hub";
+import type { Bot, Cli } from "../proto";
+import { deleteBot, hub, saveBot } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
-import { Combo } from "./pick";
 import { Button, Dialog, Field, Icon, Segmented } from "./ui";
 
 /** `KEY=VALUE` lines to a map; lines without `=` are ignored. */
@@ -27,58 +26,39 @@ function formatEnv(env: Record<string, string>): string {
     .join("\n");
 }
 
-export function BotDialog(props: { bot: Bot | null; projectId: string; onClose: () => void }): JSX.Element {
+export function BotDialog(props: { bot: Bot | null; machineId: string; onClose: () => void }): JSX.Element {
   // The form starts from the bot as it is now and does not follow later
   // changes. A bot works on its project's machine.
   const start = untrack(() => {
     const bot = props.bot;
-    const clis = byId(hub.machines, byId(hub.projects, props.projectId)?.machine_id)?.clis ?? [];
+    const clis = byId(hub.machines, props.machineId)?.clis ?? [];
     return {
       id: bot?.id ?? null,
-      projectId: props.projectId,
+      machineId: props.machineId,
       name: bot?.name ?? "",
       clis: bot ? [bot.cli] : clis,
       cli: bot?.cli ?? clis[0] ?? ("claude" as Cli),
-      model: bot?.model ?? "",
-      effort: bot?.effort ?? ("auto" as const),
-      // Unattended by default: a session should not stall on a prompt nobody sees.
-      permission: bot?.permission ?? ("full" as PermissionMode),
+      auth: bot?.native_auth ? "native" : "provider",
       env: formatEnv(bot?.env ?? {}),
-      modelsKnown: hub.provider.key_set,
     };
   });
   const editing = start.id !== null;
 
   const [name, setName] = createSignal(start.name);
   const [cli, setCli] = createSignal(start.cli);
-  const [model, setModel] = createSignal(start.model);
-  const [effort, setEffort] = createSignal<Effort | "auto">(start.effort);
-  // The levels the CLI takes; none when it has no such setting.
-  const efforts = () => EFFORTS[cli()];
-  const [permission, setPermission] = createSignal(start.permission);
+  const [auth, setAuth] = createSignal(start.auth);
   const [env, setEnv] = createSignal(start.env);
   // Few bots need variables of their own: the field shows once asked for.
   const [envOpen, setEnvOpen] = createSignal(start.env !== "");
-  const [models, setModels] = createSignal<string[]>([]);
-  const [modelsProblem, setModelsProblem] = createSignal("");
-
-  onSettled(() => {
-    if (!start.modelsKnown) return;
-    listModels()
-      .then(setModels)
-      .catch((error: Error) => setModelsProblem(t.bot.modelsFailed(error.message)));
-  });
 
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     saveBot({
       id: start.id,
       name: name().trim() || t.cli[cli()],
-      project_id: start.projectId,
+      machine_id: start.machineId,
       cli: cli(),
-      model: model().trim() || null,
-      effort: efforts().find((level) => level === effort()) ?? null,
-      permission: permission(),
+      native_auth: auth() === "native",
       env: parseEnv(env()),
     });
     props.onClose();
@@ -100,30 +80,13 @@ export function BotDialog(props: { bot: Bot | null; projectId: string; onClose: 
             disabled={editing}
           />
         </Field>
+        <Field label={t.bot.auth} hint={auth() === "native" ? t.bot.nativeHint : t.bot.envHint}>
+          <Segmented value={auth()} options={[
+            { value: "provider", label: t.bot.provider }, { value: "native", label: t.bot.native },
+          ]} onChange={setAuth} />
+        </Field>
         <Field label={t.bot.name}>
           <input value={name()} placeholder={t.cli[cli()]} onInput={(event) => setName(event.currentTarget.value)} />
-        </Field>
-        <Field
-          label={t.bot.model}
-          hint={modelsProblem() || (models().length > 0 ? t.bot.modelsCaveat : t.bot.modelHint)}
-        >
-          <Combo value={model()} choices={models().map((id) => ({ value: id, label: id }))} onInput={setModel} mono />
-        </Field>
-        <Show when={efforts().length > 0}>
-          <Field label={t.bot.effort} hint={t.bot.effortHint}>
-            <Segmented
-              value={effort()}
-              options={(["auto", ...efforts()] as const).map((value) => ({ value, label: t.effort[value] }))}
-              onChange={setEffort}
-            />
-          </Field>
-        </Show>
-        <Field label={t.bot.permission} hint={t.permission[permission()].hint}>
-          <Segmented
-            value={permission()}
-            options={PERMISSIONS.map((value) => ({ value, label: t.permission[value].label }))}
-            onChange={setPermission}
-          />
         </Field>
         <Show
           when={envOpen()}

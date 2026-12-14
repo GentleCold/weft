@@ -3,7 +3,7 @@
 
 import { createSignal } from "solid-js";
 
-import type { Bot, FileDiff, Project, Query } from "../proto";
+import type { Bot, Cli, FileDiff, Project, Query } from "../proto";
 import { present } from "./presence";
 
 /** A narrow window shows one part at a time. */
@@ -16,7 +16,22 @@ export const narrow = narrowNow;
 narrowWindow.addEventListener("change", () => setNarrow(narrowWindow.matches));
 
 const [width, setWidth] = createSignal(window.innerWidth);
-window.addEventListener("resize", () => setWidth(window.innerWidth));
+const [height, setHeight] = createSignal(window.innerHeight);
+window.addEventListener("resize", () => {
+  setWidth(window.innerWidth);
+  setHeight(window.innerHeight);
+});
+
+function preference(key: string) {
+  const [value, setValue] = createSignal(localStorage.getItem(key) === "true");
+  return [value, (next: boolean) => {
+    setValue(next);
+    localStorage.setItem(key, String(next));
+  }] as const;
+}
+
+export const [stacked, stackPanes] = preference("weft.rows");
+const [bottom, setBottom] = preference("weft.bottom");
 
 /** The sessions on screen side by side, left to right, and the one the user
  *  is in. A pane without a session waits for one to be picked; there is at
@@ -70,28 +85,33 @@ const PANEL_MIN = 300;
 const DOCK_MIN = 420;
 export const PANE_MIN = 380;
 
-/** Whether the viewer has a place beside the panes. Where it has none it
- *  lies over them. */
-function docks(withPanel: boolean): boolean {
-  return !narrow() && width() - LIST_WIDTH - (withPanel ? PANEL_MIN : 0) >= PANE_MIN + DOCK_MIN;
-}
+export const PANE_HEIGHT = 288;
+const DOCK_HEIGHT = 230;
 
-/** The widths the panel and the viewer take beside the panes, 0 for what
- *  is not there. The panel gives way to the viewer, down to its least. */
-function beside(withPanel: boolean): { panel: number; dock: number } {
+const fitsRight = (withPanel: boolean) => width() - LIST_WIDTH - (withPanel ? PANEL_MIN : 0) >= PANE_MIN + DOCK_MIN;
+const fitsBelow = () => height() >= PANE_HEIGHT + DOCK_HEIGHT;
+const below = (withPanel: boolean) => !narrow() && fitsBelow() && (bottom() || !fitsRight(withPanel));
+export const dockBelow = () => below(panel() !== null);
+export const canMoveDock = () => !narrow() && fitsBelow() && fitsRight(panel() !== null);
+export const moveDock = () => setBottom(!dockBelow());
+
+function beside(withPanel: boolean) {
   const rest = width() - LIST_WIDTH;
-  const wanted = withPanel ? Math.max(PANEL_MIN, 0.26 * width()) : 0;
-  if (!viewing() || !docks(withPanel)) return { panel: wanted, dock: 0 };
-  const panel = withPanel ? Math.max(PANEL_MIN, Math.min(wanted, rest - PANE_MIN - DOCK_MIN)) : 0;
-  const dock = Math.max(DOCK_MIN, Math.min(dockShare() * (rest - panel), rest - panel - PANE_MIN));
-  return { panel, dock };
+  const wanted = withPanel ? Math.min(Math.max(PANEL_MIN, 0.26 * width()), Math.max(0, rest - 300)) : 0;
+  const visible = !!viewing() && !narrow();
+  const across = visible && !below(withPanel) && fitsRight(withPanel);
+  const panel = across ? Math.min(wanted, rest - PANE_MIN - DOCK_MIN) : wanted;
+  const dock = across ? Math.max(DOCK_MIN, Math.min(dockShare() * (rest - panel), rest - panel - PANE_MIN)) : 0;
+  const lower = visible && below(withPanel)
+    ? Math.max(DOCK_HEIGHT, Math.min(lowerShare() * height(), height() - PANE_HEIGHT)) : 0;
+  return { panel, dock, lower };
 }
 
-/** How many panes the window has room for. */
-function room(withPanel: boolean): number {
+function room(withPanel: boolean, vertical = stacked()): number {
   if (narrow()) return 1;
   const taken = beside(withPanel);
-  return Math.max(1, Math.floor((width() - LIST_WIDTH - taken.panel - taken.dock) / PANE_MIN));
+  const fit = vertical ? (height() - taken.lower) / PANE_HEIGHT : (width() - LIST_WIDTH - taken.panel - taken.dock) / PANE_MIN;
+  return Math.max(1, Math.floor(fit));
 }
 
 /** Where the panes on screen start and end among all of them: as many as
@@ -130,7 +150,7 @@ export function evenPanes(): void {
 }
 
 /** Whether the window has room for one more pane, with the panel shut. */
-export const canSplit = (): boolean => layout().panes.length < room(false);
+export const canSplit = (vertical = stacked()): boolean => layout().panes.length < room(false, vertical);
 
 /** Shows a session: in the pane it already has, or else in the one the user is in. */
 export function select(sessionId: string): void {
@@ -146,11 +166,12 @@ export function select(sessionId: string): void {
  *  pane is as wide as the others are on average. Without
  *  room for one more pane the session takes the pane the user is in. The
  *  panel shuts when it would push the new pane off the screen. */
-export function split(beside: string | null, sessionId: string | null = null): void {
+export function split(beside: string | null, sessionId: string | null = null, vertical = stacked()): void {
   const { panes, widths } = arranged;
   const has = panes.indexOf(sessionId);
   if (has >= 0) arrange({ ...arranged, focus: has });
-  else if (canSplit()) {
+  else if (canSplit(vertical)) {
+    stackPanes(vertical);
     const at = panes.indexOf(beside) + 1 || panes.length;
     const mean = widths.reduce((sum, width) => sum + width, 0) / widths.length;
     arrange({
@@ -159,7 +180,7 @@ export function split(beside: string | null, sessionId: string | null = null): v
       widths: [...widths.slice(0, at), mean, ...widths.slice(at)],
     });
   } else if (sessionId) return select(sessionId);
-  if (panel() && arranged.panes.length > room(true)) showPanel(null);
+  if (panel() && arranged.panes.length > room(true, vertical)) showPanel(null);
   setPane("chat");
 }
 
@@ -205,10 +226,10 @@ export type Viewing =
   | { kind: "file"; sessionId: string; path: string; name?: string; line?: number }
   | { kind: "diff"; title: string; diffs: FileDiff[] }
   | { kind: "git"; sessionId: string; title: string; query: Query }
-  | { kind: "terminal"; sessionId: string; termId: string; start: boolean };
+  | { kind: "terminal"; machineId: string; cwd: string; termId: string; start: boolean; login?: Cli };
 
 /** The viewer keeps this many open; the one opened first makes room. */
-const MOST_OPEN = 12;
+const MOST_OPEN = 24;
 
 /** What the viewer has open, in the order it was opened, and the one that
  *  shows. As they are; the signals follow them. */
@@ -232,7 +253,7 @@ function show(list: Viewing[], shown: Viewing | null): void {
 function same(a: Viewing, b: Viewing): boolean {
   if (a.kind === "file") return b.kind === "file" && a.sessionId === b.sessionId && a.path === b.path;
   if (a.kind === "diff") return b.kind === "diff" && a.title === b.title;
-  if (a.kind === "terminal") return b.kind === "terminal" && a.termId === b.termId;
+  if (a.kind === "terminal") return b.kind === "terminal" && a.machineId === b.machineId && a.termId === b.termId;
   return b.kind === "git" && a.sessionId === b.sessionId && a.title === b.title;
 }
 
@@ -266,6 +287,8 @@ export function closeViews(): void {
 }
 
 const DOCK_KEY = "weft.dock";
+const LOWER_KEY = "weft.lower";
+const [lowerShare, setLowerShare] = createSignal(Number(localStorage.getItem(LOWER_KEY)) || 0.4);
 
 /** The part of the room between the list and the panel the viewer takes. */
 const [dockShare, setDockShare] = createSignal(Number(localStorage.getItem(DOCK_KEY)) || 0.5);
@@ -273,15 +296,16 @@ const [dockShare, setDockShare] = createSignal(Number(localStorage.getItem(DOCK_
 /** Gives the viewer `part` of that room; `keep` once the line is let go. */
 export function resizeDock(part: number, keep: boolean): void {
   const share = Math.min(Math.max(part, 0.1), 0.9);
-  setDockShare(share);
-  if (keep) localStorage.setItem(DOCK_KEY, String(share));
+  const lower = dockBelow();
+  (lower ? setLowerShare : setDockShare)(share);
+  if (keep) localStorage.setItem(lower ? LOWER_KEY : DOCK_KEY, String(share));
 }
 
 /** Whether the viewer stands beside the panes; else it lies over them. */
-export const docked = (): boolean => docks(panel() !== null);
+export const docked = (): boolean => !narrow() && (dockBelow() || fitsRight(panel() !== null));
 
 /** The widths of the viewer and the panel beside the panes, in px. */
-export const sideWidths = (): { panel: number; dock: number } => beside(panel() !== null);
+export const sideWidths = () => beside(panel() !== null);
 
 /** A picture or a diagram, looked at closely over everything else. */
 export type Zoomed = { kind: "image"; url: string; label: string } | { kind: "drawing"; svg: string };
@@ -317,12 +341,10 @@ export function fold(projectId: string): void {
 
 export type Dialog =
   | { kind: "settings" }
-  | { kind: "project"; project: Project | null }
-  /** A bot of the project `projectId`: `bot`, or a new one. */
-  | { kind: "bot"; bot: Bot | null; projectId: string }
-  /** A new session of `bot` in a worktree of its own. */
-  | { kind: "session"; bot: Bot }
-  | { kind: "local"; bot: Bot }
+  | { kind: "project"; project: Project | null; machineId?: string }
+  | { kind: "bot"; bot: Bot | null; machineId: string }
+  | { kind: "session"; project: Project; bot?: Bot }
+  | { kind: "local"; bot: Bot; project: Project }
   | { kind: "search" }
   | null;
 

@@ -1,24 +1,12 @@
-// The message box. Enter sends where there is a keyboard; on a touch screen
-// Enter is a new line and the button sends. What is typed is Markdown and
-// shows as it will read. A message sent while the agent works waits in the
-// queue shown above the box. A message that starts with `/btw` is a side
-// question: it goes to a copy of the conversation and its answer shows above
-// the box, outside the session. A lone `/` and what follows it lists the
-// commands and skills the CLI takes. The side question and what is typed
-// and not sent belong to the session: every device shows them. The bar
-// under the text holds the model and the effort of the session's next turns.
-// Pictures and files go along with a message: picked with the clip, pasted,
-// or dropped on the session. They wait over the text, on this device only.
-
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { touch } from "../lib/device";
 import { createEditor, type Editor } from "../lib/editor";
 import { allowed } from "../lib/notify";
-import { EFFORTS, type Bot, type Cli, type Effort, type PermissionMode, type Queued, type Session } from "../proto";
-import { attach, pendingOf, readyOf, sentFiles, uploading } from "../state/attachments";
-import { models, PERMISSIONS, tuneSession, wantModels } from "../state/hub";
+import { EFFORTS, type Bot, type Cli, type Effort, type Queued, type Session } from "../proto";
+import { attach, bindFiles, dropPending, filesIn, pendingOf, retry } from "../state/attachments";
+import { models, targetOf, tuneSession, wantModels } from "../state/hub";
 import {
   askSide,
   content,
@@ -26,17 +14,19 @@ import {
   interrupt,
   prompt,
   query,
-  sendNow,
+  sendNext,
+  editQueued,
+  extensionVersion,
   setDraft,
   unqueue,
   withdraw,
 } from "../state/sessions";
 import { outbox } from "../state/outbox";
 import { t } from "../strings";
-import { PendingFiles } from "./attachments";
+import { setZoomed } from "../state/ui";
 import { Markdown } from "./Markdown";
 import { Choices, type Choice, Select } from "./pick";
-import { Icon, IconButton } from "./ui";
+import { Button, Dialog, Icon, IconButton } from "./ui";
 
 const SIDE = /^\/btw\s+(\S[\s\S]*)$/;
 /** A message that is so far one word after a slash: a command being typed. */
@@ -54,10 +44,10 @@ const COMMANDS: Record<Cli, Choice[]> = {
     { value: "/btw", label: "/btw", note: t.command.btw },
     { value: "/compact", label: "/compact", note: t.command.compact },
   ],
-  agy: [],
+  agy: [{ value: "/btw", label: "/btw", note: t.command.btw }],
 };
 /** How a skill or a command of the CLI's is called for by name. */
-const SKILL_SIGN: Record<Cli, string> = { claude: "/", codex: "$", agy: "" };
+const SKILL_SIGN: Record<Cli, string> = { claude: "/", codex: "$", agy: "/" };
 
 /** True once the system was asked whether this device may show notifications. */
 let asked = false;
@@ -65,79 +55,58 @@ let asked = false;
 /** A box narrower than this has a short bar. */
 const TIGHT = 560;
 
-/** The model, the effort and the permission of a session's next turns: its
- *  own, or its bot's while it has none. In a `tight` bar the names give way
- *  to shorter ones. */
 function Tune(props: { session: Session; bot: Bot; tight: boolean }): JSX.Element {
-  onSettled(wantModels);
-  const NONE = "";
+  const [configured, setConfigured] = createSignal<string | null>(null);
+  const machine = () => targetOf(props.session.id)?.machineId;
+  createEffect(
+    () => content.daemons[machine() ?? ""] === "online" && props.session.id,
+    (id) => {
+      if (!id) return;
+      let current = true;
+      query(id, { kind: "model_default" }, "model_default")
+        .then((reply) => current && setConfigured(reply.model))
+        .catch(() => {});
+      return () => { current = false; };
+    },
+  );
   const modelChoices = createMemo((): Choice[] => {
     const own = props.session.model;
-    const listed = models();
-    // A short bar has room for the model's name, not for who serves it.
-    const brief = (id: string) => (props.tight ? id.slice(id.lastIndexOf("/") + 1) : undefined);
-    const usual = props.bot.model ?? t.chat.defaultModel;
+    const reported = content.views[props.session.id]?.defaultModel;
+    const usual = reported || configured();
+    const available = new Set(props.bot.native_auth ? [] : models());
+    if (own) available.add(own);
     return [
-      { value: NONE, label: usual, brief: brief(usual), note: t.chat.botDefault },
-      // A model the provider no longer lists stays on offer while it is chosen.
-      ...(own && !listed.includes(own) ? [own] : [])
-        .concat(listed)
-        .map((id) => ({ value: id, label: id, brief: brief(id) })),
+      { value: "", label: usual || t.chat.modelPending(props.bot.cli), note: t.chat.cliModel },
+      ...Array.from(available, (id) => ({ value: id, label: id })),
     ];
   });
-  const effortChoices = createMemo((): Choice[] => [
-    {
-      value: NONE,
-      label: props.bot.effort ? t.effort[props.bot.effort] : t.effort.auto,
-      // In a short bar the word before it says enough while nothing is chosen.
-      brief: props.tight && !props.bot.effort ? "" : undefined,
-      note: t.chat.botDefault,
-    },
-    ...EFFORTS[props.bot.cli].map((effort) => ({ value: effort as string, label: t.effort[effort] })),
-  ]);
-  const permissionChoices = createMemo((): Choice[] => {
-    // A short bar has room for two characters of it.
-    const choice = (value: string, mode: PermissionMode, note?: string): Choice => ({
-      value,
-      label: t.permission[mode].label,
-      brief: props.tight ? t.permission[mode].brief : undefined,
-      note,
-    });
-    return [choice(NONE, props.bot.permission, t.chat.botDefault), ...PERMISSIONS.map((mode) => choice(mode, mode))];
-  });
-  /** Changes one of the three; the others stay as they are. */
-  const tune = (change: Partial<Pick<Session, "model" | "effort" | "permission">>) => {
-    const { model, effort, permission } = props.session;
-    tuneSession(props.session.id, { model, effort, permission, ...change });
+  const levels = () => EFFORTS[props.bot.cli];
+  const tune = (change: Partial<Pick<Session, "model" | "effort">>) => {
+    const { model, effort } = props.session;
+    tuneSession(props.session.id, { model, effort, ...change });
   };
   return (
     <>
       <Select
         small
-        mono
-        value={props.session.model ?? NONE}
+        value={props.session.model ?? ""}
         options={modelChoices()}
         label={`${t.chat.model}：${t.chat.tuneHint}`}
-        find={models().length > 8 ? t.chat.findModel : undefined}
+        find={t.chat.findModel}
+        custom={(value) => ({ value, label: value, note: t.chat.useModel })}
+        onOpen={() => { if (!props.bot.native_auth) wantModels(); }}
         onChange={(model) => tune({ model: model || null })}
       />
-      <Show when={EFFORTS[props.bot.cli].length > 0}>
+      <Show when={levels().length > 0}>
         <Select
           small
-          value={props.session.effort ?? NONE}
-          options={effortChoices()}
-          label={`${t.bot.effort}：${t.chat.tuneHint}`}
-          lead={t.chat.effort}
-          onChange={(effort) => tune({ effort: (effort || null) as Effort | null })}
+          value={props.session.effort ?? ""}
+          options={levels().map((value) => ({ value, label: value }))}
+          label={`${t.chat.effort}：${t.chat.tuneHint}`}
+          lead={props.tight ? undefined : t.chat.effort}
+          onChange={(effort) => tune({ effort: effort as Effort })}
         />
       </Show>
-      <Select
-        small
-        value={props.session.permission ?? NONE}
-        options={permissionChoices()}
-        label={`${t.bot.permission}：${t.chat.tuneHint}`}
-        onChange={(mode) => tune({ permission: (mode || null) as PermissionMode | null })}
-      />
     </>
   );
 }
@@ -159,6 +128,8 @@ export function Composer(props: {
   const sessionId = untrack(() => props.sessionId);
   const cli = untrack(() => props.cli);
   const text = () => content.views[sessionId]?.draft ?? "";
+  const [editing, setEditing] = createSignal<Queued>();
+  const waiting = () => filesIn(sessionId, text()).some((file) => !file.attachment);
   const [unsent, setUnsent] = createSignal(false);
   const [tight, setTight] = createSignal(false);
   /** The messages that have not reached the machine and have waited a while. */
@@ -183,13 +154,14 @@ export function Composer(props: {
   });
   const offering = () => !shut() && matches().length > 0;
   // The skills and commands are asked for once, the first time a slash is typed.
-  let wanted = false;
-  createEffect(typed, (word) => {
-    if (word === null || wanted || !SKILL_SIGN[cli]) return;
-    wanted = true;
+  let wanted = -1;
+  createEffect(() => [typed(), extensionVersion()] as const, ([word, version]) => {
+    if (word === null || wanted === version || !SKILL_SIGN[cli]) return;
+    wanted = version;
+    setSkills(undefined);
     query(sessionId, { kind: "extensions" }, "extensions")
       .then(({ extensions }) =>
-        setSkills(
+        wanted === version && setSkills(
           extensions
             .filter((extension) => extension.kind !== "plugin" && extension.enabled)
             .map(({ name, description }) => {
@@ -198,7 +170,7 @@ export function Composer(props: {
             }),
         ),
       )
-      .catch(() => (wanted = false));
+      .catch(() => { if (wanted === version) wanted = -1; });
   });
 
   const edit = (value: string) => {
@@ -216,15 +188,16 @@ export function Composer(props: {
   const send = () => {
     const message = (editor?.text() ?? "").trim();
     const side = SIDE.exec(message);
-    // A side question takes no files along; they wait for the next message.
-    const files = side ? [] : readyOf(sessionId);
-    if ((!message && files.length === 0) || uploading(sessionId)) return;
+    const attached = filesIn(sessionId, message);
+    if (!message || attached.some((item) => !item.attachment)) return;
+    if (side && attached.length) return setUnsent(true);
+    const files = attached.flatMap((item) => item.attachment ? [item.attachment] : []);
     if (side) {
       if (!askSide(sessionId, side[1])) return setUnsent(true);
     } else {
       // A message goes out at once or waits for its machine; either way it is sent.
       prompt(sessionId, message, files);
-      sentFiles(sessionId);
+      dropPending(sessionId);
       props.onSend();
     }
     editor?.setText("");
@@ -235,7 +208,7 @@ export function Composer(props: {
   };
   // While commands are on offer the keys that move in a list go to it.
   const onKey = (event: KeyboardEvent): boolean => {
-    if (!offering()) return false;
+    if (!offering() || event.shiftKey || event.isComposing) return false;
     const { key } = event;
     const count = matches().length;
     if (key === "ArrowDown") setActive((at) => (at + 1) % count);
@@ -260,21 +233,36 @@ export function Composer(props: {
     event.preventDefault();
     editor?.focus();
   };
+  const widgets = () => pendingOf(sessionId).map((item) => ({
+    marker: item.marker,
+    name: item.file.name,
+    image: item.url,
+    failed: !!item.problem,
+    status: item.problem ? `${item.problem} · ${t.attach.retry}` : item.attachment ? "" : t.attach.uploading,
+    remove: t.attach.remove,
+    open: () => {
+      if (item.problem) retry(sessionId, item.key);
+      else if (item.url) setZoomed({ kind: "image", url: item.url, label: item.file.name });
+    },
+  }));
+  createEffect(widgets, (files) => editor?.setFiles(files));
   onSettled(() => {
     const made = createEditor(holder, {
       text: untrack(text),
       placeholder: untrack(hint),
-      enterSends: !touch,
       onChange: edit,
       onSubmit: send,
       onKey,
     });
     editor = made;
+    const unbind = bindFiles(sessionId, made.insert);
+    made.setFiles(untrack(widgets));
     if (!touch && props.focus) made.focus();
     // A pane beside others is as short of room as a phone.
     const watcher = new ResizeObserver(([entry]) => setTight(entry.contentRect.width < TIGHT));
     watcher.observe(box);
     return () => {
+      unbind();
       watcher.disconnect();
       made.destroy();
     };
@@ -329,22 +317,22 @@ export function Composer(props: {
                     {queued.attachments.length}
                   </span>
                 </Show>
-                <IconButton
-                  icon="bolt"
-                  label={props.busy ? t.chat.sendNowBusy : t.chat.sendNow}
-                  onClick={() => sendNow(sessionId, queued.id)}
-                />
+                <IconButton icon="edit" label={t.chat.editQueued} onClick={() => setEditing({ ...queued })} />
+                <IconButton icon="up" label={props.busy ? t.chat.sendNext : t.chat.sendNow}
+                  onClick={() => sendNext(sessionId, queued.id)} />
                 <IconButton icon="close" label={t.chat.unqueue} onClick={() => unqueue(sessionId, queued.id)} />
               </li>
             )}
           </For>
         </ul>
       </Show>
+      <Show when={editing()}>
+        {(entry) => <QueueEditor sessionId={sessionId} entry={entry()} close={() => setEditing(undefined)} />}
+      </Show>
       <Show when={offering()}>
         <Choices anchor={box} choices={matches()} active={active()} onPick={take} />
       </Show>
       <div class="composer-box" ref={box} onPaste={onPaste}>
-        <PendingFiles sessionId={sessionId} />
         <div class="composer-text" ref={holder} />
         <div class="composer-bar" onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} onClick={() => picker.click()} />
@@ -366,7 +354,7 @@ export function Composer(props: {
             class="send"
             title={props.busy ? t.chat.queue : t.chat.send}
             aria-label={props.busy ? t.chat.queue : t.chat.send}
-            disabled={uploading(sessionId) || (!text().trim() && pendingOf(sessionId).length === 0)}
+            disabled={waiting() || !text().trim()}
             onClick={send}
           >
             <Icon name="send" />
@@ -385,5 +373,40 @@ export function Composer(props: {
         />
       </div>
     </div>
+  );
+}
+
+function QueueEditor(props: { sessionId: string; entry: Queued; close: () => void }): JSX.Element {
+  const entry = untrack(() => props.entry);
+  const [text, setText] = createSignal(entry.text);
+  const [error, setError] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+  const save = async (event: SubmitEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      if (await editQueued(props.sessionId, entry, text().trim())) props.close();
+      else setError(t.chat.queueChanged);
+    } catch {
+      setError(t.chat.queueOffline);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Dialog title={t.chat.editQueued} onClose={props.close}>
+      <form class="form" onSubmit={save}>
+        <textarea rows={6} value={text()} aria-label={t.chat.editQueued} disabled={saving()}
+          onInput={(event) => setText(event.currentTarget.value)} />
+        <Show when={entry.attachments.length}><p class="hint">{entry.attachments.map((file) => file.name).join(", ")}</p></Show>
+        <Show when={error()}><p class="problem" role="alert">{error()}</p></Show>
+        <footer class="form-foot">
+          <Button onClick={props.close}>{t.common.cancel}</Button>
+          <Button type="submit" kind="primary" disabled={saving() || (!text().trim() && !entry.attachments.length)}>
+            {t.bot.save}
+          </Button>
+        </footer>
+      </form>
+    </Dialog>
   );
 }

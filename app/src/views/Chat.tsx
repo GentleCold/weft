@@ -15,9 +15,9 @@ import type { Session } from "../proto";
 import { attach } from "../state/attachments";
 import { forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
 import { content, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
-import { showTerminals } from "../state/terminals";
 import {
   canSplit,
+  narrow,
   closePane,
   confirm,
   focusPane,
@@ -27,11 +27,14 @@ import {
   select,
   selected,
   setPane,
+  setDialog,
   setSought,
   showPanel,
   shown,
   sought,
   split,
+  stacked,
+  stackPanes,
 } from "../state/ui";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
@@ -52,7 +55,7 @@ function PanelToggle(): JSX.Element {
         icon="panel"
         label={t.panel.title}
         on={!!panel()}
-        onClick={() => showPanel(panel() ? null : "changes")}
+        onClick={() => showPanel(panel() && !narrow() ? null : "changes")}
       />
     </span>
   );
@@ -327,12 +330,21 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
             >
               {(branch) => (
                 <span class="chip chip-branch" title={props.session.cwd}>
-                  {branch()}
+                  {branch().replace(/^(weft\/[a-f0-9]{8})[a-f0-9]{24}$/, "$1")}
                 </span>
               )}
             </Show>
           </span>
         </div>
+        <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
+        <IconButton icon="context" label={t.panel.context} on={panel() === "memory" && selected() === id}
+          onClick={() => showPanel(panel() === "memory" && !narrow() ? null : "memory")} />
+        <Show when={canSplit(false)}>
+          <IconButton icon="columns" label={t.chat.split} onClick={() => split(id, null, false)} />
+        </Show>
+        <Show when={canSplit(true)}>
+          <IconButton icon="rows" label={t.chat.splitBelow} onClick={() => split(id, null, true)} />
+        </Show>
         <Menu
           label={t.chat.more}
           items={[
@@ -345,8 +357,10 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               label: props.session.archived ? t.side.unarchive : t.side.archive,
               onSelect: () => setSession(id, { archived: !props.session.archived }),
             },
-            { label: t.term.name, onSelect: () => void showTerminals(id) },
-            ...(canSplit() ? [{ label: t.chat.split, onSelect: () => split(id) }] : []),
+            ...(paneCount() > 1 && !narrow() ? [{
+              label: stacked() ? t.chat.columns : t.chat.rows,
+              onSelect: () => stackPanes(!stacked()),
+            }] : []),
             ...(paneCount() > 1 ? [{ label: t.chat.closePane, onSelect: () => closePane(id) }] : []),
             { label: t.chat.delete, danger: true, onSelect: () => removeSession(props.session) },
           ]}
@@ -423,8 +437,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                       <Icon name={copied() ? "check" : "copy"} />
                     </button>
                   </Show>
-                  {/* Antigravity cannot copy a conversation. */}
-                  <Show when={bot()?.cli !== "agy"}>
                     <button
                       type="button"
                       class="foot-act"
@@ -434,7 +446,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                     >
                       <Icon name="fork" />
                     </button>
-                  </Show>
                   <span
                     class="foot-facts"
                     title={usage() && t.chat.usageHint(usage()!.input, usage()!.cached, usage()!.output)}

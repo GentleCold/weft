@@ -109,7 +109,7 @@ export function createPage(sessionId: string): Page {
   /** Adds the turns beyond an end of the page the reader is near, and lets
    *  go of as many at the other end once those are far off. */
   const fill = () => {
-    if (travelling) return;
+    if (travelling || list.scrollTop < 0 || fromBottom() < -1) return;
     // The page has come to the end of the session: it goes on with it.
     if (stop() !== null && attached()) setStop(null);
     if (from() > 0 && list.scrollTop < REACH) {

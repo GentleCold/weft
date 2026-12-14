@@ -14,6 +14,7 @@ import { query } from "./sessions";
 
 export interface Pending {
   key: number;
+  marker: string;
   file: File;
   /** For a picture, an address an `img` can show. */
   url: string | null;
@@ -30,30 +31,37 @@ let count = 0;
 /** The files chosen for the next message of a session, in the order chosen. */
 export const pendingOf = (sessionId: string): Pending[] => pending[sessionId] ?? NONE;
 
-/** Whether a file of the next message is still on its way to the machine. */
-export const uploading = (sessionId: string): boolean =>
-  pendingOf(sessionId).some((held) => !held.attachment && !held.problem);
+const inserters = new Map<string, (text: string) => void>();
 
-/** The files of the next message that the machine has. */
-export const readyOf = (sessionId: string): Attachment[] =>
-  pendingOf(sessionId).flatMap((held) => (held.attachment ? [held.attachment] : []));
+export function bindFiles(id: string, insert: (text: string) => void): () => void {
+  inserters.set(id, insert);
+  return () => inserters.delete(id);
+}
+
+export function filesIn(id: string, text: string): Pending[] {
+  return pendingOf(id).filter((held) => text.includes(held.marker))
+    .sort((left, right) => text.indexOf(left.marker) - text.indexOf(right.marker));
+}
 
 /** Adds files to the next message of a session and hands them to its machine. */
 export function attach(sessionId: string, files: Iterable<File> | null | undefined): void {
   const added = Array.from(files ?? [], (file) => {
     const url = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
-    return { key: ++count, file, url, attachment: null, problem: "" };
+    const key = ++count;
+    const name = (file.name || "file").replace(/[\r\n【】]/g, " ");
+    return { key, marker: `【${name} · ${key}】`, file, url, attachment: null, problem: "" };
   });
-  if (added.length === 0) return;
+  if (!added.length) return;
+  const insert = inserters.get(sessionId);
+  if (!insert) {
+    for (const item of added) if (item.url) URL.revokeObjectURL(item.url);
+    return;
+  }
   setPending((draft) => {
     (draft[sessionId] ??= []).push(...added);
   });
+  insert(added.map((item) => item.marker).join(""));
   for (const { key, file } of added) void hand(sessionId, key, file);
-}
-
-/** Takes a file out of the next message. The machine drops its copy later. */
-export function detach(sessionId: string, key: number): void {
-  drop(sessionId, (held) => held.key === key);
 }
 
 /** Tries again to hand over a file the machine did not get. */
@@ -62,11 +70,6 @@ export function retry(sessionId: string, key: number): void {
   if (!held?.problem) return;
   change(sessionId, key, (one) => (one.problem = ""));
   void hand(sessionId, key, held.file);
-}
-
-/** The message went out: the files it took along leave the box. */
-export function sentFiles(sessionId: string): void {
-  drop(sessionId, (held) => !!held.attachment);
 }
 
 /** Forgets the files chosen for a session that no longer exists. */
@@ -100,7 +103,7 @@ async function hand(sessionId: string, key: number, file: File): Promise<void> {
     const { attachment } = await query(sessionId, { kind: "put", name: file.name || "file", data }, "stored");
     // The message that shows it need not fetch back what this device sent.
     keepFile(sessionId, attachment.path, attachment.mime, file);
-    change(sessionId, key, (held) => (held.attachment = attachment));
+    change(sessionId, key, (held) => (held.attachment = { ...attachment, marker: held.marker }));
   } catch (error) {
     const reason = reasonOf(error);
     change(sessionId, key, (held) => (held.problem = reason === "offline" ? t.attach.offline : reason));

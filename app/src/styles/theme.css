@@ -37,7 +37,7 @@
   --sans: "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system,
     "Segoe UI", sans-serif;
   /* The first is bundled with the app, so code looks the same on every device. */
-  --mono: "JetBrains Mono Variable", "SF Mono", Menlo, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace;
+  --mono: "JetBrains Mono Variable", "SF Mono", Menlo, "Cascadia Mono", Consolas, var(--sans);
 }
 
 * {
@@ -46,7 +46,7 @@
      shorthand resets this, so it is set on every element and cannot be undone. */
   font-variant-ligatures: none !important;
   scrollbar-width: thin;
-  scrollbar-color: var(--soft) transparent;
+  scrollbar-color: #88868466 transparent;
 }
 html {
   font: 15px/1.6 var(--sans);
@@ -149,11 +149,11 @@ textarea {
 /* A drawing of lines: as heavy at every size it is shown at, its ends and
    corners square. The marks of files are drawn to the same rule. */
 .icon {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8px;
+  stroke-width: 2px;
   stroke-linecap: square;
   flex: none;
 }
@@ -314,7 +314,7 @@ textarea {
   color: var(--muted);
 }
 .choice-note {
-  font-size: 12.5px;
+  font-size: 13px;
   flex: none;
 }
 /* In a line of other things: no box until it is pointed at. */
@@ -328,7 +328,7 @@ textarea {
   padding: 1px 4px 1px 6px;
   border: 2px solid transparent;
   background: none;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .select.small.open > .select-field {
   border-color: var(--ink);
@@ -450,7 +450,11 @@ textarea {
   background: var(--red);
 }
 .state-mark.unread {
-  background: var(--ink);
+  width: 9px;
+  height: 9px;
+  border: none;
+  border-radius: 50%;
+  background: #5562be;
 }
 
 /* The logo, or while busy its four colours taking turns. */
@@ -488,7 +492,7 @@ textarea {
   --tile: var(--red);
 }
 .weave i:nth-child(4) {
-  --tile: var(--pink);
+  --tile: var(--violet);
 }
 
 /* ------------------------------------------------------------ forms and dialogs */
@@ -503,7 +507,7 @@ textarea {
   font-weight: 700;
 }
 .field-hint {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 .form {

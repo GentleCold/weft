@@ -9,6 +9,10 @@ import { t } from "../strings";
 
 const ICONS = {
   plus: "M10 4v12M4 10h12",
+  up: "M4 10l6-6 6 6M10 4v12",
+  home: "M2 10l8-7 8 7M5 8v9h10V8M9 17v-5h2v5",
+  context: "M3 6l7-3 7 3-7 3zM3 10l7 3 7-3M3 14l7 3 7-3",
+  history: "M3 4v5h5M3 9a7 7 0 1 1 1 5M10 6v5l3 1",
   minus: "M4 10h12",
   sliders: "M3 6h6M13 6h4M9 4v4h4V4zM3 14h4M11 14h6M7 12v4h4v-4z",
   send: "M10 16V4M4.5 9.5L10 4l5.5 5.5",
@@ -20,7 +24,11 @@ const ICONS = {
   trash: "M4 6.5h12M8 3.5h4M6 6.5l.8 10h6.4l.8-10",
   close: "M5 5l10 10M15 5L5 15",
   check: "M4 10.5l4 4 8-9",
-  refresh: "M16.5 10a6.5 6.5 0 1 1-2.2-4.9M16.5 3v4h-4",
+  refresh: "M16 12a6.4 6.4 0 1 1-1.5-6.5L16 7M16 3v4h-4",
+  terminal: "M2 4h16v12H2zM5 8l2 2-2 2M10 12h4",
+  paste: "M6 5H4v12h12V5h-2M7 3h6v4H7zM8 11h4",
+  columns: "M2 3h16v14H2zM10 3v14",
+  rows: "M2 3h16v14H2zM2 10h16",
   file: "M5.5 3h5.5l4 4v10h-9.5zM11 3v4h4",
   download: "M10 3v10M5.5 8.5L10 13l4.5-4.5M4 16.5h12",
   panel: "M3 4h14v12H3zM12 4v12",
@@ -219,27 +227,39 @@ export function Segmented<T extends string>(props: {
 export function DragLine(props: {
   class?: string;
   title: string;
+  horizontal?: boolean;
   edge: (line: HTMLElement) => number;
   onMove: (line: HTMLElement, x: number, keep: boolean) => void;
   onReset: () => void;
 }): JSX.Element {
   let line!: HTMLDivElement;
   // How far from the line it was taken hold of.
+  const position = (event: PointerEvent) => props.horizontal ? event.clientY : event.clientX;
   let grip = 0;
   const [dragging, setDragging] = createSignal(false);
   const move = (event: PointerEvent, keep: boolean) => {
-    if (line.hasPointerCapture(event.pointerId)) props.onMove(line, event.clientX - grip, keep);
+    if (line.hasPointerCapture(event.pointerId)) props.onMove(line, position(event) - grip, keep);
   };
   return (
     <div
       ref={line}
-      class={["pane-line", props.class, { dragging: dragging() }]}
+      class={["pane-line", props.class, { dragging: dragging(), horizontal: props.horizontal }]}
       role="separator"
-      aria-orientation="vertical"
+      tabindex={0}
+      aria-label={props.title}
+      aria-orientation={props.horizontal ? "horizontal" : "vertical"}
+      onKeyDown={(event) => {
+        const keys = props.horizontal ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+        if (event.key === "Enter") return props.onReset();
+        const at = keys.indexOf(event.key);
+        if (at < 0) return;
+        event.preventDefault();
+        props.onMove(line, props.edge(line) + (at ? 24 : -24), true);
+      }}
       title={props.title}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
-        grip = event.clientX - props.edge(line);
+        grip = position(event) - props.edge(line);
         line.setPointerCapture(event.pointerId);
         setDragging(true);
       }}

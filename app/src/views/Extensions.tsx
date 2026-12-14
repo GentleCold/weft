@@ -6,7 +6,7 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import type { Extension } from "../proto";
-import { query } from "../state/sessions";
+import { invalidateExtensions, query } from "../state/sessions";
 import { view } from "../state/ui";
 import { t } from "../strings";
 import { Icon } from "./ui";
@@ -30,7 +30,8 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
     setSwitching(extension.id);
     setProblem("");
     take(
-      query(props.sessionId, { kind: "set_extension", id: extension.id, enabled: !extension.enabled }, "extensions"),
+      query(props.sessionId, { kind: "set_extension", id: extension.id, enabled: !extension.enabled }, "extensions")
+        .then((answer) => { invalidateExtensions(); return answer; }),
     );
   };
   /** Whether the extension holds every word that is looked for, in its
@@ -89,7 +90,7 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
                       <Name extension={extension()} sessionId={props.sessionId} />
                       {/* Where it comes from, unless that is its own name. */}
                       <Show when={extension().source && extension().source !== extension().name}>
-                        <span class="extension-source">{extension().source}</span>
+                        <span class="extension-source">{extension().source === "shared" ? t.panel.shared : extension().source}</span>
                       </Show>
                       <Show
                         when={extension().switchable}

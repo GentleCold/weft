@@ -19,7 +19,6 @@ import type {
   ClientToHub,
   HubToClient,
   Machine,
-  PermissionMode,
   Project,
   ProjectInput,
   ProviderView,
@@ -159,13 +158,10 @@ function keepSoon(): void {
   }, KEEP_DELAY);
 }
 
-/** Creates a project, or renames the one `project.id` names. A new one
- *  starts with copies of the bots of the project `botsFrom`, if any. */
-export function saveProject(project: ProjectInput, botsFrom: string | null = null): void {
-  link?.send({ type: "save_project", project, bots_from: botsFrom });
+export function saveProject(project: ProjectInput): void {
+  link?.send({ type: "save_project", project });
 }
 
-/** Deletes a project with its bots and their sessions. */
 export function deleteProject(id: string): void {
   link?.send({ type: "delete_project", id });
 }
@@ -181,8 +177,8 @@ export function deleteBot(id: string): void {
 /** Creates a session in the directory of the bot's project; with
  *  `worktree`, in a new git worktree on that branch. Resolves with the id of
  *  the new session; rejects with the reason there is none. */
-export function createSession(botId: string, worktree: string | null = null): Promise<string> {
-  return sessionFrom((request_id) => ({ type: "create_session", request_id, bot_id: botId, worktree }));
+export function createSession(botId: string, projectId: string, worktree: string | null = null): Promise<string> {
+  return sessionFrom((request_id) => ({ type: "create_session", request_id, bot_id: botId, project_id: projectId, worktree }));
 }
 
 /** Forks a session: a new one of the same bot that begins with a copy of
@@ -195,11 +191,12 @@ export function forkSession(id: string): Promise<string> {
 /** Opens a conversation the bot's CLI keeps by itself as a session of the
  *  bot, which begins with a copy of it. Resolves with the id of the
  *  session; rejects with the reason there is none. */
-export function importSession(botId: string, cliSession: string, title: string): Promise<string> {
+export function importSession(botId: string, projectId: string, cliSession: string, title: string): Promise<string> {
   return sessionFrom((request_id) => ({
     type: "import_session",
     request_id,
     bot_id: botId,
+    project_id: projectId,
     cli_session: cliSession,
     title,
   }));
@@ -220,12 +217,11 @@ export function renameSession(id: string, title: string): void {
   change(id, { title }, { type: "rename_session", id, title });
 }
 
-/** What a bot or a session may do unasked, from the least to the most. */
-export const PERMISSIONS: PermissionMode[] = ["ask", "auto", "full"];
+export function renameMachine(id: string, name: string): void {
+  link?.send({ type: "rename_machine", id, name });
+}
 
-/** Sets the model, the effort and the permission of a session's next
- *  turns; `null` is its bot's. */
-export function tuneSession(id: string, tune: Pick<Session, "model" | "effort" | "permission">): void {
+export function tuneSession(id: string, tune: Pick<Session, "model" | "effort">): void {
   change(id, tune, { type: "tune_session", id, ...tune });
 }
 
@@ -276,15 +272,17 @@ export async function newPairing(): Promise<{ code: string; qr: string[]; second
 
 /** The models the provider lists. Rejects with the hub's error text. */
 export async function listModels(): Promise<string[]> {
+  const generation = modelGeneration;
   const reply = await request((request_id) => ({ type: "list_models", request_id }), "models");
   if (reply.error) throw new Error(reply.error);
-  setModels(reply.models);
+  if (generation === modelGeneration) setModels(reply.models);
   return reply.models;
 }
 
 /** The provider's models as last read; empty until then. */
 export const [models, setModels] = createSignal<string[]>([]);
 let modelsAsked = false;
+let modelGeneration = 0;
 
 /** Reads the provider's models once, for whoever only wants them at hand. */
 export function wantModels(): void {
@@ -293,14 +291,12 @@ export function wantModels(): void {
   listModels().catch(() => (modelsAsked = false));
 }
 
-/** The project a bot belongs to. */
-export function projectOf(bot: Bot | undefined): Project | undefined {
-  return byId(hub.projects, bot?.project_id);
+export function projectOf(session: Session): Project | undefined {
+  return byId(hub.projects, session.project_id);
 }
 
-/** The machine a bot runs on: its project's. */
 export function machineOf(bot: Bot | undefined): Machine | undefined {
-  return byId(hub.machines, projectOf(bot)?.machine_id);
+  return byId(hub.machines, bot?.machine_id);
 }
 
 /** Where a machine listens, once this device is paired. */
@@ -359,6 +355,11 @@ async function request<K extends HubToClient["type"]>(
   const reply = await requests.ask((id) => link?.send(make(id)) ?? false);
   if (reply.type !== expect) throw new Error("unexpected reply");
   return reply as Extract<HubToClient, { type: K }>;
+}
+
+export async function updateHub(version: string): Promise<void> {
+  const reply = await request((request_id) => ({ type: "update_hub", request_id, version }), "hub_updating");
+  if (reply.error) throw new Error(reply.error);
 }
 
 /** The id of the session a request made; rejects with the reason there is none. */
@@ -445,6 +446,9 @@ function receive(message: HubToClient): void {
         removeById(draft.sessions, message.id);
         break;
       case "provider_changed":
+        modelGeneration++;
+        modelsAsked = false;
+        setModels([]);
         Object.assign(draft.provider, message.provider);
         break;
       case "push_changed":

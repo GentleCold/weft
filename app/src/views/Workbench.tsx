@@ -8,14 +8,17 @@ import type { JSX } from "@solidjs/web";
 
 import { byId } from "../lib/list";
 import { followBack } from "../state/back";
-import { hub } from "../state/hub";
+import { hub, targetOf } from "../state/hub";
 import { showTerminals } from "../state/terminals";
 import {
   asking,
   dialog,
+  dockBelow,
   evenPanes,
   pane,
   PANE_MIN,
+  PANE_HEIGHT,
+  stacked,
   panel,
   resize,
   selected,
@@ -48,12 +51,13 @@ function PaneLine(props: { at: number }): JSX.Element {
   return (
     <DragLine
       title={t.chat.resizePane}
-      edge={(line) => line.nextElementSibling!.getBoundingClientRect().left}
-      onMove={(line, x, keep) => {
-        const left = line.previousElementSibling!.getBoundingClientRect().left;
-        const both = line.nextElementSibling!.getBoundingClientRect().right - left;
-        const least = PANE_MIN / both;
-        resize(props.at, Math.min(Math.max((x - left) / both, least), Math.max(least, 1 - least)), keep);
+      horizontal={stacked()}
+      edge={(line) => line.nextElementSibling!.getBoundingClientRect()[stacked() ? "top" : "left"]}
+      onMove={(line, position, keep) => {
+        const from = line.previousElementSibling!.getBoundingClientRect()[stacked() ? "top" : "left"];
+        const both = line.nextElementSibling!.getBoundingClientRect()[stacked() ? "bottom" : "right"] - from;
+        const least = Math.min(0.5, (stacked() ? PANE_HEIGHT : PANE_MIN) / both);
+        resize(props.at, Math.min(Math.max((position - from) / both, least), 1 - least), keep);
       }}
       onReset={evenPanes}
     />
@@ -63,20 +67,23 @@ function PaneLine(props: { at: number }): JSX.Element {
 export function Workbench(): JSX.Element {
   followBack();
   const close = () => setDialog(null);
-  // Ctrl or Cmd with K opens the search from anywhere, and Ctrl with ` the
-  // terminals of the session the user is in.
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
       const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
       if (!held) return;
       const session = selected();
-      if (event.ctrlKey && event.key === "`" && session) {
+      if (event.isComposing || asking() || zoomed()) return;
+      if (event.ctrlKey && event.key === "`" && !dialog()) {
         event.preventDefault();
-        return void showTerminals(session);
+        const tab = viewing();
+        const machineId = tab?.kind === "terminal" ? tab.machineId : session ? targetOf(session)?.machineId : undefined;
+        const target = machineId ?? hub.machines.find((machine) => machine.online)?.id;
+        if (target) showTerminals(target);
+        return;
       }
       // In a terminal, Ctrl with K is the shell's.
-      const typed = event.ctrlKey && event.target instanceof Element && event.target.closest(".term");
-      if (event.key.toLowerCase() !== "k" || typed) return;
+      const typed = event.target instanceof Element && event.target.closest(".term, .term-command");
+      if (!["k", "f"].includes(event.key.toLowerCase()) || typed || dialog()) return;
       event.preventDefault();
       setDialog({ kind: "search" });
     };
@@ -87,12 +94,16 @@ export function Workbench(): JSX.Element {
   const panelFor = () => (panel() ? byId(hub.sessions, selected() ?? undefined)?.id : undefined);
   return (
     <div
-      class="workbench"
+      class={{ workbench: true, below: dockBelow() && !!viewing() }}
       data-pane={pane()}
-      style={{ "--dock": `${sideWidths().dock}px`, "--panel": `${panelFor() ? sideWidths().panel : 0}px` }}
+      style={{
+        "--dock": `${sideWidths().dock}px`,
+        "--lower": `${sideWidths().lower}px`,
+        "--panel": `${panelFor() ? sideWidths().panel : 0}px`,
+      }}
     >
       <Sidebar />
-      <div class={{ panes: true, split: shown().length > 1 }}>
+      <div class={{ panes: true, split: shown().length > 1, stacked: stacked() }}>
         <For each={shown()}>
           {(session, at) => (
             <>
@@ -115,27 +126,24 @@ export function Workbench(): JSX.Element {
           <SettingsDialog onClose={close} />
         </Match>
         <Match when={dialog()?.kind === "local" && dialog()} keyed>
-          {(open) => open.kind === "local" && <CliSessions bot={open.bot} onClose={close} />}
+          {(open) => open.kind === "local" && <CliSessions bot={open.bot} project={open.project} onClose={close} />}
         </Match>
         <Match when={dialog()?.kind === "search"}>
           <Search onClose={close} />
         </Match>
         <Match when={dialog()?.kind === "project" && dialog()} keyed>
-          {(open) => <ProjectDialog project={open.kind === "project" ? open.project : null} onClose={close} />}
+          {(open) => open.kind === "project" && <ProjectDialog machineId={open.machineId} project={open.project} onClose={close} />}
         </Match>
         <Match when={dialog()?.kind === "bot" && dialog()} keyed>
           {(open) => (
             <Show when={open.kind === "bot" && open}>
-              {(bot) => <BotDialog bot={bot().bot} projectId={bot().projectId} onClose={close} />}
+              {(bot) => <BotDialog bot={bot().bot} machineId={bot().machineId} onClose={close} />}
             </Show>
           )}
         </Match>
         <Match when={dialog()?.kind === "session" && dialog()} keyed>
-          {(open) => (
-            <Show when={open.kind === "session" && open.bot}>
-              {(bot) => <SessionDialog bot={bot()} onClose={close} />}
-            </Show>
-          )}
+          {(open) => open.kind === "session" &&
+            <SessionDialog project={open.project} bot={open.bot} onClose={close} />}
         </Match>
       </Switch>
       <Show when={asking()} keyed>

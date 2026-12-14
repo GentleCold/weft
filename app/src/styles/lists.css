@@ -220,3 +220,30 @@
   flex-basis: 100%;
   font-size: 13px;
 }
+
+.harness, .harness-actions {
+  display: flex;
+  align-items: center;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.harness {
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+}
+.harness-actions {
+  justify-content: space-between;
+  color: var(--muted);
+}
+.harness-actions label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.harness-actions input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink);
+}
