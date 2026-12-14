@@ -23,6 +23,7 @@ concurrency: release
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_VERSION: ${{ inputs.version }}
   TAG: v${{ inputs.version }}
   # What the build jobs check out: the new tag, or in a trial run the commit as it is.
   REF: ${{ inputs.dry_run && github.sha || format('v{0}', inputs.version) }}
@@ -37,8 +38,8 @@ jobs:
     steps:
       - name: Check the version
         run: |
-          if ! [[ "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::'${{ inputs.version }}' is not MAJOR.MINOR.PATCH"
+          if ! [[ "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected MAJOR.MINOR.PATCH"
             exit 1
           fi
       - uses: actions/checkout@v7
@@ -54,8 +55,8 @@ jobs:
       - name: Set the version
         run: |
           # The one version lives under [workspace.package] in the root manifest.
-          sed -i '/^\[workspace\.package\]/,/^\[/ s/^version = ".*"/version = "${{ inputs.version }}"/' Cargo.toml
-          grep -q '^version = "${{ inputs.version }}"' Cargo.toml
+          sed -i '/^\[workspace\.package\]/,/^\[/ s/^version = ".*"/version = "'"$RELEASE_VERSION"'"/' Cargo.toml
+          grep -q '^version = "'"$RELEASE_VERSION"'"' Cargo.toml
           cargo update --workspace
       - uses: taiki-e/install-action@v2
         with:
@@ -71,7 +72,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Cargo.toml Cargo.lock CHANGELOG.md
-          git commit -m "chore(release): $TAG" -m "- Set the version to ${{ inputs.version }}" -m "- Update CHANGELOG.md"
+          git commit -m "chore(release): $TAG" -m "- Set the version to ${RELEASE_VERSION}" -m "- Update CHANGELOG.md"
           git tag "$TAG"
           git push origin HEAD "$TAG"
       - name: Open a draft release
@@ -131,7 +132,8 @@ jobs:
         working-directory: app
       - name: Sign server archive
         working-directory: app
-        run: npx tauri signer sign --app-version "${{ inputs.version }}" "../${{ steps.package.outputs.file }}"
+        shell: bash
+        run: npx tauri signer sign --app-version "${RELEASE_VERSION}" "../${{ steps.package.outputs.file }}"
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
@@ -198,8 +200,8 @@ jobs:
         run: |
           # The macOS archive carries no version in its name; the release's files do.
           if [ "$RUNNER_OS" = macOS ]; then
-            mv target/release/bundle/macos/Weft.app.tar.gz "target/release/bundle/macos/Weft_${{ inputs.version }}_aarch64.app.tar.gz"
-            mv target/release/bundle/macos/Weft.app.tar.gz.sig "target/release/bundle/macos/Weft_${{ inputs.version }}_aarch64.app.tar.gz.sig"
+            mv target/release/bundle/macos/Weft.app.tar.gz "target/release/bundle/macos/Weft_${RELEASE_VERSION}_aarch64.app.tar.gz"
+            mv target/release/bundle/macos/Weft.app.tar.gz.sig "target/release/bundle/macos/Weft_${RELEASE_VERSION}_aarch64.app.tar.gz.sig"
           fi
           file="$(ls ${{ matrix.update }})"
           jq -n --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename "$file")" \
@@ -383,7 +385,7 @@ jobs:
           for file in updates/*.json; do
             platforms="$(jq --arg name "$(basename "$file" .json)" --slurpfile entry "$file" '.[$name] = $entry[0]' <<< "$platforms")"
           done
-          jq -n --arg version "${{ inputs.version }}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          jq -n --arg version "${RELEASE_VERSION}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --argjson platforms "$platforms" '{version: $version, pub_date: $date, platforms: $platforms}' > latest.json
           cat latest.json
           jq -e '.platforms | has("windows-x86_64") and has("darwin-aarch64")' latest.json > /dev/null
