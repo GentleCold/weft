@@ -28,6 +28,7 @@ import type {
 import { forgetHub, loadPairing, type Pairing } from "./pairing";
 import { dropPending } from "./attachments";
 import { clearFiles } from "./files";
+import { forgetPictures } from "./pictures";
 import { outbox } from "./outbox";
 import { atDevice, onPresence } from "./presence";
 import { ask, closeAll, forget, type Target } from "./sessions";
@@ -482,10 +483,14 @@ function receive(message: HubToClient): void {
     }
   }
   if (message.type !== "release") keepSoon();
-  if (message.type === "session_deleted") discard(message.id);
+  if (message.type === "session_deleted") {
+    forgetPictures(new Set([message.id]));
+    discard(message.id);
+  }
   if (message.type === "snapshot") {
     const purged = new Set(message.machines.flatMap((machine) => machine.purged ?? []));
     for (const session of message.sessions) purged.delete(session.id);
+    forgetPictures(purged);
     const previous = new Set(raw.sessions.map((session) => session.id));
     for (const entry of outbox.list) previous.add(entry.sessionId);
     for (const id of previous) if (purged.has(id)) discard(id);

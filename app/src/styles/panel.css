@@ -113,6 +113,12 @@
 .tree-row > .row-note {
   font-size: 11.5px;
 }
+.pinned-picture {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+}
+.pinned-picture .row-line { min-width: 0; }
 .shared {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));

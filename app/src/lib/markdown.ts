@@ -33,7 +33,7 @@ export type ProseAction =
   | { kind: "file"; path: string }
   | { kind: "link"; href: string }
   /** A closer look at a picture or a diagram. */
-  | { kind: "image"; url: string; label: string }
+  | { kind: "image"; path: string; label: string }
   | { kind: "drawing"; svg: string };
 
 const [revision, setRevision] = createSignal(0);
@@ -374,7 +374,10 @@ export function proseAction(event: MouseEvent): ProseAction | null {
     return code ? { kind: "copy", text: code.textContent ?? "" } : null;
   }
   const shot = target.closest("img.shot");
-  if (shot instanceof HTMLImageElement) return { kind: "image", url: shot.src, label: shot.alt };
+  if (shot instanceof HTMLImageElement && shot.dataset.open) {
+    event.preventDefault();
+    return { kind: "image", path: shot.dataset.open, label: shot.alt };
+  }
   const drawing = target.closest(".diagram")?.querySelector("svg");
   if (drawing) return { kind: "drawing", svg: drawing.outerHTML };
   const file = target.closest("[data-open], [data-file]");

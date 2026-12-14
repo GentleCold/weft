@@ -53,7 +53,7 @@ export function addHub(pairing: Pairing, label: string): void {
 }
 
 export function forgetHub(): void {
-  for (const key of ["panes", "panel", "rows", "bottom", "dock", "lower", "folded", "outbox"]) {
+  for (const key of ["panes", "panel", "rows", "bottom", "dock", "lower", "folded", "outbox", "pictures"]) {
     localStorage.removeItem(profileKey(`weft.${key}`));
   }
   if (saved.length > 1) localStorage.setItem(KEY, JSON.stringify(saved.slice(1)));

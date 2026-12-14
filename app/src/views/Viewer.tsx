@@ -15,6 +15,7 @@ import { classify, symbolAt } from "../lib/symbols";
 import type { FileDiff, LineHit } from "../proto";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
 import { hub } from "../state/hub";
+import { isPinned, showPicture, togglePicture } from "../state/pictures";
 import { content, query } from "../state/sessions";
 import {
   canMoveDock,
@@ -25,7 +26,7 @@ import {
   docked,
   opened,
   resizeDock,
-  setZoomed,
+  type Picture,
   showView,
   view,
   viewing,
@@ -157,6 +158,7 @@ export function Viewer(): JSX.Element {
                     sessionId={file.sessionId}
                     path={file.path}
                     name={file.name ?? baseName(file.path)}
+                    siblings={file.siblings}
                     line={file.line}
                   />}>
                     {(commit) => <HistoricalFile sessionId={file.sessionId} path={file.path} commit={commit()} line={file.line} />}
@@ -188,7 +190,7 @@ export function Viewer(): JSX.Element {
 function pan(event: PointerEvent): void {
   if (event.pointerType !== "mouse" || event.button !== 0 || event.shiftKey) return;
   const target = event.target as Element;
-  if (target.closest("a, button, input, img, summary, .viewer-code code")) return;
+  if (target.closest("a, button, input, img, .diagram, summary, .viewer-code code")) return;
   const room = event.currentTarget as HTMLElement;
   const across = target.closest<HTMLElement>(".diff-lines, .viewer-prose pre") ?? room;
   if (room.scrollHeight <= room.clientHeight && across.scrollWidth <= across.clientWidth) return;
@@ -237,8 +239,11 @@ function HistoricalFile(props: { sessionId: string; path: string; commit: string
   );
 }
 
-function FileView(props: { sessionId: string; path: string; name: string; line?: number }): JSX.Element {
+function FileView(props: {
+  sessionId: string; path: string; name: string; line?: number; siblings?: Picture[];
+}): JSX.Element {
   const state = () => fileOf(props.sessionId, props.path);
+  const pinned = () => isPinned(props.sessionId, props.path);
   const file = () => {
     const current = state();
     return current.status === "ready" ? current.file : undefined;
@@ -262,6 +267,10 @@ function FileView(props: { sessionId: string; path: string; name: string; line?:
         </code>
         <Show when={file()}>{(loaded) => <span class="muted">{compactBytes(loaded().size)}</span>}</Show>
         <span class="grow" />
+        <Show when={file()?.url && file()?.mime.startsWith("image/")}>
+          <IconButton icon="pin" on={pinned()} label={pinned() ? t.zoom.unpin : t.zoom.pin}
+            onClick={() => togglePicture(props.sessionId, { path: props.path, label: props.name })} />
+        </Show>
         <Show when={file()?.url}>
           {(url) => (
             <a
@@ -285,7 +294,8 @@ function FileView(props: { sessionId: string; path: string; name: string; line?:
           {(failed) => <p class="hint problem">{failed.status === "failed" ? failed.reason : ""}</p>}
         </Match>
         <Match when={file()} keyed>
-          {(loaded) => <FileBody file={loaded} sessionId={props.sessionId} line={props.line} />}
+          {(loaded) => <FileBody file={loaded} sessionId={props.sessionId} line={props.line}
+            enlarge={() => showPicture(props.sessionId, props.path, props.name, props.siblings)} />}
         </Match>
       </Switch>
     </>
@@ -399,7 +409,7 @@ function Listing(props: { text: string; path: string; sessionId: string; line?: 
   );
 }
 
-function FileBody(props: { file: LoadedFile; sessionId: string; line?: number }): JSX.Element {
+function FileBody(props: { file: LoadedFile; sessionId: string; line?: number; enlarge: () => void }): JSX.Element {
   const kind = createMemo(() => {
     const { mime, blob } = props.file;
     if (!blob) return "large";
@@ -426,9 +436,7 @@ function FileBody(props: { file: LoadedFile; sessionId: string; line?: number })
             <img
               src={props.file.url ?? ""}
               alt={baseName(props.file.path)}
-              onClick={() =>
-                setZoomed({ kind: "image", url: props.file.url ?? "", label: baseName(props.file.path) })
-              }
+              onClick={props.enlarge}
             />
           </div>
         </Match>

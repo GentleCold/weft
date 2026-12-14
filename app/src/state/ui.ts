@@ -225,7 +225,7 @@ export function showPanel(tab: PanelTab | null): void {
  *  for), diffs already in hand, diffs git is asked for, or a terminal on a
  *  session's machine (with `start`, one whose shell is still to be started). */
 export type Viewing =
-  | { kind: "file"; sessionId: string; path: string; name?: string; line?: number; commit?: string }
+  | { kind: "file"; sessionId: string; path: string; name?: string; line?: number; commit?: string; siblings?: Picture[] }
   | { kind: "diff"; title: string; diffs: FileDiff[] }
   | { kind: "git"; sessionId: string; title: string; query: Query }
   | { kind: "terminal"; machineId: string; cwd: string; termId: string; start: boolean; login?: Cli };
@@ -294,6 +294,8 @@ export function closeViews(): void {
 }
 
 export function closeSessionViews(sessionId: string): void {
+  const current = zoomed();
+  if (current?.kind === "image" && current.sessionId === sessionId) setZoomed(null);
   for (const entry of open) if ("sessionId" in entry && entry.sessionId === sessionId) closeView(entry);
 }
 
@@ -318,8 +320,11 @@ export const docked = (): boolean => !narrow() && (dockBelow() || fitsRight(pane
 /** The widths of the viewer and the panel beside the panes, in px. */
 export const sideWidths = () => beside(panel() !== null);
 
-/** A picture or a diagram, looked at closely over everything else. */
-export type Zoomed = { kind: "image"; url: string; label: string } | { kind: "drawing"; svg: string };
+export type Picture = { path: string; label: string };
+export type Slide = Picture | { url: string; label: string };
+export type Zoomed =
+  | { kind: "image"; sessionId: string; slides: Slide[]; index: number }
+  | { kind: "drawing"; svg: string };
 
 export const [zoomed, setZoomed] = createSignal<Zoomed | null>(null);
 

@@ -65,33 +65,33 @@ function preview(message: { text: string; attachments: Attachment[] }): string {
   return text || message.attachments.map((file) => file.name).join(", ");
 }
 
-function inlineWidgets(sessionId: string, scope: string, saved: Attachment[]) {
-  const local = uploadWidgets(scope);
-  const remote = saved.filter((file) => file.marker && !local.some((item) => item.marker === file.marker));
-  return [...local, ...remote.map((file) => {
-    const preview = file.mime.startsWith("image/") && file.size <= 4 << 20 ? fileOf(sessionId, file.path) : null;
-    const image = preview?.status === "ready" ? preview.file.url : null;
-    return {
-      marker: file.marker!, name: file.name, image, failed: false, status: "", remove: t.attach.remove,
-      open: () => image ? setZoomed({ kind: "image", url: image, label: file.name }) :
-        view({ kind: "file", sessionId, path: file.path, name: file.name }),
-    };
-  })];
-}
-
-function uploadWidgets(sessionId: string) {
-  return pendingOf(sessionId).map((item) => ({
-    marker: item.marker,
-    name: item.file.name,
-    image: item.url,
-    failed: !!item.problem,
-    status: item.problem ? `${item.problem} · ${t.attach.retry}` : item.attachment ? "" : t.attach.uploading,
-    remove: t.attach.remove,
-    open: () => {
-      if (item.problem) retry(sessionId, item.key);
-      else if (item.url) setZoomed({ kind: "image", url: item.url, label: item.file.name });
-    },
-  }));
+function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment[], text: () => string) {
+  const open = (marker: string) => {
+    const message = text();
+    const images = widgets().filter((file) => file.image && message.includes(file.marker))
+      .sort((left, right) => message.indexOf(left.marker) - message.indexOf(right.marker));
+    const index = images.findIndex((file) => file.marker === marker);
+    const slides = images.map((file) => ({ url: file.image!, label: file.name }));
+    if (index >= 0) setZoomed({ kind: "image", sessionId, slides, index });
+  };
+  const widgets = () => {
+    const local = pendingOf(scope).map((item) => ({
+      marker: item.marker, name: item.file.name, image: item.url, failed: !!item.problem,
+      status: item.problem ? `${item.problem} · ${t.attach.retry}` : item.attachment ? "" : t.attach.uploading,
+      remove: t.attach.remove,
+      open: () => item.problem ? retry(scope, item.key) : open(item.marker),
+    }));
+    const remote = saved().filter((file) => file.marker && !local.some((item) => item.marker === file.marker));
+    return [...local, ...remote.map((file) => {
+      const preview = file.mime.startsWith("image/") && file.size <= 4 << 20 ? fileOf(sessionId, file.path) : null;
+      const image = preview?.status === "ready" ? preview.file.url : null;
+      return {
+        marker: file.marker!, name: file.name, image, failed: false, status: "", remove: t.attach.remove,
+        open: () => image ? open(file.marker!) : view({ kind: "file", sessionId, path: file.path, name: file.name }),
+      };
+    })];
+  };
+  return widgets;
 }
 
 function Tune(props: { session: Session; bot: Bot; tight: boolean }): JSX.Element {
@@ -275,7 +275,7 @@ export function Composer(props: {
     event.preventDefault();
     editor?.focus();
   };
-  const widgets = () => inlineWidgets(sessionId, sessionId, content.views[sessionId]?.draftFiles ?? []);
+  const widgets = inlineWidgets(sessionId, sessionId, () => content.views[sessionId]?.draftFiles ?? [], text);
   createEffect(widgets, (files) => editor?.setFiles(files));
   onSettled(() => {
     const made = createEditor(holder, {
@@ -462,7 +462,7 @@ export function QueueEditor(props: { sessionId: string; entry: Queued; close: ()
   let holder!: HTMLDivElement;
   let picker!: HTMLInputElement;
   let editor: Editor | undefined;
-  const widgets = () => inlineWidgets(sessionId, scope, existing);
+  const widgets = inlineWidgets(sessionId, scope, () => existing, text);
   const save = async () => {
     const message = editor?.text().trim() ?? "";
     const remaining = orderedFiles(scope, message, existing);

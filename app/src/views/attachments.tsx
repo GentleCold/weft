@@ -7,7 +7,8 @@ import type { JSX } from "@solidjs/web";
 import { compactBytes } from "../lib/format";
 import type { Attachment } from "../proto";
 import { fileOf } from "../state/files";
-import { setZoomed, view } from "../state/ui";
+import { showPicture } from "../state/pictures";
+import { view } from "../state/ui";
 import { FileIcon } from "./fileicon";
 
 /** A larger picture is not fetched to be shown small: it opens on a click. */
@@ -49,8 +50,7 @@ export function SentFile(props: { sessionId: string; sent: Attachment }): JSX.El
         class="thumb sent-picture"
         title={described(props.sent.name, props.sent.size)}
         onClick={() => {
-          const source = url();
-          if (source) setZoomed({ kind: "image", url: source, label: props.sent.name });
+          if (url()) showPicture(props.sessionId, props.sent.path, props.sent.name);
           else open();
         }}
       >

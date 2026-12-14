@@ -175,6 +175,11 @@ the device may still hold the old outgoing message.
   size; a double click switches between the whole of it and its real size.
   `+`, `-` and `0` do the same from the keyboard. Esc, a click beside it or
   the phone's back button returns to the session.
+- **Pictures.** Use the arrows, Left/Right keys or a horizontal swipe at
+  fit size to browse pictures in a session, draft or folder. Pin a picture
+  to the top of Workspace > Files. On a wide screen it also opens beside
+  the conversation. Pins belong to this device and hub, and remember a
+  path, not a copy of the image. Send a draft before pinning its pictures.
 - **Git.** The Git tab compares the current working files under the
   session directory with `HEAD` (the empty tree before the first commit).
   Staged and unstaged edits that cancel out disappear. New, non-ignored

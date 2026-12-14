@@ -7,6 +7,7 @@ import type { JSX } from "@solidjs/web";
 import { blockRenderer, openExternal, proseAction, type ImageState } from "../lib/markdown";
 import { placeOf } from "../lib/paths";
 import { fileOf } from "../state/files";
+import { showPicture } from "../state/pictures";
 import { setZoomed, view } from "../state/ui";
 
 function imageState(sessionId: string, path: string): ImageState {
@@ -42,7 +43,12 @@ export function Markdown(props: { text: string; final: boolean; sessionId: strin
     if (action?.kind === "copy") navigator.clipboard?.writeText(action.text).catch(() => {});
     else if (action?.kind === "file") view({ kind: "file", sessionId: props.sessionId, ...placeOf(action.path) });
     else if (action?.kind === "link") openExternal(action.href);
-    else if (action?.kind === "image" || action?.kind === "drawing") setZoomed(action);
+    else if (action?.kind === "drawing") setZoomed(action);
+    else if (action?.kind === "image") {
+      const siblings = host.closest(".viewer-prose") ? Array.from(host.querySelectorAll<HTMLImageElement>("img.shot"),
+        (image) => ({ path: image.dataset.open!, label: image.alt })) : undefined;
+      showPicture(props.sessionId, action.path, action.label, siblings);
+    }
   };
   const host = (<div class={{ md: true, streaming: !props.final }} onClick={onClick} />) as HTMLDivElement;
   const shown: Shown[] = [];

@@ -4,9 +4,10 @@ import type { JSX } from "@solidjs/web";
 import { sharedFiles, type SharedFile } from "../lib/changes";
 import { branchLabel, compactBytes, compactNumber, relativeTime } from "../lib/format";
 import { createLoad, type Load } from "../lib/load";
-import { baseName } from "../lib/paths";
+import { baseName, isImagePath } from "../lib/paths";
 import type { DirEntry, MemoryFile } from "../proto";
 import { fileOf } from "../state/files";
+import { pinnedPictures, showPicture, togglePicture } from "../state/pictures";
 import { content, query, readAll } from "../state/sessions";
 import { panel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
@@ -91,9 +92,25 @@ function Waiting(props: { load: Load<unknown> }): JSX.Element {
 
 function Shared(props: { sessionId: string }): JSX.Element {
   const files = createMemo(() => readAll(props.sessionId, sharedFiles));
+  const pins = createMemo(() => pinnedPictures(props.sessionId));
   const open = (file: SharedFile) => view({ kind: "file", sessionId: props.sessionId, path: file.path });
   return (
-    <Show when={files().length > 0} fallback={<p class="hint">{t.panel.noFiles}</p>}>
+    <Show when={files().length || pins().length} fallback={<p class="hint">{t.panel.noFiles}</p>}>
+      <Show when={pins().length > 0}>
+        <h3 class="panel-title">{t.zoom.pinned}</h3>
+        <ul class="rows">
+          <For each={pins()}>{(picture) => (
+            <li class="pinned-picture">
+              <button type="button" class="row-line" title={picture.path}
+                onClick={() => showPicture(props.sessionId, picture.path, picture.label, pins())}>
+                <FileIcon path={picture.path} />
+                <span class="row-name">{picture.label || baseName(picture.path)}</span>
+              </button>
+              <IconButton icon="pin" on label={t.zoom.unpin} onClick={() => togglePicture(props.sessionId, picture)} />
+            </li>
+          )}</For>
+        </ul>
+      </Show>
       <div class="shared">
         <For each={files().filter((file) => file.image)}>
           {(file) => {
@@ -103,7 +120,8 @@ function Shared(props: { sessionId: string }): JSX.Element {
               return current.status === "ready" ? current.file.url : null;
             };
             return (
-              <button type="button" class="thumb" title={file.path} onClick={() => open(file)}>
+              <button type="button" class="thumb" title={file.path}
+                onClick={() => url() ? showPicture(props.sessionId, file.path, file.label) : open(file)}>
                 <Show when={url()} fallback={<span class="muted">{baseName(file.path)}</span>}>
                   {(source) => <img src={source()} alt={file.label} />}
                 </Show>
@@ -168,6 +186,12 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
   // Git's own store is not something to browse.
   const shown = (entries: DirEntry[]) => entries.filter((entry) => !(entry.dir && entry.name === ".git"));
   const child = (entry: DirEntry) => `${listing.data()?.path ?? props.path}/${entry.name}`;
+  const openFile = (entry: DirEntry) => {
+    const siblings = isImagePath(entry.name) ? listing.data()?.entries
+      .filter((other) => !other.dir && isImagePath(other.name))
+      .map((other) => ({ path: child(other), label: other.name })) : undefined;
+    view({ kind: "file", sessionId: props.sessionId, path: child(entry), siblings });
+  };
   // The file the viewer shows is marked in the tree.
   const showing = (path: string) => {
     const now = viewing();
@@ -220,7 +244,7 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
                         type="button"
                         class={{ "tree-row": true, on: showing(child(entry())) }}
                         style={indent(props.depth)}
-                        onClick={() => view({ kind: "file", sessionId: props.sessionId, path: child(entry()) })}
+                        onClick={() => openFile(entry())}
                       >
                         <span class="tree-gap" />
                         <FileIcon path={entry().name} />
