@@ -52,8 +52,9 @@ async fn serve(mut socket: WebSocket, hub: Arc<Hub>) -> anyhow::Result<()> {
     }
     let token = hello["token"].as_str().unwrap_or("");
     if let Some(reason) = weft_common::refusal(protocol, token, hub.token()) {
-        // Both rejection types serialize the same way.
-        send(&mut socket, &HubToClient::Rejected { reason }).await?;
+        // Both rejection types serialize the same way, but for the
+        // release, which a daemon reads past.
+        send(&mut socket, &hub.rejected(reason)).await?;
         return Ok(());
     }
     if hello.get("machine_id").is_some() {
@@ -76,7 +77,7 @@ async fn pair_device(
         reason = Some("this pairing code was used already or has run out; make a new one".into());
     }
     let answer = match reason {
-        Some(reason) => HubToClient::Rejected { reason },
+        Some(reason) => hub.rejected(reason),
         None => HubToClient::Paired {
             token: hub.token().to_string(),
         },

@@ -134,15 +134,28 @@ pub enum ClientToHub {
     Ping,
 }
 
+/// A release of Weft: `page` is its page on the web and `apk` the Android
+/// app's file there.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Release {
+    pub version: String,
+    pub page: String,
+    pub apk: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
     Welcome {
         version: String,
     },
-    /// Sent instead of `Welcome`; the connection closes after it.
+    /// Sent instead of `Welcome` or `Paired`; the connection closes after
+    /// it. `release` is the newest release the hub knows of, or the one it
+    /// runs: an app the hub is too new for learns of it nowhere else. A hub
+    /// from before 0.1.5 sends none.
     Rejected {
         reason: String,
+        release: Option<Release>,
     },
     /// The answer to `Pair`: the token to say `Hello` with from now on.
     Paired {
@@ -186,14 +199,9 @@ pub enum HubToClient {
         push: String,
     },
     /// The newest release of Weft, sent after the snapshot once the hub
-    /// knows it, and again when a newer one is out. `page` is its page on
-    /// the web and `apk` the Android app's file there. A client holds
+    /// knows it, and again when a newer one is out. A client holds its
     /// `version` against its own, the hub's and the machines'.
-    Release {
-        version: String,
-        page: String,
-        apk: String,
-    },
+    Release(Release),
     /// A session wants a look: its turn ended or failed, or it waits for an
     /// answer, and no device has read it since. Sent to the devices the user
     /// is at, or to all of them when the user is at none. `pushed` says the

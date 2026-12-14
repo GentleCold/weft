@@ -3,7 +3,7 @@
 // speak the same envelope (welcome / rejected / pong), so one link serves both.
 // The pings also say how long the peer takes to answer.
 
-import { PROTOCOL_VERSION } from "../proto";
+import { PROTOCOL_VERSION, type Release } from "../proto";
 import type { Socket } from "./socket";
 import { type Meeting, openTunnel } from "./tunnel";
 
@@ -13,6 +13,8 @@ export type LinkStatus = "connecting" | "online" | "offline" | "rejected";
 export interface LinkNote {
   /** With "rejected": why. */
   reason?: string;
+  /** With "rejected" by a hub: the release it names, when it names one. */
+  release?: Release | null;
   /** With "online": the peer's version. */
   version?: string;
 }
@@ -74,7 +76,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   const receive = (text: string) => {
     heard = Date.now();
-    let message: { type: string; reason?: string; version?: string };
+    let message: { type: string; reason?: string; release?: Release | null; version?: string };
     try {
       message = JSON.parse(text);
     } catch {
@@ -91,7 +93,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
       case "rejected":
         // Retrying cannot help: the token or the version is wrong.
         close();
-        options.onStatus("rejected", { reason: message.reason });
+        options.onStatus("rejected", { reason: message.reason, release: message.release });
         break;
       case "pong":
         if (pinged) options.onDelay?.(Math.round(performance.now() - pinged));
