@@ -14,7 +14,7 @@ mean.
 | Relay | your Cloudflare account | once |
 | Hub (`weft-hub`) | one machine that stays on | once |
 | Daemon (`weftd`) | every machine that runs agents | once per machine |
-| App | your Windows, macOS and Android devices | once per device |
+| App | your Windows, macOS, Android and iOS devices | once per device |
 
 The hub, the daemons and the apps reach each other only through the relay.
 Nothing listens on the network, so there is no port to open and no firewall
@@ -37,6 +37,7 @@ From the [releases](../../../releases):
 | `Weft_…-setup.exe` | app, Windows | not signed: SmartScreen asks once, "More info" → "Run anyway" |
 | `Weft_….dmg` | app, macOS on Apple Silicon | not notarized: after installing, run `xattr -cr /Applications/Weft.app` once |
 | `Weft-…-android-arm64.apk` | app, Android (arm64) | allow the browser or file manager to install apps when it asks |
+| `Weft-…-ios-arm64-unsigned.ipa` | app, iPhone or iPad (arm64) | sign it with your own Apple identity and provisioning profile before installing; not for the simulator |
 | `Weft_….app.tar.gz`, `latest.json` | what an installed app updates itself from | not for installing by hand |
 
 ## 1. The relay
@@ -268,6 +269,9 @@ older, the settings button carries a dot and settings says what to do:
 - **Android app**: Download the package opens the new APK in the browser.
   The system installs it over the old app; the pairing and the settings
   stay.
+- **iOS app**: open the release page, download the unsigned IPA and sign it
+  again with the same identity and app identifier. An unsigned file cannot
+  be installed directly. Installation on a physical device is not yet verified.
 - **Hub and daemon**: on their machine,
 
   ```
