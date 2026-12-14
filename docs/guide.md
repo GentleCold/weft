@@ -4,6 +4,14 @@ What a session can do, how your devices stay in step, and what agents
 can do on a machine. The app's interface is in Chinese; this page names
 its buttons by what they mean.
 
+## Switching hubs
+
+In Settings, under Connection and updates, add another hub with its own
+pairing code. Pick a saved hub to switch. Only one is connected at a time;
+its cache, pending messages and layout stay separate on this device.
+Finish uploads and sync drafts before switching. Unpairing forgets only the
+current hub. A standby taking over the same identity is not another pairing.
+
 ## Organizing a machine
 
 Drag a directory by its handle, or focus the handle and press Up or Down.
@@ -45,6 +53,10 @@ Weft branch. Stop running sessions before deleting them.
   interrupting the agent. **Stop** pauses the queue. **Stop and insert**
   interrupts just the current turn and starts the selected queued message or
   the draft instead. After a failed turn the queue waits for you.
+- **Delivery.** The daemon commits a prompt or queue change before confirming
+  it. A refused message stays on this device to retry, copy or withdraw.
+  A delayed insertion never interrupts a different turn. Retrying it after
+  that turn has ended sends it as an ordinary message.
 - **A machine out of reach.** A message can be sent all the same. It waits
   above the message box, marked as waiting to go out, and goes out by
   itself once the machine answers again; until then it can be withdrawn. It
@@ -100,7 +112,7 @@ Weft branch. Stop running sessions before deleting them.
   works. Once it has moved on they read as one line that counts them, such
   as two commands run and one edit, with the failed ones counted apart; a
   click opens them again.
-- **Sub-agents.** When Claude Code hands work to a sub-agent, the call
+- **Sub-agents.** When a CLI identifies a child and its parent, the call
   that started it says what the sub-agent is at while it runs. Opened, the
   call shows what the sub-agent said and each tool it used, and under them
   its report.

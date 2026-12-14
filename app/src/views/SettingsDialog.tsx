@@ -13,13 +13,16 @@ import {
   backupHub, hub, listModels, newPairing, renameMachine, routeMachine, setProvider, setPush,
   targetOfMachine, testPush, unpair, updateHub,
 } from "../state/hub";
-import { ask, content } from "../state/sessions";
+import { outbox } from "../state/outbox";
+import { hubs } from "../state/pairing";
+import { ask, content, draftsSynced } from "../state/sessions";
 import { newTerminal } from "../state/terminals";
 import { confirm } from "../state/ui";
 import { behind, ownVersion } from "../state/update";
 import { t } from "../strings";
 import { AppUpdate } from "./AppUpdate";
 import { JoinCommand } from "./JoinCommand";
+import { Pair, SavedHubs } from "./Pair";
 import { Select } from "./pick";
 import { Button, CliChip, Dialog, Field, IconButton, QrCode, Segmented } from "./ui";
 
@@ -356,6 +359,7 @@ function MachinesSection(props: { close: () => void }): JSX.Element {
 /** This device's hub: the relay, one more device, the versions and what is
  *  newer than them. */
 function HubSection(): JSX.Element {
+  const [adding, setAdding] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [archive, setArchive] = createSignal("");
   const [problem, setProblem] = createSignal("");
@@ -400,7 +404,9 @@ function HubSection(): JSX.Element {
     setUpdating(false);
   };
   const leave = async () => {
-    if (await confirm(t.settings.unpairConfirm, t.settings.unpair)) unpair();
+    if (!draftsSynced()) return setProblem(t.settings.waitDraft);
+    if (outbox.list.length) return setProblem(t.settings.pendingMessages);
+    if (await confirm(t.settings.unpairConfirm, t.settings.unpair)) await unpair();
   };
   // The code that lets one more device in, shown until it runs out.
   const [invite, setInvite] = createSignal<{ code: string; qr: string[]; seconds: number } | null>(null);
@@ -417,7 +423,14 @@ function HubSection(): JSX.Element {
   };
   return (
     <section class="form section">
-      <h3>{t.settings.hub}</h3>
+      <h3>{hubs[0]?.name ?? t.settings.hub}</h3>
+      <SavedHubs />
+      <div class="form-foot">
+        <Button onClick={() => setAdding(!adding())}>{adding() ? t.common.cancel : t.settings.addHub}</Button>
+        <Button onClick={addDevice}>{t.settings.addDevice}</Button>
+      </div>
+      <Show when={adding()}><Pair embedded /></Show>
+      <Show when={problem()}><p role="alert" class="problem">{problem()}</p></Show>
       <div class="form-foot">
         <code>{bareRelay(hub.pairing?.relay ?? "")}</code>
         <Show when={hub.delay !== null}>
@@ -426,7 +439,6 @@ function HubSection(): JSX.Element {
           </span>
         </Show>
         <span class="grow" />
-        <Button onClick={addDevice}>{t.settings.addDevice}</Button>
         <Button kind="danger" onClick={leave}>
           {t.settings.unpair}
         </Button>
@@ -465,7 +477,6 @@ function HubSection(): JSX.Element {
       <Button disabled={saving() || hub.status !== "online"} onClick={backup}>
         {saving() ? t.settings.backingUp : t.settings.backup}
       </Button>
-      <Show when={problem()}><p role="alert" class="problem">{problem()}</p></Show>
       <Show when={archive()}>
         <p role="status">{t.settings.backupSaved}</p>
         <pre class="command">{archive()}</pre>

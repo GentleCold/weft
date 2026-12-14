@@ -25,10 +25,10 @@ import type {
   Release,
   Session,
 } from "../proto";
-import { loadPairing, savePairing, type Pairing } from "./pairing";
+import { forgetHub, loadPairing, type Pairing } from "./pairing";
 import { dropPending } from "./attachments";
 import { clearFiles } from "./files";
-import { emptyOutbox, outbox } from "./outbox";
+import { outbox } from "./outbox";
 import { atDevice, onPresence } from "./presence";
 import { ask, closeAll, forget, type Target } from "./sessions";
 import { closePane, closeSessionViews, closeViews, looking, setZoomed } from "./ui";
@@ -74,15 +74,6 @@ function blank(pairing: Pairing | null): HubState {
     push: "",
     release: null,
   };
-}
-
-/** Back to knowing nothing about the hub, paired with `pairing`. */
-function reset(pairing: Pairing | null): void {
-  setHub((draft) => {
-    const { provider, ...rest } = blank(pairing);
-    Object.assign(draft, rest);
-    Object.assign(draft.provider, provider);
-  });
 }
 
 const [raw, setHub] = createStore<HubState>(blank(loadPairing()));
@@ -146,14 +137,6 @@ export function orderProjects(machine_id: string, ids: string[]): void {
 let link: Link<ClientToHub> | undefined;
 const requests = createRequests<HubToClient>();
 
-/** Pairs this device with a hub and connects to it. */
-export function pair(pairing: Pairing): void {
-  leave();
-  savePairing(pairing);
-  reset(pairing);
-  connect(pairing);
-}
-
 /** Keeps the release a hub named as it refused this device, so an app that
  *  is too old for the hub can offer it. */
 export function keepRelease(release: Release | null | undefined): void {
@@ -164,22 +147,15 @@ export function keepRelease(release: Release | null | undefined): void {
 }
 
 /** Forgets the hub. */
-export function unpair(): void {
-  leave();
-  savePairing(null);
-  reset(null);
-}
-
-/** Drops the connection to the hub and what the device kept of it. */
-function leave(): void {
+export async function unpair(): Promise<void> {
   disconnect();
   window.clearTimeout(keepTimer);
   for (const session of raw.sessions) dropPending(session.id);
   closeViews();
   setZoomed(null);
   clearFiles();
-  emptyOutbox();
-  void clearCache();
+  await clearCache();
+  forgetHub();
 }
 
 /** Connects to the hub this device was paired with earlier, if any, and

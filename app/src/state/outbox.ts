@@ -7,9 +7,12 @@
 import { createStore } from "solid-js";
 
 import type { Attachment } from "../proto";
+import { profileKey } from "./pairing";
 
 export interface Outgoing {
   key: string;
+  interrupt_turn?: string;
+  failed?: string;
   sessionId: string;
   text: string;
   attachments: Attachment[];
@@ -18,7 +21,7 @@ export interface Outgoing {
   shown: boolean;
 }
 
-const STORAGE_KEY = "weft.outbox";
+const STORAGE_KEY = profileKey("weft.outbox");
 /** A message that has not arrived after this long shows as waiting. */
 const SHOW_AFTER = 700;
 
@@ -38,25 +41,28 @@ export const [outbox, setOutbox] = createStore<{ list: Outgoing[] }>({ list: kep
  *  the store only a moment later. */
 let list: Outgoing[] = kept();
 
-function put(next: Outgoing[]): void {
-  list = next;
-  setOutbox((draft) => {
-    draft.list = next.map((outgoing) => ({ ...outgoing }));
-  });
+function put(next: Outgoing[], required = false): boolean {
   try {
     if (next.length > 0) localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     else localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // Not kept through a restart, then.
+    if (required) return false;
   }
+  list = next;
+  setOutbox((draft) => {
+    draft.list = next.map((outgoing) => ({ ...outgoing }));
+  });
+  return true;
 }
 
 /** Takes a message for a session; `waits` when it is known not to go out
  *  right now. */
-export function hold(sessionId: string, text: string, attachments: Attachment[], waits: boolean): Outgoing {
+export function hold(
+  sessionId: string, text: string, attachments: Attachment[], waits: boolean, interrupt_turn?: string,
+): Outgoing | undefined {
   const key = `p-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  const outgoing: Outgoing = { key, sessionId, text, attachments, shown: waits };
-  put([...list, outgoing]);
+  const outgoing: Outgoing = { key, sessionId, text, attachments, interrupt_turn, shown: waits };
+  if (!put([...list, outgoing], true)) return;
   if (!waits) window.setTimeout(() => show(key), SHOW_AFTER);
   return outgoing;
 }
@@ -67,8 +73,21 @@ function show(key: string): void {
   }
 }
 
-/** Lets go of the message with this key: it arrived, was refused or was
- *  taken back. Returns it, if it was held. */
+export function refused(key: string, failed: string): void {
+  put(list.map((entry) => entry.key === key ? { ...entry, failed, shown: true } : entry));
+}
+
+export function retryOutgoing(key: string): Outgoing | undefined {
+  const old = list.find((entry) => entry.key === key);
+  if (!old?.failed) return;
+  const next = { ...old, failed: undefined, interrupt_turn: undefined };
+  if (put(list.map((entry) => entry === old ? next : entry), true)) return next;
+}
+
+export function messageCopy(entry: Outgoing): string {
+  return [entry.text, ...entry.attachments.map((file) => file.path)].join("\n");
+}
+
 export function release(key: string): Outgoing | undefined {
   const found = list.find((outgoing) => outgoing.key === key);
   if (found) put(list.filter((outgoing) => outgoing !== found));
@@ -78,9 +97,4 @@ export function release(key: string): Outgoing | undefined {
 /** The messages of a session that are on their way, oldest first. */
 export function outgoingOf(sessionId: string): Outgoing[] {
   return list.filter((outgoing) => outgoing.sessionId === sessionId);
-}
-
-/** Lets go of every message: the device leaves its hub. */
-export function emptyOutbox(): void {
-  put([]);
 }

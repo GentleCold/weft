@@ -160,9 +160,9 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
 
   // Follow the session to the machine it lives on.
   const target = createMemo(() => targetOf(id), { equals: (a, b) => a?.machineId === b?.machineId });
-  createEffect(target, (where) => {
+  createEffect(() => ({ where: target(), blocked: props.session.needs_access !== false }), ({ where, blocked }) => {
     if (!where) return;
-    watch(id, where);
+    watch(id, where, blocked);
     return () => unwatch(id);
   });
 

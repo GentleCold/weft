@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { clockTime } from "../lib/format";
-import { release } from "../state/outbox";
+import { messageCopy, release } from "../state/outbox";
 import { hub, missingMessages, purge, restore, trash } from "../state/hub";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
@@ -16,7 +16,7 @@ export function TrashDialog(props: { onClose: () => void }): JSX.Element {
       <Show when={missingMessages().length}><p class="hint">{t.trash.missing}</p></Show>
       <For each={missingMessages()} keyed={(entry) => entry.key}>
         {(entry) => {
-          const text = () => [entry().text, ...entry().attachments.map((file) => file.path)].join("\n");
+          const text = () => messageCopy(entry());
           const remove = async () => {
             const key = entry().key;
             if (await confirm(t.trash.withdraw, t.chat.unqueue)) release(key);

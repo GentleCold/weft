@@ -17,6 +17,17 @@
   background: var(--paper);
   box-shadow: 6px 6px 0 var(--ink);
 }
+.pair-inline .pair-card {
+  width: 100%;
+  padding: 14px;
+  border: 1px solid var(--soft);
+  box-shadow: none;
+}
+.saved-hubs .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .pair-brand {
   display: flex;
   align-items: center;

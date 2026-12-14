@@ -4,6 +4,7 @@
 import { createSignal } from "solid-js";
 
 import type { Bot, Cli, FileDiff, Project, Query, Queued } from "../proto";
+import { profileKey } from "./pairing";
 import { present } from "./presence";
 
 /** A narrow window shows one part at a time. */
@@ -30,8 +31,8 @@ function preference(key: string) {
   }] as const;
 }
 
-export const [stacked, stackPanes] = preference("weft.rows");
-const [bottom, setBottom] = preference("weft.bottom");
+export const [stacked, stackPanes] = preference(profileKey("weft.rows"));
+const [bottom, setBottom] = preference(profileKey("weft.bottom"));
 
 /** The sessions on screen side by side, left to right, and the one the user
  *  is in. A pane without a session waits for one to be picked; there is at
@@ -43,7 +44,7 @@ interface Layout {
   widths: number[];
 }
 
-const PANES_KEY = "weft.panes";
+const PANES_KEY = profileKey("weft.panes");
 
 function keptLayout(): Layout {
   try {
@@ -201,7 +202,7 @@ export function focusPane(sessionId: string | null): void {
   if (at >= 0 && at !== arranged.focus) arrange({ ...arranged, focus: at });
 }
 
-const PANEL_KEY = "weft.panel";
+const PANEL_KEY = profileKey("weft.panel");
 
 export const PANEL_TABS = ["changes", "files", "tree", "git", "extensions", "memory"] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
@@ -295,8 +296,8 @@ export function closeSessionViews(sessionId: string): void {
   for (const entry of open) if ("sessionId" in entry && entry.sessionId === sessionId) closeView(entry);
 }
 
-const DOCK_KEY = "weft.dock";
-const LOWER_KEY = "weft.lower";
+const DOCK_KEY = profileKey("weft.dock");
+const LOWER_KEY = profileKey("weft.lower");
 const [lowerShare, setLowerShare] = createSignal(Number(localStorage.getItem(LOWER_KEY)) || 0.4);
 
 /** The part of the room between the list and the panel the viewer takes. */
@@ -321,7 +322,7 @@ export type Zoomed = { kind: "image"; url: string; label: string } | { kind: "dr
 
 export const [zoomed, setZoomed] = createSignal<Zoomed | null>(null);
 
-const FOLDED_KEY = "weft.folded";
+const FOLDED_KEY = profileKey("weft.folded");
 
 function keptFolded(): string[] {
   try {

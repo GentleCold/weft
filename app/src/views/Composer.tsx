@@ -14,6 +14,7 @@ import {
   interrupt,
   prompt,
   query,
+  resend,
   sendNext,
   editQueued,
   extensionVersion,
@@ -21,7 +22,7 @@ import {
   unqueue,
   withdraw,
 } from "../state/sessions";
-import { outbox } from "../state/outbox";
+import { messageCopy, outbox } from "../state/outbox";
 import { t } from "../strings";
 import { fileOf } from "../state/files";
 import { setDialog, setZoomed, view } from "../state/ui";
@@ -324,9 +325,17 @@ export function Composer(props: {
         <ul class="queue">
           <For each={outgoing()} keyed={(sent) => sent.key}>
             {(sent) => (
-              <li title={t.chat.outgoingHint}>
-                <span class="muted">{t.chat.outgoing}</span>
+              <li title={sent().failed || t.chat.outgoingHint}>
+                <span class={sent().failed ? "problem" : "muted"}>{sent().failed ? t.chat.failed : t.chat.outgoing}</span>
                 <span class="queue-text">{preview(sent())}</span>
+                <Show when={sent().failed}>
+                  <IconButton icon="copy" label={t.item.copy}
+                    onClick={() => navigator.clipboard?.writeText(messageCopy(sent())).catch(() => {})} />
+                  <Show when={!props.session.needs_access}>
+                    <IconButton icon="refresh" label={sent().interrupt_turn ? t.chat.retryNormal : t.attach.retry}
+                      onClick={() => resend(sessionId, sent().key)} />
+                  </Show>
+                </Show>
                 <IconButton icon="close" label={t.chat.unqueue} onClick={() => withdraw(sent().key)} />
               </li>
             )}

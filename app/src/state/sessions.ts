@@ -13,7 +13,7 @@ import { createRequests, type Requests } from "../lib/requests";
 import type { Meeting } from "../lib/tunnel";
 import { t } from "../strings";
 import { orderedFiles } from "./attachments";
-import { hold, outgoingOf, release, type Outgoing } from "./outbox";
+import { hold, outgoingOf, refused, release, retryOutgoing, type Outgoing } from "./outbox";
 import type {
   Attachment,
   ClientToDaemon,
@@ -130,6 +130,7 @@ interface Track {
   pending: Map<number, string>;
   /** The draft typed here that the daemon does not have yet, if any. */
   unsentDraft: string | null;
+  blocked?: boolean;
   draftTimer?: number;
   /** Settles once what the device kept of the session is in the view. */
   restored: Promise<void>;
@@ -181,9 +182,10 @@ function track(sessionId: string): Track {
 }
 
 /** Subscribes to a session. Its view fills in and then follows the daemon. */
-export function watch(sessionId: string, target: Target): void {
+export function watch(sessionId: string, target: Target, blocked: boolean): void {
   const held = track(sessionId);
   held.machineId = target.machineId;
+  held.blocked = blocked;
   if (!daemons.has(target.machineId)) return void daemonAt(target);
   open(sessionId);
   arrived();
@@ -287,8 +289,12 @@ export function prompt(sessionId: string, text: string, attachments: Attachment[
     showError(sessionId, t.chat.stopOffline);
     return false;
   }
-  const entry = hold(sessionId, text, attachments, !online);
-  if (!post(entry, turn) && insert) {
+  const entry = hold(sessionId, text, attachments, !online, turn);
+  if (!entry) {
+    showError(sessionId, t.chat.storageFull);
+    return false;
+  }
+  if (!post(entry) && insert) {
     release(entry.key);
     showError(sessionId, t.chat.stopOffline);
     return false;
@@ -301,7 +307,14 @@ export function withdraw(key: string): void {
   release(key);
 }
 
-function post({ sessionId, key, text, attachments }: Outgoing, interrupt_turn?: string): boolean {
+export function resend(sessionId: string, key: string): void {
+  if (tracks.get(sessionId)?.blocked) return;
+  const entry = retryOutgoing(key);
+  showError(sessionId, entry ? "" : t.chat.storageFull);
+  if (entry) post(entry);
+}
+
+function post({ sessionId, key, text, attachments, interrupt_turn }: Outgoing): boolean {
   return send(sessionId, { type: "prompt", session_id: sessionId, text, attachments, key, interrupt_turn });
 }
 
@@ -455,6 +468,10 @@ function sendDraft(sessionId: string, held: Track): void {
   }
 }
 
+export function draftsSynced(): boolean {
+  return !Array.from(tracks.values()).some((held) => !!held.unsentDraft);
+}
+
 export function resumeDraft(sessionId: string): void {
   const held = tracks.get(sessionId);
   if (held) sendDraft(sessionId, held);
@@ -566,7 +583,9 @@ function receive(message: DaemonToClient): void {
       else showDraft(sessionId, message.draft, message.draft_files);
       setSide(sessionId, message.side);
       // What was sent and is not here did not arrive: it goes again.
-      for (const outgoing of outgoingOf(sessionId)) post(outgoing);
+      if (!held.blocked) {
+        for (const outgoing of outgoingOf(sessionId)) if (!outgoing.failed) post(outgoing);
+      }
       break;
     case "side":
       setSide(sessionId, message.side);
@@ -585,9 +604,7 @@ function receive(message: DaemonToClient): void {
       break;
     case "error": {
       showError(sessionId, message.text);
-      // A message the daemon would not take is back in the box, if the box is free.
-      const refused = message.key ? release(message.key) : undefined;
-      if (refused && !content.views[sessionId]?.draft) showDraft(sessionId, refused.text, refused.attachments);
+      if (message.key) refused(message.key, message.text);
       break;
     }
   }
