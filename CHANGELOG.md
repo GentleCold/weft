@@ -3,6 +3,13 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.4 - 2026-12-14
+
+### Features
+
+- **app**: Avatars as patterns, icons of one weight, times shown on demand
+- **core**: Terminals on a session's machine, model requests through another machine
+
 ## 0.1.3 - 2026-12-13
 
 ### Features
