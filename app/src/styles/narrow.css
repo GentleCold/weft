@@ -51,7 +51,7 @@
     width: 6px;
   }
   /* A message of the user takes the width; when it was sent, and the way
-     back to before it, stand under it. */
+     back to before it, stand under it while they show. */
   .item[data-kind="user"] {
     display: grid;
     grid-template-columns: 1fr auto auto;
@@ -72,6 +72,11 @@
   .item[data-kind="user"] > .item-time {
     grid-area: 2 / 3;
     margin: 2px 0 0;
+  }
+  /* While they do not show they take no room, so no line stays empty. */
+  .item[data-kind="user"] > :is(.item-act, .item-time):not(.on, :focus-visible) {
+    position: absolute;
+    pointer-events: none;
   }
   /* The way down is a button at the edge, clear of the text. */
   .latest {
@@ -165,5 +170,12 @@
     padding: 16px;
     place-items: center;
     background: var(--scrim);
+  }
+}
+/* Under a pointer they show, and stand under the message as well. */
+@media (max-width: 760px) and (hover: hover) {
+  .item[data-kind="user"]:hover > :is(.item-act, .item-time) {
+    position: static;
+    pointer-events: auto;
   }
 }

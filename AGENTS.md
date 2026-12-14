@@ -156,7 +156,10 @@ read far more than it is operated, so the screen stays quiet.
   What the agent asks is one `.ask` card.
 - **Panes hide, they do not close**; only the user closes one.
 - **Code is set in mono** (`<code>` or the class `mono`).
-- **Avatars are faces on a tile** (`views/avatar.tsx`) given by the hub; nobody picks.
+- **Avatars are patterns on a tile** (`views/avatar.tsx`) given by the hub; nobody picks.
+- **Icons are one hand**: lines in a square of 20 (`views/ui.tsx`, file marks in
+  `views/fileicon.tsx`), as heavy at every size, ends and corners square. A
+  folder and a page are one drawing in both.
 - **A focused field shows the caret, not a frame.**
 - **Lists open from `Select` and `Combo`** (`views/pick.tsx`), never a native
   `<select>` or `<datalist>`.

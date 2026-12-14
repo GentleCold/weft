@@ -55,15 +55,14 @@
   height: 16px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linejoin: round;
+  stroke-width: 1.5px;
+  stroke-linecap: square;
 }
 .file-icon.folder {
   color: var(--ink);
 }
 .file-icon.folder > svg {
   fill: var(--yellow);
-  stroke-width: 1.4;
 }
 .file-icon[data-tone="blue"] {
   --tone: oklch(52% 0.15 258);
@@ -215,4 +214,9 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+/* Where a machine's model requests leave: on a line of its own. */
+.machine-route {
+  flex-basis: 100%;
+  font-size: 13px;
 }

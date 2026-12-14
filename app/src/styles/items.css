@@ -55,14 +55,29 @@
 }
 .user-mark {
   margin-left: 8px;
-  background: var(--hl);
+  --tile: var(--hl);
 }
-/* When a message was sent: beside it, in small figures. */
+/* When a message was sent: beside it, in small figures, while the message
+   is pointed at or once a finger has tapped it. */
 .item-time {
   color: var(--muted);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  opacity: 0;
+}
+.item-time.on,
+.speaker.timed > .item-time {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .item[data-kind="user"]:hover > .item-time,
+  .speaker:hover > .item-time,
+  /* All a bot said in a turn stands under one speaker: the one above what
+     is pointed at, with no other speaker between. */
+  .speaker:has(~ :hover:not(.speaker, [data-kind="user"])):not(:has(~ .speaker ~ :hover)) > .item-time {
+    opacity: 1;
+  }
 }
 .item[data-kind="user"] > .item-time {
   align-self: flex-end;

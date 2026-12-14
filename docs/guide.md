@@ -20,7 +20,8 @@ its buttons by what they mean.
   only, on every device, from the next turn on. A long list of models
   narrows as you type.
 - **Times.** Every message of yours carries the time it was sent, and the
-  bot's name the time it began to answer.
+  bot's name the time it began to answer. A time shows while the pointer is
+  over the message or the answer, and on a phone once it is tapped.
 - **Attachments.** The clip in the message box picks pictures and files to
   send along with a message; a copied picture can be pasted, and files can
   be dropped on the session. A file goes to the session's machine as soon as

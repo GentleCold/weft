@@ -12,6 +12,7 @@ import { fold, isFolded, select, selected, setDialog, shown, split } from "../st
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
+import { FolderIcon } from "./fileicon";
 import { JoinCommand } from "./JoinCommand";
 import { removeSession } from "./session";
 import {
@@ -151,7 +152,7 @@ function ProjectGroup(props: { project: Project }): JSX.Element {
           onClick={() => fold(props.project.id)}
         >
           <Icon name="chevron" />
-          <Icon name="folder" />
+          <FolderIcon open={open()} />
           <strong class="project-name">{props.project.name}</strong>
           <span class="muted project-where">{machine()?.name}</span>
           <Show when={!machine()?.online}>

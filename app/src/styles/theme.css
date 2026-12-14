@@ -146,14 +146,20 @@ textarea {
 .grow {
   flex: 1;
 }
+/* A drawing of lines: as heavy at every size it is shown at, its ends and
+   corners square. The marks of files are drawn to the same rule. */
 .icon {
   width: 18px;
   height: 18px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.8px;
   stroke-linecap: square;
   flex: none;
+}
+.icon > path,
+.file-icon path {
+  vector-effect: non-scaling-stroke;
 }
 
 /* ------------------------------------------------------------ buttons */

@@ -17,15 +17,15 @@ const ICONS = {
   down: "M4 8l6 6 6-6",
   chevron: "M7 4l6 6-6 6",
   edit: "M4 16h3l9-9-3-3-9 9zM12 5l3 3",
-  trash: "M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10",
+  trash: "M4 6.5h12M8 3.5h4M6 6.5l.8 10h6.4l.8-10",
   close: "M5 5l10 10M15 5L5 15",
   check: "M4 10.5l4 4 8-9",
   refresh: "M16.5 10a6.5 6.5 0 1 1-2.2-4.9M16.5 3v4h-4",
-  file: "M6 3h6l3 3v11H6zM12 3v3h3",
+  file: "M5.5 3h5.5l4 4v10h-9.5zM11 3v4h4",
   download: "M10 3v10M5.5 8.5L10 13l4.5-4.5M4 16.5h12",
   panel: "M3 4h14v12H3zM12 4v12",
   bolt: "M11 3L5 11h4l-1 6 6-8h-4z",
-  branch: "M6 7v6M14 7v1.5c0 2.5-8 1-8 4.5M4.5 3.5h3v3h-3zM12.5 3.5h3v3h-3zM4.5 13.5h3v3h-3z",
+  branch: "M6 6v8M14 6v2c0 3-8 1.5-8 5M5 3.5h2v2H5zM13 3.5h2v2h-2zM5 14.5h2v2H5z",
   fork: "M10 17v-6M10 11L5 7V3M10 11l5-4V3",
   rewind: "M8 16h4a4 4 0 0 0 0-8H4M7.5 4.5L4 8l3.5 3.5",
   more: "M3.5 9.5h1v1h-1zM9.5 9.5h1v1h-1zM15.5 9.5h1v1h-1z",
@@ -34,7 +34,7 @@ const ICONS = {
   pin: "M7.5 3h5l-.7 5 3.2 3H5l3.2-3zM10 11v6",
   archive: "M3 4h14v4H3zM4.5 8v8h11V8M8 11.5h4",
   search: "M8.5 14a5.5 5.5 0 1 1 0-11 5.5 5.5 0 0 1 0 11zM12.5 12.5L17 17",
-  clip: "M13.5 6.5l-6 6a1.8 1.8 0 0 0 2.5 2.5l6-6a3.3 3.3 0 0 0-4.7-4.7l-6 6a4.8 4.8 0 0 0 6.8 6.8l4.4-4.4",
+  clip: "M9.2 6.2L5.3 10.1A3.5 3.5 0 0 0 10.3 15.1L15.9 9.4A1.75 1.75 0 0 0 13.5 6.9L8.5 11.9",
 } as const;
 
 export type IconName = keyof typeof ICONS;
