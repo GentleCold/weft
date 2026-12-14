@@ -127,6 +127,8 @@ the device may still hold the old outgoing message.
   told. The fork works in the same directory, and in the same worktree if
   the session has one. In the list a fork stands under the session it was
   forked from, one step in, and a fork of a fork one step further.
+  If Claude Code has no exact fork point after import or compaction, send
+  another message and wait for a reply before forking.
 - **Deleting.** The bin on a session's row in the list (under the pointer)
   or Move to recycle bin in the session menu.
 - **Going back.** The arrow beside one of your messages (under the pointer,

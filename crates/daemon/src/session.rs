@@ -508,6 +508,9 @@ impl Session {
     fn copy_to(&mut self, target: String, reply: oneshot::Sender<Result<(), String>>) {
         let refusal = match self.launch() {
             _ if self.in_turn() => Some("the session is in the middle of a turn".to_string()),
+            Ok(launch) if launch.cli == Cli::Claude && self.point().is_none() => {
+                Some("wait for a new Claude reply before forking".to_string())
+            }
             Ok(_) => None,
             Err(problem) => Some(problem),
         };

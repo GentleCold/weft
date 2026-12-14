@@ -181,7 +181,8 @@ export const t = {
     rename: "重命名",
     forkHere: "从这里分叉出一个新会话",
     copyAnswer: "复制这一轮的回答",
-    forkFailed: (reason: string) => `没有分叉成功：${reason}`,
+    forkFailed: (reason: string) => reason === "wait for a new Claude reply before forking"
+      ? "还没有可用的分叉点。请再发一条消息，等 Claude 回复后重试。" : `没有分叉成功：${reason}`,
     rewind: "回溯",
     rewindHere: "回溯到这条消息之前",
     rewindConfirm:
