@@ -1,9 +1,4 @@
-// The message box's editor: plain text that is Markdown, shown the way it
-// will read. The text stays exactly what was typed: nothing is hidden or
-// rewritten, the marks are only set quieter and what they mark is set as
-// what it is (bold, code, a heading, a list with its dots).
-
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, selectAll } from "@codemirror/commands";
 import { deleteMarkupBackward, insertNewlineContinueMarkup, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import { Compartment, EditorState, Prec, type Range, StateEffect, StateField, Transaction } from "@codemirror/state";
@@ -152,7 +147,7 @@ export interface InlineFile {
 class FileWidget extends WidgetType {
   constructor(readonly file: InlineFile) { super(); }
   eq(other: FileWidget): boolean {
-    return this.file.marker === other.file.marker && this.file.status === other.file.status;
+    return this.file.marker === other.file.marker && this.file.status === other.file.status && this.file.image === other.file.image;
   }
   toDOM(view: EditorView): HTMLElement {
     const root = document.createElement("span");
@@ -226,6 +221,7 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
           }),
         ),
         keymap.of([
+          { key: "Ctrl-a", run: selectAll },
           {
             key: "Enter",
             run: insertNewlineContinueMarkup,

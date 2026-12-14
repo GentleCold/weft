@@ -1,9 +1,14 @@
 // Small display helpers.
 
+import { createSignal } from "solid-js";
+
 import { t } from "../strings";
 
+const [clock, setClock] = createSignal(Date.now() / 1000);
+window.setInterval(() => setClock(Date.now() / 1000), 30_000);
+
 /** "刚刚", "5 分钟前", "3 小时前", then the date. `at` is in seconds. */
-export function relativeTime(at: number, now: number = Date.now() / 1000): string {
+export function relativeTime(at: number, now: number = clock()): string {
   const seconds = Math.max(0, now - at);
   if (seconds < 60) return t.time.now;
   if (seconds < 3600) return t.time.minutes(Math.floor(seconds / 60));
@@ -53,4 +58,8 @@ export function compactBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }

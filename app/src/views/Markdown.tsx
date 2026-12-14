@@ -1,10 +1,10 @@
 // Markdown from an agent or from a file on its machine, with what a click
 // inside it does.
 
-import { createMemo } from "solid-js";
+import { createRenderEffect } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { openExternal, proseAction, renderMarkdown, type ImageState } from "../lib/markdown";
+import { blockRenderer, openExternal, proseAction, type ImageState } from "../lib/markdown";
 import { placeOf } from "../lib/paths";
 import { fileOf } from "../state/files";
 import { setZoomed, view } from "../state/ui";
@@ -14,10 +14,29 @@ function imageState(sessionId: string, path: string): ImageState {
   return state.status === "ready" ? { status: "ready", url: state.file.url } : state;
 }
 
+interface Shown {
+  html: string;
+  nodes: ChildNode[];
+}
+
+const scratch = document.createElement("template");
+
+function show(host: HTMLElement, shown: Shown[], blocks: string[]): void {
+  for (let at = 0; at < blocks.length; at++) {
+    if (shown[at]?.html === blocks[at]) continue;
+    let next: ChildNode | null = null;
+    for (let after = at + 1; after < shown.length && !next; after++) next = shown[after].nodes[0] ?? null;
+    for (const node of shown[at]?.nodes ?? []) node.remove();
+    scratch.innerHTML = blocks[at];
+    const nodes = [...scratch.content.childNodes];
+    host.insertBefore(scratch.content, next);
+    shown[at] = { html: blocks[at], nodes };
+  }
+  for (const gone of shown.splice(blocks.length)) for (const node of gone.nodes) node.remove();
+}
+
 export function Markdown(props: { text: string; final: boolean; sessionId: string }): JSX.Element {
-  const html = createMemo(() =>
-    renderMarkdown(props.text, { final: props.final, image: (path) => imageState(props.sessionId, path) }),
-  );
+  const render = blockRenderer();
   const onClick = (event: MouseEvent) => {
     const action = proseAction(event);
     if (action?.kind === "copy") navigator.clipboard?.writeText(action.text).catch(() => {});
@@ -25,5 +44,11 @@ export function Markdown(props: { text: string; final: boolean; sessionId: strin
     else if (action?.kind === "link") openExternal(action.href);
     else if (action?.kind === "image" || action?.kind === "drawing") setZoomed(action);
   };
-  return <div class={{ md: true, streaming: !props.final }} innerHTML={html()} onClick={onClick} />;
+  const host = (<div class={{ md: true, streaming: !props.final }} onClick={onClick} />) as HTMLDivElement;
+  const shown: Shown[] = [];
+  createRenderEffect(
+    () => render(props.text, { final: props.final, image: (path) => imageState(props.sessionId, path) }),
+    (blocks) => show(host, shown, blocks),
+  );
+  return host;
 }

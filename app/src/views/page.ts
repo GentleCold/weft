@@ -136,6 +136,7 @@ export function createPage(sessionId: string): Page {
     }
     setStart(null);
   };
+  let seen = 0;
   const toEnd = () => {
     pinned = true;
     setAway(false);
@@ -145,7 +146,7 @@ export function createPage(sessionId: string): Page {
     list.scrollTop = list.scrollHeight;
   };
   const onScroll = () => {
-    pinned = attached() && fromBottom() < AT_BOTTOM;
+    if (list.scrollHeight === seen) pinned = attached() && fromBottom() < AT_BOTTOM;
     setAway(!pinned);
     if (pinned) trim();
     // Away from the end the page begins where it does, whatever is added.
@@ -193,6 +194,7 @@ export function createPage(sessionId: string): Page {
         trim();
       }
       fill();
+      seen = list.scrollHeight;
     });
     watcher.observe(list);
     watcher.observe(list.firstElementChild!);
