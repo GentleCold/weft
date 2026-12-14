@@ -3,6 +3,63 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.6 - 2026-12-14
+
+### Features
+
+- **update**: Verify signed server archives before installing releases
+- **desktop**: Keep the workbench in the tray when its window closes
+- **spaces**: Run any machine bot in any project and manage session worktrees
+- **agents**: Browse CLI conversations across directories and share user skills
+- **workbench**: Compose inline files, edit queued prompts and inspect context
+- **hub**: Back up machine spaces and restore recycled sessions
+- **viewer**: Explore branches, commit snapshots and symbol references
+- **sessions**: Keep inline drafts and edit queued files across devices
+- **workbench**: Organize directories and jump from notices to sessions
+- **hub**: Replicate one primary to multiple encrypted standbys
+- **app**: Switch between independent hubs without losing pending messages
+- **projects**: Transfer a project or worktree to another machine
+- **app**: Distinguish queued and immediate actions and simplify the workbench
+- **changes**: Show net working changes and keep the history of each turn
+- **context**: Mark context compaction in the conversation
+- **viewer**: Pin pictures and browse them without shadows
+
+### Fixes
+
+- **release**: Validate the version as data before signing packages
+- **updates**: Stage signed programs in exclusive temporary files
+- **workspaces**: Protect ignored files and branches owned by the user
+- **sessions**: Stop a turn reliably and insert a message without losing the queue
+- **hub**: Refuse stale replication credentials before sending a snapshot
+- **workspaces**: Preserve existing Git exclude rules
+- **daemon**: Commit user messages and queue changes before acknowledging them
+- **delivery**: Wait for saved drafts before switching hubs
+- **delivery**: Protect saved drafts and report failed withdrawals
+- **projects**: Respect Git exclusions and preview a transfer before copying
+- **queue**: Keep stopped and withdrawn messages from restarting on a late request
+- **delivery**: Ask before retrying unconfirmed messages from 0.1.5
+- **changes**: Compare files removed from the index with the actual working copy
+- **workspaces**: Preserve detached and switched worktrees on deletion
+- **context**: Retire stale Claude rewind points after compaction
+- **sessions**: Wait for a stable Claude fork point after compaction
+- **git**: Refresh the current branch when returning to the workspace
+- **markdown**: Keep quoted image descriptions intact
+
+### Performance
+
+- **app**: Reuse streamed Markdown blocks and share math assets
+- **viewer**: Load only visible pictures and refresh gallery navigation
+
+### Refactoring
+
+- **agents**: Share question parsing and control replies
+- **workspace**: Replace the Changes tab with a single Git view
+
+### Documentation
+
+- **guide**: Describe machine spaces, session controls and updates
+- **guide**: Explain recovery, code navigation and the 0.1.6 upgrade
+
 ## 0.1.5 - 2026-12-14
 
 ### Features
