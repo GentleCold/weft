@@ -13,7 +13,7 @@ use crate::agent;
 use crate::search::{self, Needle};
 use crate::session::{self, Cmd, Config, Opened, Shared, Status};
 use crate::store::{Meta, Points, Store};
-use crate::terminal::{Terminal, Terminals};
+use crate::terminal::Terminals;
 use crate::uploads::Uploads;
 use crate::workspace;
 use crate::worktree;
@@ -91,7 +91,6 @@ impl Node {
             // A running task sees the change, stops and deletes as well.
             live.remove(id);
             self.shared.store.delete(id);
-            self.terminals.end_session(id);
             if let Some(branch) = &spec.worktree {
                 let others = next
                     .sessions
@@ -184,9 +183,16 @@ impl Node {
                 }
             })
             .collect();
-        // The session goes on with the conversation itself, not a copy.
+        let destination = tokio::fs::canonicalize(&launch.cwd)
+            .await
+            .unwrap_or(launch.cwd);
+        let copy = read.cwd != destination;
         let meta = Meta {
-            cli_session: Some(cli_session.to_string()),
+            cli_session: (!copy).then(|| cli_session.to_owned()),
+            origin: copy.then(|| agent::Origin {
+                session: cli_session.to_owned(),
+                at: read.end.clone(),
+            }),
             mark: read.end,
             title,
             seq: items.len() as u64,
@@ -196,6 +202,21 @@ impl Node {
         self.shared.store.import(target, items, points, meta, done);
         let lost = |_| "the conversation could not be stored".to_string();
         stored.await.map_err(lost)?
+    }
+
+    pub async fn edit_queued(&self, session: &str, id: &str, previous: &str, text: &str) -> Reply {
+        match self
+            .ask(session, |reply| Cmd::EditQueued {
+                id: id.to_owned(),
+                previous: previous.to_owned(),
+                text: text.to_owned(),
+                reply,
+            })
+            .await
+        {
+            Ok(saved) => Reply::QueueEdited { saved },
+            Err(text) => Reply::Failed { text },
+        }
     }
 
     /// Goes back to before one of the user's messages; see `Cmd::Rewind`.
@@ -229,31 +250,30 @@ impl Node {
             }
             Query::Put { name, data } => self.uploads.put(&name, &data).await,
             Query::Search { text } => search::lines(cwd, &text).await,
-            Query::Terminals => Ok(Reply::Terminals {
-                terminals: self.terminals.list(id),
+            Query::ModelDefault => Ok(Reply::ModelDefault {
+                model: agent::default_model(&launch).await,
             }),
         };
         result.unwrap_or_else(|text| Reply::Failed { text })
-    }
-
-    /// The terminal `term_id` of session `id`; see `Terminals::open`.
-    pub async fn terminal(
-        &self,
-        id: &str,
-        term_id: &str,
-        start: Option<(u16, u16)>,
-    ) -> Result<Arc<Terminal>, Option<String>> {
-        // A session this machine does not know has no directory; a terminal
-        // of it that runs is still found.
-        let launch = session::launch(&self.config.borrow(), id);
-        let cwd = launch.map(|launch| launch.cwd).unwrap_or_default();
-        self.terminals.open(term_id, id, &cwd, start).await
     }
 
     /// Answers a question about this machine that is about no session.
     /// Paths are taken from the home directory.
     pub async fn machine(&self, query: MachineQuery) -> Reply {
         let result = match query {
+            MachineQuery::Harness {
+                cli,
+                check,
+                install,
+                automatic,
+            } => crate::harness::manage(&self.data_dir, cli, check, install, automatic)
+                .await
+                .map_err(|error| format!("{error:#}")),
+            MachineQuery::UpdateServer { version } => {
+                weft_common::release::update_running(&version)
+                    .await
+                    .map(|()| Reply::Updating)
+            }
             MachineQuery::ListDir { path } => {
                 let home = dirs::home_dir().unwrap_or_default();
                 workspace::list_dir(&home, &path).await
@@ -268,7 +288,9 @@ impl Node {
                     .map_err(|error| format!("cannot search the sessions: {error}")),
                 None => Err("type two characters or more".to_string()),
             },
-            MachineQuery::CliSessions { bot_id, cwd } => self.cli_sessions(&bot_id, &cwd).await,
+            MachineQuery::CliSessions { bot_id, cwd, text } => {
+                self.cli_sessions(&bot_id, &cwd, text).await
+            }
             MachineQuery::Excerpt { session_id } => self
                 .ask(&session_id, |reply| Cmd::Excerpt { reply })
                 .await
@@ -279,11 +301,11 @@ impl Node {
 
     /// The conversations the CLI of bot `bot_id` keeps for `cwd` that it
     /// did not begin for a session of Weft.
-    async fn cli_sessions(&self, bot_id: &str, cwd: &str) -> Result<Reply, String> {
+    async fn cli_sessions(&self, bot_id: &str, cwd: &str, text: String) -> Result<Reply, String> {
         let launch = session::bot_launch(&self.config.borrow(), bot_id, cwd)?;
         let taken = self.shared.store.taken().await;
         let taken = taken.map_err(|error| format!("cannot read the sessions: {error}"))?;
-        let (sessions, more) = agent::cli_sessions(&launch, taken).await?;
+        let (sessions, more) = agent::cli_sessions(&launch, taken, text).await?;
         Ok(Reply::CliSessions { sessions, more })
     }
 

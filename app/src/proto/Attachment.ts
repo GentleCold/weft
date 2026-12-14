@@ -4,7 +4,7 @@
  * A file the user sent along with a message. The daemon keeps it on the
  * session's machine, for the agent to read.
  */
-export type Attachment = { 
+export type Attachment = { marker: string | null, 
 /**
  * The file's name on the device it came from.
  */

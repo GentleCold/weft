@@ -88,7 +88,13 @@ pub enum Cmd {
     Unqueue {
         id: String,
     },
-    SendNow {
+    EditQueued {
+        id: String,
+        previous: String,
+        text: String,
+        reply: oneshot::Sender<bool>,
+    },
+    SendNext {
         id: String,
     },
     /// The unsent text of the message box, as the device `origin` has it.
@@ -130,6 +136,7 @@ pub struct Opened {
     pub items: Vec<Item>,
     pub state: SessionState,
     pub usage: Usage,
+    pub default_model: Option<String>,
     pub queue: Vec<Queued>,
     pub draft: String,
     pub side: Option<SideNote>,
@@ -162,10 +169,8 @@ struct Session {
     /// Items with streamed text that is not on disk yet.
     dirty: HashSet<usize>,
     flush_at: Option<Instant>,
+    activity: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
     interrupted: bool,
-    /// The queued prompt that starts the next turn whatever way this one
-    /// ends: the user asked to send it now.
-    urgent: Option<String>,
     /// Where the answer to a side question comes back to this task.
     side_answers: mpsc::UnboundedSender<SideAnswer>,
     last_active: Instant,
@@ -202,8 +207,8 @@ pub fn spawn(id: String, shared: Shared) -> mpsc::UnboundedSender<Cmd> {
             agent: None,
             dirty: HashSet::new(),
             flush_at: None,
+            activity: None,
             interrupted: false,
-            urgent: None,
             side_answers,
             last_active: Instant::now(),
         };
@@ -269,6 +274,7 @@ impl Session {
                     items,
                     state: self.state,
                     usage: self.meta.usage,
+                    default_model: self.meta.default_model.clone(),
                     queue: self.meta.queue.clone(),
                     draft: self.meta.draft.clone(),
                     side: self.meta.side.clone(),
@@ -294,10 +300,36 @@ impl Session {
             Cmd::Unqueue { id } => {
                 self.take_queued(&id);
             }
-            Cmd::SendNow { id } => {
+            Cmd::EditQueued {
+                id,
+                previous,
+                text,
+                reply,
+            } => {
+                let target = self.meta.queue.iter_mut().find(|entry| {
+                    entry.id == id
+                        && entry.text == previous
+                        && (!text.trim().is_empty() || !entry.attachments.is_empty())
+                });
+                let saved = target.is_some();
+                if let Some(entry) = target {
+                    entry.text = text;
+                    self.queue_changed();
+                }
+                let _ = reply.send(saved);
+            }
+            Cmd::SendNext { id } => {
                 if self.in_turn() {
-                    self.urgent = Some(id);
-                    self.interrupt();
+                    if let Some(at) = self
+                        .meta
+                        .queue
+                        .iter()
+                        .position(|entry| entry.id == id)
+                        .filter(|at| *at > 0)
+                    {
+                        self.meta.queue[..=at].rotate_right(1);
+                        self.queue_changed();
+                    }
                 } else if let Some(queued) = self.take_queued(&id) {
                     self.start_or_report(queued);
                 }
@@ -412,9 +444,6 @@ impl Session {
     fn copy_to(&mut self, target: String, reply: oneshot::Sender<Result<(), String>>) {
         let refusal = match self.launch() {
             _ if self.in_turn() => Some("the session is in the middle of a turn".to_string()),
-            Ok(launch) if launch.cli == Cli::Agy => {
-                Some("Antigravity cannot copy a conversation".to_string())
-            }
             Ok(_) => None,
             Err(problem) => Some(problem),
         };
@@ -451,6 +480,7 @@ impl Session {
             title: self.meta.title.clone(),
             seq,
             usage: self.meta.usage,
+            default_model: self.meta.default_model.clone(),
             ..Meta::default()
         };
         self.shared.store.copy(&self.id, target, line, meta, reply);
@@ -616,6 +646,9 @@ impl Session {
         attachments: Vec<Attachment>,
         id: Option<String>,
     ) -> Result<(), String> {
+        let activity = weft_common::release::ACTIVITY
+            .try_read()
+            .map_err(|_| "an update is in progress; retry shortly")?;
         // Settings that changed in the middle of the last turn count now.
         self.drop_stale_agent();
         if self.agent.is_none() {
@@ -654,6 +687,7 @@ impl Session {
             self.shared.store.put_point(&self.id, ord, &point);
             self.points.insert(ord, point);
         }
+        self.activity = Some(activity);
         self.interrupted = false;
         self.tell_agent(AgentCmd::Prompt { text, attachments });
         self.set_state(SessionState::Running);
@@ -667,6 +701,17 @@ impl Session {
     fn agent_event(&mut self, event: AgentEvent) {
         self.last_active = Instant::now();
         match event {
+            AgentEvent::Model(model) => {
+                if self
+                    .agent
+                    .as_ref()
+                    .is_some_and(|agent| agent.launch.model.is_none())
+                {
+                    self.meta.default_model = Some(model);
+                    self.save_meta();
+                    self.send_state();
+                }
+            }
             AgentEvent::CliSession(id) => {
                 // A conversation the session did not go on with is one the
                 // CLI began for it.
@@ -749,18 +794,17 @@ impl Session {
 
     fn turn_end(&mut self, error: Option<String>) {
         self.settle();
+        self.activity = None;
         let interrupted = std::mem::take(&mut self.interrupted);
         if interrupted {
             self.notice(NoticeLevel::Info, "interrupted".to_string());
         }
-        let next = match self.urgent.take() {
-            Some(id) => self.take_queued(&id),
-            None if error.is_none() && !interrupted && !self.meta.queue.is_empty() => {
-                let queued = self.meta.queue.remove(0);
-                self.queue_changed();
-                Some(queued)
-            }
-            None => None,
+        let next = if error.is_none() && !interrupted && !self.meta.queue.is_empty() {
+            let queued = self.meta.queue.remove(0);
+            self.queue_changed();
+            Some(queued)
+        } else {
+            None
         };
         let state = match error {
             Some(text) => {
@@ -926,6 +970,7 @@ impl Session {
             session_id: self.id.clone(),
             state: self.state,
             usage: self.meta.usage,
+            default_model: self.meta.default_model.clone(),
         });
     }
 
@@ -944,18 +989,13 @@ impl Session {
     }
 }
 
-/// The launch settings of session `id`: its own directory, its own model,
-/// effort and permission where it has them, the rest from the bot it
-/// belongs to.
 pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
     let spec = config.sessions.get(id).ok_or("unknown session")?;
     let unknown = |_| "this session's bot no longer exists".to_string();
     let bot = bot_launch(config, &spec.bot_id, &spec.cwd).map_err(unknown)?;
     Ok(Launch {
-        model: spec.model.clone().or(bot.model),
-        // A level the CLI does not take is left out.
-        effort: (spec.effort.or(bot.effort)).filter(|effort| bot.cli.efforts().contains(effort)),
-        permission: spec.permission.unwrap_or(bot.permission),
+        model: spec.model.clone(),
+        effort: bot.cli.effort(spec.effort),
         ..bot
     })
 }
@@ -964,21 +1004,24 @@ pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
 /// model or effort of its own.
 pub fn bot_launch(config: &Config, bot_id: &str, cwd: &str) -> Result<Launch, String> {
     let bot = config.bots.get(bot_id).ok_or("unknown bot")?;
-    let mut provider = config.provider.clone();
+    let mut provider = if bot.native_auth {
+        None
+    } else {
+        config.provider.clone()
+    };
     let mut env = bot.env.clone();
     if let (Some(provider), Some(_)) = (&mut provider, &config.via) {
         provider.base_url = config.door.clone();
         via::skip_proxy(&mut env);
     }
     Ok(Launch {
+        generation: agent::GENERATION.load(std::sync::atomic::Ordering::Relaxed),
+        native_auth: bot.native_auth,
         cli: bot.cli,
         cwd: workspace::expand_home(cwd),
         data_dir: config.data_dir.clone(),
-        model: bot.model.clone(),
-        effort: bot
-            .effort
-            .filter(|effort| bot.cli.efforts().contains(effort)),
-        permission: bot.permission,
+        model: None,
+        effort: bot.cli.effort(None),
         provider,
         env,
     })

@@ -15,7 +15,6 @@ use weft_proto::{Cli, DaemonToHub, HubToDaemon, SessionState, PROTOCOL_VERSION};
 
 use crate::node::Node;
 use crate::session::Status;
-use crate::workspace;
 use crate::worktree;
 
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -138,11 +137,11 @@ async fn connection(
                             let _ = answer.send(DaemonToHub::Models { request_id, models });
                         });
                     }
-                    Ok(HubToDaemon::MakeWorktree { request_id, cwd, branch }) => {
+                    Ok(HubToDaemon::MakeWorktree { request_id, cwd, branch, automatic }) => {
                         // A checkout takes a while; the link keeps serving.
                         let answer = answer.clone();
                         tokio::spawn(async move {
-                            let made = worktree::make(&workspace::expand_home(&cwd), &branch).await;
+                            let made = worktree::prepare(&cwd, &branch, automatic).await;
                             let (cwd, error) = match made {
                                 Ok(cwd) => (Some(cwd), None),
                                 Err(error) => (None, Some(error)),

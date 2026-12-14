@@ -6,7 +6,7 @@ import type { ProviderView } from "./ProviderView";
 import type { Release } from "./Release";
 import type { Session } from "./Session";
 
-export type HubToClient = { "type": "welcome", version: string, } | { "type": "rejected", reason: string, release: Release | null, } | { "type": "paired", token: string, } | { "type": "snapshot", machines: Array<Machine>, projects: Array<Project>, bots: Array<Bot>, sessions: Array<Session>, provider: ProviderView, 
+export type HubToClient = { "type": "hub_updating", request_id: string, error: string | null, } | { "type": "welcome", version: string, } | { "type": "rejected", reason: string, release: Release | null, } | { "type": "paired", token: string, } | { "type": "snapshot", machines: Array<Machine>, projects: Array<Project>, bots: Array<Bot>, sessions: Array<Session>, provider: ProviderView, 
 /**
  * The push address; empty when there is none.
  */

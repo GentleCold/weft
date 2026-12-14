@@ -59,6 +59,7 @@ impl Uploads {
         tokio::fs::write(&path, bytes).await.map_err(failed)?;
         Ok(Reply::Stored {
             attachment: Attachment {
+                marker: None,
                 name: name.to_string(),
                 mime: mime.to_string(),
                 size,

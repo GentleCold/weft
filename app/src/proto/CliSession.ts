@@ -4,7 +4,7 @@
  * A conversation a CLI keeps on its machine by itself, begun in a terminal
  * or by another program.
  */
-export type CliSession = { 
+export type CliSession = { cwd: string, 
 /**
  * The CLI's own name for it.
  */

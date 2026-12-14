@@ -1,5 +1,4 @@
-//! Projects and their bots: how they are created, changed and deleted, and
-//! how bots stored before there were projects are given one.
+use std::collections::HashMap;
 
 use serde_json::Value;
 use weft_common::new_id;
@@ -12,7 +11,7 @@ impl Inner {
     /// The machine a bot's sessions run on.
     pub(super) fn machine_of(&self, bot_id: &str) -> Option<String> {
         let bot = self.bots.get(bot_id)?;
-        Some(self.projects.get(&bot.project_id)?.machine_id.clone())
+        Some(bot.machine_id.clone())
     }
 }
 
@@ -23,7 +22,13 @@ pub(super) fn load(store: &Store, inner: &mut Inner) -> anyhow::Result<()> {
     for project in store.load::<Project>(PROJECTS)? {
         inner.projects.insert(project.id.clone(), project);
     }
+    let mut legacy = HashMap::new();
     for mut stored in store.load::<Value>(BOTS)? {
+        if stored.get("project_id").is_none() && stored.get("cwd").is_none() {
+            let bot: Bot = serde_json::from_value(stored)?;
+            inner.bots.insert(bot.id.clone(), bot);
+            continue;
+        }
         if stored.get("project_id").is_none() {
             let field = |name: &str| stored[name].as_str().unwrap_or_default().to_string();
             let (machine_id, cwd) = (field("machine_id"), field("cwd"));
@@ -48,13 +53,50 @@ pub(super) fn load(store: &Store, inner: &mut Inner) -> anyhow::Result<()> {
                 }
             };
             stored["project_id"] = Value::String(project_id);
-            let bot: Bot = serde_json::from_value(stored)?;
-            store.put_now(BOTS, &bot.id, &bot)?;
-            inner.bots.insert(bot.id.clone(), bot);
-            continue;
         }
+        let project_id = stored["project_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let project = inner
+            .projects
+            .get(&project_id)
+            .ok_or_else(|| anyhow::anyhow!("bot has no project"))?;
+        stored["machine_id"] = Value::String(project.machine_id.clone());
+        let model = stored.get_mut("model").map(Value::take).unwrap_or_default();
+        let effort = stored
+            .get_mut("effort")
+            .map(Value::take)
+            .unwrap_or_default();
         let bot: Bot = serde_json::from_value(stored)?;
+        {
+            let model = serde_json::from_value::<Option<String>>(model)?;
+            let effort = serde_json::from_value::<Option<weft_proto::Effort>>(effort)?;
+            legacy.insert(bot.id.clone(), (project_id, model, effort));
+        }
         inner.bots.insert(bot.id.clone(), bot);
+    }
+    for session in inner.sessions.values_mut() {
+        if let Some(bot) = inner.bots.get(&session.bot_id) {
+            let previous = session.effort;
+            let inherited = legacy.get(&bot.id);
+            if let Some((project_id, model, effort)) = inherited {
+                if session.project_id.is_empty() {
+                    session.project_id.clone_from(project_id);
+                }
+                if session.model.is_none() {
+                    session.model.clone_from(model);
+                }
+                session.effort = session.effort.or(*effort);
+            }
+            session.effort = bot.cli.effort(session.effort);
+            if inherited.is_some() || previous != session.effort {
+                store.put_now(SESSIONS, &session.id, session)?;
+            }
+        }
+    }
+    for id in legacy.keys() {
+        store.put_now(BOTS, id, &inner.bots[id])?;
     }
     Ok(())
 }
@@ -70,13 +112,7 @@ fn name_of(cwd: &str) -> String {
 }
 
 impl Hub {
-    /// Creates a project, with copies of the bots of the project
-    /// `bots_from` if one is named, or renames the one `input.id` names.
-    pub(super) fn save_project(
-        &self,
-        input: ProjectInput,
-        bots_from: Option<String>,
-    ) -> Result<(), &'static str> {
+    pub(super) fn save_project(&self, input: ProjectInput) -> Result<(), &'static str> {
         let mut inner = self.inner.lock().unwrap();
         let name = input.name.trim().to_string();
         let project = match input.id.as_ref().map(|id| inner.projects.get(id)) {
@@ -111,47 +147,16 @@ impl Hub {
         self.emit(HubToClient::ProjectChanged {
             project: project.clone(),
         });
-        if input.id.is_some() {
-            return Ok(());
-        }
-        let mut copies: Vec<Bot> = inner
-            .bots
-            .values()
-            .filter(|bot| Some(&bot.project_id) == bots_from.as_ref())
-            .cloned()
-            .collect();
-        copies.sort_by_key(|bot| bot.created_at);
-        for (at, source) in copies.into_iter().enumerate() {
-            let bot = Bot {
-                id: new_id(),
-                project_id: project.id.clone(),
-                avatar: spare_avatar(inner.bots.values()),
-                // Later by a second each, so the copies keep their order.
-                created_at: now() + at as u64,
-                ..source
-            };
-            self.put_bot(&mut inner, bot);
-        }
-        self.push_config(&inner, &project.machine_id);
         Ok(())
     }
 
-    /// Deletes a project with its bots and their sessions.
     pub(super) fn delete_project(&self, id: &str) {
         let mut inner = self.inner.lock().unwrap();
         let Some(project) = inner.projects.remove(id) else {
             return;
         };
         self.store.delete(PROJECTS, id);
-        let bots: Vec<String> = inner
-            .bots
-            .values()
-            .filter(|bot| bot.project_id == id)
-            .map(|bot| bot.id.clone())
-            .collect();
-        for bot_id in bots {
-            self.drop_bot(&mut inner, &bot_id);
-        }
+        self.drop_sessions(&mut inner, |session| session.project_id == id);
         self.push_config(&inner, &project.machine_id);
         self.emit(HubToClient::ProjectDeleted { id: id.to_string() });
     }
@@ -164,24 +169,18 @@ impl Hub {
             Some(found) => found,
             None => None,
         };
-        let project_id = existing
-            .map(|bot| bot.project_id.clone())
-            .unwrap_or(input.project_id);
-        let Some(machine_id) = inner
-            .projects
-            .get(&project_id)
-            .map(|p| p.machine_id.clone())
-        else {
-            return Err("unknown project");
-        };
+        let machine_id = existing
+            .map(|bot| bot.machine_id.clone())
+            .unwrap_or(input.machine_id);
+        if !inner.machines.contains_key(&machine_id) {
+            return Err("unknown machine");
+        }
         let bot = Bot {
             id: existing.map(|bot| bot.id.clone()).unwrap_or_else(new_id),
             name: input.name,
-            project_id,
+            machine_id: machine_id.clone(),
+            native_auth: input.native_auth,
             cli: existing.map(|bot| bot.cli).unwrap_or(input.cli),
-            model: input.model.filter(|model| !model.trim().is_empty()),
-            effort: input.effort,
-            permission: input.permission,
             env: input.env,
             avatar: existing
                 .map(|bot| bot.avatar)
@@ -216,10 +215,15 @@ impl Hub {
             return;
         }
         self.store.delete(BOTS, id);
+        self.drop_sessions(inner, |session| session.bot_id == id);
+        self.emit(HubToClient::BotDeleted { id: id.to_string() });
+    }
+
+    fn drop_sessions(&self, inner: &mut Inner, matches: impl Fn(&weft_proto::Session) -> bool) {
         let gone: Vec<String> = inner
             .sessions
             .values()
-            .filter(|session| session.bot_id == id)
+            .filter(|session| matches(session))
             .map(|session| session.id.clone())
             .collect();
         for session_id in gone {
@@ -228,7 +232,6 @@ impl Hub {
             self.store.delete(SESSIONS, &session_id);
             self.emit(HubToClient::SessionDeleted { id: session_id });
         }
-        self.emit(HubToClient::BotDeleted { id: id.to_string() });
     }
 }
 

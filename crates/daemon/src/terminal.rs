@@ -1,4 +1,4 @@
-//! Terminals: shells in a session's working directory that a client types
+//! Terminals: shells on this machine that a client types
 //! into and reads from. A terminal belongs to the daemon, not to the client
 //! that started it: it runs on while no device shows it, and every device
 //! that follows it sees the same shell.
@@ -48,10 +48,12 @@ pub type Told = (u64, Arc<DaemonToClient>);
 #[derive(Default)]
 pub struct Terminals {
     open: Mutex<HashMap<String, Arc<Terminal>>>,
+    pub changed: tokio::sync::watch::Sender<()>,
 }
 
 pub struct Terminal {
-    session_id: String,
+    _activity: tokio::sync::RwLockReadGuard<'static, ()>,
+    cwd: String,
     at: u64,
     shared: Arc<Shared>,
     /// What was typed, on its way to the thread that writes to the shell.
@@ -92,52 +94,50 @@ pub struct Followed {
 }
 
 impl Terminals {
-    /// The terminal `id` of session `session_id`. With `start`, a new shell
+    /// The terminal `id` on this machine. With `start`, a new shell
     /// in `cwd` when there is none. Fails with why none could be started,
     /// or with nothing when there is no such terminal.
     pub async fn open(
         self: &Arc<Self>,
         id: &str,
-        session_id: &str,
         cwd: &Path,
-        start: Option<(u16, u16)>,
+        start: Option<(u16, u16, Option<weft_proto::Cli>)>,
     ) -> Result<Arc<Terminal>, Option<String>> {
-        // The terminal that runs under the id, where it is this session's.
-        let running = |open: &HashMap<String, Arc<Terminal>>| {
-            let found = open.get(id)?;
-            let same = found.session_id == session_id;
-            Some(same.then(|| found.clone()).ok_or(None))
-        };
         let full = {
             let open = self.open.lock().unwrap();
-            if let Some(found) = running(&open) {
-                return found;
+            if let Some(found) = open.get(id) {
+                return Ok(found.clone());
             }
             open.len() >= MOST
         };
-        let Some((cols, rows)) = start else {
+        let Some((cols, rows, login)) = start else {
             return Err(None);
         };
         if full {
             let most = format!("this machine runs {MOST} terminals already; end one first");
             return Err(Some(most));
         }
-        let (session_id, cwd) = (session_id.to_string(), cwd.to_path_buf());
+        let cwd = cwd.to_path_buf();
         // Starting a process blocks.
-        let started =
-            tokio::task::spawn_blocking(move || Terminal::start(session_id, &cwd, cols, rows));
+        let started = tokio::task::spawn_blocking(move || Terminal::start(&cwd, cols, rows, login));
         let terminal = match started.await {
             Ok(Ok(terminal)) => Arc::new(terminal),
             Ok(Err(err)) => return Err(Some(format!("cannot start a shell: {err:#}"))),
             Err(_) => return Err(Some("cannot start a shell".to_string())),
         };
         let mut open = self.open.lock().unwrap();
-        if let Some(first) = running(&open) {
-            // Another device started it in the same moment.
+        if let Some(first) = open.get(id) {
             terminal.kill();
-            return first;
+            return Ok(first.clone());
+        }
+        if open.len() >= MOST {
+            terminal.kill();
+            return Err(Some(format!(
+                "this machine runs {MOST} terminals already; end one first"
+            )));
         }
         open.insert(id.to_string(), terminal.clone());
+        self.changed.send_replace(());
         // Only now: a shell that ended at once is taken off a list it is on.
         tokio::spawn(pass_on(
             terminal.shared.clone(),
@@ -171,24 +171,14 @@ impl Terminals {
         }
     }
 
-    /// Ends the terminals of a session that was deleted.
-    pub fn end_session(&self, session_id: &str) {
-        for terminal in self.open.lock().unwrap().values() {
-            if terminal.session_id == session_id {
-                terminal.kill();
-            }
-        }
-    }
-
-    /// The terminals of a session, in the order they were started.
-    pub fn list(&self, session_id: &str) -> Vec<weft_proto::Terminal> {
+    pub fn list(&self) -> Vec<weft_proto::Terminal> {
         let open = self.open.lock().unwrap();
         let mut listed: Vec<_> = open
             .iter()
-            .filter(|(_, terminal)| terminal.session_id == session_id)
             .map(|(id, terminal)| weft_proto::Terminal {
                 id: id.clone(),
                 at: terminal.at,
+                cwd: terminal.cwd.clone(),
             })
             .collect();
         listed.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
@@ -199,17 +189,39 @@ impl Terminals {
 impl Terminal {
     /// Starts the user's shell in `cwd` and the threads that serve it.
     /// Blocks.
-    fn start(session_id: String, cwd: &Path, cols: u16, rows: u16) -> anyhow::Result<Self> {
+    fn start(
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        login: Option<weft_proto::Cli>,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             cwd.is_dir(),
-            "the session's directory {} does not exist",
+            "the directory {} does not exist",
             cwd.display()
         );
+        let activity = weft_common::release::ACTIVITY
+            .try_read()
+            .map_err(|_| anyhow::anyhow!("an update is in progress"))?;
         let pair = native_pty_system().openpty(size(cols, rows))?;
         // The shell the user logs in with, started as a login shell, so it
         // is set up as in a terminal of the machine however the daemon was
         // started.
-        let mut command = CommandBuilder::new_default_prog();
+        let mut command = if let Some(cli) = login {
+            use weft_proto::Cli;
+            let mut login = CommandBuilder::new(cli.binary());
+            match cli {
+                Cli::Claude => login.args(["auth", "login", "--claudeai"]),
+                Cli::Codex => login.args(["login", "--device-auth"]),
+                Cli::Agy => login.args(["login", "--no-browser"]),
+            }
+            for key in crate::agent::PROVIDER_KEYS {
+                login.env_remove(key);
+            }
+            login
+        } else {
+            CommandBuilder::new_default_prog()
+        };
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -284,7 +296,8 @@ impl Terminal {
                 waiting.wake.notify_one();
             })?;
         Ok(Self {
-            session_id,
+            _activity: activity,
+            cwd: cwd.to_string_lossy().into_owned(),
             at: now_ms(),
             shared,
             input,
@@ -387,6 +400,7 @@ async fn pass_on(shared: Arc<Shared>, terminals: Arc<Terminals>, id: String) {
         }
         if let Some(code) = kept.ended {
             terminals.open.lock().unwrap().remove(&id);
+            terminals.changed.send_replace(());
             kept.over = true;
             let _ = shared.live.send((end, Arc::new(over(&id, code, None))));
             return;

@@ -17,10 +17,28 @@ const QUICK: Duration = Duration::from_secs(15);
 /// Checking out a large repository takes a while.
 const CHECKOUT: Duration = Duration::from_secs(180);
 
+pub async fn prepare(directory: &str, branch: &str, automatic: bool) -> Result<String, String> {
+    let cwd = crate::workspace::expand_home(directory);
+    if automatic
+        && cwd.is_dir()
+        && line(&cwd, &["rev-parse", "--verify", "HEAD"])
+            .await
+            .is_err()
+        && (!cwd.ancestors().any(|dir| dir.join(".git").exists())
+            || line(&cwd, &["rev-parse", "--is-inside-work-tree"])
+                .await
+                .as_deref()
+                == Ok("true"))
+    {
+        return Ok(directory.to_string());
+    }
+    make(&cwd, branch).await
+}
+
 /// Checks out `branch` in a new worktree of the repository `cwd` is in,
 /// creating the branch from the commit `cwd` is on when it does not exist.
 /// Returns the directory in the worktree that corresponds to `cwd`.
-pub async fn make(cwd: &Path, branch: &str) -> Result<String, String> {
+async fn make(cwd: &Path, branch: &str) -> Result<String, String> {
     if !cwd.is_dir() {
         return Err(format!("directory {} does not exist", cwd.display()));
     }
@@ -59,11 +77,14 @@ pub async fn make(cwd: &Path, branch: &str) -> Result<String, String> {
     };
     git(cwd, add, CHECKOUT).await?;
     // `cwd` may be a directory below the top of its checkout.
-    let inside = if prefix.is_empty() {
-        root
-    } else {
-        root.join(prefix.trim_end_matches('/'))
-    };
+    let inside = root.join(prefix.trim_end_matches('/'));
+    if !inside.is_dir() {
+        let _ = git(cwd, &["worktree", "remove", &at], QUICK).await;
+        if !exists {
+            let _ = git(cwd, &["branch", "-d", branch], QUICK).await;
+        }
+        return Err("the selected directory is not in this commit".to_string());
+    }
     Ok(inside.to_string_lossy().into_owned())
 }
 

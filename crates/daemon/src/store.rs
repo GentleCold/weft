@@ -39,6 +39,7 @@ pub struct Meta {
     /// The session-wide version counter.
     pub seq: u64,
     pub usage: Usage,
+    pub default_model: Option<String>,
     /// Prompts sent while a turn was running, oldest first.
     pub queue: Vec<Queued>,
     /// What is typed in the message box and not sent yet.
@@ -131,6 +132,7 @@ impl Store {
                  cli_session TEXT PRIMARY KEY
              ) WITHOUT ROWID;",
         )?;
+        add_column(&conn, "sessions", "default_model TEXT")?;
         add_column(&conn, "sessions", "usage_cached INTEGER NOT NULL DEFAULT 0")?;
         add_column(&conn, "items", "at INTEGER NOT NULL DEFAULT 0")?;
         add_column(&conn, "items", "parent TEXT")?;
@@ -257,12 +259,13 @@ impl Store {
             let meta = conn
                 .query_row(
                     "SELECT cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
-                            usage_cached
+                            usage_cached, default_model
                      FROM sessions WHERE id = ?1",
                     [&session],
                     |row| {
                         Ok(Meta {
                             cli_session: row.get(0)?,
+                            default_model: row.get(11)?,
                             title: row.get(1)?,
                             seq: row.get::<_, i64>(2)? as u64,
                             usage: Usage {
@@ -544,12 +547,12 @@ fn put_point(
 fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> {
     tx.prepare_cached(
         "INSERT INTO sessions (id, cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
-                               usage_cached)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                               usage_cached, default_model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (id) DO UPDATE SET cli_session = excluded.cli_session,
              title = excluded.title, seq = excluded.seq,
              usage_in = excluded.usage_in, usage_out = excluded.usage_out,
-             usage_cached = excluded.usage_cached,
+             usage_cached = excluded.usage_cached, default_model = excluded.default_model,
              queue = excluded.queue, draft = excluded.draft, side = excluded.side,
              mark = excluded.mark, origin = excluded.origin",
     )?
@@ -565,7 +568,8 @@ fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> 
             serde_json::to_string(&meta.side)?,
             meta.mark,
             serde_json::to_string(&meta.origin)?,
-            meta.usage.cached as i64
+            meta.usage.cached as i64,
+            meta.default_model
     ])?;
     Ok(())
 }

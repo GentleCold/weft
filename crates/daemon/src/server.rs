@@ -96,7 +96,19 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     // terminal it follows.
     let mut open: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut followed: HashMap<String, JoinHandle<()>> = HashMap::new();
-    while let Some(Ok(incoming)) = stream.next().await {
+    let mut shells = server.node.terminals.changed.subscribe();
+    shells.mark_changed();
+    loop {
+        let incoming = tokio::select! {
+            received = stream.next() => match received { Some(Ok(frame)) => frame, _ => break },
+            _ = shells.changed() => {
+                let terminals = server.node.terminals.list();
+                if out.send(Arc::new(DaemonToClient::Terminals { terminals })).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
         let text = match incoming {
             Message::Text(text) => text,
             Message::Close(_) => break,
@@ -177,16 +189,17 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 None
             }
             Ok(ClientToDaemon::TermOpen {
-                session_id,
+                login,
+                cwd,
                 term_id,
                 start,
                 cols,
                 rows,
                 after,
             }) => {
-                let start = start.then_some((cols, rows));
+                let start = start.then_some((cols, rows, login));
                 let (node, id, out) = (node.clone(), term_id.clone(), out.clone());
-                let task = tokio::spawn(follow(node, session_id, id, start, after, out));
+                let task = tokio::spawn(follow(node, cwd, id, start, after, out));
                 if let Some(old) = followed.insert(term_id, task) {
                     old.abort();
                 }
@@ -216,8 +229,18 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             }
             // The queue outlives the session's task, so the task is started
             // when it is not running.
-            Ok(ClientToDaemon::SendNow { session_id, id }) => {
-                node.wake(&session_id, Cmd::SendNow { id });
+            Ok(ClientToDaemon::EditQueued {
+                request_id,
+                session_id,
+                id,
+                previous,
+                text,
+            }) => {
+                let reply = node.edit_queued(&session_id, &id, &previous, &text).await;
+                Some(DaemonToClient::Response { request_id, reply })
+            }
+            Ok(ClientToDaemon::SendNext { session_id, id }) => {
+                node.wake(&session_id, Cmd::SendNext { id });
                 None
             }
             // The rest only matters to a session whose task is running.
@@ -278,6 +301,7 @@ async fn forward(
             items: opened.items,
             state: opened.state,
             usage: opened.usage,
+            default_model: opened.default_model,
             queue: opened.queue,
             draft: opened.draft,
             side: opened.side,
@@ -308,13 +332,17 @@ async fn forward(
 /// `start` gives the size of a new shell to begin when none runs.
 async fn follow(
     node: Arc<Node>,
-    session_id: String,
+    cwd: String,
     term_id: String,
-    start: Option<(u16, u16)>,
+    start: Option<(u16, u16, Option<weft_proto::Cli>)>,
     mut after: u64,
     out: mpsc::Sender<Arc<DaemonToClient>>,
 ) {
-    let terminal = match node.terminal(&session_id, &term_id, start).await {
+    let terminal = match node
+        .terminals
+        .open(&term_id, &crate::workspace::expand_home(&cwd), start)
+        .await
+    {
         Ok(terminal) => terminal,
         Err(error) => {
             let gone = terminal::over(&term_id, None, error);
@@ -375,7 +403,8 @@ fn command(message: ClientToDaemon) -> Option<(String, Cmd)> {
         | Msg::Rewind { .. }
         | Msg::Request { .. }
         | Msg::Ask { .. }
-        | Msg::SendNow { .. }
+        | Msg::EditQueued { .. }
+        | Msg::SendNext { .. }
         | Msg::TermOpen { .. }
         | Msg::TermInput { .. }
         | Msg::TermResize { .. }

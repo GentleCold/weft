@@ -168,6 +168,7 @@ async fn serve_daemon(
         clis,
         version,
         online: true,
+        named: false,
         // The hub keeps what it was told about the machine's way out.
         via: None,
     };

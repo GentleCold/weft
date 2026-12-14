@@ -89,6 +89,8 @@ pub struct Question {
 /// session's machine, for the agent to read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Attachment {
+    #[serde(default)]
+    pub marker: Option<String>,
     /// The file's name on the device it came from.
     pub name: String,
     pub mime: String,

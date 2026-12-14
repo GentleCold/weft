@@ -98,7 +98,6 @@ impl Hub {
             machine.online = false;
             inner.machines.insert(machine.id.clone(), machine);
         }
-        projects::load(&store, &mut inner)?;
         for mut session in store.load::<Session>(SESSIONS)? {
             // No daemon is connected yet, so nothing is running.
             if session.state != SessionState::Error {
@@ -106,6 +105,7 @@ impl Hub {
             }
             inner.sessions.insert(session.id.clone(), session);
         }
+        projects::load(&store, &mut inner)?;
         Ok(Self {
             store,
             token,
@@ -207,6 +207,17 @@ impl Hub {
     pub fn handle_client(self: &Arc<Self>, client: u64, msg: ClientToHub, reply: &Reply) {
         let result = match msg {
             ClientToHub::Hello { .. } | ClientToHub::Pair { .. } => Ok(()),
+            ClientToHub::UpdateHub {
+                request_id,
+                version,
+            } => {
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let error = weft_common::release::update_running(&version).await.err();
+                    let _ = reply.send(HubToClient::HubUpdating { request_id, error });
+                });
+                Ok(())
+            }
             ClientToHub::NewPairing { request_id } => {
                 self.new_pairing(request_id, reply.clone());
                 Ok(())
@@ -215,6 +226,7 @@ impl Hub {
                 self.presence(client, present);
                 Ok(())
             }
+            ClientToHub::RenameMachine { id, name } => self.rename_machine(&id, &name),
             ClientToHub::RouteMachine { id, via } => self.route_machine(&id, via),
             ClientToHub::SetPush { url } => self.set_push(url),
             ClientToHub::TestPush { request_id } => {
@@ -225,9 +237,7 @@ impl Hub {
                 let _ = reply.send(HubToClient::Pong);
                 Ok(())
             }
-            ClientToHub::SaveProject { project, bots_from } => {
-                self.save_project(project, bots_from)
-            }
+            ClientToHub::SaveProject { project } => self.save_project(project),
             ClientToHub::DeleteProject { id } => {
                 self.delete_project(&id);
                 Ok(())
@@ -240,18 +250,14 @@ impl Hub {
             ClientToHub::CreateSession {
                 request_id,
                 bot_id,
+                project_id,
                 worktree,
             } => {
-                self.create_session(request_id, bot_id, worktree, reply);
+                self.create_session(request_id, bot_id, project_id, worktree, reply);
                 Ok(())
             }
-            ClientToHub::TuneSession {
-                id,
-                model,
-                effort,
-                permission,
-            } => {
-                self.tune_session(&id, model, effort, permission);
+            ClientToHub::TuneSession { id, model, effort } => {
+                self.tune_session(&id, model, effort);
                 Ok(())
             }
             ClientToHub::SetSession {
@@ -272,10 +278,11 @@ impl Hub {
             ClientToHub::ImportSession {
                 request_id,
                 bot_id,
+                project_id,
                 cli_session,
                 title,
             } => {
-                self.import_session(request_id, bot_id, cli_session, title, reply);
+                self.import_session(request_id, bot_id, project_id, cli_session, title, reply);
                 Ok(())
             }
             ClientToHub::RenameSession { id, title } => {
@@ -322,6 +329,10 @@ impl Hub {
         // A daemon says what the machine is; where its model requests
         // leave is the hub's to keep.
         let known = inner.machines.get(&machine.id);
+        if let Some(saved) = known.filter(|saved| saved.named) {
+            machine.name.clone_from(&saved.name);
+            machine.named = true;
+        }
         machine.via = known.and_then(|known| known.via.clone());
         inner.next_link += 1;
         let link = inner.next_link;
@@ -357,6 +368,22 @@ impl Hub {
             let machine = machine.clone();
             self.emit(HubToClient::MachineChanged { machine });
         }
+    }
+
+    fn rename_machine(&self, id: &str, name: &str) -> Result<(), &'static str> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+            return Err("use a machine name of 1 to 80 characters");
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let machine = inner.machines.get_mut(id).ok_or("unknown machine")?;
+        machine.name = name.to_string();
+        machine.named = true;
+        self.store.put(MACHINES, id, machine);
+        self.emit(HubToClient::MachineChanged {
+            machine: machine.clone(),
+        });
+        Ok(())
     }
 
     /// Has the model requests of machine `id` leave through `via`, or from
@@ -510,22 +537,23 @@ impl Hub {
         let Some((_, tx)) = inner.daemons.get(machine_id) else {
             return;
         };
-        let here = |bot: &&Bot| {
-            let project = inner.projects.get(&bot.project_id);
-            project.is_some_and(|project| project.machine_id == machine_id)
-        };
+        let here = |bot: &&Bot| bot.machine_id == machine_id;
         let bots: Vec<Bot> = inner.bots.values().filter(here).cloned().collect();
         let sessions = inner
             .sessions
             .values()
-            .filter(|s| bots.iter().any(|b| b.id == s.bot_id))
+            .filter(|s| {
+                inner
+                    .bots
+                    .get(&s.bot_id)
+                    .is_some_and(|bot| bot.machine_id == machine_id)
+            })
             .map(|s| SessionSpec {
                 id: s.id.clone(),
                 bot_id: s.bot_id.clone(),
                 cwd: s.cwd.clone(),
                 model: s.model.clone(),
                 effort: s.effort,
-                permission: s.permission,
                 worktree: s.worktree.clone(),
             })
             .collect();

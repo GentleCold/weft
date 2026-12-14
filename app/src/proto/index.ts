@@ -26,7 +26,6 @@ export type * from "./MemoryScope";
 export type * from "./MessageHit";
 export type * from "./NoticeLevel";
 export type * from "./OptionStyle";
-export type * from "./PermissionMode";
 export type * from "./PermissionOption";
 export type * from "./PlanStep";
 export type * from "./Project";

@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{Attachment, FileDiff, Item, SessionState, Usage};
+use crate::{Attachment, Cli, FileDiff, Item, SessionState, Usage};
 
 /// A prompt sent while a turn was running. It starts the next turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -76,9 +76,7 @@ pub enum Query {
     Search {
         text: String,
     },
-    /// The terminals of the session whose shell is running. Answered with
-    /// `Terminals`.
-    Terminals,
+    ModelDefault,
 }
 
 /// Something a client asks of a machine that is about no session. A path
@@ -87,26 +85,46 @@ pub enum Query {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
+    Harness {
+        cli: Cli,
+        check: bool,
+        install: bool,
+        automatic: Option<bool>,
+    },
+    UpdateServer {
+        version: String,
+    },
     /// Answered with `Reply::Dir`.
-    ListDir { path: String },
+    ListDir {
+        path: String,
+    },
     /// Looks for `text` in what the user and the agents wrote in the
     /// sessions of the machine, whatever its case. Answered with
     /// `Reply::Messages`.
-    Search { text: String },
+    Search {
+        text: String,
+    },
     /// The conversations the CLI of bot `bot_id` keeps on the machine for
     /// the directory `cwd` that are not sessions of Weft, newest first.
     /// Answered with `Reply::CliSessions`.
-    CliSessions { bot_id: String, cwd: String },
+    CliSessions {
+        bot_id: String,
+        cwd: String,
+        text: String,
+    },
     /// What session `session_id` last has to say to its user, for a notice
     /// about it: such text reaches a device from the machine, never by way
     /// of the hub. Answered with `Reply::Excerpt`.
-    Excerpt { session_id: String },
+    Excerpt {
+        session_id: String,
+    },
 }
 
 /// A conversation a CLI keeps on its machine by itself, begun in a terminal
 /// or by another program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct CliSession {
+    pub cwd: String,
     /// The CLI's own name for it.
     pub id: String,
     /// How it begins: the first line of the user's first message.
@@ -116,12 +134,9 @@ pub struct CliSession {
     pub at: u64,
 }
 
-/// A terminal: a shell in a session's working directory, on its machine.
-/// It runs until its shell ends, the user ends it, the session is deleted
-/// or the daemon stops, whether a device shows it or not, and every device
-/// that opens it sees the same shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Terminal {
+    pub cwd: String,
     /// Chosen by the device that started it.
     pub id: String,
     /// When it was started, in milliseconds since the Unix epoch.
@@ -238,6 +253,15 @@ pub struct MemoryFile {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    Harness {
+        installed: String,
+        latest: Option<String>,
+        automatic: bool,
+    },
+    Updating,
+    QueueEdited {
+        saved: bool,
+    },
     File {
         /// The absolute path that was read.
         path: String,
@@ -293,9 +317,8 @@ pub enum Reply {
         lines: Vec<LineHit>,
         more: bool,
     },
-    /// In the order they were started.
-    Terminals {
-        terminals: Vec<Terminal>,
+    ModelDefault {
+        model: Option<String>,
     },
     Failed {
         text: String,
@@ -354,11 +377,16 @@ pub enum ClientToDaemon {
         session_id: String,
         id: String,
     },
-    /// Sends a queued prompt at once: the running turn is interrupted and
-    /// the prompt starts the next one.
-    SendNow {
+    SendNext {
         session_id: String,
         id: String,
+    },
+    EditQueued {
+        request_id: String,
+        session_id: String,
+        id: String,
+        previous: String,
+        text: String,
     },
     /// What is typed in the session's message box and not sent yet. The
     /// daemon keeps it and passes it on, so another device can go on with
@@ -398,14 +426,15 @@ pub enum ClientToDaemon {
         request_id: String,
         query: MachineQuery,
     },
-    /// Follows the terminal `term_id` of session `session_id`: answered
+    /// Follows the terminal `term_id` on this machine: answered
     /// with what it wrote after position `after` (0 for all the daemon
     /// keeps) as `TermOutput`, and with what it writes from then on.
     /// `start` begins a new shell under that id, `cols` wide and `rows`
     /// high, when none runs under it; without `start`, a terminal that is
     /// not there is answered with `TermExit`.
     TermOpen {
-        session_id: String,
+        login: Option<Cli>,
+        cwd: String,
         term_id: String,
         start: bool,
         cols: u16,
@@ -452,6 +481,7 @@ pub enum DaemonToClient {
         items: Vec<Item>,
         state: SessionState,
         usage: Usage,
+        default_model: Option<String>,
         queue: Vec<Queued>,
         draft: String,
         side: Option<SideNote>,
@@ -505,6 +535,7 @@ pub enum DaemonToClient {
         session_id: String,
         state: SessionState,
         usage: Usage,
+        default_model: Option<String>,
     },
     Error {
         session_id: Option<String>,
@@ -514,6 +545,9 @@ pub enum DaemonToClient {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         key: Option<String>,
+    },
+    Terminals {
+        terminals: Vec<Terminal>,
     },
     /// What a terminal wrote, in base64: the bytes from position `offset`
     /// of all it has written. A client that holds the terminal up to

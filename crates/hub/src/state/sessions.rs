@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use weft_common::new_id;
-use weft_proto::{now, Effort, HubToClient, HubToDaemon, PermissionMode, Session, SessionState};
+use weft_proto::{now, Effort, HubToClient, HubToDaemon, Session, SessionState};
 
 use super::{Hub, Inner, Reply};
 use crate::store::SESSIONS;
@@ -113,11 +113,17 @@ impl Hub {
         };
         let made = match done {
             // The bot may have been deleted while the machine worked.
-            Ok(_) if !inner.bots.contains_key(&waiting.session.bot_id) => {
+            Ok(_)
+                if !inner.bots.contains_key(&waiting.session.bot_id)
+                    || !inner.projects.contains_key(&waiting.session.project_id) =>
+            {
                 Err("unknown bot".to_string())
             }
             Ok(cwd) => {
                 if let Some(cwd) = cwd {
+                    if waiting.session.cwd == cwd {
+                        waiting.session.worktree = None;
+                    }
                     waiting.session.cwd = cwd;
                 }
                 Ok(self.add_session(&mut inner, waiting.session))
@@ -135,22 +141,23 @@ impl Hub {
         &self,
         request_id: String,
         bot_id: String,
+        project_id: String,
         worktree: Option<String>,
         reply: &Reply,
     ) {
         let mut inner = self.inner.lock().unwrap();
-        let project = inner
-            .bots
-            .get(&bot_id)
-            .and_then(|bot| inner.projects.get(&bot.project_id));
+        let project = inner.projects.get(&project_id).filter(|project| {
+            inner
+                .bots
+                .get(&bot_id)
+                .is_some_and(|bot| bot.machine_id == project.machine_id)
+        });
         let Some(project) = project else {
             return answer(reply, request_id, Err("unknown bot".to_string()));
         };
         let (machine_id, cwd) = (project.machine_id.clone(), project.cwd.clone());
-        let Some(branch) = worktree.map(|branch| branch.trim().to_string()) else {
-            let id = self.add_session(&mut inner, new_session(bot_id, cwd, None));
-            return answer(reply, request_id, Ok(id));
-        };
+        let automatic = worktree.is_none();
+        let branch = worktree.unwrap_or_else(|| format!("weft/{}", new_id()));
         let Some((_, daemon)) = inner.daemons.get(&machine_id) else {
             let problem = "the machine is offline; it has to be online to make a worktree";
             return answer(reply, request_id, Err(problem.to_string()));
@@ -160,12 +167,13 @@ impl Hub {
             request_id: asked.clone(),
             cwd: cwd.clone(),
             branch: branch.clone(),
+            automatic,
         });
         inner.waiting.insert(
             asked,
             Waiting {
                 machine_id,
-                session: new_session(bot_id, cwd, Some(branch)),
+                session: new_session(bot_id, project_id, cwd, Some(branch)),
                 request_id,
                 reply: reply.clone(),
             },
@@ -196,8 +204,12 @@ impl Hub {
             named: source.named,
             model: source.model,
             effort: source.effort,
-            permission: source.permission,
-            ..new_session(source.bot_id, source.cwd, source.worktree)
+            ..new_session(
+                source.bot_id,
+                source.project_id,
+                source.cwd,
+                source.worktree,
+            )
         };
         let asked = new_id();
         let _ = daemon.send(HubToDaemon::CopySession {
@@ -224,15 +236,18 @@ impl Hub {
         &self,
         request_id: String,
         bot_id: String,
+        project_id: String,
         cli_session: String,
         title: String,
         reply: &Reply,
     ) {
         let mut inner = self.inner.lock().unwrap();
-        let project = inner
-            .bots
-            .get(&bot_id)
-            .and_then(|bot| inner.projects.get(&bot.project_id));
+        let project = inner.projects.get(&project_id).filter(|project| {
+            inner
+                .bots
+                .get(&bot_id)
+                .is_some_and(|bot| bot.machine_id == project.machine_id)
+        });
         let Some(project) = project else {
             return answer(reply, request_id, Err("unknown bot".to_string()));
         };
@@ -244,7 +259,7 @@ impl Hub {
         let title = title.trim().to_string();
         let session = Session {
             title: title.clone(),
-            ..new_session(bot_id.clone(), cwd.clone(), None)
+            ..new_session(bot_id.clone(), project_id, cwd.clone(), None)
         };
         let asked = new_id();
         let _ = daemon.send(HubToDaemon::ImportSession {
@@ -267,7 +282,10 @@ impl Hub {
     }
 
     /// Adds a session and tells its machine and every client.
-    fn add_session(&self, inner: &mut Inner, session: Session) -> String {
+    fn add_session(&self, inner: &mut Inner, mut session: Session) -> String {
+        if let Some(bot) = inner.bots.get(&session.bot_id) {
+            session.effort = bot.cli.effort(session.effort);
+        }
         let id = session.id.clone();
         self.store.put(SESSIONS, &id, &session);
         inner.sessions.insert(id.clone(), session.clone());
@@ -291,20 +309,23 @@ impl Hub {
         self.emit(HubToClient::SessionDeleted { id: id.to_string() });
     }
 
-    /// Sets the model, effort and permission of a session's next turns and
+    /// Sets the model and effort of a session's next turns and
     /// tells its machine.
-    pub(super) fn tune_session(
-        &self,
-        id: &str,
-        model: Option<String>,
-        effort: Option<Effort>,
-        permission: Option<PermissionMode>,
-    ) {
-        let model = model.filter(|model| !model.trim().is_empty());
+    pub(super) fn tune_session(&self, id: &str, model: Option<String>, effort: Option<Effort>) {
+        let model = model
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let effort = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .sessions
+                .get(id)
+                .and_then(|session| inner.bots.get(&session.bot_id))
+                .and_then(|bot| bot.cli.effort(effort))
+        };
         self.update_session(id, |session| {
             session.model = model;
             session.effort = effort;
-            session.permission = permission;
         });
         let inner = self.inner.lock().unwrap();
         let machine_id = inner
@@ -333,9 +354,15 @@ impl Hub {
 }
 
 /// A session that has not had a turn.
-fn new_session(bot_id: String, cwd: String, worktree: Option<String>) -> Session {
+fn new_session(
+    bot_id: String,
+    project_id: String,
+    cwd: String,
+    worktree: Option<String>,
+) -> Session {
     Session {
         id: new_id(),
+        project_id,
         bot_id,
         cwd,
         worktree,
@@ -346,7 +373,6 @@ fn new_session(bot_id: String, cwd: String, worktree: Option<String>) -> Session
         archived: false,
         model: None,
         effort: None,
-        permission: None,
         state: SessionState::Idle,
         unread: false,
         created_at: now(),
