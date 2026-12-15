@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use anyhow::{bail, ensure};
 use curve25519_dalek::montgomery::MontgomeryPoint;
+use ring::hmac;
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use weft_common::relay::{self, hex, Psk};
-use weft_proto::{CloudReply, CloudRequest, DeviceRole, Endpoint};
+use weft_proto::{CloudReply, CloudRequest, DeviceBinding, DeviceRole, Endpoint, HubHandshake};
 
 use crate::Saved;
 
@@ -39,6 +41,13 @@ impl Access {
         }
     }
 
+    pub async fn identify(&self, socket: &mut relay::Control, body: String) -> anyhow::Result<()> {
+        let private = self
+            .private
+            .ok_or_else(|| anyhow::anyhow!("missing device key"))?;
+        sign_first(socket, &private, body).await
+    }
+
     pub fn cloud(&self) -> bool {
         self.private.is_some()
     }
@@ -52,17 +61,7 @@ impl Access {
     ) {
         let Some(secret) = self.private else { return };
         let derive = |key: &str| -> Option<String> {
-            if key.len() != 64 || !key.is_ascii() {
-                return None;
-            }
-            let mut public = [0u8; 32];
-            for (byte, pair) in public.iter_mut().zip(key.as_bytes().as_chunks::<2>().0) {
-                *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-            }
-            let shared = MontgomeryPoint(public).mul_clamped(secret).to_bytes();
-            if shared == [0; 32] {
-                return None;
-            }
+            let shared = shared_key(&secret, key)?;
             Some(hex(&Sha256::digest(format!(
                 "weft peer v1\n{}",
                 hex(&shared)
@@ -128,10 +127,79 @@ impl Grants {
     }
 }
 
-async fn exchange(worker: &str, request: CloudRequest) -> anyhow::Result<CloudReply> {
+fn shared_key(secret: &[u8; 32], key: &str) -> Option<[u8; 32]> {
+    if key.len() != 64 || !key.is_ascii() {
+        return None;
+    }
+    let mut public = [0u8; 32];
+    for (byte, pair) in public.iter_mut().zip(key.as_bytes().as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    let shared = MontgomeryPoint(public).mul_clamped(*secret).to_bytes();
+    (shared != [0; 32]).then_some(shared)
+}
+
+/// Sign the exact JSON bytes once, using a key separate from the Noise
+/// secret. A reconnect starts with a fresh challenge from the Hub.
+async fn sign_first(
+    socket: &mut relay::Control,
+    private: &[u8; 32],
+    body: String,
+) -> anyhow::Result<()> {
+    socket
+        .send(&serde_json::to_string(&HubHandshake::Identify)?)
+        .await?;
+    let (nonce, upgrade_key) = tokio::time::timeout(Duration::from_secs(18), async {
+        loop {
+            if let Some(text) = socket.receive().await? {
+                let HubHandshake::Nonce { nonce, upgrade_key } = serde_json::from_str(&text)?
+                else {
+                    bail!("expected a Hub challenge");
+                };
+                ensure!(
+                    nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid Hub challenge"
+                );
+                return Ok((nonce, upgrade_key));
+            }
+        }
+    })
+    .await??;
+    let seed = Sha256::digest(format!("weft device signing v1\n{}", hex(private)));
+    let key = Ed25519KeyPair::from_seed_unchecked(&seed)
+        .map_err(|_| anyhow::anyhow!("invalid signing key"))?;
+    let signature = key.sign(format!("weft hub proof v1\n{nonce}\n{body}").as_bytes());
+    let signing_key = hex(key.public_key().as_ref());
+    let signature = hex(signature.as_ref());
+    let binding = if let Some(peer) = upgrade_key {
+        let shared =
+            shared_key(private, &peer).ok_or_else(|| anyhow::anyhow!("invalid upgrade key"))?;
+        let relay_hash = hex(&Sha256::digest(relay::access_key(&hex(private))));
+        let input =
+            format!("weft hub upgrade v1\n{nonce}\n{signing_key}\n{signature}\n{relay_hash}");
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &shared);
+        let mac = hex(hmac::sign(&key, input.as_bytes()).as_ref());
+        Some(DeviceBinding { relay_hash, mac })
+    } else {
+        None
+    };
+    let frame = HubHandshake::Signed {
+        signing_key,
+        signature,
+        binding,
+        body,
+    };
+    socket.send(&serde_json::to_string(&frame)?).await
+}
+
+async fn exchange(
+    worker: &str,
+    private: &[u8; 32],
+    request: CloudRequest,
+) -> anyhow::Result<CloudReply> {
     tokio::time::timeout(Duration::from_secs(20), async {
         let mut socket = relay::Control::dial(worker).await?;
-        socket.send(&serde_json::to_string(&request)?).await?;
+        sign_first(&mut socket, private, serde_json::to_string(&request)?).await?;
         loop {
             if let Some(text) = socket.receive().await? {
                 return Ok(serde_json::from_str(&text)?);
@@ -141,30 +209,70 @@ async fn exchange(worker: &str, request: CloudRequest) -> anyhow::Result<CloudRe
     .await?
 }
 
-/// The verification code never appears on the command line or in a log.
+/// The browser sees only the public request ID, never the device secret.
 pub async fn enroll(worker: &str, name: &str, code: String) -> anyhow::Result<Saved> {
     let mut private = [0u8; 32];
     getrandom::fill(&mut private).map_err(|_| anyhow::anyhow!("no device key"))?;
     let public_key = hex(&MontgomeryPoint::mul_base_clamped(private).to_bytes());
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|_| anyhow::anyhow!("no enrollment secret"))?;
+    let verifier = hex(&secret);
     let request = CloudRequest::Enroll {
+        proof: hex(&Sha256::digest(verifier.as_bytes())),
+        relay_hash: hex(&Sha256::digest(relay::access_key(&hex(&private)))),
         code,
         name: name.into(),
         role: DeviceRole::Machine,
         public_key,
     };
-    let CloudReply::Challenge { challenge } = exchange(worker, request).await? else {
-        bail!("check the machine invitation and SMTP settings");
+    let challenge = match exchange(worker, &private, request).await? {
+        CloudReply::Challenge { challenge }
+            if challenge.len() == 32 && challenge.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            challenge
+        }
+        CloudReply::Rejected { reason } => bail!("device invitation refused: {reason}"),
+        _ => bail!("invalid reply; check the Worker version"),
     };
-    eprintln!("Enter the 8-digit code sent to your verification email:");
-    let otp = tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
-        Ok::<_, std::io::Error>(line.trim().to_owned())
-    })
-    .await??;
-    let answer = exchange(worker, CloudRequest::Verify { challenge, otp }).await?;
-    let CloudReply::Enrolled { token, id } = answer else {
-        bail!("email verification failed")
+    let site = worker.replacen("ws", "http", 1);
+    eprintln!("Open {site}/weft/approve#{challenge} and check request ID {challenge}.");
+    let mut until = tokio::time::Instant::now() + Duration::from_secs(300);
+    let mut lost = None;
+    let (token, id) = loop {
+        if tokio::time::Instant::now() >= until {
+            match lost {
+                None => bail!("approval expired; pair again"),
+                Some(error) => {
+                    return Err(anyhow::Error::context(
+                        error,
+                        "Worker unavailable during approval; check the connection and retry",
+                    ))
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let request = CloudRequest::Verify {
+            challenge: challenge.clone(),
+            verifier: verifier.clone(),
+        };
+        match exchange(worker, &private, request).await {
+            Ok(CloudReply::Enrolled { token, id }) => break (token, id),
+            Ok(CloudReply::Challenge { .. }) => lost = None,
+            Ok(CloudReply::Rejected { reason }) => bail!("device approval refused: {reason}"),
+            Ok(_) => bail!("unexpected approval reply; check the Worker version"),
+            Err(err) if err.is::<serde_json::Error>() => {
+                bail!("invalid reply; check the Worker version")
+            }
+            Err(err) => {
+                // If a verification reply was lost, the Worker can return the
+                // same identity for ten minutes. Never extend on each retry.
+                if lost.is_none() {
+                    tracing::warn!("Worker unavailable, retrying the same approval");
+                    until = tokio::time::Instant::now() + Duration::from_secs(600);
+                }
+                lost = Some(err);
+            }
+        }
     };
     ensure!(token.len() == 64 && id.len() == 32, "invalid Worker answer");
     Ok(Saved {

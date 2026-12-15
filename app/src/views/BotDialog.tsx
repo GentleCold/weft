@@ -88,7 +88,6 @@ export function BotDialog(props: { bot: Bot | null; cli?: Cli; machineId: string
   const canSave = () => !busy() && start.clis.length && hub.status === "online" &&
     (auth() === "native" || !!providerId() || start.legacy);
   onSettled(() => {
-    if (!hub.provider.local_profiles) return;
     void profiles(start.machineId, { action: "list" }, "profiles")
       .then((result) => {
         setProviders(result.providers);
@@ -122,7 +121,6 @@ export function BotDialog(props: { bot: Bot | null; cli?: Cli; machineId: string
       const target = hub.pairing;
       const local = parseEnv(env());
       if (envOpen()) {
-        if (!hub.provider.local_profiles && Object.keys(local).length) throw new Error(t.bot.oldHub);
         envId = Object.keys(local).length
           ? (await profiles(start.machineId, { action: "save_env", env: local }, "environment")).id : undefined;
       }
@@ -163,7 +161,7 @@ export function BotDialog(props: { bot: Bot | null; cli?: Cli; machineId: string
         </Field>
         <Show when={auth() === "provider"}>
           <Show when={providers().length || start.legacy}
-            fallback={<p class="muted">{hub.provider.local_profiles ? t.bot.missing : t.bot.oldHub}</p>}>
+            fallback={<p class="muted">{t.bot.missing}</p>}>
             <Select value={providerId()} label={t.bot.provider} disabled={busy()}
               options={[...(start.legacy ? [{ value: "", label: t.bot.legacy }] : []),
                 ...providers().map((one) => ({ value: one.id, label: one.name, note: one.base_url }))]}

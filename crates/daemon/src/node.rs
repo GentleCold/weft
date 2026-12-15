@@ -18,7 +18,7 @@ use crate::uploads::Uploads;
 use crate::workspace;
 use crate::worktree;
 
-/// How long a request for a session the hub has not listed yet may wait.
+/// How long a request may wait for the daemon's view of the Hub to catch up.
 const NEW_SESSION_WAIT: Duration = Duration::from_secs(3);
 
 pub struct Node {
@@ -180,9 +180,15 @@ impl Node {
 
     /// Stores a copy of session `source` under the id `target`; see
     /// `Cmd::Copy`.
-    pub async fn copy(&self, source: &str, target: &str) -> Result<(), String> {
+    pub async fn copy(
+        &self,
+        source: &str,
+        target: &str,
+        through: Option<(u32, u32)>,
+    ) -> Result<(), String> {
         let target = target.to_string();
         self.ask(source, |reply| Cmd::Copy {
+            through,
             target: target.clone(),
             reply,
         })
@@ -279,18 +285,20 @@ impl Node {
     pub async fn edit_queued(
         &self,
         session: &str,
-        previous: &weft_proto::Queued,
-        text: &str,
-        attachments: &[Attachment],
+        previous: weft_proto::Queued,
+        text: String,
+        attachments: Vec<Attachment>,
+        recall: Option<String>,
     ) -> Reply {
-        if let Err(text) = self.uploads.check(attachments).await {
+        if let Err(text) = self.uploads.check(&attachments).await {
             return Reply::Failed { text };
         }
         match self
             .ask(session, |reply| Cmd::EditQueued {
                 previous: previous.clone(),
-                text: text.to_owned(),
-                attachments: attachments.to_vec(),
+                text: text.clone(),
+                attachments: attachments.clone(),
+                recall: recall.clone(),
                 reply,
             })
             .await
@@ -312,7 +320,7 @@ impl Node {
     /// Answers a client's query about a session's machine, from the session's
     /// working directory.
     pub async fn query(&self, id: &str, query: Query) -> Reply {
-        let launch = session::launch(&self.config.borrow(), id);
+        let launch = session::launch(&self.config.borrow(), id, false);
         let launch = match launch {
             Ok(launch) => launch,
             Err(text) => return Reply::Failed { text },
@@ -483,10 +491,13 @@ impl Node {
         id: &str,
         make: impl Fn(oneshot::Sender<T>) -> Cmd,
     ) -> Result<T, String> {
-        self.known(id).await?;
-        for _ in 0..2 {
+        for attempt in 0..2 {
             let (reply, answer) = oneshot::channel();
-            if self.task(id).send(make(reply)).is_ok() {
+            let cmd = make(reply);
+            if attempt == 0 {
+                self.known(id, matches!(cmd, Cmd::Prompt { .. })).await?;
+            }
+            if self.task(id).send(cmd).is_ok() {
                 if let Ok(value) = answer.await {
                     return Ok(value);
                 }
@@ -495,27 +506,21 @@ impl Node {
         Err("the session could not be loaded".to_string())
     }
 
-    /// Checks that the hub listed the session. A client learns of a new
-    /// session from the hub at the same moment this daemon does and may ask
-    /// for it first, so an unknown session gets a moment to arrive.
-    async fn known(&self, id: &str) -> Result<(), String> {
+    /// A client can hear of a creation, restore or access grant first.
+    /// A restricted session can already be opened while prompts wait for the grant.
+    async fn known(&self, id: &str, require_access: bool) -> Result<(), String> {
         let mut config = self.config.subscribe();
-        let listed = config.wait_for(|config| config.sessions.contains_key(id));
-        let found = matches!(
-            tokio::time::timeout(NEW_SESSION_WAIT, listed).await,
-            Ok(Ok(_))
-        );
-        (found && self.available(id))
-            .then_some(())
-            .ok_or_else(|| "unknown session".to_string())
+        let ready = config.wait_for(|config| config.available_session(id, require_access).is_ok());
+        let _ = tokio::time::timeout(NEW_SESSION_WAIT, ready).await;
+        self.config
+            .borrow()
+            .available_session(id, require_access)
+            .map(|_| ())
+            .map_err(String::from)
     }
 
     fn available(&self, id: &str) -> bool {
-        self.config
-            .borrow()
-            .sessions
-            .get(id)
-            .is_some_and(|spec| !spec.recycled)
+        self.config.borrow().available_session(id, false).is_ok()
     }
 
     fn task(&self, id: &str) -> mpsc::UnboundedSender<Cmd> {

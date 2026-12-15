@@ -9,12 +9,12 @@ verified, and how versions and releases work.
 Needs stable Rust and Node 22 or newer.
 
 ```
-cargo build --release              # weft-hub and weftd in target/release
+cargo build --release              # weftd in target/release
 cd app && npm ci
 npm run dev                        # the client in a browser, for development
 npx tauri build                    # the desktop app for this platform
 cd ../relay && npm ci
-npx wrangler dev                   # the relay on this machine, for development
+npm run dev                        # local Worker and relay for development
 ```
 
 The Tauri shell needs the platform's WebView libraries
@@ -25,16 +25,15 @@ repository root skips it.
 
 ```
 crates/proto     wire types and protocol constants; generates app/src/proto
-crates/common    what the two binaries share: startup, the tunnels through
+crates/common    daemon infrastructure for startup, the tunnels through
                  the relay, the listener they end at, releases, database
-crates/hub       weft-hub: its state, store and the server its peers reach
 crates/daemon    weftd: sessions, store, client server, workspace queries,
                  terminals, the way out through another machine, CLI
                  adapters
 app/src          the SolidJS client: lib (no state), state (the stores),
                  views, styles (a file per screen)
 app/src-tauri    the Tauri 2 shell
-relay            the forwarding Worker and optional cloud Hub
+relay            one Worker for the Hub, relay and device approval
 docs             the guide, setup, security, limits and this page;
                  docs/zh-CN holds them in Chinese
 docs/design      the architecture diagram and its source, logo
@@ -46,8 +45,9 @@ The architecture diagram in the README is a capture of
 
 ## Cloud Hub
 
-Use `wrangler.hub.jsonc` for the cloud Hub and `wrangler.jsonc` for the
-standalone relay. The cloud deployment serves the relay paths alongside
+The `cf` CLI and Cloudflare Vite plugin build one Worker from
+`relay/cloudflare.config.ts`. Use `npm run hub -- check my-weft` in
+`relay` to verify the bundle without a login. The cloud deployment serves the relay paths alongside
 a TLS control socket at `/weft/v1`. The Hub owns the encrypted index.
 Device authorization comes from the live Hub connection. Cached lists
 remain readable offline. See [setup](setup.md) for private bindings.

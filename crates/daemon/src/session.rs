@@ -51,6 +51,24 @@ pub struct Config {
     pub data_dir: PathBuf,
 }
 
+impl Config {
+    pub fn available_session(
+        &self,
+        id: &str,
+        require_access: bool,
+    ) -> Result<&SessionSpec, &'static str> {
+        let spec = self
+            .sessions
+            .get(id)
+            .filter(|spec| !spec.recycled)
+            .ok_or("unknown session")?;
+        if require_access && spec.needs_access {
+            return Err("confirm full access before continuing this session");
+        }
+        Ok(spec)
+    }
+}
+
 /// A status report for the hub.
 pub struct Status {
     pub id: String,
@@ -95,6 +113,7 @@ pub enum Cmd {
     },
     EditQueued {
         previous: Queued,
+        recall: Option<String>,
         text: String,
         attachments: Vec<Attachment>,
         reply: oneshot::Sender<bool>,
@@ -120,6 +139,7 @@ pub enum Cmd {
     /// fork. `reply` hears of it once the copy is on disk, or why there is
     /// none: a session is not copied in the middle of a turn.
     Copy {
+        through: Option<(u32, u32)>,
         target: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -328,17 +348,55 @@ impl Session {
             }
             Cmd::EditQueued {
                 previous,
+                recall,
                 text,
                 attachments,
                 reply,
             } => {
                 let mut next = self.meta.clone();
-                let target = next.queue.iter_mut().find(|entry| **entry == previous);
-                let saved = if let Some(entry) =
-                    target.filter(|_| !text.trim().is_empty() || !attachments.is_empty())
-                {
-                    entry.text = text;
-                    entry.attachments = attachments;
+                let Some(at) = next.queue.iter().position(|entry| *entry == previous) else {
+                    let _ = reply.send(false);
+                    return;
+                };
+                let saved = if let Some(base) = recall {
+                    if base != next.draft_origin {
+                        let _ = reply.send(false);
+                        return;
+                    }
+                    // A late reply or lost connection must never leave the
+                    // original runnable, or lose the message between writes.
+                    let mut entry = next.queue.remove(at);
+                    if !next.draft.is_empty() {
+                        next.draft.push('\n');
+                    }
+                    for file in &mut entry.attachments {
+                        let marker = file.marker.as_deref().unwrap_or_default();
+                        if marker.is_empty()
+                            || next.draft.contains(marker)
+                            || !entry.text.contains(marker)
+                        {
+                            let unique = format!("[{}-{}]", file.name, weft_common::new_id());
+                            if marker.is_empty() || !entry.text.contains(marker) {
+                                entry.text.push_str(&unique);
+                            } else {
+                                entry.text = entry.text.replacen(marker, &unique, 1);
+                            }
+                            file.marker = Some(unique);
+                        }
+                    }
+                    next.draft.push_str(&entry.text);
+                    next.draft_files.extend(entry.attachments);
+                    next.draft_origin = weft_common::new_id();
+                    if self.update_queue(next).await {
+                        self.broadcast_draft();
+                        true
+                    } else {
+                        false
+                    }
+                } else if !text.trim().is_empty() || !attachments.is_empty() {
+                    // Older clients still edit in place.
+                    next.queue[at].text = text;
+                    next.queue[at].attachments = attachments;
                     self.update_queue(next).await
                 } else {
                     false
@@ -402,7 +460,11 @@ impl Session {
                     self.side_changed();
                 }
             }
-            Cmd::Copy { target, reply } => self.copy_to(target, reply),
+            Cmd::Copy {
+                target,
+                through,
+                reply,
+            } => self.copy_to(target, through, reply),
             Cmd::Excerpt { reply } => {
                 let _ = reply.send(self.excerpt());
             }
@@ -507,31 +569,85 @@ impl Session {
         });
     }
 
-    /// Stores the fork `target`: this session's items with a line under
-    /// them that says so, its title, and the point its CLI conversation
-    /// has come to, which the fork's first turn starts from.
-    fn copy_to(&mut self, target: String, reply: oneshot::Sender<Result<(), String>>) {
-        let refusal = match self.launch() {
-            _ if self.in_turn() => Some("the session is in the middle of a turn".to_string()),
-            Ok(launch) if launch.cli == Cli::Claude && self.point().is_none() => {
-                Some("wait for a new Claude reply before forking".to_string())
-            }
-            Ok(_) => None,
-            Err(problem) => Some(problem),
-        };
-        if let Some(problem) = refusal {
-            let _ = reply.send(Err(problem));
-            return;
+    /// Resolve the visible prefix and its native checkpoint together. The
+    /// CLI copies the conversation only when the fork gets its first prompt.
+    fn fork_point(&self, through: Option<(u32, u32)>) -> Result<(usize, Option<Origin>), String> {
+        if self.in_turn() {
+            return Err("the session is in the middle of a turn".into());
         }
+        let cli = self.launch()?.cli;
+        if let Some((index, version)) = through {
+            let index = index as usize;
+            if !self.items.get(index).is_some_and(|i| {
+                i.seq == u64::from(version)
+                    && i.parent.is_none()
+                    && matches!(i.body, ItemBody::Agent { done: true, .. })
+            }) {
+                return Err("the reply changed".into());
+            }
+            if let Some(next) = self
+                .items
+                .iter()
+                .skip(index + 1)
+                .find(|i| i.parent.is_none() && matches!(i.body, ItemBody::User { .. }))
+            {
+                // Only the next prompt's saved checkpoint bounds the native
+                // history. Never substitute the latest state for a lost point.
+                if cli == Cli::Agy {
+                    return Err("no historical checkpoint for this agent".into());
+                }
+                let point = self
+                    .points
+                    .get(&next.ord)
+                    .and_then(Option::as_ref)
+                    .filter(|point| point.at.is_some())
+                    .ok_or("no historical checkpoint for this turn")?;
+                return Ok((next.ord as usize, Some(point.clone())));
+            }
+        }
+        // Even the latest reply can be a partial answer closed after a CLI
+        // exit. An unbounded copy could include later turns from the source.
+        let origin = match cli {
+            Cli::Codex if through.is_some() => Some(
+                self.point()
+                    .flatten()
+                    .ok_or("wait for a new Codex reply before forking")?,
+            ),
+            Cli::Claude => self
+                .point()
+                .ok_or("wait for a new Claude reply before forking")?,
+            _ => self.meta.origin.clone().or_else(|| {
+                let session = self.meta.cli_session.clone()?;
+                let at = self.meta.mark.clone();
+                Some(Origin { session, at })
+            }),
+        };
+        Ok((self.items.len(), origin))
+    }
+
+    /// Store the fork with a line under the copied items and its own title.
+    fn copy_to(
+        &mut self,
+        target: String,
+        through: Option<(u32, u32)>,
+        reply: oneshot::Sender<Result<(), String>>,
+    ) {
+        let (end, origin) = match self.fork_point(through) {
+            Ok(point) => point,
+            Err(problem) => {
+                let _ = reply.send(Err(problem));
+                return;
+            }
+        };
         self.flush();
         let seq = self.meta.seq + 1;
         // A fork that is forked before its first turn already ends in it.
-        let marked = self.items.last().is_none_or(
+        let marked = self.items[..end].last().is_none_or(
             |item| matches!(&item.body, ItemBody::Notice { text, .. } if text == "forked"),
         );
         let line = (!marked).then(|| Item {
             id: format!("notice-{seq}"),
-            ord: self.items.len() as u64,
+            ord: end as u64,
             seq,
             at: now_ms(),
             parent: None,
@@ -540,22 +656,21 @@ impl Session {
                 text: "forked".to_string(),
             },
         });
-        // A fork that has not had a turn, or a conversation that went
-        // back: its origin says where it stands.
-        let origin = self.meta.origin.clone().or_else(|| {
-            let session = self.meta.cli_session.clone()?;
-            let at = self.meta.mark.clone();
-            Some(Origin { session, at })
-        });
         let meta = Meta {
             origin,
             title: self.meta.title.clone(),
             seq,
-            usage: self.meta.usage,
+            usage: if end == self.items.len() {
+                self.meta.usage
+            } else {
+                Default::default()
+            },
             default_model: self.meta.default_model.clone(),
             ..Meta::default()
         };
-        self.shared.store.copy(&self.id, target, line, meta, reply);
+        self.shared
+            .store
+            .copy(&self.id, target, end as u64, line, meta, reply);
     }
 
     /// Shows the side question and has the CLI answer it beside this task,
@@ -804,6 +919,9 @@ impl Session {
             next.title = title_from(said);
         }
         let point = self.point();
+        // The previous checkpoint belongs only to this prompt. A crash
+        // before the next mark must not attach it to a later prompt too.
+        next.mark = None;
         next.seq += 1;
         let item = Item {
             id: id.unwrap_or_else(|| format!("user-{}", next.seq)),
@@ -848,15 +966,7 @@ impl Session {
     }
 
     fn launch(&self) -> Result<Launch, String> {
-        let config = self.shared.config.borrow();
-        if config
-            .sessions
-            .get(&self.id)
-            .is_some_and(|spec| spec.needs_access)
-        {
-            return Err("confirm full access before continuing this session".into());
-        }
-        launch(&config, &self.id)
+        launch(&self.shared.config.borrow(), &self.id, true)
     }
 
     async fn agent_event(&mut self, event: AgentEvent) {
@@ -963,7 +1073,23 @@ impl Session {
         self.settle();
         if let Some(&index) = self.last_turn().and_then(|id| self.index.get(id)) {
             let item = &mut self.items[index];
-            if let ItemBody::User { stats, .. } = &mut item.body {
+            if let ItemBody::User { text, stats, .. } = &mut item.body {
+                // Restore the pre-command checkpoint only after a successful
+                // command that finished without advancing native history.
+                if error.is_none()
+                    && self.stop_at.is_none()
+                    && self.meta.mark.is_none()
+                    && self
+                        .agent
+                        .as_ref()
+                        .is_some_and(|agent| agent.launch.can_finish_without_turn(text))
+                {
+                    self.meta.mark = self
+                        .points
+                        .get(&item.ord)
+                        .and_then(Option::as_ref)
+                        .and_then(|point| point.at.clone());
+                }
                 *stats = Some(TurnStats {
                     elapsed_ms: now_ms().saturating_sub(item.at),
                     usage: self.turn_usage.take(),
@@ -1176,12 +1302,8 @@ impl Session {
     }
 }
 
-pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
-    let spec = config
-        .sessions
-        .get(id)
-        .filter(|spec| !spec.recycled)
-        .ok_or("unknown session")?;
+pub fn launch(config: &Config, id: &str, require_access: bool) -> Result<Launch, String> {
+    let spec = config.available_session(id, require_access)?;
     let bot = bot_launch(config, &spec.bot_id, &spec.cwd)?;
     Ok(Launch {
         model: bot.model.or_else(|| spec.model.clone()),

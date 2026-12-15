@@ -38,21 +38,18 @@
   font: 500 12.5px var(--mono);
 }
 
-/* The mark of a file: its kind's letters or drawing, in its kind's colour. */
+/* One stroke weight at every file icon size. */
 .file-icon {
   display: inline-grid;
   place-items: center;
   width: 16px;
   height: 16px;
   color: var(--tone, var(--muted));
-  font: 700 10px/1 var(--mono);
-  letter-spacing: -0.45px;
   flex: none;
   user-select: none;
 }
-.file-icon.letters {
-  background: color-mix(in srgb, currentColor 9%, transparent);
-  border-block: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+.file-icon path {
+  vector-effect: non-scaling-stroke;
 }
 .file-icon > svg {
   width: 16px;

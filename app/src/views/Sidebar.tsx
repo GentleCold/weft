@@ -5,11 +5,11 @@ import { mac, touch } from "../lib/device";
 import { captureDrag } from "../lib/drag";
 import { delayText, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
-import type { Bot, Machine, Project, Session } from "../proto";
+import type { Machine, Project, Session } from "../proto";
 import { canAddBot, hub, orderProjects, setSession, targetOf, targetOfMachine, trash } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import { newTerminal, resumeTerminal } from "../state/terminals";
-import { fold, isFolded, select, selected, setDialog, shown, split } from "../state/ui";
+import { toggleSidebar, fold, isFolded, select, selected, setDialog, shown, split } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
@@ -18,7 +18,6 @@ import { JoinCommand } from "./JoinCommand";
 import { removeSession } from "./session";
 import {
   Button,
-  CliChip,
   Icon,
   type IconName,
   IconButton,
@@ -68,6 +67,7 @@ export function Sidebar(): JSX.Element {
   return (
     <aside class="side">
       <header class="side-head">
+        <span class="not-narrow"><IconButton icon="sidebar" label={t.side.hide} onClick={toggleSidebar} /></span>
         <Weave />
         <strong>Weft</strong>
         {/* The link to the hub: how long it takes to answer, since what feels
@@ -148,6 +148,7 @@ function MachineGroup(props: { machine: Machine }): JSX.Element {
       .sort((left, right) => right.updated_at - left.updated_at || left.id.localeCompare(right.id));
   });
   const open = () => !isFolded(id());
+  const [agents, setAgents] = createSignal(false);
   const [list, setList] = createSignal(false);
   const running = () => content.terminals[id()];
   const toggle = () => {
@@ -198,15 +199,14 @@ function MachineGroup(props: { machine: Machine }): JSX.Element {
       </Show>
       <Show when={open()}>
         <div class="space-tools">
-          <Show when={canAddBot(id())} fallback={<span class="muted">{t.join.dedicated}</span>}>
-            <button type="button" onClick={() => setDialog({ kind: "bot", bot: null, machineId: id() })}>
-              <Icon name="plus" />{t.side.newBot}
-            </button>
-          </Show>
+          <button type="button" aria-expanded={agents() ? "true" : "false"} onClick={() => setAgents(!agents())}>
+            <Icon name="shuttle" />{t.side.agents} · {bots().length}
+          </button>
           <button type="button" onClick={() => setDialog({ kind: "project", project: null, machineId: id() })}>
             <Icon name="folder" />{t.side.newProject}
           </button>
         </div>
+        <Show when={agents()}>
         <For each={harnesses()}>{(cli) => {
           const key = () => `harness:${id()}:${cli}`;
           const members = createMemo(() => bots().filter((bot) => bot.cli === cli));
@@ -240,6 +240,7 @@ function MachineGroup(props: { machine: Machine }): JSX.Element {
             </section>
           );
         }}</For>
+        </Show>
         <Show when={pinned().length > 0}>
           <section class="space-pinned" aria-label={t.side.pinned}>
             <strong><Icon name="pin" />{t.side.pinned}</strong>
@@ -317,10 +318,10 @@ function ProjectGrip(props: { project: Project; siblings: Project[] }): JSX.Elem
 function ProjectGroup(props: { project: Project; siblings: Project[] }): JSX.Element {
   const sessions = createMemo(() => hub.sessions.filter((session) =>
     session.project_id === props.project.id && !session.pinned));
-  const bots = createMemo(() => {
-    const used = new Set(sessions().map((session) => session.bot_id));
-    return hub.bots.filter((bot) => used.has(bot.id));
-  });
+  const active = createMemo(() => lineage(sessions().filter((entry) => !entry.archived)));
+  const archived = createMemo(() => sessions().filter((entry) => entry.archived)
+    .sort((a, b) => b.updated_at - a.updated_at));
+  const [shelf, setShelf] = createSignal(false);
   const open = () => !isFolded(props.project.id);
   const unread = () => sessions().some((session) => session.unread);
   const start = () => {
@@ -350,54 +351,11 @@ function ProjectGroup(props: { project: Project; siblings: Project[] }): JSX.Ele
         <IconButton icon="plus" label={t.side.newSession} onClick={start} />
       </header>
       <Show when={open()}>
-        <For each={bots()} fallback={<button class="project-start" type="button" onClick={start}>
-          <Icon name="plus" />{t.side.newSession}
-        </button>}>
-          {(bot) => <BotGroup bot={bot} project={props.project} sessions={sessions()} />}
+        <For each={active().order} fallback={<Show when={!archived().length}>
+          <button class="project-start" type="button" onClick={start}><Icon name="plus" />{t.side.newSession}</button>
+        </Show>}>
+          {(session) => <SessionRow session={session} depth={active().depths.get(session.id) ?? 0} />}
         </For>
-      </Show>
-    </section>
-  );
-}
-
-function BotGroup(props: { bot: Bot; project: Project; sessions: Session[] }): JSX.Element {
-  const mine = createMemo(() => props.sessions.filter((entry) => entry.bot_id === props.bot.id));
-  const sessions = createMemo(() => lineage(mine().filter((entry) => !entry.archived)));
-  const archived = createMemo(() =>
-    mine()
-      .filter((entry) => entry.archived)
-      .sort((a, b) => b.updated_at - a.updated_at),
-  );
-  const group = () => `${props.project.id}:${props.bot.id}`;
-  const open = () => !isFolded(group());
-  const [shelf, setShelf] = createSignal(false);
-  const start = () => setDialog({ kind: "session", bot: props.bot, project: props.project });
-  return (
-    <section class="bot">
-      <header class="bot-head">
-        <button type="button" class={{ "project-fold": true, open: open() }} onClick={() => fold(group())}
-          aria-expanded={open() ? "true" : "false"}>
-          <Icon name="chevron" />
-          <Avatar index={props.bot.avatar} size={24} />
-          <strong class="bot-name">{props.bot.name}</strong>
-          <CliChip cli={props.bot.cli} />
-          <Show when={!open() && mine().some((session) => session.unread)}><span class="state-mark unread" /></Show>
-        </button>
-          <IconButton icon="history" label={t.local.open}
-            onClick={() => setDialog({ kind: "local", bot: props.bot, project: props.project })} />
-        <IconButton icon="plus" label={t.side.newSession} onClick={start} />
-      </header>
-      <Show when={open()}>
-      <For
-        each={sessions().order}
-        fallback={
-          <Show when={archived().length === 0}>
-            <p class="muted bot-empty">{t.side.noSessions}</p>
-          </Show>
-        }
-      >
-        {(session) => <SessionRow session={session} depth={sessions().depths.get(session.id) ?? 0} />}
-      </For>
       <Show when={archived().length > 0}>
         <button
           type="button"
@@ -486,9 +444,10 @@ function SessionRow(props: { session: Session; depth: number }): JSX.Element {
         <StateMark state={props.session.state} unread={props.session.unread} />
         <span class="row-title">
           {props.session.title || t.side.untitled}
-          <Show when={props.session.pinned}>
-            <small>{byId(hub.projects, props.session.project_id)?.name} · {byId(hub.bots, props.session.bot_id)?.name}</small>
-          </Show>
+          <small>
+            <Show when={props.session.pinned}>{byId(hub.projects, props.session.project_id)?.name} · </Show>
+            {byId(hub.bots, props.session.bot_id)?.name}
+          </small>
         </span>
         {/* A fork whose source is gone has nothing to hang from: a mark says what it is. */}
         <Show when={props.depth === 0 && props.session.forked_from}>

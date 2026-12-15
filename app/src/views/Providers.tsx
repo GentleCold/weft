@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { reasonOf } from "../lib/format";
@@ -21,8 +21,8 @@ function explain(error: unknown): string {
   return message;
 }
 
-export function ProviderSection(): JSX.Element {
-  const [machine, setMachine] = createSignal(untrack(() => hub.machines.find((one) => one.online)?.id ?? ""));
+export function ProviderSection(props: { machine: string }): JSX.Element {
+  const machine = () => props.machine;
   const [items, setItems] = createSignal<ProviderInfo[]>([]);
   const [id, setId] = createSignal("");
   const [name, setName] = createSignal("");
@@ -69,7 +69,7 @@ export function ProviderSection(): JSX.Element {
     choose();
     setItems([]);
     setBusy(false);
-    if (connected && hub.provider.local_profiles) void run({ action: "list" });
+    if (connected) void run({ action: "list" });
   });
   const remove = async () => {
     const item = current();
@@ -87,12 +87,9 @@ export function ProviderSection(): JSX.Element {
   return (
     <form class="form section" onSubmit={save}>
       <h3>{labels.provider}</h3>
-      <Select value={machine()} disabled={busy()} label={t.harnessConfig.machine}
-        options={hub.machines.map((one) => ({ value: one.id, label: one.name, note: one.online ? "" : t.side.offline }))}
-        onChange={setMachine} />
       <p class="muted">{labels.providerHint}</p>
-      <Show when={online() && hub.provider.local_profiles}
-        fallback={<p class="problem">{online() ? t.bot.oldHub : t.link.machineOffline}</p>}>
+      <Show when={online()}
+        fallback={<p class="problem">{t.link.machineOffline}</p>}>
         <Select label={labels.provider} value={id()} disabled={busy()}
           options={[...items().map((one) => ({ value: one.id, label: one.name, note: one.base_url })),
             { value: "", label: labels.newProvider, icon: "plus" as const }]}

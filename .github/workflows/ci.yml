@@ -14,7 +14,7 @@ env:
 
 jobs:
   server:
-    name: Hub and daemon
+    name: Daemon
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -58,7 +58,7 @@ jobs:
       - run: cargo clippy -p weft-app -- -D warnings
 
   relay:
-    name: Relay
+    name: Worker Hub and relay
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -70,4 +70,6 @@ jobs:
       - run: npm ci
         working-directory: relay
       - run: npm run typecheck
+        working-directory: relay
+      - run: npm run hub -- check my-weft
         working-directory: relay

@@ -20,6 +20,8 @@ export interface Meeting {
   node: string;
   /** What both ends hold: the hub's token, or the secret of a pairing code. */
   secret: string;
+  /** Derived from this device credential, independent of the Noise key. */
+  relayKey?: string;
 }
 
 export const HUB_NODE = "hub";
@@ -60,10 +62,13 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
     let locks: { send: Lock; receive: Lock } | undefined;
     let said = false;
     let late = false;
+    let failed = false;
     // The pieces so far of a text frame that is still arriving.
     let pieces: Uint8Array[] = [];
     let held = 0;
     const fail = () => {
+      if (failed) return;
+      failed = true;
       window.clearTimeout(timer);
       socket?.close();
       if (locks) events.onClose();
@@ -126,6 +131,9 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
         }
       },
       onClose: fail,
-    }).then((opened) => (socket = opened), fail);
+    }, meeting.relayKey).then((opened) => {
+      if (failed) opened.close();
+      else socket = opened;
+    }, fail);
   });
 }

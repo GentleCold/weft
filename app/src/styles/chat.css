@@ -229,28 +229,7 @@
   color: var(--muted);
   font-size: 12.5px;
 }
-.foot-act {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 2px solid transparent;
-  background: none;
-  color: var(--muted);
-  flex: none;
-}
-.foot-act > .icon {
-  width: 15px;
-  height: 15px;
-}
-@media (hover: hover) {
-  .foot-act:hover {
-    border-color: var(--ink);
-    background: var(--hl-soft);
-    color: var(--ink);
-  }
-}
+.reply-actions time { font-variant-numeric: tabular-nums; margin-inline-start: 6px; }
 /* What the turn cost: a few figures, on a second line where one is too
    short for them. */
 .foot-facts {
@@ -267,10 +246,6 @@
 }
 .reply-actions .icon-btn { width: 28px; height: 28px; }
 .reply-actions .icon { width: 15px; height: 15px; }
-@media (hover: hover) and (pointer: fine) {
-  .reply-actions:not(:hover, :focus-within, :has(.manual-copy)) { opacity: 0; }
-  .item[data-kind="agent"]:hover + .reply-actions { opacity: 1; }
-}
 .latest {
   position: absolute;
   bottom: 12px;
@@ -366,10 +341,7 @@
 .queue-status { color: var(--link); font-size: 12px; font-weight: 600; }
 .queue .queued { counter-increment: queue; }
 .queue .editing { background: var(--hl-soft); }
-.queue-editor .problem { padding: 4px 12px; font-size: 13px; }
-.queue-editor small { color: var(--muted); font-size: 12px; }
-.queue-editor .btn { padding-inline: 10px; }
-.composer-box[hidden] { display: none; }
+
 .queue:has(.queued ~ .queued) .queue-status::after { content: " " counter(queue); font-family: var(--mono); }
 .queue-warning { flex: 0 0 100%; padding: 0 6px 6px 0; }
 .queue li + li {
@@ -699,3 +671,16 @@
   .composer-text .cm-cursorLayer { animation: none !important; }
 }
 .sent-source > :only-child:not(.cm-fence):not(.cm-h) { display: inline; }
+
+/* Give the Windows I-beam a dark core and a light outline on any surface. */
+@media (pointer: fine) {
+  .composer-text :is(.cm-content, .cm-line, .cm-scroller) {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='24'%3E%3Cpath d='M6 4h8m-4 0v16m-4 0h8' stroke='white' stroke-width='4'/%3E%3Cpath d='M6 4h8m-4 0v16m-4 0h8' stroke='%2316252a' stroke-width='2'/%3E%3C/svg%3E") 10 12, text;
+  }
+}
+.composer-text:is([data-vim="normal"], [data-vim="visual"]) + .composer-bar::before {
+  content: "VIM";
+  font: 600 11px var(--mono);
+  background: var(--sky);
+  padding: 3px 5px;
+}

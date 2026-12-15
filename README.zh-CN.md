@@ -56,7 +56,7 @@ Agent 跑在一台或多台机器上。每个客户端看到的 Bot、会话和�
 
 - Bot、会话、状态、未读标记、排队的消息，连同打了一半的草稿，在每台设备上都一样。
 - 有人看到了，会话才算已读。
-- 你在用哪台设备，就由哪台提醒；都没人用时每台都提醒。本地 Hub 还可把通知转发到推送地址。
+- 你在用哪台设备，就由哪台提醒；都没人用时每台都提醒。
 - 同步新消息时可以继续阅读已缓存的内容。长会话先显示最近的消息，再在后台补齐历史。离线时排队的消息在机器恢复连接后发出。
 
 每一项的具体行为见 [docs/zh-CN/guide.md](docs/zh-CN/guide.md)。
@@ -67,10 +67,10 @@ Agent 跑在一台或多台机器上。每个客户端看到的 Bot、会话和�
 
 | 部分 | 运行位置 | 技术 | 职责 |
 | --- | --- | --- | --- |
-| Hub | Cloudflare Worker 或本地 `weft-hub` | TypeScript Durable Object 或 Rust 和 SQLite | 管理机器、项目、Bot 和会话索引。云端加密存储元数据，为每台设备签发独立凭据。 |
+| Hub | Cloudflare Worker | TypeScript Durable Object | 管理机器、项目、Bot 和会话索引。云端加密存储元数据，每次连接都核对设备凭据和私钥签名。 |
 | Daemon（`weftd`） | 每台跑 agent 的机器 | Rust：tokio、axum、SQLite | 以结构化模式启动 agent CLI，把它们的行为转成会话条目，存储并提供给客户端。 |
 | App | Windows、macOS、Android、iOS | Tauri 2 外壳 + SolidJS 客户端 | 把会话实时显示成消息、步骤（思考和工具调用）、diff、计划、提问和权限确认。 |
-| 中转（`relay/`） | 你自己的 Cloudflare 账号 | TypeScript：一个 Worker 加一个 Durable Object | 连接同一房间的两个端点，转发加密会话数据。 |
+| 中转（`relay/`） | 你自己的 Cloudflare 账号 | TypeScript，每个房间一个 Durable Object | 连接同一房间的两个端点，转发加密会话数据。 |
 
 项目和 Bot 分别归属机器。新建项目时会自动补齐缺失的目录。每个 Bot 对应一种 CLI 及其模型和认证设置，会话选择一个项目和一个 Bot。
 
@@ -80,20 +80,10 @@ Hub 只承载控制面。会话内容在客户端和拥有该会话的 daemon �
 
 ## 快速开始
 
-按[云端 Hub 安装说明](docs/zh-CN/setup.md#云端-hub)准备私密 SMTP 文件，指定验证邮箱并安装 [release](../../releases)。在对应版本的源码目录中运行
+在与 [release](../../releases) 对应的源码目录按[云端 Hub 安装说明](docs/zh-CN/setup.md#云端-hub)部署。Hub、中转和设备确认页共用一个 Worker。`cf` 部署工具只给 `/weft/approve` 配置 Cloudflare Access，仅允许指定邮箱登录。每台设备手动输入主域名和邀请，在浏览器中用邮箱验证码登录并确认请求。旧部署迁移见[备份与恢复空间](docs/zh-CN/setup.md#备份与恢复空间)。
 
-```sh
-cd relay && npm ci
-npx wrangler login
-npm run hub -- check my-weft /private/mail.json
-npm run hub -- init my-weft /private/mail.json
-```
+添加项目和 Bot，在机器上登录 CLI 账号或配置供应方，再从项目新建会话。最近浏览的会话会在后台接收增量消息，未读标记保留。审阅代码支持 Ctrl 点击跳转和 Vim 快捷键。加密备份包含项目文件、可用的 Agent 历史和机器索引。换设备前请单独保管恢复密钥。
 
-在 App 手动输入 Worker 域名和首次邀请，输入邮箱验证码。在设置里复制机器加入命令，到目标机器执行并验证，然后启动 `weftd`。已有本地 Hub 的用户请参阅[备份与迁移](docs/zh-CN/setup.md#备份与恢复空间)。
-
-在 App 里新建项目和 Bot，选择 CLI 账号或本机供应方，设置模型，然后从项目里开始会话。
-
-完整步骤见 [docs/zh-CN/setup.md](docs/zh-CN/setup.md)，每一步后面都有检查方法：下载哪个文件、把程序托管成服务、代理、把外人挡在中转之外、更新，以及各条报错的含义。这份文件也可以直接交给 agent，让它代为安装。
 
 ## 文档
 

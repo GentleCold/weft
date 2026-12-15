@@ -1,4 +1,4 @@
-mod snapshot;
+pub(crate) mod snapshot;
 pub(crate) use snapshot::Stats;
 
 use std::collections::HashMap;
@@ -98,7 +98,47 @@ impl Transfers {
             .context("update in progress")?;
         let expired = "transfer expired; prepare another snapshot";
         match action {
-            Transfer::Prepare { path, group } => {
+            Transfer::Prepare {
+                path,
+                group,
+                roots,
+                expected,
+                bots,
+            } => {
+                let changed = "machine index changed; wait for synchronization and try again";
+                if let Some(bots) = bots {
+                    ensure!(bots.len() == config.bots.len(), changed);
+                    for expected in bots {
+                        let bot = config.bots.get(&expected.id).context(changed)?;
+                        let env = bot
+                            .env_id
+                            .as_ref()
+                            .or_else(|| (!bot.env.is_empty()).then_some(&bot.id));
+                        let provider = bot.provider_id.as_ref().or_else(|| {
+                            (!bot.native_auth && config.provider.is_some())
+                                .then_some(&bot.machine_id)
+                        });
+                        ensure!(
+                            expected.cli == bot.cli
+                                && expected.env_id.as_ref() == env
+                                && expected.provider_id.as_ref() == provider,
+                            changed
+                        );
+                    }
+                }
+                if let Some(expected) = expected {
+                    ensure!(
+                        (kind == Kind::Backup && expected.len() == config.sessions.len()
+                            || kind == Kind::History && expected.len() == sessions.len())
+                            && expected.iter().all(|(id, bot, cwd)| {
+                                config
+                                    .sessions
+                                    .get(id)
+                                    .is_some_and(|s| s.bot_id == *bot && s.cwd == *cwd)
+                            }),
+                        changed
+                    );
+                }
                 let mut job = self.start(data, kind, group)?;
                 // The archive can take longer than an idle transfer. Pin
                 // an existing sibling while this snapshot is being built.
@@ -111,21 +151,22 @@ impl Transfers {
                         }
                     }
                 }
-                let (stats, persisted) = if kind != Kind::Files {
-                    crate::archive::pack(config, &mut job.file, selection)?
-                } else {
+                ensure!(
+                    roots.is_none() || kind == Kind::Backup,
+                    "unexpected project list"
+                );
+                let (stats, persisted, skipped_projects) = if kind == Kind::Files {
                     let source = crate::workspace::expand_home(&path).canonicalize()?;
-                    let private = data.canonicalize()?;
-                    ensure!(
-                        source.is_dir()
-                            && !private.starts_with(&source)
-                            && !source.starts_with(private),
-                        "choose a project outside the daemon data directory"
-                    );
-                    (
-                        snapshot::pack(&source, data, &mut job.file)?,
-                        Default::default(),
-                    )
+                    let stats = snapshot::with_homes(config, || {
+                        snapshot::pack(&source, data, &mut job.file)
+                    })?;
+                    (stats, Default::default(), 0)
+                } else if let Some(roots) = &roots {
+                    snapshot::with_homes(config, || {
+                        crate::archive::pack(config, &mut job.file, selection, Some(roots))
+                    })?
+                } else {
+                    crate::archive::pack(config, &mut job.file, selection, None)?
                 };
                 let bytes = job.file.stream_position()?;
                 ensure!(bytes <= MAX_BYTES, "project exceeds 8 GiB");
@@ -155,6 +196,7 @@ impl Transfers {
                     files: stats.files,
                     skipped: stats.skipped,
                     git: stats.git,
+                    omitted: roots.map(|_| skipped_projects),
                 })
             }
             Transfer::Receive {
@@ -167,7 +209,7 @@ impl Transfers {
                     (1..=MAX_BYTES).contains(&bytes) && STANDARD.decode(&digest)?.len() == 32,
                     "invalid project snapshot"
                 );
-                let path = if kind != Kind::Files {
+                let path = if kind == Kind::History || kind == Kind::Backup && path.is_empty() {
                     data.to_owned()
                 } else {
                     let path = crate::workspace::expand_home(&path);
@@ -259,9 +301,15 @@ impl Transfers {
                 let (mut file, incoming) = verified(&id, kind)?;
                 match kind {
                     Kind::Backup => {
-                        crate::archive::restore(config, &mut file, &incoming.digest, None, || {
-                            Ok(())
-                        })?
+                        let root = (incoming.path != data).then_some(incoming.path.as_path());
+                        crate::archive::restore(
+                            config,
+                            &mut file,
+                            &incoming.digest,
+                            None,
+                            root,
+                            || Ok(()),
+                        )?;
                     }
                     Kind::Files => {
                         vacant(&incoming.path)?;
@@ -277,6 +325,7 @@ impl Transfers {
                             &mut file,
                             &receipt(&target.path, &target.digest, &incoming.digest, sessions)?,
                             selection,
+                            None,
                             install,
                         )?;
                     }
@@ -312,7 +361,13 @@ impl Transfers {
                 }
                 Ok(Reply::Transferred)
             }
-            Transfer::CheckArchive { digest } => {
+            Transfer::CheckArchive { digest, path } => {
+                let digest = if let Some(path) = path {
+                    let root = crate::workspace::expand_home(&path).canonicalize()?;
+                    crate::archive::restore_digest(&digest, &root)?
+                } else {
+                    digest
+                };
                 ensure!(
                     kind == Kind::Backup && crate::archive::matches(data, &digest)?,
                     "backup does not match this machine"

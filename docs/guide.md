@@ -4,13 +4,12 @@ What a session can do, how your devices stay in step, and what agents
 can do on a machine. The app's interface is in Chinese; this page names
 its buttons by what they mean.
 
-## Switching hubs
+## One personal Hub
 
-In Settings, under Connection and updates, add another hub by entering
-its Worker domain and pairing code. Pick a saved hub to switch. Only one is connected at a time;
-its cache, pending messages and layout stay separate on this device.
-Finish uploads and sync drafts before switching. Unpairing forgets only the
-current hub.
+The client keeps one pairing. Enter the Worker domain and invitation, open
+the confirmation page in your browser and sign in through Cloudflare Access.
+Check the request ID and approve the device. Existing local
+connections remain available for export while moving to the Worker.
 
 ## Organizing a machine
 
@@ -63,7 +62,9 @@ This is not secret detection: other files
 and **the entire selected Git history** may contain secrets. Only transfer
 to a trusted machine. Reconfigure remotes and credentials there.
 
-Snapshots are limited to 8 GiB and 200,000 files. Provide free temporary
+Snapshots are limited to 8 GiB and 200,000 files. Individual files
+over 100 MiB are skipped. A history containing excluded paths or large
+blobs, or too large to inspect, can be omitted as a whole. Provide free temporary
 space on both machines, including room to restore the destination. Keep the
 dialog open to retry a dropped connection within ten minutes of inactivity.
 Closing before verification cancels the transfer. Once verification starts,
@@ -85,7 +86,11 @@ If withdrawal fails, the message stays visible. Retry before closing the app:
 the device may still hold the old outgoing message.
 
 - **The message box.** Enter starts a line, Shift+Enter or the send button
-  sends. Heading marks stay in the source and disappear in the preview.
+  sends. On desktop type jk to leave insert mode and i to resume typing.
+  Up on the first line recalls up to ten sent messages with attachments.
+  Down returns to the saved draft. The copy button on a sent message
+  preserves attachments for pasting into Weft on the same machine.
+  Heading marks stay in the source and disappear in the preview.
   Tab indents a list item and Shift+Tab moves it out. Typing `/` on an
   empty line lists the commands of the agent, the
   skills that are on and, with Claude Code, the commands written for it
@@ -120,8 +125,8 @@ the device may still hold the old outgoing message.
   or draft. On startup the daemon clears unreferenced uploads over a day old.
 - **Queue.** A message sent while the agent works waits in a queue above the
   message box. When the turn ends well, the oldest queued message starts the
-  next one. Editing a queued message uses the composer and restores the
-  original draft when you save or cancel. Move a message to the front without
+  next one. Edit removes that message from the queue and appends it
+  to the shared draft with its attachments. Send it again when ready. Move a message to the front without
   interrupting the agent. **Stop** pauses the queue. **Stop and insert**
   interrupts just the current turn and starts the selected queued message or
   the draft instead. After a failed turn the queue waits for you.
@@ -150,12 +155,12 @@ the device may still hold the old outgoing message.
   answer appears above the message box, on every device, until you dismiss
   it; the running turn is not interrupted and the conversation keeps no
   record of it. Antigravity requires a CLI that supports ACP session forks.
-- **Under the last answer.** Once a turn is over, a line under it copies
-  the answer, forks the session, and says what the turn cost: how long it
-  took, how long the conversation now is in tokens, what share of them the
-  provider had cached, and how many tokens the turn wrote.
+- **Under each completed reply** you can copy the text, see the time and
+  available usage, and fork at the end of that turn. Historical forks
+  require a native checkpoint. A missing checkpoint cannot be substituted
+  with a later point.
 - **Forks.** The fork button on that line makes a second session of the
-  same bot that starts with a copy of the conversation as it stands.
+  same bot that starts with a copy up to the chosen turn.
   From there the two go their own ways: neither hears what the other is
   told. The fork works in the same directory, and in the same worktree if
   the session has one. In the list a fork stands under the session it was
@@ -181,7 +186,7 @@ the device may still hold the old outgoing message.
   to resize it. Double-click to reset. The viewer can sit to the right or
   below. Layout stays on the device. Drag to select source or patch text.
   Write a comment and send it with the selected lines to the current
-  session. Hold Ctrl to pan with a mouse. Touch gestures work directly.
+  session. Hold Space to pan code and diffs. Ctrl+B toggles the session list. Touch gestures work directly.
 - **Slash commands.** A message that is a slash command of the CLI, such as
   `/compact`, `/context` or `/usage`, is passed to it. Claude Code's output
   is shown in the session.
@@ -254,8 +259,7 @@ the device may still hold the old outgoing message.
   Codex reports its defaults and project overrides when needed. Weft also
   checks Claude Code's auto-memory setting and environment override, and
   Antigravity's explicit native memory flag. If the setting is unknown or
-  the machine uses an older daemon, the panel labels the list as discovered
-  files and makes no assumption about automatic consolidation.
+  the machine uses an older daemon, only instructions and rules appear in the file list.
 - **Git and code navigation.** Browse local and remote branches without checking
   them out. Open a commit to read its message, patch and snapshot. Click a
   diff line number to open that line, or a symbol in source to see likely
@@ -264,6 +268,11 @@ the device may still hold the old outgoing message.
   Tree-sitter identifies declarations in supported source files. A daemon
   can opt into a local language server for a trusted working directory.
   Historical searches use the selected commit, never a running server.
+  Ctrl-click or Cmd-click a symbol in code or a patch for its definition.
+  In focused source use hjkl, gg, G, Ctrl+U/D, gd, gr, /, n, N and
+  Ctrl+O for movement, jumps, references, search and returning.
+  Rust, Python, C/C++ and shell support optional servers through absolute
+  paths in WEFT_LSP_RUST, WEFT_LSP_PYTHON, WEFT_LSP_CPP and WEFT_LSP_SHELL.
   The viewer never applies edits.
 - **Documents.** Open a PDF to page through it or zoom in. Read DOCX
   paragraphs, pictures and tables, browse PPTX slides, and switch sheets
@@ -303,6 +312,9 @@ the device may still hold the old outgoing message.
 - **Sync progress.** A small indicator above the messages stays visible
   while the app catches up with a machine. Cached messages stay readable.
   On first opening a long session the latest messages appear first.
+  While the app is visible, up to four recent sessions keep receiving
+  incremental updates. Switching back reuses the subscription. Unread
+  marks change only when a person views the session.
 - **A slow link.** The time a message takes to the hub and back stands
   beside "Weft" above the list, marked from 600 ms on, and settings shows
   it for each machine the device talks to. A new title, a pin and the
@@ -320,13 +332,6 @@ the device may still hold the old outgoing message.
   from the session's machine; the hub does not see it. Click a system
   notification to bring Weft forward and select its session where the
   platform delivers the click. A dialog in progress stays open first.
-- **Local Hub push address.** A phone's system may freeze the app, and a frozen app
-  hears nothing. With a push address set in settings, the hub also posts the
-  notice there while you are at no device. It speaks
-  [ntfy](https://ntfy.sh)'s format (a `POST` with the text as the body and
-  the title in a `Title` header), so the address of an ntfy topic works as
-  it is: subscribe to the topic in the ntfy app on the phone. Whoever knows
-  the topic can read the notices, so give it a long random name.
 
 ## Projects, bots and access
 
@@ -369,16 +374,20 @@ space when starting a session in a directory. The session keeps both choices.
   Claude Code's local gateway settings. Without it, the CLI keeps its own settings.
   While the other machine is offline a turn fails at once and says why.
 
-**Upgrade:** Protocol 5 requires updating the hub, daemons and clients
-together. All regular sessions, including existing ones, now run without
+**Upgrade** the Worker, daemons and clients together for protocol 6.
+Only exports from an existing Linux Hub use protocol 5 for control. All regular sessions, including existing ones, now run without
 approval prompts or a Weft-imposed sandbox. Use a dedicated OS user for
 untrusted projects. See [Security](security.md).
 
 ## Machine settings
 
+Select a machine in Settings. Each installed agent has an **Open raw
+settings** action. Edit the user file, then save to validate its syntax
+and revision. Reload after external edits. The chosen bot can use a
+different configuration directory.
+
 **Cloud connections.** Type the Worker domain on each new client. The QR
-code supplies only an invitation. Verify the code sent to the deployment
-mailbox. In Connection and updates you can revoke another device or turn
+code supplies only an invitation. Verify the email PIN on the approval page and confirm the request. In Connection and updates you can revoke another device or turn
 off project transfers and provider routing for a machine. Use a dedicated
 machine for a bot that needs an independent environment. See
 [security](security.md#dedicated-machines) and
@@ -393,9 +402,8 @@ an individual agent or check all versions without installing anything.
 - Use the login button beside a CLI to sign in through its own terminal.
   Choose account authentication on a bot to bypass the shared API provider.
 - Check versions per machine. Daily CLI updates are opt-in; Weft checks again
-  after a restart and skips installations while a turn is running. Hub and
-  daemon updates require confirmation, verify the signed server archive and
-  restart the updated service. Update all peers together for protocol changes.
+  after a restart and skips installations while a turn is running. Update the Worker with `cf`. Verify the signed daemon
+  archive and restart the service. Update all peers together for protocol changes.
 - Manage shared user skills under `~/.agents/skills` in Extensions. Turning a
   skill off moves it to `~/.agents/skills-disabled`; enabling it restores it
   and links it for Claude Code. At startup Claude bots also link existing

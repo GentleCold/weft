@@ -34,7 +34,9 @@ export const ICONS = {
   rows: "M2 3H18V17H2ZM2 10H18M5 6.5H8M5 13.5H8",
   file: "M4 2.5H11L16 7.5V17.5H4ZM11 3V8H16M7.5 13H12.5",
   download: "M10 2V12M5 8 10 13 15 8M3 14V17H17V14",
-  panel: "M2 3H18V17H2ZM11.5 3V17M14.5 7H15M14.5 10H15",
+  sidebar: "M2 3H18V17H2ZM8 3V17M5 7V8M5 11V12",
+  layout: "M2 3H18V17H2ZM10 3V17M10 10H18",
+  panel: "M2 3H18V17H2ZM12 3V17M15 7V8M15 11V12",
   bolt: "M11 2 4 11H9L8 18 16 8H11Z",
   branch: "M5.5 6V14M14.5 6V7Q14.5 10 10 10T5.5 13M4 3H7V6H4ZM13 3H16V6H13ZM4 14H7V17H4Z",
   fork: "M10 17V12L4.5 7V3M10 12 15.5 7V3M3 3H6M14 3H17",
@@ -116,14 +118,15 @@ export function IconButton(props: {
   );
 }
 
-export function CopyMessage(props: { text: () => string; compact?: boolean }): JSX.Element {
+export function CopyMessage(props: { text: () => string; compact?: boolean; write?: () => Promise<void> }): JSX.Element {
   const [copied, setCopied] = createSignal(false);
   const [manual, setManual] = createSignal(false);
   let timer: number | undefined;
   onCleanup(() => window.clearTimeout(timer));
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(props.text());
+      if (props.write) await props.write();
+      else await navigator.clipboard.writeText(props.text());
       setManual(false);
       setCopied(true);
       window.clearTimeout(timer);
@@ -194,7 +197,7 @@ export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; 
 }
 
 /** What else can be done with something, behind one button. */
-export function Menu(props: { label: string; items: MenuItem[] }): JSX.Element {
+export function Menu(props: { icon?: IconName; label: string; items: MenuItem[] }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   let root!: HTMLSpanElement;
   return (
@@ -208,7 +211,7 @@ export function Menu(props: { label: string; items: MenuItem[] }): JSX.Element {
         aria-expanded={open() ? "true" : "false"}
         onClick={() => setOpen((was) => !was)}
       >
-        <Icon name="more" />
+        <Icon name={props.icon ?? "more"} />
       </button>
       <Show when={open()}>
         <MenuList items={props.items} within={() => root} onClose={() => setOpen(false)} />

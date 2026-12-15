@@ -6,16 +6,8 @@ What does not work yet, and what has not been tested.
   down, nothing connects, even between two parts on one machine. Sessions
   keep running on their machines and show again when the connection is
   back.
-- Every frame takes the way through the nearest Cloudflare location, also
-  between a hub and a daemon on the same machine.
-- A deployed relay has been run with the hub and a daemon on Linux and the
-  client in a browser. How much it adds to each message has not been
-  measured, and the Windows, macOS and Android apps through it are
-  untested.
-- The fence, the Cloudflare rule of `weft-hub fence`, has been run against
-  a stand-in for Cloudflare on one machine: a hub, two daemons and three
-  clients passed it, and requests outside the room were refused. It has not
-  been run on Cloudflare itself.
+- Worker-wide Access on the main Worker prevents WebSocket connections.
+  Protect only the `/weft/approve` path.
 - The app does not use the system's proxy settings to reach the relay.
   Its device needs a route to the relay, or a proxy that takes all of the
   device's traffic (a VPN, or TUN mode).
@@ -43,8 +35,7 @@ What does not work yet, and what has not been tested.
   with its on-screen keyboard and input methods are untested.
 - Model requests that leave through another machine: a request is at most
   32 MiB, only plain HTTP requests pass (no WebSocket), and a turn fails
-  when the other machine is offline; it is not kept for later. The hub
-  tries the model list directly before asking an online daemon. On one machine with a relay beside
+  when the other machine is offline; it is not kept for later. The daemon reads the model list. On one machine with a relay beside
   it, a small request took 1.1 ms longer through the other daemon (median
   of 30, 1.7 ms against 0.6 ms) and 20 MB went there and back in 0.27 s;
   through a deployed relay it has not been measured. Claude Code, Codex and Antigravity
@@ -96,13 +87,11 @@ What does not work yet, and what has not been tested.
 - How scrolling up a long session feels under a finger, with the page
   added to while it moves, has only been run in a desktop browser at a
   phone's screen size.
-- The Android app keeps no connection once the system freezes it, so on a
-  phone the push address is what tells you about a session. Only ntfy's
-  format is supported.
+- A suspended mobile app may miss or delay notifications.
 - Opening a session from a notification requires a system action with
   the session identifier. Cold starts, the Windows notification center
-  and external ntfy notifications may not supply it.
-- The hub and daemon have run on Linux and macOS. Windows runtime
+  may not supply it.
+- The daemon has run on Linux and macOS. Windows runtime
   behavior, including CLI integration, still needs verification.
 - The macOS app is not notarized and the Windows installer is not signed
   (see the [downloads](setup.md#downloads)). There is no build for Intel

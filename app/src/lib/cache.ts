@@ -24,6 +24,7 @@ interface Kept {
   id: string;
   /** The highest item version among the kept items. */
   seq: number;
+  len?: number;
   /** When it was last written, in ms. */
   at: number;
 }
@@ -83,6 +84,17 @@ export async function writeLists(lists: unknown): Promise<void> {
   }
 }
 
+/** Read only the small index. Never fetch an unvisited conversation speculatively. */
+export async function recentSessions(): Promise<Kept[]> {
+  try {
+    const db = await database();
+    const all = await settled<Kept[]>(db.transaction(SESSIONS).objectStore(SESSIONS).getAll());
+    return all.filter(({ seq, len }) => seq && len && len <= 2048).sort((a, b) => b.at - a.at);
+  } catch {
+    return [];
+  }
+}
+
 /** A session's items as last kept, in order, and the version they reach. */
 export async function readSession(sessionId: string, owner: string): Promise<{ seq: number; items: Item[] } | undefined> {
   try {
@@ -92,7 +104,8 @@ export async function readSession(sessionId: string, owner: string): Promise<{ s
     const items = settled<Item[]>(transaction.objectStore(ITEMS).getAll(itemsFrom(sessionId, 0)));
     const [found, list] = await Promise.all([kept, items]);
     // Items without a gap, or nothing: a hole would show as a wrong session.
-    if (found?.owner !== owner || list.some((item, index) => item.ord !== index)) return undefined;
+    if (found?.owner !== owner || (found.len !== undefined && found.len !== list.length) ||
+        list.some((item, index) => item.ord !== index)) return undefined;
     return { seq: found.seq, items: list };
   } catch {
     return undefined;
@@ -110,7 +123,7 @@ export async function writeSession(sessionId: string, owner: string, seq: number
     const items = transaction.objectStore(ITEMS);
     items.delete(itemsFrom(sessionId, len));
     for (const item of changed) items.put(item, [sessionId, item.ord]);
-    transaction.objectStore(SESSIONS).put({ id: sessionId, owner, seq, at: Date.now() } satisfies Kept);
+    transaction.objectStore(SESSIONS).put({ id: sessionId, owner, seq, len, at: Date.now() } satisfies Kept);
     await finished(transaction);
   } catch {
     // Not kept: the next open asks for more.

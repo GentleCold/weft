@@ -1,21 +1,8 @@
-//! Tunnels through the relay: how a device, the hub and the machines reach
-//! each other. The relay (`relay/src/index.ts`) pairs two WebSockets and
-//! passes frames between them; this module is what the hub and the daemon
-//! do at their end. `app/src/lib/tunnel.ts` is the app's end.
-//!
-//! A hub and its machines meet in one room of the relay. In it the hub
-//! listens as `hub` and every daemon under its machine id. To listen, a
-//! node shows the relay a key made from the hub's token, and the room's
-//! name is the start of that key's hash: whoever holds the token finds the
-//! room and may listen in it, whoever knows only its name (a pairing code
-//! carries it) may call but not listen, and neither gives the token away.
-//!
-//! What a tunnel carries is encrypted between its two ends with the Noise
-//! pattern `NNpsk0`: both ends prove they hold the same secret, and the
-//! relay, which does not, can read nothing and forge nothing. The secret is
-//! the hub's token, or the secret of a pairing code for a device that has
-//! no token yet. The handshake is tied to the room and the node, so a
-//! tunnel that the relay led to another node does not open.
+//! The Hub checks the device and route at each WebSocket upgrade. The
+//! relay receives only a derived credential, never the device token.
+//! Each daemon listens in its own room. Noise NNpsk0 authenticates a
+//! separate pairwise secret and binds the handshake to the room and node.
+//! Only the original installation can use its old room during export.
 //!
 //! On the wire every frame is text: the base64 of one Noise message. The
 //! first two are the handshake. After it a message holds one flag byte and
@@ -35,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
 use snow::{Builder, TransportState};
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
@@ -108,34 +95,29 @@ impl Meeting {
         format!("{}/{}/{verb}/{name}", self.relay, self.room)
     }
 
-    /// Dial-only address. No listener credentials are needed by a caller.
+    /// Bind the relay handshake to this device's authenticated Hub connection.
+    pub fn authorize(&mut self, private: &str) {
+        self.key = access_key(private);
+    }
+
+    /// The caller keeps its own credential when dialing an assigned exit.
     pub fn remote(&self, room: String) -> Self {
         Self {
             relay: self.relay.clone(),
             room,
-            key: String::new(),
+            key: self.key.clone(),
         }
-    }
-
-    /// The Cloudflare rule that fences the relay: what a custom rule of the
-    /// relay's domain, with the action Block, has to match. It names every
-    /// request to the relay's host whose path is not in this room, so
-    /// whoever does not know the room is turned away before the request
-    /// reaches the relay, where it would count against the plan.
-    pub fn fence(&self) -> String {
-        let host = self.relay.split_once("://").map_or("", |(_, rest)| rest);
-        let host = host.split(['/', ':']).next().unwrap_or_default();
-        format!(
-            r#"(lower(http.host) eq "{}" and not starts_with(http.request.uri.path, "/{}/"))"#,
-            host.to_ascii_lowercase(),
-            self.room
-        )
     }
 
     /// What both ends of a tunnel to `node` mix into the handshake.
     fn prologue(&self, node: &str) -> Vec<u8> {
         format!("weft relay 1\n{}/{node}", self.room).into_bytes()
     }
+}
+
+/// The Hub receives only a hash of this credential during enrollment.
+pub fn access_key(private: &str) -> String {
+    hex(&Sha256::digest(format!("weft relay access\n{private}")))
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -312,7 +294,7 @@ impl Control {
 /// Opens a tunnel to `node`. Fails when the node is not listening, does not
 /// answer in time, or holds another secret.
 pub async fn dial(meeting: &Meeting, node: &str, psk: &Psk) -> anyhow::Result<Tunnel> {
-    let mut socket = connect(&meeting.url("connect", node), None).await?;
+    let mut socket = connect(&meeting.url("connect", node), Some(&meeting.key)).await?;
     tokio::time::timeout(HANDSHAKE_LIMIT, async {
         // The relay says `ready` once the node has taken the tunnel.
         match socket.next().await {
@@ -352,16 +334,18 @@ pub async fn listen(
     node: String,
     local: String,
     psks: impl Fn() -> Vec<Psk> + Send + Sync + 'static,
+    ready: watch::Sender<bool>,
 ) {
     let psks = Arc::new(psks);
     let pending = Arc::new(Mutex::new(Pending::default()));
     let mut retry = Duration::from_secs(1);
     loop {
         let started = Instant::now();
-        match waiting(&meeting, &node, &local, &psks, &pending).await {
+        match waiting(&meeting, &node, &local, &psks, &pending, &ready).await {
             Ok(()) => tracing::debug!("the relay closed the connection"),
             Err(err) => tracing::warn!("relay link lost: {err:#}"),
         }
+        ready.send_replace(false);
         // A connection that held for a while earns a quick retry.
         if started.elapsed() > RETRY_MAX {
             retry = Duration::from_secs(1);
@@ -378,8 +362,10 @@ async fn waiting(
     local: &str,
     psks: &Arc<impl Fn() -> Vec<Psk> + Send + Sync + 'static>,
     pending: &Arc<Mutex<Pending>>,
+    ready: &watch::Sender<bool>,
 ) -> anyhow::Result<()> {
     let mut socket = connect(&meeting.url("listen", node), Some(&meeting.key)).await?;
+    ready.send_replace(true);
     tracing::info!("listening in the relay at {}", meeting.relay);
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -608,9 +594,7 @@ async fn open(url: &str, key: Option<&str>, max: usize) -> anyhow::Result<Socket
             }
             Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN => {
                 anyhow::bail!(
-                    "the relay refused this hub's room. If a Cloudflare rule fences the \
-                     relay, it was made for another token: `weft-hub fence` prints the \
-                     rule for this one"
+                    "the relay refused the connection. Check Hub authorization and limit Cloudflare Access to /weft/approve"
                 )
             }
             Err(err) => Err(err).context("cannot reach the relay"),

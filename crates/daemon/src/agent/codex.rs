@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionOption, ToolKind,
+    Cli, CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionOption, ToolKind,
     ToolStatus, Usage,
 };
 
@@ -271,6 +271,14 @@ fn goal_action(text: &str) -> Option<&str> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
+impl Launch {
+    /// Goal management can succeed without starting a native turn. Every
+    /// completed Codex turn, including one run for a goal, supplies a mark.
+    pub(crate) fn can_finish_without_turn(&self, text: &str) -> bool {
+        self.cli == Cli::Codex && goal_action(text).is_some()
+    }
+}
+
 impl Adapter {
     fn reset_items(&mut self) {
         self.nonce = nonce();
@@ -418,6 +426,9 @@ impl Adapter {
             "turn/started" if self.active => {
                 if let Some(id) = params["turn"]["id"].as_str() {
                     if self.goal.is_some() && self.turn.as_deref() != Some(id) {
+                        // The mark of a previous turn in this goal no longer
+                        // bounds the reply if Codex exits during this one.
+                        self.emit(AgentEvent::Mark(None));
                         self.reset_items();
                     }
                     self.turn = Some(id.to_owned());

@@ -1,7 +1,7 @@
 // Machine settings, notifications, the machines, and this device's
 // pairing.
 
-import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { control } from "../lib/cloud";
@@ -11,11 +11,10 @@ import { bareRelay } from "../lib/tunnel";
 import { newer } from "../lib/update";
 import type { Cli, DeviceInfo, Machine, Reply } from "../proto";
 import {
-  hub, newPairing, renameMachine, routeMachine, setPush,
-  targetOfMachine, testPush, unpair, updateHub,
+  hub, newPairing, renameMachine, routeMachine,
+  targetOfMachine, unpair,
 } from "../state/hub";
 import { outbox } from "../state/outbox";
-import { hubs } from "../state/pairing";
 import { ask, content, draftsSynced } from "../state/sessions";
 import { newTerminal } from "../state/terminals";
 import { confirm } from "../state/ui";
@@ -26,10 +25,9 @@ import { Backups, PendingTransfers } from "./Backups";
 import { AppUpdate } from "./AppUpdate";
 import { HarnessSettings } from "./HarnessSettings";
 import { JoinCommand } from "./JoinCommand";
-import { Pair, SavedHubs } from "./Pair";
 import { ProviderSection } from "./Providers";
 import { Select } from "./pick";
-import { Button, CliChip, Dialog, Field, IconButton, QrCode, Segmented } from "./ui";
+import { Button, CliChip, Dialog, IconButton, QrCode, Segmented } from "./ui";
 
 export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
   type Tab = keyof typeof t.settings.tabs;
@@ -41,9 +39,7 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
       <Segmented value={tab()} onChange={setTab} options={
         (Object.keys(t.settings.tabs) as Tab[]).map((value) => ({ value, label: t.settings.tabs[value] }))
       } />
-      <div hidden={tab() !== "machines"}><MachinesSection close={props.onClose} /></div>
-      <Show when={tab() === "harness"}><HarnessSettings /></Show>
-      <Show when={tab() === "provider"}><ProviderSection /></Show>
+      <Show when={tab() === "machines"}><MachinesSection close={props.onClose} /></Show>
       <div hidden={tab() !== "notices"}><NoticesSection /></div>
       <Show when={openedHub()}><div hidden={tab() !== "hub"}><HubSection /></div></Show>
     </Dialog>
@@ -78,23 +74,8 @@ function NoticesSection(): JSX.Element {
     setNotices(granted);
     setRefused(!granted);
   };
-  const [pushUrl, setPushUrl] = createSignal(untrack(() => hub.push));
-  const [outcome, report] = createOutcome();
-  const savePush = (event: SubmitEvent) => {
-    event.preventDefault();
-    const url = pushUrl().trim();
-    if (url && !/^https?:\/\//.test(url)) return report(t.settings.pushBadAddress, true);
-    setPush(url);
-    report(t.settings.saved);
-  };
-  const tryPush = () => {
-    report("");
-    testPush()
-      .then(() => report(t.settings.pushSent))
-      .catch((error: Error) => report(t.settings.pushFailed(error.message), true));
-  };
   return (
-    <form class="form section" onSubmit={savePush}>
+    <section class="form section">
       <h3>{t.settings.notices}</h3>
       <p class="muted">{t.settings.noticesHint}</p>
       <div class="form-foot">
@@ -112,29 +93,7 @@ function NoticesSection(): JSX.Element {
       <Show when={refused()}>
         <p class="problem">{t.settings.noticesRefused}</p>
       </Show>
-      <Show when={!hub.pairing?.privateKey}>
-      <Field label={t.settings.push} hint={t.settings.pushHint}>
-        <input
-          class="mono"
-          value={pushUrl()}
-          onInput={(event) => setPushUrl(event.currentTarget.value)}
-          inputmode="url"
-          autocapitalize="off"
-          spellcheck={false}
-        />
-      </Field>
-      <Outcome outcome={outcome()} />
-      <footer class="form-foot">
-        <Button onClick={tryPush} disabled={!hub.push}>
-          {t.settings.pushTest}
-        </Button>
-        <span class="grow" />
-        <Button kind="primary" type="submit">
-          {t.settings.save}
-        </Button>
-      </footer>
-      </Show>
-    </form>
+    </section>
   );
 }
 
@@ -267,10 +226,14 @@ function Harnesses(props: { machine: Machine; close: () => void }): JSX.Element 
       </div>
     </Show>
     <For each={clis()}>{(cli) => {
+      const [preview, setPreview] = createSignal(false);
       const info = () => row(cli)?.info;
       const disabled = () => !props.machine.online || row(cli)?.busy;
       return <div class="harness">
         <CliChip cli={cli} /><code>{info()?.installed}</code><span class="grow" />
+        <Button onClick={() => setPreview(!preview())} disabled={!props.machine.online}>
+          {preview() ? t.harnessConfig.close : t.harnessConfig.open}
+        </Button>
         <Button onClick={() => login(cli)} disabled={!props.machine.online}>{t.settings.login}</Button>
         <Button onClick={() => manage(cli, true)} disabled={disabled()}>
           {row(cli)?.busy ? t.settings.waiting : row(cli)?.problem ? t.settings.retry : t.settings.check}
@@ -288,6 +251,9 @@ function Harnesses(props: { machine: Machine; close: () => void }): JSX.Element 
             )}</Show>
           </div>
         )}</Show>
+        <Show when={preview()}>
+          <HarnessSettings machine={props.machine.id} cli={cli} />
+        </Show>
         <Show when={row(cli)?.problem}>{(text) => <span class="problem">{text()}</span>}</Show>
       </div>;
     }}</For>
@@ -295,37 +261,47 @@ function Harnesses(props: { machine: Machine; close: () => void }): JSX.Element 
 }
 
 function MachinesSection(props: { close: () => void }): JSX.Element {
-  // The command for one more machine, in view while there is none.
+  const [selected, choose] = createSignal(untrack(() => hub.machines.find((one) => one.online)?.id ?? ""));
+  const current = () => hub.machines.find((one) => one.id === selected()) ?? hub.machines[0];
+  const [providers, setProviders] = createSignal(false);
   const [joining, setJoining] = createSignal(untrack(() => hub.machines.length === 0));
   return (
     <section class="form section">
-      <h3>{t.settings.machines}</h3>
+      <Show when={current()} fallback={<p class="muted">{t.settings.noMachines}</p>}>
+        <Select value={current()?.id ?? ""} label={t.harnessConfig.machine}
+          options={hub.machines.map((one) => ({ value: one.id, label: one.name, note: one.online ? "" : t.side.offline }))}
+          onChange={(id) => { choose(id); setProviders(false); }} />
+      </Show>
       <ul class="machines">
-        <For each={hub.machines} fallback={<li class="muted">{t.settings.noMachines}</li>}>
-          {(machine) => (
-            <li>
-              <MachineName machine={machine} />
-              <span class={{ chip: true, "chip-on": machine.online, "chip-off": !machine.online }}>
-                {machine.online ? t.settings.online : t.settings.offline}
+        <For each={current() ? [current()] : []} keyed={(machine) => machine.id}>
+          {(read) => {
+            const machine = () => read();
+            return <li>
+              <MachineName machine={machine()} />
+              <span class={{ chip: true, "chip-on": machine().online, "chip-off": !machine().online }}>
+                {machine().online ? t.settings.online : t.settings.offline}
                 {/* Known for the machines this device talks to. */}
-                <Show when={machine.online && content.delays[machine.id] !== undefined}>
+                <Show when={machine().online && content.delays[machine().id] !== undefined}>
                   {" · "}
-                  {delayText(content.delays[machine.id])}
+                  {delayText(content.delays[machine().id])}
                 </Show>
               </span>
               <span class="muted">
-                {machine.os} · weftd {machine.version}
+                {machine().os} · weftd {machine().version}
               </span>
               <span class="grow" />
-              <Show when={!machine.endpoint?.isolated}><MachineRoute machine={machine} /></Show>
-              <Harnesses machine={machine} close={props.close} />
-            </li>
-          )}
+              <Show when={!machine().endpoint?.isolated}><MachineRoute machine={machine()} /></Show>
+              <Harnesses machine={machine()} close={props.close} />
+              <Button onClick={() => setProviders(!providers())}>{t.settings.provider}</Button>
+              <Show when={providers()}><ProviderSection machine={machine().id} /></Show>
+            </li>;
+          }}
         </For>
       </ul>
       <Show when={hub.machines.length > 1}>
         <p class="muted">{t.settings.viaHint}</p>
       </Show>
+      <Show when={hub.pairing?.privateKey}>
       <Show
         when={joining()}
         fallback={
@@ -337,6 +313,7 @@ function MachinesSection(props: { close: () => void }): JSX.Element {
       >
         <p class="muted">{t.settings.addMachineHint}</p>
         <JoinCommand />
+      </Show>
       </Show>
     </section>
   );
@@ -356,7 +333,7 @@ function Devices(): JSX.Element {
     setBusy(true);
     setProblem("");
     try {
-      const result = await control(pairing.relay, { ...action, token: pairing.token });
+      const result = await control(pairing.relay, pairing.privateKey, { ...action, token: pairing.token });
       if (result.type !== "devices") throw new Error();
       setDevices(result.devices);
     } catch {
@@ -397,33 +374,27 @@ function Devices(): JSX.Element {
 }
 
 function HubSection(): JSX.Element {
-  const [adding, setAdding] = createSignal(false);
   const [problem, setProblem] = createSignal("");
   const [updating, setUpdating] = createSignal(false);
   const [outcome, report] = createOutcome();
-  const upgrade = async (onlyHub = false) => {
+  const upgrade = async () => {
     const version = hub.release?.version;
-    const allowed = onlyHub ? () => confirm(t.update.hubWarning, t.update.hubOnly)
-      : () => confirm(t.update.confirm, t.update.servers);
-    if (!version || !(await allowed())) return;
+    if (!version || !await confirm(t.update.confirm, t.update.servers)) return;
     setUpdating(true);
     const failures: string[] = [];
-    const pending = behind().filter((entry) => !onlyHub || !entry.machineId).reverse();
+    const pending = behind();
     for (const { name, machineId } of pending) {
       report(t.update.progress(name));
       try {
-        if (machineId) {
           const target = targetOfMachine(machineId);
           if (!target || !hub.machines.some((machine) => machine.id === machineId && machine.online)) {
             throw new Error(t.settings.offline);
           }
           await ask(target, { kind: "update_server", version }, "updating");
-        } else if (!failures.length) await updateHub(version);
       } catch (error) {
         failures.push(`${name}: ${reasonOf(error)}`);
       }
     }
-    if (failures.length && !onlyHub && pending.some((entry) => !entry.machineId)) failures.push(t.update.resume);
     report(failures.join(" · ") || t.update.restarting, !!failures.length);
     setUpdating(false);
   };
@@ -438,8 +409,8 @@ function HubSection(): JSX.Element {
     if (!await confirm(t.settings.unpairConfirm, t.settings.unpair)) return;
     const pairing = hub.pairing;
     if (pairing?.privateKey) {
-      const response = await control(pairing.relay, { type: "leave", token: pairing.token }).catch(() => undefined);
-      if (response?.type === "refused" && response.reason === "last client") return setProblem(t.settings.lastClient);
+      const response = await control(pairing.relay, pairing.privateKey, { type: "leave", token: pairing.token }).catch(() => undefined);
+      if (response?.type === "rejected" && response.reason === "last client") return setProblem(t.settings.lastClient);
       if (response?.type !== "devices") return setProblem(t.settings.devicesError);
     }
     try {
@@ -451,25 +422,29 @@ function HubSection(): JSX.Element {
   // The code that lets one more device in, shown until it runs out.
   const [invite, setInvite] = createSignal<{ code: string; qr: string[]; seconds: number } | null>(null);
   const [inviteProblem, setInviteProblem] = createSignal("");
+  let expiry: number | undefined;
+  let generation = 0;
+  onCleanup(() => { generation++; window.clearTimeout(expiry); });
   const addDevice = async () => {
+    const mine = ++generation;
     setInviteProblem("");
     try {
       const made = await newPairing();
+      if (mine !== generation) return;
+      window.clearTimeout(expiry);
       setInvite(made);
-      window.setTimeout(() => invite() === made && setInvite(null), made.seconds * 1000);
+      expiry = window.setTimeout(() => setInvite(null), made.seconds * 1000);
     } catch (error) {
-      setInviteProblem(t.settings.addDeviceFailed(reasonOf(error)));
+      if (mine === generation) setInviteProblem(t.settings.addDeviceFailed(reasonOf(error)));
     }
   };
   return (
     <section class="form section">
-      <h3>{hubs[0]?.name ?? t.settings.hub}</h3>
-      <SavedHubs />
       <div class="form-foot">
-        <Button onClick={() => setAdding(!adding())}>{adding() ? t.common.cancel : t.settings.addHub}</Button>
-        <Button onClick={addDevice}>{t.settings.addDevice}</Button>
+        <h3>{t.settings.hub}</h3>
+        <span class="grow" />
+        <Show when={hub.pairing?.privateKey}><Button onClick={addDevice}>{t.settings.addDevice}</Button></Show>
       </div>
-      <Show when={adding()}><Pair embedded /></Show>
       <Show when={problem()}><p role="alert" class="problem">{problem()}</p></Show>
       <div class="form-foot">
         <span class="muted">{t.pair.worker}</span>
@@ -496,9 +471,6 @@ function HubSection(): JSX.Element {
           )}
         </p>
         <Button disabled={updating()} onClick={() => upgrade()}>{t.update.servers}</Button>
-        <Show when={behind().some((entry) => !entry.machineId) && behind().length > 1}>
-          <Button disabled={updating()} onClick={() => upgrade(true)}>{t.update.hubOnly}</Button>
-        </Show>
         <pre class="command">{[...new Set(behind().map((entry) => entry.command))].join("\n")}</pre>
       </Show>
       <Outcome outcome={outcome()} />

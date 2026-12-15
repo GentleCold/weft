@@ -73,6 +73,7 @@ pub async fn lookup(
         "python" => "PYTHON",
         "rust" => "RUST",
         "go" => "GO",
+        "shellscript" => "SHELL",
         _ => anyhow::bail!("unsupported language"),
     };
     let binary = PathBuf::from(std::env::var_os(format!("WEFT_LSP_{key}")).context("disabled")?);
@@ -80,6 +81,8 @@ pub async fn lookup(
     let mut command = Command::new(binary);
     if matches!(key, "TYPESCRIPT" | "PYTHON") {
         command.arg("--stdio");
+    } else if key == "SHELL" {
+        command.arg("start");
     } else if key == "CPP" {
         command.args([
             "--enable-config=false",

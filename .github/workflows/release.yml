@@ -99,7 +99,7 @@ jobs:
         run: gh release create "$TAG" --draft --title "Weft $TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
   server:
-    name: Hub and daemon (${{ matrix.target }})
+    name: Daemon (${{ matrix.target }})
     needs: prepare
     permissions:
       contents: write
@@ -130,7 +130,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      - run: cargo build --release -p weft-hub -p weftd
+      - run: cargo build --release -p weftd
       - name: Package
         id: package
         shell: bash
@@ -139,11 +139,11 @@ jobs:
           mkdir "$name"
           cp README.md README.zh-CN.md LICENSE "$name/"
           if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/weft-hub.exe target/release/weftd.exe "$name/"
+            cp target/release/weftd.exe "$name/"
             7z a "$name.zip" "$name"
             echo "file=$name.zip" >> "$GITHUB_OUTPUT"
           else
-            cp target/release/weft-hub target/release/weftd "$name/"
+            cp target/release/weftd "$name/"
             tar czf "$name.tar.gz" "$name"
             echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
           fi

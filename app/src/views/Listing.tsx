@@ -1,14 +1,14 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { fileType } from "../lib/filetypes";
 import { escapeHtml } from "../lib/format";
 import { highlightCode } from "../lib/markdown";
 import { baseName } from "../lib/paths";
-import { classify, symbolAt } from "../lib/symbols";
+import { classify, identifierAt, symbolAt, type SymbolPosition } from "../lib/symbols";
 import type { LineHit } from "../proto";
 import { query } from "../state/sessions";
-import { view } from "../state/ui";
+import { jumpBack, jumpTo, viewing } from "../state/ui";
 import { t } from "../strings";
 import { Icon, IconButton } from "./ui";
 
@@ -29,7 +29,7 @@ function findText(text: string, term: string) {
   return { html: html + escapeHtml(text.slice(offset)), count };
 }
 
-export function Listing(props: { text: string; path: string; sessionId: string; line?: number; commit?: string }): JSX.Element {
+export function Listing(props: { text: string; path: string; sessionId: string; line?: number; commit?: string; symbol?: SymbolPosition }): JSX.Element {
   const [term, setTerm] = createSignal("");
   const [mark, setMark] = createSignal<number>();
   const [hits, setHits] = createSignal<ReturnType<typeof classify>>();
@@ -41,6 +41,9 @@ export function Listing(props: { text: string; path: string; sessionId: string; 
   const matches = createMemo(() => finding() && needle() ? findText(props.text, needle()) : null);
   let field!: HTMLInputElement;
   let request = 0;
+  const [column, setColumn] = createSignal(0);
+  let origin = 1;
+  onCleanup(() => request++);
   const startFind = () => {
     clear();
     setFinding(true);
@@ -53,13 +56,16 @@ export function Listing(props: { text: string; path: string; sessionId: string; 
   const clear = () => { request++; setHits(undefined); setMessage(""); setTerm(""); };
   const jump = (hit: LineHit) => {
     clear();
-    if (hit.path === props.path) setMark(hit.line);
-    else view({ kind: "file", sessionId: props.sessionId, path: hit.path, line: hit.line, commit: props.commit });
+    const base = { kind: "file" as const, sessionId: props.sessionId, commit: props.commit };
+    jumpTo({ ...base, path: hit.path, line: hit.line }, { ...base, path: props.path, line: origin });
   };
-  const search = (name: string, line = 0, column = 0) => {
+  const search = (name: string, line = 0, column = 0, direct = false) => {
+    origin = line || mark() || props.line || 1;
     setFinding(false);
     setEngine("");
     const run = ++request;
+    const source = viewing();
+    const canJump = () => direct && source && source === viewing();
     setTerm(name);
     if (/^\d+$/.test(name)) {
       setMark(Math.max(1, Math.min(Number(name), lineCount())));
@@ -68,17 +74,17 @@ export function Listing(props: { text: string; path: string; sessionId: string; 
     }
     if (!/^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(name)) return;
     const local: LineHit[] = [];
-    const lines = props.text.split("\n", 100_000);
+    const lines = rows();
     for (const [index, text] of lines.entries()) {
       if (text.includes(name)) local.push({ path: props.path, text: text.trim(), line: index + 1 });
-      if (local.length === 200) break;
+      if (local.length === 200 || index >= 100_000) break;
     }
     const commit = props.commit ?? null;
     const path = props.path;
     let parsed = classify(name, local);
     let outside: LineHit[] | undefined;
     let semantic = false;
-    let parsedMore = local.length === 200 || lines.length < lineCount();
+    let parsedMore = local.length === 200 || lines.length > 100_000;
     let outsideMore = false;
     let pending = 2;
     const render = () => {
@@ -92,6 +98,10 @@ export function Listing(props: { text: string; path: string; sessionId: string; 
           definitions: [...parsed.definitions, ...extra.definitions],
           references: [...parsed.references, ...extra.references],
         };
+      }
+      if (canJump() && (semantic || !pending) && result.definitions.length === 1 && !parsedMore) {
+        jump(result.definitions[0]);
+        return;
       }
       setHits(result);
       setEngine(semantic ? t.git.semantic : t.git.syntax);
@@ -130,13 +140,49 @@ export function Listing(props: { text: string; path: string; sessionId: string; 
       ? escapeHtml(props.text)
       : highlightCode(props.text, fileType(props.path).language)),
   );
+  const rows = createMemo(() => props.text.split("\n"));
   const lineCount = createMemo(() => {
-    const count = props.text.split("\n").length - (props.text.endsWith("\n") ? 1 : 0);
+    const count = rows().length - (props.text.endsWith("\n") ? 1 : 0);
     return Math.max(count, 1);
   });
   const numbers = createMemo(() => Array.from({ length: lineCount() }, (_, at) => at + 1).join("\n"));
   let listing!: HTMLDivElement;
   let source!: HTMLElement;
+  let prefix = 0;
+  const activeLine = () => mark() ?? props.line ?? 1;
+  const navigate = (event: KeyboardEvent) => {
+    if (event.isComposing || event.altKey || event.metaKey || event.defaultPrevented) return;
+    const key = event.key;
+    const g = performance.now() < prefix;
+    prefix = 0;
+    const at = activeLine();
+    const row = rows()[at - 1] ?? "";
+    if (event.ctrlKey) {
+      if (key === "o") jumpBack();
+      else if (key === "u" || key === "d") {
+        const half = Math.max(1, Math.floor((listing.parentElement?.clientHeight ?? 420) / 42));
+        setMark(Math.min(lineCount(), Math.max(1, at + (key === "d" ? half : -half))));
+      } else return;
+    } else if (g && (key === "d" || key === "r")) {
+      const found = identifierAt(row, column());
+      if (found) search(found.name, at, found.column, key === "d");
+    } else if (key === "g" && !g) prefix = performance.now() + 800;
+    else if (key === "g" || key === "G") { setColumn(0); setMark(key === "g" ? 1 : lineCount()); }
+    else if (key === "j" || key === "k") setMark(Math.min(lineCount(), Math.max(1, at + (key === "j" ? 1 : -1))));
+    else if (key === "h" || key === "l") {
+      setMark(at);
+      setColumn(Math.max(0, Math.min(row.length - 1, column() + (key === "l" ? 1 : -1))));
+    } else if (key === "/") startFind();
+    else if (key === "n" || key === "N") step(key === "n" ? 1 : -1);
+    else return;
+    event.preventDefault();
+  };
+  createEffect(() => props.text && props.symbol, (symbol) => {
+    if (symbol) untrack(() => search(symbol.name, symbol.line, symbol.column, true));
+  });
+  createEffect(() => props.text && props.line, (line) => {
+    if (line && !listing.closest("[hidden]")) listing.focus({ preventScroll: true });
+  });
   // Highlighting loads asynchronously. Replacing the text nodes during a
   // selection would discard the quote just as a review comment is started.
   createEffect(code, (html) => {
@@ -189,8 +235,9 @@ export function Listing(props: { text: string; path: string; sessionId: string; 
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      setFinding(false);
+      if (!needle()) setFinding(false);
       clear();
+      listing.focus({ preventScroll: true });
     }}>
       <div class="code-controls">
         <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={startFind}>
@@ -233,18 +280,32 @@ export function Listing(props: { text: string; path: string; sessionId: string; 
         </div>
       )}</Show>
     </div>
-    <div class="viewer-code" ref={listing}>
+    <div class="viewer-code" ref={listing} tabindex="0" onKeyDown={navigate} title={t.git.keys}>
       <pre class="viewer-gutter" aria-hidden="true">
         {numbers()}
       </pre>
       <pre>
-        <code ref={source} onClick={(event) => {
-          if (event.ctrlKey || event.defaultPrevented) return;
+        <code ref={source} onPointerDown={(event) => {
+          // macOS turns Control-click into a context menu before click.
+          if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return;
           const symbol = symbolAt(event);
-          if (symbol) search(symbol.name, symbol.line, symbol.column);
+          if (!symbol) return;
+          event.preventDefault();
+          listing.focus({ preventScroll: true });
+          search(symbol.name, symbol.line, symbol.column, true);
+        }} onClick={(event) => {
+          if (event.ctrlKey || event.metaKey) return;
+          if (event.defaultPrevented || document.documentElement.hasAttribute("data-space")) return;
+          const symbol = symbolAt(event);
+          if (symbol) {
+            setColumn(symbol.column);
+            setMark(symbol.line);
+            search(symbol.name, symbol.line, symbol.column);
+          }
         }} />
       </pre>
-      <Show when={mark() ?? props.line}>{(line) => <div class="viewer-mark" style={{ "--line": line() }} />}</Show>
+      <Show when={mark() ?? props.line}>{(line) => <div class="viewer-mark" style={{ "--line": line(), "--column": column(),
+        "--gutter": "calc(23px + " + String(lineCount()).length + "ch)" }} />}</Show>
     </div>
     </>
   );

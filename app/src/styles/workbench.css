@@ -134,3 +134,18 @@
   white-space: pre-wrap;
   word-break: break-all;
 }
+@media (min-width: 761px) {
+  .workbench.collapsed { grid-template-columns: 0 minmax(0, 1fr) var(--dock, 0px) var(--panel, 0px); }
+  .workbench.collapsed > .side { display: none; }
+  .panel { position: relative; }
+  .panel > .panel-line-grip { position: absolute; inset: 0 auto 0 0; }
+  .workbench { background: var(--tint); }
+  .panes > .chat, .workbench > .dock { background: var(--paper); }
+  .panes.split > .chat {
+    border: 4px solid var(--tint);
+    box-shadow: inset 0 0 0 1px var(--soft);
+  }
+  .panes.split > .chat.focused { border-top-color: var(--hl); }
+  .workbench.below > .dock { border-top: 4px solid var(--tint); }
+  .pane-line::after { opacity: .55; }
+}

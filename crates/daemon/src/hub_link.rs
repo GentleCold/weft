@@ -43,7 +43,12 @@ struct Answers {
 }
 
 /// Runs until the process ends.
-pub async fn run(identity: Identity, node: Arc<Node>, mut status: mpsc::UnboundedReceiver<Status>) {
+pub async fn run(
+    identity: Identity,
+    node: Arc<Node>,
+    mut status: mpsc::UnboundedReceiver<Status>,
+    local: String,
+) {
     // The last status of every session that reported one, replayed on each
     // connect because the hub may have missed changes or restarted.
     let mut last: HashMap<String, Status> = HashMap::new();
@@ -56,7 +61,16 @@ pub async fn run(identity: Identity, node: Arc<Node>, mut status: mpsc::Unbounde
     let mut retry = Duration::from_secs(1);
     loop {
         let started = Instant::now();
-        if let Err(err) = connection(&identity, &node, &mut status, &mut last, &mut answers).await {
+        if let Err(err) = connection(
+            &identity,
+            &node,
+            &mut status,
+            &mut last,
+            &mut answers,
+            &local,
+        )
+        .await
+        {
             tracing::warn!("hub link lost: {err:#}");
         }
         identity.access.drop_cloud();
@@ -83,6 +97,7 @@ async fn connection(
     status: &mut mpsc::UnboundedReceiver<Status>,
     last: &mut HashMap<String, Status>,
     answers: &mut Answers,
+    local: &str,
 ) -> anyhow::Result<()> {
     let cloud = identity.access.cloud();
     let mut wire = if cloud {
@@ -102,7 +117,11 @@ async fn connection(
     let hello = DaemonToHub::Hello {
         dedicated: identity.dedicated,
         room: cloud.then(|| identity.meeting.room.clone()),
-        protocol: PROTOCOL_VERSION,
+        protocol: if cloud {
+            PROTOCOL_VERSION
+        } else {
+            weft_proto::EXPORT_HUB_PROTOCOL
+        },
         token: identity.token.clone(),
         machine_id: identity.machine_id.clone(),
         name: identity.name.clone(),
@@ -113,17 +132,39 @@ async fn connection(
         persistent: true,
         ensure_directory: true,
         project_history: true,
+        fork_at: true,
     };
-    wire.send(&frame(&hello)?).await?;
+    let body = frame(&hello)?;
+    match &mut wire {
+        Wire::Cloud(socket) => identity.access.identify(socket, body).await?,
+        Wire::Local(tunnel) => tunnel.send(&body).await?,
+    }
 
     // Status goes out only after the first configuration: the hub ignores
     // reports for sessions it has not assigned to this machine.
+    // The listener belongs to this control connection. Dropping the
+    // connection cancels the listener and its retry timer as one unit.
+    let (ready, mut listening) = tokio::sync::watch::channel(false);
+    let access = identity.access.clone();
+    let listener = relay::listen(
+        identity.meeting.clone(),
+        identity.machine_id.clone(),
+        local.to_owned(),
+        move || access.keys(),
+        ready,
+    );
+    tokio::pin!(listener);
     let mut synced = false;
     let answer = &answers.send;
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
     loop {
         tokio::select! {
+            _ = &mut listener, if synced => anyhow::bail!("relay listener stopped"),
+            Ok(()) = listening.changed(), if cloud => {
+                let listening = *listening.borrow_and_update();
+                wire.send(&frame(&DaemonToHub::RelayReady { listening })?).await?;
+            }
             incoming = wire.receive() => {
                 let incoming = incoming?;
                 heard = Instant::now();
@@ -192,11 +233,11 @@ async fn connection(
                             let _ = answer.send(DaemonToHub::WorktreeMade { request_id, cwd, error });
                         });
                     }
-                    Ok(HubToDaemon::CopySession { request_id, source, target }) => {
+                    Ok(HubToDaemon::CopySession { request_id, source, target, through }) => {
                         // The copy waits for the disk; the link keeps serving.
                         let (node, answer) = (node.clone(), answer.clone());
                         tokio::spawn(async move {
-                            let error = node.copy(&source, &target).await.err();
+                            let error = node.copy(&source, &target, through).await.err();
                             let _ = answer.send(DaemonToHub::SessionCopied { request_id, error });
                         });
                     }
@@ -227,10 +268,10 @@ async fn connection(
                 wire.send(&text).await?;
             }
             Some(report) = status.recv() => {
+                let latest = last.entry(report.id.clone()).insert_entry(report);
                 if synced {
-                    wire.send(&status_frame(&report, cloud)?).await?;
+                    wire.send(&status_frame(latest.get(), cloud)?).await?;
                 }
-                last.insert(report.id.clone(), report);
             }
             _ = ping.tick() => {
                 if heard.elapsed() > SILENCE_LIMIT {

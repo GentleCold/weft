@@ -33,9 +33,7 @@ export function SessionDialog(props: { bot?: Bot; project: Project; onClose: () 
     try {
       const id = await createSession(bot, destination, branch().trim() || null);
       if (closed) return;
-      const key = `${destination}:${bot}`;
       if (isFolded(destination)) fold(destination);
-      if (isFolded(key)) fold(key);
       select(id);
       props.onClose();
     } catch (error) {
@@ -68,7 +66,7 @@ export function SessionDialog(props: { bot?: Bot; project: Project; onClose: () 
             value: entry.id, label: entry.name, note: entry.model ?? t.chat.cliModel,
           }))} onChange={setBotId} />
         </Field>
-        <Field label={t.session.branch} hint={hub.provider.local_profiles ? t.session.branchHint : t.session.legacyBranchHint}>
+        <Field label={t.session.branch} hint={t.session.branchHint}>
           <input
             class="mono"
             disabled={creating()}

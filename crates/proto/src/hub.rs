@@ -107,6 +107,10 @@ pub enum ClientToHub {
     /// own ways from there. Answered with `SessionCreated` carrying the
     /// same `request_id`.
     ForkSession {
+        /// Index and sequence of a completed response. Fork at the end of its turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        through: Option<(u32, u32)>,
         request_id: String,
         id: String,
     },
@@ -338,7 +342,11 @@ pub enum DaemonToHub {
         ensure_directory: bool,
         #[serde(default)]
         project_history: bool,
+        #[serde(default)]
+        fork_at: bool,
     },
+    /// Published only after the relay accepts the listening socket.
+    RelayReady { listening: bool },
     Models {
         request_id: String,
         models: Option<Vec<String>>,
@@ -432,6 +440,10 @@ pub enum HubToDaemon {
     /// which the hub lists once the copy exists. Answered with
     /// `SessionCopied` carrying the same `request_id`.
     CopySession {
+        /// Index and sequence of a completed response. Fork at the end of its turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        through: Option<(u32, u32)>,
         request_id: String,
         source: String,
         target: String,

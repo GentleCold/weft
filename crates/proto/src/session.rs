@@ -115,11 +115,31 @@ pub enum Query {
     ModelDefault,
 }
 
+/// The references selecting the provider and native history for this bot.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TransferBot {
+    pub id: String,
+    pub cli: Cli,
+    pub env_id: Option<String>,
+    pub provider_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum Transfer {
     Prepare {
         path: String,
+        /// Distinct project roots and worktrees in a full client backup.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        roots: Option<Vec<String>>,
+        /// Session, owning bot and working directory at the client's snapshot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected: Option<Vec<(String, String, String)>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        bots: Option<Vec<TransferBot>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         group: Option<String>,
@@ -160,6 +180,9 @@ pub enum Transfer {
     /// Confirm this machine has the matching database before retrying a Hub restore.
     CheckArchive {
         digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        path: Option<String>,
     },
     Cancel {
         id: String,
@@ -452,6 +475,9 @@ pub enum Reply {
         digest: String,
         files: u32,
         skipped: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        omitted: Option<u32>,
         git: bool,
     },
     Receiving {
@@ -632,6 +658,10 @@ pub enum ClientToDaemon {
         request_id: String,
         session_id: String,
         previous: Queued,
+        /// If set, move this entry into the shared draft at this exact revision.
+        #[serde(default)]
+        #[ts(optional)]
+        recall: Option<String>,
         text: String,
         attachments: Vec<Attachment>,
     },

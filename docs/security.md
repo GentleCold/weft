@@ -34,6 +34,12 @@ email verification. Session content, CLI settings, and provider keys belong
 on the machines. Clients connect to the machines directly through encrypted
 tunnels. A legacy token must never become a cloud device credential.
 
+For cloud devices enrolled before signing was introduced, the Worker
+accepts a key binding only with the original token, a valid signature and
+an HMAC derived from X25519 with the registered device key and a temporary
+Worker key. The HMAC covers the connection challenge, signature, signing
+key and relay credential hash. A saved binding cannot be replaced this way.
+
 ### Dedicated machines
 
 For mutually untrusted bots, provision a separate VM, container or OS user
@@ -58,10 +64,26 @@ Persistent records use AES-256-GCM with a deployment secret and fresh
 nonces. Protect the Worker account, secret bindings and deployment access.
 No session items, bot environment values or model API keys belong in this
 index. Machine and client roles have independent credentials. Invitations
-expire, are single use and require an email challenge through SMTP over TLS.
-Specify the recipient at deployment time. A paired client can revoke a
-device. A machine can report status only for its sessions.
+expire in ten minutes and work once. On `/weft/approve` the Worker verifies the Access JWT
+signature, issuer, audience, expiry and exact owner email. Each relay
+upgrade requires a device with a live control connection. A daemon may
+listen and accept only in its own room. It can dial another machine
+only through an assigned, non-isolated provider route. The five-minute request binds a public key
+and a hash of a random device secret. Only the requesting device can
+redeem an approval. The browser link contains the request ID alone. Revocation clears invitations.
 
+Every control connection, including short device-management operations,
+starts with a 256-bit random challenge. The device signs the challenge and
+the exact opening request with Ed25519. The Hub accepts one response on
+that socket within 18 seconds and matches both the token and the signing
+key bound during approval. A copied token cannot register a new key, use
+the relay or impersonate the device. Protect the device storage too. Anyone
+with both the private device secret and the token can act as the device
+until you revoke it.
+
+The signing seed and relay credential use separate domain-separated hashes
+of the device secret. The Hub stores only the signing public key and a
+relay credential hash. It never receives the private device secret.
 A machine listens in its own relay room. Clients and machines exchange
 X25519 public keys via the authenticated control connection. A separate
 shared secret for each pair authenticates Noise tunnels. A daemon removes
@@ -71,80 +93,15 @@ from forwarding and project transfers. Agents on the same operating system
 account share its privileges. Use separate accounts or machines for
 untrusted code.
 
-### Existing self-hosted connections
+### Devices and network
 
-The hub and the daemons listen on this machine only (`127.0.0.1`, ports
-7717 and 7718). Every connection is a tunnel through the relay, encrypted
-from end to end (Noise `NNpsk0` with X25519, ChaCha20-Poly1305 and
-SHA-256). The key comes from the token or, while a device pairs, from the
-secret in its pairing code, and the handshake names the node it is meant
-for. A tunnel opened without the key, or led to another node, is refused.
-
-The relay holds no key and stores nothing. It sees the IP addresses that
-connect, the name of the room (derived from the token), the names of the
-nodes in it, and when and how much they send. Whoever runs it can cut
-connections; they can read and forge nothing.
-
-The hub and the daemon go to the relay straight, or through an HTTP proxy
-when their environment names one: `HTTPS_PROXY=http://host:port`.
-`ALL_PROXY` counts as well, and `NO_PROXY` lists the hosts to reach
-straight. The proxy is asked for a tunnel to the relay, so it sees the
-relay's address and what the relay would see, and no more. A SOCKS proxy
-is not supported. The CLIs that the daemon starts inherit these variables:
-name in `NO_PROXY` what they should reach straight.
-
-Only a holder of the token can listen in a room: the relay asks for a key
-derived from the token and checks it against the room's name. A pairing
-code carries the room's name, not that key, so someone who has seen a code
-cannot take the hub's or a machine's place.
-
-What an outsider can do is use the relay up. Anyone who knows its address
-can send it requests, and each one counts against the Cloudflare plan's
-daily allowance, whatever the relay answers; when the free plan's is spent,
-the relay refuses connections until the next day (UTC). Asking for the
-token inside the relay would not help: a request is counted as soon as it
-reaches the relay.
-
-What helps is a rule in front of the relay. With the relay on a domain of
-your own, `weft-hub fence` prints a Cloudflare rule that turns away every
-request that does not name your hub's room, before it reaches the relay and
-before it counts ([setup, step 8](setup.md#8-fence-the-relay-optional)).
-The room's name is derived from the token and travels in pairing codes, so
-behind the fence the only strangers left are those who have seen a code.
-They get as far as the handshake. There a node keeps at most 32 callers
-that have not shown the key and drops the oldest for a newer one, so a
-flood does not lock you out of a relay that still answers. A relay on a
-`workers.dev` address cannot be fenced: the rule belongs to a domain.
-
-Each hub has its own token shared by its devices and machines. If a device
-is lost, stop each affected local hub and run `weft-hub token --new`
-before restarting. The old token can no
-longer connect. Then join every daemon again
-(`weftd --token <new token>`) and pair every device again.
-
-On a machine other people log into, the local ports are open to them, and
-so is anything else on `127.0.0.1`. The token still guards both.
-
-A pairing code hands the token to the device that redeems it. Until it is
-used or runs out, keep the code and its QR code to yourself. The phone app
-asks for the camera to read that QR code and for nothing else: it looks
-through the camera's pictures on the device and keeps none.
-
-The legacy token remains in the local hub database and `daemon.json`.
-The app encrypts saved credentials with a non-exportable device key.
-Code running in its WebView can still use that key. The app keeps, unencrypted
-in its own storage on the device, the hub's lists, the items of the
-sessions opened there and the messages waiting to go out, until the device
-is unpaired. The hub's database also holds
-the provider key and the push address. The hub and the daemon close their
-data directory to every user but its owner each time they start.
-
-A notice carries the session's title, which is the start of its first
-message, and the bot's name. With a push address set, that much leaves your
-network for the push service. Nothing else of a session does: the line a
-notification quotes from the session is fetched by the device that shows
-it, from the session's machine through its own tunnel, and is not posted
-to the push address.
+The relay sees network addresses, room identifiers, timing and traffic
+volume. Requests to public endpoints consume Cloudflare quota. Access
+protects browser approvals. Device credentials and encrypted tunnels
+authenticate native connections. Clients protect pairing credentials with
+a non-extractable key. Session caches rely on OS storage protection.
+Keep old daemon.json files private during export and retire old credentials
+once migration is verified.
 
 A paired device can read the files of a session's machine, so what a CLI
 keeps there in files is within its reach. The list of MCP servers in the
@@ -178,15 +135,15 @@ proxy on that machine would.
 
 ## Client archives
 
-The client requests a snapshot from each online machine over its authenticated
-tunnel. The snapshot includes private conversations, uploads, available CLI
-history and machine provider settings. It excludes operating system credentials,
-login files and pairing keys. Session data must never be sent to the Worker.
-The client encrypts the compressed payload and index with AES-256-GCM using
-a random salt and a password-derived key. Losing the password loses access.
-Keep the latest five completed archives on the client. Recovery uses a fresh
-machine enrollment and an empty destination. It does not replace a current
-database or an existing native history. Back up working directories separately.
+The client streams compressed project snapshots, sessions, uploads,
+available native histories and provider settings through encrypted tunnels.
+Each copy has a random AES-256-GCM key wrapped by the device key. The
+header, index and position of each chunk are authenticated. A recovery
+key opens only its matching copy. Store it separately. Losing both the
+device storage and the recovery key makes a backup unrecoverable.
+The client retains five copies. Pairing credentials and CLI login files
+are excluded from settings exports. Project files and Git history can
+still contain secrets. Restore only trusted copies.
 
 ## Document previews
 

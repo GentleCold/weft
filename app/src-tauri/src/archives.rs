@@ -136,7 +136,7 @@ pub fn archive_finish(app: AppHandle, id: String, bytes: u64) -> Result<String> 
     file.rewind()
         .and_then(|_| file.read_exact(&mut magic))
         .map_err(reason)?;
-    if &magic != b"WEFTARC1" {
+    if &magic != b"WEFTARC2" || bytes < 100 {
         return Err("invalid archive".into());
     }
     file.as_file().sync_all().map_err(reason)?;

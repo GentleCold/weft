@@ -77,8 +77,7 @@
   transform: rotate(90deg);
 }
 .project-name,
-.machine-name,
-.bot-name {
+.machine-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -205,34 +204,8 @@
   border: var(--line);
   padding: 12px;
 }
-.bot-head > .project-fold {
-  height: 34px;
-  padding-left: 12px;
-}
-.project-head .icon-btn,
-.bot-head .icon-btn {
-  width: 30px;
-  height: 30px;
-}
-.project-empty {
-  padding: 2px 14px 10px 32px;
-}
-.bot {
-  padding-bottom: 4px;
-}
-.bot-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px 2px 14px;
-}
-.bot-head > .menu {
-  margin-right: -6px;
-}
-.bot-empty {
-  padding: 2px 14px 6px 46px;
-}
-/* The archived sessions of a bot, behind one line. */
+.project-head .icon-btn { width: 30px; height: 30px; }
+/* Archived sessions stay with their directory. */
 .row-shelf {
   display: flex;
   align-items: center;
@@ -396,7 +369,7 @@
   font-size: 13px;
 }
 .space-pinned .row-main { padding-left: 14px; }
-.space-pinned .row-title small {
+.row-title small {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -25,6 +25,7 @@ export interface EditorOptions {
   onSubmit: () => void;
   /** A key before the editor acts on it; true when it was taken. */
   onKey?: (event: KeyboardEvent) => boolean;
+  browse?: (delta: number, boundary: boolean) => boolean;
   clipboard?: {
     copy: (data: DataTransfer, text: string) => boolean;
     paste: (data: DataTransfer) => string | undefined;
@@ -255,7 +256,15 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
                 options.onSubmit();
                 return true;
               }
-              return options.onKey?.(event) ?? false;
+              if (options.onKey?.(event)) return true;
+              if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+              const { head, empty } = editor.state.selection.main;
+              if (!empty || !options.browse || parent.dataset.vim === "normal") return false;
+              if (event.key === "ArrowUp") return options.browse(1, editor.state.doc.lineAt(head).number === 1);
+              if (event.key === "ArrowDown") {
+                return options.browse(-1, editor.state.doc.lineAt(head).number === editor.state.doc.lines);
+              }
+              return false;
             },
           }),
         ),
@@ -285,6 +294,10 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
       ],
     }),
   });
+  let alive = true;
+  if (options.browse) {
+    void import("./vim").then(({ enable }) => { if (alive) enable(view, parent); }).catch(() => {});
+  }
   const resize = (phone || touch) && new ResizeObserver(() => {
     if (view.hasFocus && view.state.selection.main.empty) {
       view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { yMargin: 4 }) });
@@ -313,6 +326,7 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
     setPlaceholder: (text) => view.dispatch({ effects: hint.reconfigure(placeholder(text)) }),
     focus: () => view.focus(),
     destroy: () => {
+      alive = false;
       if (resize) resize.disconnect();
       view.destroy();
     },

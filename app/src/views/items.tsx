@@ -16,7 +16,9 @@ import { SentFile, SentFiles } from "./attachments";
 import { ChangeList } from "./changes";
 import { Delta, Diff } from "./Diff";
 import { Markdown } from "./Markdown";
-import { BusyDots, Icon } from "./ui";
+import { copySent } from "../state/attachments";
+import { messageCopy } from "../state/outbox";
+import { BusyDots, CopyMessage, Icon } from "./ui";
 
 const TOOL_MARK = {
   execute: "terminal", edit: "edit", read: "file", search: "search", fetch: "globe", other: "shuttle",
@@ -155,6 +157,8 @@ function UserMessage(props: {
   let finger = false;
   return (
     <>
+      <span class="user-copy"><CopyMessage compact text={() => messageCopy(props)}
+        write={() => copySent(props.sessionId, props)} /></span>
       <Show when={props.onRewind}>
         <button
           type="button"

@@ -32,6 +32,8 @@ import {
   setDialog,
   setSought,
   showPanel,
+  toggleSidebar,
+  sidebarHidden,
   shown,
   sought,
   split,
@@ -90,8 +92,7 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
     if (!into) return;
     event.preventDefault();
     setDropping(false);
-    const scope = root.querySelector<HTMLElement>("[data-upload-scope]")?.dataset.uploadScope;
-    attach(scope ?? into, event.dataTransfer?.files, into);
+    attach(into, event.dataTransfer?.files);
   };
   // The keyboard follows the user into the pane.
   createEffect(focused, (now) => {
@@ -126,6 +127,7 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
               </header>
             </Show>
             <div class="chat-empty">
+              <Show when={sidebarHidden()}><Button onClick={toggleSidebar}>{t.side.show}</Button></Show>
               <Weave />
               <strong>Weft</strong>
               <Show when={hub.loaded} fallback={<p>{t.link.connecting}</p>}>
@@ -293,6 +295,16 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
     while (at >= 0 && items[at].parent) at--;
     return at;
   });
+  const latestReply = createMemo(() => {
+    const items = view()?.items ?? [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].parent) continue;
+      const body = items[i].body;
+      if (body.kind === "agent" && body.done) return i;
+      if (body.kind === "user") break;
+    }
+    return -1;
+  });
   const [toggled, setToggled] = createSignal<Record<string, boolean>>({});
   const runKey = (run: Run) => view()?.items[run.start]?.id ?? "";
   const runOpen = (run: Run) => toggled()[runKey(run)] ?? (view()?.state === "running" && run.end === lastOwn());
@@ -332,51 +344,16 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
     setRenaming(false);
     if (title?.trim() && title.trim() !== props.session.title) renameSession(id, title.trim());
   };
-  // The turn that ended last: what the agent said in it, to copy, and
-  // whether there is one to stand a line under.
-  const lastTurn = createMemo(() => {
-    // Shown once the turn is over: while it runs, every word the agent adds
-    // would have it made again.
-    if (busy()) return { any: false, text: "", took: 0 };
-    const items = view()?.items ?? [];
-    const said: string[] = [];
-    let lastReply: number | undefined;
-    let at = items.length - 1;
-    for (; at >= 0 && items[at].body.kind !== "user"; at--) {
-      const { body, parent } = items[at];
-      if (body.kind === "agent" && !parent && body.text.trim()) {
-        lastReply ??= at;
-        said.unshift(body.text.trim());
-      }
-    }
-    // From the message that asked to the last thing the turn left.
-    const took = at >= 0 ? items[items.length - 1].at - items[at].at : 0;
-    const prompt = items[at]?.body;
-    const stats = prompt?.kind === "user" ? prompt.stats : undefined;
-    return { any: at < items.length - 1, text: said.join("\n\n"), took, stats, lastReply };
-  });
-  /** What the last request read and wrote, once the CLI has said. */
-  const usage = () => (view()?.usage.input ? view()?.usage : undefined);
   /** Whether the agent is at work on a message it has not answered yet. */
   const awaited = () => busy() && (view()?.items.at(-1)?.body.kind ?? "user") === "user";
-  const [copied, setCopied] = createSignal(false);
-  const copy = () => {
-    navigator.clipboard
-      ?.writeText(lastTurn().text)
-      .then(() => {
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 1400);
-      })
-      .catch(() => {});
-  };
   // Why the last fork did not happen, until a turn starts.
   const [forkProblem, setForkProblem] = createSignal("");
   createEffect(busy, (now) => {
     if (now) setForkProblem("");
   });
-  const fork = async () => {
+  const fork = async (through?: [number, number]) => {
     try {
-      select(await forkSession(id));
+      select(await forkSession(id, through));
     } catch (error) {
       setForkProblem(t.chat.forkFailed(reasonOf(error)));
     }
@@ -385,6 +362,9 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   return (
     <>
       <header class="chat-head">
+        <Show when={sidebarHidden() && shown()[0] === id}>
+          <IconButton icon="sidebar" label={t.side.show} onClick={toggleSidebar} />
+        </Show>
         <span class="only-narrow">
           <IconButton icon="back" label={t.chat.back} onClick={() => setPane("list")} />
         </span>
@@ -423,11 +403,14 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
         <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
         <IconButton icon="context" label={t.panel.context} on={panel() === "memory" && selected() === id}
           onClick={() => showPanel(panel() === "memory" && !narrow() ? null : "memory")} />
-        <Show when={canSplit(false)}>
-          <IconButton icon="columns" label={t.chat.split} onClick={() => split(id, null, false)} />
-        </Show>
-        <Show when={canSplit(true)}>
-          <IconButton icon="rows" label={t.chat.splitBelow} onClick={() => split(id, null, true)} />
+        <Show when={canSplit(false) || canSplit(true) || (paneCount() > 1 && !narrow())}>
+          <Menu icon="layout" label={t.chat.layout} items={[
+            ...(canSplit(false) ? [{ label: t.chat.split, onSelect: () => split(id, null, false) }] : []),
+            ...(canSplit(true) ? [{ label: t.chat.splitBelow, onSelect: () => split(id, null, true) }] : []),
+            ...(paneCount() > 1 ? [{
+              label: stacked() ? t.chat.columns : t.chat.rows, onSelect: () => stackPanes(!stacked()),
+            }, { label: t.chat.closePane, onSelect: () => closePane(id) }] : []),
+          ]} />
         </Show>
         <Menu
           label={t.chat.more}
@@ -437,11 +420,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               label: props.session.archived ? t.side.unarchive : t.side.archive,
               onSelect: () => setSession(id, { archived: !props.session.archived }),
             },
-            ...(paneCount() > 1 && !narrow() ? [{
-              label: stacked() ? t.chat.columns : t.chat.rows,
-              onSelect: () => stackPanes(!stacked()),
-            }] : []),
-            ...(paneCount() > 1 ? [{ label: t.chat.closePane, onSelect: () => closePane(id) }] : []),
             { label: t.chat.delete, danger: true, onSelect: () => removeSession(props.session) },
           ]}
         />
@@ -480,7 +458,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                         <div class={{ speaker: true, timed: timed() === item.ord }} data-ord={item.ord}>
                           <Avatar index={current().avatar} size={24} />
                           <strong>{current().name}</strong>
-                          <Show when={item.at}>{(at) => <time class="item-time">{clockTime(at())}</time>}</Show>
                         </div>
                       )}
                     </Show>
@@ -506,11 +483,14 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                       />
                     </Show>
                     <Show when={replies().has(item.ord) &&
-                      folded(item.ord) !== "away" && item.ord !== lastTurn().lastReply &&
+                      folded(item.ord) !== "away" &&
                       item.body.kind === "agent" && item.body}>
                       {(reply) => (
                         <footer class="turn-foot reply-actions">
                           <CopyMessage compact text={() => reply().text} />
+                          <IconButton icon="fork" label={t.chat.forkHere} disabled={busy() || (!machine()?.fork_at && latestReply() !== item.ord)}
+                            onClick={() => void fork(machine()?.fork_at ? [item.ord, item.seq] : undefined)} />
+                          <Show when={item.at}><time>{clockTime(item.at)}</time></Show>
                           <Show when={replies().get(item.ord)}>{(stats) => <TurnFacts stats={stats()} />}</Show>
                         </footer>
                       )}
@@ -530,32 +510,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                     <strong>{current().name}</strong>
                   </div>
                 )}
-              </Show>
-              {/* Under the turn that ended last: what it ran on, and what can be done with it. */}
-              <Show when={!busy() && view()?.loaded && lastTurn().any}>
-                <footer class="turn-foot">
-                  <Show when={lastTurn().text}>
-                    <button
-                      type="button"
-                      class="foot-act"
-                      title={t.chat.copyAnswer}
-                      aria-label={t.chat.copyAnswer}
-                      onClick={copy}
-                    >
-                      <Icon name={copied() ? "check" : "copy"} />
-                    </button>
-                  </Show>
-                    <button
-                      type="button"
-                      class="foot-act"
-                      title={t.chat.forkHere}
-                      aria-label={t.chat.forkHere}
-                      onClick={fork}
-                    >
-                      <Icon name="fork" />
-                    </button>
-                  <TurnFacts stats={lastTurn().stats ?? { elapsed_ms: lastTurn().took, usage: usage() ?? null }} />
-                </footer>
               </Show>
               <Switch>
                 <Match when={view()?.state === "running"}>

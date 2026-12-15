@@ -10,4 +10,8 @@ export type HubToDaemon = { "type": "access", isolated: boolean, clients: Array<
  * The machine this one's model requests leave through; see
  * `Machine::via`.
  */
-via: Exit | null, } | { "type": "make_worktree", request_id: string, cwd: string, branch: string, automatic: boolean, } | { "type": "copy_session", request_id: string, source: string, target: string, } | { "type": "import_session", request_id: string, bot_id: string, cwd: string, cli_session: string, target: string, title: string, };
+via: Exit | null, } | { "type": "make_worktree", request_id: string, cwd: string, branch: string, automatic: boolean, } | { "type": "copy_session",
+/**
+ * Index and sequence of a completed response. Fork at the end of its turn.
+ */
+through?: [number, number], request_id: string, source: string, target: string, } | { "type": "import_session", request_id: string, bot_id: string, cwd: string, cli_session: string, target: string, title: string, };

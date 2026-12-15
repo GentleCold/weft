@@ -12,8 +12,9 @@ projects, bots, sessions and status. [README.md](README.md) names the components
 
 ```
 crates/proto    wire types; generates app/src/proto
-crates/common   what the two binaries share (startup, relay tunnels, releases)
-crates/hub      weft-hub        crates/daemon   weftd, with the CLI adapters
+crates/common   daemon infrastructure (startup, relay tunnels, releases)
+relay/src       Cloudflare Worker Hub and relay
+crates/daemon   weftd, with the CLI adapters
 app/src         SolidJS client: lib (no state), state, views, styles
 app/src-tauri   Tauri 2 shell   relay           Cloudflare Worker
 ```
@@ -26,7 +27,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -p weft-proto --bin export-ts     # after any change to crates/proto
 (cd app && npm run typecheck && npm run build)
 (cd relay && npm run typecheck)
-(cd relay && npx wrangler dev --port <port>) # a relay on this machine
+(cd relay && npm run dev -- --port <port>) # a relay on this machine
 ```
 
 CI runs the same, checks that `app/src/proto` is current and builds the
@@ -65,7 +66,7 @@ Update the docs first if one of these has to change.
    belongs to one machine and CLI, and selects a model. Each session keeps
    its own effort. The last effort chosen per bot seeds new sessions. A
    session selects a bot and project on that machine
-   (`crates/hub/src/state/projects.rs`). Clients cache it, on the device as
+   (`relay/src/catalog.ts`). Clients cache it, on the device as
    well (`lib/cache.ts`), and show a change of their own before the hub
    confirms it (`change` in `state/hub.ts`). A name the user gave a session
    wins over the one its daemon reports.
@@ -75,23 +76,26 @@ Update the docs first if one of these has to change.
    A prompt carries a key and becomes the item with that id, so one the
    device had to send twice is taken once (`state/outbox.ts`).
 3. **The relay only forwards** frames between two sockets of a room. It
-   parses nothing, stores nothing, holds no key, and checks only the room's
-   listen key.
+   never reads content or holds a session key. The Hub authorizes each
+   socket upgrade against the live device and its permitted route.
 4. **Keep control and session traffic separate.** The personal Worker
-   uses TLS for the cloud Hub at `/weft/v1`. The legacy Hub and daemons
+   uses TLS for the cloud Hub at `/weft/v1`. Daemons
    listen on `127.0.0.1` only. Session connections use the relay. The tunnel's
    format lives in `crates/common/src/relay.rs` and `app/src/lib/tunnel.ts` /
-   `noise.ts`, the key check in `relay/src/index.ts`: change them together.
+   `noise.ts`, the route check in `relay/src/cloud.ts`: change them together.
    The relay's paths and key check are a contract with every released node
    and every user's own relay, so changing them is an incompatible change.
 5. **A caller proves itself before it costs anything.** A node answers only
    after the Noise handshake; keep what is reachable before it small (limits
-   in `relay.rs`). `weft-hub fence` writes the Cloudflare rule that follows
-   the relay's paths.
+   in `relay.rs`).
 6. **A pairing code works once**, within ten minutes, and never carries the
-   listen key (`crates/hub/src/pairing.rs` writes it, `app/src/lib/pairing.ts`
-   reads it). Cloud enrollment additionally binds a single-use email
-   challenge to a device public key. Secrets, raw sessions and generated
+   listen key (`relay/src/access.ts` writes it, `app/src/lib/pairing.ts`
+   reads it). One Worker owns the index. Cloudflare Access protects only the
+   approval page. Verify the Access JWT against the configured issuer,
+   audience and exact owner email. Bind the approved device's Noise key,
+   Ed25519 key and relay credential hash at enrollment. Every new control
+   socket requires a fresh, single-use signature over the nonce and exact
+   request. A token alone never grants access or changes a device key. Secrets, raw sessions and generated
    titles never enter the cloud index. Backup bytes pass directly between
    client and daemon and are encrypted on the client before retention.
 7. **Sessions outlive the daemon.** Items are stored as they change; the
@@ -130,7 +134,7 @@ Update the docs first if one of these has to change.
 13. **Agent output is untrusted.** `lib/markdown.ts` sanitizes first; math,
     diagrams, highlighted code and local images are added after, from
     escaped text. Images from the web are never loaded.
-14. **The hub decides who is notified** (`state/notices.rs`, `push.rs`). A
+14. **The hub decides who is notified** (`relay/src/cloud.ts`). A
     client reports presence and shows what a `Notify` carries, with a line
     of the session that it asks the session's machine for.
 15. **Nothing replaces itself unasked.** The hub says which release is the
@@ -213,8 +217,7 @@ read far more than it is operated, so the screen stays quiet.
 - **Solid 2**: no reactive reads at a component's top level or inside an
   effect's callback (`untrack` for a deliberate one-time read). A write takes
   effect later: never read back what was just written.
-- **Strings** the app shows live in `app/src/strings.ts`. The text of a
-  notice is the hub's (`push.rs`).
+- **Strings** the app shows live in `app/src/strings.ts`. The Worker selects the notice.
 - **Large libraries** (KaTeX, highlight.js, Mermaid) load on first use.
 - **Language**: code, comments, commits, `README.md` and `docs/` in English,
   with no Chinese in them. `README.zh-CN.md` and `docs/zh-CN/` mirror them;
@@ -236,7 +239,7 @@ read far more than it is operated, so the screen stays quiet.
 ## Verification
 
 There are no unit tests, by decision. Run the commands above, then start a
-relay, a hub and a daemon (`--relay ws://127.0.0.1:<port>`), run a real turn
+Worker Hub with its relay and a daemon (`--relay ws://127.0.0.1:<port>`), run a real turn
 with the CLI the change touches and look at the client. Report what was run
 and what it showed.
 

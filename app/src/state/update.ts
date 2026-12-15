@@ -18,12 +18,9 @@ export function appUpdate(): Release | null {
   return hub.release && newer(hub.release.version, own()) ? hub.release : null;
 }
 
-/** The hub and the machines that are older than the newest release, each
- *  with the command that updates it where it runs. */
-export function behind(): { name: string; version: string; command: string; machineId?: string }[] {
+/** The Worker is deployed separately with cf. */
+export function behind() {
   const latest = hub.release?.version ?? "";
-  return [
-    ...(hub.pairing?.privateKey ? [] : [{ name: "Hub", version: hub.version, command: "weft-hub update" }]),
-    ...hub.machines.map((machine) => ({ name: machine.name, machineId: machine.id, version: machine.version, command: "weftd update" })),
-  ].filter((entry) => newer(latest, entry.version));
+  return hub.machines.filter((machine) => newer(latest, machine.version))
+    .map(({ name, id, version }) => ({ name, machineId: id, version, command: "weftd update" }));
 }

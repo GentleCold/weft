@@ -2,6 +2,7 @@
 //! that every tunnel through the relay ends at, and the first and the
 //! following frames of the WebSocket a peer opens there.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -11,27 +12,26 @@ use axum::routing::get;
 use axum::Router;
 use serde::Serialize;
 
-use crate::relay::{self, Meeting, Psk};
+use crate::relay;
 
 /// A peer gets this long to say hello.
 const HELLO_LIMIT: Duration = Duration::from_secs(10);
 
-/// Serves `router` at `listen` and has the tunnels that reach `node` in
-/// `meeting` end there, as if their callers had connected to `/ws`. `psks`
-/// gives the secrets a caller may hold, asked anew for every tunnel. Runs
-/// until the process is interrupted.
-pub async fn serve(
+/// Bind locally before starting the tunnel listener. The daemon controls
+/// its lifetime as the Hub grants or withdraws access.
+pub async fn serve<F>(
     listen: SocketAddr,
     router: Router,
-    meeting: Meeting,
-    node: String,
-    psks: impl Fn() -> Vec<Psk> + Send + Sync + 'static,
-) -> anyhow::Result<()> {
+    tunnels: impl FnOnce(String) -> F,
+) -> anyhow::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("cannot listen on {listen}"))?;
     let local = relay::local_url(listener.local_addr()?);
-    tokio::spawn(relay::listen(meeting, node, local, psks));
+    tokio::spawn(tunnels(local));
     axum::serve(listener, router.route("/health", get(|| async { "ok" })))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

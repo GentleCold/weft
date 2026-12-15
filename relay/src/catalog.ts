@@ -85,14 +85,16 @@ export class Catalog {
   async register(id: string, public_key: string, hello: Hello) {
     const old = this.machines.get(id);
     check(hello.machine_id === id && hello.room === key(hello.room) && Array.isArray(hello.clis));
+    check(![...this.machines.values()].some((m) => m.id !== id && m.endpoint?.room === hello.room));
     const clis = [...new Set(hello.clis)].filter((cli) => Object.hasOwn(EFFORTS, cli));
     const dedicated = old?.endpoint?.dedicated ?? (hello.dedicated === true);
     check(dedicated === (hello.dedicated === true));
     await this.commit([{ id, endpoint: { room: hello.room, public_key, dedicated,
       isolated: dedicated || !!old?.endpoint?.isolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
-      clis, version: field(hello.version, 80), online: true, persistent: hello.persistent === true,
-      project_history: hello.project_history === true, ensure_directory: hello.ensure_directory === true, project_order: old?.project_order ?? [],
+      clis, version: field(hello.version, 80), online: false, persistent: hello.persistent === true,
+      fork_at: hello.fork_at === true, project_history: hello.project_history === true,
+      ensure_directory: hello.ensure_directory === true, project_order: old?.project_order ?? [],
       trash: old?.trash ?? {}, purged: old?.purged ?? [], via: old?.via ?? null }]);
   }
 
@@ -364,7 +366,13 @@ export class Catalog {
       model: b.model, effort: source?.effort ?? b.last_effort ?? (b.cli === "codex" ? "xhigh" : b.cli === "claude" ? "high" : null),
       created_at: now(), updated_at: now(),
     };
-    const command: HubToDaemon | null = source ? { type: "copy_session", request_id, source: source.id, target }
+    const through = m.type === "fork_session" ? m.through : undefined;
+    if (through !== undefined) {
+      check(Array.isArray(through) && through.length === 2 &&
+        through.every((n) => Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff));
+      check(machine.fork_at, "update daemon");
+    }
+    const command: HubToDaemon | null = source ? { type: "copy_session", request_id, source: source.id, target, through }
       : m.type === "import_session" ? { type: "import_session", request_id, target, cwd: p.cwd,
           bot_id: b.id, cli_session: field(m.cli_session, 8192), title: session.title }
       : branch ? { type: "make_worktree", request_id, cwd: p.cwd, branch, automatic: false } : null;

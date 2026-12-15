@@ -7,12 +7,12 @@
 需要稳定版 Rust 和 Node 22 或更新版本。
 
 ```
-cargo build --release              # target/release 下的 weft-hub 和 weftd
+cargo build --release              # target/release 下的 weftd
 cd app && npm ci
 npm run dev                        # 在浏览器里跑客户端，仅用于开发
 npx tauri build                    # 当前平台的桌面 App
 cd ../relay && npm ci
-npx wrangler dev                   # 在本机跑中转，仅用于开发
+npm run dev                   # 在本机跑中转，仅用于开发
 ```
 
 Tauri 外壳需要平台的 WebView 库（[前置条件](https://tauri.app/start/prerequisites/)），仓库根目录的 `cargo build` 会跳过它。
@@ -21,12 +21,11 @@ Tauri 外壳需要平台的 WebView 库（[前置条件](https://tauri.app/start
 
 ```
 crates/proto     协议类型和常量，生成 app/src/proto
-crates/common    两个二进制共用的部分：启动、经中转的隧道、隧道落到的本机监听、版本发布、数据库
-crates/hub       weft-hub：状态、存储、面向各端的服务
+crates/common    daemon 基础设施：启动、经中转的隧道、隧道落到的本机监听、版本发布、数据库
 crates/daemon    weftd：会话、存储、面向客户端的服务、工作区查询、终端、经由另一台机器的出口、CLI 适配器
 app/src          SolidJS 客户端：lib（无状态）、state（各个 store）、views、styles（每屏一个文件）
 app/src-tauri    Tauri 2 外壳
-relay            Cloudflare 中转与可选的云端 Hub
+relay            云端 Hub、中转和浏览器配对确认页
 docs             使用指南、安装、网络与安全、限制和本页的英文版；docs/zh-CN 是中文版
 docs/design      架构图及其源文件、logo
 docs/screenshots README 用的截图
@@ -36,7 +35,7 @@ README 里的架构图由 `docs/design/architecture.html` 截图得到。
 
 ## 云端 Hub
 
-用 `wrangler.hub.jsonc` 部署云端 Hub，单独部署中转使用 `wrangler.jsonc`。云端 Worker 同时提供中转路径和 `/weft/v1` 的 TLS 控制连接。Hub 管理加密索引。设备授权以当前 Hub 连接为准，离线时仍可阅读缓存列表。私密配置见[安装说明](setup.md)。
+`cf` 和 Cloudflare Vite 插件使用 `relay/cloudflare.config.ts` 构建一个 Worker。在 `relay` 里运行 `npm run hub -- check my-weft` 可在未登录时验证产物。云端 Worker 同时提供中转路径和 `/weft/v1` 的 TLS 控制连接。Hub 管理加密索引。设备授权以当前 Hub 连接为准，离线时仍可阅读缓存列表。私密配置见[安装说明](setup.md)。
 
 ## 界面风格
 
