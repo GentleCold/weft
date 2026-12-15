@@ -1,4 +1,4 @@
-/* The sidebar: projects, their bots and the bots' sessions. */
+/* Machines own the harnesses and projects. A session uses one of each. */
 
 .side {
   display: flex;
@@ -19,7 +19,6 @@
   font-size: 17px;
   flex: none;
 }
-.side-head::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: var(--threads); }
 .side-head strong { letter-spacing: -0.5px; font-size: 18px; }
 .online-thread { width: 7px; height: 7px; flex: none; background: var(--green-t); border-radius: 50%; }
 /* The hub's delay: small beside the name, marked when it is felt. */
@@ -30,10 +29,8 @@
   white-space: nowrap;
 }
 .side-delay.slow {
-  padding: 0 5px;
-  border: 1.5px solid var(--ink);
-  background: var(--yellow-soft);
-  color: var(--ink);
+  color: var(--link);
+  font-weight: 600;
 }
 .side-list {
   flex: 1;
@@ -172,11 +169,12 @@
   color: var(--muted);
   padding: 0 4px;
   height: 40px;
-  cursor: grab;
+  cursor: default;
   touch-action: none;
   user-select: none;
 }
-.project-grip:active { background: var(--hl); cursor: grabbing; }
+[data-ctrl] .project-grip { cursor: grab; }
+[data-ctrl] .project-grip:active { background: var(--hl); cursor: grabbing; }
 .project-grip + .project-fold { padding-left: 0; }
 .project[data-drop="before"] .project-head { box-shadow: inset 0 3px var(--ink); }
 .project[data-drop="after"] .project-head { box-shadow: inset 0 -3px var(--ink); }
@@ -283,7 +281,7 @@
   gap: 8px;
   flex: 1;
   min-width: 0;
-  padding: 6px 12px 6px calc(44px + var(--depth, 0) * 14px);
+  padding: 8px 12px 8px calc(28px + min(var(--depth, 0), 5) * 12px);
   border: 0;
   background: none;
   text-align: left;
@@ -430,18 +428,38 @@
   border-color: var(--soft);
   font-weight: 600;
 }
-.space-bots { padding-top: 0; }
-.space-bots button { background: var(--stone); }
+.space-harness { padding: 0 8px; }
+.space-harness:has(+ :not(.space-harness)) { border-bottom: 1px solid var(--soft); padding-bottom: 6px; }
+.space-harness header { display: flex; align-items: center; }
+.space-harness .project-fold { height: 30px; font-size: 13px; }
+.space-harness .project-fold:disabled { opacity: 1; color: var(--muted); }
+.space-harness .project-fold:disabled .icon { visibility: hidden; }
+.space-harness small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.space-harness .icon-btn { width: 30px; height: 30px; }
+.space-bots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(142px, 100%), 1fr));
+  padding: 0 0 4px 22px;
+  gap: 3px;
+}
+.space-bots button {
+  justify-content: flex-start;
+  padding: 4px 6px;
+  min-width: 0;
+  background: var(--paper);
+}
+.space-bots button .icon { margin-left: auto; flex: none; color: var(--muted); }
 .space-bots:empty { display: none; }
 .session-directory { margin-bottom: 14px; }
 .session-directory code { color: var(--muted); overflow-wrap: anywhere; }
+.space-bots button small { min-width: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .space-bots bdi {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .space-bots button .icon, .project-start .icon { width: 16px; height: 16px; }
-.space-bots button, .project-start { color: var(--muted); }
+.project-start { color: var(--muted); }
 .project-start { margin-left: 32px; }
 @media (hover: hover) {
   .space-tools button:hover, .space-bots button:hover, .project-start:hover { background: var(--hl-soft); }

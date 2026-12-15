@@ -2,39 +2,39 @@
 import type { Effort } from "./Effort";
 import type { SessionState } from "./SessionState";
 
-export type Session = { needs_access: boolean, project_id: string, id: string, bot_id: string, 
+export type Session = { needs_access: boolean, project_id: string, id: string, bot_id: string,
 /**
  * The directory the session works in, on its project's machine. Set when
  * the session is created and never changed: the CLI keeps its own
  * session by directory.
  */
-cwd: string, 
+cwd: string,
 /**
  * The branch of the git worktree that was made for this session, when
  * one was. `cwd` is then inside that worktree.
  */
-worktree: string | null, 
+worktree: string | null,
 /**
  * The session this one began as a copy of, when it is a fork.
  */
-forked_from: string | null, title: string, 
+forked_from: string | null, title: string,
 /**
  * Whether the user gave the title. One the user gave stays; otherwise
  * the title follows what the session's daemon reports.
  */
-named: boolean, pinned: boolean, 
+named: boolean, pinned: boolean,
 /**
  * Put away: listed apart from the rest until it is taken back.
  */
-archived: boolean, 
+archived: boolean,
 /**
- * The model of this session's next turns.
+ * The bot's model mirrored for older clients.
  */
-model: string | null, 
+model: string | null,
 /**
  * The effort of this session's next turns.
  */
-effort: Effort | null, state: SessionState, 
+effort: Effort | null, state: SessionState,
 /**
  * Set when a turn ends or needs input; cleared when any device reads it.
  */

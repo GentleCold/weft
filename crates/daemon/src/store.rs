@@ -23,7 +23,7 @@ use crate::search::{Needle, MESSAGE_HITS};
 use crate::uploads::Uploads;
 
 /// What the daemon remembers about a session besides its items.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Meta {
     /// The CLI's own session id, used to resume.
     pub cli_session: Option<String>,
@@ -110,40 +110,14 @@ impl Store {
     /// Opens the database at `path`. Files in `uploads` that have waited
     /// too long for a message are removed on the way.
     pub fn open(path: &Path, uploads: Uploads) -> anyhow::Result<Self> {
-        let conn = weft_common::open_database(path)?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sessions (
-                 id          TEXT PRIMARY KEY,
-                 cli_session TEXT,
-                 title       TEXT NOT NULL DEFAULT '',
-                 seq         INTEGER NOT NULL DEFAULT 0,
-                 usage_in    INTEGER NOT NULL DEFAULT 0,
-                 usage_out   INTEGER NOT NULL DEFAULT 0,
-                 queue       TEXT NOT NULL DEFAULT '[]',
-                 draft       TEXT NOT NULL DEFAULT '',
-                 side        TEXT NOT NULL DEFAULT 'null',
-                 mark        TEXT,
-                 origin      TEXT NOT NULL DEFAULT 'null'
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS items (
-                 session TEXT NOT NULL,
-                 ord     INTEGER NOT NULL,
-                 seq     INTEGER NOT NULL,
-                 id      TEXT NOT NULL,
-                 body    TEXT NOT NULL,
-                 point   TEXT,
-                 PRIMARY KEY (session, ord)
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS started (
-                 cli_session TEXT PRIMARY KEY
-             ) WITHOUT ROWID;",
-        )?;
-        add_column(&conn, "sessions", "draft_origin TEXT NOT NULL DEFAULT ''")?;
-        add_column(&conn, "sessions", "draft_files TEXT NOT NULL DEFAULT '[]'")?;
-        add_column(&conn, "sessions", "default_model TEXT")?;
-        add_column(&conn, "sessions", "usage_cached INTEGER NOT NULL DEFAULT 0")?;
-        add_column(&conn, "items", "at INTEGER NOT NULL DEFAULT 0")?;
-        add_column(&conn, "items", "parent TEXT")?;
+        let mut conn = weft_common::open_database(path)?;
+        schema(&conn)?;
+        // Imports commit on a separate connection. Never discard live
+        // batches just because another transaction is publishing a project.
+        conn.busy_handler(Some(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            true
+        }))?;
         uploads.sweep(&attachments(&conn, None)?);
         let conn = Arc::new(Mutex::new(conn));
         let (writes, queue) = mpsc::channel();
@@ -244,16 +218,45 @@ impl Store {
     /// The CLI conversations that are Weft's already, by the CLIs' names
     /// for them: those a CLI began for a session of Weft, whether the
     /// session is still there or not, and those a session goes on with.
-    pub async fn taken(&self) -> anyhow::Result<HashSet<String>> {
+    pub async fn taken(&self, registered: HashSet<String>) -> anyhow::Result<HashSet<String>> {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap();
-            let mut stmt = conn.prepare(
-                "SELECT cli_session FROM started
-                 UNION SELECT cli_session FROM sessions WHERE cli_session IS NOT NULL",
-            )?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-            Ok(rows.collect::<Result<_, _>>()?)
+            let mut stmt = conn.prepare("SELECT cli_session FROM started")?;
+            let mut taken: HashSet<String> = stmt
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            // An imported row may have reached disk while the Hub was
+            // disconnected. Only registered sessions own their CLI history.
+            let mut stmt =
+                conn.prepare("SELECT id, cli_session FROM sessions WHERE cli_session IS NOT NULL")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if registered.contains(&row.get::<_, String>(0)?) {
+                    taken.insert(row.get(1)?);
+                }
+            }
+            Ok(taken)
+        })
+        .await?
+    }
+
+    pub async fn titles(&self, ids: Vec<String>) -> anyhow::Result<BTreeMap<String, String>> {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = conn.lock().unwrap();
+            let mut stmt = conn.prepare_cached("SELECT title FROM sessions WHERE id = ?1")?;
+            let mut titles = BTreeMap::new();
+            for id in ids {
+                let mut rows = stmt.query([&id])?;
+                if let Some(row) = rows.next()? {
+                    let title: String = row.get(0)?;
+                    if !title.is_empty() {
+                        titles.insert(id, title.chars().take(512).collect());
+                    }
+                }
+            }
+            Ok(titles)
         })
         .await?
     }
@@ -264,65 +267,7 @@ impl Store {
         let session = session.to_string();
         tokio::task::spawn_blocking(move || {
             let conn = conn.lock().unwrap();
-            let meta = conn
-                .query_row(
-                    "SELECT cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
-                            usage_cached, default_model, draft_files, draft_origin
-                     FROM sessions WHERE id = ?1",
-                    [&session],
-                    |row| {
-                        Ok(Meta {
-                            cli_session: row.get(0)?,
-                            default_model: row.get(11)?,
-                            title: row.get(1)?,
-                            seq: row.get::<_, i64>(2)? as u64,
-                            usage: Usage {
-                                input: row.get::<_, i64>(3)? as u64,
-                                cached: row.get::<_, i64>(10)? as u64,
-                                output: row.get::<_, i64>(4)? as u64,
-                            },
-                            queue: serde_json::from_str(&row.get::<_, String>(5)?)
-                                .unwrap_or_default(),
-                            draft: row.get(6)?,
-                            draft_origin: row.get(13)?,
-                            draft_files: serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or_default(),
-                            side: serde_json::from_str(&row.get::<_, String>(7)?)
-                                .unwrap_or_default(),
-                            mark: row.get(8)?,
-                            origin: serde_json::from_str(&row.get::<_, String>(9)?)
-                                .unwrap_or_default(),
-                        })
-                    },
-                )
-                .or_else(|err| match err {
-                    rusqlite::Error::QueryReturnedNoRows => Ok(Meta::default()),
-                    other => Err(other),
-                })?;
-            let mut stmt = conn.prepare(
-                "SELECT id, ord, seq, body, point, at, parent FROM items
-                 WHERE session = ?1 ORDER BY ord",
-            )?;
-            let rows = stmt.query_map([&session], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)? as u64,
-                    row.get::<_, i64>(2)? as u64,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, i64>(5)? as u64,
-                    row.get::<_, Option<String>>(6)?,
-                ))
-            })?;
-            let (mut items, mut points) = (Vec::new(), Points::new());
-            for row in rows {
-                let (id, ord, seq, body, point, at, parent) = row?;
-                if let Some(point) = point {
-                    points.insert(ord, serde_json::from_str(&point)?);
-                }
-                let body = serde_json::from_str(&body)?;
-                items.push(Item { id, ord, seq, at, parent, body });
-            }
-            Ok((meta, items, points))
+            load_session(&conn, &session)
         })
         .await?
     }
@@ -372,8 +317,44 @@ impl Store {
     }
 }
 
-/// Adds a column to a table of an earlier release; `column` is its name
-/// and declaration.
+/// Shared by the live store and private archive staging databases.
+pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sessions (
+                 id          TEXT PRIMARY KEY,
+                 cli_session TEXT,
+                 title       TEXT NOT NULL DEFAULT '',
+                 seq         INTEGER NOT NULL DEFAULT 0,
+                 usage_in    INTEGER NOT NULL DEFAULT 0,
+                 usage_out   INTEGER NOT NULL DEFAULT 0,
+                 queue       TEXT NOT NULL DEFAULT '[]',
+                 draft       TEXT NOT NULL DEFAULT '',
+                 side        TEXT NOT NULL DEFAULT 'null',
+                 mark        TEXT,
+                 origin      TEXT NOT NULL DEFAULT 'null'
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS items (
+                 session TEXT NOT NULL,
+                 ord     INTEGER NOT NULL,
+                 seq     INTEGER NOT NULL,
+                 id      TEXT NOT NULL,
+                 body    TEXT NOT NULL,
+                 point   TEXT,
+                 PRIMARY KEY (session, ord)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS started (
+                 cli_session TEXT PRIMARY KEY
+             ) WITHOUT ROWID;",
+    )?;
+    add_column(conn, "sessions", "draft_origin TEXT NOT NULL DEFAULT ''")?;
+    add_column(conn, "sessions", "draft_files TEXT NOT NULL DEFAULT '[]'")?;
+    add_column(conn, "sessions", "default_model TEXT")?;
+    add_column(conn, "sessions", "usage_cached INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "items", "at INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "items", "parent TEXT")?;
+    Ok(())
+}
+
 fn add_column(conn: &Connection, table: &str, column: &str) -> anyhow::Result<()> {
     let name = column.split(' ').next().unwrap_or(column);
     let known = conn
@@ -398,7 +379,7 @@ fn write_loop(conn: Arc<Mutex<Connection>>, queue: mpsc::Receiver<Write>, upload
         // Attached files of deleted sessions that no other session names.
         let mut orphans = HashSet::new();
         let result = (|| -> anyhow::Result<()> {
-            let tx = conn.transaction()?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             for write in batch {
                 match write {
                     Write::Item { session, item } => put_item(&tx, &session, &item)?,
@@ -467,10 +448,28 @@ fn write_loop(conn: Arc<Mutex<Connection>>, queue: mpsc::Receiver<Write>, upload
                         target,
                         items,
                         points,
-                        meta,
+                        mut meta,
                         done,
                     } => {
                         waiting.push(done);
+                        // Imports are serialized by this transaction. Two clients may
+                        // have picked the same CLI conversation from a stale list.
+                        // Only one session can resume it, the next gets a fork.
+                        if let Some(id) = &meta.cli_session {
+                            let owned: bool = tx.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM sessions WHERE cli_session=?1)
+                                 OR EXISTS(SELECT 1 FROM started WHERE cli_session=?1)",
+                                [id],
+                                |row| row.get(0),
+                            )?;
+                            if owned {
+                                meta.origin = Some(Origin {
+                                    session: id.clone(),
+                                    at: meta.mark.clone(),
+                                });
+                                meta.cli_session = None;
+                            }
+                        }
                         for item in &items {
                             put_item(&tx, &target, item)?;
                         }
@@ -544,7 +543,7 @@ fn attachments(conn: &Connection, session: Option<&str>) -> anyhow::Result<HashS
 
 /// The statements below run for every item an agent makes, so SQLite
 /// compiles each of them once and keeps it.
-fn put_item(tx: &Transaction, session: &str, item: &Item) -> anyhow::Result<()> {
+pub(crate) fn put_item(tx: &Transaction, session: &str, item: &Item) -> anyhow::Result<()> {
     tx.prepare_cached(
         "INSERT INTO items (session, ord, seq, id, body, at, parent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (session, ord) DO UPDATE SET seq = excluded.seq, body = excluded.body",
@@ -562,7 +561,7 @@ fn put_item(tx: &Transaction, session: &str, item: &Item) -> anyhow::Result<()> 
 }
 
 /// Records the point of the item at `ord`, which is stored already.
-fn put_point(
+pub(crate) fn put_point(
     tx: &Transaction,
     session: &str,
     ord: u64,
@@ -573,7 +572,7 @@ fn put_point(
     Ok(())
 }
 
-fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> {
+pub(crate) fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> {
     tx.prepare_cached(
         "INSERT INTO sessions (id, cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
                                usage_cached, default_model, draft_files, draft_origin)
@@ -604,4 +603,74 @@ fn put_meta(tx: &Transaction, session: &str, meta: &Meta) -> anyhow::Result<()> 
             meta.draft_origin
     ])?;
     Ok(())
+}
+
+pub(crate) fn load_session(
+    conn: &Connection,
+    session: &str,
+) -> anyhow::Result<(Meta, Vec<Item>, Points)> {
+    let meta = conn
+        .query_row(
+            "SELECT cli_session, title, seq, usage_in, usage_out, queue, draft, side, mark, origin,
+                            usage_cached, default_model, draft_files, draft_origin
+                     FROM sessions WHERE id = ?1",
+            [&session],
+            |row| {
+                Ok(Meta {
+                    cli_session: row.get(0)?,
+                    default_model: row.get(11)?,
+                    title: row.get(1)?,
+                    seq: row.get::<_, i64>(2)? as u64,
+                    usage: Usage {
+                        input: row.get::<_, i64>(3)? as u64,
+                        cached: row.get::<_, i64>(10)? as u64,
+                        output: row.get::<_, i64>(4)? as u64,
+                    },
+                    queue: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
+                    draft: row.get(6)?,
+                    draft_origin: row.get(13)?,
+                    draft_files: serde_json::from_str(&row.get::<_, String>(12)?)
+                        .unwrap_or_default(),
+                    side: serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default(),
+                    mark: row.get(8)?,
+                    origin: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
+                })
+            },
+        )
+        .or_else(|err| match err {
+            rusqlite::Error::QueryReturnedNoRows => Ok(Meta::default()),
+            other => Err(other),
+        })?;
+    let mut stmt = conn.prepare(
+        "SELECT id, ord, seq, body, point, at, parent FROM items
+                 WHERE session = ?1 ORDER BY ord",
+    )?;
+    let rows = stmt.query_map([&session], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)? as u64,
+            row.get::<_, i64>(2)? as u64,
+            row.get::<_, String>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, i64>(5)? as u64,
+            row.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+    let (mut items, mut points) = (Vec::new(), Points::new());
+    for row in rows {
+        let (id, ord, seq, body, point, at, parent) = row?;
+        if let Some(point) = point {
+            points.insert(ord, serde_json::from_str(&point)?);
+        }
+        let body = serde_json::from_str(&body)?;
+        items.push(Item {
+            id,
+            ord,
+            seq,
+            at,
+            parent,
+            body,
+        });
+    }
+    Ok((meta, items, points))
 }

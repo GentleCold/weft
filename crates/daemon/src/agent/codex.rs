@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    CliSession, FileDiff, ItemBody, OptionStyle, PermissionOption, ToolKind, ToolStatus, Usage,
+    CliSession, FileDiff, ItemBody, NoticeLevel, OptionStyle, PermissionOption, ToolKind,
+    ToolStatus, Usage,
 };
 
 use super::local::{title_of, Conversation, Kept, LISTED};
@@ -45,10 +46,18 @@ struct Adapter {
     written_before: u64,
     /// Id of the `turn/start` request in flight.
     starting: Option<u64>,
+    /// One user prompt may span several native turns. Stop must await
+    /// both the pause response and the end of any intervening turn.
+    active: bool,
+    pausing: Option<u64>,
+    pause_error: Option<String>,
     stop_pending: bool,
+    /// Codex may run many native turns for one explicit goal.
+    goal: Option<String>,
     /// Reasoning items that have produced text and therefore an item.
     thoughts: HashSet<String>,
     children: HashMap<String, String>,
+    activities: Activities,
     pending: HashMap<String, Pending>,
     asked: HashMap<String, Asked>,
     /// Makes the ids of permission and question items unique across
@@ -173,9 +182,14 @@ pub async fn run(
         written: 0,
         written_before: 0,
         starting: None,
+        active: false,
+        pausing: None,
+        pause_error: None,
         stop_pending: false,
+        goal: None,
         thoughts: HashSet::new(),
         children: HashMap::new(),
+        activities: Activities::default(),
         pending: HashMap::new(),
         asked: HashMap::new(),
         nonce: nonce(),
@@ -186,8 +200,18 @@ pub async fn run(
             cmd = cmds.recv() => match cmd {
                 None => return Ok(()),
                 Some(AgentCmd::Prompt { text, attachments }) => {
+                    adapter.active = true;
+                    adapter.reset_items();
                     adapter.stop_pending = false;
                     adapter.written_before = adapter.written;
+                    if let Some(action) = goal_action(&text) {
+                        if !attachments.is_empty() {
+                            adapter.finish(Some("Send /goal without attachments.".into()));
+                        } else if let Err(error) = adapter.goal_command(action).await {
+                            adapter.finish(Some(error.to_string()));
+                        }
+                        continue;
+                    }
                     if text.trim() == "/compact" && attachments.is_empty() {
                         let params = json!({ "threadId": adapter.thread });
                         adapter.starting = Some(adapter.rpc.request("thread/compact/start", params).await?);
@@ -208,7 +232,15 @@ pub async fn run(
                     adapter.starting = Some(adapter.rpc.request("turn/start", params).await?);
                 }
                 Some(AgentCmd::Interrupt) => {
+                    if !adapter.active || adapter.pausing.is_some() {
+                        continue;
+                    }
                     adapter.stop_pending = true;
+                    if adapter.goal.is_some() {
+                        // Process incoming native turns in wire order while the goal pauses.
+                        let params = json!({"threadId": adapter.thread, "origin":"user","status":"paused"});
+                        adapter.pausing = Some(adapter.rpc.request("thread/goal/set", params).await?);
+                    }
                 }
                 Some(AgentCmd::Permission { item_id, option_id }) => {
                     adapter.answer(&item_id, &option_id).await?;
@@ -218,7 +250,7 @@ pub async fn run(
                 }
             }
         }
-        if adapter.stop_pending {
+        if adapter.stop_pending && adapter.pausing.is_none() {
             if let Some(turn) = &adapter.turn {
                 let params = json!({ "threadId": adapter.thread, "turnId": turn });
                 adapter.rpc.request("turn/interrupt", params).await?;
@@ -228,11 +260,97 @@ pub async fn run(
     }
 }
 
+fn goal_action(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("/goal")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 impl Adapter {
+    fn reset_items(&mut self) {
+        self.nonce = nonce();
+        self.children.clear();
+        self.activities.0.clear();
+        self.thoughts.clear();
+    }
+
+    fn finish(&mut self, error: Option<String>) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        self.stop_pending = false;
+        self.turn = None;
+        self.starting = None;
+        self.pausing = None;
+        self.goal = None;
+        let error = error.or(self.pause_error.take());
+        self.emit(AgentEvent::TurnEnd { error });
+    }
+
+    async fn goal_command(&mut self, action: &str) -> anyhow::Result<()> {
+        let mut params = json!({"threadId": self.thread, "origin": "user"});
+        let method = match action {
+            "" | "status" => {
+                params = json!({"threadId": self.thread});
+                "thread/goal/get"
+            }
+            "clear" => "thread/goal/clear",
+            objective => {
+                match objective {
+                    "pause" => params["status"] = json!("paused"),
+                    "resume" => params["status"] = json!("active"),
+                    _ => {
+                        params["objective"] = json!(objective);
+                        params["status"] = json!("active");
+                    }
+                }
+                "thread/goal/set"
+            }
+        };
+        let result = self.rpc.call(method, params).await?;
+        self.goal = Some(format!("goal-{}", nonce()));
+        self.report_goal(&result["goal"]);
+        if method != "thread/goal/set" || result["goal"]["status"] != "active" {
+            self.finish(None);
+        }
+        Ok(())
+    }
+
+    fn report_goal(&self, goal: &Value) {
+        let Some(id) = &self.goal else { return };
+        let text = match goal["objective"].as_str() {
+            Some(objective) => format!(
+                "Goal · {} · {} tokens · {}",
+                goal["status"].as_str().unwrap_or_default(),
+                goal["tokensUsed"].as_u64().unwrap_or_default(),
+                objective
+            ),
+            None => "No goal set".to_string(),
+        };
+        self.emit(AgentEvent::Upsert {
+            id: id.clone(),
+            body: ItemBody::Notice {
+                level: NoticeLevel::Info,
+                text,
+            },
+        });
+    }
+
     async fn handle(&mut self, incoming: Incoming) -> anyhow::Result<()> {
         match incoming {
             Incoming::Response { id, result } => {
-                if self.starting == Some(id) {
+                if self.pausing == Some(id) {
+                    self.pausing = None;
+                    let result =
+                        result.map_err(|error| anyhow::anyhow!("{}", error_text(&error)))?;
+                    let goal = &result["goal"];
+                    anyhow::ensure!(goal["status"] != "active", "Codex did not pause the goal");
+                    self.report_goal(goal);
+                    self.goal = None;
+                    if self.turn.is_none() {
+                        self.finish(None);
+                    }
+                } else if self.starting == Some(id) {
                     self.starting = None;
                     match result {
                         Ok(result) => {
@@ -240,9 +358,7 @@ impl Adapter {
                                 self.turn = Some(turn.to_string());
                             }
                         }
-                        Err(error) => self.emit(AgentEvent::TurnEnd {
-                            error: Some(error_text(&error)),
-                        }),
+                        Err(error) => self.finish(Some(error_text(&error))),
                     }
                 }
             }
@@ -260,19 +376,22 @@ impl Adapter {
 
     fn notification(&mut self, method: &str, params: &Value) {
         if let Some(thread) = params["threadId"].as_str().filter(|id| *id != self.thread) {
-            if let Some(parent) = self.children.get(thread) {
-                let item = &params["item"];
-                if matches!(method, "item/started" | "item/completed") {
-                    if let (Some(id), Some(body)) = (
-                        item["id"].as_str(),
-                        item_body(item, &self.cwd, method == "item/completed"),
-                    ) {
-                        self.emit(AgentEvent::Inside {
-                            parent: parent.clone(),
-                            id: format!("{thread}:{id}"),
-                            body,
-                        });
+            if let Some(parent) = self.children.get(thread).cloned() {
+                if matches!(
+                    method,
+                    "item/agentMessage/delta" | "item/commandExecution/outputDelta"
+                ) {
+                    if let (Some(id), Some(text)) =
+                        (params["itemId"].as_str(), params["delta"].as_str())
+                    {
+                        self.append(&format!("{thread}:{id}"), text);
                     }
+                } else if matches!(method, "item/started" | "item/completed") {
+                    self.item(
+                        &params["item"],
+                        method == "item/completed",
+                        Some((thread, &parent)),
+                    );
                 }
             }
             return;
@@ -280,16 +399,33 @@ impl Adapter {
         let item_id = params["itemId"].as_str().unwrap_or("");
         let delta = params["delta"].as_str().unwrap_or("");
         match method {
-            "turn/started" => self.turn = params["turn"]["id"].as_str().map(str::to_string),
-            "item/started" => self.item(&params["item"], false),
-            "item/completed" => self.item(&params["item"], true),
+            "thread/goal/updated" | "thread/goal/cleared" if self.goal.is_some() => {
+                let goal = &params["goal"];
+                self.report_goal(goal);
+                if goal["status"] != "active" && self.pausing.is_none() {
+                    self.goal = None;
+                    if self.turn.is_none() {
+                        self.finish(None);
+                    }
+                }
+            }
+            "turn/started" if self.active => {
+                if let Some(id) = params["turn"]["id"].as_str() {
+                    if self.goal.is_some() && self.turn.as_deref() != Some(id) {
+                        self.reset_items();
+                    }
+                    self.turn = Some(id.to_owned());
+                }
+            }
+            "item/started" => self.item(&params["item"], false, None),
+            "item/completed" => self.item(&params["item"], true, None),
             "item/agentMessage/delta" | "item/commandExecution/outputDelta" => {
                 self.append(item_id, delta);
             }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 if self.thoughts.insert(item_id.to_string()) {
                     self.emit(AgentEvent::Upsert {
-                        id: item_id.to_string(),
+                        id: self.item_id(item_id),
                         body: prose(true),
                     });
                 }
@@ -303,7 +439,7 @@ impl Adapter {
             "turn/plan/updated" => {
                 let steps = plan_steps(&params["plan"], "step");
                 self.emit(AgentEvent::Upsert {
-                    id: format!("plan-{}", params["turnId"].as_str().unwrap_or("")),
+                    id: self.item_id(&format!("plan-{}", params["turnId"].as_str().unwrap_or(""))),
                     body: ItemBody::Plan { steps },
                 });
             }
@@ -328,6 +464,12 @@ impl Adapter {
             }
             "turn/completed" => {
                 let turn = &params["turn"];
+                if !self.active
+                    || self.turn.is_none()
+                    || self.turn.as_deref() != turn["id"].as_str()
+                {
+                    return;
+                }
                 let error = (turn["status"] == "failed").then(|| {
                     turn["error"]["message"]
                         .as_str()
@@ -335,12 +477,20 @@ impl Adapter {
                         .to_string()
                 });
                 self.turn = None;
-                self.stop_pending = false;
                 self.starting = None;
                 if let Some(id) = turn["id"].as_str() {
                     self.emit(AgentEvent::Mark(Some(id.to_string())));
                 }
-                self.emit(AgentEvent::TurnEnd { error });
+                if self.pausing.is_some() {
+                    if error.is_some() {
+                        self.pause_error = error;
+                    }
+                    return;
+                }
+                if self.goal.is_some() && turn["status"] == "completed" {
+                    return;
+                }
+                self.finish(error);
             }
             _ => {}
         }
@@ -348,34 +498,51 @@ impl Adapter {
 
     /// An item started or completed. Both carry the whole item, so both
     /// replace it.
-    fn item(&mut self, item: &Value, done: bool) {
-        let Some(id) = item["id"].as_str() else {
+    fn item(&mut self, item: &Value, done: bool, nested: Option<(&str, &str)>) {
+        let Some(raw) = item["id"].as_str() else {
             return;
         };
-        // What Codex thought was streamed.
         if item["type"] == "reasoning" {
-            if done && self.thoughts.contains(id) {
-                self.emit(AgentEvent::finished(id.to_string()));
+            if nested.is_none() && done && self.thoughts.contains(raw) {
+                self.emit(AgentEvent::finished(self.item_id(raw)));
             }
             return;
         }
-        if item["type"] == "collabAgentToolCall" {
-            for child in item["receiverThreadIds"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                self.children
-                    .entry(child.to_owned())
-                    .or_insert_with(|| id.to_owned());
+        let mut id = match nested {
+            Some((thread, _)) => self.item_id(&format!("{thread}:{raw}")),
+            None => self.item_id(raw),
+        };
+        let body = if let Some((child, card)) = self.activities.record(item, &id) {
+            id = card.id.clone();
+            self.children.insert(child.to_string(), id.clone());
+            card.body()
+        } else if let Some(body) = item_body(item, &self.cwd, done) {
+            if item["type"] == "collabAgentToolCall" {
+                for child in item["receiverThreadIds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    self.children
+                        .entry(child.to_owned())
+                        .or_insert_with(|| id.clone());
+                }
             }
-        }
-        if let Some(body) = item_body(item, &self.cwd, done) {
-            self.emit(AgentEvent::Upsert {
-                id: id.to_string(),
-                body,
-            });
+            body
+        } else {
+            return;
+        };
+        if let Some((_, parent)) = nested {
+            if id != parent {
+                self.emit(AgentEvent::Inside {
+                    parent: parent.to_string(),
+                    id,
+                    body,
+                });
+            }
+        } else {
+            self.emit(AgentEvent::Upsert { id, body });
         }
     }
 
@@ -490,10 +657,14 @@ impl Adapter {
         format!("perm-{}-{request}", self.nonce)
     }
 
+    fn item_id(&self, raw: &str) -> String {
+        format!("{}:{raw}", self.nonce)
+    }
+
     fn append(&self, id: &str, text: &str) {
         if !id.is_empty() && !text.is_empty() {
             self.emit(AgentEvent::Append {
-                id: id.to_string(),
+                id: self.item_id(id),
                 text: text.to_string(),
             });
         }
@@ -560,12 +731,29 @@ pub async fn thread(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
     let mut rpc = connect(launch, &[], &[]).await?;
     let params = json!({ "threadId": id, "includeTurns": true });
     let read = rpc.call("thread/read", params).await?;
-    let mut items = Vec::new();
+    let mut items: Vec<Kept> = Vec::new();
     // The turn before the one being read: what a copy can be cut after.
     let mut end: Option<String> = None;
     for turn in read["thread"]["turns"].as_array().into_iter().flatten() {
+        let mut activities = Activities::default();
+        let mut cards = HashMap::<String, usize>::new();
         let at = turn["startedAt"].as_u64().unwrap_or(0) * 1000;
         for item in turn["items"].as_array().into_iter().flatten() {
+            if let Some((_, card)) = activities.record(item, item["id"].as_str().unwrap_or("")) {
+                let mut body = card.body();
+                if let ItemBody::Tool { status, .. } = &mut body {
+                    if *status == ToolStatus::Running {
+                        *status = ToolStatus::Failed;
+                    }
+                }
+                if let Some(&index) = cards.get(&card.id) {
+                    items[index].body = body;
+                } else {
+                    cards.insert(card.id.clone(), items.len());
+                    items.push(Kept::new(at, body, None));
+                }
+                continue;
+            }
             let texts = |key: &str| -> Vec<&str> {
                 let parts = item[key].as_array().into_iter().flatten();
                 parts
@@ -580,7 +768,14 @@ pub async fn thread(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                         at: Some(turn),
                     });
                     let attachments = Vec::new();
-                    (ItemBody::User { text, attachments }, Some(point))
+                    (
+                        ItemBody::User {
+                            text,
+                            attachments,
+                            stats: None,
+                        },
+                        Some(point),
+                    )
                 }
                 "reasoning" => {
                     let summary = texts("summary");
@@ -612,6 +807,63 @@ pub async fn thread(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
     Ok(Conversation { cwd, items, end })
 }
 
+/// Activity events have their own item ids. The agent thread identifies
+/// the card across start, interaction and completion, even without a spawn.
+#[derive(Default)]
+struct Activities(HashMap<String, Activity>);
+
+struct Activity {
+    id: String,
+    path: String,
+    model: String,
+    kind: String,
+}
+
+impl Activities {
+    fn record<'a>(&mut self, item: &'a Value, id: &str) -> Option<(&'a str, &Activity)> {
+        if item["type"] != "subAgentActivity" {
+            return None;
+        }
+        let child = item["agentThreadId"].as_str().filter(|id| !id.is_empty())?;
+        let kind = item["kind"].as_str()?;
+        let card = self.0.entry(child.to_owned()).or_insert_with(|| Activity {
+            id: format!("activity-{id}"),
+            path: item["agentPath"].as_str().unwrap_or(child).to_string(),
+            model: String::new(),
+            kind: String::new(),
+        });
+        if kind == "started" && !item["model"].is_null() {
+            card.model = ["model", "reasoningEffort"]
+                .iter()
+                .filter_map(|key| item[*key].as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
+        }
+        if !matches!(card.kind.as_str(), "interrupted" | "completed") {
+            card.kind = kind.to_owned();
+        }
+        Some((child, card))
+    }
+}
+
+impl Activity {
+    fn body(&self) -> ItemBody {
+        ItemBody::Tool {
+            tool: ToolKind::Other,
+            agent_path: Some(self.path.clone()),
+            title: self.path.clone(),
+            detail: self.model.clone(),
+            output: self.kind.clone(),
+            status: match self.kind.as_str() {
+                "completed" => ToolStatus::Done,
+                "interrupted" => ToolStatus::Failed,
+                _ => ToolStatus::Running,
+            },
+            diffs: Vec::new(),
+        }
+    }
+}
+
 /// What a thread item other than a thought or a message of the user is
 /// shown as, `done` telling whether it is complete.
 pub(super) fn item_body(item: &Value, cwd: &Path, done: bool) -> Option<ItemBody> {
@@ -622,6 +874,7 @@ pub(super) fn item_body(item: &Value, cwd: &Path, done: bool) -> Option<ItemBody
     };
     let tool = |tool, title: String, detail: String, output: String, diffs| ItemBody::Tool {
         tool,
+        agent_path: None,
         title,
         detail,
         output: clip_output(&output),

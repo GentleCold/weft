@@ -3,7 +3,7 @@
 /**
  * A project: a directory on a machine.
  */
-export type Project = { id: string, name: string, machine_id: string, 
+export type Project = { id: string, name: string, machine_id: string,
 /**
  * The directory new sessions start from.
  */

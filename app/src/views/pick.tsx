@@ -30,8 +30,10 @@ export interface Find {
  *  of the window, so it stays on screen. */
 function place(anchor: HTMLElement): Record<string, string> {
   const box = anchor.getBoundingClientRect();
-  const below = window.innerHeight - box.bottom - 12;
-  const above = box.top - 12;
+  const viewport = window.visualViewport;
+  const top = viewport?.offsetTop ?? 0;
+  const below = top + (viewport?.height ?? window.innerHeight) - box.bottom - 12;
+  const above = box.top - top - 12;
   const up = below < 180 && above > below;
   const fromRight = box.left + box.width / 2 > window.innerWidth / 2;
   return {
@@ -67,10 +69,25 @@ export function Choices<T extends string>(props: {
   onSettled(() => {
     // On a touch screen the keyboard stays down until the field is tapped.
     if (!touch) finder?.focus();
-    const move = (event?: Event) => event?.target !== list && setWhere(place(props.anchor));
+    let frame = 0;
+    const move = (event?: Event) => {
+      if (event?.target === list || frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        setWhere(place(props.anchor));
+      });
+    };
+    const resize = new ResizeObserver(() => move());
+    resize.observe(props.anchor);
+    window.visualViewport?.addEventListener("resize", move);
+    window.visualViewport?.addEventListener("scroll", move);
     window.addEventListener("resize", move);
     window.addEventListener("scroll", move, true);
     return () => {
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      window.visualViewport?.removeEventListener("resize", move);
+      window.visualViewport?.removeEventListener("scroll", move);
       window.removeEventListener("resize", move);
       window.removeEventListener("scroll", move, true);
     };
@@ -266,6 +283,7 @@ export function Select<T extends string>(props: {
  *  every choice, whatever it holds. The arrow keys move in the list, Enter
  *  and Tab take the choice they are at, Escape shuts the list. */
 export function Combo(props: {
+  disabled?: boolean;
   value: string;
   choices: Choice[];
   onInput: (value: string) => void;
@@ -334,6 +352,7 @@ export function Combo(props: {
     <span class="combo">
       <input
         ref={field}
+        disabled={props.disabled}
         class={{ mono: !!props.mono }}
         value={props.value}
         placeholder={props.placeholder}

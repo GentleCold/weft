@@ -51,7 +51,7 @@
 .item.nested {
   margin: 0 0 0 6px;
   padding-left: 14px;
-  border-left: 2px solid var(--soft);
+  border-left: 1px solid var(--soft);
 }
 .user-mark {
   margin-left: 8px;

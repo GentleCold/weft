@@ -3,8 +3,7 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import type { FileChange } from "../lib/changes";
-import { diffCounts } from "../lib/diff";
+import { fileChanges, type FileChange } from "../lib/changes";
 import { sourceHtml } from "../lib/source";
 import { briefOf, type Run } from "../lib/steps";
 import type { Attachment, ItemBody } from "../proto";
@@ -18,6 +17,10 @@ import { ChangeList } from "./changes";
 import { Delta, Diff } from "./Diff";
 import { Markdown } from "./Markdown";
 import { BusyDots, Icon } from "./ui";
+
+const TOOL_MARK = {
+  execute: "terminal", edit: "edit", read: "file", search: "search", fetch: "globe", other: "shuttle",
+} as const;
 
 /** One item. `folded` says the item is a step of a run that reads as one
  *  line: `"in"` shows it under that line, `"away"` keeps it out of sight.
@@ -59,7 +62,7 @@ export function ItemView(props: {
         <Match when={as("thought")}>{(body) => <Thought body={body()} />}</Match>
         <Match when={as("tool")}>
           {(body) => (
-            <Tool body={body()} made={props.inside?.(props.item.id)}>
+            <Tool sessionId={props.sessionId} body={body()} made={props.inside?.(props.item.id)}>
               {(made) => <ItemView item={made} sessionId={props.sessionId} folded="in" inside={props.inside} />}
             </Tool>
           )}
@@ -241,18 +244,16 @@ export function StepsHead(props: { run: Run; open: boolean; onToggle: () => void
 }
 
 /** What a finished turn changed, under its last item. One file is one line. */
-export function TurnChanges(props: { changes: FileChange[] }): JSX.Element {
+export function TurnChanges(props: { sessionId: string; changes: FileChange[] }): JSX.Element {
   const added = () => props.changes.reduce((sum, change) => sum + change.added, 0);
   const removed = () => props.changes.reduce((sum, change) => sum + change.removed, 0);
   return (
     <section class="turn-changes">
-      <Show when={props.changes.length > 1}>
-        <header>
-          <span>{t.item.turnChanges(props.changes.length)}</span>
-          <Delta added={added()} removed={removed()} />
-        </header>
-      </Show>
-      <ChangeList changes={props.changes} />
+      <header>
+        <span>{t.item.turnChanges(props.changes.length)}</span>
+        <Show when={props.changes.length > 1}><Delta added={added()} removed={removed()} /></Show>
+      </header>
+      <ChangeList sessionId={props.sessionId} changes={props.changes} />
     </section>
   );
 }
@@ -320,6 +321,7 @@ function Thought(props: { body: Body<"thought"> }): JSX.Element {
  *  each shown by `children`; while it runs, its line says what the
  *  sub-agent is at. */
 function Tool(props: {
+  sessionId: string;
   body: Body<"tool">;
   made?: ViewItem[];
   children?: (made: ViewItem) => JSX.Element;
@@ -328,15 +330,7 @@ function Tool(props: {
     const last = props.made?.at(-1);
     return last && props.body.status === "running" ? briefOf(last) : "";
   };
-  const delta = createMemo(() => {
-    const total = { added: 0, removed: 0 };
-    for (const diff of props.body.diffs) {
-      const { added, removed } = diffCounts(diff.patch);
-      total.added += added;
-      total.removed += removed;
-    }
-    return total;
-  });
+  const changes = createMemo(() => fileChanges(props.body.diffs));
   // A line too long for its row shows in full once the step is open.
   const [clipped, setClipped] = createSignal(false);
   const measure = (head: HTMLElement) => {
@@ -348,17 +342,19 @@ function Tool(props: {
     return detail && detail !== title ? detail : clipped() ? title : "";
   };
   return (
+    <>
     <Fold
-      class="tool"
+      class={props.body.agent_path ? "tool subagent" : "tool"}
       onOpen={measure}
-      mark={<span class="tool-kind" data-tool={props.body.tool} />}
+      mark={<span class="tool-kind" data-tool={props.body.tool}><Icon name={props.body.agent_path ? "branch" : TOOL_MARK[props.body.tool]} /></span>}
       head={
         <>
-          <code class="tool-title">{props.body.title}</code>
+          <Show when={props.body.agent_path}><strong>{t.item.subagent}</strong></Show>
+          <code class="tool-title">
+            {props.body.tool === "edit" && (changes().length || !props.body.title) ? t.item.tools.edit : props.body.title}
+          </code>
+          <Show when={props.body.agent_path}><small>{t.item.activity[props.body.status]}</small></Show>
           <Show when={doing()}>{(what) => <span class="tool-doing">{what()}</span>}</Show>
-          <Show when={props.body.diffs.length > 0}>
-            <Delta added={delta().added} removed={delta().removed} />
-          </Show>
           <Show when={props.body.status !== "done"}>
             <span class="tool-status" data-status={props.body.status}>
               <Show when={props.body.status === "failed"} fallback={<BusyDots />}>
@@ -369,19 +365,23 @@ function Tool(props: {
         </>
       }
     >
-      <Show when={input()}>{(text) => <pre class="code">{text()}</pre>}</Show>
+      <Show when={input()}>{(text) => <pre class="code tool-input">{text()}</pre>}</Show>
       <For each={props.body.diffs}>
-        {(diff) => <Diff diff={diff} onOpen={() => view({ kind: "diff", title: diff.path, diffs: [diff] })} />}
+        {(diff) => <Diff diff={diff} onOpen={() => view({ kind: "diff", sessionId: props.sessionId, title: diff.path, diffs: [diff] })} />}
       </For>
       <Show when={props.made}>
         <div class="tool-made">
           <For each={props.made}>{(made) => props.children?.(made)}</For>
         </div>
       </Show>
-      <Show when={props.body.output}>
+      <Show when={props.body.output && !props.body.agent_path}>
         <pre class="code output">{props.body.output}</pre>
       </Show>
     </Fold>
+    <Show when={changes().length && props.body.status !== "failed"}>
+      <div class="step-changes"><ChangeList sessionId={props.sessionId} changes={changes()} /></div>
+    </Show>
+    </>
   );
 }
 

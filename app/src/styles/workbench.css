@@ -6,7 +6,9 @@
   display: grid;
   grid-template-columns: 332px minmax(0, 1fr) var(--dock, 0px) var(--panel, 0px);
   grid-template-rows: minmax(0, 1fr);
-  height: 100dvh;
+  height: var(--visible-height, 100dvh);
+  overflow: clip;
+  overscroll-behavior: none;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 .workbench > .side {
@@ -73,7 +75,7 @@
   left: -5px;
   width: 11px;
   background: linear-gradient(to right, transparent 5px, var(--soft) 5px 6px, transparent 6px);
-  cursor: col-resize;
+  cursor: var(--drag-cursor, default);
 }
 .pane-line.horizontal::before,
 .pane-line.horizontal::after {
@@ -81,8 +83,10 @@
   width: auto;
   height: 11px;
   background: linear-gradient(transparent 5px, var(--soft) 5px 6px, transparent 6px);
-  cursor: row-resize;
+  cursor: var(--drag-cursor, default);
 }
+[data-ctrl] .pane-line { --drag-cursor: col-resize; }
+[data-ctrl] .pane-line.horizontal { --drag-cursor: row-resize; }
 .pane-line::after {
   inset: calc(50% - 22px) auto auto -2px;
   width: 4px;

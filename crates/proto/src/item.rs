@@ -110,6 +110,9 @@ pub enum ItemBody {
         text: String,
         #[serde(default)]
         attachments: Vec<Attachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        stats: Option<TurnStats>,
     },
     /// Agent prose, as Markdown.
     Agent {
@@ -122,6 +125,10 @@ pub enum ItemBody {
     },
     Tool {
         tool: ToolKind,
+        /// A dedicated sub-agent activity, even if its launch call was omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        agent_path: Option<String>,
         /// One line: the command, the file, the query.
         title: String,
         /// The full input, formatted for reading.
@@ -182,6 +189,13 @@ pub struct Item {
     #[ts(optional)]
     pub parent: Option<String>,
     pub body: ItemBody,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TurnStats {
+    #[ts(type = "number")]
+    pub elapsed_ms: u64,
+    pub usage: Option<Usage>,
 }
 
 /// What the session's last turn cost, as far as its CLI says.

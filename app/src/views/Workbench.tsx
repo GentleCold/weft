@@ -33,7 +33,6 @@ import {
 import { t } from "../strings";
 import { BotDialog } from "./BotDialog";
 import { Chat } from "./Chat";
-import { QueueEditor } from "./Composer";
 import { CliSessions } from "./CliSessions";
 import { Panel } from "./Panel";
 import { ProjectDialog } from "./ProjectDialog";
@@ -87,6 +86,10 @@ export function Workbench(): JSX.Element {
       const typed = event.target instanceof Element && event.target.closest(".term, .term-command");
       if (!["k", "f"].includes(event.key.toLowerCase()) || typed || dialog()) return;
       event.preventDefault();
+      if (event.key.toLowerCase() === "f" && !(event.target as Element)?.closest?.(".composer")) {
+        const find = document.querySelector<HTMLButtonElement>(".dock-view:not([hidden]) .code-find");
+        if (find) return find.click();
+      }
       setDialog({ kind: "search" });
     };
     window.addEventListener("keydown", onKey, true);
@@ -127,9 +130,6 @@ export function Workbench(): JSX.Element {
         <Match when={dialog()?.kind === "trash"}>
           <TrashDialog onClose={close} />
         </Match>
-        <Match when={dialog()?.kind === "queue" && dialog()} keyed>
-          {(open) => open.kind === "queue" && <QueueEditor sessionId={open.sessionId} entry={open.entry} close={close} />}
-        </Match>
         <Match when={dialog()?.kind === "settings"}>
           <SettingsDialog onClose={close} />
         </Match>
@@ -145,7 +145,7 @@ export function Workbench(): JSX.Element {
         <Match when={dialog()?.kind === "bot" && dialog()} keyed>
           {(open) => (
             <Show when={open.kind === "bot" && open}>
-              {(bot) => <BotDialog bot={bot().bot} machineId={bot().machineId} onClose={close} />}
+              {(bot) => <BotDialog bot={bot().bot} cli={bot().cli} machineId={bot().machineId} onClose={close} />}
             </Show>
           )}
         </Match>

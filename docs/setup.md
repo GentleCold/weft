@@ -7,6 +7,66 @@ alike. If you are an agent and your user asked you to set Weft up, read
 The app's interface is in Chinese; this page names its buttons by what they
 mean.
 
+## Cloud Hub
+
+Use a new Worker name and a private SMTP account with implicit TLS and
+AUTH PLAIN. The Worker hosts the Hub and the relay. Only the machines
+running agents need a daemon. No local Hub, shared token or inbound port
+is needed. Use the source tree matching the installed release and Node 22+.
+
+Prepare a private JSON file outside the checkout. Give only the deploying
+user permission to read it. The same names can be environment variables.
+
+```json
+{
+  "SMTP_HOST": "smtp.example.com",
+  "SMTP_PORT": "465",
+  "SMTP_USER": "sender@example.com",
+  "SMTP_PASSWORD": "<app-password>",
+  "SMTP_FROM": "sender@example.com",
+  "WEFT_VERIFY_EMAIL": "owner@example.com"
+}
+```
+
+```sh
+cd relay
+npm ci
+npx wrangler login
+npx wrangler whoami
+npm run hub -- check my-weft /private/mail.json
+npm run hub -- init my-weft /private/mail.json
+```
+
+1. Check the account before deploying. `check` builds locally with the
+   required bindings. It does not send mail. `init` requires an unused name
+   and creates a random encryption key and first invitation. Wrangler
+   reports the Worker domain. Keep the private invitation file under
+   `relay/.wrangler/` out of logs and source control.
+2. Enter the Worker domain in the app, paste the invitation and enter
+   the eight-digit email code. Delete the used invitation file. Before the
+   first pairing, `npm run hub -- invite my-weft` issues a new first code.
+   Once paired, use the app to invite other devices. Codes expire after
+   ten minutes from issuance and email challenges after five. The first
+   device activates after saving its credentials and connecting. If that
+   fails, issue a new invitation and pair again.
+3. In machine settings, copy the join command. Run it on the target
+   machine and enter the email code there. Start `weftd` again without
+   any credentials, using the same data directory. Check that the machine
+   appears online and can list a directory. In Connection and updates,
+   revoke devices individually or restrict a machine's transfers.
+4. Use `npm run hub -- update my-weft` for code updates and
+   `npm run hub -- mail my-weft /private/mail.json` to change mail.
+   Existing secret bindings are retained. Never replace `HUB_KEY` on a
+   populated Hub. For an account change, follow [backup and recovery](#back-up-and-recover-a-space).
+   A Cloud Hub sends notifications to connected clients. The local Hub's
+   optional push URL and single-room firewall rule do not apply here.
+
+## Local Hub and relay
+
+Use the following numbered steps only for a self-hosted Rust Hub. This
+legacy topology still shares its token among paired devices. When moving
+to a Worker, upgrade the local Hub, daemons and client before exporting.
+
 ## What you set up
 
 | Part | Where it runs | How often |
@@ -197,27 +257,28 @@ it open, run on the hub's machine:
 weft-hub pair
 ```
 
-It prints a pairing code, as text and as a QR code. Scan it with the phone
-app, or paste the code after `Pairing code:` into the app. The code says
-where the relay is and which hub to ask for there, and lets one device in,
-once, within ten minutes. A paired device makes the code for the next one:
-Settings → Add a device.
+Enter your Worker domain in the app, for example `relay.example.com`.
+Then scan the QR code or paste the text after `Pairing code:`. The app
+checks the domain before opening a connection. A code for a different
+Worker is rejected without contacting it. Each code works once within ten
+minutes. On an already paired device, open Settings → Add a device to
+make another code. Saved hubs reconnect without re-entering their domain.
 
 - **Check**: the app shows the machines of step 4 as online in settings.
 
 ## 7. In the app
 
-1. **Provider.** In settings, enter the address and key of your model
-   provider. Every CLI is pointed at it, and the hub reads its model list
-   (`GET /v1/models`). If the hub cannot read it, it asks online daemons
-   with a direct route, starting with the designated exits. Update both the
-   hub and an exit to use this fallback. Weft's provider takes priority over
-   a bot's provider variables. A machine that cannot reach the
-   provider can leave through one that can: pick it under Machines (see
-   the [guide](guide.md#projects-bots-and-access)).
-2. **Project, bot and session.** Create a project (a machine and a
-   directory on it), add a bot to it (CLI and environment), then
-   start a session and choose its model and effort.
+1. **Providers.** Under Models, choose the machine and add a named
+   provider. Enter its HTTPS address and API key. Use the model list
+   button to test the connection. If the machine needs an exit, add the
+   same provider address on the exit machine too. The key stays on the
+   originating machine. Existing bots can keep their previous settings.
+2. **Project, bot and session.** Add a directory and a bot to the machine.
+   Enter an absolute path or a path under `~/`. Saving creates missing
+   directories on the selected machine. Existing directories keep their
+   contents. Choose the bot's agent, model and either an account or a
+   provider on that machine. Start a session from a directory, leave the
+   branch blank to work there and select the effort under the message box.
 3. **Notifications.** The app asks for leave to show them at the first
    message you send; settings has the same switch. For a phone, also set a
    push address there (see the [guide](guide.md#across-devices)).
@@ -257,59 +318,51 @@ room, before it reaches the relay.
 - The free plan allows five custom rules; this is one of them. A relay on a
   `workers.dev` address cannot have one.
 
-## Back up or move the hub
+## Back up and recover a space
 
-In Settings, open Connection and updates and choose **Back up hub**, or
-run `weft-hub backup` with the running hub's data directory. It writes a
-checksummed snapshot under `backups/` there. Protect it like a password:
-it contains the token, provider key, bot environments and push settings in
-plain text. It includes machines, projects, bots, session metadata and pins,
-not outstanding pairing codes, messages, uploaded files, Git trees or CLI
-logins. Back up each daemon and its working files separately.
+1. Bring every machine online. Finish turns and let drafts sync. Pause
+   other changes, including direct use of the CLIs. In Settings → Connection
+   and updates choose **Encrypted backup**. Enter a unique passphrase of at
+   least 12 characters. Save it separately. There is no password reset.
+2. Keep the app open. Check the local path and any missing-history warning.
+   Copy the completed `.weft` file off this device. The client keeps five
+   completed copies. Each machine contributes its index, Weft conversations,
+   drafts, queues, referenced uploads, provider settings and the native
+   histories it could find. Save project directories, worktrees, CLI
+   configuration and account logins separately. The daemon remaps per-bot
+   `CODEX_HOME` and `CLAUDE_CONFIG_DIR` overrides under `restored-homes/`
+   in its data directory. Restore custom CLI settings there separately.
+3. On a replacement machine or another Cloudflare account, pair a new
+   client and a clean daemon. Recreate working directories at the same
+   paths. Choose **Restore**, open a trusted archive, unlock it and select
+   the original space and the newly paired target. Repeat for each machine.
+   Verify the original CLI histories and sign in to the CLIs as needed.
+   Recheck project permissions before running any agents.
+   On the same cloud hub, revoke the previous machine before selecting
+   it for replacement. The project, bot and session identifiers must match
+   exactly. If the index has changed, use a separate hub to recover the
+   older snapshot without overwriting newer entries.
+4. If the data was restored but the Hub did not acknowledge registration,
+   verify the target and retry **Index only**. The target database must
+   have a matching export or restore receipt among its last five records.
+   Check messages, attachments,
+   bots, recycle bin and a new turn before retiring the old installation.
+   Keep the old data and matching programs available for rollback.
 
-1. Finish active turns and pause edits. Make a fresh backup. Transfer it
-   privately to a machine running the same Weft version.
-2. Run `weft-hub verify <backup>` there. Verification checks for corruption,
-   not authorship: restore only a file you trust.
-3. Stop the old hub. Run `weft-hub --data-dir <new-dir> restore <backup>`.
-   It refuses to overwrite a database. Start `weft-hub --data-dir <new-dir>`
-   with no new relay or token. Daemons and paired devices reconnect.
-4. Check the machine list and open a conversation. Never run both hubs
-   together. To roll back, stop the new one before starting the old one.
-
-A restore starts a new deletion history. Sessions newer than the snapshot
-are not listed, but their absence alone does not erase daemon data. An old
-snapshot cannot bring back messages already deleted on a daemon.
-
-## One primary and multiple standby hubs
-
-Only the primary serves devices and accepts changes. To enable replication,
-run `weft-hub replica-key` in the primary data directory and restart that hub.
-Transfer the resulting `replica.json` privately to a new data directory on each
-standby. It contains the hub token and a separate replication secret. Keep it
-and the replicas private. Replication uses a separate Noise tunnel in the
-same relay room; device and pairing credentials alone cannot fetch backups.
-
-On each standby run `weft-hub --data-dir <dir> standby`. It pulls every 30
-seconds, verifies snapshots before replacing them and keeps the previous
-changed copy. Use `standby --once` for a single sync and `replica-status`
-to check the last successful sync. This is asynchronous: changes since that
-sync may be lost. Daemon data needs its own backup as above.
-
-For a planned handover pause edits and sync once more. Stop the old primary
-and prevent its service from restarting. Stop the standby loop on **one**
-chosen machine, check its status, then run `weft-hub --data-dir <dir>
-promote --primary-stopped` and start it normally. Its identity stays the
-same; devices, daemons and the other standbys reconnect. There is no automatic
-election or fencing: never promote during a network partition without first
-disabling the old writer. Rejoin an old primary as a standby with a **fresh**
-data directory. To revoke a replication key, remove it and restart the primary;
-rotate the hub token too if the file was exposed. Stop the primary before
-rotating its token, then replace the replication credentials and initialize
-fresh standbys. An unreadable snapshot is set aside only after its replacement
-passes verification.
+Cloud hubs use one Durable Object per deployment. Local replication and
+plaintext snapshot creation have been retired. The local Hub still accepts
+`verify` and `restore` for trusted legacy snapshots with the same protocol.
+Protect those files like credentials. Never serve the same legacy identity
+from two hosts.
 
 ## Updating
+
+**Before updating a replicated local Hub to 0.1.7**, stop replication,
+disable standby startup and save both data directories and the old binaries.
+Use the primary alone for migration. This release removes the standby
+commands and plaintext snapshot creation. Leave the standby on its previous
+version until you have verified recovery. Protocol 5 is unchanged. Upgrade
+the clients, daemons and local Hub before exporting to the Worker.
 
 **0.1.6 uses protocol 5, incompatible with 0.1.5.** Finish running turns,
 back up each data directory and upgrade every app, daemon and hub together.

@@ -134,32 +134,35 @@ pub async fn lines(cwd: &Path, text: &str) -> Result<Reply, String> {
     let checkout = workspace::git(cwd, &["rev-parse", "--is-inside-work-tree"], SEARCH_LIMIT)
         .await
         .is_ok_and(|answer| answer.trim() == "true");
-    let (mut files, lines, mut more) = if checkout {
-        let listed = workspace::git(
-            cwd,
-            &[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ],
-            SEARCH_LIMIT,
-        )
-        .await?;
-        let files: Vec<String> = listed
-            .split('\0')
-            .filter(|path| !path.is_empty() && needle.find(path).is_some())
-            .map(str::to_string)
-            .collect();
-        let (lines, more) = git_grep(cwd, text.trim(), &needle, false, None).await?;
-        (files, lines, more)
-    } else {
-        let (cwd, needle) = (cwd.to_path_buf(), needle.clone());
-        tokio::task::spawn_blocking(move || walk(&cwd, &needle))
-            .await
-            .map_err(|_| "the search did not finish".to_string())?
-    };
+    let (mut files, lines, mut more) =
+        if let Some(results) = ripgrep(cwd, text.trim(), &needle, checkout, false).await {
+            results
+        } else if checkout {
+            let listed = workspace::git(
+                cwd,
+                &[
+                    "ls-files",
+                    "-z",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                ],
+                SEARCH_LIMIT,
+            )
+            .await?;
+            let files: Vec<String> = listed
+                .split('\0')
+                .filter(|path| !path.is_empty() && needle.find(path).is_some())
+                .map(str::to_string)
+                .collect();
+            let (lines, more) = git_grep(cwd, text.trim(), &needle, false, None).await?;
+            (files, lines, more)
+        } else {
+            let (cwd, needle) = (cwd.to_path_buf(), needle.clone());
+            tokio::task::spawn_blocking(move || walk(&cwd, &needle))
+                .await
+                .map_err(|_| "the search did not finish".to_string())?
+        };
     // A name that holds it before a directory that does, short paths first.
     let named = |path: &str| {
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -185,6 +188,20 @@ pub async fn symbols(cwd: &Path, name: &str, commit: Option<&str>) -> Result<Rep
     }
     let needle = Needle { folded: fold(name) };
     let root = workspace::git(cwd, &["rev-parse", "--show-toplevel"], SEARCH_LIMIT).await;
+    if commit.is_none() {
+        let dir = root
+            .as_deref()
+            .map(|dir| Path::new(dir.trim_end()))
+            .unwrap_or(cwd);
+        if let Some((files, mut lines, more)) =
+            ripgrep(dir, name, &needle, root.is_ok(), true).await
+        {
+            for hit in &mut lines {
+                hit.path = dir.join(&hit.path).to_string_lossy().into_owned();
+            }
+            return Ok(Reply::Lines { files, lines, more });
+        }
+    }
     let (lines, more) = match root {
         Ok(root) => {
             let root = Path::new(root.trim_end());
@@ -212,6 +229,74 @@ pub async fn symbols(cwd: &Path, name: &str, commit: Option<&str>) -> Result<Rep
     })
 }
 
+/// Use the machine's ripgrep for live files. Ignore user flags and never
+/// execute a configured preprocessor. Keep Git for historical revisions.
+async fn ripgrep(
+    cwd: &Path,
+    text: &str,
+    needle: &Needle,
+    checkout: bool,
+    symbols: bool,
+) -> Option<(Vec<String>, Vec<LineHit>, bool)> {
+    if text.contains(['\n', '\r']) {
+        return None;
+    }
+    let command = || {
+        let mut command = Command::new("rg");
+        command.current_dir(cwd).args([
+            "--no-config",
+            "--null",
+            "--color=never",
+            "--no-follow",
+            "--threads=2",
+        ]);
+        if checkout {
+            command.args(["--hidden", "-g", "!.git", "-g", "!.weft/worktrees"]);
+        } else {
+            command.arg(format!("--max-filesize={READ_LIMIT}"));
+            for dir in SKIPPED {
+                command.args(["-g", &format!("!{dir}")]);
+            }
+        }
+        command
+    };
+    let paths = async {
+        let mut files = Vec::new();
+        if !symbols {
+            let output = workspace::git_output(command().arg("--files"), SEARCH_LIMIT, None)
+                .await
+                .ok()?;
+            if !output.status.success() && output.status.code() != Some(1) {
+                return None;
+            }
+            for path in String::from_utf8_lossy(&output.stdout).split_terminator('\0') {
+                if needle.find(path).is_some() {
+                    files.push(path.to_owned());
+                }
+            }
+        }
+        Some(files)
+    };
+    let matches = async {
+        let mut command = command();
+        command.args([
+            "--no-heading",
+            "--with-filename",
+            "-n",
+            "-F",
+            if symbols { "-w" } else { "-i" },
+            "-e",
+            text,
+            "--",
+            ".",
+        ]);
+        grep(command, needle, true, false).await.ok()
+    };
+    let (files, found) = tokio::join!(paths, matches);
+    let (lines, more) = found?;
+    Some((files?, lines, more))
+}
+
 /// The lines git finds `text` in, and whether there are more than are
 /// returned. Git is stopped once there are enough.
 async fn git_grep(
@@ -234,40 +319,61 @@ async fn git_grep(
     } else {
         command.arg("-i");
     }
-    let mut child = command
+    command
         .args(["-n", "-I", "-F", "-z", "--no-color", "-e", text])
         .args(commit)
-        .arg("--")
+        .arg("--");
+    grep(command, needle, false, commit.is_some()).await
+}
+
+async fn grep(
+    mut command: Command,
+    needle: &Needle,
+    rg: bool,
+    revision: bool,
+) -> Result<(Vec<LineHit>, bool), String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| format!("cannot run git: {error}"))?;
-    let printed = child.stdout.take().ok_or("cannot read from git")?;
+        .map_err(|error| format!("cannot run search: {error}"))?;
+    let printed = child.stdout.take().ok_or("cannot read search results")?;
     let read = async {
         let mut found = Vec::new();
         let mut reader = BufReader::new(printed.take(12 * 1024 * 1024));
         let mut record = Vec::new();
-        // One line of output: the path, the number and the line, the first two closed by a NUL.
+        // A NUL ends the path even for filenames containing a newline.
         while found.len() <= LINE_HITS {
             record.clear();
-            match reader.read_until(b'\n', &mut record).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+            if reader.read_until(0, &mut record).await? == 0 {
+                break;
+            }
+            if record.pop() != Some(0) {
+                break;
+            }
+            let path = String::from_utf8_lossy(&record).into_owned();
+            record.clear();
+            if reader.read_until(b'\n', &mut record).await? == 0 {
+                break;
             }
             let record = String::from_utf8_lossy(&record);
-            let mut fields = record.trim_end_matches(['\n', '\r']).splitn(3, '\0');
-            let (Some(path), Some(line), Some(text)) =
-                (fields.next(), fields.next(), fields.next())
+            let Some((number, text)) =
+                record
+                    .trim_end_matches(['\n', '\r'])
+                    .split_once(if rg { ':' } else { '\0' })
             else {
                 continue;
             };
-            let Ok(line) = line.parse() else { continue };
-            let path = if commit.is_some() {
-                path.split_once(':').map_or(path, |(_, relative)| relative)
+            let Ok(line) = number.parse() else { continue };
+            let path = if revision {
+                path.split_once(':')
+                    .map_or(path.as_str(), |(_, relative)| relative)
             } else {
-                path
+                path.strip_prefix("./")
+                    .or_else(|| path.strip_prefix(".\\"))
+                    .unwrap_or(&path)
             };
             found.push(LineHit {
                 path: path.to_string(),
@@ -275,12 +381,16 @@ async fn git_grep(
                 text: shown(needle, text),
             });
         }
-        found
+        let more = found.len() > LINE_HITS || reader.get_ref().limit() == 0;
+        if !more && !matches!(child.wait().await?.code(), Some(0 | 1)) {
+            return Err(std::io::Error::other("search failed"));
+        }
+        Ok((found, more))
     };
-    let mut found = tokio::time::timeout(SEARCH_LIMIT, read)
+    let (mut found, more) = tokio::time::timeout(SEARCH_LIMIT, read)
         .await
-        .map_err(|_| "the search took too long".to_string())?;
-    let more = found.len() > LINE_HITS;
+        .map_err(|_| "the search took too long".to_string())?
+        .map_err(|err| err.to_string())?;
     found.truncate(LINE_HITS);
     Ok((found, more))
 }

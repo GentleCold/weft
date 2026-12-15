@@ -6,11 +6,11 @@
  * items never show it and its turns do not wait for it. A session has one
  * at a time, the same on every device, until it is dismissed.
  */
-export type SideNote = { question: string, 
+export type SideNote = { question: string,
 /**
  * Markdown. `None` while the CLI is answering, or when it failed.
  */
-answer: string | null, 
+answer: string | null,
 /**
  * Why there is no answer; empty unless the CLI failed.
  */

@@ -1,7 +1,7 @@
 //! SQLite persistence for the hub. The data is small (dozens of rows), so
 //! each record is one JSON document keyed by table and id.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -32,7 +32,18 @@ type Pending = (Arc<Mutex<Connection>>, Write);
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     writes: mpsc::Sender<Pending>,
-    pub directory: PathBuf,
+}
+
+fn put_json(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+    value: &impl Serialize,
+) -> rusqlite::Result<()> {
+    let body = serde_json::to_string(value)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
+    conn.execute(PUT, params![kind, id, body])?;
+    Ok(())
 }
 
 impl Store {
@@ -50,11 +61,7 @@ impl Store {
                     }
                 }
             })?;
-        Ok(Self {
-            conn,
-            writes,
-            directory: path.parent().unwrap_or(Path::new(".")).to_owned(),
-        })
+        Ok(Self { conn, writes })
     }
 
     fn ordered<Output: Send + 'static>(
@@ -72,17 +79,6 @@ impl Store {
             ))
             .map_err(|_| anyhow::anyhow!("hub storage is closed"))?;
         Ok(receive.recv()??)
-    }
-
-    pub fn snapshot(&self) -> anyhow::Result<Vec<(String, String, String)>> {
-        self.ordered(|conn| {
-            let mut read = conn
-                .prepare("SELECT kind, id, body FROM records WHERE kind != ?1 ORDER BY kind, id")?;
-            let rows = read.query_map([PAIRINGS], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
-            rows.collect()
-        })
     }
 
     pub fn commit<T: Serialize>(
@@ -180,13 +176,74 @@ impl Store {
         });
     }
 
+    /// A model reassignment (including upgrades) and the session mirrors
+    /// must survive a restart together.
+    pub fn save_bot(
+        &self,
+        bot: &weft_proto::Bot,
+        sessions: &[weft_proto::Session],
+    ) -> Result<(), &'static str> {
+        let bot = bot.clone();
+        let sessions = sessions.to_vec();
+        self.durable(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            put_json(&tx, BOTS, &bot.id, &bot)?;
+            for session in sessions {
+                put_json(&tx, SESSIONS, &session.id, &session)?;
+            }
+            tx.commit()?;
+            Ok(0)
+        })
+    }
+
+    pub fn migrate_models(
+        &self,
+        bots: &[weft_proto::Bot],
+        sessions: &[weft_proto::Session],
+        machine: Option<&weft_proto::Machine>,
+    ) -> anyhow::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        for bot in bots {
+            put_json(&tx, BOTS, &bot.id, bot)?;
+        }
+        for session in sessions {
+            put_json(&tx, SESSIONS, &session.id, session)?;
+        }
+        if let Some(machine) = machine {
+            put_json(&tx, MACHINES, &machine.id, machine)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn restore_space(
+        &self,
+        space: weft_proto::SpaceIndex,
+        machine: weft_proto::Machine,
+    ) -> Result<(), &'static str> {
+        self.durable(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            put_json(&tx, MACHINES, &machine.id, &machine)?;
+            for p in space.projects {
+                put_json(&tx, PROJECTS, &p.id, &p)?;
+            }
+            for bot in space.bots {
+                put_json(&tx, BOTS, &bot.id, &bot)?;
+            }
+            for session in space.sessions {
+                put_json(&tx, SESSIONS, &session.id, &session)?;
+            }
+            tx.commit()?;
+            Ok(0)
+        })
+    }
+
     pub fn purge(
         &self,
-        machine: &weft_proto::Machine,
+        machines: Vec<weft_proto::Machine>,
         records: Vec<(&'static str, String)>,
     ) -> Result<(), &'static str> {
-        let id = machine.id.clone();
-        let body = serde_json::to_string(machine).expect("serializable machine");
         self.durable(move |conn| {
             let transaction = conn.unchecked_transaction()?;
             for (kind, key) in records {
@@ -195,7 +252,9 @@ impl Store {
                     params![kind, key],
                 )?;
             }
-            transaction.execute(PUT, params![MACHINES, id, body])?;
+            for machine in machines {
+                put_json(&transaction, MACHINES, &machine.id, &machine)?;
+            }
             transaction.commit()?;
             Ok(0)
         })

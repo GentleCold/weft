@@ -4,12 +4,14 @@
 //! the app uses, and the constants below, are generated from this crate:
 //! `cargo run -p weft-proto --bin export-ts`.
 
+mod cloud;
 mod exit;
 mod hub;
 mod item;
 mod model;
 mod session;
 
+pub use cloud::*;
 pub use exit::*;
 pub use hub::*;
 pub use item::*;

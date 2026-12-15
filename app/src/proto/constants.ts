@@ -7,6 +7,6 @@ export const AVATARS = 16;
 export const UPLOAD_LIMIT = 20971520;
 export const EFFORTS: Record<Cli, Effort[]> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["low", "medium", "high", "xhigh"],
+  codex: ["low", "medium", "high", "xhigh", "persistent"],
   agy: [],
 };

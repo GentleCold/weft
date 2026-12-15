@@ -3,47 +3,51 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { captureDrag } from "../lib/drag";
+
 import { pieces } from "../lib/find";
 import type { Cli, SessionState } from "../proto";
 import { t } from "../strings";
 
-const ICONS = {
-  plus: "M10 4v12M4 10h12",
-  up: "M4 10l6-6 6 6M10 4v12",
-  home: "M2 10l8-7 8 7M5 8v9h10V8M9 17v-5h2v5",
-  context: "M3 6l7-3 7 3-7 3zM3 10l7 3 7-3M3 14l7 3 7-3",
-  history: "M3 4v5h5M3 9a7 7 0 1 1 1 5M10 6v5l3 1",
-  minus: "M4 10h12",
-  sliders: "M3 6h6M13 6h4M9 4v4h4V4zM3 14h4M11 14h6M7 12v4h4v-4z",
-  send: "M10 16V4M4.5 9.5L10 4l5.5 5.5",
-  stop: "M5 5h10v10H5z",
-  back: "M12 4l-6 6 6 6",
-  down: "M4 8l6 6 6-6",
-  chevron: "M7 4l6 6-6 6",
-  edit: "M4 16h3l9-9-3-3-9 9zM12 5l3 3",
-  grip: "M6 5h2m4 0h2M6 10h2m4 0h2M6 15h2m4 0h2",
-  trash: "M4 6.5h12M8 3.5h4M6 6.5l.8 10h6.4l.8-10",
-  close: "M5 5l10 10M15 5L5 15",
-  check: "M4 10.5l4 4 8-9",
-  refresh: "M16 12a6.4 6.4 0 1 1-1.5-6.5L16 7M16 3v4h-4",
-  terminal: "M2 4h16v12H2zM5 8l2 2-2 2M10 12h4",
-  paste: "M6 5H4v12h12V5h-2M7 3h6v4H7zM8 11h4",
-  columns: "M2 3h16v14H2zM10 3v14",
-  rows: "M2 3h16v14H2zM2 10h16",
-  file: "M5.5 3h5.5l4 4v10h-9.5zM11 3v4h4",
-  download: "M10 3v10M5.5 8.5L10 13l4.5-4.5M4 16.5h12",
-  panel: "M3 4h14v12H3zM12 4v12",
-  bolt: "M11 3L5 11h4l-1 6 6-8h-4z",
-  branch: "M6 6v8M14 6v2c0 3-8 1.5-8 5M5 3.5h2v2H5zM13 3.5h2v2h-2zM5 14.5h2v2H5z",
-  fork: "M10 17v-6M10 11L5 7V3M10 11l5-4V3",
-  rewind: "M8 16h4a4 4 0 0 0 0-8H4M7.5 4.5L4 8l3.5 3.5",
-  more: "M3.5 9.5h1v1h-1zM9.5 9.5h1v1h-1zM15.5 9.5h1v1h-1z",
-  copy: "M7 7h9v9H7zM4 13V4h9",
-  folder: "M3 5h5l2 2h7v9H3z",
-  pin: "M7.5 3h5l-.7 5 3.2 3H5l3.2-3zM10 11v6",
-  archive: "M3 4h14v4H3zM4.5 8v8h11V8M8 11.5h4",
-  search: "M8.5 14a5.5 5.5 0 1 1 0-11 5.5 5.5 0 0 1 0 11zM12.5 12.5L17 17",
-  clip: "M9.2 6.2L5.3 10.1A3.5 3.5 0 0 0 10.3 15.1L15.9 9.4A1.75 1.75 0 0 0 13.5 6.9L8.5 11.9",
+export const ICONS = {
+  plus: "M3.5 10H16.5M10 3.5V7M10 13V16.5",
+  up: "M4 9L10 3 16 9M10 4V16.5",
+  home: "M2 9.5 10 3 18 9.5M4.5 9.5V17H8V12H12V17H15.5V9.5",
+  context: "M2.5 6 10 2.5 17.5 6 10 9.5ZM3 10.5 10 14 17 10.5M3 14.5 10 18 17 14.5",
+  history: "M2.5 4.5V9H7M3 8a7 7 0 1 1 .8 6M10 6.5V10L13 12",
+  minus: "M3.5 10H16.5",
+  sliders: "M2 6H5M13 6H18M8 4H11V8H8ZM2 14H8M16 14H18M11 12H14V16H11Z",
+  send: "M3 9 10 2 17 9M10 3V13M10 16V17",
+  stop: "M4.5 4.5H15.5V15.5H4.5Z",
+  back: "M13 3.5 6.5 10 13 16.5",
+  down: "M3.5 7 10 13.5 16.5 7",
+  chevron: "M7 3.5 13.5 10 7 16.5",
+  edit: "M3 17 4 12 13.5 2.5 17.5 6.5 8 16ZM11 5 15 9M12 17H17",
+  grip: "M6 4H7M13 4H14M6 10H7M13 10H14M6 16H7M13 16H14",
+  trash: "M2.5 5.5H17.5M8 2.5H12M5 8 6 17H14L15 8M10 9V13",
+  close: "M4.5 4.5 15.5 15.5M15.5 4.5 4.5 15.5",
+  check: "M3 10 8 15 17 5",
+  refresh: "M17 4V9H12M17 8A7 7 0 0 0 4 6M3 16V11H8M3 12A7 7 0 0 0 16 14",
+  terminal: "M2 3.5H18V16.5H2ZM5.5 7.5 8.5 10 5.5 12.5M11 12.5H14.5",
+  paste: "M5 5H3.5V17.5H16.5V5H15M7.5 2.5H12.5V6H7.5ZM7 10H13M7 13.5H10",
+  columns: "M2 3H18V17H2ZM10 3V17M5 7H7M13 7H15",
+  rows: "M2 3H18V17H2ZM2 10H18M5 6.5H8M5 13.5H8",
+  file: "M4 2.5H11L16 7.5V17.5H4ZM11 3V8H16M7.5 13H12.5",
+  download: "M10 2V12M5 8 10 13 15 8M3 14V17H17V14",
+  panel: "M2 3H18V17H2ZM11.5 3V17M14.5 7H15M14.5 10H15",
+  bolt: "M11 2 4 11H9L8 18 16 8H11Z",
+  branch: "M5.5 6V14M14.5 6V7Q14.5 10 10 10T5.5 13M4 3H7V6H4ZM13 3H16V6H13ZM4 14H7V17H4Z",
+  fork: "M10 17V12L4.5 7V3M10 12 15.5 7V3M3 3H6M14 3H17",
+  rewind: "M7 3 2.5 7.5 7 12M3 7.5H13A4.5 4.5 0 1 1 13 16.5H9",
+  more: "M3 10H4M9.5 10H10.5M16 10H17",
+  copy: "M7.5 7.5H17V17H7.5ZM3 12.5V3H12.5",
+  folder: "M2 4H8L10 6H18V16.5H2ZM2 9H9",
+  pin: "M6 3H14M7 3V8L3.5 12H16.5L13 8V3M10 12V17.5",
+  archive: "M2.5 3H17.5V7H2.5ZM4 8V17H16V8M8 11H12",
+  search: "M14 8.5A5.5 5.5 0 1 1 3 8.5 5.5 5.5 0 1 1 14 8.5ZM13 13 17.5 17.5",
+  clip: "M7 10 13 4A3 3 0 0 1 17 8L9 16A4.25 4.25 0 0 1 3 10L10 3M13.5 7.5 8 13",
+  globe: "M18 10A8 8 0 1 1 2 10 8 8 0 1 1 18 10ZM2 10H18M10 2Q3 10 10 18Q17 10 10 2",
+  shuttle: "M2 10 8 5H12L18 10 12 15H8ZM8 10H12",
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -240,6 +244,7 @@ export function Segmented<T extends string>(props: {
           <button
             type="button"
             role="radio"
+            aria-label={option.label}
             aria-checked={props.value === option.value ? "true" : "false"}
             class={{ on: props.value === option.value }}
             disabled={props.disabled}
@@ -268,9 +273,18 @@ export function DragLine(props: {
   // How far from the line it was taken hold of.
   const position = (event: PointerEvent) => props.horizontal ? event.clientY : event.clientX;
   let grip = 0;
+  let last: number | undefined;
+  const finish = () => {
+    if (last !== undefined && line.isConnected) props.onMove(line, last, true);
+    last = undefined;
+    setDragging(false);
+  };
   const [dragging, setDragging] = createSignal(false);
   const move = (event: PointerEvent, keep: boolean) => {
-    if (line.hasPointerCapture(event.pointerId)) props.onMove(line, position(event) - grip, keep);
+    if (!line.hasPointerCapture(event.pointerId)) return;
+    last = position(event) - grip;
+    if (keep) finish();
+    else props.onMove(line, last, false);
   };
   return (
     <div
@@ -290,14 +304,13 @@ export function DragLine(props: {
       }}
       title={props.title}
       onPointerDown={(event) => {
-        if (event.button !== 0) return;
+        if (!captureDrag(line, event, finish)) return;
         grip = position(event) - props.edge(line);
-        line.setPointerCapture(event.pointerId);
         setDragging(true);
       }}
       onPointerMove={(event) => move(event, false)}
       onPointerUp={(event) => move(event, true)}
-      onLostPointerCapture={() => setDragging(false)}
+      onLostPointerCapture={finish}
       onDblClick={props.onReset}
     />
   );

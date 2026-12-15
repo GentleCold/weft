@@ -149,6 +149,9 @@ async fn serve_daemon(
         clis,
         version,
         model_lookup,
+        persistent,
+        ensure_directory,
+        project_history,
         ..
     } = hello
     else {
@@ -168,6 +171,10 @@ async fn serve_daemon(
         clis,
         version,
         online: true,
+        persistent,
+        ensure_directory,
+        project_history,
+        endpoint: None,
         trash: Default::default(),
         purged: Vec::new(),
         project_order: Vec::new(),

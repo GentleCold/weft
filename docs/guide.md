@@ -6,15 +6,17 @@ its buttons by what they mean.
 
 ## Switching hubs
 
-In Settings, under Connection and updates, add another hub with its own
-pairing code. Pick a saved hub to switch. Only one is connected at a time;
+In Settings, under Connection and updates, add another hub by entering
+its Worker domain and pairing code. Pick a saved hub to switch. Only one is connected at a time;
 its cache, pending messages and layout stay separate on this device.
 Finish uploads and sync drafts before switching. Unpairing forgets only the
-current hub. A standby taking over the same identity is not another pairing.
+current hub.
 
 ## Organizing a machine
 
-Drag a directory by its handle, or focus the handle and press Up or Down.
+Within a machine, bots are grouped by agent. Each directory can use any
+of them. Hold Ctrl while dragging the directory handle with a mouse,
+drag it directly on touchscreens, or focus it and press Up or Down.
 The order stays with that machine across devices. Deleting a session, bot or
 project moves it to the recycle bin. Restore it there, or confirm permanent
 removal. A deleted bot or project hides all its sessions; restore both if
@@ -23,19 +25,30 @@ removal includes those sessions, but never the original project directory.
 Only then can the last reference release a clean worktree and a merged
 Weft branch. Stop running sessions before deleting them.
 
+**Empty recycle bin** shows how many projects, bots and distinct sessions
+will be permanently removed across machines. Restoring or deleting something
+on another device invalidates an open confirmation. Unsent local messages
+remain available to copy or withdraw.
+
 ### Moving a project between machines
 
-Use the project settings to prepare a snapshot and choose a **new**
-directory on another machine on this hub. The app streams it between the two
-encrypted daemon connections. The hub receives only the new project record.
-Keep the app open until the copy finishes. The source directory and its
-sessions remain available on the original machine. Bots, logins, uploads,
-CLI history and other worktrees are not moved. Start a new session with a
-bot on the destination. Recycle the original project only after checking
-the copy. Select the project root or a session worktree. Pause writers
-first: file reads do not constitute a filesystem-wide point-in-time snapshot.
-Keep the original until you verify the copy. A transfer is not a backup
-against power loss.
+In project settings, select the project root or one session worktree.
+Choose a **new directory** on another machine on the same hub. Wait for
+turns and draft sync to finish and pause other writers. Keep the app open.
+The app streams files and history between two encrypted daemon connections.
+Only index records go to the hub. Keep the source until you verify the copy.
+
+With **Include sessions** selected, match each source bot to a bot for the
+same CLI on the destination. The copy includes archived sessions, drafts,
+queues, attachments and available native histories for these Weft sessions.
+Check the preview for missing histories. A conversation may still be readable
+even if its CLI cannot resume it. The recycle bin and independent CLI sessions
+are excluded. To include a terminal conversation, import it into Weft first.
+
+All copied sessions use the selected snapshot in the new directory and the
+destination bots' models and credentials. Check permissions before resuming.
+Other worktrees and bot settings stay on the source. Files are read one at
+a time. Keep a separate backup for recovery after power loss.
 
 Git roots include local branches, tags, HEAD and current files, not remotes,
 hooks, stashes, other checkouts or a separate staging area. Staged edits
@@ -53,28 +66,45 @@ to a trusted machine. Reconfigure remotes and credentials there.
 Snapshots are limited to 8 GiB and 200,000 files. Provide free temporary
 space on both machines, including room to restore the destination. Keep the
 dialog open to retry a dropped connection within ten minutes of inactivity.
-Closing before verification cancels the transfer; after verification begins,
-the destination may finish even if the app disconnects. If registration was
-not confirmed, check the new folder before adding it manually.
+Closing before verification cancels the transfer. Once verification starts,
+the destination may finish even if the app disconnects. For a copy with
+sessions, reopen **Connection and updates** on the same client and retry
+registration under **Pending project transfers**. It checks the target
+directory, both snapshot digests and the saved session mapping. Keep the
+pending record until you verify the result. Adding the folder manually
+only registers files. For a files-only copy, check the new directory and
+add it manually if needed.
 
 ## In a session
 
 Concurrent draft edits never silently overwrite a different saved revision.
-If two devices edit offline, choose which draft to keep when reconnecting.
+If two devices have different unsent messages, choose which draft to keep.
+When another device clears the box, local typing and attachments continue
+syncing without an empty conflict prompt.
 If withdrawal fails, the message stays visible. Retry before closing the app:
 the device may still hold the old outgoing message.
 
 - **The message box.** Enter starts a line, Shift+Enter or the send button
-  sends. Heading marks stay in the source, not in the preview. Typing `/` on an empty line lists the commands of the agent, the
+  sends. Heading marks stay in the source and disappear in the preview.
+  Tab indents a list item and Shift+Tab moves it out. Typing `/` on an
+  empty line lists the commands of the agent, the
   skills that are on and, with Claude Code, the commands written for it
   (yours, the project's and those of its plugins): the arrow keys move,
   Tab takes one.
-- **Model and effort.** Pick a model under the message box or type its full
-  identifier and press Enter, even without a list. Changes take effect next
-  turn and follow only this session across devices. A CLI that does not name
-  its model until startup is identified as such. Claude Code starts at `high`,
-  Codex at `xhigh`; Antigravity has no effort control. Existing sessions keep
-  their previous model and effort, including those inherited from a bot.
+- **Model and effort.** Select the model in the bot settings, type an exact
+  model ID or use the CLI default. Changing it applies to that bot's next
+  turns. Choose effort under the message box. Each session keeps its own
+  setting. A new session or import inherits the last level explicitly chosen
+  for this bot on any device. Forks inherit the source session's level.
+  Initial levels are `high` for Claude Code and `xhigh` for Codex. Antigravity
+  has no effort control. On upgrade, sessions of the same bot with different
+  model selections get separate bots so their choices survive.
+- **Persistent effort and goals.** Codex offers `persistent` as an effort
+  level when supported by the installed CLI and model. For an ongoing task
+  enter `/goal` followed by the objective. Use `/goal` alone for status.
+  Stopping an active Codex goal also pauses it. `/goal resume` resumes it
+  and `/goal clear` removes it. Claude Code handles its own `/goal` command.
+  Antigravity has no equivalent control in Weft.
 - **Times.** Every message of yours carries the time it was sent, and the
   bot's name the time it began to answer. A time shows while the pointer is
   over the message or the answer, and on a phone once it is tapped.
@@ -82,13 +112,16 @@ the device may still hold the old outgoing message.
   send along with a message; a copied picture can be pasted, and files can
   be dropped on the session. A file goes to the session's machine as soon as
   it is chosen (20 MiB at most). It appears at the caret and is selected
-  with the text, including by Ctrl+A or Cmd+A. Uploaded files follow the
+  with the text, including by Ctrl+A or Cmd+A. Copy and paste in the same
+  window on the same machine keeps mixed content in order. Other apps
+  receive plain text with the filenames. Uploaded files follow the
   draft across devices. The agent sees small images directly and gets a
   path for other files. Files remain while referenced by a message, queue
   or draft. On startup the daemon clears unreferenced uploads over a day old.
 - **Queue.** A message sent while the agent works waits in a queue above the
   message box. When the turn ends well, the oldest queued message starts the
-  next one. Edit a waiting message in place or move it to the front without
+  next one. Editing a queued message uses the composer and restores the
+  original draft when you save or cancel. Move a message to the front without
   interrupting the agent. **Stop** pauses the queue. **Stop and insert**
   interrupts just the current turn and starts the selected queued message or
   the draft instead. After a failed turn the queue waits for you.
@@ -144,10 +177,11 @@ the device may still hold the old outgoing message.
   there. Sliding off to the side first leaves the conversation where it
   is.
 - **Split panes.** Split right or below from the title bar. Ctrl+click
-  (Cmd+click) opens a session in another pane. Drag a divider to resize;
-  double-click to reset. The viewer, including terminals, can sit to the
-  right or below independently. Layout stays on the device. Drag files and
-  diffs to pan; hold Shift to select text. Images open centered and fitted.
+  (Cmd+click) opens a session in another pane. Hold Ctrl and drag a divider
+  to resize it. Double-click to reset. The viewer can sit to the right or
+  below. Layout stays on the device. Drag to select source or patch text.
+  Write a comment and send it with the selected lines to the current
+  session. Hold Ctrl to pan with a mouse. Touch gestures work directly.
 - **Slash commands.** A message that is a slash command of the CLI, such as
   `/compact`, `/context` or `/usage`, is passed to it. Claude Code's output
   is shown in the session.
@@ -171,7 +205,7 @@ the device may still hold the old outgoing message.
   absolute path, an image is shown in place and any other file opens in a
   viewer, with a download button. Images from the web are shown as links.
 - **A closer look.** A click on an image or a diagram shows it alone, at a
-  size that can be read. Drag to move it; scroll or pinch to change its
+  size that can be read. Ctrl-drag to move it. Scroll or pinch to change its
   size; a double click switches between the whole of it and its real size.
   `+`, `-` and `0` do the same from the keyboard. Esc, a click beside it or
   the phone's back button returns to the session.
@@ -179,17 +213,19 @@ the device may still hold the old outgoing message.
   fit size to browse pictures in a session, draft or folder. Pin a picture
   to the top of Workspace > Files. On a wide screen it also opens beside
   the conversation. Pins belong to this device and hub, and remember a
-  path, not a copy of the image. Send a draft before pinning its pictures.
+  path, not a copy of the image. Pin a draft picture once it has uploaded.
 - **Git.** The Git tab compares the current working files under the
   session directory with `HEAD` (the empty tree before the first commit).
   Staged and unstaged edits that cancel out disappear. New, non-ignored
   files are included. In a shared directory this includes other writers.
   Click a file to load its current patch. Refresh after external edits.
-  Tool edits with line numbers stay under each finished turn, even after a
-  revert or commit, and also outside Git.
-- **Directories and worktrees.** A new session uses a new branch under
-  `.weft/worktrees/` in a Git repository with a commit. Otherwise it uses
-  the directory itself. Permanently deleting the last session removes a clean checkout; local
+  An edit step shows links to its untracked files as soon as the CLI
+  reports changes. A final list groups all edits in the turn by file,
+  including repeated edits. These counts describe the patches in order.
+  Tracked files stay in Git. Outside Git, all reported edits appear.
+- **Directories and worktrees.** Start from a directory to use it directly.
+  Leave the branch blank for this default. Enter a branch to create a separate
+  worktree. CLI imports use the selected directory. Permanently deleting the last session removes a clean checkout; local
   edits and unmerged commits are preserved. A detached checkout or one
   switched to a different branch stays in place.
 - **Workspace panel** (the button at the right of the title bar; with
@@ -212,10 +248,16 @@ the device may still hold the old outgoing message.
 - **Git and code navigation.** Browse local and remote branches without checking
   them out. Open a commit to read its message, patch and snapshot. Click a
   diff line number to open that line, or a symbol in source to see likely
-  definitions and references. Results are based on names and declaration
-  patterns, not compiler type resolution. Historical searches use the
-  selected commit, not today's files. No language server or project code
-  is started by the viewer.
+  definitions and references. Use the file list to move between patches.
+  Search an open source file with Ctrl/Cmd+F, then Enter or Shift+Enter.
+  Tree-sitter identifies declarations in supported source files. A daemon
+  can opt into a local language server for a trusted working directory.
+  Historical searches use the selected commit, never a running server.
+  The viewer never applies edits.
+- **Documents.** Open a PDF to page through it or zoom in. Read DOCX
+  paragraphs, pictures and tables, browse PPTX slides, and switch sheets
+  and pages in Excel, ODS, CSV and TSV files. For HTML, switch between a
+  static preview and the source. See [preview limits](limits.md).
 - **The viewer.** A file from the tree, a diff, a commit, a file the agent
   named and a line the search found open beside the session, each under a
   tab; up to 24 stay open. A tab shows again where it was left, a click
@@ -247,6 +289,9 @@ the device may still hold the old outgoing message.
   opened on it, the 60 used last. It shows them at once, before the hub or
   a machine has answered, and asks a machine only for what came after. They
   can be read with no connection at all. Unpairing the device removes them.
+- **Sync progress.** A small indicator above the messages stays visible
+  while the app catches up with a machine. Cached messages stay readable.
+  On first opening a long session the latest messages appear first.
 - **A slow link.** The time a message takes to the hub and back stands
   beside "Weft" above the list, marked from 600 ms on, and settings shows
   it for each machine the device talks to. A new title, a pin and the
@@ -264,7 +309,7 @@ the device may still hold the old outgoing message.
   from the session's machine; the hub does not see it. Click a system
   notification to bring Weft forward and select its session where the
   platform delivers the click. A dialog in progress stays open first.
-- **Push address.** A phone's system may freeze the app, and a frozen app
+- **Local Hub push address.** A phone's system may freeze the app, and a frozen app
   hears nothing. With a push address set in settings, the hub also posts the
   notice there while you are at no device. It speaks
   [ntfy](https://ntfy.sh)'s format (a `POST` with the text as the body and
@@ -320,6 +365,20 @@ untrusted projects. See [Security](security.md).
 
 ## Machine settings
 
+**Cloud connections.** Type the Worker domain on each new client. The QR
+code supplies only an invitation. Verify the code sent to the deployment
+mailbox. In Connection and updates you can revoke another device or turn
+off project transfers and provider routing for a machine. Use a dedicated
+machine for a bot that needs an independent environment. See
+[security](security.md#dedicated-machines) and
+[backup and recovery](setup.md#back-up-and-recover-a-space).
+
+
+Select daily updates for all installed agents on a machine with one
+checkbox. A mixed mark means only some are enabled. You can still change
+an individual agent or check all versions without installing anything.
+
+
 - Use the login button beside a CLI to sign in through its own terminal.
   Choose account authentication on a bot to bypass the shared API provider.
 - Check versions per machine. Daily CLI updates are opt-in; Weft checks again
@@ -328,5 +387,7 @@ untrusted projects. See [Security](security.md).
   restart the updated service. Update all peers together for protocol changes.
 - Manage shared user skills under `~/.agents/skills` in Extensions. Turning a
   skill off moves it to `~/.agents/skills-disabled`; enabling it restores it
-  and links it for Claude Code. Project and bundled skills are separate.
+  and links it for Claude Code. At startup Claude bots also link existing
+  shared skills under their own `CLAUDE_CONFIG_DIR`. Local names win conflicts.
+  Project and bundled skills are separate.
   The next CLI process reads changes. Keep private skills out of the repo.

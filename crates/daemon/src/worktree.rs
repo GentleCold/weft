@@ -112,8 +112,20 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
     let made_here = top
         .parent()
         .is_some_and(|parent| parent.ends_with(HOME.iter().collect::<PathBuf>()));
-    if !made_here || others.iter().any(|other| other.starts_with(&top)) {
+    if !made_here {
         return;
+    }
+    // A second project may refer to this tree through a symlink.
+    let Ok(root) = tokio::fs::canonicalize(&top).await else {
+        return;
+    };
+    for other in others.into_iter().collect::<std::collections::HashSet<_>>() {
+        let Ok(path) = tokio::fs::canonicalize(other).await else {
+            return;
+        };
+        if path.starts_with(&root) {
+            return;
+        }
     }
     let shown = top.display();
     match git(

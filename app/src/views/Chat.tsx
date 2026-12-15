@@ -4,18 +4,19 @@
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { changesByTurn } from "../lib/changes";
+import { changesByTurn, visibleEdits } from "../lib/changes";
 import { touch } from "../lib/device";
 import { branchLabel, clockTime, compactNumber, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
 import { byId } from "../lib/list";
+import { createLoad } from "../lib/load";
 import { briefPath } from "../lib/paths";
 import { insideCalls, type Run, stepRuns } from "../lib/steps";
-import type { Session } from "../proto";
+import type { Session, TurnStats } from "../proto";
 import { outbox } from "../state/outbox";
 import { attach, pendingOf } from "../state/attachments";
 import { confirmAccess, forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
-import { content, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
+import { content, query, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
 import {
   canSplit,
   narrow,
@@ -42,9 +43,10 @@ import { Avatar } from "./avatar";
 import { Composer } from "./Composer";
 import { ItemView, StepsHead, TurnChanges } from "./items";
 import { createPage } from "./page";
+import { useWorkingCopy } from "./workingCopy";
 import { removeSession } from "./session";
 import { TurnRail } from "./TurnRail";
-import { Button, Icon, IconButton, Menu, StateMark, BusyDots, Weave } from "./ui";
+import { Button, CopyMessage, Icon, IconButton, Menu, StateMark, BusyDots, Weave } from "./ui";
 
 /** The button that shows and shuts the panel. The panel is about the pane
  *  the user is in, whichever pane's bar the button stands in: pressing it
@@ -88,12 +90,13 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
     if (!into) return;
     event.preventDefault();
     setDropping(false);
-    attach(into, event.dataTransfer?.files);
+    const scope = root.querySelector<HTMLElement>("[data-upload-scope]")?.dataset.uploadScope;
+    attach(scope ?? into, event.dataTransfer?.files, into);
   };
   // The keyboard follows the user into the pane.
   createEffect(focused, (now) => {
     if (!now || touch || root.contains(document.activeElement)) return;
-    root.querySelector<HTMLElement>(".composer .cm-content")?.focus();
+    root.querySelector<HTMLElement>(".composer-box:not([hidden]) .cm-content")?.focus();
   });
   return (
     <main
@@ -151,6 +154,26 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
 }
 
 /** The session of a pane. `last` says the pane is the last one on screen. */
+function TurnFacts(props: { stats: TurnStats }): JSX.Element {
+  const usage = () => props.stats.usage;
+  return (
+    <span class="foot-facts" title={usage() ? t.chat.usageHint(usage()!.input, usage()!.cached, usage()!.output) : ""}>
+      <Show when={props.stats.elapsed_ms > 0}>
+        <span>{t.chat.took(spanText(props.stats.elapsed_ms))}</span>
+      </Show>
+      <Show when={usage()}>{(used) => (
+        <>
+          <Show when={used().input}><span>{t.chat.context(compactNumber(used().input))}</span></Show>
+          <Show when={used().input && used().cached}>
+            <span>{t.chat.cached(Math.round(100 * used().cached / used().input))}</span>
+          </Show>
+          <Show when={used().output}><span>{t.chat.written(compactNumber(used().output))}</span></Show>
+        </>
+      )}</Show>
+    </span>
+  );
+}
+
 function SessionPane(props: { session: Session; focused: boolean; last: boolean }): JSX.Element {
   const id = untrack(() => props.session.id);
   const bot = createMemo(() => byId(hub.bots, props.session.bot_id));
@@ -159,7 +182,9 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   const daemon = (): LinkStatus => (machine() && content.daemons[machine()!.id]) || "connecting";
 
   // Follow the session to the machine it lives on.
-  const target = createMemo(() => targetOf(id), { equals: (a, b) => a?.machineId === b?.machineId });
+  const target = createMemo(() => targetOf(id), {
+    equals: (a, b) => a === b || (!a?.valid && !b?.valid && a?.machineId === b?.machineId),
+  });
   createEffect(() => ({ where: target(), blocked: props.session.needs_access !== false }), ({ where, blocked }) => {
     if (!where) return;
     watch(id, where, blocked);
@@ -219,8 +244,24 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   );
 
   const busy = () => view()?.state === "running" || view()?.state === "needs_input";
-  // What each finished turn changed, shown under the turn's last item.
-  const changes = createMemo(() => changesByTurn(page.shown(), !busy() || !page.attached()));
+  // Query once per visible set of paths, never per item or streamed token.
+  const paths = createMemo(() => Array.from(new Set(page.shown().flatMap(({ body }) =>
+    body.kind === "tool" ? body.diffs.map((file) => file.path) : []))));
+  const key = createMemo(() => JSON.stringify(paths()));
+  const hasEdits = createMemo(() => paths().length > 0);
+  const edits = createLoad(async () => {
+    const files = paths();
+    const allowed = new Set<string>();
+    for (let from = 0; from < files.length; from += 2000) {
+      const result = await query(id, { kind: "untracked", paths: files.slice(from, from + 2000) }, "untracked");
+      for (const path of result.paths) allowed.add(path);
+    }
+    page.preserve();
+    return allowed;
+  });
+  useWorkingCopy(id, edits, { active: hasEdits, history: true, key });
+  const visible = createMemo(() => paths().length ? visibleEdits(page.shown(), edits.data() ?? new Set()) : page.shown());
+  const changes = createMemo(() => changesByTurn(visible(), !busy() || !page.attached()));
   /** Whether the item at `ord` opens the agent's side of a turn. */
   const leads = (ord: number) => {
     const items = view()?.items ?? [];
@@ -230,9 +271,19 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   // A run of steps reads as one line once the agent has moved on; the run
   // it is still adding to shows its steps. A click on the line overrides
   // either, kept by the id of the run's first item.
-  const runs = createMemo(() => stepRuns(page.shown()));
+  const runs = createMemo(() => stepRuns(visible()));
+  const replies = createMemo(() => {
+    const byReply = new Map<number, TurnStats | undefined>();
+    let turn: TurnStats | undefined;
+    for (const item of page.shown()) {
+      if (item.parent) continue;
+      if (item.body.kind === "user") turn = item.body.stats;
+      if (item.body.kind === "agent" && item.body.done) byReply.set(item.ord, turn);
+    }
+    return byReply;
+  });
   // What sub-agents said and did, shown inside the calls that started them.
-  const inside = createMemo(() => insideCalls(page.shown()));
+  const inside = createMemo(() => insideCalls(visible()));
   const madeIn = (id: string) => inside().get(id);
   /** The position of the last item in the line of the conversation. */
   const lastOwn = createMemo(() => {
@@ -288,14 +339,20 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
     if (busy()) return { any: false, text: "", took: 0 };
     const items = view()?.items ?? [];
     const said: string[] = [];
+    let lastReply: number | undefined;
     let at = items.length - 1;
     for (; at >= 0 && items[at].body.kind !== "user"; at--) {
       const { body, parent } = items[at];
-      if (body.kind === "agent" && !parent && body.text.trim()) said.unshift(body.text.trim());
+      if (body.kind === "agent" && !parent && body.text.trim()) {
+        lastReply ??= at;
+        said.unshift(body.text.trim());
+      }
     }
     // From the message that asked to the last thing the turn left.
     const took = at >= 0 ? items[items.length - 1].at - items[at].at : 0;
-    return { any: at < items.length - 1, text: said.join("\n\n"), took };
+    const prompt = items[at]?.body;
+    const stats = prompt?.kind === "user" ? prompt.stats : undefined;
+    return { any: at < items.length - 1, text: said.join("\n\n"), took, stats, lastReply };
   });
   /** What the last request read and wrote, once the CLI has said. */
   const usage = () => (view()?.usage.input ? view()?.usage : undefined);
@@ -386,10 +443,20 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
       </header>
 
       <div class="chat-body">
+        <Show when={daemon() === "online" && view()?.syncing && (view()?.loaded || view()?.preview?.length)}>
+          <div class="sync-badge" role="status"><BusyDots />{t.chat.syncing}</div>
+        </Show>
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick} onPointerUp={onTap}>
           <div class="chat-column">
-            <Show when={view()?.loaded} fallback={<div class="sync-placeholder" role="status"><BusyDots />{t.chat.waiting}</div>}>
-              <For each={page.shown()} fallback={
+            <Show when={view()?.loaded} fallback={
+              <>
+                <Show when={!view()?.preview?.length}>
+                  <div class="sync-placeholder" role="status"><BusyDots />{t.chat.waiting}</div>
+                </Show>
+                <For each={visibleEdits(view()?.preview ?? [], new Set())}>{(item) => <ItemView item={item} sessionId={id} />}</For>
+              </>
+            }>
+              <For each={visible()} fallback={
                 <section class="first-turn">
                   <Weave />
                   <h2>{t.chat.emptySession}</h2>
@@ -433,7 +500,17 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                         onRewind={item.body.kind === "user" && canRewind() ? () => goBack(item.id) : undefined}
                       />
                     </Show>
-                    <Show when={changes().get(item.ord)}>{(changed) => <TurnChanges changes={changed()} />}</Show>
+                    <Show when={replies().has(item.ord) &&
+                      folded(item.ord) !== "away" && item.ord !== lastTurn().lastReply &&
+                      item.body.kind === "agent" && item.body}>
+                      {(reply) => (
+                        <footer class="turn-foot reply-actions">
+                          <CopyMessage compact text={() => reply().text} />
+                          <Show when={replies().get(item.ord)}>{(stats) => <TurnFacts stats={stats()} />}</Show>
+                        </footer>
+                      )}
+                    </Show>
+                    <Show when={changes().get(item.ord)}>{(changed) => <TurnChanges sessionId={id} changes={changed()} />}</Show>
                   </>
                 )}
               </For>
@@ -472,29 +549,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                     >
                       <Icon name="fork" />
                     </button>
-                  <span
-                    class="foot-facts"
-                    title={usage() && t.chat.usageHint(usage()!.input, usage()!.cached, usage()!.output)}
-                  >
-                    <Show when={lastTurn().took >= 1000}>
-                      <span class="foot-fact">{t.chat.took(spanText(lastTurn().took))}</span>
-                    </Show>
-                    <Show when={usage()}>
-                      {(used) => (
-                        <>
-                          <span class="foot-fact">{t.chat.context(compactNumber(used().input))}</span>
-                          <Show when={used().cached > 0}>
-                            <span class="foot-fact">
-                              {t.chat.cached(Math.round((100 * used().cached) / used().input))}
-                            </span>
-                          </Show>
-                          <Show when={used().output > 0}>
-                            <span class="foot-fact">{t.chat.written(compactNumber(used().output))}</span>
-                          </Show>
-                        </>
-                      )}
-                    </Show>
-                  </span>
+                  <TurnFacts stats={lastTurn().stats ?? { elapsed_ms: lastTurn().took, usage: usage() ?? null }} />
                 </footer>
               </Show>
               <Switch>
@@ -517,15 +572,15 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
         <Show when={page.turns().length > 1}>
           <TurnRail turns={page.turns()} list={() => list} answer={answerTo} onGo={page.toTurn} />
         </Show>
-      </div>
-
-      <div class="chat-foot">
         <Show when={page.away()}>
           <button type="button" class="latest" title={t.chat.latest} onClick={page.toEnd}>
             <Icon name="down" />
             <span class="not-narrow">{t.chat.latest}</span>
           </button>
         </Show>
+      </div>
+
+      <div class="chat-foot">
         <Switch>
           <Match when={!machine()?.online}>
             <p class="notice-line">{t.link.machineOffline}</p>

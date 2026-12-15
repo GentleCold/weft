@@ -43,7 +43,7 @@ impl Cli {
         use Effort::*;
         match self {
             Cli::Claude => &[Low, Medium, High, Xhigh, Max],
-            Cli::Codex => &[Low, Medium, High, Xhigh],
+            Cli::Codex => &[Low, Medium, High, Xhigh, Persistent],
             Cli::Agy => &[],
         }
     }
@@ -71,6 +71,16 @@ pub struct Machine {
     pub clis: Vec<Cli>,
     pub version: String,
     pub online: bool,
+    /// This daemon can decode and apply Codex persistent effort.
+    #[serde(default)]
+    pub persistent: bool,
+    #[serde(default)]
+    pub ensure_directory: bool,
+    #[serde(default)]
+    pub project_history: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub endpoint: Option<Endpoint>,
     #[serde(default)]
     pub project_order: Vec<String>,
     #[serde(default)]
@@ -82,6 +92,15 @@ pub struct Machine {
     /// for a machine that cannot reach the provider itself. `None` when
     /// they leave from the machine itself.
     pub via: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Endpoint {
+    pub room: String,
+    pub public_key: String,
+    pub isolated: bool,
+    #[serde(default)]
+    pub dedicated: bool,
 }
 
 /// A project: a directory on a machine.
@@ -116,6 +135,7 @@ pub enum Effort {
     Medium,
     High,
     Xhigh,
+    Persistent,
     Max,
 }
 
@@ -127,6 +147,7 @@ impl Effort {
             Effort::Medium => "medium",
             Effort::High => "high",
             Effort::Xhigh => "xhigh",
+            Effort::Persistent => "persistent",
             Effort::Max => "max",
         }
     }
@@ -140,12 +161,44 @@ pub struct Bot {
     pub machine_id: String,
     #[serde(default)]
     pub native_auth: bool,
+    /// An explicit model, or the CLI default. Keep null in persisted bots
+    /// to distinguish them from records predating bot model selection.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub env_id: Option<String>,
     pub cli: Cli,
     pub env: BTreeMap<String, String>,
+    /// Only seeds new sessions. Each existing session has its own effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_effort: Option<Effort>,
     /// Which of the app's `AVATARS` pictures stands for this bot.
     pub avatar: u8,
     #[ts(type = "number")]
     pub created_at: u64,
+}
+
+// Older protocol 5 clients omit the model. Modern clients send null for the CLI default.
+mod explicit_model {
+    use serde::{Deserialize, Serialize};
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        value: D,
+    ) -> Result<Option<Option<String>>, D::Error> {
+        Option::<String>::deserialize(value).map(Some)
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        model: &Option<Option<String>>,
+        writer: S,
+    ) -> Result<S::Ok, S::Error> {
+        model.serialize(writer)
+    }
 }
 
 /// What a client sends to create or edit a bot. `id: None` creates one.
@@ -156,6 +209,20 @@ pub struct BotInput {
     pub machine_id: String,
     #[serde(default)]
     pub native_auth: bool,
+    /// Omitted by legacy clients, null for the CLI default.
+    #[serde(
+        default,
+        with = "explicit_model",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(type = "string | null")]
+    pub model: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub env_id: Option<String>,
     pub cli: Cli,
     pub env: BTreeMap<String, String>,
 }
@@ -187,7 +254,7 @@ pub struct Session {
     /// Put away: listed apart from the rest until it is taken back.
     #[serde(default)]
     pub archived: bool,
-    /// The model of this session's next turns.
+    /// The bot's model mirrored for older clients.
     #[serde(default)]
     pub model: Option<String>,
     /// The effort of this session's next turns.
@@ -202,8 +269,7 @@ pub struct Session {
     pub updated_at: u64,
 }
 
-/// The global model provider: one base URL and key that every CLI is pointed
-/// at.
+/// Credentials for one model provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Provider {
     pub base_url: String,
@@ -222,6 +288,8 @@ impl Provider {
 /// The provider as clients see it. The key never leaves the hub and daemons.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct ProviderView {
+    #[serde(default)]
+    pub local_profiles: bool,
     pub base_url: String,
     pub key_set: bool,
 }

@@ -45,7 +45,7 @@ const REDIAL_AFTER: Duration = Duration::from_secs(1);
 /// The door of this machine.
 pub struct Door {
     meeting: Meeting,
-    token: String,
+    access: crate::access::Access,
     /// A part of the address, made anew for every run. Only an agent this
     /// daemon started knows it, so nobody else on the machine gets through.
     key: String,
@@ -100,10 +100,10 @@ impl Drop for Waiting {
 }
 
 impl Door {
-    pub fn new(meeting: Meeting, token: String) -> Self {
+    pub fn new(meeting: Meeting, access: crate::access::Access) -> Self {
         Self {
             meeting,
-            token,
+            access,
             key: weft_common::new_id(),
             link: Mutex::new(None),
         }
@@ -117,7 +117,8 @@ impl Door {
 
     /// Hands a request to the machine `exit`, through the tunnel to it or a
     /// new one.
-    fn ask(&self, exit: &str, id: String, fetch: DaemonToExit) -> Waiting {
+    fn ask(&self, exit: &str, id: String, fetch: DaemonToExit) -> Option<Waiting> {
+        let (meeting, token) = self.access.exit(&self.meeting)?;
         let (events, heard) = mpsc::unbounded_channel();
         let ask = Ask::Fetch {
             id: id.clone(),
@@ -134,8 +135,8 @@ impl Door {
         let asks = sent.unwrap_or_else(|ask| {
             let (asks, asked) = mpsc::unbounded_channel();
             let caller = Caller {
-                meeting: self.meeting.clone(),
-                token: self.token.clone(),
+                meeting,
+                token,
                 exit: exit.to_string(),
             };
             tokio::spawn(caller.run(asked));
@@ -146,12 +147,12 @@ impl Door {
             exit: exit.to_string(),
             asks: asks.clone(),
         });
-        Waiting {
+        Some(Waiting {
             id,
             events: heard,
             asks,
             done: false,
-        }
+        })
     }
 }
 
@@ -185,15 +186,29 @@ async fn forward(
     let Some(exit) = &config.via else {
         return refusal("this machine's model requests leave from the machine itself again");
     };
+    let (target, path) = if let Some(addressed) = path.strip_prefix("to/") {
+        let Some((target, rest)) = addressed.split_once('/') else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if config.profiles.approved_root(target).is_none() {
+            return refusal("the provider changed; start a new turn");
+        }
+        (Some(target.to_owned()), rest)
+    } else {
+        (None, path)
+    };
     let id = weft_common::new_id();
     let fetch = DaemonToExit::Fetch {
         id: id.clone(),
+        target,
         method: method.as_str().to_string(),
         path: format!("/{path}"),
         headers: carried(&headers),
         body: pack(body.into()),
     };
-    let mut waiting = door.ask(&exit.machine_id, id, fetch);
+    let Some(mut waiting) = door.ask(&exit.machine_id, id, fetch) else {
+        return refusal("the exit is unavailable");
+    };
     let (status, headers) = match waiting.events.recv().await {
         Some(Event::Head { status, headers }) => (status, headers),
         Some(Event::End(error)) => {
@@ -294,6 +309,7 @@ impl Caller {
         };
         wire.send(&serde_json::to_string(&hello)?).await?;
 
+        let mut supports_profiles = None;
         let mut heard = Instant::now();
         let mut used = Instant::now();
         let mut ping = tokio::time::interval(PING_EVERY);
@@ -308,7 +324,7 @@ impl Caller {
                         continue;
                     };
                     match serde_json::from_str::<ExitToDaemon>(&text) {
-                        Ok(ExitToDaemon::Welcome { .. }) => {}
+                        Ok(ExitToDaemon::Welcome { profiles, .. }) => supports_profiles = Some(profiles),
                         // What a daemon from before there were exits says.
                         Ok(ExitToDaemon::Rejected { reason }) if reason == "expected hello" => {
                             anyhow::bail!("the weftd of the other machine is too old; update it")
@@ -331,8 +347,12 @@ impl Caller {
                         Err(err) => tracing::debug!("ignored a message of the exit: {err}"),
                     }
                 }
-                ask = asks.recv(), if open => match ask {
+                ask = asks.recv(), if open && supports_profiles.is_some() => match ask {
                     Some(Ask::Fetch { id, fetch, events }) => {
+                        if supports_profiles == Some(false) && matches!(fetch, DaemonToExit::Fetch { target: Some(_), .. }) {
+                            let _ = events.send(Event::End(Some("update the exit daemon to use this provider".into())));
+                            continue;
+                        }
                         waiting.insert(id, events);
                         used = Instant::now();
                         wire.send(&serde_json::to_string(&fetch)?).await?;

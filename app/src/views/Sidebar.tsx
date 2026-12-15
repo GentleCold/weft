@@ -2,10 +2,11 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { mac, touch } from "../lib/device";
+import { captureDrag } from "../lib/drag";
 import { delayText, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
 import type { Bot, Machine, Project, Session } from "../proto";
-import { hub, orderProjects, setSession, targetOf, targetOfMachine, trash } from "../state/hub";
+import { canAddBot, hub, orderProjects, setSession, targetOf, targetOfMachine, trash } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import { newTerminal, resumeTerminal } from "../state/terminals";
 import { fold, isFolded, select, selected, setDialog, shown, split } from "../state/ui";
@@ -139,6 +140,7 @@ export function Sidebar(): JSX.Element {
 function MachineGroup(props: { machine: Machine }): JSX.Element {
   const id = () => props.machine.id;
   const bots = createMemo(() => hub.bots.filter((bot) => bot.machine_id === id()));
+  const harnesses = createMemo(() => [...new Set([...props.machine.clis, ...bots().map((bot) => bot.cli)])]);
   const projects = createMemo(() => hub.projects.filter((project) => project.machine_id === id()));
   const pinned = createMemo(() => {
     const ids = new Set(projects().map((project) => project.id));
@@ -196,20 +198,48 @@ function MachineGroup(props: { machine: Machine }): JSX.Element {
       </Show>
       <Show when={open()}>
         <div class="space-tools">
-          <button type="button" onClick={() => setDialog({ kind: "bot", bot: null, machineId: id() })}>
-            <Icon name="plus" />{t.side.newBot}
-          </button>
+          <Show when={canAddBot(id())} fallback={<span class="muted">{t.join.dedicated}</span>}>
+            <button type="button" onClick={() => setDialog({ kind: "bot", bot: null, machineId: id() })}>
+              <Icon name="plus" />{t.side.newBot}
+            </button>
+          </Show>
           <button type="button" onClick={() => setDialog({ kind: "project", project: null, machineId: id() })}>
             <Icon name="folder" />{t.side.newProject}
           </button>
         </div>
-        <div class="space-bots">
-          <For each={bots()}>{(bot) => (
-            <button type="button" title={t.side.editBot} onClick={() => setDialog({ kind: "bot", bot, machineId: id() })}>
-              <Avatar index={bot.avatar} size={18} /><bdi>{bot.name}</bdi><Icon name="edit" />
-            </button>
-          )}</For>
-        </div>
+        <For each={harnesses()}>{(cli) => {
+          const key = () => `harness:${id()}:${cli}`;
+          const members = createMemo(() => bots().filter((bot) => bot.cli === cli));
+          const expanded = () => !!members().length && !isFolded(key());
+          return (
+            <section class="space-harness">
+              <header>
+                <button type="button" class={{ "project-fold": true, open: expanded() }}
+                  disabled={!members().length} aria-expanded={expanded() ? "true" : "false"} onClick={() => fold(key())}>
+                  <Icon name="chevron" /><strong>{t.cli[cli]}</strong><small>{members().length}</small>
+                </button>
+                <Show when={canAddBot(id()) && props.machine.clis.includes(cli)}>
+                  <IconButton icon="plus" label={t.side.newBotIn(t.cli[cli])} onClick={() => {
+                    if (isFolded(key())) fold(key());
+                    setDialog({ kind: "bot", bot: null, machineId: id(), cli });
+                  }} />
+                </Show>
+              </header>
+              <Show when={expanded()}>
+                <div class="space-bots">
+                  <For each={members()}>{(bot) => (
+                    <button type="button" title={t.side.editBot}
+                      onClick={() => setDialog({ kind: "bot", bot, machineId: id() })}>
+                      <Avatar index={bot.avatar} size={18} /><bdi>{bot.name}</bdi>
+                      <Show when={bot.model && bot.model !== bot.name && !bot.name.endsWith(" · " + bot.model)}><small title={bot.model!}>{bot.model}</small></Show>
+                      <Icon name="edit" />
+                    </button>
+                  )}</For>
+                </div>
+              </Show>
+            </section>
+          );
+        }}</For>
         <Show when={pinned().length > 0}>
           <section class="space-pinned" aria-label={t.side.pinned}>
             <strong><Icon name="pin" />{t.side.pinned}</strong>
@@ -225,6 +255,7 @@ function MachineGroup(props: { machine: Machine }): JSX.Element {
 }
 
 function ProjectGrip(props: { project: Project; siblings: Project[] }): JSX.Element {
+  const label = touch ? t.trash.reorderTouch : t.trash.reorder;
   let target: HTMLElement | undefined;
   let frame = 0;
   const move = (to: number) => {
@@ -258,21 +289,23 @@ function ProjectGrip(props: { project: Project; siblings: Project[] }): JSX.Elem
     target.dataset.drop = index < props.siblings.indexOf(props.project) ? "before" : "after";
   };
   return (
-    <button type="button" class="project-grip" title={t.trash.reorder} aria-label={t.trash.reorder}
+    <button type="button" class="project-grip" title={label} aria-label={label}
       onKeyDown={(event) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         event.preventDefault();
         move(props.siblings.indexOf(props.project) + (event.key === "ArrowUp" ? -1 : 1));
       }}
       onPointerDown={(event) => {
-        if (event.button === 0 && event.isPrimary) event.currentTarget.setPointerCapture(event.pointerId);
+        if (event.isPrimary) captureDrag(event.currentTarget, event, clear);
       }}
       onPointerMove={(event) => {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) drag(event.currentTarget, event.clientX, event.clientY);
       }}
       onPointerUp={(event) => {
         if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        move(props.siblings.findIndex((project) => project.id === target?.dataset.project));
+        if (event.pointerType === "touch" || event.ctrlKey) {
+          move(props.siblings.findIndex((project) => project.id === target?.dataset.project));
+        }
         clear();
       }}
       onLostPointerCapture={clear} onPointerCancel={clear}>

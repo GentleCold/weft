@@ -36,6 +36,8 @@ pub async fn serve(
     socket: WebSocket,
     server: Arc<Server>,
     refused: Option<String>,
+    token: String,
+    mut permissions: tokio::sync::watch::Receiver<crate::access::Grants>,
 ) -> anyhow::Result<()> {
     let (mut sink, mut stream) = socket.split();
     if let Some(reason) = refused {
@@ -44,6 +46,7 @@ pub async fn serve(
         return Ok(());
     }
     sink.send(frame(&ExitToDaemon::Welcome {
+        profiles: true,
         version: VERSION.to_string(),
     })?)
     .await?;
@@ -70,7 +73,14 @@ pub async fn serve(
     });
     // The requests that are being answered, by id.
     let mut running: HashMap<String, JoinHandle<()>> = HashMap::new();
-    while let Some(Ok(incoming)) = stream.next().await {
+    loop {
+        let incoming = tokio::select! {
+            changed = permissions.changed() => {
+                if changed.is_err() || !permissions.borrow().allows(&token,true) { break; }
+                continue;
+            }
+            message = stream.next() => match message { Some(Ok(message)) => message, _ => break },
+        };
         let text = match incoming {
             Message::Text(text) => text,
             Message::Close(_) => break,
@@ -79,6 +89,7 @@ pub async fn serve(
         match serde_json::from_str::<DaemonToExit>(&text) {
             Ok(DaemonToExit::Fetch {
                 id,
+                target,
                 method,
                 path,
                 headers,
@@ -87,6 +98,7 @@ pub async fn serve(
                 running.retain(|_, task| !task.is_finished());
                 let asked = Asked {
                     id: id.clone(),
+                    target,
                     method,
                     path,
                     headers,
@@ -115,6 +127,7 @@ pub async fn serve(
 /// One request as it was asked for.
 struct Asked {
     id: String,
+    target: Option<String>,
     method: String,
     path: String,
     headers: Vec<(String, String)>,
@@ -147,9 +160,20 @@ async fn carry(
         config.via.is_none(),
         "that machine's own model requests leave through another machine"
     );
-    let provider = (config.provider.as_ref()).context("no model provider is set")?;
+    let root = match asked.target {
+        Some(target) => config
+            .profiles
+            .approved_root(&target)
+            .context("add this provider address on the exit machine first")?,
+        None => config
+            .provider
+            .as_ref()
+            .context("no model provider is set")?
+            .root()
+            .to_owned(),
+    };
     anyhow::ensure!(asked.path.starts_with('/'), "not a path of the provider");
-    let url = format!("{}{}", provider.root(), asked.path);
+    let url = format!("{root}{}", asked.path);
     let method = reqwest::Method::from_bytes(asked.method.as_bytes())?;
     let mut request = client.request(method, &url).body(unpack(asked.body)?);
     for (name, value) in &asked.headers {

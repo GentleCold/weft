@@ -4,19 +4,19 @@ import type { ExtensionKind } from "./ExtensionKind";
 /**
  * A skill, plugin, command or MCP server of an agent CLI.
  */
-export type Extension = { 
+export type Extension = {
 /**
  * What `SetExtension` names it by.
  */
-id: string, kind: ExtensionKind, name: string, description: string, 
+id: string, kind: ExtensionKind, name: string, description: string,
 /**
  * Where it comes from: `user`, `project`, or the plugin that brings it.
  */
-source: string, enabled: boolean, 
+source: string, enabled: boolean,
 /**
  * Whether `SetExtension` works for it.
  */
-switchable: boolean, 
+switchable: boolean,
 /**
  * The file that says what it is, for `ReadFile`: a skill's `SKILL.md`,
  * a plugin's readme. Empty when there is none.

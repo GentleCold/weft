@@ -15,7 +15,7 @@ use super::MAX_BYTES;
 const MAX_FILES: u32 = 200_000;
 const MAX_HEADER: u64 = 32 * 1024;
 
-pub(super) struct Stats {
+pub(crate) struct Stats {
     pub files: u32,
     pub skipped: u32,
     pub git: bool,
@@ -395,7 +395,7 @@ fn restore(root: &Path, bundle: &Path, branch: Option<String>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn unpack(file: &mut File, destination: &Path) -> Result<()> {
+pub(super) fn stage(file: &mut File, destination: &Path) -> Result<impl FnOnce() -> Result<()>> {
     let parent = destination.parent().context("missing destination parent")?;
     ensure!(
         parent.canonicalize()? == parent,
@@ -476,14 +476,23 @@ pub(super) fn unpack(file: &mut File, destination: &Path) -> Result<()> {
     if let Some(branch) = repo {
         restore(&root, &bundle, branch)?;
     }
-    #[cfg(unix)]
-    {
-        use rustix::fs::{renameat_with, RenameFlags, CWD};
-        File::open(&root)?.sync_all()?;
-        renameat_with(CWD, &root, CWD, destination, RenameFlags::NOREPLACE)?;
-        File::open(parent)?.sync_all()?;
-    }
-    #[cfg(windows)]
-    fs::rename(root, destination)?;
-    Ok(())
+    let parent = parent.to_owned();
+    let destination = destination.to_owned();
+    Ok(move || {
+        let _keep = staging;
+        ensure!(
+            parent.canonicalize()? == parent,
+            "destination parent changed"
+        );
+        #[cfg(unix)]
+        {
+            use rustix::fs::{renameat_with, RenameFlags, CWD};
+            File::open(&root)?.sync_all()?;
+            renameat_with(CWD, &root, CWD, destination, RenameFlags::NOREPLACE)?;
+            File::open(parent)?.sync_all()?;
+        }
+        #[cfg(windows)]
+        fs::rename(root, destination)?;
+        Ok(())
+    })
 }

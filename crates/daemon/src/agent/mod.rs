@@ -7,6 +7,7 @@ mod claude;
 mod codex;
 mod defaults;
 mod extensions;
+pub(crate) mod history;
 mod local;
 mod mcp;
 mod memory;

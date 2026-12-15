@@ -14,6 +14,10 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
     let launch = launch.clone();
     tokio::task::spawn_blocking(move || Reply::Memory {
         files: files(&launch),
+        briefing: match launch.cli {
+            Cli::Codex | Cli::Claude => Some(super::BRIEFING.to_string()),
+            Cli::Agy => None,
+        },
     })
     .await
     .map_err(|_| "the list was not finished".to_string())

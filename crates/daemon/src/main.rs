@@ -3,10 +3,17 @@
 //! them to clients. The hub tells it which bots and sessions exist. It finds
 //! the hub, and clients find it, through the relay.
 
+mod access;
 mod agent;
+mod archive;
 mod harness;
+mod harness_config;
 mod hub_link;
+mod language;
+mod navigation;
 mod node;
+mod profiles;
+mod sealed;
 mod search;
 mod server;
 mod session;
@@ -40,6 +47,12 @@ struct Args {
     /// The hub's join token (`weft-hub token`). Needed on the first run only.
     #[arg(long, env = "WEFT_TOKEN", hide_env_values = true)]
     token: Option<String>,
+    /// Pair this machine with a personal Worker using a one-time invitation.
+    #[arg(long, conflicts_with = "token")]
+    invite: Option<String>,
+    /// Reserve a freshly paired machine for one bot without cross-machine routes.
+    #[arg(long, requires = "invite")]
+    dedicated: bool,
     /// Where the daemon listens on this machine. Nothing connects here
     /// from outside: clients come through the relay, and their tunnels end
     /// at this address.
@@ -67,6 +80,8 @@ enum Command {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
+    dedicated: bool,
+    private: Option<[u8; 32]>,
     token: String,
     machine_id: String,
     /// The relay the hub and this machine listen in.
@@ -88,6 +103,40 @@ async fn main() -> anyhow::Result<()> {
             .with_context(|| format!("{} is damaged; fix or remove it", saved_path.display()))?,
         Err(_) => Saved::default(),
     };
+    let name = args
+        .name
+        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    if let Some(code) = args.invite {
+        anyhow::ensure!(
+            !data_dir.join("identity.enc").try_exists()?,
+            "this machine is already paired"
+        );
+        let worker = relay::address(
+            args.relay
+                .as_deref()
+                .context("pass the Worker domain with --relay")?,
+        )?;
+        if args.dedicated {
+            anyhow::ensure!(
+                !saved_path.try_exists()?
+                    && !data_dir.join("daemon.db").try_exists()?
+                    && !data_dir.join("profiles.enc").try_exists()?,
+                "choose a new data directory for a dedicated machine"
+            );
+        }
+        let mut identity = access::enroll(&worker, &name, code).await?;
+        identity.dedicated = args.dedicated;
+        sealed::write(&data_dir, "identity.enc", &identity)?;
+        tracing::info!("machine paired");
+        return Ok(());
+    }
+    if let Some(identity) = sealed::read::<Saved>(&data_dir, "identity.enc")? {
+        anyhow::ensure!(
+            args.token.is_none() && args.relay.is_none(),
+            "use the enrolled machine without --relay or --token"
+        );
+        saved = identity;
+    }
     if let Some(token) = args.token {
         saved.token = token.trim().to_string();
     }
@@ -103,7 +152,9 @@ async fn main() -> anyhow::Result<()> {
              --token <token from `weft-hub token`>"
         );
     }
-    save(&saved_path, &saved)?;
+    if saved.private.is_none() {
+        save(&saved_path, &saved)?;
+    }
 
     let clis: Vec<Cli> = Cli::ALL
         .into_iter()
@@ -112,29 +163,32 @@ async fn main() -> anyhow::Result<()> {
     if clis.is_empty() {
         tracing::warn!("none of claude, codex, agy is on PATH; bots cannot run on this machine");
     }
-    let name = args
-        .name
-        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
 
     // Agents are told where an attached file lies, whatever directory they
     // work in.
     let uploads = uploads::Uploads::new(std::path::absolute(data_dir.join("uploads"))?);
     let store = store::Store::open(&data_dir.join("daemon.db"), uploads.clone())?;
     let (status_tx, status_rx) = mpsc::unbounded_channel();
-    let meeting = Meeting::new(&saved.relay, &saved.token);
-    let door = via::door::Door::new(meeting.clone(), saved.token.clone());
+    let access = access::Access::new(&saved);
+    let room_secret = saved
+        .private
+        .map(|private| relay::hex(&private))
+        .unwrap_or_else(|| saved.token.clone());
+    let meeting = Meeting::new(&saved.relay, &room_secret);
+    let door = via::door::Door::new(meeting.clone(), access.clone());
     tokio::spawn(harness::daily(data_dir.clone()));
     let node = node::Node::new(
         store,
         uploads,
+        profiles::Profiles::open(&data_dir)?,
         std::path::absolute(data_dir)?,
         door.address(args.listen),
         status_tx,
     );
     let node = Arc::new(node);
-    // Whoever comes through the relay holds the token.
-    let key = relay::psk(&saved.token);
     let identity = hub_link::Identity {
+        dedicated: saved.dedicated,
+        access: access.clone(),
         meeting: meeting.clone(),
         token: saved.token.clone(),
         machine_id: saved.machine_id.clone(),
@@ -145,11 +199,11 @@ async fn main() -> anyhow::Result<()> {
 
     let router = server::router(Arc::new(server::Server {
         node,
-        token: saved.token,
+        access: access.clone(),
         door,
     }));
     tracing::info!("weftd {VERSION}");
-    let keys = move || vec![key];
+    let keys = move || access.keys();
     weft_common::serve::serve(args.listen, router, meeting, saved.machine_id, keys).await
 }
 

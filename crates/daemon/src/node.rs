@@ -25,6 +25,7 @@ pub struct Node {
     shared: Shared,
     uploads: Uploads,
     transfers: crate::transfer::Transfers,
+    profiles: crate::profiles::Profiles,
     data_dir: PathBuf,
     /// See `Config::door`.
     door: String,
@@ -39,6 +40,7 @@ impl Node {
     pub fn new(
         store: Store,
         uploads: Uploads,
+        profiles: crate::profiles::Profiles,
         data_dir: PathBuf,
         door: String,
         status: mpsc::UnboundedSender<Status>,
@@ -51,6 +53,7 @@ impl Node {
                 status,
             },
             uploads,
+            profiles,
             transfers: crate::transfer::Transfers::default(),
             data_dir,
             door,
@@ -76,6 +79,7 @@ impl Node {
                 .map(|spec| (spec.id.clone(), spec))
                 .collect(),
             provider,
+            profiles: self.profiles.clone(),
             via,
             door: self.door.clone(),
             data_dir: self.data_dir.clone(),
@@ -223,6 +227,17 @@ impl Node {
             .await
             .unwrap_or(launch.cwd);
         let copy = read.cwd != destination;
+        let title = if title.is_empty() {
+            items
+                .iter()
+                .find_map(|item| match &item.body {
+                    weft_proto::ItemBody::User { text, .. } => Some(session::title_from(text)),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        } else {
+            title
+        };
         let meta = Meta {
             cli_session: (!copy).then(|| cli_session.to_owned()),
             origin: copy.then(|| agent::Origin {
@@ -306,6 +321,7 @@ impl Node {
         let result = match query {
             Query::ReadFile { path } => workspace::read_file(cwd, &path).await,
             Query::ListDir { path } => workspace::list_dir(cwd, &path).await,
+            Query::Untracked { paths } => workspace::untracked_edits(cwd, paths).await,
             Query::NetChanges => workspace::net_changes(cwd, &self.data_dir).await,
             Query::GitStatus { reference, limit } => {
                 workspace::git_status(cwd, reference.as_deref(), limit).await
@@ -313,6 +329,13 @@ impl Node {
             Query::GitTree { commit, path } => workspace::git_tree(cwd, &commit, &path).await,
             Query::GitBlob { commit, path } => workspace::git_blob(cwd, &commit, &path).await,
             Query::Symbols { name, commit } => search::symbols(cwd, &name, commit.as_deref()).await,
+            Query::Navigate {
+                path,
+                name,
+                commit,
+                line,
+                column,
+            } => crate::navigation::lookup(cwd, path, name, commit, line, column).await,
             Query::GitDiff { path } => workspace::git_diff(cwd, &self.data_dir, &path).await,
             Query::GitShow { commit } => workspace::git_show(cwd, &commit).await,
             Query::Extensions => agent::extensions(&launch).await,
@@ -333,8 +356,37 @@ impl Node {
     /// Paths are taken from the home directory.
     pub async fn machine(&self, query: MachineQuery) -> Reply {
         let result = match query {
+            MachineQuery::Archive { action } => {
+                self.transfers
+                    .run(self.config(), action, crate::transfer::Kind::Backup, vec![])
+                    .await
+            }
+            MachineQuery::ProjectHistory { action, sessions } => {
+                self.transfers
+                    .run(
+                        self.config(),
+                        action,
+                        crate::transfer::Kind::History,
+                        sessions,
+                    )
+                    .await
+            }
+            MachineQuery::Profiles { change } => self
+                .profiles
+                .apply(self.config(), change)
+                .await
+                .map_err(|e| e.to_string()),
+            MachineQuery::HarnessConfig {
+                cli,
+                revision,
+                text,
+            } => crate::harness_config::access(cli, revision, text)
+                .await
+                .map_err(|error| error.to_string()),
             MachineQuery::ProjectTransfer { action } => {
-                self.transfers.run(&self.data_dir, action).await
+                self.transfers
+                    .run(self.config(), action, crate::transfer::Kind::Files, vec![])
+                    .await
             }
             MachineQuery::Harness {
                 cli,
@@ -349,9 +401,23 @@ impl Node {
                     .await
                     .map(|()| Reply::Updating)
             }
+            MachineQuery::EnsureDirectory { path } => workspace::ensure_directory(&path).await,
             MachineQuery::ListDir { path } => {
                 let home = dirs::home_dir().unwrap_or_default();
                 workspace::list_dir(&home, &path).await
+            }
+            MachineQuery::Titles { mut ids } => {
+                if ids.len() > 256 {
+                    Err("too many session titles".into())
+                } else {
+                    ids.retain(|id| self.available(id));
+                    self.shared
+                        .store
+                        .titles(ids)
+                        .await
+                        .map(|titles| Reply::Titles { titles })
+                        .map_err(|e| format!("cannot read titles: {e}"))
+                }
             }
             MachineQuery::Search { text } => match Needle::new(&text) {
                 Some(needle) => self
@@ -381,7 +447,11 @@ impl Node {
     /// did not begin for a session of Weft.
     async fn cli_sessions(&self, bot_id: &str, cwd: &str, text: String) -> Result<Reply, String> {
         let launch = session::bot_launch(&self.config.borrow(), bot_id, cwd)?;
-        let taken = self.shared.store.taken().await;
+        let taken = self
+            .shared
+            .store
+            .taken(self.config().sessions.keys().cloned().collect())
+            .await;
         let taken = taken.map_err(|error| format!("cannot read the sessions: {error}"))?;
         let (sessions, more) = agent::cli_sessions(&launch, taken, text).await?;
         Ok(Reply::CliSessions { sessions, more })

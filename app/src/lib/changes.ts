@@ -5,6 +5,28 @@ import type { FileDiff, Item } from "../proto";
 import { diffCounts } from "./diff";
 import { isImagePath, localPath } from "./paths";
 
+/** Keep the transcript intact. Filter only the review UI, including mixed
+ *  tool calls where some of the files already have a Git diff. */
+export function visibleEdits<T extends Item>(items: readonly T[], allowed: ReadonlySet<string>): T[] {
+  const visible: T[] = [];
+  for (const item of items) {
+    const { body } = item;
+    if (body.kind !== "tool" || !body.diffs.length) {
+      visible.push(item);
+      continue;
+    }
+    const diffs = body.diffs.filter((diff) => allowed.has(diff.path));
+    if (diffs.length === body.diffs.length) visible.push(item);
+    else if (diffs.length || body.tool !== "edit" || body.status === "failed") {
+      const summary = body.tool === "edit" && body.status !== "failed"
+        ? { title: diffs.map((file) => file.path).join(", "), detail: "", output: "" }
+        : {};
+      visible.push({ ...item, body: { ...body, ...summary, diffs } });
+    }
+  }
+  return visible;
+}
+
 /** One file and every edit made to it, oldest first. */
 export interface FileChange {
   path: string;
@@ -13,19 +35,16 @@ export interface FileChange {
   removed: number;
 }
 
-/** The files the tools in `items` edited, in the order they were first touched. */
-function collectChanges(items: readonly Item[]): FileChange[] {
+/** Keep the order of first touch, and all patches in application order. */
+export function fileChanges(diffs: readonly FileDiff[]): FileChange[] {
   const byPath = new Map<string, FileChange>();
-  for (const item of items) {
-    if (item.body.kind !== "tool") continue;
-    for (const diff of item.body.diffs) {
-      let change = byPath.get(diff.path);
-      if (!change) byPath.set(diff.path, (change = { path: diff.path, diffs: [], added: 0, removed: 0 }));
-      const { added, removed } = diffCounts(diff.patch);
-      change.diffs.push(diff);
-      change.added += added;
-      change.removed += removed;
-    }
+  for (const diff of diffs) {
+    let change = byPath.get(diff.path);
+    if (!change) byPath.set(diff.path, (change = { path: diff.path, diffs: [], added: 0, removed: 0 }));
+    const { added, removed } = diffCounts(diff.patch);
+    change.diffs.push(diff);
+    change.added += added;
+    change.removed += removed;
   }
   return [...byPath.values()];
 }
@@ -37,12 +56,13 @@ export function changesByTurn(items: readonly Item[], settled: boolean): Map<num
   const turns = new Map<number, FileChange[]>();
   let start = 0;
   const close = (end: number) => {
-    const changes = collectChanges(items.slice(start, end));
+    const changes = fileChanges(items.slice(start, end).flatMap(({ body }) =>
+      body.kind === "tool" && body.status === "done" ? body.diffs : []));
     if (changes.length > 0) turns.set(items[end - 1].ord, changes);
     start = end;
   };
   items.forEach((item, at) => {
-    if (item.body.kind === "user" && at > start) close(at);
+    if (!item.parent && item.body.kind === "user" && at > start) close(at);
   });
   if (settled && items.length > start) close(items.length);
   return turns;

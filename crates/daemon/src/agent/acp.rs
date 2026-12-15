@@ -247,6 +247,7 @@ impl Adapter {
                 let (output, diffs) = tool_content(&update["content"]);
                 let id = self.tool_id(update);
                 let body = ItemBody::Tool {
+                    agent_path: None,
                     tool: tool_kind(update["kind"].as_str()),
                     title: update["title"].as_str().unwrap_or("tool").to_string(),
                     detail: detail(&update["rawInput"]),
@@ -482,12 +483,14 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     Some("user_message_chunk") => ItemBody::User {
                         text,
                         attachments: Vec::new(),
+                        stats: None,
                     },
                     Some("agent_message_chunk") => ItemBody::Agent { text, done: true },
                     Some("agent_thought_chunk") => ItemBody::Thought { text, done: true },
                     Some("tool_call") => {
                         let (output, diffs) = tool_content(&update["content"]);
                         ItemBody::Tool {
+                            agent_path: None,
                             tool: tool_kind(update["kind"].as_str()),
                             title: update["title"].as_str().unwrap_or("tool").to_owned(),
                             detail: detail(&update["rawInput"]),

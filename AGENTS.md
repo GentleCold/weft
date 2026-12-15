@@ -45,8 +45,9 @@ setting to avoid the choice.
   changed, not the session.
 - **Idle costs nothing**, and nothing blocks the async runtime.
 - **A performance claim comes with a number** and how it was measured.
-- **One step to join**: one command for a machine, one code for a device.
-  Nobody types an address or a token into the app.
+- **Pair explicitly.** Use one command for a machine. On each new device
+  enter the Worker domain separately, then scan or paste a one-time code.
+  A pairing code cannot select another Worker.
 - **Same state everywhere**: projects, bots, sessions, status, unread marks,
   pins, archive, and a session's items, queue, side question and draft.
   Window layout, folded projects, font size and scroll position stay per
@@ -61,7 +62,9 @@ Update the docs first if one of these has to change.
 
 1. **The hub is the only source of truth** for machines, projects, bots,
    sessions and status. A project is a directory on a machine; a bot
-   belongs to a machine; a session selects a bot and project on that machine
+   belongs to one machine and CLI, and selects a model. Each session keeps
+   its own effort. The last effort chosen per bot seeds new sessions. A
+   session selects a bot and project on that machine
    (`crates/hub/src/state/projects.rs`). Clients cache it, on the device as
    well (`lib/cache.ts`), and show a change of their own before the hub
    confirms it (`change` in `state/hub.ts`). A name the user gave a session
@@ -74,8 +77,9 @@ Update the docs first if one of these has to change.
 3. **The relay only forwards** frames between two sockets of a room. It
    parses nothing, stores nothing, holds no key, and checks only the room's
    listen key.
-4. **Every connection is a tunnel through the relay.** Hub and daemons listen
-   on `127.0.0.1` only; nothing on the wire carries an address. The tunnel's
+4. **Keep control and session traffic separate.** The personal Worker
+   uses TLS for the cloud Hub at `/weft/v1`. The legacy Hub and daemons
+   listen on `127.0.0.1` only. Session connections use the relay. The tunnel's
    format lives in `crates/common/src/relay.rs` and `app/src/lib/tunnel.ts` /
    `noise.ts`, the key check in `relay/src/index.ts`: change them together.
    The relay's paths and key check are a contract with every released node
@@ -86,12 +90,15 @@ Update the docs first if one of these has to change.
    the relay's paths.
 6. **A pairing code works once**, within ten minutes, and never carries the
    listen key (`crates/hub/src/pairing.rs` writes it, `app/src/lib/pairing.ts`
-   reads it).
+   reads it). Cloud enrollment additionally binds a single-use email
+   challenge to a device public key. Secrets, raw sessions and generated
+   titles never enter the cloud index. Backup bytes pass directly between
+   client and daemon and are encrypted on the client before retention.
 7. **Sessions outlive the daemon.** Items are stored as they change; the
    next prompt resumes the CLI's own session; a turn cut off by a restart is
    closed and marked.
 8. **A session keeps its directory** (`Session.cwd`): its project's, or a
-   worktree of it. Worktrees are made by the daemon under `.weft/worktrees`;
+   worktree of it. A blank branch uses the project directly. Worktrees are made on request by the daemon under `.weft/worktrees`;
    one with uncommitted changes is never removed.
 9. **Only adapters know a CLI's output format.** Everything outside
    `crates/daemon/src/agent` speaks session items. What a sub-agent makes
@@ -132,18 +139,21 @@ Update the docs first if one of these has to change.
     directory only (`data/` beside them, `weft_common::data_dir`), the
     Windows app in `data\` of its folder (`src-tauri/src/storage.rs`), and
     the daemon besides in `.weft/worktrees/` of a repository and, on an
-    explicit transfer, a new project directory staged beside it. Nothing new
+    explicit transfer, a new project directory staged beside it. Saving a
+    project can also create missing directories at the submitted path. Nothing new
     goes into the user's home or the system's cache directories except
     explicitly managed user skills in `.agents/skills` and `skills-disabled`,
-    their CLI links and the CLIs' own login and update operations.
+    their CLI links, explicit edits to the selected harness settings file,
+    and the CLIs' own login and update operations.
     Release names and addresses are in `crates/common/src/release.rs`.
 17. **An agent runs on its bot's machine, whatever way its model requests
     take.** A machine that cannot reach the provider leaves through one
     other machine (`Machine::via`, kept by the hub). Its daemon gives the
     CLIs an address of its own in the provider's place (`via/door.rs`) and
     hands each request through a tunnel to the other machine's daemon,
-    which sends it to the provider and nowhere else (`via/exit.rs`). The
-    way out is one machine long.
+    which sends it to a matching provider and nowhere else (`via/exit.rs`). The
+    way out is one machine long. New provider keys and bot environment
+    overrides live on the daemon. The hub carries only their references.
 
 ## Scope
 
@@ -218,6 +228,10 @@ read far more than it is operated, so the screen stays quiet.
   and follow-ups to unpushed work are folded in. Subjects feed the changelog,
   so a user can read them.
 - **Git**: commit, push and open pull requests only when the user asks.
+  Merge pull requests with **Squash and merge** only. Use a conventional
+  PR title and a short bullet summary for the squash commit. Verify CI on
+  the reviewed head and pass its SHA to `gh pr merge --squash --match-head-commit`.
+  Do not merge or rebase individual branch commits onto `master`.
 
 ## Verification
 
@@ -234,7 +248,8 @@ and what it showed.
 - `PROTOCOL_VERSION` in `crates/proto` rises with every incompatible wire
   change. Peers that differ refuse each other, so hub, daemons and apps
   upgrade together; say so in the commit.
-- Release with the **Release** workflow from a green `master`. It sets the
+- Wait for CI on the squash commit itself. Release with the **Release**
+  workflow from a green `master`. It sets the
   version, writes `CHANGELOG.md` (git-cliff), tags, builds the binaries, the
   apps and `latest.json`, and publishes. The tag is pushed before anything
   is built: after a change to the workflow, the Tauri shell or its plugins,

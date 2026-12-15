@@ -143,6 +143,7 @@ pub async fn run(
     mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
     events: Events,
 ) -> anyhow::Result<()> {
+    super::skills::prepare_claude(&launch).await;
     let mut args: Vec<String> = [
         "-p",
         "--output-format",
@@ -438,6 +439,7 @@ impl Adapter {
                     "tool_use" if !uncarded(&block["name"]) => self.emit(AgentEvent::Upsert {
                         id: block["id"].as_str().unwrap_or("tool").to_string(),
                         body: ItemBody::Tool {
+                            agent_path: None,
                             tool: tool_kind(block["name"].as_str().unwrap_or("")),
                             title: block["name"].as_str().unwrap_or("tool").to_string(),
                             detail: String::new(),
@@ -675,6 +677,7 @@ pub(super) fn tool_body(block: &Value, cwd: &Path) -> Option<ItemBody> {
     }
     let (title, detail, diffs) = describe(name, input, cwd);
     Some(ItemBody::Tool {
+        agent_path: None,
         tool: tool_kind(name),
         title,
         detail,

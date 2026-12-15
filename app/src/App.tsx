@@ -1,13 +1,17 @@
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { followNotifications } from "./lib/notify";
+import { dragHints } from "./lib/drag";
+import { followKeyboard } from "./lib/device";
 import { hub } from "./state/hub";
 import { asking, dialog, revealSession } from "./state/ui";
 import { Pair } from "./views/Pair";
 import { Workbench } from "./views/Workbench";
 
 export function App(): JSX.Element {
+  onSettled(followKeyboard);
+  onSettled(dragHints);
   const [notice, setNotice] = createSignal<string | null>(null);
   followNotifications(setNotice);
   createEffect(() => {

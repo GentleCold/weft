@@ -3,15 +3,15 @@
 /**
  * What the session's last turn cost, as far as its CLI says.
  */
-export type Usage = { 
+export type Usage = {
 /**
  * The tokens the model last read: how long the conversation is.
  */
-input: number, 
+input: number,
 /**
  * How many of `input` the provider had kept from an earlier request.
  */
-cached: number, 
+cached: number,
 /**
  * The tokens the model wrote in the turn.
  */

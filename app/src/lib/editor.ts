@@ -1,9 +1,10 @@
-import { defaultKeymap, history, historyKeymap, selectAll } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore, selectAll } from "@codemirror/commands";
 import { deleteMarkupBackward, insertNewlineContinueMarkup, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import { Compartment, EditorState, Prec, type Range, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
   Decoration,
+  drawSelection,
   WidgetType,
   type DecorationSet,
   EditorView,
@@ -14,6 +15,7 @@ import {
 } from "@codemirror/view";
 
 import { HEADING, INLINE, isCodeBlock } from "./source";
+import { phone, touch } from "./device";
 
 export interface EditorOptions {
   text: string;
@@ -23,6 +25,10 @@ export interface EditorOptions {
   onSubmit: () => void;
   /** A key before the editor acts on it; true when it was taken. */
   onKey?: (event: KeyboardEvent) => boolean;
+  clipboard?: {
+    copy: (data: DataTransfer, text: string) => boolean;
+    paste: (data: DataTransfer) => string | undefined;
+  };
 }
 
 export interface Editor {
@@ -145,13 +151,15 @@ export interface InlineFile {
 }
 
 class FileWidget extends WidgetType {
-  constructor(readonly file: InlineFile) { super(); }
+  constructor(readonly file: InlineFile, readonly selected: boolean) { super(); }
   eq(other: FileWidget): boolean {
-    return this.file.marker === other.file.marker && this.file.status === other.file.status && this.file.image === other.file.image;
+    return this.selected === other.selected && this.file.marker === other.file.marker &&
+      this.file.status === other.file.status && this.file.image === other.file.image;
   }
   toDOM(view: EditorView): HTMLElement {
     const root = document.createElement("span");
     root.className = `inline-upload${this.file.failed ? " failed" : ""}`;
+    root.classList.toggle("selected", this.selected);
     const open = document.createElement("button");
     open.type = "button";
     open.title = this.file.status || this.file.name;
@@ -160,6 +168,7 @@ class FileWidget extends WidgetType {
       const image = document.createElement("img");
       image.src = this.file.image;
       image.alt = this.file.name;
+      image.draggable = false;
       open.append(image);
     } else open.textContent = this.file.name;
     if (this.file.status) open.append(` · ${this.file.status}`);
@@ -182,15 +191,18 @@ const inlineFiles = StateField.define<{ files: InlineFile[]; ranges: DecorationS
   create: () => ({ files: [], ranges: Decoration.none }),
   update(previous, transaction) {
     const effect = transaction.effects.find((event) => event.is(filesChanged));
-    if (!transaction.docChanged && !effect) return previous;
+    if (!transaction.docChanged && !effect && (!previous.files.length || !transaction.selection ||
+      (transaction.startState.selection.main.empty && transaction.newSelection.main.empty))) return previous;
     const files = effect?.value ?? previous.files;
     const ranges: Range<Decoration>[] = [];
     if (files.length) {
       const text = transaction.newDoc.toString();
       for (const file of files) {
-        const mark = Decoration.replace({ widget: new FileWidget(file) });
+        if (!file.marker) continue;
         for (let at = text.indexOf(file.marker); at !== -1; at = text.indexOf(file.marker, at + file.marker.length)) {
-          ranges.push(mark.range(at, at + file.marker.length));
+          const end = at + file.marker.length;
+          const selected = transaction.newSelection.ranges.some((range) => range.from <= at && range.to >= end);
+          ranges.push(Decoration.replace({ widget: new FileWidget(file, selected) }).range(at, end));
         }
       }
     }
@@ -202,8 +214,23 @@ const inlineFiles = StateField.define<{ files: InlineFile[]; ranges: DecorationS
   ],
 });
 
+function listIndent(view: EditorView, out: boolean): boolean {
+  const { doc, selection } = view.state;
+  const first = doc.lineAt(selection.main.from);
+  if (!/^\s*(?:[-+*]|\d+[.)])\s/.test(first.text)) return false;
+  return out ? indentLess(view) : indentMore(view);
+}
+
 export function createEditor(parent: HTMLElement, options: EditorOptions): Editor {
   const hint = new Compartment();
+  const copy = (event: ClipboardEvent, editor: EditorView) => {
+    const { from, to } = editor.state.selection.main;
+    if (!event.clipboardData || from === to ||
+        !options.clipboard?.copy(event.clipboardData, editor.state.sliceDoc(from, to))) return false;
+    event.preventDefault();
+    if (event.type === "cut") editor.dispatch(editor.state.replaceSelection(""), { userEvent: "delete.cut" });
+    return true;
+  };
   // Set while the text is replaced from outside.
   let quiet = false;
   const view = new EditorView({
@@ -213,25 +240,39 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
       extensions: [
         Prec.highest(
           EditorView.domEventHandlers({
-            keydown: (event) => {
-              if (!options.onKey?.(event)) return false;
+            copy,
+            cut: copy,
+            paste(event, editor) {
+              const text = event.clipboardData && options.clipboard?.paste(event.clipboardData);
+              if (!text) return false;
               event.preventDefault();
+              editor.dispatch(editor.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" });
               return true;
+            },
+            keydown(event, editor) {
+              if (event.isComposing || event.keyCode === 229 || editor.composing) return false;
+              if (event.key === "Enter" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+                options.onSubmit();
+                return true;
+              }
+              return options.onKey?.(event) ?? false;
             },
           }),
         ),
         keymap.of([
           { key: "Ctrl-a", run: selectAll },
+          { key: "Mod-a", run: selectAll },
+          { key: "Tab", run: (editor) => listIndent(editor, false), shift: (editor) => listIndent(editor, true) },
           {
             key: "Enter",
             run: insertNewlineContinueMarkup,
           },
-          { key: "Shift-Enter", run: () => { options.onSubmit(); return true; } },
           { key: "Backspace", run: deleteMarkupBackward },
           ...historyKeymap,
           ...defaultKeymap,
         ]),
         history(),
+        drawSelection({ drawRangeCursor: false }),
         inlineFiles,
         markdownLanguage,
         preview,
@@ -244,6 +285,12 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
       ],
     }),
   });
+  const resize = (phone || touch) && new ResizeObserver(() => {
+    if (view.hasFocus && view.state.selection.main.empty) {
+      view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { yMargin: 4 }) });
+    }
+  });
+  if (resize) resize.observe(view.scrollDOM);
   return {
     text: () => view.state.doc.toString(),
     insert(text) {
@@ -265,6 +312,9 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
     },
     setPlaceholder: (text) => view.dispatch({ effects: hint.reconfigure(placeholder(text)) }),
     focus: () => view.focus(),
-    destroy: () => view.destroy(),
+    destroy: () => {
+      if (resize) resize.disconnect();
+      view.destroy();
+    },
   };
 }

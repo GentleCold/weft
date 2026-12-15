@@ -10,16 +10,37 @@ pub(super) fn show(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn template_icon() -> tauri::image::Image<'static> {
+    let mut pixels = vec![0; 36 * 36 * 4];
+    for row in 2..34 {
+        for column in 2..34 {
+            let ribbon = |point| (6..13).contains(&point) || (23..30).contains(&point);
+            let gap = |point| (4..15).contains(&point) || (21..32).contains(&point);
+            let across = (row < 18) == (column < 18);
+            if (ribbon(row) && (across || !gap(column)))
+                || (ribbon(column) && (!across || !gap(row)))
+            {
+                pixels[(row * 36 + column) * 4 + 3] = 255;
+            }
+        }
+    }
+    tauri::image::Image::new_owned(pixels, 36, 36)
+}
+
 pub(super) fn install(app: &App) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    let tray = TrayIconBuilder::new().icon_templated(template_icon());
+    #[cfg(not(target_os = "macos"))]
     let Some(icon) = app.default_window_icon() else {
         return Ok(());
     };
+    #[cfg(not(target_os = "macos"))]
+    let tray = TrayIconBuilder::new().icon(icon.clone());
     let restore = MenuItem::with_id(app, "weft-show", "Show Weft", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "weft-quit", "Quit Weft", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&restore, &quit])?;
-    TrayIconBuilder::new()
-        .icon(icon.clone())
-        .tooltip("Weft")
+    tray.tooltip("Weft")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {

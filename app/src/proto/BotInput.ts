@@ -4,4 +4,8 @@ import type { Cli } from "./Cli";
 /**
  * What a client sends to create or edit a bot. `id: None` creates one.
  */
-export type BotInput = { id: string | null, name: string, machine_id: string, native_auth: boolean, cli: Cli, env: { [key in string]: string }, };
+export type BotInput = { id: string | null, name: string, machine_id: string, native_auth: boolean,
+/**
+ * Omitted by legacy clients, null for the CLI default.
+ */
+model?: string | null, provider_id?: string, env_id?: string, cli: Cli, env: { [key in string]: string }, };

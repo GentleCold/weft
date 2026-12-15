@@ -7,7 +7,7 @@ import { createLoad, type Load } from "../lib/load";
 import { baseName, isImagePath } from "../lib/paths";
 import type { DirEntry, MemoryFile } from "../proto";
 import { fileOf } from "../state/files";
-import { pinnedPictures, showPicture, temporaryPins, togglePicture } from "../state/pictures";
+import { isPinned, pinnedPictures, showPicture, temporaryPins, togglePicture } from "../state/pictures";
 import { content, query, readAll } from "../state/sessions";
 import { panel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
@@ -15,7 +15,7 @@ import { Delta } from "./Diff";
 import { Extensions } from "./Extensions";
 import { FileIcon, FolderIcon, PathLabel } from "./fileicon";
 import { Select } from "./pick";
-import { Icon, IconButton } from "./ui";
+import { BusyDots, Icon, IconButton } from "./ui";
 import { useWorkingCopy } from "./workingCopy";
 
 export function Panel(props: { sessionId: string }): JSX.Element {
@@ -132,13 +132,18 @@ function Shared(props: { sessionId: string }): JSX.Element {
               const current = fileOf(props.sessionId, file().path);
               return current.status === "ready" ? current.file.url : null;
             };
+            const pinned = () => isPinned(props.sessionId, file().path);
             return (
-              <button ref={thumb} type="button" class="thumb" title={file().path}
-                onClick={() => showPicture(props.sessionId, file().path, file().label)}>
-                <Show when={url()} fallback={<span class="muted">{baseName(file().path)}</span>}>
-                  {(source) => <img src={source()} alt={file().label} />}
-                </Show>
-              </button>
+              <div class="shared-picture">
+                <button ref={thumb} type="button" class="thumb" title={file().path}
+                  onClick={() => showPicture(props.sessionId, file().path, file().label)}>
+                  <Show when={url()} fallback={<span class="muted">{baseName(file().path)}</span>}>
+                    {(source) => <img src={source()} alt={file().label} />}
+                  </Show>
+                </button>
+                <IconButton icon="pin" on={pinned()} label={pinned() ? t.zoom.unpin : t.zoom.pin}
+                  onClick={() => togglePicture(props.sessionId, file())} />
+              </div>
             );
           }}
         </For>
@@ -211,6 +216,12 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
     return now?.kind === "file" && now.sessionId === props.sessionId && now.path === path;
   };
   const indent = (depth: number) => ({ "padding-left": `${8 + depth * 14}px` });
+  const note = (message?: string) => (
+    <div class={{ "tree-note": true, problem: !!listing.problem() }} style={indent(props.depth)} role="status">
+      <Show when={!message}><BusyDots /></Show>
+      {message || t.chat.loading}
+    </div>
+  );
   // A line down from the directory's chevron, beside what is in it.
   const guide = (depth: number) => ({ "--guide": `${8 + (depth - 1) * 14 + 6}px` });
   return (
@@ -242,12 +253,12 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
       </Show>
       <Show when={open()}>
         <div class={{ "tree-kids": true, root }} style={guide(props.depth)}>
-          <Show when={listing.data()} fallback={<Waiting load={listing} />}>
+          <Show when={listing.data()} fallback={note(listing.problem())}>
             {(dir) => (
               <For
                 each={shown(dir().entries)}
                 keyed={(entry) => entry.name}
-                fallback={<p class="hint">{t.panel.emptyDir}</p>}
+                fallback={note(t.panel.emptyDir)}
               >
                 {(entry) => (
                   <Show
@@ -440,6 +451,13 @@ function Memory(props: { sessionId: string }): JSX.Element {
               </button>
             )}</Show>
           </section>
+          <Show when={memory().briefing}>{(prompt) => (
+            <details class="context-group">
+              <summary>{t.panel.briefing}</summary>
+              <p class="hint">{t.panel.briefingNote}</p>
+              <pre class="code">{prompt()}</pre>
+            </details>
+          )}</Show>
           <Show when={of("internal").length > 0 && !of("agent").length && !of("index").length}>
             <p class="context-pending">{t.panel.memoryPending}</p>
           </Show>

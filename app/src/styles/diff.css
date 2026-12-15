@@ -39,6 +39,23 @@
   grid-template-columns: 3.4em 3.4em 1.6em 1fr;
   min-width: fit-content;
 }
+.diff-pair { display: grid; grid-template-columns: repeat(2, minmax(260px, 1fr)); min-width: 520px; }
+.diff-pair .diff-line { grid-template-columns: 3.4em 1.5em minmax(0, 1fr); min-width: 0; }
+.diff-pair .diff-line + .diff-line { border-left: 1px solid var(--soft); }
+.diff-pair .diff-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-line[data-line="blank"] { background: var(--tint); }
+.diff-no { font-variant-numeric: tabular-nums; }
+.viewer-diffs .diff { border: 1px solid var(--soft); }
+.viewer-diffs .diff figcaption {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--soft);
+}
+@media (hover: hover) {
+  .diff-line:has(button.diff-no:hover) { box-shadow: inset 3px 0 var(--link); }
+}
 .diff-no {
   padding-right: 8px;
   color: var(--muted);

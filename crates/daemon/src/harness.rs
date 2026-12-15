@@ -37,6 +37,7 @@ pub async fn manage(
     install: bool,
     automatic: Option<bool>,
 ) -> anyhow::Result<Reply> {
+    let mut installed = current(cli).await?;
     let flag = preference(dir, cli);
     if let Some(enabled) = automatic {
         if enabled {
@@ -46,7 +47,6 @@ pub async fn manage(
         }
     }
     let automatic = tokio::fs::try_exists(&flag).await?;
-    let mut installed = current(cli).await?;
     let latest = if check || install {
         let version = published(cli).await?;
         if install && newer(&version, &installed) {

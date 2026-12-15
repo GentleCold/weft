@@ -3,15 +3,15 @@
 /**
  * A message that holds what was searched for.
  */
-export type MessageHit = { session_id: string, item_id: string, 
+export type MessageHit = { session_id: string, item_id: string,
 /**
  * Whether the user wrote it; an agent did otherwise.
  */
-user: boolean, 
+user: boolean,
 /**
  * When the message began, as `Item::at`.
  */
-at: number, 
+at: number,
 /**
  * The text around the first place it was found, on one line.
  */

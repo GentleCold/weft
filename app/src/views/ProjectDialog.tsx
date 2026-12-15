@@ -75,20 +75,51 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
       .slice(0, OFFERED)
       .map((entry) => ({ value: `${parent()}${entry.name}${separator}`, label: entry.name, icon: "folder" }));
   });
-  const cwdHint = () => current()?.problem || (machine()?.online ? t.project.cwdHint : t.project.cwdOffline);
-  const destinations = () => hub.machines.filter((entry) => entry.online && entry.id !== start.machineId);
+  const cwdHint = () => machine()?.online ? t.project.cwdHint : t.project.cwdOffline;
+  const [problem, setProblem] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+  const disabled = () => saving() || !machineId() || !cwd().trim() || hub.status !== "online" ||
+    (!editing && !machine()?.online);
+  const destinations = () => byId(hub.machines, start.machineId)?.endpoint?.isolated ? [] :
+    hub.machines.filter((entry) => entry.online && !entry.endpoint?.isolated && entry.id !== start.machineId);
   const enter = () => {
     setMachineId(destinations()[0]?.id ?? "");
     setCwd(`~/${baseName(start.cwd)}`);
     setMoving(true);
   };
-  const submit = (event: SubmitEvent) => {
+  const submit = async (event: SubmitEvent) => {
     event.preventDefault();
-    const where = cwd().trim();
-    // A directory is named without the separator the list leaves at its end.
-    const dir = where.length > 1 ? where.replace(/[\\/]+$/, "") || where : where;
-    saveProject({ id: start.id, name: name().trim(), machine_id: machineId(), cwd: dir });
-    props.onClose();
+    if (disabled()) return;
+    const project = { id: start.id, name: name().trim(), machine_id: machineId(), cwd: cwd().trim() };
+    const pairing = hub.pairing;
+    setProblem("");
+    setSaving(true);
+    let ready = false;
+    try {
+      if (!editing) {
+        const target = targetOfMachine(project.machine_id);
+        if (!target) throw new Error(t.link.machineOffline);
+        if (machine()?.ensure_directory) {
+          const reply = await ask(target, { kind: "ensure_directory", path: project.cwd }, "directory_ready");
+          project.cwd = reply.path;
+        } else {
+          await ask(target, { kind: "list_dir", path: project.cwd }, "dir")
+            .catch(() => { throw new Error(t.project.legacyDirectory); });
+        }
+        ready = true;
+      }
+      if (pairing !== hub.pairing) throw new Error(t.link.hubOffline);
+      await saveProject(project);
+      props.onClose();
+    } catch (error) {
+      const message = reasonOf(error);
+      setProblem(message === "invalid project path" ? t.project.badPath :
+        message === "project path contains a file" ? t.project.pathFile :
+        message === "project path permission denied" ? t.project.denied :
+        ready ? t.project.saveFailed : message);
+    } finally {
+      setSaving(false);
+    }
   };
   const remove = async () => {
     if (!start.id || !(await confirm(t.project.deleteConfirm, t.project.delete))) return;
@@ -121,24 +152,25 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
                 note: entry.online ? entry.os : t.settings.offline,
               }))}
               onChange={setMachineId}
-              disabled={editing}
+              disabled={editing || saving()}
               placeholder={t.settings.noMachines}
             />
           </Field>
           <Field label={t.project.cwd} hint={editing ? undefined : cwdHint()}>
             <Show when={!editing} fallback={<input class="mono" value={cwd()} disabled />}>
-              <Combo value={cwd()} choices={choices()} onInput={setCwd} filter={false} descend mono required />
+              <Combo disabled={saving()} value={cwd()} choices={choices()} onInput={setCwd} filter={false} descend mono required />
             </Show>
           </Field>
           <Field label={t.project.name}>
             <input
-              value={name()}
+              disabled={saving()} value={name()}
               placeholder={baseName(cwd()) || t.project.name}
               onInput={(event) => setName(event.currentTarget.value)}
             />
           </Field>
-          <Show when={editing}>
-            <Button onClick={enter}>{t.project.migrate}</Button>
+          <Show when={problem()}><p class="problem" role="alert">{problem()}</p></Show>
+          <Show when={editing && destinations().length > 0}>
+            <Button disabled={saving()} onClick={enter}>{t.project.migrate}</Button>
           </Show>
           <footer class="form-foot">
             <Show when={editing}>
@@ -148,8 +180,8 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
             </Show>
             <span class="grow" />
             <Button onClick={props.onClose}>{t.common.cancel}</Button>
-            <Button kind="primary" type="submit" disabled={!machineId()}>
-              {t.project.save}
+            <Button kind="primary" type="submit" disabled={disabled()}>
+              {saving() && !editing ? t.project.creating : t.project.save}
             </Button>
           </footer>
         </form>

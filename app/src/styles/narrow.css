@@ -92,7 +92,7 @@
   }
   /* The way down is a button at the edge, clear of the text. */
   .latest {
-    top: -50px;
+    bottom: 14px;
     left: auto;
     right: 14px;
     width: 36px;
@@ -116,8 +116,8 @@
   .diff-line {
     grid-template-columns: 3em 1.4em 1fr;
   }
-  .diff-line:not([data-line="del"]) > .diff-no:first-child,
-  .diff-line[data-line="del"] > .diff-no:nth-child(2) {
+  .diff-lines:not(.diff-pairs) > .diff-line:not([data-line="del"]) > .diff-no:first-child,
+  .diff-lines:not(.diff-pairs) > .diff-line[data-line="del"] > .diff-no:nth-child(2) {
     display: none;
   }
   .diff-lines,
@@ -176,6 +176,8 @@
   .queue li { column-gap: 3px; }
   .queue-status { margin-right: 5px; }
   .dialog-body > .segmented { top: -16px; }
+  .dialog .segmented button { padding-inline: 3px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+  .dialog-body > .segmented button { flex: 1 0 auto; }
   .form-foot > .btn { padding-inline: 11px; }
   .harness > .btn { padding-inline: 7px; }
   .dialog-head {

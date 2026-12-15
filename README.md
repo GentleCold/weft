@@ -11,7 +11,7 @@ driven from Windows, macOS, Android and iOS (self-signed installation).
 
 English | [简体中文](README.zh-CN.md)
 
-![Platforms: Windows, macOS, Android](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Android-88d0f5?style=flat-square&labelColor=1c1c1c)
+![Platforms: Windows, macOS, Android, iOS](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS-88d0f5?style=flat-square&labelColor=1c1c1c)
 ![Built with Rust, Tauri 2 and SolidJS](https://img.shields.io/badge/built%20with-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20SolidJS-fabfe0?style=flat-square&labelColor=1c1c1c)
 ![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-fdedae?style=flat-square&labelColor=1c1c1c)
 
@@ -22,7 +22,7 @@ English | [简体中文](README.zh-CN.md)
 
 </div>
 
-![A session: a diagram, an image from the agent's machine, a formula, the files the turn changed, and the workspace panel with the session's changes](docs/screenshots/session.png)
+![A session: a diagram, an image from the agent's machine, a formula, the files the turn changed, and the workspace panel](docs/screenshots/session.png)
 
 Agents run on one or more machines. Every client shows the same bots,
 sessions and status, so you can start a task at your desk and pick it up on
@@ -48,18 +48,23 @@ In a session:
 - Ask a side question with `/btw` without interrupting the turn.
 - Fork a session, or take it back to before one of your messages.
 - Put sessions side by side in panes.
-- Read Markdown, highlighted code, math and Mermaid diagrams; every edit is
-  a diff, and every turn lists the files it changed.
+- Preview Markdown, math, diagrams, PDF, Word documents, presentations,
+  spreadsheets and static HTML. Browse tracked changes in Git. Edits to
+  untracked files appear in the steps that made them and in a turn summary.
+- Copy a project to another machine with its Weft sessions, attachments
+  and available native agent histories.
 - See the images and files the agent refers to on its machine, and send
   it pictures and files with a message.
-- Group bots by project, a directory on a machine. Pin and archive
-  sessions, or give one a git worktree of its own.
+- Choose a bot by agent and model on each machine. Start a session in
+  any directory there. Enter a branch name for a separate Git worktree.
+  Each session keeps its own effort. The next session starts at the last
+  level chosen for its bot.
 - Look into the workspace: changed files, the directory tree, git status
   and commits, the CLI's skills, plugins and commands, and the instruction
   and memory files it reads.
 - Open or rejoin a terminal on any machine, even without a session: it
   runs on there and is the same on every device.
-- Watch a sub-agent of Claude Code work, inside the call that started it.
+- Follow nested agent activity from Claude Code and Codex.
 - Search what was said in every session, and the code of a project; a
   result opens at its message or its line.
 - Go on with a conversation begun in a terminal: a bot opens the sessions
@@ -71,64 +76,57 @@ Across devices:
   message are the same everywhere.
 - A session counts as read only once someone has looked at it.
 - The device you are at notifies you, and all of them when you are at
-  none; a push address reaches a phone whose system froze the app.
-- A slow or broken link stays out of the way: a device shows what it kept
-  of the lists and of the sessions opened on it before anything answers, a
-  message sent while a machine is out of reach goes out when it is back,
-  and a session of thousands of items opens like a short one.
+  none. A local Hub can also forward notices to a push address.
+- Read cached messages while the app syncs new ones. Long sessions open
+  with their latest messages while earlier history loads in the background.
+  Messages queued offline go out when the machine reconnects.
 
 [docs/guide.md](docs/guide.md) says how each of these behaves.
 
 ## How it fits together
 
-![Architecture: the app talks to the hub for state and to each daemon for session content, each through the relay](docs/design/architecture.png)
+![Cloud architecture with a TLS connection to the Hub and encrypted tunnels to each daemon](docs/design/architecture.png)
 
 | Part | Runs on | Built with | Role |
 | --- | --- | --- | --- |
-| Hub (`weft-hub`) | one always-on machine | Rust: tokio, axum, SQLite | Source of truth for machines, bots, sessions, status and the provider. Sends each client a snapshot, then changes, and decides which device is told about a session. |
+| Hub | Cloudflare Worker or local `weft-hub` | TypeScript Durable Object or Rust and SQLite | Manages the machine, project, bot and session index. The cloud Hub encrypts stored records and issues independent credentials to each device. |
 | Daemon (`weftd`) | every machine that runs agents | Rust: tokio, axum, SQLite | Starts the agent CLIs in their structured mode, turns what they do into session items, stores the items and serves them to clients. |
 | App | Windows, macOS, Android, iOS | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
-| Relay (`relay/`) | your Cloudflare account | TypeScript: a Worker with one Durable Object | Where the app, the hub and the daemons meet. Joins two connections and passes what they send, which it cannot read. |
+| Relay (`relay/`) | your Cloudflare account | TypeScript: a Worker with one Durable Object | Pairs sockets for each room and forwards encrypted session traffic. |
 
-A project is a directory on a machine. A bot is a CLI and its environment
-in a project; a project can have
-several bots, and a bot any number of sessions.
+Projects and bots belong to a machine independently. Saving a new project
+creates missing directories. Each bot runs one CLI with its model and
+authentication settings. A session selects a project and a bot.
 
 The hub carries the control plane only. Session content travels between the
 client and the daemon that owns the session. Every item has a position and a
 version, so a client that reconnects asks for what changed after the last
 version it holds.
 
-No part listens on the network. The hub and every daemon keep a connection
-to the relay, and whoever wants one of them meets it there: an app, or a
-daemon that reports to the hub. Devices and machines can be on any network
-that reaches the relay, and there is no port to open. What passes through
-is encrypted from end to end with a key the relay never holds.
+Each machine connects out to the relay. The client talks to the cloud Hub
+over TLS and to the daemon over an end-to-end encrypted tunnel. Generated
+titles, messages, uploads and provider credentials stay off the cloud index.
 
 ## Quick start
 
-You need a Cloudflare account (the free plan is enough), a machine that
-stays on for the hub, and the files of a [release](../../releases).
+Use the [Cloud Hub instructions](docs/setup.md#cloud-hub) to prepare a
+private SMTP file, choose the verification address and install a
+[release](../../releases). From the matching source tree run
 
-```
-# once: the relay, on your own Cloudflare account
+```sh
 cd relay && npm ci
 npx wrangler login
-npx wrangler deploy --domain relay.example.com
-
-# on the machine that stays on
-weft-hub --relay relay.example.com
-weft-hub token                      # prints the token for the daemons
-
-# on every machine that runs agents (claude, codex or agy on its PATH)
-weftd --relay relay.example.com --token <token>
-
-# for each device: a pairing code to scan or to paste into the app
-weft-hub pair
+npm run hub -- check my-weft /private/mail.json
+npm run hub -- init my-weft /private/mail.json
 ```
 
-In the app, enter your model provider in settings, create a bot and start a
-session.
+Enter the Worker domain and first invitation in the app. Confirm the email
+code, copy the machine join command in Settings and run it there. After
+verification, start `weftd`. For an existing local Hub, see
+[setup and migration](docs/setup.md#back-up-and-recover-a-space).
+
+In the app, add a project and a bot. Select a CLI account or a provider
+on that machine and choose a model. Start a session from the project.
 
 [docs/setup.md](docs/setup.md) has every step with a check after it: which
 file to download, running the programs as services, proxies, keeping

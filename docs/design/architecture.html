@@ -81,10 +81,9 @@
         <path d="M0 0L10 5L0 10z" fill="#1c1c1c"/>
       </marker>
     </defs>
-    <!-- app, hub and daemon to the relay: the control plane -->
-    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M384 318H432"/>
-    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M491 152V198"/>
-    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M550 318H598"/>
+    <!-- The cloud Hub terminates both TLS control connections. -->
+    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M191 250V215H412V78H438"/>
+    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M870 152V250"/>
     <!-- app and daemon to the relay: session content -->
     <path class="wire" stroke="#c2542a" marker-start="url(#data)" marker-end="url(#data)" d="M384 400H432"/>
     <path class="wire" stroke="#c2542a" marker-start="url(#data)" marker-end="url(#data)" d="M550 400H598"/>
@@ -94,11 +93,11 @@
 
   <!-- Hub -->
   <section class="box" style="left:440px; top:0; width:700px; height:150px;">
-    <div class="head" style="background:var(--green)">Hub <small>weft-hub · one always-on machine</small></div>
+    <div class="head" style="background:var(--green)">Hub <small>Cloudflare Worker · Durable Object</small></div>
     <div class="body">
-      <p class="label">The only source of truth for</p>
-      <span class="chip">machines</span><span class="chip">bots</span><span class="chip">sessions</span><span class="chip">status · unread</span><span class="chip">provider</span><span class="chip">notices</span>
-      <p class="note">SQLite. Sends every client one snapshot, then each change. No session content passes through it.</p>
+      <p class="label">Encrypted index</p>
+      <span class="chip">machines</span><span class="chip">bots</span><span class="chip">sessions</span><span class="chip">status · unread</span><span class="chip">projects</span><span class="chip">notices</span>
+      <p class="note">Devices pair by email and invitation. Each device has a separate credential.</p>
     </div>
   </section>
 
@@ -109,7 +108,7 @@
       <div class="devices">
         <div class="device"><b>Windows</b><div class="screen"><div class="list"><i></i><i></i><i></i></div><div class="chat"><i></i><i></i><i></i><i></i></div></div></div>
         <div class="device"><b>macOS</b><div class="screen"><div class="list"><i></i><i></i><i></i></div><div class="chat"><i></i><i></i><i></i><i></i></div></div></div>
-        <div class="device phone"><b>Android</b><div class="screen"><div class="chat"><i></i><i></i><i></i><i></i><i></i></div></div></div>
+        <div class="device phone"><b>Mobile</b><div class="screen"><div class="chat"><i></i><i></i><i></i><i></i><i></i></div></div></div>
       </div>
       <p class="note" style="margin-top:12px">Every device shows the same bots, sessions and status. A session renders as messages, thoughts,
         tool cards, diffs, plans, questions and permission prompts.</p>
@@ -123,8 +122,8 @@
     <div class="head" style="background:var(--pink)">Daemon <small>weftd · every machine that runs agents</small></div>
     <div class="body">
       <div class="rows">
-        <div class="row"><b>Sessions</b><span>one task per session: turns, queue, draft, side question</span></div>
-        <div class="row"><b>Store</b><span>SQLite; every item has a position and a version</span></div>
+        <div class="row"><b>Sessions</b><span>turns, queue, draft and side questions</span></div>
+        <div class="row"><b>Store</b><span>local history, uploads and encrypted credentials</span></div>
         <div class="row"><b>Workspace</b><span>files, git and worktrees, skills and plugins</span></div>
       </div>
       <div class="clis">
@@ -140,21 +139,21 @@
     <div class="head" style="background:var(--violet)">Relay</div>
     <div class="body" style="padding:9px 11px;">
       <p class="label" style="margin:0 0 6px">Cloudflare Worker</p>
-      <p class="note" style="margin:0">Joins two connections and passes frames on. Holds no key, stores nothing.</p>
+      <p class="note" style="margin:0">Forwards encrypted frames between the app and a machine.</p>
     </div>
   </section>
 
   <!-- Provider -->
   <section class="box" style="left:420px; top:470px; width:140px; height:40px; border-style:dashed; display:grid; place-content:center; font-weight:700; font-size:13.5px;">Model provider</section>
 
-  <div class="tag control" style="left:0; top:38px; width:400px;"><b>Control plane</b>app and hub: one snapshot, then changes<br>hub and daemon: registers, reports session state</div>
-  <div class="tag data" style="left:0; top:128px; width:400px;"><b>Session content</b>app and daemon: items stream as they change; a reconnect fetches only what changed since</div>
-  <div class="tag" style="left:392px; top:514px; width:196px; text-align:center; color:var(--muted);">every CLI is pointed at it</div>
+  <div class="tag control" style="left:0; top:38px; width:400px;"><b>Control plane</b>Device registration, snapshot and updates over TLS</div>
+  <div class="tag data" style="left:0; top:128px; width:400px;"><b>Session content</b>The app fetches only the items that changed since the last connection.</div>
+  <div class="tag" style="left:392px; top:514px; width:196px; text-align:center; color:var(--muted);">selected by the bot</div>
 </div>
 <div class="legend">
   <span class="control"><i></i>control plane</span>
   <span class="data"><i></i>session content</span>
-  <span>every connection is a tunnel through the relay, encrypted from end to end</span>
+  <span>Session content is encrypted end to end between the app and daemon.</span>
 </div>
 </body>
 </html>

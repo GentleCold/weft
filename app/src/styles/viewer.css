@@ -123,10 +123,10 @@
   overscroll-behavior: contain;
 }
 @media (pointer: fine) {
-  .dock-scroll:not([data-kind="image"]) {
+  [data-ctrl] .dock-scroll:not([data-kind="image"]), [data-ctrl] .viewer-code code, [data-ctrl] .zoom {
     cursor: grab;
   }
-  .dock-scroll.panning {
+  .dock-scroll.panning, .dock-scroll.panning .viewer-code code, [data-ctrl] .zoom:active {
     cursor: grabbing;
     user-select: none;
   }
@@ -141,6 +141,49 @@
   flex: none;
 }
 .viewer-diffs[hidden] { display: none; }
+.code-review {
+  flex: none;
+  padding: 4px 12px 10px;
+  border-top: 2px solid var(--link);
+  background: var(--paper);
+  font-size: 13px;
+  max-height: calc(var(--visible-height, 100dvh) * .5);
+  overflow: auto;
+}
+.review-location, .review-entry { display: flex; gap: 8px; align-items: center; }
+.review-location .icon { width: 15px; color: var(--link); }
+.review-location code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; }
+.review-entry textarea {
+  min-width: 0; flex: 1; padding: 7px; border: 1px solid var(--soft); background: var(--tint); resize: vertical;
+}
+.review-entry .btn { flex: none; }
+.diff-mark { user-select: none; }
+.patch-tools { gap: 4px; padding-inline: 4px; container-type: inline-size; }
+.patch-tools .git-toggle { white-space: nowrap; gap: 5px; }
+.patch-tools .git-toggle[aria-pressed="true"] { background: var(--hl-soft); }
+.patch-tools .git-toggle .icon { width: 16px; }
+.patch-browser { display: flex; flex: 1; min-height: 0; container-type: inline-size; position: relative; }
+.patch-browser[hidden] { display: none; }
+.patch-browser .viewer-diffs { min-width: 0; }
+.patch-files {
+  width: min(32%, 268px);
+  overflow: auto;
+  border-right: 1px solid var(--soft);
+  padding: 8px 4px;
+  font: 12px/1.6 var(--mono);
+  background: var(--paper);
+}
+.patch-files input { width: 100%; padding: 6px; border: 1px solid var(--soft); margin-bottom: 6px; }
+.patch-files summary { cursor: pointer; overflow-wrap: anywhere; padding-block: 6px; }
+.patch-files summary .file-icon { vertical-align: middle; margin-right: 6px; }
+.patch-files .row-line { padding-left: 24px; font-size: 12px; }
+@container (max-width: 719px) {
+  .patch-files { position: absolute; inset: 0 auto 0 0; z-index: 2; width: min(88%, 310px); border-right: var(--line); }
+  .patch-files input { font-size: 16px; }
+}
+@container (max-width: 400px) {
+  .patch-tools code { display: none; }
+}
 .git-toggle, .code-nav form {
   display: flex;
   align-items: center;
@@ -165,6 +208,16 @@ button.diff-no { color: var(--link); padding-block: 0; }
   cursor: auto;
 }
 .code-nav form { padding: 4px 10px; min-height: 40px; }
+.code-controls { display: flex; align-items: center; min-width: 0; }
+.code-controls .code-find { display: grid; place-items: center; width: 34px; min-height: 36px; color: var(--muted); }
+.code-find .icon { width: 16px; height: 16px; }
+.code-controls form { min-width: 0; flex: 1; gap: 4px; padding-inline: 0 6px; }
+.code-controls small { font: 12px var(--mono); white-space: nowrap; color: var(--muted); }
+.code-controls form:has(small) input { flex: 1; }
+.viewer-code mark { background: var(--yellow); color: var(--ink); }
+.viewer-code mark.active { background: var(--orange); outline: 1px solid var(--link); }
+.nav-engine { display: block; padding: 4px 12px; color: var(--muted); }
+.context-group .code { margin: 6px 10px; padding: 8px; font-size: 12px; border: 0; }
 .code-nav input { width: 9em; min-width: 60px; font: 13px var(--mono); padding: 5px; background: var(--tint); border: 0; }
 .code-nav form > button { flex: none; color: var(--link); min-height: 30px; }
 .code-nav form > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex: 1; }

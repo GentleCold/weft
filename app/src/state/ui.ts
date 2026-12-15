@@ -3,7 +3,7 @@
 
 import { createSignal } from "solid-js";
 
-import type { Bot, Cli, FileDiff, Project, Query, Queued } from "../proto";
+import type { Bot, Cli, FileDiff, Project, Query } from "../proto";
 import { profileKey } from "./pairing";
 import { present } from "./presence";
 
@@ -226,7 +226,7 @@ export function showPanel(tab: PanelTab | null): void {
  *  session's machine (with `start`, one whose shell is still to be started). */
 export type Viewing =
   | { kind: "file"; sessionId: string; path: string; name?: string; line?: number; commit?: string; siblings?: Picture[] }
-  | { kind: "diff"; title: string; diffs: FileDiff[] }
+  | { kind: "diff"; sessionId: string; title: string; diffs: FileDiff[] }
   | { kind: "git"; sessionId: string; title: string; query: Query }
   | { kind: "terminal"; machineId: string; cwd: string; termId: string; start: boolean; login?: Cli };
 
@@ -259,7 +259,7 @@ export function revealSession(id: string): void {
 
 function same(a: Viewing, b: Viewing): boolean {
   if (a.kind === "file") return b.kind === "file" && a.sessionId === b.sessionId && a.path === b.path && a.commit === b.commit;
-  if (a.kind === "diff") return b.kind === "diff" && a.title === b.title;
+  if (a.kind === "diff") return b.kind === "diff" && a.sessionId === b.sessionId && a.title === b.title;
   if (a.kind === "terminal") return b.kind === "terminal" && a.machineId === b.machineId && a.termId === b.termId;
   return b.kind === "git" && a.sessionId === b.sessionId && JSON.stringify(a.query) === JSON.stringify(b.query);
 }
@@ -360,9 +360,8 @@ export function fold(projectId: string): void {
 export type Dialog =
   | { kind: "settings" }
   | { kind: "trash" }
-  | { kind: "queue"; sessionId: string; entry: Queued }
   | { kind: "project"; project: Project | null; machineId?: string }
-  | { kind: "bot"; bot: Bot | null; machineId: string }
+  | { kind: "bot"; bot: Bot | null; machineId: string; cli?: Cli }
   | { kind: "session"; project: Project; bot?: Bot }
   | { kind: "local"; bot: Bot; project: Project }
   | { kind: "search" }

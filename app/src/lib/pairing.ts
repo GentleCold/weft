@@ -28,10 +28,29 @@ const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
  *  Longer than a tunnel takes to give up, so that a late one is not left open. */
 const ANSWER_LIMIT = 15_000;
 
+/** Only the address entered by the user can select the Worker. Keep ws:
+ *  available for a relay running on this development machine. */
+export function workerAddress(input: string): string | null {
+  const text = input.trim();
+  const match = /^(?:(https?|wss?):\/\/)?([^/?#@\\%\s]+)\/?$/i.exec(text);
+  if (!match || text.length > 320) return null;
+  try {
+    const plain = /^(ws|http)$/i.test(match[1] ?? "");
+    const url = new URL(`${plain ? "ws" : "wss"}://${match[2]}`);
+    const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    if (!local && (plain || !url.hostname.includes(".") || url.hostname.length > 253 ||
+      url.hostname.split(".").some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
 /** Reads a typed, pasted or scanned code. Null when it is not one: a
  *  letter is wrong or missing. Case, spaces and dashes do not matter, and
  *  the letters O, I and L are read as the digits they look like. */
-export function readCode(text: string): PairingCode | null {
+export function readCode(text: string, worker: string): PairingCode | "mismatch" | null {
+  if (text.length > 1024) return null;
   const letters = text.toUpperCase().replace(/[\s-]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
   const bytes: number[] = [];
   let [held, bits] = [0, 0];
@@ -46,10 +65,14 @@ export function readCode(text: string): PairingCode | null {
     held &= (1 << bits) - 1;
   }
   const sum = bytes.pop();
-  if (bytes.length < 27 || sum !== bytes.reduce((so, byte) => (so * 31 + byte) & 255, 0xa5)) return null;
-  const relay = new TextDecoder().decode(Uint8Array.from(bytes.slice(26)));
+  if (held !== 0 || bits >= 5 || bytes.length < 26 || sum !== bytes.reduce((so, byte) => (so * 31 + byte) & 255, 0xa5)) return null;
+  const relay = workerAddress(worker);
+  if (!relay) return null;
+  // Self-hosted codes include the relay. It must match, even for QR codes.
+  const address = new TextDecoder().decode(Uint8Array.from(bytes.slice(26)));
+  if (address && workerAddress(address) !== relay) return "mismatch";
   return {
-    relay: relay.startsWith("ws://") ? relay : `wss://${relay}`,
+    relay,
     room: hex(Uint8Array.from(bytes.slice(10, 26))),
     secret: hex(Uint8Array.from(bytes.slice(0, 10))),
   };

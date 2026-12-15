@@ -4,7 +4,7 @@
 // The pings also say how long the peer takes to answer.
 
 import { PROTOCOL_VERSION, type Release } from "../proto";
-import type { Socket } from "./socket";
+import { openSocket, type Socket, type SocketEvents } from "./socket";
 import { type Meeting, openTunnel } from "./tunnel";
 
 export type LinkStatus = "connecting" | "online" | "offline" | "rejected";
@@ -23,6 +23,7 @@ export interface LinkOptions<In> {
   /** Where the peer listens in the relay. Its secret is the token, which
    *  is also sent in the first frame. */
   meeting: Meeting;
+  controlUrl?: string;
   /** Every message except the envelope ones. */
   onMessage(message: In): void;
   onStatus(status: LinkStatus, note: LinkNote): void;
@@ -61,10 +62,11 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     window.clearTimeout(retryTimer);
     options.onStatus("connecting", {});
     try {
-      const opened = await openTunnel(options.meeting, {
+      const events: SocketEvents = {
         onText: (text) => mine === generation && receive(text),
         onClose: () => mine === generation && lost(),
-      });
+      };
+      const opened = await (options.controlUrl ? openSocket(options.controlUrl, events) : openTunnel(options.meeting, events));
       if (mine !== generation) return opened.close();
       socket = opened;
       heard = Date.now();
