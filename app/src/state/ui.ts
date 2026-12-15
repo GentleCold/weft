@@ -3,6 +3,7 @@
 
 import { createSignal } from "solid-js";
 
+import type { SymbolPosition } from "../lib/symbols";
 import type { Bot, Cli, FileDiff, Project, Query } from "../proto";
 import { profileKey } from "./pairing";
 import { present } from "./presence";
@@ -81,7 +82,16 @@ export const paneCount = (): number => layout().panes.length;
 
 // The width of the list in workbench.css, and the least a pane, the panel
 // and the viewer are of use at.
-const LIST_WIDTH = 332;
+const [collapsed, collapse] = preference(profileKey("weft.sidebar"));
+export const sidebarHidden = () => collapsed() && !narrow();
+export const toggleSidebar = () => collapse(!collapsed());
+const listWidth = () => sidebarHidden() ? 0 : 332;
+const [panelWidth, setPanelWidth] = createSignal(Number(localStorage.getItem(profileKey("weft.panelWidth"))) || 0);
+export function sizePanel(pixels: number, keep: boolean) {
+  const size = pixels ? Math.max(PANEL_MIN, Math.min(pixels, width() - listWidth() - PANE_MIN)) : 0;
+  setPanelWidth(size);
+  if (keep) localStorage.setItem(profileKey("weft.panelWidth"), String(size));
+}
 const PANEL_MIN = 300;
 const DOCK_MIN = 420;
 export const PANE_MIN = 380;
@@ -89,7 +99,7 @@ export const PANE_MIN = 380;
 export const PANE_HEIGHT = 288;
 const DOCK_HEIGHT = 230;
 
-const fitsRight = (withPanel: boolean) => width() - LIST_WIDTH - (withPanel ? PANEL_MIN : 0) >= PANE_MIN + DOCK_MIN;
+const fitsRight = (withPanel: boolean) => width() - listWidth() - (withPanel ? PANEL_MIN : 0) >= PANE_MIN + DOCK_MIN;
 const fitsBelow = () => height() >= PANE_HEIGHT + DOCK_HEIGHT;
 const below = (withPanel: boolean) => !narrow() && fitsBelow() && (bottom() || !fitsRight(withPanel));
 export const dockBelow = () => below(panel() !== null);
@@ -97,8 +107,8 @@ export const canMoveDock = () => !narrow() && fitsBelow() && fitsRight(panel() !
 export const moveDock = () => setBottom(!dockBelow());
 
 function beside(withPanel: boolean) {
-  const rest = width() - LIST_WIDTH;
-  const wanted = withPanel ? Math.min(Math.max(PANEL_MIN, 0.26 * width()), Math.max(0, rest - 300)) : 0;
+  const rest = width() - listWidth();
+  const wanted = withPanel ? Math.min(Math.max(PANEL_MIN, panelWidth() || 0.26 * width()), Math.max(0, rest - 300)) : 0;
   const visible = !!viewing() && !narrow();
   const across = visible && !below(withPanel) && fitsRight(withPanel);
   const panel = across ? Math.min(wanted, rest - PANE_MIN - DOCK_MIN) : wanted;
@@ -111,7 +121,7 @@ function beside(withPanel: boolean) {
 function room(withPanel: boolean, vertical = stacked()): number {
   if (narrow()) return 1;
   const taken = beside(withPanel);
-  const fit = vertical ? (height() - taken.lower) / PANE_HEIGHT : (width() - LIST_WIDTH - taken.panel - taken.dock) / PANE_MIN;
+  const fit = vertical ? (height() - taken.lower) / PANE_HEIGHT : (width() - listWidth() - taken.panel - taken.dock) / PANE_MIN;
   return Math.max(1, Math.floor(fit));
 }
 
@@ -225,7 +235,7 @@ export function showPanel(tab: PanelTab | null): void {
  *  for), diffs already in hand, diffs git is asked for, or a terminal on a
  *  session's machine (with `start`, one whose shell is still to be started). */
 export type Viewing =
-  | { kind: "file"; sessionId: string; path: string; name?: string; line?: number; commit?: string; siblings?: Picture[] }
+  | { kind: "file"; sessionId: string; path: string; name?: string; line?: number; commit?: string; symbol?: SymbolPosition; siblings?: Picture[] }
   | { kind: "diff"; sessionId: string; title: string; diffs: FileDiff[] }
   | { kind: "git"; sessionId: string; title: string; query: Query }
   | { kind: "terminal"; machineId: string; cwd: string; termId: string; start: boolean; login?: Cli };
@@ -277,6 +287,19 @@ export function view(next: Viewing): void {
   else show(open, had);
 }
 
+// Keep a bounded jump history, separate from the tab order.
+const jumps: Viewing[] = [];
+export function jumpTo(next: Viewing, from: Viewing) {
+  if (jumps.length >= 32) jumps.shift();
+  jumps.push(from);
+  view(next);
+}
+
+export function jumpBack() {
+  const previous = jumps.pop();
+  if (previous) view(previous);
+}
+
 /** Shows one of what the viewer has open. */
 export function showView(one: Viewing): void {
   show(open, one);
@@ -292,10 +315,15 @@ export function closeView(one: Viewing): void {
 
 /** Shuts the viewer. */
 export function closeViews(): void {
+  jumps.length = 0;
   show([], null);
 }
 
 export function closeSessionViews(sessionId: string): void {
+  for (let i = jumps.length - 1; i >= 0; i--) {
+    const target = jumps[i];
+    if ("sessionId" in target && target.sessionId === sessionId) jumps.splice(i, 1);
+  }
   const current = zoomed();
   if (current?.kind === "image" && current.sessionId === sessionId) setZoomed(null);
   for (const entry of open) if ("sessionId" in entry && entry.sessionId === sessionId) closeView(entry);

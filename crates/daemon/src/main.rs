@@ -26,7 +26,7 @@ mod workspace;
 mod worktree;
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -44,11 +44,8 @@ struct Args {
     /// the first run only; it is remembered afterwards.
     #[arg(long, env = "WEFT_RELAY")]
     relay: Option<String>,
-    /// The hub's join token (`weft-hub token`). Needed on the first run only.
-    #[arg(long, env = "WEFT_TOKEN", hide_env_values = true)]
-    token: Option<String>,
     /// Pair this machine with a personal Worker using a one-time invitation.
-    #[arg(long, conflicts_with = "token")]
+    #[arg(long)]
     invite: Option<String>,
     /// Reserve a freshly paired machine for one bot without cross-machine routes.
     #[arg(long, requires = "invite")]
@@ -71,8 +68,7 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Replace the Weft programs in this program's directory, `weftd` and
-    /// `weft-hub`, with those of the newest release, then exit.
+    /// Install the latest signed daemon and exit.
     Update,
 }
 
@@ -95,10 +91,14 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::Update) = args.command {
         return weft_common::release::update().await;
     }
+    anyhow::ensure!(
+        args.listen.ip().is_loopback(),
+        "weftd must listen on a loopback address"
+    );
     let data_dir = weft_common::data_dir(args.data_dir)?;
 
     let saved_path = data_dir.join("daemon.json");
-    let mut saved: Saved = match std::fs::read(&saved_path) {
+    let saved: Saved = match std::fs::read(&saved_path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged; fix or remove it", saved_path.display()))?,
         Err(_) => Saved::default(),
@@ -130,31 +130,14 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("machine paired");
         return Ok(());
     }
-    if let Some(identity) = sealed::read::<Saved>(&data_dir, "identity.enc")? {
-        anyhow::ensure!(
-            args.token.is_none() && args.relay.is_none(),
-            "use the enrolled machine without --relay or --token"
-        );
-        saved = identity;
-    }
-    if let Some(token) = args.token {
-        saved.token = token.trim().to_string();
-    }
-    if let Some(given) = args.relay {
-        saved.relay = relay::address(&given)?;
-    }
-    if saved.machine_id.is_empty() {
-        saved.machine_id = weft_common::new_id();
-    }
-    if saved.relay.is_empty() || saved.token.is_empty() {
-        anyhow::bail!(
-            "first run: pass --relay <address of the hub's relay> and \
-             --token <token from `weft-hub token`>"
-        );
-    }
-    if saved.private.is_none() {
-        save(&saved_path, &saved)?;
-    }
+    anyhow::ensure!(args.relay.is_none(), "only specify --relay when pairing");
+    // Existing installations can still connect to export their space.
+    // A new installation must enroll with the Worker.
+    let saved = sealed::read::<Saved>(&data_dir, "identity.enc")?.unwrap_or(saved);
+    anyhow::ensure!(
+        !saved.machine_id.is_empty() && !saved.relay.is_empty() && !saved.token.is_empty(),
+        "first run: use weftd --relay <Worker domain> --invite <invitation>"
+    );
 
     let clis: Vec<Cli> = Cli::ALL
         .into_iter()
@@ -174,7 +157,10 @@ async fn main() -> anyhow::Result<()> {
         .private
         .map(|private| relay::hex(&private))
         .unwrap_or_else(|| saved.token.clone());
-    let meeting = Meeting::new(&saved.relay, &room_secret);
+    let mut meeting = Meeting::new(&saved.relay, &room_secret);
+    if saved.private.is_some() {
+        meeting.authorize(&room_secret);
+    }
     let door = via::door::Door::new(meeting.clone(), access.clone());
     tokio::spawn(harness::daily(data_dir.clone()));
     let node = node::Node::new(
@@ -205,20 +191,4 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("weftd {VERSION}");
     let keys = move || access.keys();
     weft_common::serve::serve(args.listen, router, meeting, saved.machine_id, keys).await
-}
-
-/// Writes `daemon.json`, readable by its owner only: it holds the token.
-fn save(path: &Path, saved: &Saved) -> anyhow::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options
-        .open(path)
-        .with_context(|| format!("cannot write {}", path.display()))?;
-    serde_json::to_writer_pretty(file, saved)?;
-    Ok(())
 }

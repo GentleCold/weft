@@ -1,35 +1,40 @@
-// A password-protected portable file. Each chunk is authenticated in its
+// Each file has its own randomly generated key. Each chunk is authenticated in its
 // original position. The encrypted index at the end seals the exact length.
-import { utf8 } from "./bytes";
+import { open, seal } from "./credentials";
+import { fromBase64, toBase64, utf8 } from "./bytes";
 import { inTauri } from "./device";
 
-const magic = utf8.encode("WEFTARC1");
-const header = magic.length + 16;
+const magic = utf8.encode("WEFTARC2");
+const context = "weft archive key v2";
+// Device envelope: 12-byte nonce, base64 of a 256-bit key, 16-byte tag.
+const header = magic.length + 12 + 44 + 16;
 const tag = 16;
 const indexLimit = 16 << 20;
 export const chunkSize = 1 << 20;
 const count = 5;
 
-async function derive(password: string, salt: Uint8Array<ArrayBuffer>) {
-  const material = await crypto.subtle.importKey("raw", utf8.encode(password), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 600000, hash: "SHA-256" },
-    material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-}
-
-function cipher(at: number, index = false) {
+function cipher(aad: Uint8Array<ArrayBuffer>, at: number, index = false) {
   const iv = new Uint8Array(12);
   const view = new DataView(iv.buffer);
   view.setUint32(0, index ? 1 : 0);
   view.setBigUint64(4, BigInt(at));
-  return { name: "AES-GCM", iv, additionalData: magic };
+  return { name: "AES-GCM", iv, additionalData: aad };
 }
 
-export async function writer(password: string) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const key = await derive(password, salt);
+async function importKey(raw: Uint8Array<ArrayBuffer>) {
+  if (raw.length !== 32) throw new Error("invalid archive key");
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+export async function writer() {
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  const wrapped = fromBase64(await seal(context, toBase64(raw)));
+  const prefix = new Uint8Array([...magic, ...wrapped]);
+  const key = await importKey(raw);
+  raw.fill(0);
   const output = await destination();
   try {
-    await output.write(new Uint8Array([...magic, ...salt]).buffer);
+    await output.write(prefix.buffer);
   } catch (error) {
     await output.cancel();
     throw error;
@@ -39,12 +44,12 @@ export async function writer(password: string) {
     position: () => cursor,
     cancel: output.cancel,
     async append(bytes: Uint8Array<ArrayBuffer>) {
-      const data = await crypto.subtle.encrypt(cipher(cursor), key, bytes);
+      const data = await crypto.subtle.encrypt(cipher(prefix, cursor), key, bytes);
       await output.write(data);
       cursor += data.byteLength;
     },
     async finish(index: unknown) {
-      const data = await crypto.subtle.encrypt(cipher(cursor, true), key, utf8.encode(JSON.stringify(index)));
+      const data = await crypto.subtle.encrypt(cipher(prefix, cursor, true), key, utf8.encode(JSON.stringify(index)));
       if (data.byteLength > indexLimit) throw new Error("index too large");
       const size = new DataView(new ArrayBuffer(4));
       size.setUint32(0, data.byteLength);
@@ -57,23 +62,46 @@ export async function writer(password: string) {
 
 export type Source = Blob | { size: number; read: (start: number, end: number) => Promise<ArrayBuffer> };
 
-export async function reader(file: Source, password: string) {
-  const read = (start: number, end: number) => file instanceof Blob
-    ? file.slice(start, end).arrayBuffer() : file.read(start, end);
-  const prefix = new Uint8Array(await read(0, header));
-  if (prefix.length !== header || !magic.every((byte, i) => prefix[i] === byte)) throw new Error("invalid archive");
-  const size = new DataView(await read(file.size - 4, file.size)).getUint32(0);
+function read(file: Source, start: number, end: number) {
+  return file instanceof Blob ? file.slice(start, end).arrayBuffer() : file.read(start, end);
+}
+
+export class NeedKey extends Error {}
+
+async function recover(prefix: Uint8Array<ArrayBuffer>) {
+  const raw = await open(context, toBase64(prefix.subarray(magic.length)));
+  return "WK2-" + raw;
+}
+
+async function envelope(file: Source) {
+  if (file.size < header + tag + 4) throw new Error("invalid archive");
+  const prefix = new Uint8Array(await read(file, 0, header));
+  if (!magic.every((byte, i) => prefix[i] === byte)) throw new Error("invalid archive");
+  return prefix;
+}
+
+export async function recoveryKey(file: Source) {
+  const key = await recover(await envelope(file));
+  await reader(file, key);
+  return key;
+}
+
+export async function reader(file: Source, recovery = "") {
+  const prefix = await envelope(file);
+  const size = new DataView(await read(file, file.size - 4, file.size)).getUint32(0);
   const end = file.size - 4 - size;
   if (size > indexLimit || end < header) throw new Error("invalid index");
-  const key = await derive(password, prefix.slice(magic.length));
-  const plain = await crypto.subtle.decrypt(cipher(end, true), key, await read(end, file.size - 4));
+  if (!recovery) recovery = await recover(prefix).catch(() => { throw new NeedKey(); });
+  if (!recovery.startsWith("WK2-")) throw new Error("invalid recovery key");
+  const key = await importKey(fromBase64(recovery.slice(4)));
+  const plain = await crypto.subtle.decrypt(cipher(prefix, end, true), key, await read(file, end, file.size - 4));
   return {
     index: JSON.parse(new TextDecoder().decode(plain)),
     async chunk(start: number, offset: number, bytes: number) {
       const cursor = start + offset + Math.floor(offset / chunkSize) * tag;
       const last = cursor + Math.min(chunkSize, bytes - offset) + tag;
       if (start < header || last > end || last <= cursor) throw new Error("archive bounds");
-      return new Uint8Array(await crypto.subtle.decrypt(cipher(cursor), key, await read(cursor, last)));
+      return new Uint8Array(await crypto.subtle.decrypt(cipher(prefix, cursor), key, await read(file, cursor, last)));
     },
   };
 }

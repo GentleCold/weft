@@ -1,7 +1,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { copies, localArchive, type Copy } from "../lib/archives";
+import { copies, localArchive, NeedKey, recoveryKey, type Copy } from "../lib/archives";
 import { inTauri, phone } from "../lib/device";
 import { reasonOf } from "../lib/format";
 import { backup, inspect, revokedMachines } from "../state/backup";
@@ -17,12 +17,15 @@ type Preview = Awaited<ReturnType<typeof inspect>>;
 
 export function Backups(): JSX.Element {
   const [mode, setMode] = createSignal<"save" | "restore">("save");
-  const [password, setPassword] = createSignal("");
+  const [needed, setNeeded] = createSignal(false);
+  const [recovery, setRecovery] = createSignal("");
+  const [secret, setSecret] = createSignal("");
   const [list, setList] = createSignal<Copy[]>([]);
   const [local, setLocal] = createSignal("");
   const [selected, setSelected] = createSignal<File>();
   const [preview, setPreview] = createSignal<Preview>();
   const [from, setFrom] = createSignal("");
+  const [root, setRoot] = createSignal("");
   const [to, setTo] = createSignal("");
   const [indexOnly, setIndexOnly] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -32,8 +35,12 @@ export function Backups(): JSX.Element {
   const [progress, setProgress] = createSignal<{ name: string; fraction: number }>();
   const entry = () => preview()?.entries.find((one) => one.space.machine_id === from());
   const reset = () => {
+    setNeeded(false);
+    setRecovery("");
+    setSecret("");
     setPreview(undefined);
     setFrom("");
+    setRoot("");
     setTo("");
     setIndexOnly(false);
     setError("");
@@ -46,6 +53,18 @@ export function Backups(): JSX.Element {
     setLocal(items[0]?.name ?? "");
   };
   onSettled(() => { void refresh().catch((e) => setError(reasonOf(e))); });
+  const reveal = async () => {
+    if (secret()) return setSecret("");
+    const name = local();
+    const opened = selected();
+    if (!await confirm(labels.keyWarning, labels.revealKey)) return;
+    try {
+      const key = await recoveryKey(opened ?? await localArchive(name));
+      if (local() === name && mode() === "restore" && selected() === opened) setSecret(key);
+    } catch {
+      setError(labels.unavailable);
+    }
+  };
   const download = async () => {
     try {
       const name = local();
@@ -77,7 +96,7 @@ export function Backups(): JSX.Element {
   };
   const choices = () => emptyMachines().map(({ id, name }) => ({ value: id, label: name }));
   const unavailable = () => busy() || (preview() ? !entry() || !choices().some((c) => c.value === to()) :
-    password().length < 12 || (mode() === "restore" && !selected() && !local()));
+    (needed() && !recovery()) || (mode() === "restore" && !selected() && !local()));
   const report = (name: string, fraction: number) => setProgress({ name, fraction });
   const run = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -96,20 +115,29 @@ export function Backups(): JSX.Element {
     try {
       if (mode() === "save") {
         if (hub.status !== "online") throw new Error(labels.online);
-        const result = await backup(password(), report);
+        const result = await backup(report);
         setPath(result.path);
-        setPassword("");
-        setStatus(labels.saved + (result.skipped ? " · " + labels.skipped(result.skipped) : ""));
+        setRecovery("");
+        setStatus(labels.saved + (result.omitted ? " · " + labels.omitted(result.omitted) : "") + (result.skipped ? " · " + labels.skipped(result.skipped) : ""));
         await refresh();
       } else if (!opened) {
         const file = selected() ?? await localArchive(local());
-        const result = await inspect(file, password()).catch(() => { throw new Error(labels.damaged); });
+        const result = await inspect(file, recovery()).catch((error) => {
+          if (error instanceof NeedKey) {
+            setNeeded(true);
+            return;
+          }
+          throw new Error(labels.damaged);
+        });
+        if (!result) return;
+        setNeeded(false);
+        setSecret("");
         setPreview(result);
-        setPassword("");
+        setRecovery("");
         setFrom(result.entries[0].space.machine_id);
       } else if (source) {
         if (hub.status !== "online") throw new Error(labels.online);
-        await opened.restore(source, target, only, report, previous?.id);
+        await opened.restore(source, target, only, report, previous?.id, root().trim());
         setTo("");
         setIndexOnly(false);
         setStatus(labels.restored);
@@ -127,7 +155,7 @@ export function Backups(): JSX.Element {
     <Show when={mode() === "save" && revokedMachines().length}>
       <p class="muted">{labels.excluded(revokedMachines().map((m) => m.name).join(" · "))}</p>
     </Show>
-    <Segmented value={mode()} disabled={busy()} onChange={(value) => { reset(); setPassword(""); setSelected(undefined); setMode(value); }}
+    <Segmented value={mode()} disabled={busy()} onChange={(value) => { reset(); setSelected(undefined); setMode(value); }}
       options={[{ value: "save", label: labels.make }, { value: "restore", label: labels.restore }]} />
     <Show when={mode() === "restore"}>
       <Show when={list().length}>
@@ -135,7 +163,9 @@ export function Backups(): JSX.Element {
           <Select value={local()} disabled={busy()} onChange={(value) => { reset(); setSelected(undefined); setLocal(value); }}
             options={list().map((item) => ({ value: item.name, label: item.name }))} />
         </Field>
-        <Button disabled={busy()} onClick={download}>{inTauri && !phone ? labels.reveal : labels.export}</Button>
+        <div class="form-foot">
+          <Button disabled={busy()} onClick={download}>{inTauri && !phone ? labels.reveal : labels.export}</Button>
+        </div>
       </Show>
       <Field label={labels.import}>
         <input type="file" accept=".weft" disabled={busy()} onChange={(event) => {
@@ -145,22 +175,35 @@ export function Backups(): JSX.Element {
         }} />
       </Field>
       <Show when={selected()}>{(file) => <code>{file().name}</code>}</Show>
+      <Show when={!needed() && (selected() || local())}>
+        <Button disabled={busy()} onClick={reveal}>{secret() ? labels.hideKey : labels.revealKey}</Button>
+      </Show>
+      <Show when={secret()}>{(key) => <Field label={labels.key} hint={labels.keyWarning}>
+        <input class="mono" readonly spellcheck={false} value={key()} onFocus={(event) => event.currentTarget.select()} />
+      </Field>}</Show>
     </Show>
-    <Show when={!preview()}>
-      <Field label={labels.password} hint={mode() === "save" ? labels.passwordHint : undefined}>
-        <input type="password" disabled={busy()} autocomplete={mode() === "save" ? "new-password" : "current-password"}
-          value={password()} onInput={(event) => setPassword(event.currentTarget.value)} />
+    <Show when={needed()}>
+      <Field label={labels.key} hint={labels.keyHint}>
+        <input type="password" disabled={busy()} autocomplete="off" value={recovery()}
+          onInput={(event) => setRecovery(event.currentTarget.value.trim())} />
       </Field>
     </Show>
     <Show when={preview()}>{(opened) => <>
       <Field label={labels.from}>
-        <Select disabled={busy()} value={from()} onChange={setFrom} options={opened().entries.map(({ name, space }) =>
+        <Select disabled={busy()} value={from()} onChange={(id) => { setFrom(id); setRoot(""); }} options={opened().entries.map(({ name, space }) =>
           ({ value: space.machine_id, label: name, note: labels.summary(space.projects.length, space.bots.length, space.sessions.length) }))} />
       </Field>
       <Show when={entry()?.skipped}>{(count) => <p class="muted">{labels.skipped(count())}</p>}</Show>
       <Field label={labels.to}>
-        <Select disabled={busy()} value={to()} options={choices()} onChange={setTo} placeholder={labels.choose} />
+        <Select disabled={busy()} value={to()} options={choices()} onChange={(id) => { setTo(id); setRoot(""); }} placeholder={labels.choose} />
       </Field>
+      <Show when={entry()}>
+        <Show when={entry()?.omitted}>{(count) => <p class="muted">{labels.omitted(count())}</p>}</Show>
+        <Field label={labels.location} hint={indexOnly() ? labels.retryRoot : labels.freshRoot}>
+          <input class="mono" value={root()} required={!indexOnly()} disabled={busy()}
+            onInput={(event) => setRoot(event.currentTarget.value)} />
+        </Field>
+      </Show>
       <label><input type="checkbox" checked={indexOnly()} disabled={busy()}
         onChange={(event) => setIndexOnly(event.currentTarget.checked)} /> {labels.only}</label>
     </>}</Show>

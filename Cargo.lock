@@ -3522,12 +3522,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qrcode"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
-
-[[package]]
 name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5459,6 +5453,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-bash"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-c"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6039,26 +6043,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "weft-hub"
-version = "0.1.7"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "clap",
- "qrcode",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tracing",
- "weft-common",
- "weft-proto",
-]
-
-[[package]]
 name = "weft-proto"
 version = "0.1.7"
 dependencies = [
@@ -6083,6 +6067,7 @@ dependencies = [
  "getrandom 0.4.4",
  "portable-pty",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustix",
  "serde",
@@ -6094,6 +6079,7 @@ dependencies = [
  "toml",
  "tracing",
  "tree-sitter",
+ "tree-sitter-bash",
  "tree-sitter-c",
  "tree-sitter-cpp",
  "tree-sitter-go",

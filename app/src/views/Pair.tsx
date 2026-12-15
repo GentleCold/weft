@@ -1,83 +1,84 @@
-// First run and adding a hub share the same domain and code checks.
+// The domain is chosen by the user, independently of the invitation.
 
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { control, enroll } from "../lib/cloud";
-import { join, readCode, workerAddress } from "../lib/pairing";
+import { workerAddress } from "../lib/pairing";
 import { openExternal } from "../lib/markdown";
 import { canScan, watchQr } from "../lib/scan";
 import { bareRelay } from "../lib/tunnel";
-import { hub, keepRelease } from "../state/hub";
-import { addHub, hubs, switchHub } from "../state/pairing";
+import { hub } from "../state/hub";
+import { pair } from "../state/pairing";
 import { draftsSynced, unsyncedText } from "../state/sessions";
 import { t } from "../strings";
 import { AppUpdate } from "./AppUpdate";
 import { Button, Field, Weave } from "./ui";
 
-export function SavedHubs(props: { discard?: boolean }): JSX.Element {
-  const [problem, setProblem] = createSignal("");
-  const choose = (id: string) => {
-    if (!draftsSynced() && !props.discard) return setProblem(t.settings.waitDraft);
-    try {
-      switchHub(id);
-    } catch {
-      setProblem(t.settings.saveFailed);
-    }
-  };
-  return <Show when={hubs.length > 1}>
-    <div class="form-foot saved-hubs">
-      <span class="muted">{t.settings.switchHub}</span>
-      <For each={hubs.slice(1)}>{(entry) => (
-        <Button onClick={() => choose(entry.id)}>{entry.name} · {bareRelay(entry.relay)}</Button>
-      )}</For>
-    </div>
-    <Show when={problem()}><p class="problem">{problem()}</p></Show>
-  </Show>;
-}
-
-export function Pair(props: { embedded?: boolean }): JSX.Element {
-  const [label, setLabel] = createSignal("");
+export function Pair(): JSX.Element {
   const [worker, setWorker] = createSignal("");
   const [code, setCode] = createSignal("");
   const [problem, setProblem] = createSignal("");
   const [pending, setPending] = createSignal<Awaited<ReturnType<typeof enroll>>>();
-  const [otp, setOtp] = createSignal("");
   const [joining, setJoining] = createSignal(false);
   const [scanning, setScanning] = createSignal(false);
 
   const recovery = () => hub.status === "rejected" && !draftsSynced();
   const [discard, setDiscard] = createSignal(false);
   let closed = false;
-  onCleanup(() => { closed = true; });
+  let timer: number | undefined;
+  let generation = 0;
+  const cancel = () => {
+    generation++;
+    window.clearTimeout(timer);
+    setPending(undefined);
+    setProblem("");
+  };
+  onCleanup(() => { closed = true; cancel(); });
+  const wait = (ticket: NonNullable<ReturnType<typeof pending>>) => {
+    const mine = ++generation;
+    const expires = Date.now() + 300_000;
+    const check = async () => {
+      if (mine !== generation) return;
+      if (Date.now() >= expires) { cancel(); setProblem(t.pair.otpFailed); return; }
+      if (!document.hidden) {
+        const result = await control(ticket.relay, ticket.privateKey, {
+          type: "verify", challenge: ticket.challenge, verifier: ticket.verifier,
+        }).catch(() => undefined);
+        if (mine !== generation) return;
+        if (result?.type === "enrolled") {
+          setJoining(true);
+          try {
+            await pair({ relay: ticket.relay, token: result.token, privateKey: ticket.privateKey });
+          } catch {
+            cancel();
+            setJoining(false);
+            setCode("");
+            setProblem(t.settings.saveFailed);
+          }
+          return;
+        }
+        if (result && result.type !== "challenge") { cancel(); setProblem(t.pair.otpFailed); return; }
+      }
+      timer = window.setTimeout(check, 2500);
+    };
+    timer = window.setTimeout(check, 2500);
+  };
   const use = async (text: string) => {
-    if (joining()) return;
+    if (joining() || pending()) return;
     if (!draftsSynced() && !(recovery() && discard())) return setProblem(t.settings.waitDraft);
     const relay = workerAddress(worker());
     if (!relay) return setProblem(t.pair.badWorker);
     const invitation = text.trim().replace(/^w1-/i, "W1-").replace(/[A-F]/g, (letter) => letter.toLowerCase());
     if (/^W1-[a-f0-9]{32}$/.test(invitation)) {
-      const ticket = pending();
       setJoining(true);
       setProblem("");
       try {
-        if (!ticket) {
-          const result = await enroll(relay, invitation);
-          if (!closed && result) setPending(result);
-          else if (!closed) setProblem(t.pair.inviteFailed);
-          return;
-        }
-        const result = await control(ticket.relay, { type: "verify", challenge: ticket.challenge, otp: otp().trim() });
+        const result = await enroll(relay, invitation);
         if (closed) return;
-        if (result.type !== "enrolled") return setProblem(t.pair.otpFailed);
-        try {
-          await addHub({ relay: ticket.relay, token: result.token, privateKey: ticket.privateKey }, label());
-        } catch {
-          setPending(undefined);
-          setOtp("");
-          setCode("");
-          setProblem(t.settings.saveFailed);
-        }
+        if (!result) return setProblem(t.pair.inviteFailed);
+        setPending(result);
+        wait(result);
       } catch {
         if (!closed) setProblem(t.pair.unreachable(bareRelay(relay)));
       } finally {
@@ -85,27 +86,7 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
       }
       return;
     }
-    const read = readCode(text, worker());
-    if (read === "mismatch") return setProblem(t.pair.mismatch);
-    if (!read) return setProblem(t.pair.badCode);
-    setProblem("");
-    setJoining(true);
-    const joined = await join(read);
-    if (closed) return;
-    setJoining(false);
-    if (!draftsSynced() && !(recovery() && discard())) return setProblem(t.settings.waitDraft);
-    if ("token" in joined) {
-      try {
-        return await addHub({ relay: read.relay, token: joined.token }, label());
-      } catch {
-        return setProblem(t.settings.saveFailed);
-      }
-    }
-    if ("refused" in joined) {
-      if (!props.embedded) keepRelease(joined.release);
-      setProblem(t.pair.rejected(joined.refused));
-    } else if ("spent" in joined) setProblem(t.pair.spent);
-    else setProblem(t.pair.unreachable(bareRelay(read.relay)));
+    setProblem(t.pair.badCode);
   };
   const scanned = (seen: string) => {
     setCode(seen);
@@ -113,7 +94,7 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
   };
 
   return (
-    <div class={props.embedded ? "pair-inline" : "pair"}>
+    <div class="pair">
       <form
         class="pair-card"
         onSubmit={(event) => {
@@ -121,11 +102,6 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
           void use(code());
         }}
       >
-        <Show when={!props.embedded} fallback={
-          <Field label={t.settings.hubName}>
-            <input maxlength="48" value={label()} onInput={(event) => setLabel(event.currentTarget.value)} />
-          </Field>
-        }>
           <div class="pair-brand">
             <Weave />
             <h1>Weft</h1>
@@ -136,15 +112,14 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
             <label><input type="checkbox" checked={discard()} onChange={(e) => setDiscard(e.currentTarget.checked)} />
               {t.settings.discardDraft}</label>
           </Show>
-          <SavedHubs discard={recovery() && discard()} />
-        </Show>
-        <Show when={!pending()} fallback={
-          <Field label={t.pair.otp} hint={t.pair.otpHint}>
-            <input class="pair-otp mono" inputmode="numeric" autocomplete="one-time-code" maxlength={8}
-              autofocus required disabled={joining()} value={otp()}
-              onInput={(event) => setOtp(event.currentTarget.value.replace(/\D/g, ""))} />
-          </Field>
-        }>
+        <Show when={!pending()} fallback={<>
+          <Button onClick={() => {
+            const ticket = pending();
+            if (ticket) void openExternal(ticket.relay.replace(/^ws/, "http") + "/weft/approve#" + ticket.challenge);
+          }}>{t.pair.approve}</Button>
+          <code class="approval-id">{pending()?.challenge}</code>
+          <p role="status">{t.pair.otpHint}</p>
+        </>}>
         <Field label={t.pair.worker} hint={t.pair.workerHint}>
           <input class="pair-worker mono" value={worker()} maxlength={320} placeholder="relay.example.com"
             onInput={(event) => { setWorker(event.currentTarget.value); setProblem(""); }}
@@ -156,7 +131,7 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
             class="pair-code"
             disabled={joining()}
             value={code()}
-            placeholder="XXXXX-XXXXX-XXXXX-…"
+            placeholder="W1-…"
             maxlength={1024}
             onInput={(event) => { setCode(event.currentTarget.value); setProblem(""); }}
             autocapitalize="characters"
@@ -169,15 +144,13 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
         <Show when={problem() || (hub.status === "rejected" && t.pair.rejected(hub.reason))}>
           {(text) => <p class="problem">{text()}</p>}
         </Show>
-        <Show when={!props.embedded}>
           <AppUpdate />
           <Show when={hub.status === "rejected" && !hub.release}>
             <Button onClick={() => openExternal("https://github.com/GentleCold/weft/releases/latest")}>{t.update.page}</Button>
           </Show>
-        </Show>
         <div class="form-foot">
           <Show when={pending()}>
-            <Button disabled={joining()} onClick={() => { setPending(undefined); setOtp(""); setProblem(""); }}>
+            <Button disabled={joining()} onClick={cancel}>
               {t.common.cancel}
             </Button>
           </Show>
@@ -191,9 +164,11 @@ export function Pair(props: { embedded?: boolean }): JSX.Element {
             </Button>
           </Show>
           <span class="grow" />
-          <Button kind="primary" type="submit" disabled={joining() || !worker().trim() || !code().trim() || (!!pending() && otp().length !== 8)}>
-            {joining() ? t.pair.joining : t.pair.submit}
-          </Button>
+          <Show when={!pending()}>
+            <Button kind="primary" type="submit" disabled={joining() || !worker().trim() || !code().trim()}>
+              {joining() ? t.pair.joining : t.pair.submit}
+            </Button>
+          </Show>
         </div>
       </form>
       <Show when={scanning()}>

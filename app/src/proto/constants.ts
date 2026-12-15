@@ -2,7 +2,8 @@
 import type { Cli } from "./Cli";
 import type { Effort } from "./Effort";
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
+export const EXPORT_HUB_PROTOCOL = 5;
 export const AVATARS = 16;
 export const UPLOAD_LIMIT = 20971520;
 export const EFFORTS: Record<Cli, Effort[]> = {

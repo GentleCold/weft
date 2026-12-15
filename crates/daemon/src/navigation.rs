@@ -11,7 +11,11 @@ use crate::{language, workspace};
 static SLOTS: Semaphore = Semaphore::const_new(2);
 
 fn grammar(path: &Path) -> Option<(&'static str, Language)> {
-    Some(match path.extension()?.to_str()? {
+    let extension = path.extension().or_else(|| path.file_name())?.to_str()?;
+    Some(match extension {
+        "sh" | "bash" | "zsh" | "bashrc" | ".bashrc" | ".zshrc" => {
+            ("shellscript", tree_sitter_bash::LANGUAGE.into())
+        }
         "ts" | "cts" | "mts" => (
             "typescript",
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -25,7 +29,9 @@ fn grammar(path: &Path) -> Option<(&'static str, Language)> {
         "py" | "pyi" => ("python", tree_sitter_python::LANGUAGE.into()),
         "go" => ("go", tree_sitter_go::LANGUAGE.into()),
         "c" => ("c", tree_sitter_c::LANGUAGE.into()),
-        "cc" | "cpp" | "hpp" | "h" => ("cpp", tree_sitter_cpp::LANGUAGE.into()),
+        "cc" | "cpp" | "hpp" | "h" | "cxx" | "hxx" | "hh" => {
+            ("cpp", tree_sitter_cpp::LANGUAGE.into())
+        }
         _ => return None,
     })
 }
@@ -129,7 +135,7 @@ fn declaration(node: Node<'_>) -> bool {
     {
         return !matches!(
             parent.kind(),
-            "call" | "call_expression" | "field_expression" | "attribute"
+            "command" | "call" | "call_expression" | "field_expression" | "attribute"
         );
     }
     match parent.kind() {
@@ -166,7 +172,9 @@ fn syntax(language: Language, text: &str, path: String, name: &str) -> Option<Re
     let mut more = false;
     'walk: loop {
         let node = cursor.node();
-        if node.kind().ends_with("identifier") && text.get(node.byte_range()) == Some(name) {
+        if (node.kind().ends_with("identifier") || matches!(node.kind(), "variable_name" | "word"))
+            && text.get(node.byte_range()) == Some(name)
+        {
             let row = node.start_position().row;
             let hits: &mut Vec<LineHit> = if declaration(node) {
                 &mut definitions

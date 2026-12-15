@@ -78,6 +78,8 @@ pub struct Machine {
     pub ensure_directory: bool,
     #[serde(default)]
     pub project_history: bool,
+    #[serde(default)]
+    pub fork_at: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub endpoint: Option<Endpoint>,

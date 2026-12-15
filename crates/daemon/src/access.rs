@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use anyhow::{bail, ensure};
 use curve25519_dalek::montgomery::MontgomeryPoint;
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use weft_common::relay::{self, hex, Psk};
-use weft_proto::{CloudReply, CloudRequest, DeviceRole, Endpoint};
+use weft_proto::{CloudReply, CloudRequest, DeviceRole, Endpoint, HubHandshake};
 
 use crate::Saved;
 
@@ -37,6 +38,13 @@ impl Access {
             private: saved.private,
             grants: watch::channel(initial).0,
         }
+    }
+
+    pub async fn identify(&self, socket: &mut relay::Control, body: String) -> anyhow::Result<()> {
+        let private = self
+            .private
+            .ok_or_else(|| anyhow::anyhow!("missing device key"))?;
+        sign_first(socket, &private, body).await
     }
 
     pub fn cloud(&self) -> bool {
@@ -128,10 +136,51 @@ impl Grants {
     }
 }
 
-async fn exchange(worker: &str, request: CloudRequest) -> anyhow::Result<CloudReply> {
+/// Sign the exact JSON bytes once, using a key separate from the Noise
+/// secret. A reconnect starts with a fresh challenge from the Hub.
+async fn sign_first(
+    socket: &mut relay::Control,
+    private: &[u8; 32],
+    body: String,
+) -> anyhow::Result<()> {
+    socket
+        .send(&serde_json::to_string(&HubHandshake::Identify)?)
+        .await?;
+    let nonce = tokio::time::timeout(Duration::from_secs(18), async {
+        loop {
+            if let Some(text) = socket.receive().await? {
+                let HubHandshake::Nonce { nonce } = serde_json::from_str(&text)? else {
+                    bail!("expected a Hub challenge");
+                };
+                ensure!(
+                    nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid Hub challenge"
+                );
+                return Ok(nonce);
+            }
+        }
+    })
+    .await??;
+    let seed = Sha256::digest(format!("weft device signing v1\n{}", hex(private)));
+    let key = Ed25519KeyPair::from_seed_unchecked(&seed)
+        .map_err(|_| anyhow::anyhow!("invalid signing key"))?;
+    let signature = key.sign(format!("weft hub proof v1\n{nonce}\n{body}").as_bytes());
+    let frame = HubHandshake::Signed {
+        signing_key: hex(key.public_key().as_ref()),
+        signature: hex(signature.as_ref()),
+        body,
+    };
+    socket.send(&serde_json::to_string(&frame)?).await
+}
+
+async fn exchange(
+    worker: &str,
+    private: &[u8; 32],
+    request: CloudRequest,
+) -> anyhow::Result<CloudReply> {
     tokio::time::timeout(Duration::from_secs(20), async {
         let mut socket = relay::Control::dial(worker).await?;
-        socket.send(&serde_json::to_string(&request)?).await?;
+        sign_first(&mut socket, private, serde_json::to_string(&request)?).await?;
         loop {
             if let Some(text) = socket.receive().await? {
                 return Ok(serde_json::from_str(&text)?);
@@ -141,30 +190,43 @@ async fn exchange(worker: &str, request: CloudRequest) -> anyhow::Result<CloudRe
     .await?
 }
 
-/// The verification code never appears on the command line or in a log.
+/// The browser sees only the public request ID, never the device secret.
 pub async fn enroll(worker: &str, name: &str, code: String) -> anyhow::Result<Saved> {
     let mut private = [0u8; 32];
     getrandom::fill(&mut private).map_err(|_| anyhow::anyhow!("no device key"))?;
     let public_key = hex(&MontgomeryPoint::mul_base_clamped(private).to_bytes());
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|_| anyhow::anyhow!("no enrollment secret"))?;
+    let verifier = hex(&secret);
     let request = CloudRequest::Enroll {
+        proof: hex(&Sha256::digest(verifier.as_bytes())),
+        relay_hash: hex(&Sha256::digest(relay::access_key(&hex(&private)))),
         code,
         name: name.into(),
         role: DeviceRole::Machine,
         public_key,
     };
-    let CloudReply::Challenge { challenge } = exchange(worker, request).await? else {
-        bail!("check the machine invitation and SMTP settings");
+    let CloudReply::Challenge { challenge } = exchange(worker, &private, request).await? else {
+        bail!("check the machine invitation and Cloudflare Access settings");
     };
-    eprintln!("Enter the 8-digit code sent to your verification email:");
-    let otp = tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
-        Ok::<_, std::io::Error>(line.trim().to_owned())
-    })
-    .await??;
-    let answer = exchange(worker, CloudRequest::Verify { challenge, otp }).await?;
-    let CloudReply::Enrolled { token, id } = answer else {
-        bail!("email verification failed")
+    let site = worker.replacen("ws", "http", 1);
+    eprintln!("Open {site}/weft/approve#{challenge} and check request ID {challenge}.");
+    let until = tokio::time::Instant::now() + Duration::from_secs(300);
+    let (token, id) = loop {
+        ensure!(
+            tokio::time::Instant::now() < until,
+            "approval expired; pair again"
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let request = CloudRequest::Verify {
+            challenge: challenge.clone(),
+            verifier: verifier.clone(),
+        };
+        match exchange(worker, &private, request).await {
+            Ok(CloudReply::Enrolled { token, id }) => break (token, id),
+            Ok(CloudReply::Challenge { .. }) | Err(_) => continue,
+            _ => bail!("device approval failed; check the Worker version and pair again"),
+        }
     };
     ensure!(token.len() == 64 && id.len() == 32, "invalid Worker answer");
     Ok(Saved {

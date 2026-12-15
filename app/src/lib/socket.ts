@@ -17,13 +17,13 @@ export interface SocketEvents {
 }
 
 /** Resolves once the connection is open; rejects when it cannot be opened. */
-export function openSocket(url: string, events: SocketEvents): Promise<Socket> {
-  return inTauri ? openTauriSocket(url, events) : openBrowserSocket(url, events);
+export function openSocket(url: string, events: SocketEvents, relayKey?: string): Promise<Socket> {
+  return inTauri ? openTauriSocket(url, events, relayKey) : openBrowserSocket(url, events, relayKey);
 }
 
-function openBrowserSocket(url: string, events: SocketEvents): Promise<Socket> {
+function openBrowserSocket(url: string, events: SocketEvents, relayKey?: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, relayKey ? ["weft", relayKey] : []);
     let open = false;
     ws.onopen = () => {
       open = true;
@@ -42,9 +42,9 @@ function openBrowserSocket(url: string, events: SocketEvents): Promise<Socket> {
   });
 }
 
-async function openTauriSocket(url: string, events: SocketEvents): Promise<Socket> {
+async function openTauriSocket(url: string, events: SocketEvents, relayKey?: string): Promise<Socket> {
   const { default: TauriSocket } = await import("@tauri-apps/plugin-websocket");
-  const ws = await TauriSocket.connect(url);
+  const ws = await TauriSocket.connect(url, relayKey ? { headers: { "x-weft-key": relayKey } } : undefined);
   let ended = false;
   const end = (notify: boolean) => {
     if (ended) return;

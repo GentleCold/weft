@@ -34,6 +34,43 @@ function markerFor(name: string, key: number): string {
   return `【${(name || "file").replace(/[\r\n【】]/g, " ")} · ${key}】`;
 }
 
+export type Message = { text: string; attachments: Attachment[] };
+
+/** Old CLI imports can have files without inline markers. */
+export function inlineMessage(message: Message): Message {
+  let text = message.text;
+  const attachments = message.attachments.map((file) => {
+    if (file.marker && text.includes(file.marker)) return { ...file };
+    const marker = markerFor(file.name, ++count);
+    text += marker;
+    return { ...file, marker };
+  });
+  return { text, attachments };
+}
+
+/** Use the same private clipboard format as Ctrl+C. The system clipboard
+ * contains only a random lookup key and the public text, never file paths. */
+export async function copySent(sessionId: string, message: Message) {
+  if (!message.attachments.length) return navigator.clipboard.writeText(message.text);
+  const { text, attachments } = inlineMessage(message);
+  let copied = false;
+  const copy = (event: ClipboardEvent) => {
+    if (!event.clipboardData) return;
+    copied = fileClipboard("", sessionId, () => attachments).copy(event.clipboardData, text);
+    if (copied) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  document.addEventListener("copy", copy, true);
+  try {
+    document.execCommand("copy");
+  } finally {
+    document.removeEventListener("copy", copy, true);
+  }
+  if (!copied) throw new Error("clipboard unavailable");
+}
+
 export function fileClipboard(scope: string, sessionId: string, saved: () => Attachment[]) {
   return {
     copy(data: DataTransfer, text: string): boolean {

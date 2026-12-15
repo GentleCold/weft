@@ -76,7 +76,7 @@ Across devices:
   message are the same everywhere.
 - A session counts as read only once someone has looked at it.
 - The device you are at notifies you, and all of them when you are at
-  none. A local Hub can also forward notices to a push address.
+  none.
 - Read cached messages while the app syncs new ones. Long sessions open
   with their latest messages while earlier history loads in the background.
   Messages queued offline go out when the machine reconnects.
@@ -89,10 +89,10 @@ Across devices:
 
 | Part | Runs on | Built with | Role |
 | --- | --- | --- | --- |
-| Hub | Cloudflare Worker or local `weft-hub` | TypeScript Durable Object or Rust and SQLite | Manages the machine, project, bot and session index. The cloud Hub encrypts stored records and issues independent credentials to each device. |
+| Hub | Cloudflare Worker | TypeScript Durable Object | Manages the machine, project, bot and session index. The cloud Hub encrypts stored records and verifies a device signature on each connection. |
 | Daemon (`weftd`) | every machine that runs agents | Rust: tokio, axum, SQLite | Starts the agent CLIs in their structured mode, turns what they do into session items, stores the items and serves them to clients. |
 | App | Windows, macOS, Android, iOS | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
-| Relay (`relay/`) | your Cloudflare account | TypeScript: a Worker with one Durable Object | Pairs sockets for each room and forwards encrypted session traffic. |
+| Relay (`relay/`) | your Cloudflare account | TypeScript, one Durable Object per room | Pairs sockets for each room and forwards encrypted session traffic. |
 
 Projects and bots belong to a machine independently. Saving a new project
 creates missing directories. Each bot runs one CLI with its model and
@@ -109,29 +109,21 @@ titles, messages, uploads and provider credentials stay off the cloud index.
 
 ## Quick start
 
-Use the [Cloud Hub instructions](docs/setup.md#cloud-hub) to prepare a
-private SMTP file, choose the verification address and install a
-[release](../../releases). From the matching source tree run
-
-```sh
-cd relay && npm ci
-npx wrangler login
-npm run hub -- check my-weft /private/mail.json
-npm run hub -- init my-weft /private/mail.json
-```
-
-Enter the Worker domain and first invitation in the app. Confirm the email
-code, copy the machine join command in Settings and run it there. After
-verification, start `weftd`. For an existing local Hub, see
-[setup and migration](docs/setup.md#back-up-and-recover-a-space).
+Follow the [Cloud Hub setup](docs/setup.md#cloud-hub) from the source
+matching your [release](../../releases). Deploy one Worker for the Hub, relay and device approval.
+The `cf` installer restricts `/weft/approve` to your email with Cloudflare
+Access. Enter the main domain and invitation on each device, verify the
+email PIN in a browser and approve the matching request.
+See [migration and recovery](docs/setup.md#back-up-and-recover-a-space)
+for an existing installation.
 
 In the app, add a project and a bot. Select a CLI account or a provider
 on that machine and choose a model. Start a session from the project.
 
-[docs/setup.md](docs/setup.md) has every step with a check after it: which
-file to download, running the programs as services, proxies, keeping
-strangers off the relay, updating, and what the error messages mean. It is
-written so that you can hand it to an agent and have it do the setup.
+Recently viewed sessions continue to receive changes in the background
+without clearing unread marks. Review code with Ctrl-click and Vim keys. Local encrypted backups include
+project files, available agent histories and the machine index. Keep a
+separate recovery key if you plan to change devices.
 
 ## Documentation
 

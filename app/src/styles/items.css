@@ -239,3 +239,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.user-copy { align-self: flex-end; flex: none; }
+.user-copy .icon-btn { width: 28px; height: 28px; color: var(--muted); }
+.user-copy .icon { width: 16px; height: 16px; }

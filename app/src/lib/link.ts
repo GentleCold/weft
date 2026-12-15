@@ -3,9 +3,10 @@
 // speak the same envelope (welcome / rejected / pong), so one link serves both.
 // The pings also say how long the peer takes to answer.
 
-import { PROTOCOL_VERSION, type Release } from "../proto";
-import { openSocket, type Socket, type SocketEvents } from "./socket";
-import { type Meeting, openTunnel } from "./tunnel";
+import { EXPORT_HUB_PROTOCOL, PROTOCOL_VERSION, type Release } from "../proto";
+import { openControl } from "./cloud";
+import type { Socket, SocketEvents } from "./socket";
+import { HUB_NODE, type Meeting, openTunnel } from "./tunnel";
 
 export type LinkStatus = "connecting" | "online" | "offline" | "rejected";
 
@@ -23,7 +24,7 @@ export interface LinkOptions<In> {
   /** Where the peer listens in the relay. Its secret is the token, which
    *  is also sent in the first frame. */
   meeting: Meeting;
-  controlUrl?: string;
+  controlKey?: string;
   /** Every message except the envelope ones. */
   onMessage(message: In): void;
   onStatus(status: LinkStatus, note: LinkNote): void;
@@ -54,23 +55,30 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   let retry = RETRY_MIN;
   let retryTimer: number | undefined;
   let heard = 0;
+  let deadline: number | undefined;
   /** When the ping that awaits its answer was sent; 0 when none does. */
   let pinged = 0;
 
   const connect = async () => {
     const mine = ++generation;
     window.clearTimeout(retryTimer);
+    window.clearTimeout(deadline);
+    deadline = window.setTimeout(() => { if (mine === generation && !online) lost(); }, 25000);
     options.onStatus("connecting", {});
     try {
       const events: SocketEvents = {
         onText: (text) => mine === generation && receive(text),
         onClose: () => mine === generation && lost(),
       };
-      const opened = await (options.controlUrl ? openSocket(options.controlUrl, events) : openTunnel(options.meeting, events));
+      const opened = await (options.controlKey
+        ? openControl(options.meeting.url, options.controlKey, events)
+        : openTunnel(options.meeting, events));
       if (mine !== generation) return opened.close();
       socket = opened;
       heard = Date.now();
-      socket.send(JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, token: options.meeting.secret }));
+      const localHub = !options.controlKey && options.meeting.node === HUB_NODE;
+      const protocol = localHub ? EXPORT_HUB_PROTOCOL : PROTOCOL_VERSION;
+      socket.send(JSON.stringify({ type: "hello", protocol, token: options.meeting.secret }));
     } catch {
       if (mine === generation) lost();
     }
@@ -86,6 +94,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     }
     switch (message.type) {
       case "welcome":
+        window.clearTimeout(deadline);
         online = true;
         retry = RETRY_MIN;
         options.onStatus("online", { version: message.version });
@@ -109,6 +118,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   /** Drops the connection, if any, and schedules the next attempt. */
   const lost = () => {
     generation++;
+    window.clearTimeout(deadline);
     socket?.close();
     socket = undefined;
     online = false;
@@ -150,6 +160,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     closed = true;
     generation++;
     window.clearTimeout(retryTimer);
+    window.clearTimeout(deadline);
     window.clearInterval(keepalive);
     document.removeEventListener("visibilitychange", wake);
     window.removeEventListener("online", wake);

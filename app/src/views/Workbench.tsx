@@ -27,6 +27,9 @@ import {
   shares,
   shown,
   sideWidths,
+  sidebarHidden,
+  toggleSidebar,
+  narrow,
   viewing,
   zoomed,
 } from "../state/ui";
@@ -72,6 +75,11 @@ export function Workbench(): JSX.Element {
     const onKey = (event: KeyboardEvent) => {
       const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
       if (!held) return;
+      if (event.key.toLowerCase() === "b" && !narrow() && !dialog() && !asking() && !zoomed() &&
+          !(event.target as Element)?.closest?.(".term, input, textarea, [contenteditable]")) {
+        event.preventDefault();
+        return toggleSidebar();
+      }
       const session = selected();
       if (event.isComposing || asking() || zoomed()) return;
       if (event.ctrlKey && event.key === "`" && !dialog()) {
@@ -99,7 +107,7 @@ export function Workbench(): JSX.Element {
   const panelFor = () => (panel() ? byId(hub.sessions, selected() ?? undefined)?.id : undefined);
   return (
     <div
-      class={{ workbench: true, below: dockBelow() && !!viewing() }}
+      class={{ workbench: true, collapsed: sidebarHidden(), below: dockBelow() && !!viewing() }}
       data-pane={pane()}
       style={{
         "--dock": `${sideWidths().dock}px`,

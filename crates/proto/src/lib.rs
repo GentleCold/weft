@@ -20,9 +20,10 @@ pub use session::*;
 
 /// Bumped on every incompatible wire change. Nodes exchange it in `Hello` and
 /// refuse to talk when it differs.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
+/// The last Linux Hub protocol, for exporting an existing installation.
+pub const EXPORT_HUB_PROTOCOL: u32 = 5;
 
-pub const DEFAULT_HUB_PORT: u16 = 7717;
 pub const DEFAULT_DAEMON_PORT: u16 = 7718;
 
 /// How many bot avatars the app draws. A bot's `avatar` is below this.

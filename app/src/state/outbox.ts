@@ -124,7 +124,13 @@ export function markPosted(key: string, machineId?: string): Outgoing | undefine
 }
 
 export function messageCopy(entry: Pick<Outgoing, "text" | "attachments">): string {
-  return [entry.text, ...entry.attachments.map((file) => file.path)].join("\n");
+  let text = entry.text;
+  for (const file of entry.attachments) {
+    const label = `【${file.name}】`;
+    if (file.marker && text.includes(file.marker)) text = text.replaceAll(file.marker, () => label);
+    else text += label;
+  }
+  return text;
 }
 
 export function withdraw(key: string): void {

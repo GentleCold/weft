@@ -4,16 +4,19 @@
   "type": "module",
   "scripts": {
     "hub": "node hub.mjs",
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.3",
     "@cloudflare/workers-types": "^5.20261210.1",
+    "cf": "^1.1.0",
     "typescript": "^7.0.2",
-    "wrangler": "^4.173.1"
+    "vite": "^8.4.3"
   },
   "dependencies": {
+    "jose": "^6.3.1",
     "qrcode-generator": "^2.0.4"
   }
 }

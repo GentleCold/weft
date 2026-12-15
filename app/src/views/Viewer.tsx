@@ -13,6 +13,7 @@ import { compactBytes } from "../lib/format";
 import { createLoad } from "../lib/load";
 import { fileProse } from "../lib/markdown";
 import { Review } from "./Review";
+import type { SymbolPosition } from "../lib/symbols";
 import { Listing } from "./Listing";
 import { byId } from "../lib/list";
 import { baseName, extension } from "../lib/paths";
@@ -23,6 +24,11 @@ import { isPinned, showPicture, temporaryPins, togglePicture } from "../state/pi
 import { content, query } from "../state/sessions";
 import {
   canMoveDock,
+  panel,
+  showPanel,
+  selected,
+  toggleSidebar,
+  sidebarHidden,
   closeView,
   dockBelow,
   moveDock,
@@ -116,6 +122,9 @@ export function Viewer(): JSX.Element {
         <span class="only-narrow">
           <IconButton icon="back" label={t.chat.back} onClick={closeViews} />
         </span>
+        <span class="not-narrow">
+          <IconButton icon="sidebar" label={sidebarHidden() ? t.side.show : t.side.hide} onClick={toggleSidebar} />
+        </span>
         <div class="dock-tabs" role="tablist" ref={tabs}>
           <For each={opened()}>
             {(one) => (
@@ -143,6 +152,10 @@ export function Viewer(): JSX.Element {
             )}
           </For>
         </div>
+        <Show when={selected()}>
+          <span class="not-narrow"><IconButton icon="panel" label={t.panel.title} on={!!panel()}
+            onClick={() => showPanel(panel() ? null : "tree")} /></span>
+        </Show>
         <Show when={canMoveDock()}>
           <IconButton icon={dockBelow() ? "columns" : "rows"}
             label={dockBelow() ? t.viewer.beside : t.viewer.below} onClick={moveDock} />
@@ -163,9 +176,9 @@ export function Viewer(): JSX.Element {
                     active={one === viewing()}
                     name={file.name ?? baseName(file.path)}
                     siblings={file.siblings}
-                    line={file.line}
+                    line={file.line} symbol={file.symbol}
                   />}>
-                    {(commit) => <HistoricalFile sessionId={file.sessionId} path={file.path} commit={commit()} line={file.line} />}
+                    {(commit) => <HistoricalFile sessionId={file.sessionId} path={file.path} commit={commit()} line={file.line} symbol={file.symbol} />}
                   </Show>
                 )}
               </Match>
@@ -195,7 +208,7 @@ export function Viewer(): JSX.Element {
 }
 
 function pan(event: PointerEvent): void {
-  if (event.pointerType !== "mouse" || event.button !== 0 || !event.ctrlKey) return;
+  if (event.pointerType !== "mouse" || event.button !== 0 || !document.documentElement.hasAttribute("data-space")) return;
   const target = event.target as Element;
   if (target.closest("a, button, input, img, .diagram, summary, textarea")) return;
   const room = target.closest<HTMLElement>(".document-area") ?? event.currentTarget as HTMLElement;
@@ -208,13 +221,13 @@ function pan(event: PointerEvent): void {
     room.removeEventListener("lostpointercapture", finish);
     room.classList.remove("panning");
   };
-  if (!captureDrag(room, event, finish)) return;
+  if (!captureDrag(room, event, finish, true)) return;
   event.preventDefault();
   const left = across.scrollLeft + event.clientX;
   const top = room.scrollTop + event.clientY;
   room.classList.add("panning");
   const move = (next: PointerEvent) => {
-    if (next.pointerId !== event.pointerId || !next.ctrlKey || !room.hasPointerCapture(next.pointerId)) return;
+    if (next.pointerId !== event.pointerId || !room.hasPointerCapture(next.pointerId)) return;
     across.scrollLeft = left - next.clientX;
     room.scrollTop = top - next.clientY;
   };
@@ -232,7 +245,7 @@ function DiffList(props: { diffs: FileDiff[] }): JSX.Element {
   );
 }
 
-function HistoricalFile(props: { sessionId: string; path: string; commit: string; line?: number }): JSX.Element {
+function HistoricalFile(props: { sessionId: string; path: string; commit: string; symbol?: SymbolPosition; line?: number }): JSX.Element {
   const source = createLoad(() => query(props.sessionId, { kind: "git_blob", path: props.path, commit: props.commit }, "source"));
   onSettled(source.reload);
   return (
@@ -250,7 +263,7 @@ function HistoricalFile(props: { sessionId: string; path: string; commit: string
 }
 
 function FileView(props: {
-  sessionId: string; path: string; name: string; active: boolean; line?: number; siblings?: Picture[];
+  sessionId: string; path: string; name: string; active: boolean; symbol?: SymbolPosition; line?: number; siblings?: Picture[];
 }): JSX.Element {
   const state = () => fileOf(props.sessionId, props.path);
   const pinned = () => isPinned(props.sessionId, props.path);
@@ -307,7 +320,7 @@ function FileView(props: {
           {(failed) => <p class="hint problem">{failed.status === "failed" ? failed.reason : ""}</p>}
         </Match>
         <Match when={file()} keyed>
-          {(loaded) => <FileBody active={props.active} name={props.name} file={loaded} sessionId={props.sessionId} line={props.line}
+          {(loaded) => <FileBody active={props.active} name={props.name} file={loaded} sessionId={props.sessionId} line={props.line} symbol={props.symbol}
             enlarge={() => showPicture(props.sessionId, props.path, props.name, props.siblings)} />}
         </Match>
       </Switch>
@@ -315,7 +328,7 @@ function FileView(props: {
   );
 }
 
-function FileBody(props: { file: LoadedFile; active: boolean; name: string; sessionId: string; line?: number; enlarge: () => void }): JSX.Element {
+function FileBody(props: { file: LoadedFile; active: boolean; name: string; sessionId: string; symbol?: SymbolPosition; line?: number; enlarge: () => void }): JSX.Element {
   const suffix = () => extension(props.file.path) || extension(props.name);
   const [source, setSource] = createSignal(!!props.line);
   const canReadSource = () => ["html", "htm", "csv", "tsv"].includes(suffix());
@@ -365,7 +378,7 @@ function FileBody(props: { file: LoadedFile; active: boolean; name: string; sess
           </div>
         </Match>
         <Match when={kind() === "text"}>
-          <Listing text={text()} sessionId={props.sessionId} path={props.file.path} line={props.line} />
+          <Listing text={text()} sessionId={props.sessionId} path={props.file.path} line={props.line} symbol={props.symbol} />
           <Show when={props.file.size > TEXT_LIMIT}>
             <p class="hint">{t.viewer.cut}</p>
           </Show>

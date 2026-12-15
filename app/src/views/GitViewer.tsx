@@ -5,7 +5,8 @@ import { createLoad } from "../lib/load";
 import { baseName } from "../lib/paths";
 import type { Query } from "../proto";
 import { query } from "../state/sessions";
-import { view } from "../state/ui";
+import { symbolAt } from "../lib/symbols";
+import { jumpTo, view, viewing } from "../state/ui";
 import { t } from "../strings";
 import { Diff } from "./Diff";
 import { FileIcon, FolderIcon } from "./fileicon";
@@ -40,6 +41,23 @@ export function GitViewer(props: {
   };
   if (untrack(commit)) onSettled(diff.reload);
   else useWorkingCopy(untrack(() => props.sessionId), diff, { active: () => props.active });
+  const definition = (event: PointerEvent) => {
+    if (!(event.ctrlKey || event.metaKey)) return props.pan(event);
+    if (event.button !== 0 || event.defaultPrevented) return;
+    const text = (event.target as Element).closest<HTMLElement>(".diff-text");
+    const row = text?.closest<HTMLElement>(".diff-line");
+    const path = row?.closest<HTMLElement>(".diff")?.dataset.path;
+    const from = viewing();
+    if (!row || !text || !path || from?.kind !== "git") return;
+    const before = !row.dataset.after;
+    const revision = before ? diff.data()?.parent : commit();
+    const line = Number(row.dataset.after || row.dataset.before);
+    const symbol = symbolAt(event, text);
+    if (!line || !symbol || (before && !revision)) return;
+    event.preventDefault();
+    jumpTo({ kind: "file", sessionId: props.sessionId, path: revision ? path : diff.data()?.root + "/" + path,
+      line, commit: revision ?? undefined, symbol: { ...symbol, line } }, from);
+  };
   const open = (path: string, line?: number, before = false) => {
     const revision = before ? diff.data()?.parent : commit();
     if (before && !revision) return;
@@ -88,7 +106,7 @@ export function GitViewer(props: {
               )}</For>
             </nav>
           </Show>
-          <div class="dock-scroll viewer-diffs" ref={patches} onPointerDown={props.pan}>
+          <div class="dock-scroll viewer-diffs" ref={patches} onPointerDown={definition}>
             <Show when={loaded().message}><pre class="commit-message">{loaded().message}</pre></Show>
             <For each={loaded().diffs} fallback={<p class="hint">{t.viewer.noChanges}</p>}>
               {(file) => (

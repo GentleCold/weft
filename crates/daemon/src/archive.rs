@@ -2,15 +2,15 @@
 //! file paths or restores device credentials supplied by the sender.
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use crate::{
     agent::history,
-    profiles::Contents,
+    profiles::{Contents, Restoration},
     session::Config,
     store::{self, Meta, Points},
-    transfer::Stats,
+    transfer::{snapshot, Stats},
 };
 use anyhow::{ensure, Context, Result};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
@@ -42,6 +42,9 @@ enum Record {
         #[serde(default)]
         home: Option<String>,
         path: String,
+        bytes: u64,
+    },
+    Project {
         bytes: u64,
     },
     End,
@@ -225,7 +228,9 @@ pub fn pack(
     config: &Config,
     file: &mut File,
     selection: Option<&[HistoryLink]>,
-) -> Result<(Stats, HashSet<String>)> {
+    roots: Option<&[String]>,
+) -> Result<(Stats, HashSet<String>, u32)> {
+    let mut omitted = 0u32;
     let mut links = mapping(selection)?;
     let data = &config.data_dir;
     let mut stats = Stats {
@@ -240,11 +245,17 @@ pub fn pack(
     write(
         &mut out,
         Record::Start {
-            version: if selection.is_some() { 2 } else { 1 },
+            version: if selection.is_some() {
+                2
+            } else if roots.is_some() {
+                3
+            } else {
+                1
+            },
             profiles: if selection.is_some() {
                 Contents::default()
             } else {
-                config.profiles.archive(config)
+                config.profiles.archive(config)?
             },
         },
     )?;
@@ -428,9 +439,25 @@ pub fn pack(
         }
         stats.skipped += ids.len() as u32;
     }
+    if let Some(roots) = roots {
+        ensure!(roots.len() <= 1024, "too many projects");
+        for path in roots {
+            let root = crate::workspace::expand_home(path)
+                .canonicalize()
+                .with_context(|| format!("project unavailable: {path}"))?;
+            let mut temp = tempfile::tempfile_in(data)?;
+            let project = snapshot::pack(&root, data, &mut temp)?;
+            stats.files += project.files;
+            omitted = omitted.saturating_add(project.skipped);
+            let bytes = temp.stream_position()?;
+            temp.rewind()?;
+            write(&mut out, Record::Project { bytes })?;
+            copy_exact(&mut temp, &mut out, bytes)?;
+        }
+    }
     write(&mut out, Record::End)?;
     out.inner.finish()?;
-    Ok((stats, persisted))
+    Ok((stats, persisted, omitted))
 }
 
 fn safe_name(name: &str) -> bool {
@@ -469,14 +496,128 @@ fn safe_name(name: &str) -> bool {
                 | "LPT9"
         )
 }
+
+// Each entry is sealed separately so a large archive never needs a growing
+// rewrite of the journal. Record the temporary file before filling it and
+// its identity at the destination before the no-replace rename.
+struct Created<'a> {
+    stage: &'a Path,
+    next: usize,
+}
+
+// Bind undo records to this restore and to the machine key. Removing part
+// of the staging directory must never remove the key needed for a retry.
+fn undo_file(stage: &Path, index: usize) -> Result<(&Path, String)> {
+    let name = stage
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("invalid restore directory")?;
+    Ok((
+        stage.parent().context("missing restore parent")?,
+        format!("{name}/{index}"),
+    ))
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+pub(crate) struct FileId {
+    #[cfg(unix)]
+    inode: (u64, u64),
+    created: Option<std::time::SystemTime>,
+}
+
+impl FileId {
+    pub fn read(meta: &fs::Metadata) -> Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            #[cfg(unix)]
+            inode: (meta.dev(), meta.ino()),
+            #[cfg(unix)]
+            created: meta.created().ok(),
+            #[cfg(windows)]
+            created: Some(meta.created()?),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Undo {
+    path: PathBuf,
+    directory: bool,
+    id: FileId,
+    published: Option<(u64, std::time::SystemTime)>,
+}
+
+impl Created<'_> {
+    fn record(&mut self, path: &Path, meta: &fs::Metadata, publish: bool) -> Result<()> {
+        let entry = Undo {
+            path: path.to_owned(),
+            directory: meta.is_dir(),
+            id: FileId::read(meta)?,
+            published: if publish {
+                Some((meta.len(), meta.modified()?))
+            } else {
+                None
+            },
+        };
+        let (dir, file) = undo_file(self.stage, self.next)?;
+        crate::sealed::write(dir, &file, &entry)?;
+        #[cfg(unix)]
+        File::open(self.stage)?.sync_all()?;
+        self.next += 1;
+        Ok(())
+    }
+}
+
+impl Undo {
+    fn remove(self) -> Result<()> {
+        let path = self.path;
+        if !path.try_exists()? || path.canonicalize()? != path {
+            return Ok(());
+        }
+        let meta = path.symlink_metadata()?;
+        if FileId::read(&meta)? != self.id {
+            return Ok(());
+        }
+        if self.directory {
+            if meta.is_dir() && fs::read_dir(&path)?.next().transpose()?.is_none() {
+                fs::remove_dir(path)?;
+            }
+        } else if meta.is_file()
+            && (self.published.is_none() || self.published == Some((meta.len(), meta.modified()?)))
+        {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn rollback(stage: &Path) -> Result<()> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(stage)? {
+        if let Ok(index) = item?.file_name().to_string_lossy().parse::<usize>() {
+            entries.push(index);
+        }
+    }
+    entries.sort_unstable();
+    let mut result = Ok(());
+    for index in entries.into_iter().rev() {
+        let (dir, file) = undo_file(stage, index)?;
+        if let Some(entry) = crate::sealed::read::<Undo>(dir, &file)? {
+            result = result.and(entry.remove());
+        }
+    }
+    result
+}
+
 // Only create descendants of a trusted destination. Check existing parents
 // before creating anything below them, and unwind only our own empty folders.
-fn ensure_dir(dir: &Path, created: &mut Vec<PathBuf>) -> Result<()> {
+fn ensure_dir(dir: &Path, created: &mut Created) -> Result<()> {
     match dir.symlink_metadata() {
         Ok(meta) => ensure!(meta.is_dir(), "expected a directory, not a link"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir(dir)?;
-            created.push(dir.to_owned());
+            created.record(&dir.canonicalize()?, &dir.symlink_metadata()?, false)?;
         }
         Err(e) => return Err(e.into()),
     }
@@ -488,7 +629,7 @@ fn output_file(
     relative: &str,
     input: &mut impl Read,
     bytes: u64,
-    created: &mut Vec<PathBuf>,
+    created: &mut Created,
     prefix: bool,
 ) -> Result<()> {
     let mut parts = relative.split('/').peekable();
@@ -505,41 +646,44 @@ fn output_file(
             ensure_dir(&target, created)?;
         }
     }
-    let mut out = tempfile::NamedTempFile::new_in(target.parent().context("invalid destination")?)?;
+    let parent = target
+        .parent()
+        .context("invalid destination")?
+        .canonicalize()?;
+    let target = parent.join(target.file_name().context("invalid destination")?);
+    ensure!(bytes <= LIMIT, "invalid archive file size");
+    if target.try_exists()? {
+        let meta = target.symlink_metadata()?;
+        ensure!(meta.is_file(), "invalid existing file");
+        let conflict = "existing file differs; choose a clean profile";
+        ensure!(
+            meta.len() == bytes || prefix && meta.len() > bytes,
+            conflict
+        );
+        let mut existing = File::open(target)?;
+        let (mut a, mut b) = ([0; 16384], [0; 16384]);
+        let mut left = bytes;
+        while left > 0 {
+            let n = left.min(a.len() as u64) as usize;
+            input.read_exact(&mut a[..n])?;
+            existing.read_exact(&mut b[..n])?;
+            ensure!(a[..n] == b[..n], conflict);
+            left -= n as u64;
+        }
+        return Ok(());
+    }
+    let mut out = tempfile::NamedTempFile::new_in(&parent)?;
+    created.record(out.path(), &out.as_file().metadata()?, false)?;
+    out.disable_cleanup(true);
     copy_exact(input, &mut out, bytes)?;
     out.as_file().sync_all()?;
-    if target.try_exists()? {
-        use sha2::{Digest, Sha256};
-        ensure!(
-            target.symlink_metadata()?.is_file(),
-            "invalid existing file"
-        );
-        let hash = |file: &Path| -> Result<_> {
-            let mut h = Sha256::new();
-            let mut opened = File::open(file)?.take(if prefix { bytes } else { u64::MAX });
-            let mut buf = [0; 16384];
-            loop {
-                let n = opened.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                h.update(&buf[..n]);
-            }
-            Ok(h.finalize())
-        };
-        ensure!(
-            hash(&target)? == hash(out.path())?,
-            "existing file differs; choose a clean profile"
-        );
-    } else {
-        out.persist_noclobber(&target)?;
-        created.push(target);
-    }
+    created.record(&target, &out.as_file().metadata()?, true)?;
+    out.persist_noclobber(&target)?;
     Ok(())
 }
 
-// Bound the source receipts just like client copies. A restore writes its
-// receipt in the same transaction as the session rows.
+// A restore's transaction is the authority for crash recovery. Neither a
+// repeat export of the same bytes nor pruning may erase its pending ID.
 pub fn remember(
     conn: &Connection,
     digest: &str,
@@ -547,12 +691,17 @@ pub fn remember(
     restoration: Option<&str>,
 ) -> Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO archive_receipts (digest, required, restoration) VALUES (?1, ?2, ?3)",
+        "INSERT OR REPLACE INTO archive_receipts (digest, required, restoration)
+         VALUES (?1, ?2, coalesce(?3, (SELECT restoration FROM archive_receipts WHERE digest=?1)))",
         rusqlite::params![digest, serde_json::to_string(sessions)?, restoration],
     )?;
+    prune(conn)
+}
+
+fn prune(conn: &Connection) -> Result<()> {
     conn.execute(
-        "DELETE FROM archive_receipts WHERE rowid NOT IN
-        (SELECT rowid FROM archive_receipts ORDER BY rowid DESC LIMIT 5)",
+        "DELETE FROM archive_receipts WHERE restoration IS NULL AND rowid NOT IN
+        (SELECT rowid FROM archive_receipts WHERE restoration IS NULL ORDER BY rowid DESC LIMIT 5)",
         [],
     )?;
     Ok(())
@@ -571,12 +720,29 @@ pub fn matches(data: &Path, digest: &str) -> Result<bool> {
 
 pub fn committed(data: &Path, restoration: &str) -> Result<bool> {
     let db = Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    // A pre-release staging marker was a base64 digest. New markers are
-    // unique per transaction, even if this machine exported the same data.
-    let mut stmt = db.prepare(
-        "SELECT 1 FROM archive_receipts WHERE restoration=?1 OR (required IS NULL AND digest=?1)",
-    )?;
+    let mut stmt = db.prepare("SELECT 1 FROM archive_receipts WHERE restoration=?1")?;
     Ok(stmt.exists([restoration])?)
+}
+
+pub fn release(data: &Path, restoration: &str) -> Result<()> {
+    let db =
+        Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.execute(
+        "DELETE FROM archive_receipts WHERE restoration=?1 AND required IS NULL",
+        [restoration],
+    )?;
+    db.execute(
+        "UPDATE archive_receipts SET restoration=NULL WHERE restoration=?1",
+        [restoration],
+    )?;
+    prune(&db)
+}
+
+pub fn restore_digest(digest: &str, root: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(weft_common::relay::hex(&Sha256::digest(
+        serde_json::to_vec(&(digest, root))?,
+    )))
 }
 
 pub fn restore(
@@ -584,6 +750,7 @@ pub fn restore(
     file: &mut File,
     digest: &str,
     selection: Option<&[HistoryLink]>,
+    root: Option<&Path>,
     install: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     ensure!(
@@ -596,18 +763,11 @@ pub fn restore(
     let _guard = RESTORE
         .lock()
         .map_err(|_| anyhow::anyhow!("restore interrupted"))?;
-    let mut created = Vec::new();
-    let result = unpack(config, file, digest, &mut created, selection, install);
-    if result.is_err() {
-        for path in created.into_iter().rev() {
-            if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                let _ = fs::remove_dir(path);
-            } else {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-    result
+    config
+        .profiles
+        .restore(&config.data_dir, selection.is_some(), root, |journal| {
+            unpack(config, file, digest, journal, selection, root, install)
+        })
 }
 
 fn write_history(
@@ -616,7 +776,7 @@ fn write_history(
     path: &str,
     input: &mut impl Read,
     bytes: u64,
-    created: &mut Vec<PathBuf>,
+    created: &mut Created,
     prefix: bool,
 ) -> Result<()> {
     let parent = root.parent().context("invalid config root")?;
@@ -631,10 +791,11 @@ fn unpack(
     config: &Config,
     file: &mut File,
     digest: &str,
-    created: &mut Vec<PathBuf>,
+    journal: &Restoration,
     selection: Option<&[HistoryLink]>,
+    root: Option<&Path>,
     install: impl FnOnce() -> Result<()>,
-) -> Result<()> {
+) -> Result<Option<Contents>> {
     let mut links = mapping(selection)?;
     let mut unbounded = HashSet::new();
     let mut destinations = HashMap::<(Cli, String), BTreeSet<PathBuf>>::new();
@@ -647,12 +808,24 @@ fn unpack(
         anyhow::bail!("invalid archive version")
     };
     ensure!(
-        version == if selection.is_some() { 2 } else { 1 },
+        version
+            == if selection.is_some() {
+                2
+            } else if root.is_some() {
+                3
+            } else {
+                1
+            },
         "incorrect archive type"
     );
+    let created = &mut Created {
+        stage: &journal.stage,
+        next: 0,
+    };
+    let mut count = 0usize;
     // Decompress, validate and serialize into a private SQLite file. No
     // write transaction on the live database while handling large uploads.
-    let staging = tempfile::NamedTempFile::new_in(&config.data_dir)?;
+    let staging = tempfile::NamedTempFile::new_in(&journal.stage)?;
     let mut staged = Connection::open(staging.path())?;
     store::schema(&staged)?;
     let tx = staged.transaction()?;
@@ -812,6 +985,15 @@ fn unpack(
                     }
                 }
             }
+            Record::Project { bytes } => {
+                let dir = journal.projects.as_ref().context("unexpected project")?;
+                ensure!(count < 1024 && bytes <= LIMIT, "invalid project snapshot");
+                let mut temp = tempfile::tempfile_in(&config.data_dir)?;
+                copy_exact(&mut input, &mut temp, bytes)?;
+                temp.rewind()?;
+                count += 1;
+                snapshot::stage(&mut temp, &dir.join(format!("project-{count}")))?()?;
+            }
             Record::End => break,
             _ => anyhow::bail!("unexpected archive record"),
         }
@@ -856,15 +1038,31 @@ fn unpack(
     if selection.is_some() {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS project_receipts(digest TEXT PRIMARY KEY)")?;
         tx.execute("INSERT INTO project_receipts VALUES (?1)", [digest])?;
+        // This temporary receipt distinguishes a commit from a failed retry
+        // of a project whose digest was already present.
+        tx.execute(
+            "INSERT INTO archive_receipts (digest, restoration) VALUES (?1, ?1)",
+            [&journal.id],
+        )?;
         install()?;
         tx.commit()?;
-        return Ok(());
+        return Ok(None);
     }
-    let restoration = weft_common::new_id();
-    remember(&tx, digest, &sessions, Some(&restoration))?;
-    config
-        .profiles
-        .restore(&config.data_dir, profiles, &restoration, move || {
-            Ok(tx.commit()?)
-        })
+    let receipt = root.map(|root| restore_digest(digest, root)).transpose()?;
+    remember(
+        &tx,
+        receipt.as_deref().unwrap_or(digest),
+        &sessions,
+        Some(&journal.id),
+    )?;
+    journal.write_profiles(&config.data_dir, &profiles)?;
+    if let (Some(dir), Some(root)) = (&journal.projects, root) {
+        snapshot::publish(
+            dir,
+            root,
+            root.parent().context("missing destination parent")?,
+        )?;
+    }
+    tx.commit()?;
+    Ok(Some(profiles))
 }

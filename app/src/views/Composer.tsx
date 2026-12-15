@@ -1,11 +1,11 @@
 import { snapshot, createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { touch } from "../lib/device";
+import { phone, touch } from "../lib/device";
 import { createEditor, type Editor } from "../lib/editor";
 import { allowed } from "../lib/notify";
 import { EFFORTS, type Attachment, type Bot, type Cli, type Effort, type Queued, type Session } from "../proto";
-import { attach, bindFiles, dropPending, fileClipboard, filesIn, orderedFiles, pendingOf, retry } from "../state/attachments";
+import { attach, bindFiles, dropPending, inlineMessage, type Message, fileClipboard, filesIn, orderedFiles, pendingOf, retry } from "../state/attachments";
 import { hub, targetOf, tuneSession } from "../state/hub";
 import {
   askSide,
@@ -16,12 +16,8 @@ import {
   query,
   resend,
   sendNext,
-  editQueued,
-  beginEdit,
-  endEdit,
-  queueEdit,
-  updateEdit,
-  type QueueEdit,
+  recallQueued,
+  readAll,
   extensions,
   extensionVersion,
   setDraft,
@@ -64,14 +60,6 @@ let asked = false;
 
 /** A box narrower than this has a short bar. */
 const TIGHT = 560;
-
-function preview(message: { text: string; attachments: Attachment[] }): string {
-  let text = message.text;
-  for (const file of message.attachments) {
-    if (file.marker) text = text.replaceAll(file.marker, () => `【${file.name}】`);
-  }
-  return text || message.attachments.map((file) => file.name).join(", ");
-}
 
 function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment[], text: () => string) {
   const open = (marker: string) => {
@@ -160,18 +148,32 @@ export function Composer(props: {
   // A composer serves one session for its whole life.
   const sessionId = untrack(() => props.sessionId);
   const cli = untrack(() => props.cli);
-  const text = () => content.views[sessionId]?.draft ?? "";
+  const [history, showHistory] = createSignal<Message>();
+  const text = () => history()?.text ?? content.views[sessionId]?.draft ?? "";
+  const savedFiles = () => history()?.attachments ?? content.views[sessionId]?.draftFiles ?? [];
   const waiting = () => filesIn(sessionId, text()).some((file) => !file.attachment);
   const blocked = () => props.session.needs_access || !!content.views[sessionId]?.conflict ||
     !!content.views[sessionId]?.syncError;
-  const disabled = () => blocked() || waiting() || !text().trim();
+  const disabled = () => !!editing() || blocked() || waiting() || !text().trim();
   const queueing = () => props.busy && !SIDE.test(text().trim());
-  const editing = () => queueEdit(sessionId);
-  const finishEditing = () => {
-    endEdit(sessionId);
-    requestAnimationFrame(() => {
-      if (selected() === sessionId && document.activeElement === document.body) editor?.focus();
-    });
+  const [editing, setEditing] = createSignal("");
+  const [recallError, setRecallError] = createSignal("");
+  const recall = async (queued: Queued) => {
+    if (editing()) return;
+    leaveHistory();
+    setEditing(queued.id);
+    setRecallError("");
+    editor?.focus();
+    try {
+      if (!await recallQueued(sessionId, snapshot(queued))) setRecallError(t.chat.queueChanged);
+    } catch {
+      setRecallError(t.chat.queueOffline);
+    } finally {
+      setEditing("");
+      requestAnimationFrame(() => {
+        if (holder.isConnected && selected() === sessionId && document.activeElement === document.body) editor?.focus();
+      });
+    }
   };
   const [unsent, setUnsent] = createSignal(false);
   const [tight, setTight] = createSignal(false);
@@ -187,7 +189,7 @@ export function Composer(props: {
   const [skills, setSkills] = createSignal<Choice[]>();
   const [shut, setShut] = createSignal(false);
   const [active, setActive] = createSignal(0);
-  const typed = createMemo(() => COMMAND.exec(text())?.[1].toLowerCase() ?? null);
+  const typed = createMemo(() => history() ? null : COMMAND.exec(text())?.[1].toLowerCase() ?? null);
   const matches = createMemo(() => {
     const word = typed();
     if (word === null) return [];
@@ -223,8 +225,43 @@ export function Composer(props: {
       .catch(() => { if (wanted === version) wanted = -1; });
   });
 
+  // Keep just the current browsing position. The session already owns the
+  // messages, so even on reload there is no second unencrypted history.
+  let recent: Message[] = [];
+  let cursor = -1;
+  const leaveHistory = () => {
+    recent = [];
+    cursor = -1;
+    showHistory(undefined);
+  };
+  // A conflict must show the actual local draft alongside the saved one.
+  createEffect(() => {
+    const state = content.views[sessionId];
+    return [state?.remoteDraft, state?.conflict];
+  }, leaveHistory);
+  const browse = (delta: number, boundary: boolean) => {
+    if (waiting() || blocked() || editing()) return false;
+    if (cursor < 0) {
+      if (delta < 0 || !boundary) return false;
+      readAll(sessionId, (items) => {
+        for (let i = items.length - 1; i >= 0 && recent.length < 10; i--) {
+          const { parent, body } = items[i];
+          if (!parent && body.kind === "user") recent.push(inlineMessage(body));
+        }
+      });
+    }
+    if (cursor + delta < 0) leaveHistory();
+    else if (recent[cursor + delta]) {
+      cursor += delta;
+      showHistory(recent[cursor]);
+    } else return cursor >= 0;
+    return true;
+  };
   const edit = (value: string) => {
-    setDraft(sessionId, value);
+    const files = history()?.attachments;
+    leaveHistory();
+    setRecallError("");
+    setDraft(sessionId, value, files);
     setUnsent(false);
     setShut(false);
     setActive(0);
@@ -239,7 +276,7 @@ export function Composer(props: {
     if (editing() || blocked()) return;
     const message = (editor?.text() ?? "").trim();
     const side = SIDE.exec(message);
-    const files = orderedFiles(sessionId, message, content.views[sessionId]?.draftFiles ?? []);
+    const files = orderedFiles(sessionId, message, savedFiles());
     if (!message || !files) return;
     if (side && files.length) return setUnsent(true);
     if (side) {
@@ -247,11 +284,11 @@ export function Composer(props: {
     } else {
       // A message goes out at once or waits for its machine; either way it is sent.
       if (!prompt(sessionId, message, files, insert)) return;
-      dropPending(sessionId);
+      if (!history()) dropPending(sessionId);
       props.onSend();
     }
-    editor?.setText("");
-    edit("");
+    if (history()) leaveHistory();
+    else { editor?.setText(""); edit(""); }
     // A turn is under way: the moment to ask for leave to say when it ends.
     if (!asked) void allowed(true);
     asked = true;
@@ -283,7 +320,7 @@ export function Composer(props: {
     event.preventDefault();
     editor?.focus();
   };
-  const widgets = inlineWidgets(sessionId, sessionId, () => content.views[sessionId]?.draftFiles ?? [], text);
+  const widgets = inlineWidgets(sessionId, sessionId, savedFiles, text);
   createEffect(widgets, (files) => editor?.setFiles(files));
   onSettled(() => {
     const made = createEditor(holder, {
@@ -291,8 +328,9 @@ export function Composer(props: {
       placeholder: untrack(hint),
       onChange: edit,
       onSubmit: send,
-      clipboard: fileClipboard(sessionId, sessionId, () => content.views[sessionId]?.draftFiles ?? []),
+      clipboard: fileClipboard(sessionId, sessionId, savedFiles),
       onKey,
+      browse: !phone ? browse : undefined,
     });
     editor = made;
     const unbind = bindFiles(sessionId, made.insert);
@@ -351,7 +389,7 @@ export function Composer(props: {
                 <span class={sent().failed ? "problem" : "muted"}>
                   {sent().failed ? t.chat.failed : sent().posted ? t.chat.sending : t.chat.outgoing}
                 </span>
-                <span class="queue-text">{preview(sent())}</span>
+                <span class="queue-text">{messageCopy(sent())}</span>
                 <Show when={sent().failed}>
                   <CopyMessage compact text={() => messageCopy(sent())} />
                   <Show when={sent().missingUpload}><span class="queue-warning">{t.attach.resend}</span></Show>
@@ -369,10 +407,10 @@ export function Composer(props: {
           </For>
           <For each={props.queue}>
             {(queued) => (
-              <li class={{ queued: true, editing: editing()?.entry.id === queued.id }}>
+              <li class={{ queued: true, editing: editing() === queued.id }}>
                 <span class="queue-status">{props.busy ? t.chat.queued : t.chat.paused}</span>
                 <span class="queue-text">
-                  {preview(queued)}
+                  {messageCopy(queued)}
                 </span>
                 <Show when={queued.attachments.length > 0}>
                   <span class="queue-files muted" title={queued.attachments.map((file) => file.name).join("\n")}>
@@ -380,20 +418,20 @@ export function Composer(props: {
                     {queued.attachments.length}
                   </span>
                 </Show>
-                <IconButton icon="edit" label={t.chat.editQueued} disabled={!!editing()}
-                  onClick={() => beginEdit(sessionId, snapshot(queued))} />
+                <IconButton icon="edit" label={t.chat.editQueued} disabled={!!editing() || waiting() || blocked()}
+                  onClick={() => void recall(queued)} />
                 <Show when={props.busy} fallback={
-                  <IconButton icon="send" label={t.chat.sendNow} disabled={editing()?.entry.id === queued.id} onClick={() => sendNext(sessionId, queued.id, true)} />
+                  <IconButton icon="send" label={t.chat.sendNow} disabled={editing() === queued.id} onClick={() => sendNext(sessionId, queued.id, true)} />
                 }>
                   <Show when={props.queue[0]?.id !== queued.id}>
-                    <IconButton icon="up" label={t.chat.sendNext} disabled={editing()?.entry.id === queued.id} onClick={() => sendNext(sessionId, queued.id, false)} />
+                    <IconButton icon="up" label={t.chat.sendNext} disabled={editing() === queued.id} onClick={() => sendNext(sessionId, queued.id, false)} />
                   </Show>
                 </Show>
                 <Show when={props.busy}>
                   <button type="button" class="insert-next" title={t.chat.interruptAndSend} aria-label={t.chat.interruptAndSend}
-                    disabled={editing()?.entry.id === queued.id} onClick={() => interrupt(sessionId, queued.id)}>{t.chat.insert}</button>
+                    disabled={editing() === queued.id} onClick={() => interrupt(sessionId, queued.id)}>{t.chat.insert}</button>
                 </Show>
-                <IconButton icon="close" label={t.chat.unqueue} disabled={editing()?.entry.id === queued.id} onClick={() => unqueue(sessionId, queued.id)} />
+                <IconButton icon="close" label={t.chat.unqueue} disabled={editing() === queued.id} onClick={() => unqueue(sessionId, queued.id)} />
               </li>
             )}
           </For>
@@ -402,10 +440,8 @@ export function Composer(props: {
       <Show when={!editing() && offering()}>
         <Choices anchor={box} choices={matches()} active={active()} onPick={take} />
       </Show>
-      <Show when={editing()} keyed>
-        {(edit) => <QueueEditor sessionId={sessionId} edit={edit} close={finishEditing} />}
-      </Show>
-      <div class="composer-box" ref={box} hidden={!!editing()} onPaste={onPaste}>
+      <Show when={recallError()}><p class="notice-line problem" role="alert">{recallError()}</p></Show>
+      <div class="composer-box" inert={!!editing()} ref={box} onPaste={onPaste}>
         <div class="composer-text" ref={holder} />
         <div class="composer-bar" onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} onClick={() => picker.click()} />
@@ -456,78 +492,6 @@ export function Composer(props: {
           }}
         />
       </div>
-    </div>
-  );
-}
-
-function QueueEditor(props: { sessionId: string; edit: QueueEdit; close: () => void }): JSX.Element {
-  const { edit, sessionId, close } = untrack(() => ({ ...props }));
-  const { entry, scope } = untrack(() => edit);
-  const existing = entry.attachments.map((file, index) => ({
-    ...file, marker: file.marker || `【${file.name} · ${index + 1}】`,
-  }));
-  const original = entry.text + existing.filter((file) => !entry.text.includes(file.marker)).map((file) => file.marker).join("");
-  const text = () => edit.text ?? original;
-  const saving = () => edit.saving;
-  const waiting = () => filesIn(scope, text()).some((file) => !file.attachment);
-  let holder!: HTMLDivElement;
-  let picker!: HTMLInputElement;
-  let editor: Editor | undefined;
-  const widgets = inlineWidgets(sessionId, scope, () => existing, text);
-  const save = async () => {
-    const message = editor?.text().trim() ?? "";
-    const remaining = orderedFiles(scope, message, existing);
-    if (!message || saving() || !remaining) return;
-    updateEdit(sessionId, { saving: true, error: "" });
-    try {
-      const saved = await editQueued(sessionId, snapshot(entry), message, remaining);
-      if (queueEdit(sessionId) !== edit) return;
-      if (saved) close();
-      else updateEdit(sessionId, { error: t.chat.queueChanged, saving: false });
-    } catch {
-      if (queueEdit(sessionId) === edit) updateEdit(sessionId, { error: t.chat.queueOffline, saving: false });
-    }
-  };
-  createEffect(widgets, (files) => editor?.setFiles(files));
-  onSettled(() => {
-    const made = createEditor(holder, {
-      text: untrack(text), placeholder: t.chat.editQueued, onChange: (text) => updateEdit(sessionId, { text }), onSubmit: () => void save(),
-      clipboard: fileClipboard(scope, sessionId, () => existing),
-      onKey(event) {
-        if (event.key !== "Escape" || saving()) return false;
-        props.close();
-        return true;
-      },
-    });
-    editor = made;
-    made.setFiles(untrack(widgets));
-    const unbind = bindFiles(scope, made.insert);
-    if (untrack(selected) === sessionId && !document.activeElement?.matches("input, textarea, [contenteditable=true]")) {
-      made.focus();
-    }
-    return () => { editor = undefined; unbind(); made.destroy(); };
-  });
-  return (
-    <div class="composer-box queue-editor" data-upload-scope={scope} inert={saving()}
-      aria-label={t.chat.editQueued} onPaste={(event) => {
-          if (event.clipboardData?.files.length && !event.clipboardData.types.includes("text/plain")) {
-            event.preventDefault();
-            attach(scope, event.clipboardData.files, sessionId);
-          }
-      }}>
-        <div class="composer-text" ref={holder} />
-        <Show when={edit.error}><p class="problem" role="alert">{edit.error}</p></Show>
-        <footer class="composer-bar">
-          <IconButton icon="clip" label={t.attach.add} disabled={saving()} onClick={() => picker.click()} />
-          <input type="file" multiple hidden disabled={saving()} ref={picker} onChange={() => {
-            attach(scope, picker.files, sessionId);
-            picker.value = "";
-          }} />
-          <span class="grow" />
-          <small>{t.chat.editQueued}</small>
-          <Button onClick={props.close}>{t.common.cancel}</Button>
-          <Button onClick={save} kind="primary" disabled={saving() || !text().trim() || waiting()}>{t.bot.save}</Button>
-        </footer>
     </div>
   );
 }

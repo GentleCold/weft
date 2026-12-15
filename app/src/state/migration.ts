@@ -3,7 +3,7 @@
 import type { HistoryLink, ProjectInput, Reply, Session, SpaceIndex, Transfer } from "../proto";
 import { t } from "../strings";
 import { open, seal } from "../lib/credentials";
-import { hub, importProject, projectAt, saveProject, targetOfMachine } from "./hub";
+import { hub, importProject, projectAt, saveProject, targetOfMachine, transferBots } from "./hub";
 import { profileKey } from "./pairing";
 import { ask, type Target } from "./sessions";
 
@@ -106,7 +106,10 @@ export function migration(from: Target, to: Target, project: ProjectInput, sessi
     close() { closed = true; if (!finishing) release(); },
     async prepare(path: string) {
       for (const history of index ? [false, true] : [false]) {
-        const snapshot = await send(from, history, { step: "prepare", path, group }, "project_snapshot");
+        const expected = history ? sessions.map((s): [string, string, string] => [s.id, s.bot_id, s.cwd]) : undefined;
+        const snapshot = await send(from, history, {
+          step: "prepare", path, group, expected, bots: transferBots(from.machineId),
+        }, "project_snapshot");
         if (closed) { cancel(from, history, snapshot.id); return; }
         parts.push({ snapshot, history, offset: 0 });
       }

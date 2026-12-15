@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/common", "crates/hub", "crates/daemon", "app/src-tauri"]
+members = ["crates/proto", "crates/common", "crates/daemon", "app/src-tauri"]
 # The app shell needs platform WebView libraries, so plain `cargo build` skips it.
-default-members = ["crates/proto", "crates/common", "crates/hub", "crates/daemon"]
+default-members = ["crates/proto", "crates/common", "crates/daemon"]
 
 [workspace.package]
 version = "0.1.7"

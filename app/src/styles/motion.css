@@ -126,3 +126,8 @@
     background-position: -200% 0;
   }
 }
+@media (prefers-reduced-motion: no-preference) {
+  .dock-view:not([hidden]), .panel-body, .harness-config, .space-harness { animation: arrive 150ms ease-out; }
+  .panes.split > .chat { transition: border-color 150ms ease-out; }
+  .project-fold > .icon:first-child { transition: transform 120ms ease-out; }
+}

@@ -1,20 +1,20 @@
-// Optional personal hub. A relay-only deployment still builds index.ts.
+// The personal Worker hosts one encrypted Hub and the relay.
 import { DurableObject } from "cloudflare:workers";
 import qr from "qrcode-generator";
 import type {
-  ClientToHub, CloudReply, CloudRequest, DaemonToHub, HubToClient, HubToDaemon, Release, Session,
+  ClientToHub, CloudReply, CloudRequest, DaemonToHub, HubHandshake, HubToClient, HubToDaemon, Release, Session,
 } from "../../app/src/proto";
 import { PROTOCOL_VERSION } from "../../app/src/proto/constants";
-import { Access } from "./access";
+import { Access, verifyProof } from "./access";
 import { Catalog, type Hello } from "./catalog";
-import relay, { Room } from "./index";
-import { mail, ready, type Mail } from "./mail";
+import { relayRequest, Room } from "./index";
 import { checkRelease } from "./release";
-import { random, Vault } from "./vault";
+import { approve, type Approval } from "./approval";
+import { digest, random, Vault } from "./vault";
 
 export { Room };
 
-interface Env extends Mail {
+interface Env extends Approval {
   ROOMS: DurableObjectNamespace<Room>;
   HUB: DurableObjectNamespace<CloudHub>;
   HUB_KEY: string;
@@ -25,12 +25,25 @@ interface Env extends Mail {
 
 export default {
   async fetch(request, env): Promise<Response> {
-    if (new URL(request.url).pathname !== "/weft/v1") return relay.fetch(request, env);
-    if (request.headers.get("Upgrade") !== "websocket") return new Response("WebSocket required", { status: 426 });
-    if (!ready(env) || !/^[0-9a-f]{64}$/.test(env.HUB_KEY) || !/^[0-9a-f]{64}$/.test(env.BOOTSTRAP_HASH)) {
+    const { pathname } = new URL(request.url);
+    const hub = () => env.HUB.getByName("private");
+    if (pathname === "/weft/approve") return approve(request, env, hub());
+    const route = relayRequest(request);
+    if (!route && pathname !== "/weft/v1") return new Response("not found", { status: 404 });
+    if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("WebSocket required", { status: 426 });
+    }
+    if (!/^[0-9a-f]{64}$/.test(env.HUB_KEY) || !/^[0-9a-f]{64}$/.test(env.BOOTSTRAP_HASH)) {
       return new Response("configure the hub first", { status: 503 });
     }
-    return env.HUB.getByName("private").fetch(request);
+    if (!route) return hub().fetch(request);
+    const { key, room, verb, name, browser } = route;
+    if (!key || !/^[a-f0-9]{64}$/.test(key) || !await hub().allowsRelay(await digest(key), room, verb, name)) {
+      return new Response("device or route not authorized", { status: 403 });
+    }
+    const headers = new Headers({ Upgrade: "websocket" });
+    if (browser) headers.set("Sec-WebSocket-Protocol", "weft");
+    return env.ROOMS.getByName(room).fetch(request.url, { headers });
   },
 } satisfies ExportedHandler<Env>;
 
@@ -38,10 +51,11 @@ interface Waiting {
   machine: string;
   session: Session;
   expires: number;
+  timer?: ReturnType<typeof setTimeout>;
   reply?: { client: WebSocket; request: string };
 }
 
-function send(socket: WebSocket, message: HubToClient | HubToDaemon | CloudReply) {
+function send(socket: WebSocket, message: HubToClient | HubToDaemon | CloudReply | HubHandshake) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
@@ -51,7 +65,8 @@ function reject(socket: WebSocket, reason: string, release: Release | null = nul
 }
 
 function connection(socket: WebSocket): string | undefined {
-  return socket.deserializeAttachment()?.id;
+  const state = socket.deserializeAttachment();
+  return state?.signed === true ? state.id : undefined;
 }
 
 export class CloudHub extends DurableObject<Env> {
@@ -65,6 +80,7 @@ export class CloudHub extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     const vault = this.vault = new Vault(ctx.storage, env.HUB_KEY);
     this.check = checkRelease(vault);
     ctx.blockConcurrencyWhile(async () => {
@@ -88,17 +104,42 @@ export class CloudHub extends DurableObject<Env> {
     });
   }
 
-  async fetch(): Promise<Response> {
+  async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname === "/weft/approve") {
+      const id = await request.text();
+      let code: string | undefined;
+      this.serial = this.serial.then(async () => { code = await this.access.approve(id); }).catch(() => {});
+      await this.serial;
+      return new Response(code ?? null, { status: code ? 200 : 403, headers: { "Cache-Control": "no-store" } });
+    }
     const sockets = this.sockets();
     if (sockets.length >= 160 || sockets.filter((one) => !connection(one)).length >= 24) {
       return new Response("busy", { status: 429 });
     }
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
+    pair[1].serializeAttachment({ deadline: Date.now() + 18000 });
     setTimeout(() => {
       if (!connection(pair[1]) && pair[1].readyState === WebSocket.OPEN) pair[1].close(1008, "hello timed out");
     }, 18000);
     return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  // The Worker calls this only on upgrade. No credentials, control calls
+  // or database reads in the relay's frame path.
+  allowsRelay(hash: string, room: string, verb: string, name: string): boolean {
+    const socket = this.sockets().find((s) => s.deserializeAttachment()?.relay === hash);
+    const device = socket && this.access.find(connection(socket));
+    if (!device) return false;
+    if (verb === "listen" || verb === "accept") {
+      return device.role === "machine" && (verb === "accept" || name === device.id) &&
+        this.catalog.machines.get(device.id)?.endpoint?.room === room;
+    }
+    const target = this.catalog.machines.get(name);
+    if (target?.endpoint?.room !== room || !this.machine(name)) return false;
+    if (device.role === "client") return true;
+    const source = this.catalog.machines.get(device.id);
+    return source?.via === name && !source.endpoint?.isolated && !target.endpoint.isolated;
   }
 
   private sockets() {
@@ -118,8 +159,7 @@ export class CloudHub extends DurableObject<Env> {
       for (const socket of this.clients()) send(socket, message);
       return;
     }
-    // A queued turn may start immediately. Give the reader the same
-    // chance to acknowledge the previous turn as on a local Hub.
+    // Give the reader time to acknowledge the turn before notifying.
     const id = message.session_id;
     clearTimeout(this.notices.get(id) ?? null);
     this.notices.set(id, setTimeout(() => {
@@ -151,14 +191,10 @@ export class CloudHub extends DurableObject<Env> {
     for (const key of this.catalog.machines.keys()) this.configure(key);
   }
 
-  private async manage(message: CloudRequest): Promise<CloudReply> {
-    if (message.type === "verify") {
-      const result = await this.access.verify(message);
-      if (result.type === "enrolled") this.refresh();
-      return result;
-    }
+  private async manage(message: CloudRequest, signer: string): Promise<CloudReply> {
+    if (message.type === "verify") return this.access.verify(message, signer);
     if (!("token" in message)) return { type: "refused", reason: "expected device" };
-    const device = await this.access.authenticate(message.token);
+    const device = await this.access.authenticate(message.token, signer);
     if (device?.role !== "client") return { type: "refused", reason: "pair a client first" };
     switch (message.type) {
       case "invite_machine": return { type: "invitation", code: await this.access.invite("machine") };
@@ -190,24 +226,45 @@ export class CloudHub extends DurableObject<Env> {
     }
   }
 
-  private async first(socket: WebSocket, message: CloudRequest | Hello | Extract<ClientToHub, { type: "hello" }>) {
+  private async first(socket: WebSocket, frame: HubHandshake) {
+    const state = socket.deserializeAttachment();
+    if (!state?.deadline || Date.now() >= state.deadline) return reject(socket, "challenge expired");
+    if (frame.type === "identify" && !state.nonce) {
+      const nonce = random(32);
+      socket.serializeAttachment({ deadline: state.deadline, nonce });
+      return send(socket, { type: "nonce", nonce });
+    }
+    // Consume before the first await. A failed attempt closes the socket.
+    socket.serializeAttachment(null);
+    if (frame.type !== "signed" || !state.nonce || !await verifyProof(frame, state.nonce)) {
+      return reject(socket, "device signature required");
+    }
+    const signer = frame.signing_key;
+    const message: CloudRequest | Hello | Extract<ClientToHub, { type: "hello" }> = JSON.parse(frame.body);
+    if (message.type === "enroll") {
+      const result = this.env.ACCESS_AUD && this.env.ACCESS_ISSUER && this.env.WEFT_APPROVER_EMAIL
+        ? await this.access.enroll(message, signer)
+        : { type: "refused" as const, reason: "Configure Cloudflare Access first." };
+      send(socket, result);
+      return socket.close(1000);
+    }
     if (message.type !== "hello") {
-      send(socket, await this.manage(message));
+      send(socket, await this.manage(message, signer));
       return socket.close(1000);
     }
     if (message.protocol !== PROTOCOL_VERSION) {
-      if (!await this.access.authenticate(message.token)) return reject(socket, "check device");
+      if (!await this.access.authenticate(message.token, signer)) return reject(socket, "check device");
       const cached = await this.vault.read<{ release?: Release }>("release");
       return reject(socket, "check protocol", cached?.release);
     }
-    const device = await this.access.authenticate(message.token, !("machine_id" in message));
+    const device = await this.access.authenticate(message.token, signer, "machine_id" in message ? "machine" : "client");
     if (!device) return reject(socket, "check device and protocol");
     if (device.role === "machine") {
       if (!("machine_id" in message) || device.id !== message.machine_id) return reject(socket, "wrong machine");
       await this.catalog.register(device.id, device.public_key, message);
       this.machine(device.id)?.close(1000, "replaced");
     } else if ("machine_id" in message) return reject(socket, "wrong device");
-    socket.serializeAttachment({ id: device.id });
+    socket.serializeAttachment({ signed: true, id: device.id, relay: device.relay_hash });
     send(socket, { type: "welcome", version: this.env.WEFT_VERSION });
     this.refresh();
     if (device.role === "client") {
@@ -220,7 +277,7 @@ export class CloudHub extends DurableObject<Env> {
 
   private async client(socket: WebSocket, m: ClientToHub) {
     if (m.type === "presence") {
-      socket.serializeAttachment({ id: connection(socket), until: m.present ? Date.now() + 50000 : 0 });
+      socket.serializeAttachment({ ...socket.deserializeAttachment(), until: m.present ? Date.now() + 50000 : 0 });
       return;
     }
     if (m.type === "new_pairing") {
@@ -250,7 +307,7 @@ export class CloudHub extends DurableObject<Env> {
         try {
           await this.persistJobs();
         } catch (error) {
-          this.waiting.delete(id);
+          this.untrack(id);
           throw error;
         }
         return send(daemon, command);
@@ -311,15 +368,20 @@ export class CloudHub extends DurableObject<Env> {
 
   private track(id: string, job: Waiting) {
     this.waiting.set(id, job);
-    setTimeout(() => {
+    job.timer = setTimeout(() => {
       this.serial = this.serial.then(() => this.failed(id)).catch(() => {});
     }, Math.max(0, job.expires - Date.now()));
+  }
+
+  private untrack(id: string) {
+    clearTimeout(this.waiting.get(id)?.timer ?? null);
+    this.waiting.delete(id);
   }
 
   private async failed(id: string) {
     const job = this.waiting.get(id);
     if (!job) return;
-    this.waiting.delete(id);
+    this.untrack(id);
     if (job.reply) send(job.reply.client, { type: "session_created", request_id: job.reply.request,
       session_id: null, error: "machine did not answer" });
     await this.persistJobs();
@@ -348,7 +410,7 @@ export class CloudHub extends DurableObject<Env> {
       await this.catalog.commit([session]);
       this.configure(machine);
     }
-    this.waiting.delete(m.request_id);
+    this.untrack(m.request_id);
     if (reply) send(reply.client, { type: "session_created", request_id: reply.request,
       session_id: error ? null : session.id, error });
     await this.persistJobs();
@@ -356,28 +418,11 @@ export class CloudHub extends DurableObject<Env> {
 
   webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer) {
     if (typeof raw !== "string" || raw.length > (connection(socket) ? 4 << 20 : 4096)) return reject(socket, "invalid frame");
-    let delivery: Promise<void> | undefined;
     const run = async () => {
-      if (socket.readyState !== WebSocket.OPEN || socket.deserializeAttachment()?.pending) return;
+      if (socket.readyState !== WebSocket.OPEN) return;
       const message = JSON.parse(raw);
       if (!message || typeof message.type !== "string") return reject(socket, "invalid frame");
       const id = connection(socket);
-      if (!id && message.type === "enroll") {
-        let code = "";
-        const result = await this.access.enroll(message, (otp) => { code = otp; });
-        if (code) {
-          // Persist the challenge in order, but never block unrelated
-          // control messages while waiting for a mail server.
-          socket.serializeAttachment({ pending: true });
-          delivery = mail(this.env, code).then(() => send(socket, result),
-            () => send(socket, { type: "refused", reason: "Cannot deliver verification email." }))
-            .finally(() => socket.close(1000));
-        } else {
-          send(socket, result);
-          socket.close(1000);
-        }
-        return;
-      }
       if (!id) return this.first(socket, message);
       const device = this.access.find(id);
       if (!device) return reject(socket, "access revoked");
@@ -389,7 +434,7 @@ export class CloudHub extends DurableObject<Env> {
       if (connection(socket)) send(socket, { type: "error", text: "The change could not be saved. Check the settings." });
       else reject(socket, "invalid request");
     });
-    return this.serial.then(() => delivery);
+    return this.serial;
   }
 
   webSocketClose(socket: WebSocket) {

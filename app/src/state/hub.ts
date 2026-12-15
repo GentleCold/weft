@@ -9,7 +9,7 @@ import { createMemo, createSignal, createStore, merge, snapshot, untrack } from 
 import { clearCache, pruneSessions, readLists, writeLists } from "../lib/cache";
 import { phone } from "../lib/device";
 import { t } from "../strings";
-import { controlUrl, machineSecret } from "../lib/cloud";
+import { machineSecret, relayKey } from "../lib/cloud";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { byId, removeById, upsertById } from "../lib/list";
 import { dismiss, notify } from "../lib/notify";
@@ -34,7 +34,7 @@ import { clearFiles } from "./files";
 import { forgetPictures } from "./pictures";
 import { outbox } from "./outbox";
 import { atDevice, onPresence } from "./presence";
-import { ask, closeAll, disconnectMachine, forget, resumePending, type Target } from "./sessions";
+import { ask, closeAll, disconnectMachine, forget, preloadRecent, resumePending, suspendSession, type Target } from "./sessions";
 import { closePane, closeSessionViews, closeViews, looking, setZoomed } from "./ui";
 
 interface HubState {
@@ -55,8 +55,6 @@ interface HubState {
   bots: Bot[];
   sessions: Session[];
   provider: ProviderView;
-  /** Where the hub posts a notice when the user is at no device; "" for nowhere. */
-  push: string;
   /** The newest release of Weft, once the hub has learnt of it, or the one
    *  a hub named as it refused this device. */
   release: Release | null;
@@ -75,7 +73,6 @@ function blank(pairing: Pairing | null): HubState {
     bots: [],
     sessions: [],
     provider: { local_profiles: false, base_url: "", key_set: false },
-    push: "",
     release: null,
   };
 }
@@ -205,7 +202,7 @@ export async function resume(): Promise<void> {
 }
 
 /** What a snapshot of the hub holds. */
-type Lists = Pick<HubState, "machines" | "projects" | "bots" | "sessions" | "provider" | "push">;
+type Lists = Pick<HubState, "machines" | "projects" | "bots" | "sessions" | "provider">;
 
 function fill(draft: HubState, lists: Lists): void {
   draft.machines = lists.machines;
@@ -213,7 +210,6 @@ function fill(draft: HubState, lists: Lists): void {
   draft.bots = lists.bots;
   draft.sessions = lists.sessions;
   draft.provider = lists.provider;
-  draft.push = lists.push;
   draft.loaded = true;
 }
 
@@ -224,16 +220,12 @@ let keepTimer: number | undefined;
 function keepSoon(): void {
   window.clearTimeout(keepTimer);
   keepTimer = window.setTimeout(() => {
-    const { machines, projects, bots, sessions, provider, push } = snapshot(raw);
-    void writeLists({ machines, projects, bots, sessions, provider, push } satisfies Lists);
+    const { machines, projects, bots, sessions, provider } = snapshot(raw);
+    void writeLists({ machines, projects, bots, sessions, provider } satisfies Lists);
   }, KEEP_DELAY);
 }
 
 export async function saveProject(project: ProjectInput): Promise<void> {
-  if (!hub.provider.local_profiles) {
-    if (!link?.send({ type: "save_project", project })) throw new Error(t.link.hubOffline);
-    return;
-  }
   const saved = await request((request_id) => ({ type: "save_project", project, request_id }), "project_saved");
   if (saved.error) throw new Error(saved.error);
 }
@@ -255,7 +247,7 @@ export function deleteBot(id: string): void {
  *  the new session; rejects with the reason there is none. */
 export function createSession(botId: string, projectId: string, worktree: string | null = null): Promise<string> {
   // Protocol 5 before direct project sessions interpreted null as auto-checkout.
-  const branch = worktree?.trim() || (hub.provider.local_profiles ? "" : null);
+  const branch = worktree?.trim() || "";
   return sessionFrom((request_id) => ({
     type: "create_session", request_id, bot_id: botId, project_id: projectId, worktree: branch,
   }));
@@ -264,8 +256,8 @@ export function createSession(botId: string, projectId: string, worktree: string
 /** Forks a session: a new one of the same bot that begins with a copy of
  *  the conversation as it stands. Resolves with the id of the fork; rejects
  *  with the reason there is none. */
-export function forkSession(id: string): Promise<string> {
-  return sessionFrom((request_id) => ({ type: "fork_session", request_id, id }));
+export function forkSession(id: string, through?: [number, number]): Promise<string> {
+  return sessionFrom((request_id) => ({ type: "fork_session", request_id, id, through }));
 }
 
 /** Opens a conversation the bot's CLI keeps by itself as a session of the
@@ -327,17 +319,6 @@ export function routeMachine(id: string, via: string | null): void {
   link?.send({ type: "route_machine", id, via });
 }
 
-/** Sets the push address; an empty one turns the push off. */
-export function setPush(url: string): void {
-  link?.send({ type: "set_push", url });
-}
-
-/** Posts a test notice to the push address. Rejects with what went wrong. */
-export async function testPush(): Promise<void> {
-  const reply = await request((request_id) => ({ type: "test_push", request_id }), "push_tested");
-  if (reply.error) throw new Error(reply.error);
-}
-
 /** A code that lets one more device join this hub, and the QR code that
  *  says the same, one string of 0 and 1 per row. Rejects with the reason
  *  there is none. */
@@ -384,7 +365,8 @@ function authorize(machines: Machine[], full: boolean): void {
     remove(id);
     if (!endpoint || !secret) continue;
     const target: Target = {
-      machineId: id, meeting: { url: raw.pairing!.relay, room: endpoint.room, node: id, secret },
+      machineId: id,
+      meeting: { url: raw.pairing!.relay, room: endpoint.room, node: id, secret, relayKey: relayKey(privateKey) },
       valid: () => targets.get(id) === target,
     };
     targets.set(id, target);
@@ -418,7 +400,7 @@ function meetingOf(pairing: Pairing, node: string): Meeting {
 function connect(pairing: Pairing): void {
   link = createLink<HubToClient, ClientToHub>({
     meeting: meetingOf(pairing, HUB_NODE),
-    controlUrl: pairing.privateKey ? controlUrl(pairing.relay) : undefined,
+    controlKey: pairing.privateKey,
     onMessage: receive,
     onStatus: (status, note) => {
       if (status === "online") reportPresence();
@@ -475,18 +457,25 @@ export function emptyMachines() {
   return raw.machines.filter((machine) => machine.online && !occupied.has(machine.id));
 }
 
+export function transferBots(machineId: string) {
+  return raw.bots.filter((b) => b.machine_id === machineId).map((b) => ({
+    id: b.id, cli: b.cli, env_id: b.env_id ?? (Object.keys(b.env).length ? b.id : null),
+    provider_id: b.provider_id ?? (!b.native_auth && raw.provider.base_url ? machineId : null),
+  }));
+}
+
 export function portableSpaces() {
-  const { machines, bots, projects, sessions, provider } = snapshot(raw);
+  const { machines, bots, projects, sessions } = snapshot(raw);
   return machines.map((machine) => {
     const machine_id = machine.id;
     const agents = bots.filter((bot) => bot.machine_id === machine_id);
-    const ids = new Set(agents.map((bot) => bot.id));
+    const refs = new Map(transferBots(machine_id).map((b) => [b.id, b]));
     const space: SpaceIndex = {
       machine_id, order: machine.project_order, trash: machine.trash,
       projects: projects.filter((p) => p.machine_id === machine_id),
-      bots: agents.map((b) => ({ ...b, env: {}, env_id: b.env_id ?? (Object.keys(b.env).length ? b.id : undefined),
-        provider_id: b.provider_id ?? (!b.native_auth && provider.base_url ? machine_id : undefined) })),
-      sessions: sessions.filter((s) => ids.has(s.bot_id)).map((s) => ({ ...s, title: s.named ? s.title : "" })),
+      bots: agents.map((b) => ({ ...b, env: {}, env_id: refs.get(b.id)?.env_id ?? undefined,
+        provider_id: refs.get(b.id)?.provider_id ?? undefined })),
+      sessions: sessions.filter((s) => refs.has(s.bot_id)).map((s) => ({ ...s, title: s.named ? s.title : "" })),
     };
     return { name: machine.name, space };
   });
@@ -508,11 +497,6 @@ export async function importProject(space: SpaceIndex) {
 export async function restoreSpace(space: SpaceIndex, replaces?: string) {
   const result = await request((request_id) => ({ type: "restore_space", request_id, space, replaces }), "space_restored");
   if (result.error) throw new Error(result.error);
-}
-
-export async function updateHub(version: string): Promise<void> {
-  const reply = await request((request_id) => ({ type: "update_hub", request_id, version }), "hub_updating");
-  if (reply.error) throw new Error(reply.error);
 }
 
 /** The id of the session a request made; rejects with the reason there is none. */
@@ -624,6 +608,7 @@ function receive(message: HubToClient): void {
     const gone = new Set(machines.flatMap((machine) => Object.keys(machine.trash ?? {})));
     if (gone.size) for (const session of message.type === "snapshot" ? message.sessions : raw.sessions) {
       if (gone.has(session.id) || gone.has(session.bot_id) || gone.has(session.project_id)) {
+        suspendSession(session.id);
         dismiss(session.id);
         closePane(session.id);
         closeSessionViews(session.id);
@@ -646,6 +631,33 @@ function receive(message: HubToClient): void {
       message.session.title = old && !old.named ? old.title : "";
       if (!old || old.state !== message.session.state) scheduleTitles(message.session.id);
     }
+  }
+  if (message.type === "snapshot") {
+    preloadRecent((id) => {
+      const session = byId(hub.sessions, id);
+      return session && !session.archived && !session.needs_access ? targetOf(id) : undefined;
+    });
+  } else if (message.type === "session_changed") {
+    const old = byId(raw.sessions, message.session.id);
+    if (old && old.bot_id !== message.session.bot_id &&
+        byId(raw.bots, old.bot_id)?.machine_id !== byId(raw.bots, message.session.bot_id)?.machine_id) {
+      suspendSession(old.id);
+    }
+  }
+  if (message.type === "machine_changed" || message.type === "session_changed" && !message.session.needs_access) {
+    const current = link;
+    const machine = message.type === "machine_changed" ? message.machine : undefined;
+    const restored = machine && Object.keys(byId(raw.machines, machine.id)?.trash ?? {})
+      .some((id) => !Object.hasOwn(machine.trash, id));
+    const granted = message.type === "session_changed" && byId(raw.sessions, message.session.id)?.needs_access;
+    if (restored || granted) window.setTimeout(() => {
+      if (current && current === link) {
+        resumePending(hub.sessions, (id) => {
+          const bot = byId(hub.bots, id);
+          return bot && targetOfMachine(bot.machine_id);
+        });
+      }
+    }, 0);
   }
   if (message.type !== "release") keepSoon();
   if (message.type === "session_deleted") {
@@ -693,9 +705,6 @@ function receive(message: HubToClient): void {
         break;
       case "provider_changed":
         Object.assign(draft.provider, message.provider);
-        break;
-      case "push_changed":
-        draft.push = message.push;
         break;
       case "release":
         draft.release = { version: message.version, page: message.page, apk: message.apk };

@@ -7,7 +7,7 @@
 
 import { createStore, reconcile, snapshot, untrack } from "solid-js";
 
-import { pruneSessions, readSession, writeSession } from "../lib/cache";
+import { pruneSessions, readSession, recentSessions, writeSession } from "../lib/cache";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { createRequests, type Requests } from "../lib/requests";
 import type { Meeting } from "../lib/tunnel";
@@ -53,6 +53,7 @@ export interface SessionView {
   queue: Queued[];
   /** What is typed in the message box and not sent, on whichever device. */
   draft: string;
+  remoteDraft?: number;
   draftFiles: Attachment[];
   conflict?: { text: string; attachments: Attachment[] };
   /** The side question asked with `/btw` and its answer, on whichever device. */
@@ -140,6 +141,8 @@ interface Track {
   /** Do not advance the cache cursor before the snapshot arrives, even if
    *  a failed subscription still has updates in flight. */
   awaiting?: boolean;
+  /** Includes a pending open. Cleared on failure, disconnect or explicit close. */
+  subscribed?: boolean;
   history?: Item[];
   /** Kept across unwatch so moving a session cannot reuse another machine’s cursor. */
   owner?: string;
@@ -159,6 +162,7 @@ interface Track {
   draftOrigin?: string;
   draftBase?: string;
   sendingDraft?: string;
+  draftSettled?: () => void;
   conflict?: { text: string; attachments: Attachment[] };
   draftTimer?: number;
   /** Settles once what the device kept of the session is in the view. */
@@ -179,6 +183,11 @@ let draftSequence = 0;
 
 const daemons = new Map<string, Daemon>();
 const tracks = new Map<string, Track>();
+// Reuse the foreground tunnel and its live stream. This never mounts a pane
+// or tells the Hub that the user read an off-screen message.
+const WARM_LIMIT = 4;
+const warm = new Set<string>();
+let preload: number | undefined;
 let frame = 0;
 
 function track(sessionId: string): Track {
@@ -214,10 +223,12 @@ function track(sessionId: string): Track {
 
 /** Subscribes to a session. Its view fills in and then follows the daemon. */
 export function watch(sessionId: string, target: Target, blocked: boolean): void {
-  const held = track(sessionId);
   if (target.valid && !target.valid()) return;
+  const held = track(sessionId);
+  warm.delete(sessionId);
   if (held.owner !== target.machineId) {
     if (held.owner) {
+      unsubscribe(sessionId, held);
       refreshContext(sessionId, true);
       resetHistory(sessionId, held);
       clearFiles(sessionId);
@@ -240,11 +251,15 @@ export function watch(sessionId: string, target: Target, blocked: boolean): void
     });
   }
   held.machineId = target.machineId;
+  const granted = held.blocked && !blocked;
   held.blocked = blocked;
   held.closing = false;
   const daemon = daemonAt(target);
   if (!daemon?.online) return;
   restoreContext(sessionId, held);
+  if (granted && held.subscribed && !held.awaiting) {
+    for (const entry of outgoingOf(sessionId)) if (!entry.failed && !entry.posted) resend(sessionId, entry.key);
+  }
   syncSession(sessionId);
   arrived();
 }
@@ -410,28 +425,102 @@ function expected<K extends Reply["kind"]>(reply: Reply, expect: K): Extract<Rep
   return reply as Extract<Reply, { kind: K }>;
 }
 
+function keepWarm(id: string): void {
+  warm.delete(id);
+  warm.add(id);
+  if (warm.size <= WARM_LIMIT) return;
+  const oldest = warm.values().next().value!;
+  warm.delete(oldest);
+  closeIfDone(oldest, tracks.get(oldest)!);
+}
+
+let locate: ((id: string) => Target | undefined) | undefined;
+let recent: Awaited<ReturnType<typeof recentSessions>> = [];
+
+export function preloadRecent(targetOf: (id: string) => Target | undefined): void {
+  locate = targetOf;
+  recent = [];
+  void recentSessions().then((entries) => {
+    if (locate !== targetOf) return;
+    recent = entries;
+    schedulePreload();
+  });
+}
+
+// Foreground and pending work always start first. The next idle opportunity
+// comes from a real event (open, reconnect or visibility), never a poll.
+function schedulePreload(): void {
+  if (!locate || document.hidden || preload !== undefined) return;
+  preload = window.setTimeout(() => {
+    preload = undefined;
+    if (!locate || document.hidden) return;
+    const busy = new Set<string>();
+    for (const held of tracks.values()) {
+      if (held.machineId && held.awaiting && held.subscribed) busy.add(held.machineId);
+    }
+    for (const id of warm) {
+      const held = tracks.get(id);
+      if (!held?.machineId || held.subscribed || busy.has(held.machineId) ||
+          !daemons.get(held.machineId)?.online || content.views[id]?.syncError) continue;
+      syncSession(id);
+      return;
+    }
+    if (warm.size >= WARM_LIMIT) return;
+    for (const { id, owner } of recent) {
+      if (tracks.get(id)?.machineId || busy.has(owner) || !daemons.get(owner)?.online) continue;
+      const target = locate(id);
+      if (!target || target.machineId !== owner) continue;
+      watch(id, target, false);
+      const held = tracks.get(id);
+      if (!held?.machineId) continue;
+      held.closing = true;
+      keepWarm(id);
+      recent = recent.filter((entry) => entry.id !== id);
+      return;
+    }
+  }, 450);
+}
+
 export function unwatch(sessionId: string): void {
   const held = tracks.get(sessionId);
   if (!held?.machineId) return;
   held.closing = true;
   sendDraft(sessionId, held);
+  if (!held.blocked && !document.hidden && held.subscribed && held.seq > 0) keepWarm(sessionId);
   closeIfDone(sessionId, held);
 }
 
+function hasPending(sessionId: string, held: Track): boolean {
+  return held.unsentDraft !== null || outgoingOf(sessionId).some((entry) => !entry.failed);
+}
+
 function closeIfDone(sessionId: string, held: Track): void {
-  if (!held.closing || !held.machineId || held.unsentDraft !== null) return;
-  if (outgoingOf(sessionId).some((entry) => !entry.failed)) return;
-  send(sessionId, { type: "close", session_id: sessionId });
+  if (warm.has(sessionId) || !held.closing || !held.machineId || hasPending(sessionId, held)) return;
+  unsubscribe(sessionId, held);
+}
+
+function unsubscribe(sessionId: string, held: Track): void {
+  if (held.subscribed) send(sessionId, { type: "close", session_id: sessionId });
+  held.subscribed = false;
+  held.draftSettled?.();
+  held.history = undefined;
   held.machineId = undefined;
   held.memory = undefined;
   held.extensions = undefined;
 }
 
+/** A closed pane must not keep a deleted or reassigned session live. */
+export function suspendSession(id: string): void {
+  warm.delete(id);
+  const held = tracks.get(id);
+  if (held) unsubscribe(id, held);
+}
+
 /** Keeps what is typed in a session's message box: here at once, and on the
  *  daemon shortly after, where the other devices get it from. */
-export function setDraft(sessionId: string, text: string): void {
+export function setDraft(sessionId: string, text: string, files?: Attachment[]): void {
   const held = track(sessionId);
-  showDraft(sessionId, text, text ? undefined : []);
+  showDraft(sessionId, text, text ? files : [], false);
   held.unsentDraft = text;
   held.draftOrigin = `${DEVICE}:${++draftSequence}`;
   window.clearTimeout(held.draftTimer);
@@ -536,13 +625,41 @@ export function sendNext(sessionId: string, id: string, now: boolean): void {
   showError(sessionId, sent ? "" : t.chat.queueOffline);
 }
 
-export async function editQueued(sessionId: string, previous: Queued, text: string, attachments: Attachment[]): Promise<boolean> {
-  const daemon = daemons.get(tracks.get(sessionId)?.machineId ?? "");
-  if (!daemon) throw new Error("offline");
+function draftChange(held: Track, after?: string): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(done, CONNECT_WAIT);
+    function done() {
+      window.clearTimeout(timer);
+      held.draftSettled = undefined;
+      resolve();
+    }
+    held.draftSettled = () => {
+      // A rejected write from another device can echo the old revision.
+      if (after === undefined || held.draftBase !== after || !held.subscribed) done();
+    };
+  });
+}
+
+export async function recallQueued(sessionId: string, previous: Queued): Promise<boolean> {
+  const held = tracks.get(sessionId);
+  const daemon = held && daemons.get(held.machineId ?? "");
+  if (!daemon?.online || !held || held.conflict || held.awaiting || held.draftSettled) return false;
+  // A previous save can still be in flight. Do not remove the queue entry
+  // until the latest revision is acknowledged, including any intervening edit.
+  sendDraft(sessionId, held);
+  if (held.sendingDraft) await draftChange(held);
+  if (held.draftBase === undefined || held.unsentDraft !== null || held.conflict || held.awaiting ||
+      tracks.get(sessionId) !== held || daemons.get(held.machineId ?? "") !== daemon) return false;
+  // Empty edit fields fail closed on older daemons.
+  const base = held.draftBase;
   const reply = await daemon.requests.ask((request_id) => daemon.link.send({
-    type: "edit_queued", session_id: sessionId, request_id, previous, text, attachments,
+    type: "edit_queued", session_id: sessionId, request_id, previous, recall: base, text: "", attachments: [],
   }));
-  return expected(reply, "queue_edited").saved;
+  if (!expected(reply, "queue_edited").saved) return false;
+  // The request reply and subscription use independent forwarding tasks.
+  if (held.draftBase === base && held.subscribed) await draftChange(held, base);
+  if (held.draftBase === undefined || held.draftBase === base) throw new Error("offline");
+  return true;
 }
 
 export async function query<K extends Reply["kind"]>(
@@ -563,39 +680,9 @@ export function reachable(sessionId: string): boolean {
   return !!machineId && content.daemons[machineId] === "online";
 }
 
-// Queue edits belong to the device, even while another pane is open.
-// The original entry is the compare-and-swap value sent to the daemon.
-export interface QueueEdit {
-  entry: Queued;
-  scope: string;
-  text?: string;
-  saving: boolean;
-  error: string;
-}
-const [edits, setEdits] = createStore<Record<string, QueueEdit | undefined>>({});
-export const queueEdit = (id: string) => edits[id];
-export function beginEdit(id: string, entry: Queued): void {
-  setEdits((draft) => {
-    draft[id] ??= { entry, scope: id + ":" + entry.id, saving: false, error: "" };
-  });
-}
-export function updateEdit(id: string, fields: Partial<Pick<QueueEdit, "text" | "error" | "saving">>): void {
-  setEdits((draft) => {
-    const edit = draft[id];
-    if (edit) Object.assign(edit, fields);
-  });
-}
-export function endEdit(id: string): void {
-  const edit = edits[id];
-  if (!edit) return;
-  dropPending(edit.scope);
-  setEdits((draft) => { delete draft[id]; });
-}
-
 /** Drops everything held for a session that no longer exists. */
 export function forget(sessionId: string): void {
-  endEdit(sessionId);
-  unwatch(sessionId);
+  suspendSession(sessionId);
   tracks.delete(sessionId);
   // The recycle bin keeps unsent prompts until their author dismisses them.
   void pruneSessions((id) => id !== sessionId);
@@ -613,7 +700,7 @@ export function disconnectMachine(machineId: string): void {
   daemon.link.close();
   daemon.requests.abandon();
   staleContext(machineId);
-  for (const held of tracks.values()) if (held.machineId === machineId) held.history = undefined;
+  for (const id of warm) if (tracks.get(id)?.machineId === machineId) suspendSession(id);
   setContent((draft) => {
     delete draft.terminals[machineId];
     delete draft.daemons[machineId];
@@ -625,7 +712,11 @@ export function disconnectMachine(machineId: string): void {
 export function closeAll(): void {
   for (const id of daemons.keys()) disconnectMachine(id);
   arrivals.clear();
-  for (const id of Object.keys(edits)) endEdit(id);
+  warm.clear();
+  locate = undefined;
+  recent = [];
+  window.clearTimeout(preload);
+  preload = undefined;
   tracks.clear();
   setContent((draft) => {
     draft.views = {};
@@ -640,6 +731,9 @@ export function closeAll(): void {
 function staleContext(machineId: string): void {
   for (const held of tracks.values()) {
     if (held.machineId !== machineId) continue;
+    held.subscribed = false;
+    held.draftSettled?.();
+    held.history = undefined;
     held.extensions = undefined;
     held.memory = undefined;
     held.refreshOnConnect = true;
@@ -675,8 +769,10 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
       for (const [sessionId, held] of tracks) {
         if (held.machineId !== machineId) continue;
         restoreContext(sessionId, held);
-        syncSession(sessionId);
+        // Hiding the app can cancel preloading before the next idle slot.
+        if (!warm.has(sessionId) || hasPending(sessionId, held)) syncSession(sessionId);
       }
+      schedulePreload();
       beside?.online(machineId);
     },
     onDelay: (ms) =>
@@ -765,12 +861,11 @@ export function resolveDraft(sessionId: string, local: boolean): void {
 
 export function unsyncedText(): string {
   const lines = Array.from(tracks.values(), (held) => held.unsentDraft);
-  for (const edit of Object.values(edits)) if (edit) lines.push(edit.text ?? edit.entry.text);
   return lines.filter(Boolean).join("\n\n");
 }
 
 export function draftsSynced(): boolean {
-  return !Object.keys(edits).length && !Array.from(tracks.values()).some((held) => held.unsentDraft !== null);
+  return !Array.from(tracks.values()).some((held) => held.unsentDraft !== null);
 }
 
 export function resumeDraft(sessionId: string): void {
@@ -778,11 +873,15 @@ export function resumeDraft(sessionId: string): void {
   if (held) sendDraft(sessionId, held);
 }
 
-function showDraft(sessionId: string, text: string, saved?: Attachment[]): void {
+function showDraft(sessionId: string, text: string, saved?: Attachment[], remote = true): void {
   const files = saved?.map((file, index) => ({ ...file, marker: file.marker || `【${file.name} · ${index + 1}】` }));
-  if (files) text += files.filter((file) => !text.includes(file.marker)).map((file) => file.marker).join("");
+  if (remote && files) text += files.filter((file) => !text.includes(file.marker)).map((file) => file.marker).join("");
   setContent((draft) => {
-    draft.views[sessionId].draft = text;
+    const view = draft.views[sessionId];
+    if (remote && (view.draft !== text || files?.length !== view.draftFiles.length)) {
+      view.remoteDraft = (view.remoteDraft ?? 0) + 1;
+    }
+    view.draft = text;
     if (files) draft.views[sessionId].draftFiles = files;
   });
 }
@@ -810,9 +909,14 @@ export function syncSession(sessionId: string): void {
   const restored = held?.restored;
   if (!held) return;
   void restored?.then(() => {
-    if (tracks.get(sessionId) !== held || !held.machineId || held.restored !== restored) return;
+    if (tracks.get(sessionId) !== held || !held.machineId || held.restored !== restored || held.subscribed) return;
+    if (warm.has(sessionId) && !held.seq && held.closing && !hasPending(sessionId, held)) {
+      schedulePreload();
+      return suspendSession(sessionId);
+    }
     held.history = undefined;
     const sent = send(sessionId, { type: "open", session_id: sessionId, after: held.seq, progressive: true });
+    held.subscribed = sent;
     held.awaiting = true;
     setContent((draft) => {
       const view = draft.views[sessionId];
@@ -860,7 +964,18 @@ function keepAll(): void {
   for (const [sessionId, held] of tracks) if (held.keepTimer !== undefined) keep(sessionId, held);
 }
 window.addEventListener("pagehide", keepAll);
-document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && keepAll());
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    // The previous pass consumed its candidates. Include sessions visited since then.
+    if (locate) preloadRecent(locate);
+    return;
+  }
+  for (const id of warm) {
+    warm.delete(id);
+    closeIfDone(id, tracks.get(id)!);
+  }
+  keepAll();
+});
 
 function receive(machineId: string, message: DaemonToClient): void {
   if (!("session_id" in message) || !message.session_id) return;
@@ -905,6 +1020,7 @@ function receive(machineId: string, message: DaemonToClient): void {
       for (const item of message.items) held.history.push(item);
       break;
     case "opened":
+      schedulePreload();
       if (held.history?.length) {
         message.items = held.history.concat(message.items);
       }
@@ -949,7 +1065,9 @@ function receive(machineId: string, message: DaemonToClient): void {
       break;
     case "error": {
       if (message.opening || (message.opening === undefined && held.awaiting && !held.history && !message.key)) {
+        schedulePreload();
         held.history = undefined;
+        held.subscribed = false;
         held.awaiting = true;
         if (message.opening) send(sessionId, { type: "close", session_id: sessionId });
         setContent((draft) => {
@@ -962,6 +1080,9 @@ function receive(machineId: string, message: DaemonToClient): void {
       else held.sendingDraft = undefined;
       break;
     }
+  }
+  if (!held.sendingDraft && (message.type === "draft" || message.type === "opened" || message.type === "error")) {
+    held.draftSettled?.();
   }
   if (held.closing) closeIfDone(sessionId, held);
 }
@@ -988,6 +1109,7 @@ function setQueue(sessionId: string, queue: Queued[]): void {
 /** Puts items into the view by position. False when one would leave a gap. */
 function place(sessionId: string, held: Track, items: Item[], fresh: boolean): boolean {
   flush(sessionId, held);
+  if (!items.length) return true;
   let complete = true;
   setContent((draft) => {
     const shown = draft.views[sessionId].items;
@@ -1026,6 +1148,7 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): b
 /** Drops the items from position `len` on: the session went back to before them. */
 function cut(sessionId: string, held: Track, len: number): void {
   flush(sessionId, held);
+  if (held.ords.size <= len) return;
   for (const [id, ord] of held.ords) if (ord >= len) held.ords.delete(id);
   setContent((draft) => {
     const shown = draft.views[sessionId].items;
@@ -1038,6 +1161,8 @@ function cut(sessionId: string, held: Track, len: number): void {
 
 /** The view and the daemon disagree: load the session again from the start. */
 function resync(sessionId: string, held: Track): void {
+  if (held.subscribed) send(sessionId, { type: "close", session_id: sessionId });
+  held.subscribed = false;
   resetHistory(sessionId, held);
   syncSession(sessionId);
 }

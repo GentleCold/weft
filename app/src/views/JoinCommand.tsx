@@ -16,26 +16,21 @@ export function JoinCommand(): JSX.Element {
   const [problem, setProblem] = createSignal("");
   const [invitation, setInvitation] = createSignal("");
   const [dedicated, setDedicated] = createSignal(false);
-  const cloud = () => !!hub.pairing?.privateKey;
   const command = (token: string) =>
-    `weftd${cloud() && dedicated() ? " --dedicated" : ""} --relay ${bareRelay(hub.pairing?.relay ?? "")} ${cloud() ? "--invite" : "--token"} ${token}`;
-  const credential = () => cloud() ? invitation() : hub.pairing?.token;
+    `weftd${dedicated() ? " --dedicated" : ""} --relay ${bareRelay(hub.pairing?.relay ?? "")} --invite ${token}`;
   const copy = async () => {
     const pairing = hub.pairing;
-    if (!pairing || busy()) return;
+    if (!pairing?.privateKey || busy()) return;
     setBusy(true);
     setProblem("");
-    let secret = pairing.token;
     try {
-      if (cloud()) {
-        const result = await control(pairing.relay, { type: "invite_machine", token: pairing.token });
+        const result = await control(pairing.relay, pairing.privateKey, { type: "invite_machine", token: pairing.token });
         if (result.type !== "invitation") throw new Error();
-        secret = result.code;
+        const secret = result.code;
         setInvitation(secret);
         window.setTimeout(() => {
           if (invitation() === secret) { setInvitation(""); setBare(false); }
         }, 600000);
-      }
       try {
         await navigator.clipboard.writeText(command(secret));
         setCopied(true);
@@ -51,16 +46,16 @@ export function JoinCommand(): JSX.Element {
   };
   return (
     <>
-      {cloud() && <label>
+      <label>
         <input type="checkbox" checked={dedicated()} disabled={busy()}
           onChange={(event) => { setDedicated(event.currentTarget.checked); setCopied(false); }} />
         {t.join.dedicated}
-      </label>}
-      {cloud() && dedicated() && <p class="muted">{t.join.dedicatedHint}</p>}
-      <pre class="command">{command(bare() ? (credential() ?? "") : "••••")}</pre>
+      </label>
+      {dedicated() && <p class="muted">{t.join.dedicatedHint}</p>}
+      <pre class="command">{command(bare() ? invitation() : "••••")}</pre>
       <div class="form-foot">
         <Button disabled={busy()} onClick={copy}>{copied() ? t.join.copied : t.join.copy}</Button>
-        <span class="muted">{problem() || (cloud() ? t.join.invitation : t.join.secret)}</span>
+        <span class="muted">{problem() || t.join.invitation}</span>
       </div>
     </>
   );

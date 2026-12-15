@@ -2,7 +2,8 @@
 //! The hub and the client cache only the opaque ids of new profiles.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use anyhow::{bail, ensure, Context};
@@ -12,22 +13,173 @@ use sha2::{Digest, Sha256};
 use weft_common::new_id;
 use weft_proto::{ProfileAction, Provider, ProviderInfo, Reply};
 
-use crate::session::Config;
+use crate::{archive::FileId, session::Config};
 
 static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const FILE: &str = "profiles.enc";
 const STAGED: &str = "profiles.restore.enc";
 
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Restoration {
+    pub id: String,
+    root: Option<PathBuf>,
+    pub projects: Option<PathBuf>,
+    #[serde(default)]
+    pub stage: PathBuf,
+    stage_id: Option<FileId>,
+    projects_id: Option<FileId>,
+}
+
+impl Restoration {
+    fn begin(dir: &Path, root: Option<&Path>) -> anyhow::Result<Self> {
+        ensure!(
+            !dir.join(STAGED).try_exists()?,
+            "restart to finish restore cleanup"
+        );
+        let id = new_id();
+        let prepare = |parent: &Path| -> anyhow::Result<_> {
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            let temp = builder.prefix(".weft-restore-").tempdir_in(parent)?;
+            File::create_new(temp.path().join(format!(".weft-restore-{id}")))?.sync_all()?;
+            Ok(temp)
+        };
+        let stage = prepare(&dir.canonicalize()?)?;
+        let projects = root
+            .map(|path| prepare(path.parent().context("missing destination parent")?))
+            .transpose()?;
+        let identity = |d: &tempfile::TempDir| FileId::read(&d.path().symlink_metadata()?);
+        let journal = Self {
+            id,
+            root: root.map(Path::to_owned),
+            projects: projects.as_ref().map(|p| p.path().to_owned()),
+            stage: stage.path().to_owned(),
+            stage_id: Some(identity(&stage)?),
+            projects_id: projects.as_ref().map(identity).transpose()?,
+        };
+        crate::sealed::write(dir, STAGED, &journal)?;
+        #[cfg(unix)]
+        File::open(dir)?.sync_all()?;
+        let _ = stage.keep();
+        let _ = projects.map(tempfile::TempDir::keep);
+        Ok(journal)
+    }
+
+    pub fn write_profiles(&self, dir: &Path, data: &Contents) -> anyhow::Result<()> {
+        #[derive(Serialize)]
+        struct Restored<'a> {
+            restoration: &'a str,
+            #[serde(flatten)]
+            data: &'a Contents,
+        }
+        ensure!(
+            !dir.join(FILE).try_exists()?,
+            "restore requires an empty machine"
+        );
+        crate::sealed::write(
+            dir,
+            FILE,
+            &Restored {
+                restoration: &self.id,
+                data,
+            },
+        )
+    }
+
+    fn clean_directory(&self, path: &Path, committed: bool) -> anyhow::Result<()> {
+        // A different directory may have won the no-replace rename.
+        if !path.try_exists()? || path.canonicalize()? != path {
+            return Ok(());
+        }
+        let meta = path.symlink_metadata()?;
+        let expected = if path == self.stage {
+            &self.stage_id
+        } else {
+            &self.projects_id
+        };
+        if !meta.is_dir() || expected.is_some() && *expected != Some(FileId::read(&meta)?) {
+            return Ok(());
+        }
+        let keep = committed && self.root.as_deref() == Some(path);
+        let owner = path.join(format!(".weft-restore-{}", self.id));
+        if !owner.try_exists()? || !owner.symlink_metadata()?.is_file() {
+            // A crash or a read-only parent can interrupt the last two
+            // removals. Only retry rmdir on the same, now empty directory.
+            if !keep && expected.is_some() && fs::read_dir(path)?.next().transpose()?.is_none() {
+                fs::remove_dir(path)?;
+            }
+            return Ok(());
+        }
+        if keep {
+            fs::remove_file(owner)?;
+            return Ok(());
+        }
+        if !committed && path == self.stage {
+            crate::archive::rollback(path)?;
+        }
+        // Keep the marker until the last child is gone, even on retry.
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else if entry.path() != owner {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        fs::remove_file(owner)?;
+        fs::remove_dir(path)?;
+        Ok(())
+    }
+
+    fn finish(&self, dir: &Path, committed: bool) -> anyhow::Result<()> {
+        // Older journals did not record file ownership and their receipts
+        // could already have been evicted. Never infer rollback in that case.
+        ensure!(
+            committed || !self.stage.as_os_str().is_empty(),
+            "cannot verify an older restore; inspect the destination before recovery"
+        );
+        let mut cleanup = Ok(());
+        for path in self.root.iter().chain(&self.projects).chain([&self.stage]) {
+            cleanup = cleanup.and(self.clean_directory(path, committed));
+        }
+        if !committed {
+            #[derive(Deserialize)]
+            struct Owner {
+                restoration: Option<String>,
+            }
+            if crate::sealed::read::<Owner>(dir, FILE)?
+                .and_then(|p| p.restoration)
+                .as_ref()
+                == Some(&self.id)
+            {
+                fs::remove_file(dir.join(FILE))?;
+            }
+        }
+        cleanup?;
+        fs::remove_file(dir.join(STAGED))?;
+        if committed {
+            #[cfg(unix)]
+            File::open(dir)?.sync_all()?;
+            crate::archive::release(dir, &self.id)?;
+        }
+        Ok(())
+    }
+}
+
 type Env = BTreeMap<String, String>;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
     name: String,
     revision: String,
     provider: Provider,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Contents {
     providers: BTreeMap<String, Entry>,
     pub(crate) environments: BTreeMap<String, Env>,
@@ -45,60 +197,92 @@ pub fn destination(provider: &Provider) -> String {
 
 impl Profiles {
     pub fn open(dir: &Path) -> anyhow::Result<Self> {
-        // A crash after writing profiles but before SQLite commits must
-        // not leave an apparently occupied target. A staged marker belongs
-        // only to an initially empty destination.
-        if let Some(restoration) = crate::sealed::read::<String>(dir, STAGED)? {
-            if !crate::archive::committed(dir, &restoration)? && dir.join(FILE).try_exists()? {
-                std::fs::remove_file(dir.join(FILE))?;
-            }
-            std::fs::remove_file(dir.join(STAGED))?;
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Journal {
+            Restore(Restoration),
+            Legacy(String),
+        }
+        if let Some(journal) = crate::sealed::read::<Journal>(dir, STAGED)? {
+            let restoration = match journal {
+                Journal::Restore(restore) => restore,
+                Journal::Legacy(id) => Restoration {
+                    id,
+                    ..Default::default()
+                },
+            };
+            let committed = crate::archive::committed(dir, &restoration.id)?;
+            restoration.finish(dir, committed)?;
         }
         let data: Contents = crate::sealed::read(dir, FILE)?.unwrap_or_default();
         Ok(Self(Arc::new(RwLock::new(Arc::new(data)))))
     }
 
-    pub fn archive(&self, config: &Config) -> Contents {
-        let mut data = self.0.read().unwrap().as_ref().clone();
+    // A local Hub export may later be registered on the same machine
+    // without restoring the archive. Persist the references the index uses.
+    pub fn archive(&self, config: &Config) -> anyhow::Result<Contents> {
+        let _guard = WRITER.blocking_lock();
+        let current = self.0.read().unwrap().clone();
+        let mut data = current.as_ref().clone();
         for bot in config.bots.values() {
             if !bot.env.is_empty() && bot.env_id.is_none() {
                 data.environments.insert(bot.id.clone(), bot.env.clone());
             }
             if !bot.native_auth && bot.provider_id.is_none() {
                 if let Some(provider) = config.provider.as_ref() {
-                    data.providers
+                    let entry = data
+                        .providers
                         .entry(bot.machine_id.clone())
                         .or_insert_with(|| Entry {
                             name: "Imported provider".into(),
                             provider: provider.clone(),
                             revision: new_id(),
                         });
+                    if entry.provider != *provider {
+                        ensure!(
+                            entry.name == "Imported provider",
+                            "check the imported provider before migration"
+                        );
+                        entry.provider = provider.clone();
+                        entry.revision = new_id();
+                    }
                 }
             }
         }
-        data
+        if data != *current {
+            crate::sealed::write(&config.data_dir, FILE, &data)?;
+            *self.0.write().unwrap() = Arc::new(data.clone());
+        }
+        Ok(data)
     }
 
     pub fn restore(
         &self,
         dir: &Path,
-        data: Contents,
-        restoration: &str,
-        commit: impl FnOnce() -> anyhow::Result<()>,
+        history: bool,
+        root: Option<&Path>,
+        unpack: impl FnOnce(&Restoration) -> anyhow::Result<Option<Contents>>,
     ) -> anyhow::Result<()> {
-        let _guard = WRITER.blocking_lock();
+        let _guard = (!history).then(|| WRITER.blocking_lock());
         ensure!(
-            !dir.join(FILE).try_exists()?,
+            history || !dir.join(FILE).try_exists()?,
             "restore requires an empty machine"
         );
-        crate::sealed::write(dir, STAGED, &restoration)?;
-        if let Err(error) = crate::sealed::write(dir, FILE, &data).and_then(|()| commit()) {
-            let _ = std::fs::remove_file(dir.join(FILE));
-            let _ = std::fs::remove_file(dir.join(STAGED));
-            return Err(error);
+        let journal = Restoration::begin(dir, root)?;
+        match unpack(&journal) {
+            Ok(Some(data)) => *self.0.write().unwrap() = Arc::new(data),
+            Ok(None) => (),
+            Err(error) => {
+                let committed = crate::archive::committed(dir, &journal.id)?;
+                journal
+                    .finish(dir, committed)
+                    .context("restore cleanup failed; restart to retry")?;
+                return Err(error);
+            }
         }
-        let _ = std::fs::remove_file(dir.join(STAGED));
-        *self.0.write().unwrap() = Arc::new(data);
+        if let Err(error) = journal.finish(dir, true) {
+            tracing::warn!("restore committed; cleanup failed: {error}");
+        }
         Ok(())
     }
 

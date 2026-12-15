@@ -85,6 +85,7 @@ enum Write {
     Copy {
         source: String,
         target: String,
+        end: u64,
         last: Option<Item>,
         meta: Meta,
         done: oneshot::Sender<Result<(), String>>,
@@ -177,6 +178,7 @@ impl Store {
         &self,
         source: &str,
         target: String,
+        end: u64,
         last: Option<Item>,
         meta: Meta,
         done: oneshot::Sender<Result<(), String>>,
@@ -184,6 +186,7 @@ impl Store {
         let _ = self.writes.send(Write::Copy {
             source: source.to_string(),
             target,
+            end,
             last,
             meta,
             done,
@@ -435,6 +438,7 @@ fn write_loop(conn: Arc<Mutex<Connection>>, queue: mpsc::Receiver<Write>, upload
                     Write::Copy {
                         source,
                         target,
+                        end,
                         last,
                         meta,
                         done,
@@ -443,8 +447,8 @@ fn write_loop(conn: Arc<Mutex<Connection>>, queue: mpsc::Receiver<Write>, upload
                         tx.execute(
                             "INSERT INTO items (session, ord, seq, id, body, point, at, parent)
                              SELECT ?1, ord, seq, id, body, point, at, parent
-                             FROM items WHERE session = ?2",
-                            [&target, &source],
+                             FROM items WHERE session = ?2 AND ord < ?3",
+                            rusqlite::params![&target, &source, end as i64],
                         )?;
                         if let Some(item) = last {
                             put_item(&tx, &target, &item)?;

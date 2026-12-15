@@ -9,13 +9,13 @@ import type { DirEntry, MemoryFile } from "../proto";
 import { fileOf } from "../state/files";
 import { isPinned, pinnedPictures, showPicture, temporaryPins, togglePicture } from "../state/pictures";
 import { content, extensions, extensionVersion, memory, query, readAll, refreshContext } from "../state/sessions";
-import { panel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
+import { panel, narrow, sizePanel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
 import { Delta } from "./Diff";
 import { Extensions } from "./Extensions";
 import { FileIcon, FolderIcon, PathLabel } from "./fileicon";
 import { Select } from "./pick";
-import { BusyDots, Icon, IconButton } from "./ui";
+import { BusyDots, DragLine, Icon, IconButton } from "./ui";
 import { useWorkingCopy } from "./workingCopy";
 
 export function Panel(props: { sessionId: string }): JSX.Element {
@@ -24,6 +24,12 @@ export function Panel(props: { sessionId: string }): JSX.Element {
   const tab = (): PanelTab => panel() ?? PANEL_TABS[0];
   return (
     <aside class="panel">
+      <Show when={!narrow()}>
+        <DragLine class="panel-line-grip" title={t.panel.resize}
+          edge={(line) => line.parentElement!.getBoundingClientRect().left}
+          onMove={(line, position, keep) => sizePanel(line.parentElement!.getBoundingClientRect().right - position, keep)}
+          onReset={() => sizePanel(0, true)} />
+      </Show>
       <header class="panel-head">
         <span class="only-narrow">
           <IconButton icon="back" label={t.chat.back} onClick={() => showPanel(null)} />
@@ -201,8 +207,8 @@ function TreeDir(props: { sessionId: string; path: string; name?: string; depth:
     else kept.delete(props.path);
     if (now && !listing.data()) listing.reload();
   };
-  // Git's own store is not something to browse.
-  const shown = (entries: DirEntry[]) => entries.filter((entry) => !(entry.dir && entry.name === ".git"));
+  // Keep project internals and dependencies out of the default tree.
+  const shown = (entries: DirEntry[]) => entries.filter((entry) => !(entry.dir && [".git", ".weft", "node_modules", ".venv", "__pycache__"].includes(entry.name)));
   const child = (entry: DirEntry) => `${listing.data()?.path ?? props.path}/${entry.name}`;
   const openFile = (entry: DirEntry) => {
     const siblings = isImagePath(entry.name) ? listing.data()?.entries
@@ -419,7 +425,7 @@ function Memory(props: { sessionId: string }): JSX.Element {
   const usage = () => content.views[props.sessionId]?.usage;
   const cached = () => Math.min(100, Math.round(100 * (usage()?.cached ?? 0) / Math.max(1, usage()?.input ?? 0)));
   const mode = () => listing.data()?.mode ?? "unknown";
-  const rulesOnly = () => mode() === "disabled" || mode() === "write_only" || mode() === "read_disabled";
+  const rulesOnly = () => mode() === "unknown" || mode() === "disabled" || mode() === "write_only" || mode() === "read_disabled";
   const sources = createMemo(() => {
     const groups = new Map<MemoryFile["scope"], MemoryFile[]>();
     let count = 0, bytes = 0;

@@ -308,11 +308,12 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 request_id,
                 session_id,
                 previous,
+                recall,
                 text,
                 attachments,
             }) => {
                 let reply = node
-                    .edit_queued(&session_id, &previous, &text, &attachments)
+                    .edit_queued(&session_id, previous, text, attachments, recall)
                     .await;
                 Some(DaemonToClient::Response { request_id, reply })
             }

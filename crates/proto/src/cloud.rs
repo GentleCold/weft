@@ -1,4 +1,4 @@
-//! The optional hosted control connection. Only a control frame uses
+//! The Worker control connection. Only a control frame uses
 //! this endpoint. The session protocol stays inside a Noise tunnel.
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -25,13 +25,16 @@ pub struct DeviceInfo {
 pub enum CloudRequest {
     Enroll {
         code: String,
+        /// SHA-256 of the secret held only on the requesting device.
+        proof: String,
+        relay_hash: String,
         public_key: String,
         role: DeviceRole,
         name: String,
     },
     Verify {
         challenge: String,
-        otp: String,
+        verifier: String,
     },
     Devices {
         token: String,
@@ -61,4 +64,20 @@ pub enum CloudReply {
     Devices { devices: Vec<DeviceInfo> },
     Invitation { code: String },
     Refused { reason: String },
+}
+
+/// The socket owns the challenge. The signed body is the original JSON
+/// string, so implementations do not have to canonicalize JSON.
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HubHandshake {
+    Identify,
+    Nonce {
+        nonce: String,
+    },
+    Signed {
+        signing_key: String,
+        signature: String,
+        body: String,
+    },
 }

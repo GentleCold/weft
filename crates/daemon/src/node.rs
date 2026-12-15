@@ -180,9 +180,15 @@ impl Node {
 
     /// Stores a copy of session `source` under the id `target`; see
     /// `Cmd::Copy`.
-    pub async fn copy(&self, source: &str, target: &str) -> Result<(), String> {
+    pub async fn copy(
+        &self,
+        source: &str,
+        target: &str,
+        through: Option<(u32, u32)>,
+    ) -> Result<(), String> {
         let target = target.to_string();
         self.ask(source, |reply| Cmd::Copy {
+            through,
             target: target.clone(),
             reply,
         })
@@ -279,18 +285,20 @@ impl Node {
     pub async fn edit_queued(
         &self,
         session: &str,
-        previous: &weft_proto::Queued,
-        text: &str,
-        attachments: &[Attachment],
+        previous: weft_proto::Queued,
+        text: String,
+        attachments: Vec<Attachment>,
+        recall: Option<String>,
     ) -> Reply {
-        if let Err(text) = self.uploads.check(attachments).await {
+        if let Err(text) = self.uploads.check(&attachments).await {
             return Reply::Failed { text };
         }
         match self
             .ask(session, |reply| Cmd::EditQueued {
                 previous: previous.clone(),
-                text: text.to_owned(),
-                attachments: attachments.to_vec(),
+                text: text.clone(),
+                attachments: attachments.clone(),
+                recall: recall.clone(),
                 reply,
             })
             .await
@@ -495,27 +503,22 @@ impl Node {
         Err("the session could not be loaded".to_string())
     }
 
-    /// Checks that the hub listed the session. A client learns of a new
-    /// session from the hub at the same moment this daemon does and may ask
-    /// for it first, so an unknown session gets a moment to arrive.
+    /// A client can hear of a creation or restore before the daemon does.
+    /// A recycled session remains listed until the new config makes it available.
     async fn known(&self, id: &str) -> Result<(), String> {
         let mut config = self.config.subscribe();
-        let listed = config.wait_for(|config| config.sessions.contains_key(id));
+        let listed = config.wait_for(|config| config.available_session(id).is_some());
         let found = matches!(
             tokio::time::timeout(NEW_SESSION_WAIT, listed).await,
             Ok(Ok(_))
         );
-        (found && self.available(id))
+        found
             .then_some(())
             .ok_or_else(|| "unknown session".to_string())
     }
 
     fn available(&self, id: &str) -> bool {
-        self.config
-            .borrow()
-            .sessions
-            .get(id)
-            .is_some_and(|spec| !spec.recycled)
+        self.config.borrow().available_session(id).is_some()
     }
 
     fn task(&self, id: &str) -> mpsc::UnboundedSender<Cmd> {

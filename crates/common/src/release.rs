@@ -23,9 +23,6 @@ use crate::{http_client, VERSION};
 /// The repository's page; its releases hang below it.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
-/// The programs a server archive holds.
-const PROGRAMS: [&str; 2] = ["weft-hub", "weftd"];
-
 /// The part of a server archive's name that says which machines it is for;
 /// none for a machine no release is built for.
 const TARGET: Option<&str> = if cfg!(all(
@@ -121,13 +118,11 @@ async fn install(requested: Option<&str>) -> anyhow::Result<()> {
     let running = std::env::current_exe()?;
     let dir = running.parent().context("this program has no directory")?;
     let suffix = std::env::consts::EXE_SUFFIX;
-    let files: Vec<String> = PROGRAMS
-        .iter()
-        .map(|program| format!("{program}{suffix}"))
-        .filter(|file| {
-            dir.join(file).is_file() && (requested.is_none() || running == dir.join(file))
-        })
-        .collect();
+    let file = format!("weftd{suffix}");
+    anyhow::ensure!(
+        running == dir.join(&file),
+        "run the updater from the original daemon installation"
+    );
 
     let name = format!("weft-server-v{latest}-{target}");
     let ending = if cfg!(windows) { "zip" } else { "tar.gz" };
@@ -149,10 +144,6 @@ async fn install(requested: Option<&str>) -> anyhow::Result<()> {
         .error_for_status()?
         .text()
         .await?;
-    anyhow::ensure!(
-        !files.is_empty(),
-        "run the updater from the original server installation"
-    );
     let dir = dir.to_path_buf();
     let restart = requested.is_some();
     let guard = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -168,15 +159,12 @@ async fn install(requested: Option<&str>) -> anyhow::Result<()> {
         let guard = ACTIVITY
             .try_write()
             .context("finish running turns and close terminals before updating")?;
-        for file in &files {
-            let program = unpack(&archive, &format!("{name}/{file}"))
-                .with_context(|| format!("cannot read {file} from the release"))?;
-            replace(&dir.join(file), &program, &latest)?;
-        }
+        let program = unpack(&archive, &format!("{name}/{file}"))
+            .with_context(|| format!("cannot read {file} from the release"))?;
+        replace(&dir.join(file), &program, &latest)?;
         if !restart {
             println!(
-                "Updated {} in {} to Weft {latest}. Restart the running services.",
-                files.join(" and "),
+                "Updated weftd in {} to Weft {latest}. Restart the daemon.",
                 dir.display()
             );
         }

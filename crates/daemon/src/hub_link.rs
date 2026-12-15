@@ -102,7 +102,11 @@ async fn connection(
     let hello = DaemonToHub::Hello {
         dedicated: identity.dedicated,
         room: cloud.then(|| identity.meeting.room.clone()),
-        protocol: PROTOCOL_VERSION,
+        protocol: if cloud {
+            PROTOCOL_VERSION
+        } else {
+            weft_proto::EXPORT_HUB_PROTOCOL
+        },
         token: identity.token.clone(),
         machine_id: identity.machine_id.clone(),
         name: identity.name.clone(),
@@ -113,8 +117,13 @@ async fn connection(
         persistent: true,
         ensure_directory: true,
         project_history: true,
+        fork_at: true,
     };
-    wire.send(&frame(&hello)?).await?;
+    let body = frame(&hello)?;
+    match &mut wire {
+        Wire::Cloud(socket) => identity.access.identify(socket, body).await?,
+        Wire::Local(tunnel) => tunnel.send(&body).await?,
+    }
 
     // Status goes out only after the first configuration: the hub ignores
     // reports for sessions it has not assigned to this machine.
@@ -192,11 +201,11 @@ async fn connection(
                             let _ = answer.send(DaemonToHub::WorktreeMade { request_id, cwd, error });
                         });
                     }
-                    Ok(HubToDaemon::CopySession { request_id, source, target }) => {
+                    Ok(HubToDaemon::CopySession { request_id, source, target, through }) => {
                         // The copy waits for the disk; the link keeps serving.
                         let (node, answer) = (node.clone(), answer.clone());
                         tokio::spawn(async move {
-                            let error = node.copy(&source, &target).await.err();
+                            let error = node.copy(&source, &target, through).await.err();
                             let _ = answer.send(DaemonToHub::SessionCopied { request_id, error });
                         });
                     }
@@ -227,10 +236,10 @@ async fn connection(
                 wire.send(&text).await?;
             }
             Some(report) = status.recv() => {
+                let latest = last.entry(report.id.clone()).insert_entry(report);
                 if synced {
-                    wire.send(&status_frame(&report, cloud)?).await?;
+                    wire.send(&status_frame(latest.get(), cloud)?).await?;
                 }
-                last.insert(report.id.clone(), report);
             }
             _ = ping.tick() => {
                 if heard.elapsed() > SILENCE_LIMIT {
