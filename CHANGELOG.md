@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.7 - 2026-12-15
+
+### Features
+
+- **workbench**: Move projects and agent history across devices with a personal cloud Hub
+
 ## 0.1.6 - 2026-12-14
 
 ### Features
