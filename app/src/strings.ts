@@ -151,6 +151,7 @@ export const t = {
     start: "开始工作",
     waiting: "正在同步会话…",
     syncing: "正在同步消息…",
+    syncShort: "同步中",
     retrySync: "重新同步",
     sending: "发送中",
     loading: "加载中…",
