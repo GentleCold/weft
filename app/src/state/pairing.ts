@@ -1,9 +1,10 @@
 // The hub this device is paired with, kept in local storage.
 
+import { clearEnrollment, control } from "../lib/cloud";
 import { open, seal } from "../lib/credentials";
 
 export interface Pairing {
-  /** The relay the hub and its machines listen in: `wss://host`. */
+  /** The Worker address, including the Hub path for signed cloud profiles. */
   relay: string;
   token: string;
   privateKey?: string;
@@ -64,10 +65,31 @@ export async function loadPairing(): Promise<Pairing | null> {
   return { relay: current.relay, token: credentials.token, privateKey: credentials.privateKey };
 }
 
-export async function pair(pairing: Pairing): Promise<void> {
+export const previousRelay = saved[1]?.relay;
+export function previousPairing() {
+  if (!previousRelay) return;
+  localStorage.setItem(KEY, JSON.stringify([...saved.slice(1), saved[0]]));
+  location.reload();
+}
+
+export async function pair(pairing: Pairing, attempt?: string): Promise<void> {
   const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
   const current = await protect({ relay: pairing.relay, id }, pairing);
-  persist(current);
+  // Rejection (including a version mismatch) never destroys a potentially
+  // irreplaceable trusted key. A previous profile remains available on leave.
+  localStorage.setItem(KEY, JSON.stringify([current, ...saved]));
+  if (attempt) clearEnrollment(attempt);
+  location.reload();
+}
+
+export async function upgradePath(pairing: Pairing, prefix: string): Promise<void> {
+  const current = saved[0];
+  if (!current || !pairing.privateKey || current.relay !== pairing.relay ||
+    new URL(current.relay).pathname !== "/" || !/^[a-f0-9]{32}$/.test(prefix)) throw new Error("invalid path");
+  const relay = new URL(current.relay).origin + "/" + prefix;
+  const reply = await control(relay, pairing.privateKey, { type: "resume_device", token: pairing.token });
+  if (reply.type !== "registered" || reply.role !== "client") throw new Error("device not found");
+  persist(await protect({ ...current, relay }, pairing));
   location.reload();
 }
 

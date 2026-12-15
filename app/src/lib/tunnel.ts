@@ -46,7 +46,7 @@ export function roomOf(token: string): string {
 /** A relay as it is shown and typed: without `wss://`, which is what every
  *  relay but one on a developer's machine starts with. */
 export function bareRelay(url: string): string {
-  return url.replace(/^wss:\/\//, "");
+  return url.replace(/\/[a-f0-9]{32}$/, "").replace(/^wss:\/\//, "");
 }
 
 /** The other end is there and does not take this secret. */

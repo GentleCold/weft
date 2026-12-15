@@ -30,7 +30,7 @@ not sandbox external tools.
 Cloud migration must keep the existing relay paths available. The control
 plane and relay have different roles. The Cloudflare deployment uses a
 Durable Object for encrypted metadata, independent device authorization and
-email verification. Session content, CLI settings, and provider keys belong
+trusted-device approval. Session content, CLI settings, and provider keys belong
 on the machines. Clients connect to the machines directly through encrypted
 tunnels. A legacy token must never become a cloud device credential.
 
@@ -58,19 +58,29 @@ manage all machines and make encrypted backups. Protect client access.
 ### Cloud hub deployment
 
 A personal Worker can serve the relay and a separate Hub Durable Object
-at `/weft/v1`. Control messages use TLS. The Worker is trusted to manage
+at `/<prefix>/weft/v1`. Control messages use TLS. The Worker is trusted to manage
 access and address machines. It sees the index while processing a request.
 Persistent records use AES-256-GCM with a deployment secret and fresh
 nonces. Protect the Worker account, secret bindings and deployment access.
 No session items, bot environment values or model API keys belong in this
 index. Machine and client roles have independent credentials. Invitations
-expire in ten minutes and work once. On `/weft/approve` the Worker verifies the Access JWT
-signature, issuer, audience, expiry and exact owner email. Each relay
-upgrade requires a device with a live control connection. A daemon may
-listen and accept only in its own room. It can dial another machine
-only through an assigned, non-isolated provider route. The five-minute request binds a public key
-and a hash of a random device secret. Only the requesting device can
-redeem an approval. The browser link contains the request ID alone. Revocation clears invitations.
+expire in ten minutes and work once.
+
+The first client claims the only approval role with a 256-bit deployment
+invitation. Other clients can issue invitations. Only the trusted client
+can approve or deny requests, revoke other devices, change isolation or
+offer the role to another client. Handoff requires signed acceptance by
+that client. Transferring trust or revoking a device invalidates pending
+invitations. Transfer before uninstalling. Losing the only approval key
+means losing device administration on that Hub. Backup recovery keys do
+not grant device privileges.
+
+The six digits help compare screens. The signed decision binds the entire
+request digest, including the Hub prefix, device keys, role, expiry and
+trust generation. A relay upgrade requires a live, authenticated control
+connection and the right room and route. A custom domain has one WAF
+block rule scoped to the exact host. The random URL prefix filters scans.
+URLs may be logged, so the prefix grants no access by itself.
 
 Every control connection, including short device-management operations,
 starts with a 256-bit random challenge. The device signs the challenge and
@@ -96,8 +106,7 @@ untrusted code.
 ### Devices and network
 
 The relay sees network addresses, room identifiers, timing and traffic
-volume. Requests to public endpoints consume Cloudflare quota. Access
-protects browser approvals. Device credentials and encrypted tunnels
+volume. Requests to public endpoints consume Cloudflare quota. Device credentials and encrypted tunnels
 authenticate native connections. Clients protect pairing credentials with
 a non-extractable key. Session caches rely on OS storage protection.
 Keep old daemon.json files private during export and retire old credentials

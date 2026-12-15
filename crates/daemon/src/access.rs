@@ -209,8 +209,57 @@ async fn exchange(
     .await?
 }
 
-/// The browser sees only the public request ID, never the device secret.
+/// An upgrade changes only the path. Do not send a saved token to an
+/// operator-supplied hostname or replace an identity before verification.
+pub async fn resume_device(saved: &mut Saved, prefix: &str) -> anyhow::Result<()> {
+    let uri: axum::http::Uri = saved.relay.parse()?;
+    ensure!(
+        uri.path() == "/" && prefix.len() == 32 && prefix.bytes().all(|c| c.is_ascii_hexdigit()),
+        "expected a legacy cloud address and its 32-digit path"
+    );
+    let address = format!(
+        "{}/{}",
+        saved.relay.trim_end_matches('/'),
+        prefix.to_ascii_lowercase()
+    );
+    let request = CloudRequest::ResumeDevice {
+        token: saved.token.clone(),
+    };
+    let private = saved
+        .private
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no device key"))?;
+    match exchange(&address, private, request).await? {
+        CloudReply::Registered {
+            id,
+            role: DeviceRole::Machine,
+        } if id == saved.machine_id => {
+            saved.relay = address;
+            Ok(())
+        }
+        CloudReply::Rejected { reason } if reason == "pair the trusted device first" => {
+            bail!("pair the trusted device before upgrading this machine")
+        }
+        _ => bail!("could not verify this machine on the upgraded Hub"),
+    }
+}
+
+/// Only the enrolling machine knows the verifier.
 pub async fn enroll(worker: &str, name: &str, code: String) -> anyhow::Result<Saved> {
+    let rest = code
+        .strip_prefix("W2-")
+        .ok_or_else(|| anyhow::anyhow!("expected a machine invitation"))?;
+    let (prefix, ticket) = rest
+        .split_once('-')
+        .ok_or_else(|| anyhow::anyhow!("invalid invitation"))?;
+    ensure!(
+        [prefix, ticket]
+            .iter()
+            .all(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+        "invalid machine invitation"
+    );
+    let address = format!("{worker}/{prefix}");
+    let worker = address.as_str();
     let mut private = [0u8; 32];
     getrandom::fill(&mut private).map_err(|_| anyhow::anyhow!("no device key"))?;
     let public_key = hex(&MontgomeryPoint::mul_base_clamped(private).to_bytes());
@@ -221,21 +270,27 @@ pub async fn enroll(worker: &str, name: &str, code: String) -> anyhow::Result<Sa
         proof: hex(&Sha256::digest(verifier.as_bytes())),
         relay_hash: hex(&Sha256::digest(relay::access_key(&hex(&private)))),
         code,
-        name: name.into(),
+        name: format!(
+            "{} ({} {})",
+            name.chars().take(58).collect::<String>(),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
         role: DeviceRole::Machine,
         public_key,
     };
     let challenge = match exchange(worker, &private, request).await? {
         CloudReply::Challenge { challenge }
-            if challenge.len() == 32 && challenge.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            if challenge.len() == 64 && challenge.bytes().all(|b| b.is_ascii_hexdigit()) =>
         {
             challenge
         }
         CloudReply::Rejected { reason } => bail!("device invitation refused: {reason}"),
         _ => bail!("invalid reply; check the Worker version"),
     };
-    let site = worker.replacen("ws", "http", 1);
-    eprintln!("Open {site}/weft/approve#{challenge} and check request ID {challenge}.");
+    let digits = u32::from_str_radix(&challenge[..8], 16)? % 1_000_000;
+    eprintln!("Open Weft on the trusted device. Check {:03} {:03} before approving this machine within five minutes.",
+        digits / 1000, digits % 1000);
     let mut until = tokio::time::Instant::now() + Duration::from_secs(300);
     let mut lost = None;
     let (token, id) = loop {

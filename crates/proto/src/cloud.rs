@@ -18,6 +18,17 @@ pub struct DeviceInfo {
     #[ts(type = "number")]
     pub added: u64,
     pub current: bool,
+    pub trusted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DeviceApproval {
+    pub challenge: String,
+    pub name: String,
+    pub role: DeviceRole,
+    pub transfer: bool,
+    #[ts(type = "number")]
+    pub expires: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -36,6 +47,9 @@ pub enum CloudRequest {
         challenge: String,
         verifier: String,
     },
+    ResumeDevice {
+        token: String,
+    },
     Devices {
         token: String,
     },
@@ -44,6 +58,15 @@ pub enum CloudRequest {
     },
     Leave {
         token: String,
+    },
+    Decide {
+        token: String,
+        challenge: String,
+        allow: bool,
+    },
+    TransferTrust {
+        token: String,
+        id: String,
     },
     Revoke {
         token: String,
@@ -61,6 +84,7 @@ pub enum CloudRequest {
 pub enum CloudReply {
     Challenge { challenge: String },
     Enrolled { token: String, id: String },
+    Registered { id: String, role: DeviceRole },
     Devices { devices: Vec<DeviceInfo> },
     Invitation { code: String },
     Rejected { reason: String },

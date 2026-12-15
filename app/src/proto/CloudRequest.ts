@@ -5,4 +5,4 @@ export type CloudRequest = { "type": "enroll", code: string,
 /**
  * SHA-256 of the secret held only on the requesting device.
  */
-proof: string, relay_hash: string, public_key: string, role: DeviceRole, name: string, } | { "type": "verify", challenge: string, verifier: string, } | { "type": "devices", token: string, } | { "type": "invite_machine", token: string, } | { "type": "leave", token: string, } | { "type": "revoke", token: string, id: string, } | { "type": "isolate", token: string, id: string, isolated: boolean, };
+proof: string, relay_hash: string, public_key: string, role: DeviceRole, name: string, } | { "type": "verify", challenge: string, verifier: string, } | { "type": "resume_device", token: string, } | { "type": "devices", token: string, } | { "type": "invite_machine", token: string, } | { "type": "leave", token: string, } | { "type": "decide", token: string, challenge: string, allow: boolean, } | { "type": "transfer_trust", token: string, id: string, } | { "type": "revoke", token: string, id: string, } | { "type": "isolate", token: string, id: string, isolated: boolean, };

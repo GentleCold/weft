@@ -79,7 +79,7 @@ Update the docs first if one of these has to change.
    never reads content or holds a session key. The Hub authorizes each
    socket upgrade against the live device and its permitted route.
 4. **Keep control and session traffic separate.** The personal Worker
-   uses TLS for the cloud Hub at `/weft/v1`. Daemons
+   uses TLS for the cloud Hub at `/<prefix>/weft/v1`. Daemons
    listen on `127.0.0.1` only. Session connections use the relay. The tunnel's
    format lives in `crates/common/src/relay.rs` and `app/src/lib/tunnel.ts` /
    `noise.ts`, the route check in `relay/src/cloud.ts`: change them together.
@@ -90,9 +90,11 @@ Update the docs first if one of these has to change.
    in `relay.rs`).
 6. **A pairing code works once**, within ten minutes, and never carries the
    listen key (`relay/src/access.ts` writes it, `app/src/lib/pairing.ts`
-   reads it). One Worker owns the index. Cloudflare Access protects only the
-   approval page. Verify the Access JWT against the configured issuer,
-   audience and exact owner email. Bind the approved device's Noise key,
+   reads it). One Worker owns the index. The first client is the sole
+   approver. Only that device can sign enrollment decisions, revoke a
+   peer or initiate a handoff. The target must sign acceptance. No timer
+   permits takeover. A stable random path prefix fences a custom host at
+   the edge. It never authenticates a caller. Bind the approved device's Noise key,
    Ed25519 key and relay credential hash at enrollment. Every new control
    socket requires a fresh, single-use signature over the nonce and exact
    request. A token alone never grants access or changes a device key. Secrets, raw sessions and generated

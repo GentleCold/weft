@@ -6,27 +6,39 @@ import { setGlobalProxyFromEnv } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import qr from "qrcode-generator";
+import { prepareFence, routes } from "./fence.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const version = readFileSync(join(root, "../Cargo.toml"), "utf8").match(/^version = "([0-9.]+)"/m)?.[1];
-const [operation, name, ...extra] = process.argv.slice(2);
+const { positionals: [operation, name, ...extra], values } = parseArgs({
+  allowPositionals: true, options: {
+    domain: { type: "string" }, alongside: { type: "string" }, "move-from-dev": { type: "boolean" }, finish: { type: "boolean" },
+  },
+});
 const dry = operation === "check";
 const initial = operation === "init" || dry;
 const renew = initial || operation === "invite";
-const email = process.env.WEFT_APPROVER?.trim().toLowerCase();
+
 const env = { ...process.env, NO_COLOR: "1", WEFT_WORKER: name, WEFT_VERSION: version };
-delete env.WEFT_APPROVER;
+
+const deployment = randomBytes(16).toString("hex");
+env.WEFT_DEPLOYMENT = deployment;
 const auth = ["--profile", env.WEFT_CF_PROFILE || "weft"];
 
 function cf(args, vars) {
   const result = spawnSync(process.execPath, [join(root, "node_modules/cf/bin/cf"), ...args, ...(dry ? [] : auth)], {
-    cwd: root, env: { ...env, ...vars }, encoding: "utf8", maxBuffer: 16 << 20, stdio: vars ? "inherit" : "pipe",
+    cwd: root, env: { ...env, ...vars }, encoding: "utf8", maxBuffer: 16 << 20,
+    timeout: vars ? 180000 : 30000, killSignal: "SIGKILL",
   });
   if (result.status !== 0) {
-    const code = result.stderr?.match(/(?:code|status)\D{0,5}(\d+)/i)?.[1];
+    const code = result.stderr?.match(/(?:code|status|\[)\D{0,5}(\d+)/i)?.[1];
+    if (result.error?.code === "ETIMEDOUT") throw new Error("Cloudflare timed out. Verify the active deployment before retrying.");
     throw new Error(`cf ${args.slice(0, 3).join(" ")} failed${code ? " (" + code + ")" : ""}. Check the profile and account permissions.`);
   }
   if (!vars) return JSON.parse(result.stdout);
+  if (dry) console.log("Worker build and configuration check passed.");
 }
 
 function list(...args) {
@@ -50,8 +62,29 @@ const host = (worker) => {
   return url.hostname;
 };
 
+// Prevent two installers in this checkout from initializing the same
+// Worker with different encryption keys. Re-check the account just before
+// upload as well. A failed setup must never rotate an existing HUB_KEY.
+let lock;
+function exclusive(account) {
+  const dir = join(root, ".cloudflare");
+  mkdirSync(dir, { mode: 0o700, recursive: true });
+  const id = createHash("sha256").update(account + "/" + name).digest("hex").slice(0, 16);
+  const path = join(dir, id + ".lock");
+  try { writeFileSync(path, String(process.pid), { flag: "wx", mode: 0o600 }); }
+  catch { throw new Error("Check for another deployment before removing .cloudflare/" + id + ".lock."); }
+  lock = path;
+}
+
+let temporary;
+process.on("exit", () => {
+  if (temporary) rmSync(temporary, { recursive: true, force: true });
+  if (lock) rmSync(lock, { force: true });
+});
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, () => process.exit(1));
+
 function deploy(bindings) {
-  const dir = mkdtempSync(join(tmpdir(), "weft-deploy-"));
+  const dir = temporary = mkdtempSync(join(tmpdir(), "weft-deploy-"));
   try {
     const args = ["deploy"];
     if (dry) args.push("--dry-run");
@@ -63,123 +96,176 @@ function deploy(bindings) {
     cf(args, {});
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    temporary = undefined;
   }
 }
 
-function access(domain) {
-  const path = domain + "/weft/approve";
-  const team = cf(["zero-trust", "organization", "get"]).auth_domain;
-  if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(team)) throw new Error("Check the Zero Trust team domain.");
-  const otp = cf(["zero-trust", "identity-providers", "list"]).find((provider) => provider.type === "onetimepin");
-  if (!otp) throw new Error("Enable One-time PIN in Cloudflare Zero Trust first.");
-  const command = ["zero-trust", "access", "applications"];
-  const find = () => list(...command, "list").filter((app) =>
-    app.domain === path || app.destinations?.some((d) => d.uri === path));
-  let apps = find();
-  if (email && !apps.length) {
-    const body = {
-      type: "self_hosted", name: name + " device approval", session_duration: "15m", app_launcher_visible: false,
-      allowed_idps: [otp.id], domain: path,
-      policies: [{ name: "Verify owner email", decision: "allow", precedence: 1, include: [{ email: { email } }] }],
-    };
-    cf([...command, "create", "--body", JSON.stringify(body)]);
-    apps = find();
+function active(worker) {
+  const current = cf(["workers", "deployments", "list", "--worker", worker]).deployments[0];
+  if (current?.versions?.length !== 1 || current.versions[0].percentage !== 100) {
+    throw new Error("Expected a single active Worker version.");
   }
-  const app = apps[0];
-  const rule = app?.policies?.[0];
-  const allowed = rule?.include?.[0]?.email?.email?.toLowerCase();
-  if (apps.length !== 1 || !app.aud || app.destinations?.length !== 1 ||
-      app.destinations[0].type !== "public" || app.destinations[0].uri !== path || app.allowed_idps?.length !== 1 ||
-      app.allowed_idps[0] !== otp.id || app.policies?.length !== 1 || rule.decision !== "allow" ||
-      rule.include?.length !== 1 || rule.exclude?.length || rule.require?.length || !allowed || (email && allowed !== email)) {
-    throw new Error("Check Access on /weft/approve. Allow one exact email and One-time PIN only.");
-  }
-  return {
-    ACCESS_AUD: app.aud, ACCESS_ISSUER: "https://" + team,
-    ...(email ? { WEFT_APPROVER_EMAIL: email } : {}),
+  const id = current.versions[0].version_id;
+  return cf(["workers", "versions", "get", id, "--worker", worker]).env;
+}
+
+async function verify(domain, prefix, fenced) {
+  const probe = async (path, status) => {
+    try {
+      const res = await fetch("https://" + domain + path, { redirect: "manual", signal: AbortSignal.timeout(6000) });
+      await res.body?.cancel();
+      return res.status === status && (status !== 426 || res.headers.get("X-Weft-Deployment") === deployment);
+    } catch { return false; }
   };
-}
-
-async function verify(domain, issuer) {
-  setGlobalProxyFromEnv();
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const status = await Promise.all(["/weft/approve", "/weft/v1"].map(async (path) => {
-      try {
-        const res = await fetch("https://" + domain + path, { redirect: "manual", signal: AbortSignal.timeout(5000) });
-        await res.body?.cancel();
-        if (path === "/weft/v1") return res.status === 426;
-        return res.status === 302 && new URL(res.headers.get("Location")).origin === issuer;
-      } catch { return false; }
-    }));
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const status = await Promise.all([probe("/" + prefix + "/weft/v1", 426), probe("/weft/v1", fenced ? 403 : 404)]);
     if (status.every(Boolean)) return;
     await new Promise((resolve) => setTimeout(resolve, 2500));
   }
-  throw new Error("Check Access on /weft/approve and public WebSocket reachability. Retry with invite after setup.");
+  throw new Error("Check the domain certificate, Worker and WAF. Retry with invite if the first code expired.");
+}
+
+// Keep the path before the first remote write. A failed init can then
+// reuse a fence even if Worker creation never reached the account.
+function remember(account, domain, prefix, allocated) {
+  const key = createHash("sha256").update(account + "/" + domain).digest("hex").slice(0, 16);
+  const dir = join(root, ".cloudflare", key);
+  mkdirSync(dir, { mode: 0o700, recursive: true });
+  const path = join(dir, name + ".path");
+  try { writeFileSync(path, prefix + "\n", { mode: 0o600, flag: "wx" }); }
+  catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const saved = readFileSync(path, "utf8").trim();
+    if (!/^[a-f0-9]{32}$/.test(saved) || (allocated && saved !== prefix)) {
+      throw new Error("Review the saved path in .cloudflare/" + key + " before continuing.");
+    }
+    prefix = saved;
+  }
+  return { dir, prefix, relative: ".cloudflare/" + key + "/" };
+}
+
+function invitation(code, { dir, relative }, expires) {
+  if (expires * 1000 - Date.now() < 30000) throw new Error("Not enough time left to pair. Renew the invitation.");
+  const file = name + "-" + Date.now();
+  const image = qr(0, "M");
+  image.addData(code);
+  image.make();
+  const options = { mode: 0o600, flag: "wx" };
+  writeFileSync(join(dir, file + ".invite"), code + "\n", options);
+  writeFileSync(join(dir, file + ".svg"), image.createSvgTag({ cellSize: 6, margin: 24 }), options);
+  console.log("First client only. Use " + relative + file + ".invite or its QR code (.svg) before",
+    new Date(expires * 1000).toISOString());
 }
 
 async function run() {
-  if (!version || !/^[a-z][a-z0-9-]{1,53}[a-z0-9]$/.test(name ?? "") ||
-      extra.length || !["init", "update", "invite", "check"].includes(operation)) {
-    throw new Error("npm run hub -- <init|check|update|invite> <worker-name>");
+  const valid = (value) => /^[a-z][a-z0-9-]{1,53}[a-z0-9]$/.test(value ?? "");
+  if (!version || !valid(name) || extra.length || !["init", "update", "invite", "check"].includes(operation) ||
+      (values.alongside !== undefined && !valid(values.alongside))) {
+    throw new Error("npm run hub -- <init|check|update|invite> <worker-name> [--domain <hostname>] [--alongside <old-worker> | --finish] [--move-from-dev]");
   }
-  let domain;
+  let domain = values.domain?.trim().toLowerCase() ?? "";
+  let prefix = randomBytes(16).toString("hex");
   const bindings = {};
+  let fence;
+  let local;
+  let allocated = false;
+  if (values.domain !== undefined && (domain.length > 253 || !domain.includes(".") ||
+      domain.split(".").some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)))) {
+    throw new Error("Enter a DNS hostname without scheme, port or path.");
+  }
+  if (values.finish && (operation !== "update" || values.alongside || !domain)) {
+    throw new Error("Finalize with update --domain <hostname> --finish after transferring domain ownership.");
+  }
   if (!dry) {
-    if ((initial || email) && !/^[^@\s*]+@[^@\s*]+\.[^@\s*]+$/.test(email || "")) {
-      throw new Error("Set WEFT_APPROVER to your exact email address.");
-    }
+    setGlobalProxyFromEnv();
     const accounts = list("accounts", "list");
     const account = env.CLOUDFLARE_ACCOUNT_ID || (accounts.length === 1 && accounts[0].id);
     if (!accounts.some((one) => one.id === account)) throw new Error("Choose the account with CLOUDFLARE_ACCOUNT_ID.");
     env.CLOUDFLARE_ACCOUNT_ID = account;
+    exclusive(account);
     const existing = workers();
     const current = existing.find((w) => w.name === name);
-    const keys = current ? secrets(name) : [];
-    if (keys.includes("HUB_KEY") && !keys.includes("BOOTSTRAP_HASH") && (operation !== "invite" || !email)) {
-      throw new Error(`Setup incomplete. Resume with WEFT_APPROVER=owner@example.com npm run hub -- invite ${name}`);
+    if (initial && current) throw new Error("Worker name taken. For an interrupted Weft setup use invite with the same domain and staging options.");
+    if (values["move-from-dev"] && (!domain || !current || operation !== "invite")) {
+      throw new Error("Use --move-from-dev only with invite and a custom domain for an unpaired Hub.");
     }
-    if (initial && current) throw new Error("Worker name already taken. Use update for an existing Weft Hub.");
-    if (!initial) {
-      if (!email && !keys.includes("WEFT_APPROVER_EMAIL")) {
-        throw new Error("Set WEFT_APPROVER to the owner email when enabling Access.");
-      }
-      if (!keys.includes("HUB_KEY") || (!renew && !keys.includes("BOOTSTRAP_HASH"))) {
-        throw new Error("No configured Hub at that name.");
-      }
-    }
-    // A new account without a workers.dev URL needs a first deployment
-    // to discover its hostname. Without Access bindings pairing stays shut.
-    const sibling = existing.find((w) => w.subdomain?.enabled);
     if (initial) bindings.HUB_KEY = randomBytes(32).toString("hex");
-    if (!current && !sibling) {
-      deploy(bindings);
-      domain = host(workers().find((w) => w.name === name));
-    } else {
-      domain = current ? host(current) : name + host(sibling).slice(sibling.name.length);
+    else {
+      if (!current) throw new Error("No Worker at that name.");
+      const saved = active(name);
+      if (saved.HUB_KEY?.type !== "secret_text" || !saved.HUB || !saved.ROOMS) {
+        throw new Error("Incomplete or unrelated Worker. Verify the original HUB_KEY and Durable Object bindings.");
+      }
+      if (saved.HUB_PREFIX) {
+        allocated = true;
+        prefix = saved.HUB_PREFIX.text;
+        if (!/^[a-f0-9]{32}$/.test(prefix)) throw new Error("Invalid Hub prefix. Check the Worker configuration.");
+      } else if (!renew) throw new Error("Use invite for the first deployment with a URL prefix.");
+      const attached = current.references?.domains ?? [];
+      const original = saved.WEFT_DOMAIN?.text ?? "";
+      if (attached.length > 1 || (attached.length && original && attached[0].hostname !== original)) {
+        throw new Error("Review the Worker's existing domains before migrating.");
+      }
+      const known = original || attached[0]?.hostname;
+      const moved = values["move-from-dev"] && current.subdomain?.enabled && !known && !saved.HUB_PREFIX;
+      if (values["move-from-dev"] && !moved) throw new Error("Expected an unprefixed workers.dev deployment.");
+      if ((known && domain && known !== domain) || (!known && !moved && (domain || !current.subdomain?.enabled))) {
+        throw new Error("Changing the Hub hostname requires an explicit migration.");
+      }
+      domain ||= known || "";
     }
-    Object.assign(bindings, access(domain));
+    if (values["move-from-dev"]) console.warn("Moving a workers.dev endpoint disconnects any paired devices.");
+    local = remember(account, domain, prefix, allocated);
+    prefix = local.prefix;
+    if (domain) {
+      fence = await prepareFence({ cf, list, account, domain, prefix, name, workers: existing,
+        alongside: values.alongside, finish: values.finish, migrating: !!current && !allocated && !values["move-from-dev"],
+        readRoutes: (zone) => routes(zone, auth[1]) });
+    } else if (values.alongside) throw new Error("A staged migration requires --domain.");
   }
-  const code = "W1-" + randomBytes(16).toString("hex");
+  env.WEFT_PREFIX = prefix;
+  env.WEFT_DOMAIN = domain;
+  env.WEFT_ALONGSIDE = values.alongside ? "1" : "";
+  fence?.before();
+  if (initial && !dry && workers().some((worker) => worker.name === name)) {
+    throw new Error("The Worker was just created elsewhere. Do not overwrite its key.");
+  }
+  const code = "W2-" + prefix + "-" + randomBytes(32).toString("hex");
   if (renew) {
     bindings.BOOTSTRAP_HASH = createHash("sha256").update(code).digest("hex");
     bindings.BOOTSTRAP_EXPIRES = String(Math.floor(Date.now() / 1000) + 600);
   }
   deploy(bindings);
   if (dry) return;
-  const deployed = new Set(secrets(name));
-  if (host(workers().find((w) => w.name === name)) !== domain ||
-      !["HUB_KEY", "BOOTSTRAP_HASH", "BOOTSTRAP_EXPIRES", "ACCESS_AUD", "ACCESS_ISSUER", "WEFT_APPROVER_EMAIL"]
-        .every((key) => deployed.has(key))) throw new Error("Check Worker domain and secret bindings.");
-  await verify(domain, bindings.ACCESS_ISSUER);
-  console.log("Worker domain:", domain);
-  if (renew) {
-    const dir = join(root, ".cloudflare");
-    mkdirSync(dir, { mode: 0o700, recursive: true });
-    const file = name + "-" + Date.now() + ".invite";
-    writeFileSync(join(dir, file), code + "\n", { mode: 0o600, flag: "wx" });
-    console.log("First device only. Enter the Worker domain and use the private code in .cloudflare/" + file);
+  const all = workers();
+  const installed = all.find((w) => w.name === name);
+  const keys = secrets(name);
+  const live = active(name);
+  if (!["HUB_KEY", "BOOTSTRAP_HASH", "BOOTSTRAP_EXPIRES"].every((key) => keys.includes(key)) ||
+      live.HUB_PREFIX?.text !== prefix || live.WEFT_DEPLOYMENT?.text !== deployment ||
+      (live.WEFT_DOMAIN?.text ?? "") !== domain || !live.ROOMS || !live.HUB) {
+    throw new Error("Check the active Worker version and secret bindings.");
   }
+  if (domain && (installed.subdomain?.enabled || installed.subdomain?.previews_enabled ||
+      (!values.alongside && !installed.references.domains.some((d) => d.hostname === domain)))) {
+    throw new Error("Check the custom domain and disable workers.dev and preview URLs.");
+  }
+  try {
+    await fence?.after(all);
+    domain ||= host(installed);
+    await verify(domain, prefix, !!fence);
+  } catch (error) {
+    fence?.rollback();
+    throw error;
+  }
+  console.log("Worker domain:", domain);
+  console.log("Private Hub path file:", local.relative + name + ".path");
+  if (renew) invitation(code, local, Number(bindings.BOOTSTRAP_EXPIRES));
 }
 
 try { await run(); }
-catch (error) { console.error(error.message); process.exitCode = 1; }
+catch (error) {
+  console.error(error.message);
+  if (renew && !dry) console.error("If the Hub was created but no client joined, retry invite with the same --domain and --alongside.");
+  process.exitCode = 1;
+}

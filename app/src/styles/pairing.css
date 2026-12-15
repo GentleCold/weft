@@ -17,7 +17,6 @@
   background: var(--paper);
   box-shadow: 6px 6px 0 var(--ink);
 }
-.approval-id { overflow-wrap: anywhere; font-size: 13px; }
 .pair-brand {
   display: flex;
   align-items: center;
@@ -111,4 +110,37 @@
   letter-spacing: 0.04em;
   user-select: all;
   overflow-wrap: anywhere;
+}
+
+.trust-first {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  line-height: 1.55;
+}
+.trust-card {
+  position: fixed;
+  z-index: 58;
+  top: calc(16px + env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  width: min(360px, 100vw - 32px);
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow: auto;
+  background: var(--paper);
+  border: var(--line);
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.trust-card header { display: flex; align-items: center; gap: 10px; }
+.trust-card .weave { width: 24px; height: 24px; }
+.trust-card p { line-height: 1.55; }
+.approval-id {
+  display: block;
+  text-align: center;
+  background: var(--tint);
+  padding: 10px;
+  font: 700 26px var(--mono);
+  letter-spacing: .09em;
 }

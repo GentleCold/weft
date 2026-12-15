@@ -113,6 +113,7 @@ export const trash = createMemo(() => raw.machines.flatMap((machine) =>
     return [{ id, at, name, kind, count, parent, machine: machine.name }];
   })).sort((left, right) => right.at - left.at));
 
+export const [approvals, setApprovals] = createSignal<Extract<HubToClient, { type: "device_approvals" }>>();
 export const [hubError, setHubError] = createSignal("");
 
 export function confirmAccess(id: string): void {
@@ -194,6 +195,10 @@ export async function resume(): Promise<void> {
   }
   if (!pairing || link) return;
   setHub((draft) => { draft.pairing = pairing; });
+  if (pairing.privateKey && new URL(pairing.relay).pathname === "/") {
+    setHub((draft) => { draft.status = "rejected"; draft.reason = t.pair.pathNeeded; });
+    return;
+  }
   connect(pairing);
   void readLists<Lists>().then((lists) => {
     if (!lists || !link || untrack(() => hub.loaded)) return;
@@ -405,6 +410,7 @@ function connect(pairing: Pairing): void {
     onStatus: (status, note) => {
       if (status === "online") reportPresence();
       else {
+        setApprovals(undefined);
         requests.abandon();
         authorize([], true);
       }
@@ -599,6 +605,19 @@ async function fetchTitles(machine: string, sessions: Session[], origin: typeof 
 }
 
 function receive(message: HubToClient): void {
+  if (message.type === "device_approvals") {
+    const previous = approvals()?.pending ?? [];
+    for (const request of message.pending) {
+      if (!previous.some((one) => one.challenge === request.challenge) && document.hidden) {
+        void notify({ tag: request.challenge, title: "Weft", body: request.transfer ? t.pair.transferIncoming : t.pair.request });
+      }
+    }
+    for (const old of previous) {
+      if (!message.pending.some((one) => one.challenge === old.challenge)) dismiss(old.challenge);
+    }
+    setApprovals(message);
+    return;
+  }
   if ("request_id" in message) return requests.settle(message.request_id, message);
   if (message.type === "notify") return void announce(message);
   if (message.type === "error") return void setHubError(message.text);
