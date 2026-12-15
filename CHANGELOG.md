@@ -3,6 +3,20 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.8 - 2026-12-15
+
+### Features
+
+- **workbench**: Sign device connections and move the Hub to one Worker
+
+### Fixes
+
+- **app**: Keep sync progress clear of conversation text
+
+### Performance
+
+- **context**: Respect memory settings and load large histories faster
+
 ## 0.1.7 - 2026-12-15
 
 ### Features

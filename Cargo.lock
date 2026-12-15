@@ -6000,7 +6000,7 @@ dependencies = [
 
 [[package]]
 name = "weft-app"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde_json",
  "tauri",
@@ -6015,7 +6015,7 @@ dependencies = [
 
 [[package]]
 name = "weft-common"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "axum",
@@ -6044,7 +6044,7 @@ dependencies = [
 
 [[package]]
 name = "weft-proto"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
  "ts-rs",
@@ -6052,7 +6052,7 @@ dependencies = [
 
 [[package]]
 name = "weftd"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "axum",
