@@ -65,6 +65,12 @@ struct Adapter {
     nonce: String,
 }
 
+pub(super) fn config_dir(launch: &Launch) -> PathBuf {
+    launch
+        .env_dir("CODEX_HOME")
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"))
+}
+
 /// Starts `codex app-server` and completes the handshake.
 pub async fn connect(
     launch: &Launch,

@@ -26,11 +26,11 @@ fn location(cli: Cli) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-fn read(path: &Path) -> anyhow::Result<(String, String)> {
+pub(crate) fn read_settings(path: &Path) -> anyhow::Result<Option<String>> {
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((String::new(), "missing".into()));
+            return Ok(None);
         }
         Err(error) => return Err(error.into()),
     };
@@ -40,6 +40,13 @@ fn read(path: &Path) -> anyhow::Result<(String, String)> {
         .take(MAX as u64 + 1)
         .read_to_string(&mut text)?;
     ensure!(text.len() <= MAX, "settings exceed 512 KiB");
+    Ok(Some(text))
+}
+
+fn read(path: &Path) -> anyhow::Result<(String, String)> {
+    let Some(text) = read_settings(path)? else {
+        return Ok((String::new(), "missing".into()));
+    };
     let revision =
         base64::engine::general_purpose::STANDARD.encode(Sha256::digest(text.as_bytes()));
     Ok((text, revision))

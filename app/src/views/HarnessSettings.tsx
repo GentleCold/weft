@@ -4,7 +4,7 @@ import type { JSX } from "@solidjs/web";
 import { reasonOf } from "../lib/format";
 import type { Cli, Reply } from "../proto";
 import { hub, targetOfMachine } from "../state/hub";
-import { ask } from "../state/sessions";
+import { ask, invalidateExtensions } from "../state/sessions";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
@@ -39,6 +39,7 @@ export function HarnessSettings(): JSX.Element {
       setFile(reply);
       setText(reply.text);
       setSaved(save);
+      if (save) invalidateExtensions(target.machineId);
     } catch (error) {
       const reason = reasonOf(error);
       setProblem(reason.includes("TOML") ? labels.invalidToml : reason.includes("JSON object") ? labels.invalidJson :
@@ -61,6 +62,7 @@ export function HarnessSettings(): JSX.Element {
         options={(current()?.clis ?? []).map((value) => ({ value, label: t.cli[value] }))}
         onChange={(value) => { setCli(value); clear(); }} />
       <p class="muted">{labels.hint}</p>
+      <Show when={cli() === "agy"}><p class="muted">{labels.agyMemory}</p></Show>
       <Show when={file()} fallback={
         <Button onClick={() => access(false)} disabled={busy() || !current()?.online || !current()?.clis.includes(cli())}>
           {busy() ? t.chat.loading : labels.open}

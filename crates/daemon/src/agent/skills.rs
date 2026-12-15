@@ -26,10 +26,7 @@ fn roots(home: &Path) -> [PathBuf; 3] {
 /// Claude discovers user skills only under its own configuration directory.
 /// A symlink follows the shared switch even when another bot toggles it.
 pub async fn prepare_claude(launch: &super::Launch) {
-    let dir = launch
-        .cwd
-        .join(super::claude::config_dir(launch))
-        .join("skills");
+    let dir = super::claude::config_dir(launch).join("skills");
     let _guard = CHANGING.lock().await;
     let result = tokio::task::spawn_blocking(move || reconcile(&dir)).await;
     match result {
@@ -152,7 +149,9 @@ fn switch(name: &str, enabled: bool) -> anyhow::Result<()> {
     );
     let aliases = roots(&home).map(|root| root.join(name));
     let mut linked = Vec::new();
-    for alias in &aliases {
+    // Relative overrides belong to individual CLI sessions. Only manage
+    // absolute, machine-wide aliases here. prepare_claude handles the rest.
+    for alias in aliases.iter().filter(|path| path.is_absolute()) {
         if fs::read_link(alias).is_ok_and(|path| path == on) {
             linked.push(alias);
         }
@@ -160,7 +159,7 @@ fn switch(name: &str, enabled: bool) -> anyhow::Result<()> {
     fs::create_dir_all(destination.parent().unwrap())?;
     if enabled {
         let claude = &aliases[0];
-        let create = link(&on, claude)?;
+        let create = claude.is_absolute() && link(&on, claude)?;
         if let Err(error) = fs::rename(source, destination) {
             if create {
                 let _ = unlink(claude);

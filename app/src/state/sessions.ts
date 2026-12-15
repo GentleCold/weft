@@ -5,7 +5,7 @@
 // its daemon for what came after. A message goes through the outbox
 // (outbox.ts), which holds it until the daemon is known to have it.
 
-import { createSignal, createStore, reconcile, snapshot, untrack } from "solid-js";
+import { createStore, reconcile, snapshot, untrack } from "solid-js";
 
 import { pruneSessions, readSession, writeSession } from "../lib/cache";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
@@ -47,6 +47,8 @@ export interface SessionView {
   state: SessionState;
   usage: Usage;
   defaultModel?: string | null;
+  extensionVersion?: number;
+  switchingExtension?: boolean;
   /** Prompts sent during a turn, waiting for it to end. */
   queue: Queued[];
   /** What is typed in the message box and not sent, on whichever device. */
@@ -127,8 +129,14 @@ const arrivals = new Set<() => void>();
 /** How long a question waits for a machine that is not connected yet. */
 const CONNECT_WAIT = 8000;
 
+type ExtensionList = Extract<Reply, { kind: "extensions" }>;
+const EXTENSION_TTL = 5000;
+
 /** What is known about a session besides what is shown. */
 interface Track {
+  extensions?: { until: number; reply: Promise<ExtensionList> };
+  memory?: Promise<Extract<Reply, { kind: "memory" }>>;
+  refreshOnConnect?: boolean;
   /** Do not advance the cache cursor before the snapshot arrives, even if
    *  a failed subscription still has updates in flight. */
   awaiting?: boolean;
@@ -210,6 +218,7 @@ export function watch(sessionId: string, target: Target, blocked: boolean): void
   if (target.valid && !target.valid()) return;
   if (held.owner !== target.machineId) {
     if (held.owner) {
+      refreshContext(sessionId, true);
       resetHistory(sessionId, held);
       clearFiles(sessionId);
       moveDraft(sessionId, held.unsentDraft, content.views[sessionId]?.draftFiles ?? []);
@@ -233,7 +242,9 @@ export function watch(sessionId: string, target: Target, blocked: boolean): void
   held.machineId = target.machineId;
   held.blocked = blocked;
   held.closing = false;
-  if (!daemons.has(target.machineId)) return void daemonAt(target);
+  const daemon = daemonAt(target);
+  if (!daemon?.online) return;
+  restoreContext(sessionId, held);
   syncSession(sessionId);
   arrived();
 }
@@ -271,9 +282,84 @@ function daemonAt(target: Target): Daemon | undefined {
   return daemon;
 }
 
-const [extensionVersion, bumpExtensions] = createSignal(0);
-export { extensionVersion };
-export const invalidateExtensions = () => bumpExtensions((value) => value + 1);
+export const extensionVersion = (id: string) => content.views[id]?.extensionVersion ?? 0;
+
+/** A manual refresh joins an outstanding read. A change to settings
+ *  supersedes even an outstanding read. */
+export function refreshContext(id: string, changed = false): void {
+  const held = tracks.get(id);
+  if (!held) return;
+  if (changed) held.memory = undefined;
+  if (changed || held.extensions?.until !== Infinity) held.extensions = undefined;
+  setContent((draft) => {
+    const view = draft.views[id];
+    if (view) view.extensionVersion = (view.extensionVersion ?? 0) + 1;
+  });
+}
+
+export function invalidateExtensions(machineId: string): void {
+  for (const [id, held] of tracks) {
+    if (held.machineId === machineId) refreshContext(id, true);
+  }
+}
+
+// A panel may open before the Hub has authorized its machine.
+function contextTrack(id: string): Track {
+  const held = track(id);
+  if (!held.machineId || !daemons.get(held.machineId)?.online) held.refreshOnConnect = true;
+  return held;
+}
+
+/** Share an outstanding query, never a completed memory listing. */
+export function memory(id: string) {
+  const held = contextTrack(id);
+  if (held.memory) return held.memory;
+  const reply = query(id, { kind: "memory" }, "memory").finally(() => {
+    if (held.memory === reply) held.memory = undefined;
+  });
+  held.memory = reply;
+  return reply;
+}
+
+/** Listing skills can start a CLI. Share one read across all three
+ *  views of a watched session, including while waiting for a connection. */
+export function extensions(id: string): Promise<ExtensionList> {
+  const held = contextTrack(id);
+  if (held.extensions && held.extensions.until > performance.now()) return held.extensions.reply;
+  const reply = query(id, { kind: "extensions" }, "extensions");
+  const entry = { until: Infinity, reply };
+  held.extensions = entry;
+  reply.then(
+    () => { entry.until = performance.now() + EXTENSION_TTL; },
+    () => { if (held.extensions === entry) held.extensions = undefined; },
+  );
+  return reply;
+}
+
+/** A switch returns a fresh list. A tab reopened during the write also
+ *  observes the change, without starting another CLI to read it back. */
+export async function setExtension(sessionId: string, id: string, enabled: boolean): Promise<void> {
+  const held = tracks.get(sessionId);
+  const machine = held?.machineId;
+  if (!machine || !daemons.get(machine)?.online) throw new Error("offline");
+  if (content.views[sessionId]?.switchingExtension) return;
+  const version = extensionVersion(sessionId);
+  setContent((draft) => { draft.views[sessionId].switchingExtension = true; });
+  let result: ExtensionList | undefined;
+  try {
+    result = await query(sessionId, { kind: "set_extension", id, enabled }, "extensions");
+  } finally {
+    // A successful write can still fail to return the new list.
+    if (tracks.get(sessionId) === held) {
+      const current = held.machineId === machine && extensionVersion(sessionId) === version;
+      setContent((draft) => { draft.views[sessionId].switchingExtension = false; });
+      invalidateExtensions(machine);
+      if (current && result) {
+        held.extensions = { until: performance.now() + EXTENSION_TTL, reply: Promise.resolve(result) };
+      }
+    }
+  }
+}
 
 function arrived(): void {
   for (const look of [...arrivals]) look();
@@ -337,6 +423,8 @@ function closeIfDone(sessionId: string, held: Track): void {
   if (outgoingOf(sessionId).some((entry) => !entry.failed)) return;
   send(sessionId, { type: "close", session_id: sessionId });
   held.machineId = undefined;
+  held.memory = undefined;
+  held.extensions = undefined;
 }
 
 /** Keeps what is typed in a session's message box: here at once, and on the
@@ -524,6 +612,7 @@ export function disconnectMachine(machineId: string): void {
   daemon.online = false;
   daemon.link.close();
   daemon.requests.abandon();
+  staleContext(machineId);
   for (const held of tracks.values()) if (held.machineId === machineId) held.history = undefined;
   setContent((draft) => {
     delete draft.terminals[machineId];
@@ -546,6 +635,23 @@ export function closeAll(): void {
   });
 }
 
+// Keep this on the subscription, since a cloud reconnect can replace the
+// entire connection. Reads started while offline can still be shared.
+function staleContext(machineId: string): void {
+  for (const held of tracks.values()) {
+    if (held.machineId !== machineId) continue;
+    held.extensions = undefined;
+    held.memory = undefined;
+    held.refreshOnConnect = true;
+  }
+}
+
+function restoreContext(id: string, held: Track): void {
+  if (!held.refreshOnConnect) return;
+  held.refreshOnConnect = false;
+  refreshContext(id);
+}
+
 function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
   const { machineId } = target;
   return createLink<DaemonToClient, ClientToDaemon>({
@@ -562,11 +668,14 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
       setContent((draft) => {
         draft.daemons[machineId] = status;
       });
+      if (daemon.online && status !== "online") staleContext(machineId);
       daemon.online = status === "online";
       if (!daemon.online) return daemon.requests.abandon();
       arrived();
       for (const [sessionId, held] of tracks) {
-        if (held.machineId === machineId) syncSession(sessionId);
+        if (held.machineId !== machineId) continue;
+        restoreContext(sessionId, held);
+        syncSession(sessionId);
       }
       beside?.online(machineId);
     },
@@ -760,6 +869,12 @@ function receive(machineId: string, message: DaemonToClient): void {
   if (held?.machineId !== machineId) return;
   if (held.awaiting && (message.type === "append" || message.type === "upsert" ||
     message.type === "cut" || message.type === "state")) return;
+  // The end of a turn can change the files and the memory setting itself.
+  // Let the panel's refresh supersede a read that started during the turn.
+  if (held.memory && (message.type === "state" || message.type === "opened") &&
+    (message.state === "idle" || message.state === "error") && content.views[sessionId]?.state !== "idle") {
+    held.memory = undefined;
+  }
   switch (message.type) {
     case "append": {
       const ord = held.ords.get(message.item_id);

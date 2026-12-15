@@ -378,6 +378,18 @@ pub struct Extension {
     pub path: String,
 }
 
+/// The harness's automatic memory setting. Instructions and rules are independent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryMode {
+    Enabled,
+    Disabled,
+    ReadOnly,
+    WriteOnly,
+    /// Reading is explicitly off, generation could not be confirmed.
+    ReadDisabled,
+}
+
 /// Whose a memory file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -504,6 +516,10 @@ pub enum Reply {
     /// The answer to `Query::Memory`, in the order the files are listed.
     Memory {
         files: Vec<MemoryFile>,
+        /// Absent when the harness setting could not be determined.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        mode: Option<MemoryMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         briefing: Option<String>,

@@ -3,7 +3,7 @@
 //! arguments of a command and the headers of a request may hold secrets and
 //! never leave the machine.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 use weft_proto::{Cli, Extension, ExtensionKind};
@@ -14,16 +14,13 @@ use super::Launch;
 /// Those a Claude Code plugin brings are added by `of_plugin`.
 pub async fn servers(launch: &Launch) -> Vec<Extension> {
     let home = dirs::home_dir().unwrap_or_default();
-    let own = |name: &str| {
-        (launch.env.get(name).cloned())
-            .or_else(|| std::env::var(name).ok())
-            .map(PathBuf::from)
-    };
     match launch.cli {
         Cli::Claude => {
             // Claude Code keeps one file beside its directory, or in the
             // directory it was told to use.
-            let dir = own("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.clone());
+            let dir = launch
+                .env_dir("CLAUDE_CONFIG_DIR")
+                .unwrap_or_else(|| home.clone());
             let kept = json(&dir.join(".claude.json")).await;
             let here = &kept["projects"][launch.cwd.to_string_lossy().as_ref()];
             let off = |name: &str| {
@@ -38,15 +35,18 @@ pub async fn servers(launch: &Launch) -> Vec<Extension> {
             found
         }
         Cli::Codex => {
-            let dir = own("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
+            let dir = super::codex::config_dir(launch);
             let mut found = listed(
                 &toml(&dir.join("config.toml")).await,
                 "user",
                 &|_| false,
                 false,
             );
-            let project = toml(&launch.cwd.join(".codex/config.toml")).await;
-            found.extend(listed(&project, "project", &|_| false, false));
+            let project = launch.cwd.join(".codex");
+            if project != dir {
+                let config = toml(&project.join("config.toml")).await;
+                found.extend(listed(&config, "project", &|_| false, false));
+            }
             found
         }
         Cli::Agy => {

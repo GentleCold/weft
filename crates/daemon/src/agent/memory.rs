@@ -1,9 +1,13 @@
-use std::collections::HashSet;
+mod settings;
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use weft_proto::{Cli, MemoryFile, MemoryScope, Reply};
+use weft_proto::{Cli, MemoryFile, MemoryMode, MemoryScope, Reply};
 
-use super::{claude, Launch};
+use super::{claude, codex, Launch};
 
 /// No more files than this are listed.
 const LISTED: usize = 200;
@@ -11,9 +15,12 @@ const LISTED: usize = 200;
 const DEPTH: usize = 3;
 
 pub async fn list(launch: &Launch) -> Result<Reply, String> {
+    let mode = settings::mode(launch).await;
+    let notes = !mode.as_ref().is_some_and(hides_notes);
     let launch = launch.clone();
     tokio::task::spawn_blocking(move || Reply::Memory {
-        files: files(&launch),
+        files: files(&launch, notes),
+        mode,
         briefing: match launch.cli {
             Cli::Codex | Cli::Claude => Some(super::BRIEFING.to_string()),
             Cli::Agy => None,
@@ -23,14 +30,20 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
     .map_err(|_| "the list was not finished".to_string())
 }
 
+fn hides_notes(mode: &MemoryMode) -> bool {
+    matches!(
+        mode,
+        MemoryMode::Disabled | MemoryMode::WriteOnly | MemoryMode::ReadDisabled
+    )
+}
+
 /// Blocking.
-fn files(launch: &Launch) -> Vec<MemoryFile> {
+fn files(launch: &Launch, notes: bool) -> Vec<MemoryFile> {
     let home = dirs::home_dir().unwrap_or_default();
     let cwd = std::fs::canonicalize(&launch.cwd).unwrap_or_else(|_| launch.cwd.clone());
     // The project is the checkout the directory lies in; a worktree's is
     // the checkout it was made from.
     let checkout = cwd.ancestors().find(|dir| dir.join(".git").exists());
-    let project = checkout.map(main_checkout);
     let mut found = Found {
         home: &home,
         cwd: &cwd,
@@ -50,6 +63,10 @@ fn files(launch: &Launch) -> Vec<MemoryFile> {
                 found.file(here, dir.join("CLAUDE.local.md"));
                 found.dir(here, &dir.join(".claude/rules"), DEPTH);
             }
+            if !notes {
+                return found.files;
+            }
+            let project = checkout.map(main_checkout).filter(|dir| dir != &cwd);
             for dir in project.iter().chain([&cwd]) {
                 let memory = claude::project_dir(launch, dir).join("memory");
                 found.file(MemoryScope::Index, memory.join("MEMORY.md"));
@@ -57,9 +74,7 @@ fn files(launch: &Launch) -> Vec<MemoryFile> {
             }
         }
         Cli::Codex => {
-            let own = (launch.env.get("CODEX_HOME").cloned())
-                .or_else(|| std::env::var("CODEX_HOME").ok())
-                .map_or_else(|| home.join(".codex"), PathBuf::from);
+            let own = codex::config_dir(launch);
             found.file(user, own.join("AGENTS.override.md"));
             found.file(user, own.join("AGENTS.md"));
             // Codex reads these from the directory up to its checkout.
@@ -67,13 +82,16 @@ fn files(launch: &Launch) -> Vec<MemoryFile> {
                 found.file(here, dir.join("AGENTS.override.md"));
                 found.file(here, dir.join("AGENTS.md"));
             }
+            if !notes {
+                return found.files;
+            }
             let memory = own.join("memories");
             found.file(MemoryScope::Index, memory.join("memory_summary.md"));
             found.file(agent, memory.join("MEMORY.md"));
             for name in ["raw_memories.md", "phase2_workspace_diff.md"] {
                 found.file(MemoryScope::Internal, memory.join(name));
             }
-            found.dir(MemoryScope::Summary, &memory.join("rollout_summaries"), 1);
+            found.summaries(&memory.join("rollout_summaries"));
         }
         Cli::Agy => {
             found.file(user, home.join(".gemini/GEMINI.md"));
@@ -84,6 +102,9 @@ fn files(launch: &Launch) -> Vec<MemoryFile> {
                 found.file(here, dir.join("GEMINI.md"));
                 found.dir(here, &dir.join(".agents/rules"), DEPTH);
                 found.dir(here, &dir.join(".agent/rules"), DEPTH);
+            }
+            if !notes {
+                return found.files;
             }
             for root in ["antigravity-cli", "antigravity"] {
                 let knowledge = home.join(".gemini").join(root).join("knowledge");
@@ -150,6 +171,37 @@ impl Found<'_> {
         });
     }
 
+    /// Codex prefixes each summary with its date. Keep only the newest
+    /// names and fetch sizes for the files that will actually be shown.
+    fn summaries(&mut self, dir: &Path) {
+        let limit = LISTED - self.files.len();
+        if limit == 0 || dir.is_symlink() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut newest = BinaryHeap::<Reverse<OsString>>::with_capacity(limit);
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if Path::new(&name).extension().is_none_or(|ext| ext != "md")
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                continue;
+            }
+            if newest.len() < limit {
+                newest.push(Reverse(name));
+            } else if let Some(mut oldest) = newest.peek_mut() {
+                if name > oldest.0 {
+                    *oldest = Reverse(name);
+                }
+            }
+        }
+        for Reverse(name) in newest.into_sorted_vec() {
+            self.file(MemoryScope::Summary, dir.join(name));
+        }
+    }
+
     /// Lists the Markdown files in `dir` and, `depth` levels down, in its
     /// directories: an index (`MEMORY.md`) first, the rest by name.
     fn dir(&mut self, scope: MemoryScope, dir: &Path, depth: usize) {
@@ -159,23 +211,30 @@ impl Found<'_> {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
-        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        paths.sort_by_cached_key(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            (name != "MEMORY.md", path.is_dir(), name.into_owned())
-        });
-        if scope == MemoryScope::Summary {
-            paths.reverse();
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name();
+            let include = if kind.is_dir() {
+                depth > 1
+            } else {
+                Path::new(&name).extension().is_some_and(|ext| ext == "md")
+            };
+            if include {
+                names.push((name != "MEMORY.md", kind.is_dir(), name));
+            }
         }
-        for path in paths {
+        names.sort_unstable();
+        for (_, directory, name) in names {
             if self.files.len() >= LISTED {
                 break;
             }
-            if path.is_dir() {
-                if depth > 1 {
-                    self.dir(scope, &path, depth - 1);
-                }
-            } else if path.extension().is_some_and(|kind| kind == "md") {
+            let path = dir.join(name);
+            if directory {
+                self.dir(scope, &path, depth - 1);
+            } else {
                 self.file(scope, path);
             }
         }

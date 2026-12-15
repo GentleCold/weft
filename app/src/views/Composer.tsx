@@ -22,6 +22,7 @@ import {
   queueEdit,
   updateEdit,
   type QueueEdit,
+  extensions,
   extensionVersion,
   setDraft,
   unqueue,
@@ -190,19 +191,25 @@ export function Composer(props: {
   const matches = createMemo(() => {
     const word = typed();
     if (word === null) return [];
-    const all = [...COMMANDS[cli], ...(skills() ?? [])];
-    const starts = all.filter((choice) => choice.value.slice(1).toLowerCase().startsWith(word));
-    const holds = all.filter((choice) => !starts.includes(choice) && choice.value.toLowerCase().includes(word));
-    return [...starts, ...holds];
+    const starts: Choice[] = [];
+    const holds: Choice[] = [];
+    for (const list of [COMMANDS[cli], skills() ?? []]) {
+      for (const choice of list) {
+        const name = choice.value.toLowerCase();
+        if (name.startsWith(word, 1)) starts.push(choice);
+        else if (name.includes(word)) holds.push(choice);
+      }
+    }
+    return starts.concat(holds);
   });
   const offering = () => !shut() && matches().length > 0;
   // The skills and commands are asked for once, the first time a slash is typed.
   let wanted = -1;
-  createEffect(() => [typed(), extensionVersion()] as const, ([word, version]) => {
+  createEffect(() => [typed(), extensionVersion(sessionId)] as const, ([word, version]) => {
     if (word === null || wanted === version || !SKILL_SIGN[cli]) return;
     wanted = version;
     setSkills(undefined);
-    query(sessionId, { kind: "extensions" }, "extensions")
+    extensions(sessionId)
       .then(({ extensions }) =>
         wanted === version && setSkills(
           extensions

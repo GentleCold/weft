@@ -89,12 +89,9 @@ pub(super) fn spawn(
 
 /// Claude Code's own directory.
 pub(super) fn config_dir(launch: &Launch) -> PathBuf {
-    let set = launch.env.get("CLAUDE_CONFIG_DIR").cloned();
-    set.or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
-        .map_or_else(
-            || dirs::home_dir().unwrap_or_default().join(".claude"),
-            PathBuf::from,
-        )
+    launch
+        .env_dir("CLAUDE_CONFIG_DIR")
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
 }
 
 /// Where Claude Code keeps what belongs to the directory `dir`, its
