@@ -1,9 +1,7 @@
-use std::path::PathBuf;
-
 use serde_json::Value;
 use weft_proto::Cli;
 
-use super::{claude, Launch};
+use super::{claude, codex, Launch};
 
 pub async fn model(launch: &Launch) -> Option<String> {
     let env = |name: &str| {
@@ -35,9 +33,7 @@ pub async fn model(launch: &Launch) -> Option<String> {
             model?
         }
         Cli::Codex => {
-            let home = env("CODEX_HOME")
-                .map(PathBuf::from)
-                .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))?;
+            let home = codex::config_dir(launch);
             let text = tokio::fs::read_to_string(home.join("config.toml"))
                 .await
                 .ok()?;

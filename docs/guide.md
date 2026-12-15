@@ -244,7 +244,18 @@ the device may still hold the old outgoing message.
   collapsed. Codex raw notes and merge diffs are not finished memories.
   Claude Code's memory index is separate from its topic files. Antigravity
   lists readable rules and knowledge, not private binary history. These are
-  discovered sources, not a claim that the CLI loaded them all.
+  discovered sources. The CLI decides what it loads for each turn.
+- **Automatic memory.** Context shows the harness setting when available.
+  With reading off, Weft skips saved notes, summaries and merge files.
+  Instructions, rules, usage, skills and Weft's appended prompt remain
+  available. Read-only mode still lists existing notes. Changing the
+  setting in the CLI leaves the files on disk. Refresh Context after
+  external changes. The panel refreshes when you save settings in Weft.
+  Codex reports its defaults and project overrides when needed. Weft also
+  checks Claude Code's auto-memory setting and environment override, and
+  Antigravity's explicit native memory flag. If the setting is unknown or
+  the machine uses an older daemon, the panel labels the list as discovered
+  files and makes no assumption about automatic consolidation.
 - **Git and code navigation.** Browse local and remote branches without checking
   them out. Open a commit to read its message, patch and snapshot. Click a
   diff line number to open that line, or a symbol in source to see likely

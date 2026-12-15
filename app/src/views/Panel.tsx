@@ -8,7 +8,7 @@ import { baseName, isImagePath } from "../lib/paths";
 import type { DirEntry, MemoryFile } from "../proto";
 import { fileOf } from "../state/files";
 import { isPinned, pinnedPictures, showPicture, temporaryPins, togglePicture } from "../state/pictures";
-import { content, query, readAll } from "../state/sessions";
+import { content, extensions, extensionVersion, memory, query, readAll, refreshContext } from "../state/sessions";
 import { panel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
 import { Delta } from "./Diff";
@@ -402,37 +402,61 @@ function Git(props: { sessionId: string }): JSX.Element {
   );
 }
 
-/** The files the session's CLI reads before a conversation, by whose they
- *  are. A click reads one. */
+/** The sources available to the session, independent of what the CLI
+ *  actually included in a particular prompt. */
 function Memory(props: { sessionId: string }): JSX.Element {
-  const listing = createLoad(() => query(props.sessionId, { kind: "memory" }, "memory"));
+  const listing = createLoad(() => memory(props.sessionId), { clearOnError: true });
   useFresh(props.sessionId, listing);
-  const skills = createLoad(() => query(props.sessionId, { kind: "extensions" }, "extensions"));
-  onSettled(skills.reload);
+  const skills = createLoad(() => extensions(props.sessionId), { clearOnError: true });
+  const version = () => extensionVersion(props.sessionId);
+  const initial = untrack(version);
+  createEffect(version, (value) => {
+    if (value !== initial) listing.reload();
+    skills.reload();
+  });
+  const reload = () => refreshContext(props.sessionId);
   const enabled = createMemo(() => skills.data()?.extensions.filter((item) => item.kind === "skill" && item.enabled));
   const usage = () => content.views[props.sessionId]?.usage;
   const cached = () => Math.min(100, Math.round(100 * (usage()?.cached ?? 0) / Math.max(1, usage()?.input ?? 0)));
-  const groups = createMemo(() => {
-    const result = new Map<MemoryFile["scope"], MemoryFile[]>();
+  const mode = () => listing.data()?.mode ?? "unknown";
+  const rulesOnly = () => mode() === "disabled" || mode() === "write_only" || mode() === "read_disabled";
+  const sources = createMemo(() => {
+    const groups = new Map<MemoryFile["scope"], MemoryFile[]>();
+    let count = 0, bytes = 0;
     for (const file of listing.data()?.files ?? []) {
-      if (!result.has(file.scope)) result.set(file.scope, []);
-      result.get(file.scope)!.push(file);
+      if (rulesOnly() && file.scope !== "project" && file.scope !== "user") continue;
+      if (!groups.has(file.scope)) groups.set(file.scope, []);
+      groups.get(file.scope)!.push(file);
+      if (file.scope !== "internal") {
+        count++;
+        bytes += file.size;
+      }
     }
-    return result;
+    return { groups, count, bytes };
   });
-  const of = (scope: MemoryFile["scope"]) => groups().get(scope) ?? [];
-  const sources = createMemo(() => (listing.data()?.files ?? []).filter((file) => file.scope !== "internal"));
+  const of = (scope: MemoryFile["scope"]) => sources().groups.get(scope) ?? [];
   const scopes = createMemo(() => (["index", "agent", "project", "user", "summary", "internal"] as const)
     .filter((scope) => of(scope).length));
   return (
-    <Show when={listing.data()} fallback={<Waiting load={listing} />}>
+    <Show when={listing.data()} fallback={
+      <>
+        <Waiting load={listing} />
+        <Show when={listing.problem()}><button class="row-line" onClick={reload}>{t.viewer.reload}</button></Show>
+      </>
+    }>
       {(memory) => (
         <>
           <section class="context-overview">
             <header><span class="weave" aria-hidden="true" /><strong>{t.panel.context}</strong>
               <span class="grow" /><IconButton icon="refresh" label={t.viewer.reload}
-                onClick={() => { listing.reload(); skills.reload(); }} />
+                disabled={listing.busy()} onClick={reload} />
             </header>
+            <div class="context-mode" data-mode={mode()} role="status">
+              <Icon name="context" />
+              <div><strong>{t.panel.memoryModes[mode()]}</strong>
+                <Show when={t.panel.modeHints[mode()]}>{(hint) => <p class="muted">{hint()}</p>}</Show>
+              </div>
+            </div>
             <Show when={usage()?.input} fallback={<p class="context-empty muted">{t.panel.contextEmpty}</p>}>
               <p class="muted">{t.panel.contextInfo}</p>
               <div class="context-totals">
@@ -453,55 +477,62 @@ function Memory(props: { sessionId: string }): JSX.Element {
           </section>
           <Show when={memory().briefing}>{(prompt) => (
             <details class="context-group">
-              <summary>{t.panel.briefing}</summary>
+              <summary>{t.panel.briefing}<Icon name="chevron" /></summary>
               <p class="hint">{t.panel.briefingNote}</p>
               <pre class="code">{prompt()}</pre>
             </details>
           )}</Show>
-          <Show when={of("internal").length > 0 && !of("agent").length && !of("index").length}>
+          <Show when={mode() === "enabled" && of("internal").length && !of("agent").length && !of("index").length}>
             <p class="context-pending">{t.panel.memoryPending}</p>
           </Show>
-          <Show when={sources().length > 0}>
+          <Show when={sources().count > 0}>
             <div class="context-sources">
-              <strong>{t.panel.memoryCount(sources().length)}</strong>
+              <strong>{t.panel.memoryCount(sources().count, rulesOnly())}</strong>
               <span class="grow" />
-              <code>{compactBytes(sources().reduce((sum, file) => sum + file.size, 0))}</code>
+              <code>{compactBytes(sources().bytes)}</code>
             </div>
             <p class="context-caption muted">{t.panel.memoryHint}</p>
           </Show>
-          <Show when={memory().files.length > 0} fallback={
-            <section class="context-blank"><Icon name="folder" /><strong>{t.panel.noMemory}</strong>
-              <p>{t.panel.noMemoryHint}</p>
+          <Show when={scopes().length > 0} fallback={
+            <section class="context-blank"><Icon name="folder" />
+              <strong>{rulesOnly() ? t.panel.noRules : t.panel.noMemory}</strong>
+              <p>{rulesOnly() ? t.panel.noRulesHint : t.panel.noMemoryHint}</p>
             </section>
           }>
             <For each={scopes()}>
-              {(scope) => (
-                <details class="context-group" open={scope !== "summary" && scope !== "internal"}>
-                  <summary class="panel-title context-scope" data-scope={scope}>
-                    {t.panel.memoryScopes[scope]} <span>{of(scope).length}</span>
-                    <Icon name="chevron" />
-                  </summary>
-                  <Show when={scope === "internal"}><p class="context-caption muted">{t.panel.internalHint}</p></Show>
-                  <ul class="rows">
-                    <For each={of(scope)} keyed={(file) => file.path}>
-                      {(file) => (
-                        <li>
-                          <button
-                            type="button"
-                            class="row-line"
-                            title={file().path}
-                            onClick={() => view({ kind: "file", sessionId: props.sessionId, path: file().path })}
-                          >
-                            <FileIcon path={file().path} />
-                            <PathLabel path={file().name} />
-                            <span class="muted row-note">{compactBytes(file().size)}</span>
-                          </button>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </details>
-              )}
+              {(scope) => {
+                const initialOpen = scope !== "summary" && scope !== "internal";
+                const [open, setOpen] = createSignal(initialOpen);
+                return (
+                  <details class="context-group" open={initialOpen} onToggle={(e) => setOpen(e.currentTarget.open)}>
+                    <summary class="panel-title context-scope" data-scope={scope}>
+                      {t.panel.memoryScopes[scope]} <span>{of(scope).length}</span>
+                      <Icon name="chevron" />
+                    </summary>
+                    <Show when={open()}>
+                      <Show when={scope === "internal"}><p class="context-caption muted">{t.panel.internalHint}</p></Show>
+                      <ul class="rows">
+                        <For each={of(scope)} keyed={(file) => file.path}>
+                          {(file) => (
+                            <li>
+                              <button
+                                type="button"
+                                class="row-line"
+                                title={file().path}
+                                onClick={() => view({ kind: "file", sessionId: props.sessionId, path: file().path })}
+                              >
+                                <FileIcon path={file().path} />
+                                <PathLabel path={file().name} />
+                                <span class="muted row-note">{compactBytes(file().size)}</span>
+                              </button>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </Show>
+                  </details>
+                );
+              }}
             </For>
           </Show>
         </>

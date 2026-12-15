@@ -30,6 +30,7 @@ export type * from "./LineHit";
 export type * from "./Machine";
 export type * from "./MachineQuery";
 export type * from "./MemoryFile";
+export type * from "./MemoryMode";
 export type * from "./MemoryScope";
 export type * from "./MessageHit";
 export type * from "./NetChange";

@@ -173,6 +173,16 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
 }
 
+impl Launch {
+    /// Resolve a relative configuration directory as the CLI would after chdir.
+    fn env_dir(&self, key: &str) -> Option<PathBuf> {
+        self.env
+            .get(key)
+            .map(|path| self.cwd.join(path))
+            .or_else(|| std::env::var_os(key).map(|path| self.cwd.join(path)))
+    }
+}
+
 pub type Events = mpsc::UnboundedSender<AgentEvent>;
 
 /// A point in a CLI's own record of a conversation: where a copy of it

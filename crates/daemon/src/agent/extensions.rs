@@ -102,10 +102,14 @@ async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
     let config = claude::config_dir(launch);
     let project = launch.cwd.join(".claude");
     extensions.extend(skills_in(&config.join("skills"), "user", true).await);
-    extensions.extend(skills_in(&project.join("skills"), "project", true).await);
+    if config != project {
+        extensions.extend(skills_in(&project.join("skills"), "project", true).await);
+    }
     extensions.extend(plugin_skills);
     extensions.extend(commands_in(&config.join("commands"), "user", true).await);
-    extensions.extend(commands_in(&project.join("commands"), "project", true).await);
+    if config != project {
+        extensions.extend(commands_in(&project.join("commands"), "project", true).await);
+    }
     extensions.extend(plugin_commands);
     extensions.extend(plugin_servers);
     Ok(extensions)

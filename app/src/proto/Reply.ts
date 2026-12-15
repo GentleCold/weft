@@ -7,6 +7,7 @@ import type { FileDiff } from "./FileDiff";
 import type { GitCommit } from "./GitCommit";
 import type { LineHit } from "./LineHit";
 import type { MemoryFile } from "./MemoryFile";
+import type { MemoryMode } from "./MemoryMode";
 import type { MessageHit } from "./MessageHit";
 import type { NetChange } from "./NetChange";
 import type { ProviderInfo } from "./ProviderInfo";
@@ -19,4 +20,8 @@ path: string, mime: string, size: number,
 /**
  * Base64. `None` when the file is larger than the daemon sends.
  */
-data: string | null, } | { "kind": "dir", path: string, entries: Array<DirEntry>, } | { "kind": "net_changes", head: string | null, files: Array<NetChange> | null, truncated: boolean, } | { "kind": "git", branch: string, branches: Array<string>, more: boolean, commits: Array<GitCommit>, } | { "kind": "source", text: string, } | { "kind": "navigation", definitions: Array<LineHit>, references: Array<LineHit>, more: boolean, semantic: boolean, } | { "kind": "diff", message: string, parent: string | null, root: string, diffs: Array<FileDiff>, } | { "kind": "extensions", extensions: Array<Extension>, } | { "kind": "memory", files: Array<MemoryFile>, briefing?: string, } | { "kind": "stored", attachment: Attachment, } | { "kind": "messages", hits: Array<MessageHit>, more: boolean, } | { "kind": "excerpt", text: string, } | { "kind": "cli_sessions", sessions: Array<CliSession>, more: boolean, } | { "kind": "lines", files: Array<string>, lines: Array<LineHit>, more: boolean, } | { "kind": "model_default", model: string | null, } | { "kind": "failed", text: string, };
+data: string | null, } | { "kind": "dir", path: string, entries: Array<DirEntry>, } | { "kind": "net_changes", head: string | null, files: Array<NetChange> | null, truncated: boolean, } | { "kind": "git", branch: string, branches: Array<string>, more: boolean, commits: Array<GitCommit>, } | { "kind": "source", text: string, } | { "kind": "navigation", definitions: Array<LineHit>, references: Array<LineHit>, more: boolean, semantic: boolean, } | { "kind": "diff", message: string, parent: string | null, root: string, diffs: Array<FileDiff>, } | { "kind": "extensions", extensions: Array<Extension>, } | { "kind": "memory", files: Array<MemoryFile>,
+/**
+ * Absent when the harness setting could not be determined.
+ */
+mode?: MemoryMode, briefing?: string, } | { "kind": "stored", attachment: Attachment, } | { "kind": "messages", hits: Array<MessageHit>, more: boolean, } | { "kind": "excerpt", text: string, } | { "kind": "cli_sessions", sessions: Array<CliSession>, more: boolean, } | { "kind": "lines", files: Array<string>, lines: Array<LineHit>, more: boolean, } | { "kind": "model_default", model: string | null, } | { "kind": "failed", text: string, };

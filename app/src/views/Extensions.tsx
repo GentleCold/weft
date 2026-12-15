@@ -2,11 +2,13 @@
 // plugins, its skills, the commands written for it and its MCP servers,
 // which can be looked for by name, read, and where the CLI can, switched.
 
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { reasonOf } from "../lib/format";
+import { createLoad } from "../lib/load";
 import type { Extension } from "../proto";
-import { invalidateExtensions, query } from "../state/sessions";
+import { content, extensions, extensionVersion, reachable, setExtension } from "../state/sessions";
 import { view } from "../state/ui";
 import { t } from "../strings";
 import { Icon } from "./ui";
@@ -14,46 +16,48 @@ import { Icon } from "./ui";
 const KINDS = ["plugin", "skill", "command", "mcp"] as const;
 
 export function Extensions(props: { sessionId: string }): JSX.Element {
-  const [list, setList] = createSignal<Extension[]>();
-  const [problem, setProblem] = createSignal("");
-  const [switching, setSwitching] = createSignal("");
+  const listing = createLoad(() => extensions(props.sessionId), { clearOnError: true });
+  const list = () => listing.data()?.extensions;
+  const [failure, setFailure] = createSignal("");
+  const problem = () => listing.problem() || failure();
+  const switching = () => !!content.views[props.sessionId]?.switchingExtension;
   const [sought, setSought] = createSignal("");
-  const take = (reply: Promise<{ extensions: Extension[] }>) =>
-    reply
-      .then((answer) => setList(answer.extensions))
-      .catch((error: Error) => setProblem(error.message))
-      .finally(() => setSwitching(""));
-  onSettled(() => {
-    take(query(props.sessionId, { kind: "extensions" }, "extensions"));
+  createEffect(() => extensionVersion(props.sessionId), listing.reload);
+  const flip = async (extension: Extension) => {
+    setFailure("");
+    try {
+      await setExtension(props.sessionId, extension.id, !extension.enabled);
+    } catch (error) {
+      setFailure(reasonOf(error));
+    }
+  };
+  const index = createMemo(() => (list() ?? []).map((item) => ({
+    item, text: `${item.name} ${item.source} ${item.description}`.toLowerCase(),
+  })));
+  const groups = createMemo(() => {
+    const result: Record<Extension["kind"], Extension[]> = { plugin: [], skill: [], command: [], mcp: [] };
+    const words = sought().trim().toLowerCase().split(/\s+/);
+    for (const { item, text } of index()) {
+      if (words.every((word) => text.includes(word))) result[item.kind].push(item);
+    }
+    return result;
   });
-  const flip = (extension: Extension) => {
-    setSwitching(extension.id);
-    setProblem("");
-    take(
-      query(props.sessionId, { kind: "set_extension", id: extension.id, enabled: !extension.enabled }, "extensions")
-        .then((answer) => { invalidateExtensions(); return answer; }),
-    );
-  };
-  /** Whether the extension holds every word that is looked for, in its
-   *  name, where it comes from or what it says of itself. */
-  const fits = (extension: Extension) => {
-    const text = `${extension.name} ${extension.source} ${extension.description}`.toLowerCase();
-    return sought()
-      .toLowerCase()
-      .split(/\s+/)
-      .every((word) => text.includes(word));
-  };
-  const group = (kind: Extension["kind"]) =>
-    (list() ?? []).filter((extension) => extension.kind === kind && fits(extension));
   /** The kinds with a heading: while something is looked for, those that
    *  hold it; otherwise plugins and skills, and commands and MCP servers
    *  where the CLI has any. */
   const shown = () =>
     KINDS.filter((kind) =>
-      sought().trim() || kind === "command" || kind === "mcp" ? group(kind).length > 0 : true,
+      sought().trim() || kind === "command" || kind === "mcp" ? groups()[kind].length > 0 : true,
     );
   return (
-    <Show when={list()} fallback={<p class={{ hint: true, problem: !!problem() }}>{problem() || t.chat.loading}</p>}>
+    <Show when={list()} fallback={
+      <>
+        <p class={{ hint: true, problem: !!problem() }}>{problem() || t.chat.loading}</p>
+        <Show when={listing.problem()}>
+          <button type="button" class="row-line" onClick={listing.reload}>{t.viewer.reload}</button>
+        </Show>
+      </>
+    }>
       <label class="search-field panel-filter">
         <Icon name="search" />
         <input
@@ -76,11 +80,11 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
         {(kind) => (
           <>
             <h3 class="panel-title">
-              {t.panel.extensionKinds[kind]} · {group(kind).length}
+              {t.panel.extensionKinds[kind]} · {groups()[kind].length}
             </h3>
             <ul class="extensions">
               <For
-                each={group(kind)}
+                each={groups()[kind]}
                 keyed={(extension) => extension.id}
                 fallback={<p class="hint">{t.panel.none}</p>}
               >
@@ -106,7 +110,7 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
                           class={{ switch: true, on: extension().enabled }}
                           aria-checked={extension().enabled ? "true" : "false"}
                           aria-label={extension().name}
-                          disabled={switching() !== ""}
+                          disabled={switching() || listing.busy() || !reachable(props.sessionId)}
                           onClick={() => flip(extension())}
                         >
                           <i />

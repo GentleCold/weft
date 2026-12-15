@@ -11,7 +11,7 @@ export interface Load<T> {
   reload: () => void;
 }
 
-export function createLoad<T>(fetch: () => Promise<T>): Load<T> {
+export function createLoad<T>(fetch: () => Promise<T>, options?: { clearOnError?: boolean }): Load<T> {
   const [data, setData] = createSignal<T>();
   const [problem, setProblem] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -22,7 +22,11 @@ export function createLoad<T>(fetch: () => Promise<T>): Load<T> {
     setProblem("");
     fetch()
       .then((value) => run === latest && setData(() => value))
-      .catch((error: Error) => run === latest && setProblem(error.message))
+      .catch((error: Error) => {
+        if (run !== latest) return;
+        if (options?.clearOnError) setData(undefined);
+        setProblem(error.message);
+      })
       .finally(() => run === latest && setBusy(false));
   };
   return { data, problem, busy, reload };
