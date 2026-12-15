@@ -111,7 +111,7 @@ impl Transfers {
                         }
                     }
                 }
-                let stats = if kind != Kind::Files {
+                let (stats, persisted) = if kind != Kind::Files {
                     crate::archive::pack(config, &mut job.file, selection)?
                 } else {
                     let source = crate::workspace::expand_home(&path).canonicalize()?;
@@ -122,7 +122,10 @@ impl Transfers {
                             && !source.starts_with(private),
                         "choose a project outside the daemon data directory"
                     );
-                    snapshot::pack(&source, data, &mut job.file)?
+                    (
+                        snapshot::pack(&source, data, &mut job.file)?,
+                        Default::default(),
+                    )
                 };
                 let bytes = job.file.stream_position()?;
                 ensure!(bytes <= MAX_BYTES, "project exceeds 8 GiB");
@@ -141,6 +144,8 @@ impl Transfers {
                     crate::archive::remember(
                         &rusqlite::Connection::open(data.join("daemon.db"))?,
                         &digest,
+                        &persisted,
+                        None,
                     )?;
                 }
                 Ok(Reply::ProjectSnapshot {

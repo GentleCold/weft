@@ -221,7 +221,11 @@ fn history_root(config: &Config, bot_id: &str, cli: Cli) -> Result<(PathBuf, Opt
     ))
 }
 
-pub fn pack(config: &Config, file: &mut File, selection: Option<&[HistoryLink]>) -> Result<Stats> {
+pub fn pack(
+    config: &Config,
+    file: &mut File,
+    selection: Option<&[HistoryLink]>,
+) -> Result<(Stats, HashSet<String>)> {
     let mut links = mapping(selection)?;
     let data = &config.data_dir;
     let mut stats = Stats {
@@ -250,6 +254,18 @@ pub fn pack(config: &Config, file: &mut File, selection: Option<&[HistoryLink]>)
     let mut conn =
         Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let tx = conn.transaction()?;
+    // A never-used session can exist only in the Hub. Require every row
+    // that existed in this read snapshot, even if deleted during packing.
+    let mut persisted = HashSet::new();
+    if selection.is_none() {
+        let mut stmt = tx.prepare("SELECT id FROM sessions")?;
+        for id in stmt.query_map([], |row| row.get::<_, String>(0))? {
+            let id = id?;
+            if config.sessions.contains_key(&id) {
+                persisted.insert(id);
+            }
+        }
+    }
     for (id, spec) in &config.sessions {
         let selected = links.remove(id.as_str());
         if selection.is_some() && selected.is_none() {
@@ -414,7 +430,7 @@ pub fn pack(config: &Config, file: &mut File, selection: Option<&[HistoryLink]>)
     }
     write(&mut out, Record::End)?;
     out.inner.finish()?;
-    Ok(stats)
+    Ok((stats, persisted))
 }
 
 fn safe_name(name: &str) -> bool {
@@ -524,11 +540,15 @@ fn output_file(
 
 // Bound the source receipts just like client copies. A restore writes its
 // receipt in the same transaction as the session rows.
-pub fn remember(conn: &Connection, digest: &str) -> Result<()> {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS archive_receipts(digest TEXT PRIMARY KEY)")?;
+pub fn remember(
+    conn: &Connection,
+    digest: &str,
+    sessions: &HashSet<String>,
+    restoration: Option<&str>,
+) -> Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO archive_receipts VALUES (?1)",
-        [digest],
+        "INSERT OR REPLACE INTO archive_receipts (digest, required, restoration) VALUES (?1, ?2, ?3)",
+        rusqlite::params![digest, serde_json::to_string(sessions)?, restoration],
     )?;
     conn.execute(
         "DELETE FROM archive_receipts WHERE rowid NOT IN
@@ -540,14 +560,23 @@ pub fn remember(conn: &Connection, digest: &str) -> Result<()> {
 
 pub fn matches(data: &Path, digest: &str) -> Result<bool> {
     let db = Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if !db.table_exists(None, "archive_receipts")? {
-        return Ok(false);
-    }
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM archive_receipts WHERE digest=?1)",
-        [digest],
-        |row| row.get(0),
-    )?)
+    let mut stmt = db.prepare(
+        "SELECT 1 FROM archive_receipts r WHERE digest=?1 AND required IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM json_each(r.required) j
+            WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=j.value)
+        )",
+    )?;
+    Ok(stmt.exists([digest])?)
+}
+
+pub fn committed(data: &Path, restoration: &str) -> Result<bool> {
+    let db = Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // A pre-release staging marker was a base64 digest. New markers are
+    // unique per transaction, even if this machine exported the same data.
+    let mut stmt = db.prepare(
+        "SELECT 1 FROM archive_receipts WHERE restoration=?1 OR (required IS NULL AND digest=?1)",
+    )?;
+    Ok(stmt.exists([restoration])?)
 }
 
 pub fn restore(
@@ -831,8 +860,11 @@ fn unpack(
         tx.commit()?;
         return Ok(());
     }
-    remember(&tx, digest)?;
+    let restoration = weft_common::new_id();
+    remember(&tx, digest, &sessions, Some(&restoration))?;
     config
         .profiles
-        .restore(&config.data_dir, profiles, digest, move || Ok(tx.commit()?))
+        .restore(&config.data_dir, profiles, &restoration, move || {
+            Ok(tx.commit()?)
+        })
 }

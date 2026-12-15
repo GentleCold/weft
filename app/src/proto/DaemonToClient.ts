@@ -15,7 +15,7 @@ export type DaemonToClient = { "type": "welcome", version: string, } | { "type":
  */
 len: number, } | { "type": "cut", session_id: string, len: number, } | { "type": "side", session_id: string, side: SideNote | null, } | { "type": "draft", session_id: string, text: string, attachments: Array<Attachment>, origin: string, } | { "type": "queue", session_id: string, queue: Array<Queued>, } | { "type": "response", request_id: string, reply: Reply, } | { "type": "upsert", session_id: string, item: Item, } | { "type": "append", session_id: string, item_id: string, seq: number, text: string, } | { "type": "state", session_id: string, state: SessionState, usage: Usage, default_model: string | null, } | { "type": "error",
 /**
- * True only when the open itself failed. A failed command may
+ * True when the subscription failed. A failed command may
  * arrive in between two pages of the same successful open.
  */
 opening: boolean, session_id: string | null, text: string,

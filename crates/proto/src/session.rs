@@ -782,7 +782,7 @@ pub enum DaemonToClient {
         default_model: Option<String>,
     },
     Error {
-        /// True only when the open itself failed. A failed command may
+        /// True when the subscription failed. A failed command may
         /// arrive in between two pages of the same successful open.
         #[serde(default)]
         opening: bool,

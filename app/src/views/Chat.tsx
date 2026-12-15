@@ -16,7 +16,7 @@ import type { Session, TurnStats } from "../proto";
 import { outbox } from "../state/outbox";
 import { attach, pendingOf } from "../state/attachments";
 import { confirmAccess, forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
-import { content, query, rewind, unwatch, type ViewItem, watch } from "../state/sessions";
+import { content, query, rewind, syncSession, unwatch, type ViewItem, watch } from "../state/sessions";
 import {
   canSplit,
   narrow,
@@ -180,6 +180,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   const machine = createMemo(() => machineOf(bot()));
   const view = () => content.views[id];
   const daemon = (): LinkStatus => (machine() && content.daemons[machine()!.id]) || "connecting";
+  const syncing = () => machine()?.online && daemon() === "online" && view()?.syncing;
 
   // Follow the session to the machine it lives on.
   const target = createMemo(() => targetOf(id), {
@@ -443,14 +444,14 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
       </header>
 
       <div class="chat-body">
-        <Show when={daemon() === "online" && view()?.syncing && (view()?.loaded || view()?.preview?.length)}>
+        <Show when={syncing() && (view()?.loaded || view()?.preview?.length)}>
           <div class="sync-badge" role="status"><BusyDots />{t.chat.syncing}</div>
         </Show>
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick} onPointerUp={onTap}>
           <div class="chat-column">
             <Show when={view()?.loaded} fallback={
               <>
-                <Show when={!view()?.preview?.length}>
+                <Show when={syncing() && !view()?.preview?.length}>
                   <div class="sync-placeholder" role="status"><BusyDots />{t.chat.waiting}</div>
                 </Show>
                 <For each={visibleEdits(view()?.preview ?? [], new Set())}>{(item) => <ItemView item={item} sessionId={id} />}</For>
@@ -587,6 +588,11 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
           </Match>
           <Match when={daemon() !== "online"}>
             <p class="notice-line">{t.link.machineConnecting}</p>
+          </Match>
+          <Match when={view()?.syncError}>
+            {(text) => <div class="notice-line problem" role="alert">
+              {text()} <Button onClick={() => syncSession(id)}>{t.chat.retrySync}</Button>
+            </div>}
           </Match>
           <Match when={view()?.error}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>
           <Match when={forkProblem()}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>

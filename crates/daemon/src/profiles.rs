@@ -48,8 +48,8 @@ impl Profiles {
         // A crash after writing profiles but before SQLite commits must
         // not leave an apparently occupied target. A staged marker belongs
         // only to an initially empty destination.
-        if let Some(digest) = crate::sealed::read::<String>(dir, STAGED)? {
-            if !crate::archive::matches(dir, &digest)? && dir.join(FILE).try_exists()? {
+        if let Some(restoration) = crate::sealed::read::<String>(dir, STAGED)? {
+            if !crate::archive::committed(dir, &restoration)? && dir.join(FILE).try_exists()? {
                 std::fs::remove_file(dir.join(FILE))?;
             }
             std::fs::remove_file(dir.join(STAGED))?;
@@ -83,7 +83,7 @@ impl Profiles {
         &self,
         dir: &Path,
         data: Contents,
-        digest: &str,
+        restoration: &str,
         commit: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         let _guard = WRITER.blocking_lock();
@@ -91,7 +91,7 @@ impl Profiles {
             !dir.join(FILE).try_exists()?,
             "restore requires an empty machine"
         );
-        crate::sealed::write(dir, STAGED, &digest)?;
+        crate::sealed::write(dir, STAGED, &restoration)?;
         if let Err(error) = crate::sealed::write(dir, FILE, &data).and_then(|()| commit()) {
             let _ = std::fs::remove_file(dir.join(FILE));
             let _ = std::fs::remove_file(dir.join(STAGED));

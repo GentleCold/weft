@@ -342,10 +342,17 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
                  point   TEXT,
                  PRIMARY KEY (session, ord)
              ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS archive_receipts (
+                 digest TEXT PRIMARY KEY,
+                 required TEXT,
+                 restoration TEXT
+             );
              CREATE TABLE IF NOT EXISTS started (
                  cli_session TEXT PRIMARY KEY
              ) WITHOUT ROWID;",
     )?;
+    add_column(conn, "archive_receipts", "required TEXT")?;
+    add_column(conn, "archive_receipts", "restoration TEXT")?;
     add_column(conn, "sessions", "draft_origin TEXT NOT NULL DEFAULT ''")?;
     add_column(conn, "sessions", "draft_files TEXT NOT NULL DEFAULT '[]'")?;
     add_column(conn, "sessions", "default_model TEXT")?;

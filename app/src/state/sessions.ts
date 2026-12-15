@@ -60,6 +60,7 @@ export interface SessionView {
   loaded: boolean;
   /** Cached content can be read while the open request is outstanding. */
   syncing: boolean;
+  syncError?: string;
   /** The daemon's last complaint about this session, shown until the next prompt. */
   error: string;
 }
@@ -128,6 +129,9 @@ const CONNECT_WAIT = 8000;
 
 /** What is known about a session besides what is shown. */
 interface Track {
+  /** Do not advance the cache cursor before the snapshot arrives, even if
+   *  a failed subscription still has updates in flight. */
+  awaiting?: boolean;
   history?: Item[];
   /** Kept across unwatch so moving a session cannot reuse another machine’s cursor. */
   owner?: string;
@@ -230,7 +234,7 @@ export function watch(sessionId: string, target: Target, blocked: boolean): void
   held.blocked = blocked;
   held.closing = false;
   if (!daemons.has(target.machineId)) return void daemonAt(target);
-  open(sessionId);
+  syncSession(sessionId);
   arrived();
 }
 
@@ -354,8 +358,9 @@ export function setDraft(sessionId: string, text: string): void {
  *  when the machine is back. */
 export function prompt(sessionId: string, text: string, attachments: Attachment[] = [], insert = false): boolean {
   showError(sessionId, "");
-  const machineId = tracks.get(sessionId)?.machineId;
-  const online = !!machineId && !!daemons.get(machineId)?.online;
+  const held = tracks.get(sessionId);
+  const machineId = held?.machineId;
+  const online = !!machineId && !held.awaiting && !!daemons.get(machineId)?.online;
   const turn = insert ? currentTurn(sessionId) : undefined;
   if (insert && (!online || !turn)) {
     showError(sessionId, t.chat.stopOffline);
@@ -375,7 +380,8 @@ export function prompt(sessionId: string, text: string, attachments: Attachment[
 }
 
 export function resend(sessionId: string, key: string): void {
-  if (tracks.get(sessionId)?.blocked) return;
+  const held = tracks.get(sessionId);
+  if (held?.blocked || held?.awaiting) return;
   const entry = markPosted(key, tracks.get(sessionId)?.owner);
   showError(sessionId, entry ? "" : t.chat.storageFull);
   if (entry && !post(entry)) {
@@ -560,7 +566,7 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
       if (!daemon.online) return daemon.requests.abandon();
       arrived();
       for (const [sessionId, held] of tracks) {
-        if (held.machineId === machineId) open(sessionId);
+        if (held.machineId === machineId) syncSession(sessionId);
       }
       beside?.online(machineId);
     },
@@ -580,7 +586,7 @@ function send(sessionId: string, message: ClientToDaemon): boolean {
 function sendDraft(sessionId: string, held: Track): void {
   window.clearTimeout(held.draftTimer);
   const text = held.unsentDraft;
-  if (text === null) return;
+  if (text === null || held.awaiting) return;
   const attachments = orderedFiles(sessionId, text, content.views[sessionId]?.draftFiles ?? []);
   const { draftBase: base, draftOrigin: origin } = held;
   if (base === undefined || !origin || held.sendingDraft || held.conflict) return;
@@ -690,7 +696,7 @@ function setSide(sessionId: string, side: SideNote | null): void {
 
 /** Asks the daemon for what the view does not hold, once what the device
  *  kept is in it. */
-function open(sessionId: string): void {
+export function syncSession(sessionId: string): void {
   const held = tracks.get(sessionId);
   const restored = held?.restored;
   if (!held) return;
@@ -698,7 +704,12 @@ function open(sessionId: string): void {
     if (tracks.get(sessionId) !== held || !held.machineId || held.restored !== restored) return;
     held.history = undefined;
     const sent = send(sessionId, { type: "open", session_id: sessionId, after: held.seq, progressive: true });
-    setContent((draft) => { draft.views[sessionId].syncing = sent; });
+    held.awaiting = true;
+    setContent((draft) => {
+      const view = draft.views[sessionId];
+      view.syncing = sent;
+      if (sent) delete view.syncError;
+    });
   });
 }
 
@@ -747,6 +758,8 @@ function receive(machineId: string, message: DaemonToClient): void {
   const sessionId = message.session_id;
   const held = tracks.get(sessionId);
   if (held?.machineId !== machineId) return;
+  if (held.awaiting && (message.type === "append" || message.type === "upsert" ||
+    message.type === "cut" || message.type === "state")) return;
   switch (message.type) {
     case "append": {
       const ord = held.ords.get(message.item_id);
@@ -781,7 +794,13 @@ function receive(machineId: string, message: DaemonToClient): void {
         message.items = held.history.concat(message.items);
       }
       held.history = undefined;
-      setContent((draft) => { delete draft.views[sessionId].preview; draft.views[sessionId].syncing = false; });
+      held.awaiting = false;
+      setContent((draft) => {
+        const view = draft.views[sessionId];
+        delete view.preview;
+        delete view.syncError;
+        view.syncing = false;
+      });
       // The session was rewound while this device was away.
       cut(sessionId, held, message.len);
       if (!place(sessionId, held, message.items, false)) return resync(sessionId, held);
@@ -814,11 +833,16 @@ function receive(machineId: string, message: DaemonToClient): void {
       setStatus(sessionId, message.state, message.usage, message.default_model);
       break;
     case "error": {
-      if (message.opening || (message.opening === undefined && !held.history && !message.key)) {
+      if (message.opening || (message.opening === undefined && held.awaiting && !held.history && !message.key)) {
         held.history = undefined;
-        setContent((draft) => { draft.views[sessionId].syncing = false; });
-      }
-      showError(sessionId, message.text);
+        held.awaiting = true;
+        if (message.opening) send(sessionId, { type: "close", session_id: sessionId });
+        setContent((draft) => {
+          const view = draft.views[sessionId];
+          view.syncing = false;
+          view.syncError = message.text;
+        });
+      } else showError(sessionId, message.text);
       if (message.key) refused(message.key);
       else held.sendingDraft = undefined;
       break;
@@ -900,7 +924,7 @@ function cut(sessionId: string, held: Track, len: number): void {
 /** The view and the daemon disagree: load the session again from the start. */
 function resync(sessionId: string, held: Track): void {
   resetHistory(sessionId, held);
-  open(sessionId);
+  syncSession(sessionId);
 }
 
 function resetHistory(sessionId: string, held: Track): void {

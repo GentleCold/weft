@@ -345,8 +345,10 @@ room, before it reaches the relay.
 4. If the data was restored but the Hub did not acknowledge registration,
    verify the target and retry **Index only**. The target database must
    have a matching export or restore receipt among its last five records.
-   Check messages, attachments,
-   bots, recycle bin and a new turn before retiring the old installation.
+   The session rows recorded at export or restore must still exist. If any
+   are missing, restore the full backup to an empty machine.
+   Check messages, attachments, bots, recycle bin and a new turn before
+   retiring the old installation.
    Keep the old data and matching programs available for rollback.
 
 Cloud hubs use one Durable Object per deployment. Local replication and

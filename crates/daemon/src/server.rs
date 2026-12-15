@@ -27,6 +27,7 @@ use crate::via::exit;
 /// subscription falls behind and catches up with one `Opened`, so a slow
 /// client costs bounded memory.
 const OUTBOX: usize = 256;
+const TOO_LARGE: &str = "This session item exceeds the transfer limit.";
 
 pub struct Server {
     pub node: Arc<Node>,
@@ -88,9 +89,18 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     let (out, mut outbox) = mpsc::channel::<Arc<DaemonToClient>>(OUTBOX);
     let writer = tokio::spawn(async move {
         while let Some(message) = outbox.recv().await {
-            let opening = matches!(&*message, DaemonToClient::Opened { .. });
+            // Dropping a versioned update also invalidates the subscription.
+            let opening = matches!(
+                &*message,
+                DaemonToClient::Opened { .. }
+                    | DaemonToClient::History { .. }
+                    | DaemonToClient::Upsert { .. }
+                    | DaemonToClient::Append { .. }
+            );
             let session = match &*message {
                 DaemonToClient::Opened { session_id, .. }
+                | DaemonToClient::History { session_id, .. }
+                | DaemonToClient::Append { session_id, .. }
                 | DaemonToClient::Upsert { session_id, .. }
                 | DaemonToClient::Queue { session_id, .. }
                 | DaemonToClient::Draft { session_id, .. }
@@ -107,7 +117,7 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                     let error = DaemonToClient::Error {
                         opening,
                         session_id: Some(id.to_owned()),
-                        text: "This session item exceeds the transfer limit.".to_string(),
+                        text: TOO_LARGE.to_string(),
                         key: None,
                     };
                     if let Ok(error) = frame(&error) {
@@ -373,6 +383,24 @@ impl std::io::Write for Bytes {
     }
 }
 
+fn too_large(session_id: String) -> DaemonToClient {
+    DaemonToClient::Error {
+        opening: true,
+        session_id: Some(session_id),
+        text: TOO_LARGE.to_string(),
+        key: None,
+    }
+}
+
+fn json_bytes(value: &impl serde::Serialize) -> usize {
+    let mut size = Bytes::default();
+    if serde_json::to_writer(&mut size, value).is_ok() {
+        size.0
+    } else {
+        usize::MAX
+    }
+}
+
 /// Sends a session's missing items, then its live updates, until the client
 /// goes away. When the client falls behind the live stream, it is brought
 /// level with a new `Opened` from the last version it was sent.
@@ -404,6 +432,30 @@ async fn forward(
             .map(|item| item.seq)
             .fold(after, u64::max);
         let mut items = opened.items;
+        let mut message = DaemonToClient::Opened {
+            session_id: session_id.clone(),
+            items: if progressive {
+                Vec::new()
+            } else {
+                std::mem::take(&mut items)
+            },
+            state: opened.state,
+            usage: opened.usage,
+            default_model: opened.default_model,
+            queue: opened.queue,
+            draft: opened.draft,
+            draft_files: opened.draft_files,
+            draft_origin: opened.draft_origin,
+            side: opened.side,
+            len: opened.len,
+        };
+        // Refuse an impossible open before sending history or starting
+        // live forwarding. An incomplete open has no safe next cursor.
+        let envelope = json_bytes(&message);
+        if envelope > relay::FRAME_MAX {
+            let _ = out.send(Arc::new(too_large(session_id))).await;
+            return;
+        }
         if cold {
             let mut preview: Vec<_> = items
                 .iter()
@@ -431,23 +483,19 @@ async fn forward(
             // Incremental opens contain sparse ordinals. Buffer them on the
             // client until Opened so a dropped transfer never advances seq.
             const PAGE: usize = 1 << 20;
+            let header = json_bytes(&DaemonToClient::History {
+                session_id: session_id.clone(),
+                items: Vec::new(),
+            });
             let mut page = Vec::new();
-            let mut bytes = 0;
+            let mut tail_bytes = 0;
             for item in items {
-                let mut size = Bytes::default();
-                if serde_json::to_writer(&mut size, &item).is_err()
-                    || size.0 > relay::FRAME_MAX - 4096
-                {
-                    let error = DaemonToClient::Error {
-                        opening: true,
-                        session_id: Some(session_id),
-                        text: "This session item exceeds the transfer limit.".to_string(),
-                        key: None,
-                    };
-                    let _ = out.send(Arc::new(error)).await;
+                let size = json_bytes(&item);
+                if size > relay::FRAME_MAX.saturating_sub(header) {
+                    let _ = out.send(Arc::new(too_large(session_id))).await;
                     return;
                 }
-                if !page.is_empty() && (page.len() >= 64 || bytes + size.0 > PAGE) {
+                if !page.is_empty() && (page.len() >= 64 || tail_bytes + size + 1 > PAGE) {
                     let chunk = DaemonToClient::History {
                         session_id: session_id.clone(),
                         items: std::mem::take(&mut page),
@@ -455,26 +503,25 @@ async fn forward(
                     if out.send(Arc::new(chunk)).await.is_err() {
                         return;
                     }
-                    bytes = 0;
+                    tail_bytes = 0;
                 }
-                bytes += size.0;
+                tail_bytes += size + usize::from(!page.is_empty());
                 page.push(item);
             }
-            items = page;
+            // The last page normally shares a frame with the queue and draft.
+            // If only their sum exceeds the limit, send the page separately.
+            if envelope + tail_bytes > relay::FRAME_MAX {
+                let chunk = DaemonToClient::History {
+                    session_id: session_id.clone(),
+                    items: page,
+                };
+                if out.send(Arc::new(chunk)).await.is_err() {
+                    return;
+                }
+            } else if let DaemonToClient::Opened { items, .. } = &mut message {
+                *items = page;
+            }
         }
-        let message = DaemonToClient::Opened {
-            session_id: session_id.clone(),
-            items,
-            state: opened.state,
-            usage: opened.usage,
-            default_model: opened.default_model,
-            queue: opened.queue,
-            draft: opened.draft,
-            draft_files: opened.draft_files,
-            draft_origin: opened.draft_origin,
-            side: opened.side,
-            len: opened.len,
-        };
         if out.send(Arc::new(message)).await.is_err() {
             return;
         }
@@ -482,10 +529,19 @@ async fn forward(
         // stopped: open again. If the session is gone, the open reports it.
         let mut live = opened.live;
         while let Ok(message) = live.recv().await {
-            match &*message {
-                DaemonToClient::Upsert { item, .. } => after = after.max(item.seq),
-                DaemonToClient::Append { seq, .. } => after = after.max(*seq),
-                _ => {}
+            let version = match &*message {
+                DaemonToClient::Upsert { item, .. } => Some(item.seq),
+                DaemonToClient::Append { seq, .. } => Some(*seq),
+                _ => None,
+            };
+            if let Some(seq) = version {
+                // Falling behind will reopen from `after`. Never skip a
+                // version the writer would have to drop.
+                if json_bytes(&*message) > relay::FRAME_MAX {
+                    let _ = out.send(Arc::new(too_large(session_id))).await;
+                    return;
+                }
+                after = after.max(seq);
             }
             if out.send(message).await.is_err() {
                 return;

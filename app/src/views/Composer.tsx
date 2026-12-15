@@ -161,7 +161,8 @@ export function Composer(props: {
   const cli = untrack(() => props.cli);
   const text = () => content.views[sessionId]?.draft ?? "";
   const waiting = () => filesIn(sessionId, text()).some((file) => !file.attachment);
-  const blocked = () => props.session.needs_access || !!content.views[sessionId]?.conflict;
+  const blocked = () => props.session.needs_access || !!content.views[sessionId]?.conflict ||
+    !!content.views[sessionId]?.syncError;
   const disabled = () => blocked() || waiting() || !text().trim();
   const queueing = () => props.busy && !SIDE.test(text().trim());
   const editing = () => queueEdit(sessionId);
