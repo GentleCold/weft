@@ -394,6 +394,13 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
             <TitleInput title={props.session.title} onDone={rename} />
           </Show>
           <span class="chat-meta">
+            <Show when={syncing() && (view()?.loaded || view()?.preview?.length)}>
+              <span class="sync-badge" role="status" aria-label={t.chat.syncing}>
+                <BusyDots />
+                <span class="sync-full">{t.chat.syncing}</span>
+                <span class="sync-short">{t.chat.syncShort}</span>
+              </span>
+            </Show>
             <span class="chat-who">
               {bot()?.name} · {machine()?.name}
             </span>
@@ -444,9 +451,6 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
       </header>
 
       <div class="chat-body">
-        <Show when={syncing() && (view()?.loaded || view()?.preview?.length)}>
-          <div class="sync-badge" role="status"><BusyDots />{t.chat.syncing}</div>
-        </Show>
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick} onPointerUp={onTap}>
           <div class="chat-column">
             <Show when={view()?.loaded} fallback={
