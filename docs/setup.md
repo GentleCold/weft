@@ -52,8 +52,8 @@ login in front of WebSockets.
    If you lose the only key, deploy a fresh Hub and restore from backup.
    There is no administrator recovery code.
 
-On a temporary deployment machine run `npx cf auth logout --profile weft`
-and `npx cf auth delete weft` when finished.
+On a temporary deployment machine run `npx cf auth delete weft` when
+finished. This signs out the named profile and removes its credentials.
 
 ## Downloads
 
