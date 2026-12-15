@@ -28,7 +28,7 @@ impl Range {
             input.seek(SeekFrom::Start(end - 1))?;
             let mut last = [0];
             input.read_exact(&mut last)?;
-            if last != [b'\n'] {
+            if last[0] != b'\n' {
                 return Ok(None);
             }
             input.rewind()?;
