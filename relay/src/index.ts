@@ -10,8 +10,8 @@ type Side = { role: "node"; name: string } | { role: "caller" | "callee"; tunnel
 const PATH = /^\/([0-9a-f]{32})\/(listen|connect|accept)\/([0-9a-z-]{32,36})$/;
 const OPEN = 1;
 
-export function relayRequest(request: Request) {
-  const path = PATH.exec(new URL(request.url).pathname);
+export function relayRequest(request: Request, pathname: string) {
+  const path = PATH.exec(pathname);
   if (!path) return;
   // Browsers cannot set custom handshake headers. Select the public
   // protocol only, so the second value is never reflected to the peer.

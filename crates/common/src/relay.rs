@@ -268,7 +268,8 @@ impl Control {
                 && uri
                     .authority()
                     .is_some_and(|auth| !auth.as_str().contains('@'))
-                && uri.path() == "/"
+                && uri.path().len() == 33
+                && uri.path()[1..].bytes().all(|b| b.is_ascii_hexdigit())
                 && uri.query().is_none(),
             "expected a secure Worker domain"
         );
@@ -366,7 +367,7 @@ async fn waiting(
 ) -> anyhow::Result<()> {
     let mut socket = connect(&meeting.url("listen", node), Some(&meeting.key)).await?;
     ready.send_replace(true);
-    tracing::info!("listening in the relay at {}", meeting.relay);
+    tracing::info!("listening in the relay");
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
     loop {
@@ -594,7 +595,7 @@ async fn open(url: &str, key: Option<&str>, max: usize) -> anyhow::Result<Socket
             }
             Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN => {
                 anyhow::bail!(
-                    "the relay refused the connection. Check Hub authorization and limit Cloudflare Access to /weft/approve"
+                    "the relay refused the connection. Check device authorization and the Hub domain"
                 )
             }
             Err(err) => Err(err).context("cannot reach the relay"),

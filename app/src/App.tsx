@@ -6,6 +6,7 @@ import { dragHints } from "./lib/drag";
 import { followKeyboard } from "./lib/device";
 import { hub } from "./state/hub";
 import { asking, dialog, revealSession } from "./state/ui";
+import { DeviceApproval } from "./views/DeviceApproval";
 import { Pair } from "./views/Pair";
 import { Workbench } from "./views/Workbench";
 
@@ -27,6 +28,7 @@ export function App(): JSX.Element {
   return (
     <Show when={hub.pairing && hub.status !== "rejected"} fallback={<Pair />}>
       <Workbench />
+      <DeviceApproval />
     </Show>
   );
 }

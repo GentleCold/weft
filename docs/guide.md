@@ -6,10 +6,12 @@ its buttons by what they mean.
 
 ## One personal Hub
 
-The client keeps one pairing. Enter the Worker domain and invitation, open
-the confirmation page in your browser and sign in through Cloudflare Access.
-Check the request ID and approve the device. Existing local
-connections remain available for export while moving to the Worker.
+Each client connects to one Hub. Enter the Worker domain separately
+from the invitation. The first client is the only approver. Use it to
+compare the six digits and approve new devices, revoke peers or transfer
+trust to another paired client. The recipient must accept within five
+minutes. Transfer before uninstalling. Existing local connections remain
+available for export while moving to the Worker.
 
 ## Organizing a machine
 
@@ -374,7 +376,7 @@ space when starting a session in a directory. The session keeps both choices.
   Claude Code's local gateway settings. Without it, the CLI keeps its own settings.
   While the other machine is offline a turn fails at once and says why.
 
-**Upgrade** the Worker, daemons and clients together for protocol 6.
+**Upgrade** the Worker, daemons and clients together for protocol 7.
 Only exports from an existing Linux Hub use protocol 5 for control. All regular sessions, including existing ones, now run without
 approval prompts or a Weft-imposed sandbox. Use a dedicated OS user for
 untrusted projects. See [Security](security.md).
@@ -387,7 +389,8 @@ and revision. Reload after external edits. The chosen bot can use a
 different configuration directory.
 
 **Cloud connections.** Type the Worker domain on each new client. The QR
-code supplies only an invitation. Verify the email PIN on the approval page and confirm the request. In Connection and updates you can revoke another device or turn
+code supplies only an invitation. On the trusted device, open Connection and
+updates to revoke another device or turn
 off project transfers and provider routing for a machine. Use a dedicated
 machine for a bot that needs an independent environment. See
 [security](security.md#dedicated-machines) and

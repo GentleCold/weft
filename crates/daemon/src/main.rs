@@ -47,6 +47,9 @@ struct Args {
     /// Pair this machine with a personal Worker using a one-time invitation.
     #[arg(long)]
     invite: Option<String>,
+    /// Move an existing cloud identity to the prefixed path on the same host.
+    #[arg(long, conflicts_with_all = ["invite", "relay"])]
+    hub_path: Option<String>,
     /// Reserve a freshly paired machine for one bot without cross-machine routes.
     #[arg(long, requires = "invite")]
     dedicated: bool,
@@ -97,6 +100,14 @@ async fn main() -> anyhow::Result<()> {
     );
     let data_dir = weft_common::data_dir(args.data_dir)?;
 
+    if let Some(prefix) = args.hub_path {
+        let mut saved =
+            sealed::read::<Saved>(&data_dir, "identity.enc")?.context("no saved cloud identity")?;
+        access::resume_device(&mut saved, &prefix).await?;
+        sealed::write(&data_dir, "identity.enc", &saved)?;
+        tracing::info!("existing cloud identity verified");
+        return Ok(());
+    }
     let saved_path = data_dir.join("daemon.json");
     let saved: Saved = match std::fs::read(&saved_path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -139,6 +150,10 @@ async fn main() -> anyhow::Result<()> {
         "first run: use weftd --relay <Worker domain> --invite <invitation>"
     );
 
+    anyhow::ensure!(
+        saved.private.is_none() || saved.relay.parse::<axum::http::Uri>()?.path() != "/",
+        "update this cloud installation with --hub-path <prefix> before starting"
+    );
     let clis: Vec<Cli> = Cli::ALL
         .into_iter()
         .filter(|cli| which::which(cli.binary()).is_ok())

@@ -1,25 +1,29 @@
-import type { CloudReply, CloudRequest, DeviceInfo, DeviceRole, HubHandshake } from "../../app/src/proto";
+import type { CloudReply, CloudRequest, DeviceApproval, DeviceInfo, DeviceRole, HubHandshake, HubToClient } from "../../app/src/proto";
 import { bytes, digest, hex, random, type Vault } from "./vault";
 
 type Keys = { public_key: string; signing_key: string; relay_hash: string };
-type Device = Omit<DeviceInfo, "current"> & Partial<Keys> & { public_key: string; hash: string; retryUntil?: number };
+type Device = Omit<DeviceInfo, "current" | "trusted"> & Partial<Keys> & { public_key: string; hash: string; retryUntil?: number };
 interface Ticket {
   hash: string;
   expires: number;
   role: DeviceRole;
+  first?: boolean;
   challenge?: Keys & { id: string; name: string; approved?: boolean; proof: string; until: number };
 }
 interface Accounts {
   devices: Device[];
+  owner?: string;
+  generation?: number;
+  revision?: number;
+  transfer?: { target: string; request: DeviceApproval };
   bootstrap?: string;
-  joining?: { device: Device; expires: number }[];
+  joining?: { device: Device; expires: number; first?: boolean }[];
   tickets: Ticket[];
-  attempts?: number[];
 }
 
 const now = () => Math.floor(Date.now() / 1000);
 const refused = (reason: string): CloudReply => ({ type: "rejected", reason });
-const credentials = "Check the invitation, code and expiry time.";
+const credentials = "Invitation expired, used or denied.";
 
 const key = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 
@@ -39,27 +43,21 @@ export async function verifyProof(frame: HubHandshake, nonce: string): Promise<b
 export class Access {
   private upgrade?: { privateKey: CryptoKey; publicKey: string };
 
-  private constructor(private vault: Vault, private data: Accounts) {}
+  private constructor(private vault: Vault, private data: Accounts, private prefix: string) {}
 
-  static async load(vault: Vault, bootstrap: string, expires: number) {
+  static async load(vault: Vault, bootstrap: string, expires: number, prefix: string) {
     const data = await vault.read<Accounts>("accounts") ?? { devices: [], tickets: [] } as Accounts;
-    if ("mailed" in data) {
-      // A pending approval in the old format did not bind a signing key.
-      delete data.mailed;
-      delete data.joining;
-      data.tickets = [];
-      await vault.put("accounts", data);
-    }
-    // A cold start must never revive a spent or expired invitation. Before
-    // the first device joins, a new bootstrap hash can replace the old one.
-    if (!data.devices.length && data.bootstrap !== bootstrap) {
+    // A deployment can replace an unclaimed bootstrap, never an owner.
+    // Pre-trust registries have no owner. Discard all old invitations.
+    if (!data.owner && (data.generation === undefined || data.bootstrap !== bootstrap)) {
+      data.generation = 1;
       data.bootstrap = bootstrap;
       delete data.joining;
       data.tickets = Number.isSafeInteger(expires) && expires > now()
-        ? [{ hash: bootstrap, expires: Math.min(expires, now() + 600), role: "client" }] : [];
+        ? [{ hash: bootstrap, expires: Math.min(expires, now() + 600), role: "client", first: true }] : [];
       await vault.put("accounts", data);
     }
-    const access = new Access(vault, data);
+    const access = new Access(vault, data, prefix);
     if (data.devices.some((d) => d.signing_key === undefined)) {
       const pair = await crypto.subtle.generateKey("X25519", false, ["deriveBits"]) as CryptoKeyPair;
       const raw = await crypto.subtle.exportKey("raw", pair.publicKey) as ArrayBuffer;
@@ -69,18 +67,22 @@ export class Access {
   }
 
   private async save(next: Accounts) {
+    if (this.data.devices.length !== next.devices.length || this.data.owner !== next.owner) {
+      next.revision = this.revision + 1;
+    }
     await this.vault.put("accounts", next);
     this.data = next;
     if (this.upgrade && next.devices.every((d) => d.signing_key)) this.upgrade = undefined;
   }
 
-  get upgradeKey() { return this.upgrade?.publicKey; }
+  get revision() { return this.data.revision ?? 0; }
+  get upgradeKey() { return this.initialized ? this.upgrade?.publicKey : undefined; }
 
   /** An existing cloud device proves possession of the original X25519
    * key before we persist its signing key. Never rebind a signed record. */
   async bind(token: string, nonce: string, frame: Extract<HubHandshake, { type: "signed" }>) {
     const binding = frame.binding;
-    if (!this.upgrade || !key(token) || !key(binding?.relay_hash) || !key(binding.mac)) return;
+    if (!this.initialized || !this.upgrade || !key(token) || !key(binding?.relay_hash) || !key(binding.mac)) return;
     const hash = await digest(token);
     const old = this.data.devices.find((d) => d.hash === hash && d.signing_key === undefined);
     if (!old) return;
@@ -108,7 +110,8 @@ export class Access {
     if (!key(token)) return;
     const hash = await digest(token);
     const matches = (device: Device) => device.hash === hash && device.signing_key === signer;
-    const registered = this.data.devices.find(matches);
+    const registered = this.initialized ? this.data.devices.find(matches) : undefined;
+    if (registered && role && registered.role !== role) return;
     if (registered?.retryUntil && role === "machine") {
       const devices = this.data.devices.map((d) => d === registered ? { ...d, retryUntil: undefined } : d);
       await this.save({ ...this.data, devices });
@@ -116,57 +119,113 @@ export class Access {
     if (registered || !role) return registered;
     const joining = (this.data.joining ?? []).filter((one) => one.expires > now());
     const pending = joining.find((one) => matches(one.device) && one.device.role === role);
-    if (!pending) return;
-    await this.save({ ...this.data, devices: [...this.data.devices, pending.device],
+    if (!pending || !!pending.first !== !this.data.owner || role !== "client") return;
+    // Only the first invitation is accepted without an owner. Publish
+    // trust when the client proves it persisted the new credential.
+    await this.save({ ...this.data, owner: this.data.owner ?? pending.device.id,
+      devices: [...this.data.devices, pending.device],
       joining: joining.filter((one) => one !== pending) });
     return pending.device;
   }
 
+  get initialized() { return !!this.data.owner; }
+
+  trusted(id: string) {
+    return id === this.data.owner;
+  }
+
+  approvals(id: string): HubToClient {
+    const trusted = this.trusted(id);
+    const pending: DeviceApproval[] = [];
+    if (trusted) {
+      for (const ticket of this.data.tickets) {
+        const c = ticket.challenge;
+        if (c && !c.approved && c.until > now()) {
+          pending.push({ challenge: c.id, name: c.name, expires: c.until, role: ticket.role, transfer: false });
+        }
+      }
+    }
+    const handoff = this.data.transfer;
+    if (handoff?.target === id && handoff.request.expires > now()) pending.push(handoff.request);
+    const expires = handoff?.request.expires;
+    return { type: "device_approvals", trusted, pending, revision: this.revision, generation: this.data.generation ?? 1,
+      transfer_until: trusted && expires && expires > now() ? expires : null };
+  }
+
   async invite(role: DeviceRole): Promise<string> {
+    if (!this.data.owner) throw new Error("pair the trusted device first");
     const tickets = this.data.tickets.filter((one) => one.expires > now());
     if (tickets.length >= 32) throw new Error("too many invitations");
-    const code = "W1-" + random();
+    const code = "W2-" + this.prefix + "-" + random();
     tickets.push({ role, hash: await digest(code), expires: now() + 600 });
     await this.save({ ...this.data, tickets });
     return code;
   }
 
   async enroll(message: Extract<CloudRequest, { type: "enroll" }>, signer: string): Promise<CloudReply> {
-    if (typeof message.code !== "string" || !/^W1-[a-f0-9]{32}$/.test(message.code) ||
+    if (typeof message.code !== "string" || !/^W2-[a-f0-9]{32}-(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(message.code) ||
       !key(message.public_key) || !key(message.proof) || !key(message.relay_hash) ||
-      typeof message.name !== "string" || message.name.length > 100 || this.data.devices.length >= 64) {
-      return refused(credentials);
-    }
+      typeof message.name !== "string" || !message.name.trim() || message.name.length > 100 ||
+      /[\p{Cc}\p{Cf}]/u.test(message.name) || (this.initialized && this.data.devices.length >= 64)) return refused(credentials);
     const hash = await digest(message.code);
     const next = structuredClone(this.data);
     const ticket = next.tickets.find((one) => one.hash === hash && one.role === message.role && one.expires > now());
-    if (!ticket) return refused(credentials);
-    next.attempts = (next.attempts ?? []).filter((time) => time > now() - 3600);
-    if (next.attempts.length >= 12 || (ticket.challenge?.until ?? 0) > now() + 240) {
-      return refused("Please wait before requesting another code.");
+    if (!ticket || !!ticket.first !== !next.owner || (ticket.first && ticket.role !== "client")) return refused(credentials);
+    const existing = ticket.challenge;
+    if (existing) {
+      // A retry can recover the same challenge, never replace its keys.
+      return existing.signing_key === signer && existing.proof === message.proof && existing.until > now() &&
+        existing.public_key === message.public_key && existing.relay_hash === message.relay_hash && existing.name === message.name
+        ? { type: "challenge", challenge: existing.id } : refused(credentials);
     }
-    const id = random();
+    const until = Math.min(ticket.expires, now() + 300);
+    const id = await digest(JSON.stringify(["weft join v2", this.prefix, next.generation, random(32), until,
+      ticket.role, message.name, message.proof, message.public_key, signer, message.relay_hash]));
     ticket.challenge = { id, proof: message.proof, name: message.name, public_key: message.public_key,
-      signing_key: signer, relay_hash: message.relay_hash, until: now() + 300 };
-    next.attempts.push(now());
+      signing_key: signer, relay_hash: message.relay_hash, until, approved: !!ticket.first };
     await this.save(next);
     return { type: "challenge", challenge: id };
   }
 
-  async approve(id: string): Promise<string | undefined> {
-    if (!/^[a-f0-9]{32}$/.test(id)) return;
+  async transfer(current: string, target: string): Promise<CloudReply> {
+    const to = this.find(target);
+    if (!this.trusted(current) || !to?.signing_key || to.role !== "client" || target === current) {
+      return refused("Choose another paired client.");
+    }
+    const expires = now() + 300;
+    const challenge = await digest(JSON.stringify(["weft transfer v1", this.prefix, this.data.generation,
+      random(32), current, target, to.signing_key, expires]));
+    const request: DeviceApproval = { challenge, name: this.find(current)!.name, role: "client", transfer: true, expires };
+    await this.save({ ...this.data, transfer: { target, request } });
+    return this.list(current);
+  }
+
+  async decide(current: string, id: string, allow: boolean): Promise<CloudReply> {
+    if (!key(id) || typeof allow !== "boolean") return refused(credentials);
     const next = structuredClone(this.data);
-    const challenge = next.tickets.find((item) => item.challenge?.id === id && item.expires > now())?.challenge;
-    if (!challenge?.proof || challenge.approved || challenge.until <= now()) return;
-    challenge.approved = true;
+    const handoff = next.transfer;
+    if (handoff?.request.challenge === id && handoff.target === current && handoff.request.expires > now()) {
+      delete next.transfer;
+      if (allow) {
+        next.owner = current;
+        next.generation = (next.generation ?? 0) + 1;
+        next.tickets = [];
+        delete next.joining;
+      }
+    } else {
+      const ticket = next.tickets.find((item) => item.challenge?.id === id);
+      if (!this.trusted(current) || !ticket?.challenge || ticket.challenge.approved ||
+          ticket.challenge.until <= now()) return refused(credentials);
+      if (allow) ticket.challenge.approved = true;
+      else next.tickets = next.tickets.filter((item) => item !== ticket);
+    }
     await this.save(next);
-    return "approved";
+    return this.list(current);
   }
 
   async verify(message: Extract<CloudRequest, { type: "verify" }>, signer: string): Promise<CloudReply> {
     const { challenge: id, verifier } = message;
-    if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
-        typeof verifier !== "string" || !/^[0-9a-f]{64}$/.test(verifier)) return refused(credentials);
+    if (!key(id) || !key(verifier)) return refused(credentials);
     // The same device can retry a lost reply until its first hello.
     const token = await digest("weft approval v1\n" + id + "\n" + verifier);
     const hash = await digest(token);
@@ -182,26 +241,34 @@ export class Access {
     }
     if (!challenge.approved) return { type: "challenge", challenge: id };
     next.joining = next.joining?.filter((one) => one.expires > now()) ?? [];
-    if (next.devices.length + next.joining.length >= 64) return refused(credentials);
+    // A full pre-trust registry still needs one first client. After
+    // bootstrap the owner can retire a peer before inviting more.
+    if (!ticket.first && next.devices.length + next.joining.length >= 64) return refused(credentials);
     next.tickets = next.tickets.filter((item) => item !== ticket);
     const device = { id: random(), role: ticket.role, name: challenge.name, public_key: challenge.public_key,
       signing_key: signer, relay_hash: challenge.relay_hash, hash, added: now() };
     // Machine enrollment saves the identity and exits. Its first service
     // start may be days later. Only the lost-response retry window expires.
     if (ticket.role === "machine") next.devices.push({ ...device, retryUntil: now() + 600 });
-    else next.joining.push({ device, expires: now() + 600 });
+    else next.joining.push({ device, first: ticket.first, expires: now() + 600 });
     await this.save(next);
     return { type: "enrolled", id: device.id, token };
   }
 
   list(current: string): CloudReply {
     return { type: "devices", devices: this.data.devices.map(({ id, name, role, added }) =>
-      ({ id, name, role, added, current: id === current })) };
+      ({ id, name, role, added, current: id === current, trusted: this.trusted(id) })) };
   }
 
-  async revoke(id: string) {
+  async revoke(id: string, voluntary = false) {
+    if (this.trusted(id)) throw new Error("transfer trust before leaving");
     const devices = this.data.devices.filter((one) => one.id !== id);
+    if (voluntary) {
+      const transfer = this.data.transfer?.target === id ? undefined : this.data.transfer;
+      return this.save({ ...this.data, devices, transfer });
+    }
     // Outstanding invitations may have been copied from this device.
-    await this.save({ ...this.data, devices, tickets: [], joining: [] });
+    await this.save({ ...this.data, devices, tickets: [], joining: [], transfer: undefined,
+      generation: (this.data.generation ?? 0) + 1 });
   }
 }

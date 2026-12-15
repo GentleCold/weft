@@ -110,10 +110,11 @@ titles, messages, uploads and provider credentials stay off the cloud index.
 ## Quick start
 
 Follow the [Cloud Hub setup](docs/setup.md#cloud-hub) from the source
-matching your [release](../../releases). Deploy one Worker for the Hub, relay and device approval.
-The `cf` installer restricts `/weft/approve` to your email with Cloudflare
-Access. Enter the main domain and invitation on each device, verify the
-email PIN in a browser and approve the matching request.
+matching your [release](../../releases). One Worker serves the Hub and
+relay. The installer fences a custom domain with a WAF rule. Enter
+the domain separately and use the first invitation on a device you
+will keep. Only that device can approve new clients and machines.
+Compare the six digits before approving. Transfer trust before replacing it.
 See [migration and recovery](docs/setup.md#back-up-and-recover-a-space)
 for an existing installation.
 

@@ -1,11 +1,11 @@
 // The command that brings one more machine in.
 
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { control } from "../lib/cloud";
 import { bareRelay } from "../lib/tunnel";
-import { hub } from "../state/hub";
+import { approvals, hub } from "../state/hub";
 import { t } from "../strings";
 import { Button } from "./ui";
 
@@ -19,6 +19,13 @@ export function JoinCommand(): JSX.Element {
   let expiry: number | undefined;
   let reset: number | undefined;
   let closed = false;
+  let generation = 0;
+  createEffect(() => approvals()?.generation, () => {
+    generation++;
+    setCopied(false);
+    setInvitation("");
+    setBare(false);
+  });
   onCleanup(() => {
     closed = true;
     window.clearTimeout(expiry);
@@ -29,11 +36,12 @@ export function JoinCommand(): JSX.Element {
   const copy = async () => {
     const pairing = hub.pairing;
     if (!pairing?.privateKey || busy()) return;
+    const mine = generation;
     setBusy(true);
     setProblem("");
     try {
       const result = await control(pairing.relay, pairing.privateKey, { type: "invite_machine", token: pairing.token });
-      if (closed) return;
+      if (closed || generation !== mine) return;
       if (result.type !== "invitation") throw new Error();
       window.clearTimeout(expiry);
       window.clearTimeout(reset);
@@ -43,7 +51,7 @@ export function JoinCommand(): JSX.Element {
       expiry = window.setTimeout(() => { setInvitation(""); setBare(false); }, 600000);
       try {
         await navigator.clipboard.writeText(command(result.code));
-        if (closed) return;
+        if (closed || generation !== mine) return;
         setCopied(true);
         reset = window.setTimeout(() => setCopied(false), 2000);
       } catch {

@@ -9,12 +9,14 @@ import { Access, verifyProof } from "./access";
 import { Catalog, type Hello } from "./catalog";
 import { relayRequest, Room } from "./index";
 import { checkRelease } from "./release";
-import { approve, type Approval } from "./approval";
 import { digest, random, Vault } from "./vault";
 
 export { Room };
 
-interface Env extends Approval {
+interface Env {
+  HUB_PREFIX: string;
+  WEFT_DOMAIN?: string;
+  WEFT_DEPLOYMENT?: string;
   ROOMS: DurableObjectNamespace<Room>;
   HUB: DurableObjectNamespace<CloudHub>;
   HUB_KEY: string;
@@ -25,16 +27,22 @@ interface Env extends Approval {
 
 export default {
   async fetch(request, env): Promise<Response> {
-    const { pathname } = new URL(request.url);
-    const hub = () => env.HUB.getByName("private");
-    if (pathname === "/weft/approve") return approve(request, env, hub());
-    const route = relayRequest(request);
-    if (!route && pathname !== "/weft/v1") return new Response("not found", { status: 404 });
-    if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("WebSocket required", { status: 426 });
+    const url = new URL(request.url);
+    if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+      return new Response(null, { status: 403 });
     }
-    if (!/^[0-9a-f]{64}$/.test(env.HUB_KEY) || !/^[0-9a-f]{64}$/.test(env.BOOTSTRAP_HASH)) {
-      return new Response("configure the hub first", { status: 503 });
+    const prefix = "/" + env.HUB_PREFIX + "/";
+    if (!/^[0-9a-f]{32}$/.test(env.HUB_PREFIX) || !url.pathname.startsWith(prefix) ||
+        (env.WEFT_DOMAIN && url.hostname !== env.WEFT_DOMAIN)) return new Response(null, { status: 404 });
+    const pathname = url.pathname.slice(prefix.length - 1);
+    const hub = () => env.HUB.getByName("private");
+    const route = relayRequest(request, pathname);
+    if (!route && pathname !== "/weft/v1") return new Response("not found", { status: 404 });
+    if (!/^[0-9a-f]{64}$/.test(env.HUB_KEY) || !/^[0-9a-f]{64}$/.test(env.BOOTSTRAP_HASH) ||
+        !/^[0-9]+$/.test(env.BOOTSTRAP_EXPIRES)) return new Response("configure the hub first", { status: 503 });
+    if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("WebSocket required", { status: 426,
+        headers: { "X-Weft-Deployment": env.WEFT_DEPLOYMENT ?? "local", "Cache-Control": "no-store" } });
     }
     if (!route) return hub().fetch(request);
     const { key, room, verb, name, browser } = route;
@@ -43,7 +51,7 @@ export default {
     }
     const headers = new Headers({ Upgrade: "websocket" });
     if (browser) headers.set("Sec-WebSocket-Protocol", "weft");
-    return env.ROOMS.getByName(room).fetch(request.url, { headers });
+    return env.ROOMS.getByName(room).fetch("https://internal" + pathname, { headers });
   },
 } satisfies ExportedHandler<Env>;
 
@@ -66,7 +74,7 @@ function reject(socket: WebSocket, reason: string, release: Release | null = nul
 
 function connection(socket: WebSocket): string | undefined {
   const state = socket.deserializeAttachment();
-  return state?.signed === true ? state.id : undefined;
+  return state?.signed === true && state.protocol === PROTOCOL_VERSION ? state.id : undefined;
 }
 
 export class CloudHub extends DurableObject<Env> {
@@ -85,7 +93,7 @@ export class CloudHub extends DurableObject<Env> {
     const vault = this.vault = new Vault(ctx.storage, env.HUB_KEY);
     this.check = checkRelease(vault);
     ctx.blockConcurrencyWhile(async () => {
-      this.access = await Access.load(vault, env.BOOTSTRAP_HASH, Number(env.BOOTSTRAP_EXPIRES));
+      this.access = await Access.load(vault, env.BOOTSTRAP_HASH, Number(env.BOOTSTRAP_EXPIRES), env.HUB_PREFIX);
       this.catalog = new Catalog(vault, (msg) => this.broadcast(msg));
       await this.catalog.load();
       for (const machine of this.catalog.machines.values()) {
@@ -108,13 +116,6 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (new URL(request.url).pathname === "/weft/approve") {
-      const id = await request.text();
-      let code: string | undefined;
-      this.serial = this.serial.then(async () => { code = await this.access.approve(id); }).catch(() => {});
-      await this.serial;
-      return new Response(code ?? null, { status: code ? 200 : 403, headers: { "Cache-Control": "no-store" } });
-    }
     const sockets = this.sockets();
     if (sockets.length >= 160 || sockets.filter((one) => !connection(one)).length >= 24) {
       return new Response("busy", { status: 429 });
@@ -200,17 +201,29 @@ export class CloudHub extends DurableObject<Env> {
     for (const key of this.catalog.machines.keys()) this.configure(key);
   }
 
+  private approvals() {
+    for (const socket of this.clients()) send(socket, this.access.approvals(connection(socket)!));
+  }
+
   private async manage(message: CloudRequest, signer: string): Promise<CloudReply> {
     if (message.type === "verify") return this.access.verify(message, signer);
     if (!("token" in message)) return { type: "rejected", reason: "expected device" };
     const device = await this.access.authenticate(message.token, signer);
+    if (message.type === "resume_device" && device) {
+      return { type: "registered", id: device.id, role: device.role };
+    }
     if (device?.role !== "client") return { type: "rejected", reason: "pair a client first" };
+    if (message.type === "decide") return this.access.decide(device.id, message.challenge, message.allow);
+    if (message.type === "transfer_trust") return this.access.transfer(device.id, message.id);
+    if ((message.type === "revoke" || message.type === "isolate") && !this.access.trusted(device.id)) {
+      return { type: "rejected", reason: "Use the trusted device." };
+    }
     switch (message.type) {
       case "invite_machine": return { type: "invitation", code: await this.access.invite("machine") };
       case "devices": return this.access.list(device.id);
       case "leave": {
-        if (this.access.clients().length < 2) return { type: "rejected", reason: "last client" };
-        await this.access.revoke(device.id);
+        if (this.access.trusted(device.id)) return { type: "rejected", reason: "transfer trust" };
+        await this.access.revoke(device.id, true);
         for (const peer of this.sockets()) if (connection(peer) === device.id) reject(peer, "unpaired");
         this.refresh();
         return this.access.list(device.id);
@@ -251,15 +264,17 @@ export class CloudHub extends DurableObject<Env> {
     }
     const signer = frame.signing_key;
     const message: CloudRequest | Hello | Extract<ClientToHub, { type: "hello" }> = JSON.parse(frame.body);
-    if (message.type === "enroll") {
-      const result = this.env.ACCESS_AUD && this.env.ACCESS_ISSUER && this.env.WEFT_APPROVER_EMAIL
-        ? await this.access.enroll(message, signer)
-        : { type: "rejected" as const, reason: "Configure Cloudflare Access first." };
-      send(socket, result);
-      return socket.close(1000);
-    }
+    if (message.type === "resume_device" && !this.access.initialized) return reject(socket, "pair the trusted device first");
+    if (message.type === "resume_device" && frame.binding) await this.access.bind(message.token, state.nonce, frame);
     if (message.type !== "hello") {
-      send(socket, await this.manage(message, signer));
+      const revision = this.access.revision;
+      const reply = message.type === "enroll"
+        ? await this.access.enroll(message, signer) : await this.manage(message, signer);
+      if (this.access.revision !== revision ||
+          (reply.type !== "rejected" && ["enroll", "transfer_trust", "decide"].includes(message.type))) {
+        this.approvals();
+      }
+      send(socket, reply);
       return socket.close(1000);
     }
     if (message.protocol !== PROTOCOL_VERSION) {
@@ -268,6 +283,7 @@ export class CloudHub extends DurableObject<Env> {
       return reject(socket, "check protocol", cached?.release);
     }
     if (frame.binding) await this.access.bind(message.token, state.nonce, frame);
+    const before = this.access.revision;
     const device = await this.access.authenticate(message.token, signer, "machine_id" in message ? "machine" : "client");
     if (!device) return reject(socket, "check device and protocol");
     if (device.role === "machine") {
@@ -280,11 +296,13 @@ export class CloudHub extends DurableObject<Env> {
       this.machine(device.id)?.close(1000, "replaced");
     } else if ("machine_id" in message) return reject(socket, "wrong device");
     if (socket.readyState !== WebSocket.OPEN) return;
-    socket.serializeAttachment({ signed: true, id: device.id, relay: device.relay_hash });
+    socket.serializeAttachment({ signed: true, protocol: PROTOCOL_VERSION, id: device.id, relay: device.relay_hash });
     send(socket, { type: "welcome", version: this.env.WEFT_VERSION });
     this.refresh();
     if (device.role === "client") {
       send(socket, this.catalog.snapshot());
+      if (this.access.revision !== before) this.approvals();
+      else send(socket, this.access.approvals(device.id));
       this.ctx.waitUntil(this.check().then((release) => {
         if (release) send(socket, release);
       }).catch(() => {}));

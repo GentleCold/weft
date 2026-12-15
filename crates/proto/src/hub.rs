@@ -200,6 +200,14 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    DeviceApprovals {
+        trusted: bool,
+        generation: u32,
+        revision: u32,
+        #[ts(type = "number | null")]
+        transfer_until: Option<u64>,
+        pending: Vec<crate::DeviceApproval>,
+    },
     SpaceRestored {
         request_id: String,
         error: Option<String>,

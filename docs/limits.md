@@ -6,8 +6,9 @@ What does not work yet, and what has not been tested.
   down, nothing connects, even between two parts on one machine. Sessions
   keep running on their machines and show again when the connection is
   back.
-- Worker-wide Access on the main Worker prevents WebSocket connections.
-  Protect only the `/weft/approve` path.
+- New devices need the trusted client online. Losing its private key
+  requires a new Hub and backup restore. Only custom domains support
+  the automatic WAF rule.
 - The app does not use the system's proxy settings to reach the relay.
   Its device needs a route to the relay, or a proxy that takes all of the
   device's traffic (a VPN, or TUN mode).

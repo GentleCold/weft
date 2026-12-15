@@ -7,50 +7,53 @@ machines outside Weft during migration.
 ## Cloud Hub
 
 Use the source matching your [release](../../../releases), Node 24.22+
-on the 24.x line, and a Cloudflare account with Workers, Durable Objects
-and Zero Trust. Enable One-time PIN under Zero Trust login methods. Pick
-an unused Worker name and replace the example email with your own. The
-local check builds the Worker without a login.
+on the 24.x line and a Cloudflare account with Workers and Durable Objects.
+Choose an unused Worker name and a dedicated subdomain on an active zone.
+Set `CLOUDFLARE_ACCOUNT_ID` if you have several accounts. The local check
+builds without signing in.
 
 ```sh
 cd relay
 npm ci
-npm run hub -- check my-weft
-npx cf auth create weft --device --scopes account:read user:read workers-scripts.read workers-scripts.write access-app.read access-app.write access-policy.read access-policy.write access-idp.read access-org.read
-WEFT_APPROVER=owner@example.com npm run hub -- init my-weft
+npm run hub -- check my-weft --domain relay.example.com
+npx cf auth create weft --device --scopes account:read user:read workers-scripts.read workers-scripts.write zone.read workers-routes.read workers-routes.write zone-waf.read zone-waf.write dns.read
+npm run hub -- init my-weft --domain relay.example.com
 ```
 
-The named profile grants the deployment tool access to Workers and
-Access applications. With multiple accounts set `CLOUDFLARE_ACCOUNT_ID`
-before deployment. The command looks up the workers.dev domain in that
-account. A single Worker serves the Hub, relay and approval page.
+The named profile lets the installer read DNS and manage Workers, routes
+and the zone firewall. Run one installer at a time for the same Worker. One Worker serves the Hub and relay. The installer
+checks domain ownership, installs a host-specific WAF block rule and
+disables preview and workers.dev URLs. Only paths under a random 128-bit
+prefix reach this Worker. Keep the prefix private. Updates reuse it.
+If you have no domain, omit `--domain` to use workers.dev. This keeps
+the Worker path check but has no zone firewall. Do not put a browser
+login in front of WebSockets.
 
-The installer creates a self-hosted [Cloudflare Access application](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)
-for the Worker hostname and **/weft/approve** under Zero Trust → Access →
-Applications. Choose **Emails** with one exact address and One-time PIN.
-**Email domain** admits every mailbox at that domain. Leave Worker-wide
-Access off. Its scope covers all traffic or only previews. Neither choice
-protects only the approval page. Avoid overlapping applications covering the
-whole host. An anonymous visit to `/weft/approve` must lead to a login,
-while a normal HTTP request to `/weft/v1` must return 426.
+### First device
 
-If setup stopped after creating the Worker, fix the reported problem and
-resume with `WEFT_APPROVER=owner@example.com npm run hub -- invite my-weft`.
-Keep the existing Worker and encryption key.
+1. Use a device you will keep, preferably your phone. Enter the domain
+   separately in Weft. Scan the private SVG or paste its matching
+   `.invite` file from `relay/.cloudflare/`. Confirm that this device
+   will be the only one that can approve other devices.
+2. Keep Weft open until it connects. The invitation works once for ten
+   minutes. After a network failure, retry on the same device with the
+   same code. If setup was interrupted or the code expired before the
+   first connection, use `npm run hub -- invite my-weft` with the same
+   domain and staging options. This cannot replace a registered approver.
+   Remove used invitation files and QR codes. The command prints their UTC expiry time.
+3. On any paired client, invite another client from **Settings →
+   Connection and updates**. On the trusted device compare the request
+   type, device and six digits with the new screen. Approve within five
+   minutes. Deny unexpected requests. An offline approver does not stop
+   paired devices from working.
+4. Before uninstalling, pair a replacement client and use **Transfer
+   trust** on the current device. Accept on the replacement within five
+   minutes. Verify its trusted badge before removing the old device.
+   If you lose the only key, deploy a fresh Hub and restore from backup.
+   There is no administrator recovery code.
 
-Enter the main Worker domain in Weft and paste the invitation from the
-private `relay/.cloudflare/*.invite` file named by the command. It expires
-after ten minutes. If the first client has yet to join, run
-`npm run hub -- invite my-weft` to replace an expired invitation.
-Remove the used file. Invite subsequent devices from **Settings →
-Connection and updates**.
-
-Open the approval page, sign in with the email PIN, compare the request
-ID with Weft and click **Approve device**. If the browser lost the ID,
-copy it from Weft. Return to Weft within five minutes. Only the requesting
-device can claim the approval. Never approve a request you did not start.
 On a temporary deployment machine run `npx cf auth logout --profile weft`
-and remove the named profile with `npx cf auth delete weft`.
+and `npx cf auth delete weft` when finished.
 
 ## Downloads
 
@@ -72,8 +75,8 @@ From the [releases](../../../releases):
 1. Install at least one supported CLI on the machine. Check that
    `codex`, `claude` or `agy` works under the OS account running Weft.
 2. In **Settings → Machines and agents → Add machine** copy the private
-   join command. Run it on the machine and verify the request in the
-   browser as above. The command saves a device credential and exits.
+   join command. Run it on the machine and compare the terminal digits
+   with the request on the trusted device before approving it. The command saves a device credential and exits.
 3. Start `weftd` in the same installation. Its default data directory
    is `data/` beside the binary. Specify the same absolute `--data-dir`
    on every invocation if using another directory. Keep it private.
@@ -127,23 +130,37 @@ expects a Hub binary that the new package no longer contains.
 
 To update the Worker, use the matching source release. Run `npm ci` in
 `relay`, authenticate as above and run `npm run hub -- update my-weft`.
-Keep `HUB_KEY` intact. The authenticated relay requires protocol 6. Upgrade
+Keep `HUB_KEY` intact. The authenticated relay requires protocol 7. Upgrade
 the app, daemons and Worker together. Only an existing Linux Hub control
 connection uses protocol 5 during export.
 
-For a cloud installation predating Access, set `WEFT_APPROVER` on the
-first update. Keep each paired device's local storage and the daemon's
-`identity.enc`. On the first signed connection the device proves it still
-holds its original X25519 key. Its machine ID and sessions stay in place.
-Replace outstanding invitations. After verifying the upgrade, remove any
-obsolete SMTP secrets from the Worker and revoke the old mail password.
+For an earlier cloud Hub without a path prefix, use `invite` once
+instead of `update`. Keep the same hostname, Worker, keys and data.
+Claim the trusted role on a fresh client. Enter the 32 hex digits from
+`relay/.cloudflare/<id>/my-weft.path` on each existing client. On each stopped
+daemon run `weftd --hub-path <prefix>` with its original data directory.
+Both verify the saved identity at the original hostname before updating
+the path. Remove obsolete approval policies and secrets after verification.
+
+### Sharing a domain during migration
+
+If the existing relay owns the domain and has a single room fence,
+append `--domain relay.example.com --alongside old-relay` to the new
+Hub command. Keep both flags on subsequent runs. The installer checks
+ownership before allowing the new route alongside the old room.
+Only for an unused, unprefixed workers.dev Hub, use `invite` with
+`--move-from-dev` once to move it to this domain. This disconnects any devices on the previous hostname. Verify the backup,
+session index, two-way traffic and machine access before cutover.
+After moving the custom domain to the new Worker, run `update` with
+`--domain relay.example.com --finish` instead of `--alongside` to remove the temporary route and close the old path.
+Check the new connection before deleting the old service and its storage.
 
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| Worker not reachable or WebSocket 403 | Check the main domain, proxy and Access scope. Only `/weft/approve` needs browser login. |
-| No approval page | Check the Access application path, exact email policy and One-time PIN login method. |
+| Worker not reachable or WebSocket 403 | Check the exact domain, path, zone firewall and network proxy. |
+| No approval request | Open the trusted client and check the code and expiry. |
 | No machine after pairing | Start the daemon again with the same data directory. Inspect its log and service PATH. |
 | Memory state unknown | Update the daemon and check the selected bot's CLI home and project overrides. |
 | Restore refused | Check the destination is empty, the parent exists, and the selected copy and recovery key match. |

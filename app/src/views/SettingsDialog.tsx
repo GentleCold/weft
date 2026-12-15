@@ -1,7 +1,7 @@
 // Machine settings, notifications, the machines, and this device's
 // pairing.
 
-import { createEffect, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { control } from "../lib/cloud";
@@ -11,9 +11,10 @@ import { bareRelay } from "../lib/tunnel";
 import { newer } from "../lib/update";
 import type { Cli, DeviceInfo, Machine, Reply } from "../proto";
 import {
-  hub, newPairing, renameMachine, routeMachine,
+  approvals, hub, newPairing, renameMachine, routeMachine,
   targetOfMachine, unpair,
 } from "../state/hub";
+import { previousPairing, previousRelay } from "../state/pairing";
 import { outbox } from "../state/outbox";
 import { ask, content, draftsSynced } from "../state/sessions";
 import { newTerminal } from "../state/terminals";
@@ -41,7 +42,7 @@ export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
       } />
       <Show when={tab() === "machines"}><MachinesSection close={props.onClose} /></Show>
       <div hidden={tab() !== "notices"}><NoticesSection /></div>
-      <Show when={openedHub()}><div hidden={tab() !== "hub"}><HubSection /></div></Show>
+      <Show when={openedHub()}><div hidden={tab() !== "hub"}><HubSection active={tab() === "hub"} /></div></Show>
     </Dialog>
   );
 }
@@ -321,15 +322,34 @@ function MachinesSection(props: { close: () => void }): JSX.Element {
 
 /** This device's hub: the relay, one more device, the versions and what is
  *  newer than them. */
-function Devices(): JSX.Element {
+function Devices(props: { active: boolean }): JSX.Element {
   const [devices, setDevices] = createSignal<DeviceInfo[]>([]);
+  const [sent, setSent] = createSignal(false);
+  let expiry: number | undefined;
+  onCleanup(() => window.clearTimeout(expiry));
+  createEffect(() => approvals()?.transfer_until, (until) => {
+    window.clearTimeout(expiry);
+    const remaining = (until ?? 0) * 1000 - Date.now();
+    setSent(remaining > 0);
+    if (remaining > 0) expiry = window.setTimeout(() => setSent(false), remaining);
+  });
+  const trusted = () => approvals()?.trusted === true;
   const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal("");
-  const update = async (action: { type: "devices" } | { type: "revoke"; id: string } |
+  let refreshPending = false;
+  const update = async (action: { type: "devices" } | { type: "revoke" | "transfer_trust"; id: string } |
     { type: "isolate"; id: string; isolated: boolean }) => {
     const pairing = hub.pairing;
-    if (!pairing?.privateKey || busy()) return;
+    if (!pairing?.privateKey) return;
+    if (busy()) {
+      if (action.type === "devices") refreshPending = true;
+      return;
+    }
     if (action.type === "revoke" && !await confirm(t.settings.revokeHint, t.settings.revoke)) return;
+    if (action.type === "transfer_trust") {
+      const name = devices().find((d) => d.id === action.id)?.name;
+      if (!name || !await confirm(t.pair.transferHint(name), t.pair.transfer)) return;
+    }
     setBusy(true);
     setProblem("");
     try {
@@ -342,38 +362,56 @@ function Devices(): JSX.Element {
       setBusy(false);
     }
   };
-  onSettled(() => { void update({ type: "devices" }); });
+  createEffect(busy, (inFlight) => {
+    if (!inFlight && refreshPending) {
+      refreshPending = false;
+      void update({ type: "devices" });
+    }
+  });
+  createEffect(() => props.active ? approvals()?.revision : undefined, (revision) => {
+    if (revision !== undefined) void update({ type: "devices" });
+  });
   return <>
     <div class="form-foot">
       <h3>{t.settings.devices}</h3><span class="grow" />
       <IconButton icon="refresh" label={t.settings.refreshDevices} onClick={() => update({ type: "devices" })} />
     </div>
-    <For each={devices()}>{(device) => {
-      const machine = () => hub.machines.find((one) => one.id === device.id);
+    <For each={devices()} keyed={(item) => item.id}>{(device) => {
+      const machine = () => hub.machines.find((one) => one.id === device().id);
       const isolated = () => !!machine()?.endpoint?.isolated;
       return <div class="form-foot">
-        <strong>{machine()?.name || device.name}</strong>
-        <small class="muted">{new Date(device.added * 1000).toLocaleString()}</small>
+        <strong>{machine()?.name || device().name}</strong>
+        <Show when={device().trusted}><small class="chip chip-on">{t.pair.trusted}</small></Show>
+        <small class="muted">{new Date(device().added * 1000).toLocaleString()}</small>
         <span class="grow" />
         <Show when={machine()?.endpoint?.dedicated}><small>{t.join.dedicated}</small></Show>
-        <Show when={machine() && !machine()?.endpoint?.dedicated}>
-          <Button disabled={busy()} onClick={() => update({ type: "isolate", id: device.id, isolated: !isolated() })}>
+        <Show when={trusted() && machine() && !machine()?.endpoint?.dedicated}>
+          <Button disabled={busy()} onClick={() => update({ type: "isolate", id: device().id, isolated: !isolated() })}>
             {isolated() ? t.settings.isolated : t.settings.isolate}
           </Button>
         </Show>
-        <Show when={!device.current} fallback={<small>{t.settings.thisDevice}</small>}>
-          <Button kind="danger" disabled={busy()} onClick={() => update({ type: "revoke", id: device.id })}>
-            {t.settings.revoke}
-          </Button>
+        <Show when={!device().current} fallback={<small>{t.settings.thisDevice}</small>}>
+          <Show when={trusted()}>
+            <Show when={device().role === "client"}>
+              <Button disabled={busy()} onClick={() => update({ type: "transfer_trust", id: device().id })}>
+                {t.pair.transfer}
+              </Button>
+            </Show>
+            <Button kind="danger" disabled={busy()} onClick={() => update({ type: "revoke", id: device().id })}>
+              {t.settings.revoke}
+            </Button>
+          </Show>
         </Show>
       </div>;
     }}</For>
+    <Show when={sent() && trusted()}><p role="status">{t.pair.transferSent}</p></Show>
+    <p class="muted">{t.pair.ownerOnly}</p>
     <p class="muted">{t.settings.isolateHint}</p>
     <Show when={problem()}><p class="problem">{problem()}</p></Show>
   </>;
 }
 
-function HubSection(): JSX.Element {
+function HubSection(props: { active: boolean }): JSX.Element {
   const [problem, setProblem] = createSignal("");
   const [updating, setUpdating] = createSignal(false);
   const [outcome, report] = createOutcome();
@@ -398,7 +436,8 @@ function HubSection(): JSX.Element {
     report(failures.join(" · ") || t.update.restarting, !!failures.length);
     setUpdating(false);
   };
-  const leave = async () => {
+  const leave = async (resume = false) => {
+    if (!resume && approvals()?.trusted) return setProblem(t.settings.transferFirst);
     if (!draftsSynced()) return setProblem(t.settings.waitDraft);
     if (outbox.list.length) return setProblem(t.settings.pendingMessages);
     try {
@@ -406,11 +445,12 @@ function HubSection(): JSX.Element {
     } catch {
       return setProblem(t.settings.clearFailed);
     }
+    if (resume) return previousPairing();
     if (!await confirm(t.settings.unpairConfirm, t.settings.unpair)) return;
     const pairing = hub.pairing;
     if (pairing?.privateKey) {
       const response = await control(pairing.relay, pairing.privateKey, { type: "leave", token: pairing.token }).catch(() => undefined);
-      if (response?.type === "rejected" && response.reason === "last client") return setProblem(t.settings.lastClient);
+      if (response?.type === "rejected" && response.reason === "transfer trust") return setProblem(t.settings.transferFirst);
       if (response?.type !== "devices") return setProblem(t.settings.devicesError);
     }
     try {
@@ -425,6 +465,11 @@ function HubSection(): JSX.Element {
   let expiry: number | undefined;
   let generation = 0;
   onCleanup(() => { generation++; window.clearTimeout(expiry); });
+  createEffect(() => approvals()?.generation, () => {
+    generation++;
+    window.clearTimeout(expiry);
+    setInvite(null);
+  });
   const addDevice = async () => {
     const mine = ++generation;
     setInviteProblem("");
@@ -455,7 +500,7 @@ function HubSection(): JSX.Element {
           </span>
         </Show>
         <span class="grow" />
-        <Button kind="danger" onClick={leave}>
+        <Button kind="danger" onClick={() => leave()}>
           {t.settings.unpair}
         </Button>
       </div>
@@ -485,7 +530,10 @@ function HubSection(): JSX.Element {
           </div>
         )}
       </Show>
-      <Show when={hub.pairing?.privateKey}><Devices /></Show>
+      <Show when={previousRelay}>
+        <Button onClick={() => leave(true)}>{t.pair.previous(bareRelay(previousRelay!))}</Button>
+      </Show>
+      <Show when={hub.pairing?.privateKey}><Devices active={props.active} /></Show>
       <PendingTransfers />
       <Backups />
       <Show when={inviteProblem()}>{(text) => <p class="problem">{text()}</p>}</Show>

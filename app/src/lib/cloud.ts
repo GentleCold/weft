@@ -4,6 +4,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 
 import type { CloudRequest, CloudReply, Endpoint, HubHandshake } from "../proto";
+import { open, seal } from "./credentials";
 import { hex, utf8 } from "./bytes";
 import { openSocket, type Socket, type SocketEvents } from "./socket";
 
@@ -87,11 +88,12 @@ export async function control(relay: string, privateKey: string, message: CloudR
         try {
           const reply: CloudReply = JSON.parse(text);
           switch (reply.type) {
-            case "challenge": if (/^[0-9a-f]{32}$/.test(reply.challenge)) return end(reply); break;
+            case "challenge": if (/^[0-9a-f]{64}$/.test(reply.challenge)) return end(reply); break;
             case "enrolled":
               if (/^[0-9a-f]{32}$/.test(reply.id) && /^[0-9a-f]{64}$/.test(reply.token)) return end(reply);
               break;
-            case "invitation": if (/^W1-[0-9a-f]{32}$/.test(reply.code)) return end(reply); break;
+            case "invitation": if (/^W2-[a-f0-9]{32}-[0-9a-f]{32}$/.test(reply.code)) return end(reply); break;
+            case "registered": if (/^[0-9a-f]{32}$/.test(reply.id)) return end(reply); break;
             case "devices": if (Array.isArray(reply.devices)) return end(reply); break;
             case "rejected": if (typeof reply.reason === "string") return end(reply); break;
           }
@@ -107,18 +109,67 @@ export async function control(relay: string, privateKey: string, message: CloudR
   });
 }
 
-export async function enroll(relay: string, code: string) {
-  const keys = x25519.keygen();
-  const name = navigator.userAgent.match(/iPhone|iPad|Android|Macintosh|Windows|Linux/)?.[0] || "Weft";
-  const verifier = hex(crypto.getRandomValues(new Uint8Array(32)));
-  const privateKey = hex(keys.secretKey);
-  const reply = await control(relay, privateKey, {
-    proof: hex(hash(verifier)), relay_hash: hex(hash(relayKey(privateKey))),
-    type: "enroll", role: "client", code, name, public_key: hex(keys.publicKey),
-  });
-  if (reply.type === "rejected") return reply;
-  if (reply.type !== "challenge") return;
-  return { relay, challenge: reply.challenge, verifier, privateKey };
+export function checkDigits(challenge: string): string {
+  const digits = String(parseInt(challenge.slice(0, 8), 16) % 1_000_000).padStart(6, "0");
+  return digits.slice(0, 3) + " " + digits.slice(3);
+}
+
+export function invitation(input: string) {
+  const code = input.trim().toLowerCase().replace(/^w2-/, "W2-");
+  const match = /^W2-([0-9a-f]{32})-([0-9a-f]{32}|[0-9a-f]{64})$/.exec(code);
+  return match && { code, prefix: match[1], first: match[2].length === 64 };
+}
+
+interface Enrollment {
+  privateKey: string;
+  verifier: string;
+  name: string;
+  challenge?: string;
+}
+
+// Save before sending. Retrying the same code, even after a restart,
+// must use the same signer, verifier and (once known) challenge.
+const enrollment = "weft.enrollment.";
+export function clearEnrollment(context: string) {
+  localStorage.removeItem(enrollment + context);
+}
+
+export async function enroll(domain: string, ticket: NonNullable<ReturnType<typeof invitation>>) {
+  const { code, prefix, first } = ticket;
+  const relay = domain + "/" + prefix;
+  const context = hex(hash("weft enrollment v1\n" + domain + "\n" + code));
+  // Keep independent attempts separate. A stale encrypted attempt can no
+  // longer be redeemed once both invitation and retry windows have elapsed.
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(enrollment)) {
+      const record = JSON.parse(localStorage.getItem(key) ?? "null");
+      if (!record?.until || record.until <= Date.now()) localStorage.removeItem(key);
+    }
+  }
+  const read = localStorage.getItem(enrollment + context);
+  const save = async (attempt: Enrollment) => {
+    const sealed = await seal(context, JSON.stringify(attempt));
+    localStorage.setItem(enrollment + context, JSON.stringify({ until: Date.now() + 1_200_000, sealed }));
+  };
+  const saved = read && JSON.parse(read);
+  const attempt: Enrollment = saved ? JSON.parse(await open(context, saved.sealed)) : {
+    name: navigator.userAgent.match(/iPhone|iPad|Android|Macintosh|Windows|Linux/)?.[0] || "Weft",
+    privateKey: hex(x25519.keygen().secretKey),
+    verifier: hex(crypto.getRandomValues(new Uint8Array(32))),
+  };
+  const { privateKey, verifier, name } = attempt;
+  if (!attempt.challenge) {
+    await save(attempt);
+    const reply = await control(relay, privateKey, {
+      proof: hex(hash(verifier)), relay_hash: hex(hash(relayKey(privateKey))),
+      type: "enroll", role: "client", code, name, public_key: hex(x25519.getPublicKey(hexToBytes(privateKey))),
+    });
+    if (reply.type === "rejected") return reply;
+    if (reply.type !== "challenge") return;
+    attempt.challenge = reply.challenge;
+    await save(attempt);
+  }
+  return { relay, challenge: attempt.challenge, verifier, privateKey, first, context };
 }
 
 const secrets = new Map<string, string>();

@@ -48,7 +48,7 @@ The architecture diagram in the README is a capture of
 The `cf` CLI and Cloudflare Vite plugin build one Worker from
 `relay/cloudflare.config.ts`. Use `npm run hub -- check my-weft` in
 `relay` to verify the bundle without a login. The cloud deployment serves the relay paths alongside
-a TLS control socket at `/weft/v1`. The Hub owns the encrypted index.
+a TLS control socket at `/<prefix>/weft/v1`. The Hub owns the encrypted index.
 Device authorization comes from the live Hub connection. Cached lists
 remain readable offline. See [setup](setup.md) for private bindings.
 
