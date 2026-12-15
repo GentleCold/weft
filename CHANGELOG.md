@@ -8,6 +8,7 @@ What changed in each Weft release, newest first.
 ### Features
 
 - **workbench**: Sign device connections and move the Hub to one Worker
+- **hub**: Approve new devices on one trusted client and fence the Worker
 
 ### Fixes
 
