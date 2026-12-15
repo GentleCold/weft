@@ -7,6 +7,7 @@ export const t = {
   pair: {
     approve: "通过 Cloudflare Access 确认设备",
     otpHint: "在浏览器用邮箱验证码登录，核对上面的请求编号并确认。5 分钟内返回 Weft 即可自动连接。",
+    retrying: "与 Worker 的连接中断了，正在重试。请保留此页面，无需再次确认。",
     otpFailed: "设备确认已失效，请检查 Worker 版本并重新配对。",
     inviteFailed: "请核对配对码、有效期和 Access 策略。",
     keyLost: "当前设备无法读取配对凭据，请重新配对。",

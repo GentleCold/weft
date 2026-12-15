@@ -52,8 +52,20 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn available_session(&self, id: &str) -> Option<&SessionSpec> {
-        self.sessions.get(id).filter(|spec| !spec.recycled)
+    pub fn available_session(
+        &self,
+        id: &str,
+        require_access: bool,
+    ) -> Result<&SessionSpec, &'static str> {
+        let spec = self
+            .sessions
+            .get(id)
+            .filter(|spec| !spec.recycled)
+            .ok_or("unknown session")?;
+        if require_access && spec.needs_access {
+            return Err("confirm full access before continuing this session");
+        }
+        Ok(spec)
     }
 }
 
@@ -954,15 +966,7 @@ impl Session {
     }
 
     fn launch(&self) -> Result<Launch, String> {
-        let config = self.shared.config.borrow();
-        if config
-            .sessions
-            .get(&self.id)
-            .is_some_and(|spec| spec.needs_access)
-        {
-            return Err("confirm full access before continuing this session".into());
-        }
-        launch(&config, &self.id)
+        launch(&self.shared.config.borrow(), &self.id, true)
     }
 
     async fn agent_event(&mut self, event: AgentEvent) {
@@ -1298,8 +1302,8 @@ impl Session {
     }
 }
 
-pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
-    let spec = config.available_session(id).ok_or("unknown session")?;
+pub fn launch(config: &Config, id: &str, require_access: bool) -> Result<Launch, String> {
+    let spec = config.available_session(id, require_access)?;
     let bot = bot_launch(config, &spec.bot_id, &spec.cwd)?;
     Ok(Launch {
         model: bot.model.or_else(|| spec.model.clone()),

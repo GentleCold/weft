@@ -11,6 +11,7 @@ export type * from "./CloudReply";
 export type * from "./CloudRequest";
 export type * from "./DaemonToClient";
 export type * from "./DaemonToHub";
+export type * from "./DeviceBinding";
 export type * from "./DeviceInfo";
 export type * from "./DeviceRole";
 export type * from "./DirEntry";

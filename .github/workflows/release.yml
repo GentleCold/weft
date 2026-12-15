@@ -99,7 +99,7 @@ jobs:
         run: gh release create "$TAG" --draft --title "Weft $TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
   server:
-    name: Hub and daemon (${{ matrix.target }})
+    name: Daemon (${{ matrix.target }})
     needs: prepare
     permissions:
       contents: write

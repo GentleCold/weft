@@ -1,6 +1,6 @@
 // The command that brings one more machine in.
 
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { control } from "../lib/cloud";
@@ -16,6 +16,14 @@ export function JoinCommand(): JSX.Element {
   const [problem, setProblem] = createSignal("");
   const [invitation, setInvitation] = createSignal("");
   const [dedicated, setDedicated] = createSignal(false);
+  let expiry: number | undefined;
+  let reset: number | undefined;
+  let closed = false;
+  onCleanup(() => {
+    closed = true;
+    window.clearTimeout(expiry);
+    window.clearTimeout(reset);
+  });
   const command = (token: string) =>
     `weftd${dedicated() ? " --dedicated" : ""} --relay ${bareRelay(hub.pairing?.relay ?? "")} --invite ${token}`;
   const copy = async () => {
@@ -24,17 +32,20 @@ export function JoinCommand(): JSX.Element {
     setBusy(true);
     setProblem("");
     try {
-        const result = await control(pairing.relay, pairing.privateKey, { type: "invite_machine", token: pairing.token });
-        if (result.type !== "invitation") throw new Error();
-        const secret = result.code;
-        setInvitation(secret);
-        window.setTimeout(() => {
-          if (invitation() === secret) { setInvitation(""); setBare(false); }
-        }, 600000);
+      const result = await control(pairing.relay, pairing.privateKey, { type: "invite_machine", token: pairing.token });
+      if (closed) return;
+      if (result.type !== "invitation") throw new Error();
+      window.clearTimeout(expiry);
+      window.clearTimeout(reset);
+      setCopied(false);
+      setBare(false);
+      setInvitation(result.code);
+      expiry = window.setTimeout(() => { setInvitation(""); setBare(false); }, 600000);
       try {
-        await navigator.clipboard.writeText(command(secret));
+        await navigator.clipboard.writeText(command(result.code));
+        if (closed) return;
         setCopied(true);
-        window.setTimeout(() => setCopied(false), 2000);
+        reset = window.setTimeout(() => setCopied(false), 2000);
       } catch {
         setBare(true);
       }

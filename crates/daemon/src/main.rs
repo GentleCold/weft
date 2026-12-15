@@ -175,20 +175,21 @@ async fn main() -> anyhow::Result<()> {
     let identity = hub_link::Identity {
         dedicated: saved.dedicated,
         access: access.clone(),
-        meeting: meeting.clone(),
+        meeting,
         token: saved.token.clone(),
         machine_id: saved.machine_id.clone(),
         name,
         clis,
     };
-    tokio::spawn(hub_link::run(identity, node.clone(), status_rx));
 
     let router = server::router(Arc::new(server::Server {
-        node,
-        access: access.clone(),
+        node: node.clone(),
+        access,
         door,
     }));
     tracing::info!("weftd {VERSION}");
-    let keys = move || access.keys();
-    weft_common::serve::serve(args.listen, router, meeting, saved.machine_id, keys).await
+    weft_common::serve::serve(args.listen, router, move |local| {
+        hub_link::run(identity, node, status_rx, local)
+    })
+    .await
 }

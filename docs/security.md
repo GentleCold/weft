@@ -34,6 +34,12 @@ email verification. Session content, CLI settings, and provider keys belong
 on the machines. Clients connect to the machines directly through encrypted
 tunnels. A legacy token must never become a cloud device credential.
 
+For cloud devices enrolled before signing was introduced, the Worker
+accepts a key binding only with the original token, a valid signature and
+an HMAC derived from X25519 with the registered device key and a temporary
+Worker key. The HMAC covers the connection challenge, signature, signing
+key and relay credential hash. A saved binding cannot be replaced this way.
+
 ### Dedicated machines
 
 For mutually untrusted bots, provision a separate VM, container or OS user

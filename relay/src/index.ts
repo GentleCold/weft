@@ -21,6 +21,8 @@ export function relayRequest(request: Request) {
 }
 
 export class Room extends DurableObject<unknown> {
+  private pending = new Map<string, ReturnType<typeof setTimeout>>();
+
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
     // A waiting node keeps its connection alive without waking the room.
@@ -41,13 +43,15 @@ export class Room extends DurableObject<unknown> {
       const tunnel = crypto.randomUUID();
       this.take(server, `caller:${tunnel}`, { role: "caller", tunnel });
       node.send(`open:${tunnel}`);
-      setTimeout(() => {
+      this.pending.set(tunnel, setTimeout(() => {
+        this.pending.delete(tunnel);
         if (server.readyState === OPEN && !this.find(`callee:${tunnel}`)) server.close(1001, "accept timed out");
-      }, 10000);
+      }, 10000));
     } else {
       const caller = this.find(`caller:${name}`);
       if (!caller || this.find(`callee:${name}`)) return new Response("no such tunnel\n", { status: 404 });
       this.take(server, `callee:${name}`, { role: "callee", tunnel: name });
+      this.clearDeadline(name);
       caller.send("ready");
     }
     const headers = new Headers();
@@ -83,9 +87,15 @@ export class Room extends DurableObject<unknown> {
     return this.ctx.getWebSockets(tag).find((socket) => socket.readyState === OPEN);
   }
 
+  private clearDeadline(tunnel: string) {
+    clearTimeout(this.pending.get(tunnel) ?? null);
+    this.pending.delete(tunnel);
+  }
+
   private peerOf(socket: WebSocket): WebSocket | undefined {
     const side = socket.deserializeAttachment() as Side;
     if (side.role === "node") return undefined;
+    if (socket.readyState !== OPEN) this.clearDeadline(side.tunnel);
     return this.find(`${side.role === "caller" ? "callee" : "caller"}:${side.tunnel}`);
   }
 }

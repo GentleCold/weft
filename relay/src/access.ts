@@ -1,8 +1,8 @@
 import type { CloudReply, CloudRequest, DeviceInfo, DeviceRole, HubHandshake } from "../../app/src/proto";
-import { bytes, digest, random, type Vault } from "./vault";
+import { bytes, digest, hex, random, type Vault } from "./vault";
 
 type Keys = { public_key: string; signing_key: string; relay_hash: string };
-type Device = Omit<DeviceInfo, "current"> & Keys & { hash: string; retryUntil?: number };
+type Device = Omit<DeviceInfo, "current"> & Partial<Keys> & { public_key: string; hash: string; retryUntil?: number };
 interface Ticket {
   hash: string;
   expires: number;
@@ -18,7 +18,7 @@ interface Accounts {
 }
 
 const now = () => Math.floor(Date.now() / 1000);
-const refused = (reason: string): CloudReply => ({ type: "refused", reason });
+const refused = (reason: string): CloudReply => ({ type: "rejected", reason });
 const credentials = "Check the invitation, code and expiry time.";
 
 const key = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
@@ -37,10 +37,19 @@ export async function verifyProof(frame: HubHandshake, nonce: string): Promise<b
 /** Calls that change the registry are serialized by the owning object.
  *  Only a fingerprint of the first invitation is deployed with the Worker. */
 export class Access {
+  private upgrade?: { privateKey: CryptoKey; publicKey: string };
+
   private constructor(private vault: Vault, private data: Accounts) {}
 
   static async load(vault: Vault, bootstrap: string, expires: number) {
     const data = await vault.read<Accounts>("accounts") ?? { devices: [], tickets: [] } as Accounts;
+    if ("mailed" in data) {
+      // A pending approval in the old format did not bind a signing key.
+      delete data.mailed;
+      delete data.joining;
+      data.tickets = [];
+      await vault.put("accounts", data);
+    }
     // A cold start must never revive a spent or expired invitation. Before
     // the first device joins, a new bootstrap hash can replace the old one.
     if (!data.devices.length && data.bootstrap !== bootstrap) {
@@ -50,12 +59,41 @@ export class Access {
         ? [{ hash: bootstrap, expires: Math.min(expires, now() + 600), role: "client" }] : [];
       await vault.put("accounts", data);
     }
-    return new Access(vault, data);
+    const access = new Access(vault, data);
+    if (data.devices.some((d) => d.signing_key === undefined)) {
+      const pair = await crypto.subtle.generateKey("X25519", false, ["deriveBits"]) as CryptoKeyPair;
+      const raw = await crypto.subtle.exportKey("raw", pair.publicKey) as ArrayBuffer;
+      access.upgrade = { privateKey: pair.privateKey, publicKey: hex(new Uint8Array(raw)) };
+    }
+    return access;
   }
 
   private async save(next: Accounts) {
     await this.vault.put("accounts", next);
     this.data = next;
+    if (this.upgrade && next.devices.every((d) => d.signing_key)) this.upgrade = undefined;
+  }
+
+  get upgradeKey() { return this.upgrade?.publicKey; }
+
+  /** An existing cloud device proves possession of the original X25519
+   * key before we persist its signing key. Never rebind a signed record. */
+  async bind(token: string, nonce: string, frame: Extract<HubHandshake, { type: "signed" }>) {
+    const binding = frame.binding;
+    if (!this.upgrade || !key(token) || !key(binding?.relay_hash) || !key(binding.mac)) return;
+    const hash = await digest(token);
+    const old = this.data.devices.find((d) => d.hash === hash && d.signing_key === undefined);
+    if (!old) return;
+    const peer = await crypto.subtle.importKey("raw", bytes(old.public_key), "X25519", false, []);
+    const algorithm = { name: "X25519", public: peer };
+    const shared = await crypto.subtle.deriveBits(algorithm, this.upgrade.privateKey, 256);
+    if (!new Uint8Array(shared).some(Boolean)) return;
+    const mac = await crypto.subtle.importKey("raw", shared, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+    const input = ["weft hub upgrade v1", nonce, frame.signing_key, frame.signature, binding.relay_hash].join("\n");
+    if (!await crypto.subtle.verify("HMAC", mac, bytes(binding.mac), new TextEncoder().encode(input))) return;
+    const devices = this.data.devices.map((d) => d === old
+      ? { ...d, signing_key: frame.signing_key, relay_hash: binding.relay_hash } : d);
+    await this.save({ ...this.data, devices });
   }
 
   find(id?: string) {
@@ -63,7 +101,7 @@ export class Access {
   }
 
   clients() {
-    return this.data.devices.filter((one) => one.role === "client").map((one) => one.public_key);
+    return this.data.devices.filter((one) => one.role === "client" && one.signing_key).map((one) => one.public_key);
   }
 
   async authenticate(token: string, signer: string, role?: DeviceRole) {

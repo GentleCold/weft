@@ -18,6 +18,8 @@ WEFT_APPROVER=owner@example.com npm run hub -- init my-weft
 
 部署命令在 Zero Trust → Access → Applications 创建[自托管应用](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)，范围限定为该 Worker 域名下的 **/weft/approve**。选择 **Emails**，只允许指定的完整邮箱通过 One-time PIN 登录。**Email domain** 会允许整个邮箱域。Worker 面板的 Scope 指全站或预览的保护范围，**All traffic** 会拦截 WebSocket，**Previews only** 又保护不到正式确认页。保持这个开关关闭，避免其他策略覆盖整个域名。无痕访问 `/weft/approve` 应跳转登录，普通 HTTP 访问 `/weft/v1` 应返回 426。
 
+如果创建 Worker 后安装中断，修复报错后用 `WEFT_APPROVER=owner@example.com npm run hub -- invite my-weft` 继续，保留原 Worker 和加密密钥。
+
 在 Weft 手动输入主 Worker 域名，粘贴命令指出的私密文件 `relay/.cloudflare/*.invite` 里的首次邀请。十分钟后过期。如果首台客户端尚未加入就过期了，运行 `npm run hub -- invite my-weft`。用完删除该文件。之后在「设置 → 连接与更新」中邀请其他设备。
 
 在浏览器打开确认页，用邮箱验证码登录，核对页面与 Weft 的请求编号，点击 **Approve device**。如果浏览器没带上请求编号，从 Weft 复制过去。五分钟内回到 Weft，发起请求的设备会自动接入。只确认自己发起的请求。临时部署机器用完后执行 `npx cf auth logout --profile weft`，再用 `npx cf auth delete weft` 删除该配置。
@@ -58,6 +60,8 @@ WEFT_APPROVER=owner@example.com npm run hub -- init my-weft
 桌面端可在应用内更新，手机端用新版安装包覆盖安装。先结束运行中的任务和终端，再执行 `weftd update` 并重启服务。如果 0.1.7 的旧 Hub 和 daemon 在同一目录，旧更新器会尝试解压已移除的 Hub 文件。请手动从新版服务端压缩包中只替换 `weftd`，旧 Hub 继续运行至导出和验证完成。
 
 Worker 使用与发布版本匹配的源码，在 `relay` 下执行 `npm ci`，按上文登录后运行 `npm run hub -- update my-weft`。保留原有 `HUB_KEY`。中转授权使用协议 6，客户端、daemon 和 Worker 需一起升级。只有从现有 Linux Hub 导出时才沿用协议 5 的控制连接。
+
+从早期云端版本首次升级时设置 `WEFT_APPROVER`，保留每台设备的本地数据和 daemon 的 `identity.enc`。首次签名连接会验证原来的 X25519 私钥，机器编号和会话保持不变。请重新生成未使用的邀请。验证升级后删除 Worker 上遗留的 SMTP 密钥并撤销旧邮件密码。
 
 ## 出问题时
 

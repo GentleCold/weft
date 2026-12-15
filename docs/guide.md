@@ -374,8 +374,8 @@ space when starting a session in a directory. The session keeps both choices.
   Claude Code's local gateway settings. Without it, the CLI keeps its own settings.
   While the other machine is offline a turn fails at once and says why.
 
-**Upgrade:** Protocol 5 requires updating the hub, daemons and clients
-together. All regular sessions, including existing ones, now run without
+**Upgrade** the Worker, daemons and clients together for protocol 6.
+Only exports from an existing Linux Hub use protocol 5 for control. All regular sessions, including existing ones, now run without
 approval prompts or a Weft-imposed sandbox. Use a dedicated OS user for
 untrusted projects. See [Security](security.md).
 

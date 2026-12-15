@@ -63,7 +63,7 @@ pub enum CloudReply {
     Enrolled { token: String, id: String },
     Devices { devices: Vec<DeviceInfo> },
     Invitation { code: String },
-    Refused { reason: String },
+    Rejected { reason: String },
 }
 
 /// The socket owns the challenge. The signed body is the original JSON
@@ -74,10 +74,23 @@ pub enum HubHandshake {
     Identify,
     Nonce {
         nonce: String,
+        /// Only a registry with unsigned devices requests an X25519 binding.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        upgrade_key: Option<String>,
     },
     Signed {
         signing_key: String,
         signature: String,
         body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        binding: Option<DeviceBinding>,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize, TS)]
+pub struct DeviceBinding {
+    pub relay_hash: String,
+    pub mac: String,
 }

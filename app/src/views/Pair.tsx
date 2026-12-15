@@ -19,7 +19,7 @@ export function Pair(): JSX.Element {
   const [worker, setWorker] = createSignal("");
   const [code, setCode] = createSignal("");
   const [problem, setProblem] = createSignal("");
-  const [pending, setPending] = createSignal<Awaited<ReturnType<typeof enroll>>>();
+  const [pending, setPending] = createSignal<Extract<Awaited<ReturnType<typeof enroll>>, { challenge: string }>>();
   const [joining, setJoining] = createSignal(false);
   const [scanning, setScanning] = createSignal(false);
 
@@ -37,15 +37,29 @@ export function Pair(): JSX.Element {
   onCleanup(() => { closed = true; cancel(); });
   const wait = (ticket: NonNullable<ReturnType<typeof pending>>) => {
     const mine = ++generation;
-    const expires = Date.now() + 300_000;
+    let expires = Date.now() + 300_000;
+    let failures = 0;
     const check = async () => {
       if (mine !== generation) return;
-      if (Date.now() >= expires) { cancel(); setProblem(t.pair.otpFailed); return; }
+      if (Date.now() >= expires) {
+        cancel();
+        setProblem(failures ? t.pair.unreachable(bareRelay(ticket.relay)) : t.pair.otpFailed);
+        return;
+      }
       if (!document.hidden) {
         const result = await control(ticket.relay, ticket.privateKey, {
           type: "verify", challenge: ticket.challenge, verifier: ticket.verifier,
         }).catch(() => undefined);
         if (mine !== generation) return;
+        if (!result) {
+          // An approved identity can be recovered with the same verifier
+          // when the Worker committed it but the reply never arrived.
+          if (++failures === 1) expires = Date.now() + 600_000;
+          if (failures === 3) setProblem(t.pair.retrying);
+        } else if (failures) {
+          failures = 0;
+          setProblem("");
+        }
         if (result?.type === "enrolled") {
           setJoining(true);
           try {
@@ -58,9 +72,13 @@ export function Pair(): JSX.Element {
           }
           return;
         }
-        if (result && result.type !== "challenge") { cancel(); setProblem(t.pair.otpFailed); return; }
+        if (result && result.type !== "challenge") {
+          cancel();
+          setProblem(result.type === "rejected" ? t.pair.rejected(result.reason) : t.pair.otpFailed);
+          return;
+        }
       }
-      timer = window.setTimeout(check, 2500);
+      timer = window.setTimeout(check, failures > 3 ? 7500 : 2500);
     };
     timer = window.setTimeout(check, 2500);
   };
@@ -77,6 +95,7 @@ export function Pair(): JSX.Element {
         const result = await enroll(relay, invitation);
         if (closed) return;
         if (!result) return setProblem(t.pair.inviteFailed);
+        if ("reason" in result) return setProblem(t.pair.rejected(result.reason));
         setPending(result);
         wait(result);
       } catch {

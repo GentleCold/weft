@@ -34,6 +34,10 @@ protects only the approval page. Avoid overlapping applications covering the
 whole host. An anonymous visit to `/weft/approve` must lead to a login,
 while a normal HTTP request to `/weft/v1` must return 426.
 
+If setup stopped after creating the Worker, fix the reported problem and
+resume with `WEFT_APPROVER=owner@example.com npm run hub -- invite my-weft`.
+Keep the existing Worker and encryption key.
+
 Enter the main Worker domain in Weft and paste the invitation from the
 private `relay/.cloudflare/*.invite` file named by the command. It expires
 after ten minutes. If the first client has yet to join, run
@@ -126,6 +130,13 @@ To update the Worker, use the matching source release. Run `npm ci` in
 Keep `HUB_KEY` intact. The authenticated relay requires protocol 6. Upgrade
 the app, daemons and Worker together. Only an existing Linux Hub control
 connection uses protocol 5 during export.
+
+For a cloud installation predating Access, set `WEFT_APPROVER` on the
+first update. Keep each paired device's local storage and the daemon's
+`identity.enc`. On the first signed connection the device proves it still
+holds its original X25519 key. Its machine ID and sessions stay in place.
+Replace outstanding invitations. After verifying the upgrade, remove any
+obsolete SMTP secrets from the Worker and revoke the old mail password.
 
 ## Troubleshooting
 

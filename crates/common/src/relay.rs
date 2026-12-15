@@ -22,7 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
 use snow::{Builder, TransportState};
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
@@ -334,16 +334,18 @@ pub async fn listen(
     node: String,
     local: String,
     psks: impl Fn() -> Vec<Psk> + Send + Sync + 'static,
+    ready: watch::Sender<bool>,
 ) {
     let psks = Arc::new(psks);
     let pending = Arc::new(Mutex::new(Pending::default()));
     let mut retry = Duration::from_secs(1);
     loop {
         let started = Instant::now();
-        match waiting(&meeting, &node, &local, &psks, &pending).await {
+        match waiting(&meeting, &node, &local, &psks, &pending, &ready).await {
             Ok(()) => tracing::debug!("the relay closed the connection"),
             Err(err) => tracing::warn!("relay link lost: {err:#}"),
         }
+        ready.send_replace(false);
         // A connection that held for a while earns a quick retry.
         if started.elapsed() > RETRY_MAX {
             retry = Duration::from_secs(1);
@@ -360,8 +362,10 @@ async fn waiting(
     local: &str,
     psks: &Arc<impl Fn() -> Vec<Psk> + Send + Sync + 'static>,
     pending: &Arc<Mutex<Pending>>,
+    ready: &watch::Sender<bool>,
 ) -> anyhow::Result<()> {
     let mut socket = connect(&meeting.url("listen", node), Some(&meeting.key)).await?;
+    ready.send_replace(true);
     tracing::info!("listening in the relay at {}", meeting.relay);
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -590,7 +594,7 @@ async fn open(url: &str, key: Option<&str>, max: usize) -> anyhow::Result<Socket
             }
             Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN => {
                 anyhow::bail!(
-                    "the relay refused the connection. Check the Worker domain and ensure Access protects only the approval Worker"
+                    "the relay refused the connection. Check Hub authorization and limit Cloudflare Access to /weft/approve"
                 )
             }
             Err(err) => Err(err).context("cannot reach the relay"),

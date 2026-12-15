@@ -345,6 +345,8 @@ pub enum DaemonToHub {
         #[serde(default)]
         fork_at: bool,
     },
+    /// Published only after the relay accepts the listening socket.
+    RelayReady { listening: bool },
     Models {
         request_id: String,
         models: Option<Vec<String>>,

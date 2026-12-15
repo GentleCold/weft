@@ -134,9 +134,12 @@ async function run() {
     env.CLOUDFLARE_ACCOUNT_ID = account;
     const existing = workers();
     const current = existing.find((w) => w.name === name);
+    const keys = current ? secrets(name) : [];
+    if (keys.includes("HUB_KEY") && !keys.includes("BOOTSTRAP_HASH") && (operation !== "invite" || !email)) {
+      throw new Error(`Setup incomplete. Resume with WEFT_APPROVER=owner@example.com npm run hub -- invite ${name}`);
+    }
     if (initial && current) throw new Error("Worker name already taken. Use update for an existing Weft Hub.");
     if (!initial) {
-      const keys = current ? secrets(name) : [];
       if (!email && !keys.includes("WEFT_APPROVER_EMAIL")) {
         throw new Error("Set WEFT_APPROVER to the owner email when enabling Access.");
       }
@@ -147,12 +150,12 @@ async function run() {
     // A new account without a workers.dev URL needs a first deployment
     // to discover its hostname. Without Access bindings pairing stays shut.
     const sibling = existing.find((w) => w.subdomain?.enabled);
+    if (initial) bindings.HUB_KEY = randomBytes(32).toString("hex");
     if (!current && !sibling) {
-      deploy({ HUB_KEY: randomBytes(32).toString("hex") });
+      deploy(bindings);
       domain = host(workers().find((w) => w.name === name));
     } else {
       domain = current ? host(current) : name + host(sibling).slice(sibling.name.length);
-      if (initial) bindings.HUB_KEY = randomBytes(32).toString("hex");
     }
     Object.assign(bindings, access(domain));
   }

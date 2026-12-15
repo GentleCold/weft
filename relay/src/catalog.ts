@@ -92,7 +92,7 @@ export class Catalog {
     await this.commit([{ id, endpoint: { room: hello.room, public_key, dedicated,
       isolated: dedicated || !!old?.endpoint?.isolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
-      clis, version: field(hello.version, 80), online: true, persistent: hello.persistent === true,
+      clis, version: field(hello.version, 80), online: false, persistent: hello.persistent === true,
       fork_at: hello.fork_at === true, project_history: hello.project_history === true,
       ensure_directory: hello.ensure_directory === true, project_order: old?.project_order ?? [],
       trash: old?.trash ?? {}, purged: old?.purged ?? [], via: old?.via ?? null }]);

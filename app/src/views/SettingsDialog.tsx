@@ -1,7 +1,7 @@
 // Machine settings, notifications, the machines, and this device's
 // pairing.
 
-import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { control } from "../lib/cloud";
@@ -410,7 +410,7 @@ function HubSection(): JSX.Element {
     const pairing = hub.pairing;
     if (pairing?.privateKey) {
       const response = await control(pairing.relay, pairing.privateKey, { type: "leave", token: pairing.token }).catch(() => undefined);
-      if (response?.type === "refused" && response.reason === "last client") return setProblem(t.settings.lastClient);
+      if (response?.type === "rejected" && response.reason === "last client") return setProblem(t.settings.lastClient);
       if (response?.type !== "devices") return setProblem(t.settings.devicesError);
     }
     try {
@@ -422,14 +422,20 @@ function HubSection(): JSX.Element {
   // The code that lets one more device in, shown until it runs out.
   const [invite, setInvite] = createSignal<{ code: string; qr: string[]; seconds: number } | null>(null);
   const [inviteProblem, setInviteProblem] = createSignal("");
+  let expiry: number | undefined;
+  let generation = 0;
+  onCleanup(() => { generation++; window.clearTimeout(expiry); });
   const addDevice = async () => {
+    const mine = ++generation;
     setInviteProblem("");
     try {
       const made = await newPairing();
+      if (mine !== generation) return;
+      window.clearTimeout(expiry);
       setInvite(made);
-      window.setTimeout(() => invite() === made && setInvite(null), made.seconds * 1000);
+      expiry = window.setTimeout(() => setInvite(null), made.seconds * 1000);
     } catch (error) {
-      setInviteProblem(t.settings.addDeviceFailed(reasonOf(error)));
+      if (mine === generation) setInviteProblem(t.settings.addDeviceFailed(reasonOf(error)));
     }
   };
   return (
