@@ -26,13 +26,17 @@ crates/hub       weft-hub：状态、存储、面向各端的服务
 crates/daemon    weftd：会话、存储、面向客户端的服务、工作区查询、终端、经由另一台机器的出口、CLI 适配器
 app/src          SolidJS 客户端：lib（无状态）、state（各个 store）、views、styles（每屏一个文件）
 app/src-tauri    Tauri 2 外壳
-relay            中转，一个 Cloudflare Worker
+relay            Cloudflare 中转与可选的云端 Hub
 docs             使用指南、安装、网络与安全、限制和本页的英文版；docs/zh-CN 是中文版
 docs/design      架构图及其源文件、logo
 docs/screenshots README 用的截图
 ```
 
 README 里的架构图由 `docs/design/architecture.html` 截图得到。
+
+## 云端 Hub
+
+用 `wrangler.hub.jsonc` 部署云端 Hub，单独部署中转使用 `wrangler.jsonc`。云端 Worker 同时提供中转路径和 `/weft/v1` 的 TLS 控制连接。Hub 管理加密索引。设备授权以当前 Hub 连接为准，离线时仍可阅读缓存列表。私密配置见[安装说明](setup.md)。
 
 ## 界面风格
 

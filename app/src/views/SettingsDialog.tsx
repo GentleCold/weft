@@ -1,16 +1,17 @@
-// The global provider, notifications, the machines, and this device's
+// Machine settings, notifications, the machines, and this device's
 // pairing.
 
-import { createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { control } from "../lib/cloud";
 import { delayText, reasonOf } from "../lib/format";
 import { allowed } from "../lib/notify";
 import { bareRelay } from "../lib/tunnel";
 import { newer } from "../lib/update";
-import type { Cli, Machine, Reply } from "../proto";
+import type { Cli, DeviceInfo, Machine, Reply } from "../proto";
 import {
-  backupHub, hub, listModels, newPairing, renameMachine, routeMachine, setProvider, setPush,
+  hub, newPairing, renameMachine, routeMachine, setPush,
   targetOfMachine, testPush, unpair, updateHub,
 } from "../state/hub";
 import { outbox } from "../state/outbox";
@@ -20,24 +21,31 @@ import { newTerminal } from "../state/terminals";
 import { confirm } from "../state/ui";
 import { behind, ownVersion } from "../state/update";
 import { t } from "../strings";
+import { pendingTransfers } from "../state/migration";
+import { Backups, PendingTransfers } from "./Backups";
 import { AppUpdate } from "./AppUpdate";
+import { HarnessSettings } from "./HarnessSettings";
 import { JoinCommand } from "./JoinCommand";
 import { Pair, SavedHubs } from "./Pair";
+import { ProviderSection } from "./Providers";
 import { Select } from "./pick";
 import { Button, CliChip, Dialog, Field, IconButton, QrCode, Segmented } from "./ui";
 
 export function SettingsDialog(props: { onClose: () => void }): JSX.Element {
   type Tab = keyof typeof t.settings.tabs;
   const [tab, setTab] = createSignal<Tab>(untrack(() => behind().length ? "hub" : "machines"));
+  const [openedHub, setOpenedHub] = createSignal(false);
+  createEffect(tab, (name) => { if (name === "hub") setOpenedHub(true); });
   return (
     <Dialog title={t.settings.title} onClose={props.onClose}>
       <Segmented value={tab()} onChange={setTab} options={
         (Object.keys(t.settings.tabs) as Tab[]).map((value) => ({ value, label: t.settings.tabs[value] }))
       } />
       <div hidden={tab() !== "machines"}><MachinesSection close={props.onClose} /></div>
-      <div hidden={tab() !== "provider"}><ProviderSection /></div>
+      <Show when={tab() === "harness"}><HarnessSettings /></Show>
+      <Show when={tab() === "provider"}><ProviderSection /></Show>
       <div hidden={tab() !== "notices"}><NoticesSection /></div>
-      <div hidden={tab() !== "hub"}><HubSection /></div>
+      <Show when={openedHub()}><div hidden={tab() !== "hub"}><HubSection /></div></Show>
     </Dialog>
   );
 }
@@ -55,60 +63,6 @@ function Outcome(props: { outcome: { text: string; failed: boolean } }): JSX.Ele
     <Show when={props.outcome.text}>
       <p class={props.outcome.failed ? "problem" : "muted"}>{props.outcome.text}</p>
     </Show>
-  );
-}
-
-/** Where the models come from: the provider's address and key. */
-function ProviderSection(): JSX.Element {
-  const [baseUrl, setBaseUrl] = createSignal(untrack(() => hub.provider.base_url));
-  const [apiKey, setApiKey] = createSignal("");
-  const [outcome, report] = createOutcome();
-  const save = (event: SubmitEvent) => {
-    event.preventDefault();
-    setProvider(baseUrl().trim(), apiKey().trim() || null);
-    setApiKey("");
-    report(t.settings.saved);
-  };
-  const check = () => {
-    report("");
-    listModels()
-      .then((models) => report(t.settings.models(models.length)))
-      .catch((error: Error) => report(t.bot.modelsFailed(error.message), true));
-  };
-  return (
-    <form class="form section" onSubmit={save}>
-      <h3>{t.settings.provider}</h3>
-      <p class="muted">{t.settings.providerHint}</p>
-      <Field label={t.settings.baseUrl} hint={t.settings.baseUrlHint}>
-        <input
-          class="mono"
-          value={baseUrl()}
-          onInput={(event) => setBaseUrl(event.currentTarget.value)}
-          inputmode="url"
-          autocapitalize="off"
-          spellcheck={false}
-        />
-      </Field>
-      <Field label={t.settings.apiKey}>
-        <input
-          type="password"
-          value={apiKey()}
-          placeholder={hub.provider.key_set ? t.settings.apiKeySet : t.settings.apiKeyUnset}
-          onInput={(event) => setApiKey(event.currentTarget.value)}
-          autocomplete="off"
-        />
-      </Field>
-      <Outcome outcome={outcome()} />
-      <footer class="form-foot">
-        <Button onClick={check} disabled={!hub.provider.key_set}>
-          {t.settings.test}
-        </Button>
-        <span class="grow" />
-        <Button kind="primary" type="submit">
-          {t.settings.save}
-        </Button>
-      </footer>
-    </form>
   );
 }
 
@@ -158,6 +112,7 @@ function NoticesSection(): JSX.Element {
       <Show when={refused()}>
         <p class="problem">{t.settings.noticesRefused}</p>
       </Show>
+      <Show when={!hub.pairing?.privateKey}>
       <Field label={t.settings.push} hint={t.settings.pushHint}>
         <input
           class="mono"
@@ -178,6 +133,7 @@ function NoticesSection(): JSX.Element {
           {t.settings.save}
         </Button>
       </footer>
+      </Show>
     </form>
   );
 }
@@ -187,7 +143,7 @@ function NoticesSection(): JSX.Element {
  *  where there is another machine to pick. The way out is one machine long:
  *  a machine others leave through leaves from itself, and says for whom. */
 function MachineRoute(props: { machine: Machine }): JSX.Element {
-  const others = () => hub.machines.filter((other) => other.id !== props.machine.id);
+  const others = () => hub.machines.filter((other) => other.id !== props.machine.id && !other.endpoint?.isolated);
   const comers = () => others().filter((other) => other.via === props.machine.id);
   const options = () => [
     { value: "", label: t.settings.viaSelf },
@@ -260,52 +216,82 @@ function MachineName(props: { machine: Machine }): JSX.Element {
   );
 }
 
-function Harness(props: { machine: Machine; cli: Cli; close: () => void }): JSX.Element {
-  const [info, setInfo] = createSignal<Extract<Reply, { kind: "harness" }>>();
-  const [busy, setBusy] = createSignal(false);
-  const [problem, setProblem] = createSignal("");
-  const manage = async (check: boolean, install = false, automatic: boolean | null = null) => {
+type HarnessInfo = Extract<Reply, { kind: "harness" }>;
+type HarnessRow = { info?: HarnessInfo; busy?: boolean; problem?: string; pending?: boolean };
+
+function Harnesses(props: { machine: Machine; close: () => void }): JSX.Element {
+  const [rows, setRows] = createSignal<Partial<Record<Cli, HarnessRow>>>({});
+  const row = (cli: Cli) => rows()[cli];
+  const automatic = (cli: Cli) => row(cli)?.pending ?? row(cli)?.info?.automatic ?? false;
+  const clis = () => props.machine.clis;
+  const active = () => clis().filter(automatic).length;
+  const busy = () => clis().some((cli) => row(cli)?.busy);
+  const known = () => clis().every((cli) => row(cli)?.info);
+  const manage = async (cli: Cli, check = false, install = false, enabled: boolean | null = null) => {
     const target = targetOfMachine(props.machine.id);
-    if (!target || !props.machine.online) return;
-    setBusy(true);
-    setProblem("");
+    if (!target || !props.machine.online || row(cli)?.busy) return;
+    const info = row(cli)?.info;
+    const update = (next: HarnessRow) => setRows((all) => ({ ...all, [cli]: next }));
+    update({ info, busy: true, pending: enabled ?? undefined });
     try {
-      const answer = await ask(target, { kind: "harness", cli: props.cli, check, install, automatic }, "harness");
-      setInfo((previous) => ({ ...answer, latest: answer.latest ?? previous?.latest ?? null }));
+      const answer = await ask(target, { kind: "harness", cli, check, install, automatic: enabled }, "harness");
+      update({ info: { ...answer, latest: answer.latest ?? info?.latest ?? null } });
     } catch (error) {
-      setProblem(reasonOf(error));
-    } finally {
-      setBusy(false);
+      update({ info, problem: reasonOf(error) });
     }
   };
-  onSettled(() => { void untrack(() => manage(false)); });
-  const login = () => {
-    newTerminal(props.machine.id, "~", props.cli);
+  const all = (enabled?: boolean) => {
+    for (const cli of clis()) {
+      if (enabled === undefined || automatic(cli) !== enabled) void manage(cli, enabled === undefined, false, enabled);
+    }
+  };
+  createEffect(() => props.machine.online && clis().join(","), (online) => {
+    if (online) untrack(() => { for (const cli of clis()) void manage(cli); });
+  });
+  const login = (cli: Cli) => {
+    newTerminal(props.machine.id, "~", cli);
     props.close();
   };
-  return (
-    <div class="harness">
-      <CliChip cli={props.cli} /><code>{info()?.installed}</code><span class="grow" />
-      <Button onClick={login} disabled={!props.machine.online}>{t.settings.login}</Button>
-      <Button onClick={() => manage(true)} disabled={!props.machine.online || busy()}>
-        {busy() ? t.settings.waiting : t.settings.check}
-      </Button>
-      <Show when={info()}>{(seen) => (
-        <div class="harness-actions">
-          <label><input type="checkbox" checked={seen().automatic} disabled={busy() || !props.machine.online}
-            onChange={(event) => manage(false, false, event.currentTarget.checked)} />{t.settings.automatic}</label>
-          <Show when={seen().latest}>{(latest) => (
-            <Show when={newer(latest(), seen().installed)} fallback={<span>{t.settings.current}</span>}>
-              <Button onClick={() => manage(true, true)} disabled={busy() || !props.machine.online}>
-                {t.settings.upgrade(latest())}
-              </Button>
-            </Show>
-          )}</Show>
-        </div>
-      )}</Show>
-      <Show when={problem()}><span class="problem">{problem()}</span></Show>
-    </div>
-  );
+  return <>
+    <Show when={clis().length > 1}>
+      <div class="harness-actions harness-all">
+        <label>
+          <input type="checkbox" checked={known() && active() === clis().length}
+            prop:indeterminate={active() > 0 && active() < clis().length}
+            disabled={!props.machine.online || busy() || !known()}
+            onChange={(event) => all(event.currentTarget.checked)} />
+          {t.settings.automaticAll}
+          <Show when={known()}><small>{t.settings.partial(active(), clis().length)}</small></Show>
+        </label>
+        <Button onClick={() => all()} disabled={!props.machine.online || busy()}>{t.settings.checkAll}</Button>
+      </div>
+    </Show>
+    <For each={clis()}>{(cli) => {
+      const info = () => row(cli)?.info;
+      const disabled = () => !props.machine.online || row(cli)?.busy;
+      return <div class="harness">
+        <CliChip cli={cli} /><code>{info()?.installed}</code><span class="grow" />
+        <Button onClick={() => login(cli)} disabled={!props.machine.online}>{t.settings.login}</Button>
+        <Button onClick={() => manage(cli, true)} disabled={disabled()}>
+          {row(cli)?.busy ? t.settings.waiting : row(cli)?.problem ? t.settings.retry : t.settings.check}
+        </Button>
+        <Show when={info()}>{(seen) => (
+          <div class="harness-actions">
+            <label><input type="checkbox" checked={automatic(cli)} disabled={disabled()}
+              onChange={(event) => manage(cli, false, false, event.currentTarget.checked)} />{t.settings.automatic}</label>
+            <Show when={seen().latest}>{(latest) => (
+              <Show when={newer(latest(), seen().installed)} fallback={<span>{t.settings.current}</span>}>
+                <Button onClick={() => manage(cli, true, true)} disabled={disabled()}>
+                  {t.settings.upgrade(latest())}
+                </Button>
+              </Show>
+            )}</Show>
+          </div>
+        )}</Show>
+        <Show when={row(cli)?.problem}>{(text) => <span class="problem">{text()}</span>}</Show>
+      </div>;
+    }}</For>
+  </>;
 }
 
 function MachinesSection(props: { close: () => void }): JSX.Element {
@@ -331,8 +317,8 @@ function MachinesSection(props: { close: () => void }): JSX.Element {
                 {machine.os} · weftd {machine.version}
               </span>
               <span class="grow" />
-              <MachineRoute machine={machine} />
-              <For each={machine.clis}>{(cli) => <Harness machine={machine} cli={cli} close={props.close} />}</For>
+              <Show when={!machine.endpoint?.isolated}><MachineRoute machine={machine} /></Show>
+              <Harnesses machine={machine} close={props.close} />
             </li>
           )}
         </For>
@@ -358,23 +344,61 @@ function MachinesSection(props: { close: () => void }): JSX.Element {
 
 /** This device's hub: the relay, one more device, the versions and what is
  *  newer than them. */
-function HubSection(): JSX.Element {
-  const [adding, setAdding] = createSignal(false);
-  const [saving, setSaving] = createSignal(false);
-  const [archive, setArchive] = createSignal("");
+function Devices(): JSX.Element {
+  const [devices, setDevices] = createSignal<DeviceInfo[]>([]);
+  const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal("");
-  const backup = async () => {
-    setSaving(true);
+  const update = async (action: { type: "devices" } | { type: "revoke"; id: string } |
+    { type: "isolate"; id: string; isolated: boolean }) => {
+    const pairing = hub.pairing;
+    if (!pairing?.privateKey || busy()) return;
+    if (action.type === "revoke" && !await confirm(t.settings.revokeHint, t.settings.revoke)) return;
+    setBusy(true);
     setProblem("");
-    setArchive("");
     try {
-      setArchive(await backupHub());
-    } catch (error) {
-      setProblem(t.settings.backupFailed(reasonOf(error)));
+      const result = await control(pairing.relay, { ...action, token: pairing.token });
+      if (result.type !== "devices") throw new Error();
+      setDevices(result.devices);
+    } catch {
+      setProblem(t.settings.devicesError);
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   };
+  onSettled(() => { void update({ type: "devices" }); });
+  return <>
+    <div class="form-foot">
+      <h3>{t.settings.devices}</h3><span class="grow" />
+      <IconButton icon="refresh" label={t.settings.refreshDevices} onClick={() => update({ type: "devices" })} />
+    </div>
+    <For each={devices()}>{(device) => {
+      const machine = () => hub.machines.find((one) => one.id === device.id);
+      const isolated = () => !!machine()?.endpoint?.isolated;
+      return <div class="form-foot">
+        <strong>{machine()?.name || device.name}</strong>
+        <small class="muted">{new Date(device.added * 1000).toLocaleString()}</small>
+        <span class="grow" />
+        <Show when={machine()?.endpoint?.dedicated}><small>{t.join.dedicated}</small></Show>
+        <Show when={machine() && !machine()?.endpoint?.dedicated}>
+          <Button disabled={busy()} onClick={() => update({ type: "isolate", id: device.id, isolated: !isolated() })}>
+            {isolated() ? t.settings.isolated : t.settings.isolate}
+          </Button>
+        </Show>
+        <Show when={!device.current} fallback={<small>{t.settings.thisDevice}</small>}>
+          <Button kind="danger" disabled={busy()} onClick={() => update({ type: "revoke", id: device.id })}>
+            {t.settings.revoke}
+          </Button>
+        </Show>
+      </div>;
+    }}</For>
+    <p class="muted">{t.settings.isolateHint}</p>
+    <Show when={problem()}><p class="problem">{problem()}</p></Show>
+  </>;
+}
+
+function HubSection(): JSX.Element {
+  const [adding, setAdding] = createSignal(false);
+  const [problem, setProblem] = createSignal("");
   const [updating, setUpdating] = createSignal(false);
   const [outcome, report] = createOutcome();
   const upgrade = async (onlyHub = false) => {
@@ -406,7 +430,18 @@ function HubSection(): JSX.Element {
   const leave = async () => {
     if (!draftsSynced()) return setProblem(t.settings.waitDraft);
     if (outbox.list.length) return setProblem(t.settings.pendingMessages);
+    try {
+      if ((await pendingTransfers()).length) return setProblem(t.project.finishFirst);
+    } catch {
+      return setProblem(t.settings.clearFailed);
+    }
     if (!await confirm(t.settings.unpairConfirm, t.settings.unpair)) return;
+    const pairing = hub.pairing;
+    if (pairing?.privateKey) {
+      const response = await control(pairing.relay, { type: "leave", token: pairing.token }).catch(() => undefined);
+      if (response?.type === "refused" && response.reason === "last client") return setProblem(t.settings.lastClient);
+      if (response?.type !== "devices") return setProblem(t.settings.devicesError);
+    }
     try {
       await unpair();
     } catch {
@@ -437,6 +472,7 @@ function HubSection(): JSX.Element {
       <Show when={adding()}><Pair embedded /></Show>
       <Show when={problem()}><p role="alert" class="problem">{problem()}</p></Show>
       <div class="form-foot">
+        <span class="muted">{t.pair.worker}</span>
         <code>{bareRelay(hub.pairing?.relay ?? "")}</code>
         <Show when={hub.delay !== null}>
           <span class="chip chip-on" title={t.link.hubDelay}>
@@ -477,17 +513,9 @@ function HubSection(): JSX.Element {
           </div>
         )}
       </Show>
-      <h3>{t.settings.backupTitle}</h3>
-      <p class="muted">{t.settings.backupHint}</p>
-      <Button disabled={saving() || hub.status !== "online"} onClick={backup}>
-        {saving() ? t.settings.backingUp : t.settings.backup}
-      </Button>
-      <Show when={archive()}>
-        <p role="status">{t.settings.backupSaved}</p>
-        <pre class="command">{archive()}</pre>
-        <p class="muted">{t.settings.migrate}</p>
-        <pre class="command">{"weft-hub verify <backup>\nweft-hub --data-dir <new-dir> restore <backup>"}</pre>
-      </Show>
+      <Show when={hub.pairing?.privateKey}><Devices /></Show>
+      <PendingTransfers />
+      <Backups />
       <Show when={inviteProblem()}>{(text) => <p class="problem">{text()}</p>}</Show>
     </section>
   );

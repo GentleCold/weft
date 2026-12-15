@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tempfile = "3"
 # The code that `tauri::generate_context!` writes for the `plugins` part of
 # tauri.conf.json names this crate.
 serde_json = "1.0.157"

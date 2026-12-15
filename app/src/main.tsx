@@ -6,5 +6,5 @@ import "@fontsource-variable/jetbrains-mono/wght.css";
 import "./styles/theme.css";
 import "./styles/app.css";
 
-resume();
+await resume();
 render(() => <App />, document.getElementById("root")!);

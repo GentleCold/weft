@@ -20,7 +20,7 @@ use weft_proto::{
     Session, SessionSpec,
 };
 
-use self::sessions::{abandon, Waiting};
+use self::sessions::Waiting;
 use crate::pairing;
 use crate::store::{Store, MACHINES, SETTINGS};
 
@@ -234,19 +234,28 @@ impl Hub {
     pub fn handle_client(self: &Arc<Self>, client: u64, msg: ClientToHub, reply: &Reply) {
         let result = match msg {
             ClientToHub::Hello { .. } | ClientToHub::Pair { .. } => Ok(()),
+            ClientToHub::ImportProject { request_id, space } => {
+                let _ = reply.send(HubToClient::SpaceRestored {
+                    request_id,
+                    error: self.restore_space(*space, true).err().map(str::to_owned),
+                });
+                Ok(())
+            }
+            ClientToHub::RestoreSpace {
+                request_id, space, ..
+            } => {
+                let _ = reply.send(HubToClient::SpaceRestored {
+                    request_id,
+                    error: self.restore_space(*space, false).err().map(str::to_owned),
+                });
+                Ok(())
+            }
+            // Older clients can still ask. Never create a plaintext export.
             ClientToHub::BackupHub { request_id } => {
-                let store = self.store.clone();
-                let reply = reply.clone();
-                tokio::task::spawn_blocking(move || {
-                    let (path, error) = match crate::backup::save(&store) {
-                        Ok(file) => (Some(file.display().to_string()), None),
-                        Err(problem) => (None, Some(problem.to_string())),
-                    };
-                    let _ = reply.send(HubToClient::HubBackup {
-                        request_id,
-                        path,
-                        error,
-                    });
+                let _ = reply.send(HubToClient::HubBackup {
+                    request_id,
+                    path: None,
+                    error: Some("update the app to make an encrypted backup".into()),
                 });
                 Ok(())
             }
@@ -284,7 +293,7 @@ impl Hub {
                 project,
                 request_id,
             } => {
-                let saved = self.save_project(project, request_id.is_some());
+                let saved = self.save_project(project);
                 if let Some(request_id) = request_id {
                     let _ = reply.send(HubToClient::ProjectSaved {
                         request_id,
@@ -301,8 +310,18 @@ impl Hub {
             }
             ClientToHub::Recycle { id } => self.recycle(&id, trash::Action::Recycle),
             ClientToHub::Restore { id } => self.recycle(&id, trash::Action::Restore),
-            ClientToHub::Purge { id, deleted_at } => {
-                self.recycle(&id, trash::Action::Purge(deleted_at))
+            ClientToHub::Purge { id, deleted_at } => self.purge([(id, deleted_at)].into(), None),
+            ClientToHub::EmptyTrash {
+                request_id,
+                entries,
+                sessions,
+            } => {
+                let result = self.purge(entries, Some(sessions));
+                let _ = reply.send(HubToClient::TrashEmptied {
+                    request_id,
+                    error: result.err().map(str::to_owned),
+                });
+                Ok(())
             }
             ClientToHub::CreateSession {
                 request_id,
@@ -314,10 +333,7 @@ impl Hub {
                 Ok(())
             }
             ClientToHub::ConfirmAccess { id } => self.confirm_access(&id),
-            ClientToHub::TuneSession { id, model, effort } => {
-                self.tune_session(&id, model, effort);
-                Ok(())
-            }
+            ClientToHub::TuneSession { id, effort, .. } => self.tune_session(&id, effort),
             ClientToHub::SetSession {
                 id,
                 pinned,
@@ -405,7 +421,6 @@ impl Hub {
         } else {
             inner.model_readers.remove(&machine.id);
         }
-        abandon(&mut inner, &machine.id);
         inner.machines.insert(machine.id.clone(), machine.clone());
         self.push_config(&inner, &machine.id);
         self.emit(HubToClient::MachineChanged { machine });
@@ -421,7 +436,6 @@ impl Hub {
         inner.daemons.remove(machine_id);
         inner.model_readers.remove(machine_id);
         inner.lookups.retain(|(owner, _), _| *owner != link);
-        abandon(&mut inner, machine_id);
         if let Some(machine) = inner.machines.get_mut(machine_id) {
             machine.online = false;
             let machine = machine.clone();
@@ -609,8 +623,17 @@ impl Hub {
                 id: s.id.clone(),
                 bot_id: s.bot_id.clone(),
                 cwd: s.cwd.clone(),
-                model: s.model.clone(),
-                effort: s.effort,
+                model: inner.bots[&s.bot_id].model.clone(),
+                // A protocol 5 daemon predating persistent effort rejects the entire
+                // config if it sees an unknown variant. Preserve the saved choice.
+                effort: match s.effort {
+                    Some(weft_proto::Effort::Persistent)
+                        if !inner.machines[machine_id].persistent =>
+                    {
+                        Some(weft_proto::Effort::Xhigh)
+                    }
+                    value => value,
+                },
                 worktree: s.worktree.clone(),
             })
             .collect();
@@ -638,9 +661,13 @@ impl Hub {
 fn view(provider: &Option<Provider>) -> ProviderView {
     match provider {
         Some(p) => ProviderView {
+            local_profiles: true,
             base_url: p.base_url.clone(),
             key_set: !p.api_key.is_empty(),
         },
-        None => ProviderView::default(),
+        None => ProviderView {
+            local_profiles: true,
+            ..Default::default()
+        },
     }
 }

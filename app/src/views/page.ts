@@ -37,6 +37,8 @@ export interface Page {
   watch: (list: HTMLElement) => () => void;
   /** For the element's scroll event. */
   onScroll: () => void;
+  /** Hold the first visible message while delayed file status changes earlier steps. */
+  preserve: () => void;
   /** The reader is at something on the page: it stops following the end
    *  until they are back there. */
   hold: () => void;
@@ -137,17 +139,55 @@ export function createPage(sessionId: string): Page {
     setStart(null);
   };
   let seen = 0;
+  let viewportHeight = 0;
+  let readingHeight = 0;
+  let readFromStart: string | undefined;
+  const lastAnswer = () => {
+    const recent = shown();
+    for (let index = recent.length - 1; index >= 0; index--) {
+      const item = recent[index];
+      if (item.parent) continue;
+      if (item.body.kind === "user") return;
+      if (item.body.kind === "agent") return nodeOf(item.id);
+    }
+  };
   const toEnd = () => {
     pinned = true;
     setAway(false);
     setStart(null);
     setStop(null);
     flush();
+    readFromStart = lastAnswer()?.dataset.id;
     list.scrollTop = list.scrollHeight;
   };
+  let previewAnchor: { id: string; offset: number } | undefined;
+  const preserve = () => {
+    if (!list || pinned || travelling || !list.isConnected) return;
+    const current = list.scrollTop;
+    const first = Array.from(list.querySelectorAll<HTMLElement>("[data-id]"))
+      .find((node) => under(node) + node.offsetHeight > 0);
+    const id = first?.dataset.id;
+    if (!first || !id) return;
+    const before = under(first);
+    requestAnimationFrame(() => {
+      if (pinned || travelling || !list.isConnected || list.scrollTop !== current) return;
+      const after = nodeOf(id);
+      if (after) list.scrollTop += under(after) - before;
+    });
+  };
   const onScroll = () => {
-    if (list.scrollHeight === seen) pinned = attached() && fromBottom() < AT_BOTTOM;
+    if (list.scrollHeight === seen && list.clientHeight === viewportHeight) {
+      pinned = attached() && fromBottom() < AT_BOTTOM;
+    }
     setAway(!pinned);
+    if (!content.views[sessionId]?.loaded) {
+      // A preview has no positions in the full list. Keep a visible
+      // message as the anchor without pinning the first page to ordinal 0.
+      const node = !pinned && Array.from(list.querySelectorAll<HTMLElement>("[data-id]"))
+        .find((row) => under(row) + row.offsetHeight > 0);
+      previewAnchor = node && node.dataset.id ? { id: node.dataset.id, offset: under(node) } : undefined;
+      return;
+    }
     if (pinned) trim();
     // Away from the end the page begins where it does, whatever is added.
     else if (start() === null) setStart(from());
@@ -189,9 +229,32 @@ export function createPage(sessionId: string): Page {
     // Whatever moves the bottom keeps it in view: new output, an answer
     // picked in a form, a picture that loads, the queue growing under the list.
     const watcher = new ResizeObserver(() => {
-      if (pinned) {
-        list.scrollTop = list.scrollHeight;
-        trim();
+      viewportHeight = list.clientHeight;
+      // Opening the keyboard alone must never take the reader back to the start.
+      if (document.documentElement.hasAttribute("data-keyboard")) {
+        readingHeight = Math.max(readingHeight, viewportHeight);
+      } else {
+        readingHeight = viewportHeight;
+      }
+      if (previewAnchor && content.views[sessionId]?.loaded && viewportHeight > 0) {
+        const { id, offset } = previewAnchor;
+        previewAnchor = undefined;
+        bring(id, (found) => { list.scrollTop += under(found) - offset; });
+      }
+      if (pinned && viewportHeight > 0) {
+        const answer = lastAnswer();
+        const id = answer?.dataset.id;
+        if (answer && id && id !== readFromStart && answer.offsetHeight > readingHeight &&
+            content.views[sessionId]?.loaded) {
+          readFromStart = id;
+          list.scrollTop += under(answer) - 10;
+          pinned = false;
+          setAway(true);
+          if (start() === null) setStart(from());
+        } else {
+          list.scrollTop = list.scrollHeight;
+          trim();
+        }
       }
       fill();
       seen = list.scrollHeight;
@@ -201,5 +264,5 @@ export function createPage(sessionId: string): Page {
     return () => watcher.disconnect();
   };
 
-  return { turns, shown, attached, away, watch, onScroll, hold: () => (pinned = false), toEnd, bring, toTurn };
+  return { turns, shown, attached, away, watch, onScroll, preserve, hold: () => (pinned = false), toEnd, bring, toTurn };
 }

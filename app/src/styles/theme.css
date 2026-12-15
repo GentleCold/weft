@@ -13,7 +13,6 @@
   --soft: oklch(62% 0.003 48.72 / 0.4);
   /* The bars across the top, so they read apart from what scrolls under them. */
   --bar: oklch(97.6% 0.013 72);
-  --threads: repeating-linear-gradient(90deg, var(--sky) 0 16px, var(--pink) 16px 32px, var(--yellow) 32px 48px, var(--red) 48px 64px);
   --scrim: oklch(21.8% 0 89.88 / 0.32);
   /* The primary: what is current or selected; its tint is every hover. */
   --hl: oklch(88.1% 0.058 46.93);
@@ -39,7 +38,11 @@
     "Segoe UI", sans-serif;
   /* The first is bundled with the app, so code looks the same on every device. */
   --mono: "JetBrains Mono Variable", "SF Mono", Menlo, "Cascadia Mono", Consolas, var(--sans);
+  overflow: hidden;
+  overscroll-behavior: none;
 }
+#root { position: fixed; inset: 0; }
+#root > .pair { height: 100%; overflow: auto; overscroll-behavior: contain; }
 
 * {
   box-sizing: border-box;
@@ -154,7 +157,7 @@ textarea {
   height: 20px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2px;
+  stroke-width: 1.7px;
   stroke-linecap: square;
   flex: none;
 }
@@ -461,10 +464,20 @@ textarea {
   flex: none;
 }
 .state-mark[data-state="running"] {
+  position: relative;
   border: none;
-  border-radius: 50%;
-  background: #5562be;
+  background: linear-gradient(var(--link), var(--link)) center / 2px 100% no-repeat;
 }
+.state-mark[data-state="running"]::before,
+.state-mark[data-state="running"]::after {
+  content: "";
+  position: absolute;
+  width: 2px;
+  height: 7px;
+  background: var(--link);
+}
+.state-mark[data-state="running"]::before { top: 0; left: 0; }
+.state-mark[data-state="running"]::after { bottom: 0; right: 0; }
 .state-mark[data-state="needs_input"] {
   background: var(--yellow);
 }
@@ -603,7 +616,11 @@ textarea {
   background: var(--paper);
   font-weight: 600;
 }
+.harness-config .field-label { font: 12px/1.6 var(--mono); overflow-wrap: anywhere; }
+.harness-config textarea { width: 100%; min-width: 0; min-height: 150px; resize: vertical; }
 .dialog-body > .segmented {
+  overflow-x: auto;
+  scrollbar-width: thin;
   position: sticky;
   top: -20px;
   z-index: 2;
@@ -746,8 +763,11 @@ textarea {
   .scrim {
     animation: fade 0.16s ease-out;
   }
-  .state-mark[data-state="running"] {
-    animation: pulse 1.2s ease-in-out infinite;
+  .state-mark[data-state="running"]::before { animation: weave-line 1.4s ease-in-out infinite; }
+  .state-mark[data-state="running"]::after { animation: weave-line 1.4s ease-in-out -.7s infinite; }
+  @keyframes weave-line {
+    0%, 100% { transform: translateY(-1px); }
+    50% { transform: translateY(2px); }
   }
   .busy-dots i {
     animation: pulse 1.2s ease-in-out infinite;

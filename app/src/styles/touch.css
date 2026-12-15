@@ -2,10 +2,34 @@
    hit, and a small mark takes taps around itself. */
 
 @media (pointer: coarse) {
+  .workbench, .scrim, #root > .pair {
+    position: fixed;
+    inset: var(--visible-top, 0px) 0 auto;
+    height: var(--visible-height, 100dvh);
+  }
+  #root > .pair { min-height: 0; overflow: auto; }
+  [data-keyboard] :is(.workbench, .scrim) { padding-bottom: 0; }
+  .composer-text .cm-content, .choices .choices-find, .term-command input { font-size: 16px; }
+  .composer-text .cm-editor { max-height: clamp(44px, calc(var(--visible-height, 100dvh) * .34), 280px); }
+  .chat-foot {
+    max-height: calc(var(--visible-height, 100dvh) * .68);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 6px;
+  }
+  .chat-foot:focus-within .composer-box { position: sticky; bottom: 0; z-index: 1; }
+  .chat-foot:focus-within .side-note > .md { max-height: calc(var(--visible-height, 100dvh) * .2); }
+  .code-hits { max-height: min(35vh, calc(var(--visible-height, 100dvh) - 160px)); }
+  .chat-foot:focus-within .composer-bar { background: var(--paper); }
+  .chat-foot:focus-within .inline-upload img { max-height: min(76px, calc(var(--visible-height, 100dvh) * .18)); }
+  .queue { max-height: max(42px, calc(var(--visible-height, 100dvh) * .18)); }
+  .composer-bar .send, .composer-bar .insert-next { touch-action: manipulation; }
   .harness > .btn, .harness-actions label { min-height: 40px; }
   .project-grip { min-width: 36px; min-height: 44px; }
-  .code-nav input { font-size: 16px; }
+  .code-nav input { font-size: 16px; min-width: 40px; }
+  .code-controls .icon-btn, .code-controls .code-find { width: 36px; min-height: 40px; }
   .code-hits button, .git-toggle, .side-trash { min-height: 44px; }
+  .space-harness .project-fold, .space-harness .icon-btn,
   .space-tools button, .space-bots button, .project-start,
   .insert-next, .composer-bar .send, .queue .icon-btn, .tree-nav .icon-btn { min-height: 40px; min-width: 40px; }
   .row-main,

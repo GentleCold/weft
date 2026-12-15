@@ -1,4 +1,4 @@
-//! Read-only looks at this machine for a client: files, directories and git,
+//! Files, directories and Git for a client,
 //! relative to a session's working directory. Also the one place git is
 //! run from. A device that can prompt an
 //! agent can already read these files through it, so nothing here widens
@@ -29,6 +29,41 @@ pub fn expand_home(path: &str) -> PathBuf {
         (Some(rest), Some(home)) => home.join(rest.trim_start_matches(['/', '\\'])),
         _ => PathBuf::from(path),
     }
+}
+
+/// Only a submitted project path may create directories. Browsing, typing,
+/// and opening a session never create one. Keep the user's home shorthand.
+pub async fn ensure_directory(input: &str) -> Result<Reply, String> {
+    use std::path::Component;
+    let name = input.trim();
+    let path = expand_home(name);
+    if name.len() > 4096
+        || name.chars().any(char::is_control)
+        || name
+            .strip_prefix('~')
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(['/', '\\']))
+        || !path.is_absolute()
+        || path.components().any(|part| part == Component::ParentDir)
+    {
+        return Err("invalid project path".into());
+    }
+    tokio::fs::create_dir_all(&path).await.map_err(|error| {
+        use std::io::ErrorKind;
+        match error.kind() {
+            ErrorKind::AlreadyExists | ErrorKind::NotADirectory => {
+                "project path contains a file".into()
+            }
+            ErrorKind::PermissionDenied => "project path permission denied".into(),
+            _ => problem(&path, error),
+        }
+    })?;
+    Ok(Reply::DirectoryReady {
+        path: Path::new(name)
+            .components()
+            .collect::<PathBuf>()
+            .to_string_lossy()
+            .into_owned(),
+    })
 }
 
 pub async fn read_file(cwd: &Path, path: &str) -> Result<Reply, String> {
@@ -98,6 +133,71 @@ async fn diff_base(cwd: &Path) -> Result<(Option<String>, String), String> {
     }
     let empty = git(cwd, &["hash-object", "-t", "tree", "--stdin"], GIT_LIMIT).await?;
     Ok((None, empty.trim().into()))
+}
+
+/// Check only the visible edits. A staged deletion still belongs to HEAD,
+/// and a newly staged file already belongs to the index.
+pub async fn untracked_edits(cwd: &Path, paths: Vec<String>) -> Result<Reply, String> {
+    if paths.len() > DIR_LIMIT
+        || paths
+            .iter()
+            .any(|p| p.is_empty() || p.len() > 4096 || p.contains('\0'))
+    {
+        return Err("invalid edit paths".into());
+    }
+    let head = match git(cwd, &["rev-parse", "--revs-only", "HEAD"], GIT_LIMIT).await {
+        Ok(value) => !value.trim().is_empty(),
+        Err(reason) if reason.starts_with("fatal: not a git repository") => {
+            return Ok(Reply::Untracked { paths })
+        }
+        Err(reason) => return Err(reason),
+    };
+    let mut names = BTreeMap::<String, Vec<String>>::new();
+    for path in paths {
+        let file = Path::new(&path);
+        let relative = file.strip_prefix(cwd).unwrap_or(file);
+        if !relative.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            continue;
+        }
+        let name = relative
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(value) => value.to_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        if !name.is_empty() {
+            names.entry(name).or_default().push(path);
+        }
+    }
+    let mut tracked = BTreeSet::new();
+    let mut remaining = names.keys().peekable();
+    while remaining.peek().is_some() {
+        let mut args = vec!["--literal-pathspecs", "ls-files", "--cached", "-z"];
+        if head {
+            args.push("--with-tree=HEAD");
+        }
+        args.push("--");
+        let mut bytes = 0;
+        while let Some(name) = remaining.next_if(|name| bytes + name.len() + 3 < 12000) {
+            bytes += name.len() + 3;
+            args.push(name);
+        }
+        let listed = git(cwd, &args, GIT_LIMIT).await?;
+        tracked.extend(listed.split_terminator('\0').map(str::to_owned));
+    }
+    let paths = names
+        .into_iter()
+        .filter(|(name, _)| !tracked.contains(name))
+        .flat_map(|(_, original)| original)
+        .collect();
+    Ok(Reply::Untracked { paths })
 }
 
 async fn untracked(cwd: &Path, path: &str) -> Result<String, String> {

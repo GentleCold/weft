@@ -44,6 +44,7 @@
 .pair-slogan {
   font-weight: 700;
 }
+.pair-worker { font-size: 16px; }
 .pair-code {
   font: 700 16px var(--mono);
   letter-spacing: 0.04em;

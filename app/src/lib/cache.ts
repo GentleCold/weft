@@ -20,6 +20,7 @@ const SESSIONS_KEPT = 60;
 
 /** How far a session is kept. */
 interface Kept {
+  owner: string;
   id: string;
   /** The highest item version among the kept items. */
   seq: number;
@@ -83,7 +84,7 @@ export async function writeLists(lists: unknown): Promise<void> {
 }
 
 /** A session's items as last kept, in order, and the version they reach. */
-export async function readSession(sessionId: string): Promise<{ seq: number; items: Item[] } | undefined> {
+export async function readSession(sessionId: string, owner: string): Promise<{ seq: number; items: Item[] } | undefined> {
   try {
     const db = await database();
     const transaction = db.transaction([SESSIONS, ITEMS]);
@@ -91,7 +92,7 @@ export async function readSession(sessionId: string): Promise<{ seq: number; ite
     const items = settled<Item[]>(transaction.objectStore(ITEMS).getAll(itemsFrom(sessionId, 0)));
     const [found, list] = await Promise.all([kept, items]);
     // Items without a gap, or nothing: a hole would show as a wrong session.
-    if (!found || list.some((item, index) => item.ord !== index)) return undefined;
+    if (found?.owner !== owner || list.some((item, index) => item.ord !== index)) return undefined;
     return { seq: found.seq, items: list };
   } catch {
     return undefined;
@@ -102,14 +103,14 @@ export async function readSession(sessionId: string): Promise<{ seq: number; ite
  *  are new or different, `len` is how many the session has, and `seq` the
  *  version all of them reach. One transaction, so a kept session is never
  *  half of one state and half of another. */
-export async function writeSession(sessionId: string, seq: number, len: number, changed: Item[]): Promise<void> {
+export async function writeSession(sessionId: string, owner: string, seq: number, len: number, changed: Item[]): Promise<void> {
   try {
     const db = await database();
     const transaction = db.transaction([SESSIONS, ITEMS], "readwrite");
     const items = transaction.objectStore(ITEMS);
     items.delete(itemsFrom(sessionId, len));
     for (const item of changed) items.put(item, [sessionId, item.ord]);
-    transaction.objectStore(SESSIONS).put({ id: sessionId, seq, at: Date.now() } satisfies Kept);
+    transaction.objectStore(SESSIONS).put({ id: sessionId, owner, seq, at: Date.now() } satisfies Kept);
     await finished(transaction);
   } catch {
     // Not kept: the next open asks for more.

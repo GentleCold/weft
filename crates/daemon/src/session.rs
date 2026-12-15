@@ -18,7 +18,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use weft_proto::{
     now_ms, Attachment, Bot, Cli, DaemonToClient, Exit, Item, ItemBody, NoticeLevel, Provider,
-    Queued, SessionSpec, SessionState, SideNote, ToolStatus, Usage,
+    Queued, SessionSpec, SessionState, SideNote, ToolStatus, TurnStats, Usage,
 };
 
 use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin};
@@ -41,6 +41,7 @@ pub struct Config {
     pub bots: HashMap<String, Bot>,
     pub sessions: HashMap<String, SessionSpec>,
     pub provider: Option<Provider>,
+    pub profiles: crate::profiles::Profiles,
     /// The machine the model requests of this one's agents leave through,
     /// when they do not leave from here.
     pub via: Option<Exit>,
@@ -181,6 +182,7 @@ struct Session {
     dirty: HashSet<usize>,
     flush_at: Option<Instant>,
     activity: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
+    turn_usage: Option<Usage>,
     stop_at: Option<Instant>,
     insert: Option<String>,
     /// Where the answer to a side question comes back to this task.
@@ -220,6 +222,7 @@ pub fn spawn(id: String, shared: Shared) -> mpsc::UnboundedSender<Cmd> {
             dirty: HashSet::new(),
             flush_at: None,
             activity: None,
+            turn_usage: None,
             stop_at: None,
             insert: None,
             side_answers,
@@ -247,7 +250,7 @@ impl Session {
                         agent.task.abort();
                         let _ = agent.task.await;
                     }
-                    self.turn_end(None).await;
+                    self.turn_end(Some("The CLI did not confirm the stop. Check the queue before resuming.".into())).await;
                 }
                 cmd = cmds.recv() => match cmd {
                     Some(cmd) => self.command(cmd).await,
@@ -346,6 +349,7 @@ impl Session {
                 let at = self.meta.queue.iter().position(|entry| entry.id == id);
                 if now == self.in_turn() || turn.as_deref() != self.last_turn() {
                     self.send(DaemonToClient::Error {
+                        opening: false,
                         session_id: Some(self.id.clone()),
                         text: "Turn changed. Check the queue and try again.".into(),
                         key: None,
@@ -381,6 +385,7 @@ impl Session {
                         .await
                     {
                         self.send(DaemonToClient::Error {
+                            opening: false,
                             session_id: Some(self.id.clone()),
                             text,
                             key: None,
@@ -718,6 +723,7 @@ impl Session {
     async fn update_queue(&mut self, next: Meta) -> bool {
         if let Err(text) = self.commit_queue(next).await {
             self.send(DaemonToClient::Error {
+                opening: false,
                 session_id: Some(self.id.clone()),
                 text,
                 key: None,
@@ -753,6 +759,7 @@ impl Session {
             .await
         {
             self.notice(NoticeLevel::Error, problem);
+            self.save_meta();
             self.set_state(SessionState::Error);
         }
     }
@@ -807,6 +814,7 @@ impl Session {
             body: ItemBody::User {
                 text: text.clone(),
                 attachments: attachments.clone(),
+                stats: None,
             },
         };
         next.queue.retain(|entry| entry.id != item.id);
@@ -833,6 +841,7 @@ impl Session {
             self.queue_changed();
         }
         self.activity = Some(activity);
+        self.turn_usage = None;
         self.tell_agent(AgentCmd::Prompt { text, attachments });
         self.set_state(SessionState::Running);
         Ok(())
@@ -911,6 +920,7 @@ impl Session {
                 self.touch(at);
             }
             AgentEvent::Usage(usage) => {
+                self.turn_usage = Some(usage);
                 self.meta.usage = usage;
                 self.send_state();
             }
@@ -951,19 +961,30 @@ impl Session {
 
     async fn turn_end(&mut self, error: Option<String>) {
         self.settle();
+        if let Some(&index) = self.last_turn().and_then(|id| self.index.get(id)) {
+            let item = &mut self.items[index];
+            if let ItemBody::User { stats, .. } = &mut item.body {
+                *stats = Some(TurnStats {
+                    elapsed_ms: now_ms().saturating_sub(item.at),
+                    usage: self.turn_usage.take(),
+                });
+                self.touch(index);
+            }
+        }
         self.activity = None;
         let interrupted = self.stop_at.take().is_some();
-        if interrupted {
+        if interrupted && error.is_none() {
             self.notice(NoticeLevel::Info, "interrupted".to_string());
         }
         let next = if interrupted {
             self.insert
                 .take()
+                .filter(|_| error.is_none())
                 .and_then(|id| self.meta.queue.iter().position(|entry| entry.id == id))
         } else {
             (error.is_none() && !self.meta.queue.is_empty()).then_some(0)
         };
-        let state = match error.filter(|_| !interrupted) {
+        let state = match error {
             Some(text) => {
                 self.notice(NoticeLevel::Error, text);
                 SessionState::Error
@@ -1161,10 +1182,9 @@ pub fn launch(config: &Config, id: &str) -> Result<Launch, String> {
         .get(id)
         .filter(|spec| !spec.recycled)
         .ok_or("unknown session")?;
-    let unknown = |_| "this session's bot no longer exists".to_string();
-    let bot = bot_launch(config, &spec.bot_id, &spec.cwd).map_err(unknown)?;
+    let bot = bot_launch(config, &spec.bot_id, &spec.cwd)?;
     Ok(Launch {
-        model: spec.model.clone(),
+        model: bot.model.or_else(|| spec.model.clone()),
         effort: bot.cli.effort(spec.effort),
         ..bot
     })
@@ -1176,12 +1196,25 @@ pub fn bot_launch(config: &Config, bot_id: &str, cwd: &str) -> Result<Launch, St
     let bot = config.bots.get(bot_id).ok_or("unknown bot")?;
     let mut provider = if bot.native_auth {
         None
+    } else if let Some(id) = &bot.provider_id {
+        Some(config.profiles.provider(id)?)
     } else {
         config.provider.clone()
     };
-    let mut env = bot.env.clone();
+    let mut env = match &bot.env_id {
+        Some(id) => config.profiles.env(id)?,
+        None => bot.env.clone(),
+    };
     if let (Some(provider), Some(_)) = (&mut provider, &config.via) {
-        provider.base_url = config.door.clone();
+        provider.base_url = if bot.provider_id.is_some() {
+            format!(
+                "{}/to/{}",
+                config.door,
+                crate::profiles::destination(provider)
+            )
+        } else {
+            config.door.clone()
+        };
         via::skip_proxy(&mut env);
     }
     Ok(Launch {
@@ -1190,7 +1223,7 @@ pub fn bot_launch(config: &Config, bot_id: &str, cwd: &str) -> Result<Launch, St
         cli: bot.cli,
         cwd: workspace::expand_home(cwd),
         data_dir: config.data_dir.clone(),
-        model: None,
+        model: bot.model.clone(),
         effort: bot.cli.effort(None),
         provider,
         env,
@@ -1224,7 +1257,7 @@ fn is_open(body: &ItemBody) -> bool {
 }
 
 /// A session is named after the first line of its first prompt.
-fn title_from(prompt: &str) -> String {
+pub(crate) fn title_from(prompt: &str) -> String {
     let line = prompt
         .lines()
         .find(|line| !line.trim().is_empty())

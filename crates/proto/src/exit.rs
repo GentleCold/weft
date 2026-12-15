@@ -26,6 +26,8 @@ pub enum DaemonToExit {
     /// body in `Chunk`s, then `End`, all carrying the same `id`.
     Fetch {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
         method: String,
         path: String,
         headers: Vec<(String, String)>,
@@ -39,6 +41,8 @@ pub enum DaemonToExit {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExitToDaemon {
     Welcome {
+        #[serde(default)]
+        profiles: bool,
         version: String,
     },
     Rejected {

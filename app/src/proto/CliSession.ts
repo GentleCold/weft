@@ -4,15 +4,15 @@
  * A conversation a CLI keeps on its machine by itself, begun in a terminal
  * or by another program.
  */
-export type CliSession = { cwd: string, 
+export type CliSession = { cwd: string,
 /**
  * The CLI's own name for it.
  */
-id: string, 
+id: string,
 /**
  * How it begins: the first line of the user's first message.
  */
-title: string, 
+title: string,
 /**
  * When it last changed, in milliseconds since the Unix epoch.
  */

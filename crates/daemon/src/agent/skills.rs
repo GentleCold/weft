@@ -23,6 +23,65 @@ fn roots(home: &Path) -> [PathBuf; 3] {
     ]
 }
 
+/// Claude discovers user skills only under its own configuration directory.
+/// A symlink follows the shared switch even when another bot toggles it.
+pub async fn prepare_claude(launch: &super::Launch) {
+    let dir = launch
+        .cwd
+        .join(super::claude::config_dir(launch))
+        .join("skills");
+    let _guard = CHANGING.lock().await;
+    let result = tokio::task::spawn_blocking(move || reconcile(&dir)).await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "could not link shared Claude skills"),
+        Err(error) => tracing::warn!(%error, "skill discovery failed"),
+    }
+}
+
+fn reconcile(dir: &Path) -> anyhow::Result<()> {
+    let home = dirs::home_dir().context("no home directory")?;
+    let shared = home.join(".agents/skills");
+    let entries = match fs::read_dir(&shared) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with('.') && entry.path().join("SKILL.md").is_file() {
+            link(&entry.path(), &dir.join(name))?;
+        }
+    }
+    // Remove only our own direct links after a switch from another profile.
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let alias = entry.path();
+            let source = shared.join(entry.file_name());
+            if fs::read_link(&alias).is_ok_and(|p| p == source)
+                && matches!(source.try_exists(), Ok(false))
+            {
+                unlink(&alias)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn link(source: &Path, alias: &Path) -> anyhow::Result<bool> {
+    if fs::symlink_metadata(alias).is_ok() {
+        return Ok(false);
+    }
+    fs::create_dir_all(alias.parent().context("missing skill directory")?)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(source, alias)?;
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(source, alias)
+        .context("enable Developer Mode to link skills")?;
+    Ok(true)
+}
+
 pub async fn include(extensions: &mut Vec<Extension>) {
     let Some(home) = dirs::home_dir() else { return };
     let mut shared = skills_in(&home.join(".agents/skills"), "shared", true).await;
@@ -94,27 +153,14 @@ fn switch(name: &str, enabled: bool) -> anyhow::Result<()> {
     let aliases = roots(&home).map(|root| root.join(name));
     let mut linked = Vec::new();
     for alias in &aliases {
-        if fs::symlink_metadata(alias).is_ok() {
-            ensure!(
-                fs::read_link(alias).is_ok_and(|path| path == on),
-                "conflicting local skill at {}; resolve it first",
-                alias.display()
-            );
+        if fs::read_link(alias).is_ok_and(|path| path == on) {
             linked.push(alias);
         }
     }
     fs::create_dir_all(destination.parent().unwrap())?;
     if enabled {
         let claude = &aliases[0];
-        let create = !linked.contains(&claude);
-        if create {
-            fs::create_dir_all(claude.parent().unwrap())?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&on, claude)?;
-            #[cfg(windows)]
-            std::os::windows::fs::symlink_dir(&on, claude)
-                .context("enable Developer Mode to link skills")?;
-        }
+        let create = link(&on, claude)?;
         if let Err(error) = fs::rename(source, destination) {
             if create {
                 let _ = unlink(claude);

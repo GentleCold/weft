@@ -3,4 +3,4 @@
 /**
  * The provider as clients see it. The key never leaves the hub and daemons.
  */
-export type ProviderView = { base_url: string, key_set: boolean, };
+export type ProviderView = { local_profiles: boolean, base_url: string, key_set: boolean, };

@@ -5,14 +5,18 @@
 import { createMemo, createSignal, createEffect, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { compactBytes, escapeHtml } from "../lib/format";
+import { DocumentView } from "./DocumentView";
+import { formatOf } from "../lib/documents";
+import { captureDrag } from "../lib/drag";
+
+import { compactBytes } from "../lib/format";
 import { createLoad } from "../lib/load";
-import { fileProse, highlightCode } from "../lib/markdown";
-import { fileType } from "../lib/filetypes";
+import { fileProse } from "../lib/markdown";
+import { Review } from "./Review";
+import { Listing } from "./Listing";
 import { byId } from "../lib/list";
 import { baseName, extension } from "../lib/paths";
-import { classify, symbolAt } from "../lib/symbols";
-import type { FileDiff, LineHit } from "../proto";
+import type { FileDiff } from "../proto";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
 import { hub } from "../state/hub";
 import { isPinned, showPicture, temporaryPins, togglePicture } from "../state/pictures";
@@ -28,7 +32,6 @@ import {
   resizeDock,
   type Picture,
   showView,
-  view,
   viewing,
   type Viewing,
 } from "../state/ui";
@@ -42,7 +45,6 @@ import { DragLine, Icon, IconButton } from "./ui";
 
 /** Text beyond this is not shown; the file can still be downloaded. */
 const TEXT_LIMIT = 400_000;
-const COLOUR_LIMIT = 100_000;
 
 /** What a tab is called, and what it says when pointed at. */
 function nameOf(one: Viewing): { name: string; full: string } {
@@ -81,7 +83,8 @@ export function Viewer(): JSX.Element {
     const onKey = (event: KeyboardEvent) => {
       // In a terminal the key is the shell's.
       const typed = event.target instanceof Element && event.target.closest(".term");
-      if (event.key === "Escape" && !typed && !docked() && !document.querySelector(".scrim")) closeViews();
+      if (event.key === "Escape" && !event.defaultPrevented && !typed && !docked() &&
+          !document.querySelector(".scrim")) closeViews();
     };
     window.addEventListener("keydown", onKey);
     const watcher = new ResizeObserver(reveal);
@@ -157,6 +160,7 @@ export function Viewer(): JSX.Element {
                   <Show when={file.commit} fallback={<FileView
                     sessionId={file.sessionId}
                     path={file.path}
+                    active={one === viewing()}
                     name={file.name ?? baseName(file.path)}
                     siblings={file.siblings}
                     line={file.line}
@@ -180,6 +184,9 @@ export function Viewer(): JSX.Element {
                 )}
               </Match>
             </Switch>
+            <Show when={one.kind !== "terminal" && one} keyed>
+              {(source) => <Review source={source} active={one === viewing()} />}
+            </Show>
           </section>
         )}
       </For>
@@ -188,28 +195,31 @@ export function Viewer(): JSX.Element {
 }
 
 function pan(event: PointerEvent): void {
-  if (event.pointerType !== "mouse" || event.button !== 0 || event.shiftKey) return;
+  if (event.pointerType !== "mouse" || event.button !== 0 || !event.ctrlKey) return;
   const target = event.target as Element;
-  if (target.closest("a, button, input, img, .diagram, summary, .viewer-code code")) return;
-  const room = event.currentTarget as HTMLElement;
+  if (target.closest("a, button, input, img, .diagram, summary, textarea")) return;
+  const room = target.closest<HTMLElement>(".document-area") ?? event.currentTarget as HTMLElement;
   const across = target.closest<HTMLElement>(".diff-lines, .viewer-prose pre") ?? room;
   if (room.scrollHeight <= room.clientHeight && across.scrollWidth <= across.clientWidth) return;
   const box = room.getBoundingClientRect();
   if (event.clientX - box.left >= room.clientWidth || event.clientY - box.top >= room.clientHeight) return;
+  const finish = () => {
+    room.removeEventListener("pointermove", move);
+    room.removeEventListener("lostpointercapture", finish);
+    room.classList.remove("panning");
+  };
+  if (!captureDrag(room, event, finish)) return;
   event.preventDefault();
   const left = across.scrollLeft + event.clientX;
   const top = room.scrollTop + event.clientY;
-  room.setPointerCapture(event.pointerId);
   room.classList.add("panning");
   const move = (next: PointerEvent) => {
+    if (next.pointerId !== event.pointerId || !next.ctrlKey || !room.hasPointerCapture(next.pointerId)) return;
     across.scrollLeft = left - next.clientX;
     room.scrollTop = top - next.clientY;
   };
   room.addEventListener("pointermove", move);
-  room.addEventListener("lostpointercapture", () => {
-    room.removeEventListener("pointermove", move);
-    room.classList.remove("panning");
-  }, { once: true });
+  room.addEventListener("lostpointercapture", finish);
 }
 
 function DiffList(props: { diffs: FileDiff[] }): JSX.Element {
@@ -230,7 +240,7 @@ function HistoricalFile(props: { sessionId: string; path: string; commit: string
       {(loaded) => (
         <>
           <header class="viewer-bar"><Icon name="branch" /><code>{props.commit.slice(0, 8)} · {props.path}</code></header>
-          <div class="dock-scroll viewer-file" data-kind="text">
+          <div class="dock-scroll viewer-file" data-kind="text" onPointerDown={pan} aria-label={t.viewer.pan}>
             <Listing {...props} text={loaded().text} />
           </div>
         </>
@@ -240,7 +250,7 @@ function HistoricalFile(props: { sessionId: string; path: string; commit: string
 }
 
 function FileView(props: {
-  sessionId: string; path: string; name: string; line?: number; siblings?: Picture[];
+  sessionId: string; path: string; name: string; active: boolean; line?: number; siblings?: Picture[];
 }): JSX.Element {
   const state = () => fileOf(props.sessionId, props.path);
   const pinned = () => isPinned(props.sessionId, props.path);
@@ -297,7 +307,7 @@ function FileView(props: {
           {(failed) => <p class="hint problem">{failed.status === "failed" ? failed.reason : ""}</p>}
         </Match>
         <Match when={file()} keyed>
-          {(loaded) => <FileBody file={loaded} sessionId={props.sessionId} line={props.line}
+          {(loaded) => <FileBody active={props.active} name={props.name} file={loaded} sessionId={props.sessionId} line={props.line}
             enlarge={() => showPicture(props.sessionId, props.path, props.name, props.siblings)} />}
         </Match>
       </Switch>
@@ -305,119 +315,17 @@ function FileView(props: {
   );
 }
 
-function Listing(props: { text: string; path: string; sessionId: string; line?: number; commit?: string }): JSX.Element {
-  const [term, setTerm] = createSignal("");
-  const [mark, setMark] = createSignal<number>();
-  const [hits, setHits] = createSignal<ReturnType<typeof classify>>();
-  const [message, setMessage] = createSignal("");
-  let request = 0;
-  const clear = () => { request++; setHits(undefined); setMessage(""); setTerm(""); };
-  const jump = (hit: LineHit) => {
-    clear();
-    if (hit.path === props.path) setMark(hit.line);
-    else view({ kind: "file", sessionId: props.sessionId, path: hit.path, line: hit.line, commit: props.commit });
-  };
-  const search = async (name: string) => {
-    const run = ++request;
-    setTerm(name);
-    if (/^\d+$/.test(name)) {
-      setMark(Math.max(1, Math.min(Number(name), lineCount())));
-      clear();
-      return;
-    }
-    if (!/^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(name)) return;
-    const local: LineHit[] = [];
-    for (const [index, text] of props.text.split("\n").entries()) {
-      if (text.includes(name)) local.push({ path: props.path, text: text.trim(), line: index + 1 });
-      if (local.length === 200) break;
-    }
-    setHits(classify(name, local));
-    setMessage(t.git.searching);
-    try {
-      const reply = await query(props.sessionId, { kind: "symbols", name, commit: props.commit ?? null }, "lines");
-      if (run !== request) return;
-      const result = classify(name, [...local, ...reply.lines.filter((hit) => hit.path !== props.path)]);
-      setHits(result);
-      const any = result.definitions.length || result.references.length;
-      setMessage(reply.more ? t.git.partial : any ? "" : t.git.none);
-    } catch (error) {
-      if (run === request) setMessage((error as Error).message);
-    }
-  };
-  const results = (title: string, entries: LineHit[]) => (
-    <Show when={entries.length}>
-      <strong>{title} · {entries.length}</strong>
-      <For each={entries}>{(hit) => (
-        <button type="button" title={hit.path} onClick={() => jump(hit)}>
-          <small>{baseName(hit.path)}:{hit.line}</small><code>{hit.text}</code>
-        </button>
-      )}</For>
-    </Show>
-  );
-  const code = createMemo(() =>
-    props.text.length > COLOUR_LIMIT
-      ? escapeHtml(props.text)
-      : highlightCode(props.text, fileType(props.path).language),
-  );
-  const lineCount = createMemo(() => {
-    const count = props.text.split("\n").length - (props.text.endsWith("\n") ? 1 : 0);
-    return Math.max(count, 1);
-  });
-  const numbers = createMemo(() => Array.from({ length: lineCount() }, (_, at) => at + 1).join("\n"));
-  let listing!: HTMLDivElement;
-  createEffect(
-    () => (props.text ? (mark() ?? props.line ?? 0) : 0),
-    (line) => {
-      if (!line) return;
-      const frame = requestAnimationFrame(() => {
-        const mark = listing.querySelector<HTMLElement>(".viewer-mark");
-        const room = listing.closest<HTMLElement>(".dock-scroll");
-        if (!mark || !room) return;
-        room.scrollTop += mark.getBoundingClientRect().top - room.getBoundingClientRect().top - room.clientHeight * 0.3;
-      });
-      return () => cancelAnimationFrame(frame);
-    },
-  );
-  return (
-    <>
-    <div class="code-nav">
-      <form onSubmit={(event) => { event.preventDefault(); void search(term().trim()); }}>
-        <input placeholder={t.git.locate} aria-label={t.git.locate} value={term()} maxlength={160}
-          onInput={(event) => { clear(); setTerm(event.currentTarget.value); }} />
-        <button type="submit">{t.git.go}</button>
-        <span class="muted">{t.git.hint}</span>
-        <Show when={hits()}><IconButton icon="close" label={t.common.close} onClick={clear} /></Show>
-      </form>
-      <Show when={hits()}>{(found) => (
-        <div class="code-hits">
-          {results(t.git.definitions, found().definitions)}
-          {results(t.git.references, found().references)}
-          <Show when={message()}><p class="hint">{message()}</p></Show>
-        </div>
-      )}</Show>
-    </div>
-    <div class="viewer-code" ref={listing}>
-      <pre class="viewer-gutter" aria-hidden="true">
-        {numbers()}
-      </pre>
-      <pre>
-        <code innerHTML={code()} onClick={(event) => {
-          const name = symbolAt(event);
-          if (name) void search(name);
-        }} />
-      </pre>
-      <Show when={mark() ?? props.line}>{(line) => <div class="viewer-mark" style={{ "--line": line() }} />}</Show>
-    </div>
-    </>
-  );
-}
-
-function FileBody(props: { file: LoadedFile; sessionId: string; line?: number; enlarge: () => void }): JSX.Element {
+function FileBody(props: { file: LoadedFile; active: boolean; name: string; sessionId: string; line?: number; enlarge: () => void }): JSX.Element {
+  const suffix = () => extension(props.file.path) || extension(props.name);
+  const [source, setSource] = createSignal(!!props.line);
+  const canReadSource = () => ["html", "htm", "csv", "tsv"].includes(suffix());
   const kind = createMemo(() => {
     const { mime, blob } = props.file;
     if (!blob) return "large";
     if (mime.startsWith("image/")) return "image";
-    if (mime.startsWith("text/")) return extension(props.file.path) === "md" ? "markdown" : "text";
+    if (canReadSource() && source()) return "text";
+    if (formatOf(suffix())) return "document";
+    if (mime.startsWith("text/")) return ["md", "markdown"].includes(suffix()) ? "markdown" : "text";
     return "binary";
   });
   const [text, setText] = createSignal("");
@@ -433,7 +341,15 @@ function FileBody(props: { file: LoadedFile; sessionId: string; line?: number; e
   );
   return (
     <div class="dock-scroll viewer-file" data-kind={kind()} onPointerDown={pan} aria-label={t.viewer.pan}>
+      <Show when={canReadSource() && props.file.blob}>
+        <button class="git-toggle" type="button" onClick={() => setSource(!source())}>
+          <Icon name={source() ? "file" : "terminal"} />{source() ? t.viewer.preview : t.viewer.source}
+        </button>
+      </Show>
       <Switch>
+        <Match when={kind() === "document"}>
+          <DocumentView active={props.active} blob={props.file.blob!} suffix={suffix()} />
+        </Match>
         <Match when={kind() === "image"}>
           <div class="viewer-image">
             <img

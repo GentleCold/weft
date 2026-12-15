@@ -3,15 +3,15 @@
 /**
  * A line of a file that holds what was searched for.
  */
-export type LineHit = { 
+export type LineHit = {
 /**
  * From the working directory.
  */
-path: string, 
+path: string,
 /**
  * Counted from 1.
  */
-line: number, 
+line: number,
 /**
  * The line, or the part of a long one around what was found.
  */

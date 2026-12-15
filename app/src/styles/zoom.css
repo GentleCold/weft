@@ -8,12 +8,8 @@
   overflow: hidden;
   background: var(--tint);
   outline: none;
-  cursor: grab;
   touch-action: none;
   user-select: none;
-}
-.zoom:active {
-  cursor: grabbing;
 }
 .zoom-body {
   position: absolute;

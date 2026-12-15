@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use weft_proto::{now_ms, HubToClient, Session, SessionState};
 
@@ -8,7 +8,6 @@ use crate::store::{BOTS, MACHINES, PROJECTS, SESSIONS};
 pub(super) enum Action {
     Recycle,
     Restore,
-    Purge(u64),
 }
 
 impl Inner {
@@ -64,6 +63,106 @@ impl Hub {
         Ok(())
     }
 
+    /// Validate the complete selection under the same lock and commit it
+    /// once. A bot and a project can both include the same conversation.
+    pub(super) fn purge(
+        &self,
+        entries: BTreeMap<String, u64>,
+        confirmed: Option<Vec<String>>,
+    ) -> Result<(), &'static str> {
+        let mut inner = self.inner.lock().unwrap();
+        let changed = "the recycle bin changed; check before deleting";
+        let current: BTreeMap<_, _> = inner
+            .machines
+            .values()
+            .flat_map(|m| m.trash.clone())
+            .collect();
+        if entries.is_empty()
+            || (confirmed.is_some() && current != entries)
+            || entries.iter().any(|(id, at)| current.get(id) != Some(at))
+        {
+            return Err(changed);
+        }
+        let affected = |s: &Session| {
+            [&s.id, &s.project_id, &s.bot_id]
+                .iter()
+                .any(|id| entries.contains_key(*id))
+        };
+        let targets: Vec<_> = inner.sessions.values().filter(|s| affected(s)).collect();
+        if let Some(ids) = confirmed {
+            let expected: HashSet<_> = ids.into_iter().collect();
+            if targets.len() != expected.len() || targets.iter().any(|s| !expected.contains(&s.id))
+            {
+                return Err(changed);
+            }
+        }
+        if targets
+            .iter()
+            .any(|s| matches!(s.state, SessionState::Running | SessionState::NeedsInput))
+            || inner.waiting.values().any(|job| {
+                affected(&job.session)
+                    || job
+                        .session
+                        .forked_from
+                        .as_ref()
+                        .is_some_and(|id| entries.contains_key(id))
+            })
+        {
+            return Err("stop running sessions before deleting");
+        }
+        let mut machines: BTreeMap<_, _> = inner
+            .machines
+            .values()
+            .filter(|m| m.trash.keys().any(|id| entries.contains_key(id)))
+            .map(|m| (m.id.clone(), m.clone()))
+            .collect();
+        let mut records = Vec::new();
+        for s in targets {
+            let owner = inner.machine_of(&s.bot_id).ok_or(changed)?;
+            let m = machines.get_mut(&owner).ok_or(changed)?;
+            m.trash.remove(&s.id);
+            m.purged.push(s.id.clone());
+            records.push((SESSIONS, s.id.clone()));
+        }
+        for m in machines.values_mut() {
+            m.trash.retain(|id, _| !entries.contains_key(id));
+            m.project_order.retain(|id| !entries.contains_key(id));
+        }
+        for id in entries.into_keys() {
+            if inner.projects.contains_key(&id) {
+                records.push((PROJECTS, id));
+            } else if inner.bots.contains_key(&id) {
+                records.push((BOTS, id));
+            }
+        }
+        self.store
+            .purge(machines.values().cloned().collect(), records.clone())?;
+        for (kind, id) in records {
+            match kind {
+                SESSIONS => {
+                    inner.sessions.remove(&id);
+                    inner.last_event.remove(&id);
+                    self.emit(HubToClient::SessionDeleted { id });
+                }
+                PROJECTS => {
+                    inner.projects.remove(&id);
+                    self.emit(HubToClient::ProjectDeleted { id });
+                }
+                BOTS => {
+                    inner.bots.remove(&id);
+                    self.emit(HubToClient::BotDeleted { id });
+                }
+                _ => unreachable!(),
+            }
+        }
+        for (id, machine) in machines {
+            inner.machines.insert(id.clone(), machine.clone());
+            self.push_config(&inner, &id);
+            self.emit(HubToClient::MachineChanged { machine });
+        }
+        Ok(())
+    }
+
     pub(super) fn recycle(&self, id: &str, action: Action) -> Result<(), &'static str> {
         let mut inner = self.inner.lock().unwrap();
         let owner = inner
@@ -102,46 +201,8 @@ impl Hub {
             Action::Restore => {
                 machine.trash.remove(id);
             }
-            Action::Purge(at) => {
-                if machine.trash.remove(id) != Some(at) {
-                    return Err("this item changed in the recycle bin; check before deleting");
-                }
-                let mut records = Vec::new();
-                let sessions: Vec<_> = inner
-                    .sessions
-                    .values()
-                    .filter(|session| affected(session))
-                    .map(|session| session.id.clone())
-                    .collect();
-                for session in &sessions {
-                    machine.trash.remove(session);
-                    records.push((SESSIONS, session.clone()));
-                }
-                machine.purged.extend(sessions.iter().cloned());
-                if inner.projects.contains_key(id) {
-                    records.push((PROJECTS, id.to_owned()));
-                    machine.project_order.retain(|project| project != id);
-                }
-                if inner.bots.contains_key(id) {
-                    records.push((BOTS, id.to_owned()));
-                }
-                self.store.purge(&machine, records)?;
-                for session in sessions {
-                    inner.sessions.remove(&session);
-                    inner.last_event.remove(&session);
-                    self.emit(HubToClient::SessionDeleted { id: session });
-                }
-                if inner.projects.remove(id).is_some() {
-                    self.emit(HubToClient::ProjectDeleted { id: id.to_owned() });
-                }
-                if inner.bots.remove(id).is_some() {
-                    self.emit(HubToClient::BotDeleted { id: id.to_owned() });
-                }
-            }
         }
-        if !matches!(action, Action::Purge(_)) {
-            self.store.commit(MACHINES, &owner, &machine)?;
-        }
+        self.store.commit(MACHINES, &owner, &machine)?;
         inner.machines.insert(owner.clone(), machine.clone());
         self.push_config(&inner, &owner);
         self.emit(HubToClient::MachineChanged { machine });

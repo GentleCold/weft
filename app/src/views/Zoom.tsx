@@ -5,6 +5,8 @@
 import { createSignal, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { captureDrag } from "../lib/drag";
+
 import { baseName } from "../lib/paths";
 import { fileOf, reloadFile } from "../state/files";
 import { isPinned, temporaryPins, togglePicture } from "../state/pictures";
@@ -118,16 +120,16 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
     if ((event.target as Element).closest("button, .zoom-head, .zoom-bar")) return;
     swipe = several && !fingers.size && event.pointerType === "touch" && scale <= whole
       ? { x: event.clientX, y: event.clientY } : null;
-    stage.setPointerCapture(event.pointerId);
     if (fingers.size === 0) {
       dragged = false;
       beside = event.target === stage;
     }
+    if (!captureDrag(stage, event, () => fingers.delete(event.pointerId))) return;
     fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   };
   const onMove = (event: PointerEvent) => {
     const was = fingers.get(event.pointerId);
-    if (!was) return;
+    if (!was || !stage.hasPointerCapture(event.pointerId)) return;
     const before = fingers.size === 2 ? spread() : null;
     fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (swipe) {
@@ -218,6 +220,7 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
       onPointerMove={onMove}
       onPointerUp={onUp}
       onPointerCancel={onUp}
+      onLostPointerCapture={onUp}
       onDblClick={onTwice}
       onClick={(event) => event.target === stage && beside && !dragged && props.onClose()}
     >

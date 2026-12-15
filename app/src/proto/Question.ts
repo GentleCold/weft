@@ -4,15 +4,15 @@ import type { Choice } from "./Choice";
 /**
  * Something the agent asks the user in the middle of a turn.
  */
-export type Question = { 
+export type Question = {
 /**
  * A word or two naming what the question is about.
  */
-header: string, text: string, 
+header: string, text: string,
 /**
  * May be empty: then the answer is free text.
  */
-options: Array<Choice>, 
+options: Array<Choice>,
 /**
  * Whether several options may be picked.
  */

@@ -8,12 +8,17 @@ import type { SideNote } from "./SideNote";
 import type { Terminal } from "./Terminal";
 import type { Usage } from "./Usage";
 
-export type DaemonToClient = { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "opened", session_id: string, items: Array<Item>, state: SessionState, usage: Usage, default_model: string | null, queue: Array<Queued>, draft: string, draft_files: Array<Attachment>, draft_origin: string, side: SideNote | null, 
+export type DaemonToClient = { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "preview", session_id: string, items: Array<Item>, } | { "type": "history", session_id: string, items: Array<Item>, } | { "type": "opened", session_id: string, items: Array<Item>, state: SessionState, usage: Usage, default_model: string | null, queue: Array<Queued>, draft: string, draft_files: Array<Attachment>, draft_origin: string, side: SideNote | null,
 /**
  * How many items the session has. A client that holds more drops
  * the rest: the session was rewound while it was away.
  */
-len: number, } | { "type": "cut", session_id: string, len: number, } | { "type": "side", session_id: string, side: SideNote | null, } | { "type": "draft", session_id: string, text: string, attachments: Array<Attachment>, origin: string, } | { "type": "queue", session_id: string, queue: Array<Queued>, } | { "type": "response", request_id: string, reply: Reply, } | { "type": "upsert", session_id: string, item: Item, } | { "type": "append", session_id: string, item_id: string, seq: number, text: string, } | { "type": "state", session_id: string, state: SessionState, usage: Usage, default_model: string | null, } | { "type": "error", session_id: string | null, text: string, 
+len: number, } | { "type": "cut", session_id: string, len: number, } | { "type": "side", session_id: string, side: SideNote | null, } | { "type": "draft", session_id: string, text: string, attachments: Array<Attachment>, origin: string, } | { "type": "queue", session_id: string, queue: Array<Queued>, } | { "type": "response", request_id: string, reply: Reply, } | { "type": "upsert", session_id: string, item: Item, } | { "type": "append", session_id: string, item_id: string, seq: number, text: string, } | { "type": "state", session_id: string, state: SessionState, usage: Usage, default_model: string | null, } | { "type": "error",
+/**
+ * True when the subscription failed. A failed command may
+ * arrive in between two pages of the same successful open.
+ */
+opening: boolean, session_id: string | null, text: string,
 /**
  * The key of the prompt that could not be taken, when that is
  * what went wrong.

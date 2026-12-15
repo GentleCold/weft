@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "hub": "node hub.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit"
@@ -11,5 +12,8 @@
     "@cloudflare/workers-types": "^5.20261210.1",
     "typescript": "^7.0.2",
     "wrangler": "^4.173.1"
+  },
+  "dependencies": {
+    "qrcode-generator": "^2.0.4"
   }
 }

@@ -68,6 +68,7 @@ pub async fn set(launch: &Launch, id: &str, enabled: bool) -> Result<Reply, Stri
 }
 
 async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
+    super::skills::prepare_claude(launch).await;
     let listed = run(launch, &["plugin", "list", "--json"]).await?;
     let plugins: Vec<Value> = serde_json::from_str(&listed).unwrap_or_default();
     let mut extensions = Vec::new();

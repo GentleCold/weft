@@ -20,7 +20,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::remove_dir_all(&out)?;
     }
     let cfg = Config::new().with_out_dir(&out);
-    // The four message enums reach every other type.
+    weft_proto::CloudRequest::export_all(&cfg)?;
+    weft_proto::CloudReply::export_all(&cfg)?;
+    weft_proto::DaemonToHub::export_all(&cfg)?;
+    weft_proto::HubToDaemon::export_all(&cfg)?;
     ClientToHub::export_all(&cfg)?;
     HubToClient::export_all(&cfg)?;
     ClientToDaemon::export_all(&cfg)?;
@@ -33,6 +36,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     names.sort();
     let mut index = String::from(BANNER);
     for name in &names {
+        let file = Path::new(&out).join(format!("{name}.ts"));
+        let source = std::fs::read_to_string(&file)?;
+        let mut clean = source
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        clean.push('\n');
+        std::fs::write(file, clean)?;
         index.push_str(&format!("export type * from \"./{name}\";\n"));
     }
     index.push_str("export * from \"./constants\";\n");

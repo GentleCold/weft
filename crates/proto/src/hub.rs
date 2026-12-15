@@ -3,6 +3,19 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Portable metadata only. Route, identity, permissions and private CLI
+/// configuration are established independently on the receiving machine.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SpaceIndex {
+    pub machine_id: String,
+    pub projects: Vec<Project>,
+    pub bots: Vec<Bot>,
+    pub sessions: Vec<Session>,
+    pub order: Vec<String>,
+    #[ts(type = "Record<string, number>")]
+    pub trash: std::collections::BTreeMap<String, u64>,
+}
+
 use crate::{
     Bot, BotInput, Cli, Effort, Machine, Project, ProjectInput, Provider, ProviderView, Session,
     SessionState,
@@ -11,6 +24,18 @@ use crate::{
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
+    ImportProject {
+        request_id: String,
+        space: Box<SpaceIndex>,
+    },
+    RestoreSpace {
+        request_id: String,
+        space: Box<SpaceIndex>,
+        /// A revoked machine whose complete index the user chose to move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        replaces: Option<String>,
+    },
     BackupHub {
         request_id: String,
     },
@@ -49,6 +74,14 @@ pub enum ClientToHub {
     },
     Restore {
         id: String,
+    },
+    /// All listed trash timestamps and the exact set of affected sessions
+    /// must still match when the confirmation reaches the hub.
+    EmptyTrash {
+        request_id: String,
+        #[ts(type = "Record<string, number>")]
+        entries: std::collections::BTreeMap<String, u64>,
+        sessions: Vec<String>,
     },
     Purge {
         id: String,
@@ -163,6 +196,14 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    SpaceRestored {
+        request_id: String,
+        error: Option<String>,
+    },
+    TrashEmptied {
+        request_id: String,
+        error: Option<String>,
+    },
     ProjectSaved {
         request_id: String,
         error: Option<String>,
@@ -273,19 +314,30 @@ pub enum HubToClient {
     Pong,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToHub {
     Hello {
         protocol: u32,
         token: String,
         machine_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        room: Option<String>,
+        #[serde(default)]
+        dedicated: bool,
         name: String,
         os: String,
         clis: Vec<Cli>,
         version: String,
         #[serde(default)]
         model_lookup: bool,
+        #[serde(default)]
+        persistent: bool,
+        #[serde(default)]
+        ensure_directory: bool,
+        #[serde(default)]
+        project_history: bool,
     },
     Models {
         request_id: String,
@@ -312,7 +364,7 @@ pub enum DaemonToHub {
 }
 
 /// A session as the daemon needs it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SessionSpec {
     #[serde(default)]
     pub needs_access: bool,
@@ -330,16 +382,22 @@ pub struct SessionSpec {
 }
 
 /// The machine another one's model requests leave through.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Exit {
     pub machine_id: String,
     /// What the machine is called, for a message about it.
     pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToDaemon {
+    Access {
+        isolated: bool,
+        clients: Vec<String>,
+        callers: Vec<String>,
+        exit: Option<crate::Endpoint>,
+    },
     ListModels {
         request_id: String,
     },
@@ -352,6 +410,7 @@ pub enum HubToDaemon {
     /// Everything this machine should know, sent after `Welcome` and again on
     /// every change. It replaces the previous one.
     Config {
+        #[ts(type = "number")]
         generation: u64,
         purged: Vec<String>,
         bots: Vec<Bot>,

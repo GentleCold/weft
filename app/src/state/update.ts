@@ -23,7 +23,7 @@ export function appUpdate(): Release | null {
 export function behind(): { name: string; version: string; command: string; machineId?: string }[] {
   const latest = hub.release?.version ?? "";
   return [
-    { name: "Hub", version: hub.version, command: "weft-hub update" },
+    ...(hub.pairing?.privateKey ? [] : [{ name: "Hub", version: hub.version, command: "weft-hub update" }]),
     ...hub.machines.map((machine) => ({ name: machine.name, machineId: machine.id, version: machine.version, command: "weftd update" })),
   ].filter((entry) => newer(latest, entry.version));
 }

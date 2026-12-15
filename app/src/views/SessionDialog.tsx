@@ -3,18 +3,18 @@ import type { JSX } from "@solidjs/web";
 
 import { reasonOf } from "../lib/format";
 import type { Bot, Project } from "../proto";
-import { createSession, hub } from "../state/hub";
+import { canAddBot, createSession, hub } from "../state/hub";
 import { fold, isFolded, select, setDialog } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
-import { Button, Dialog, Field } from "./ui";
+import { Button, Dialog, Field, Segmented } from "./ui";
 
 export function SessionDialog(props: { bot?: Bot; project: Project; onClose: () => void }): JSX.Element {
-  const [directory, setDirectory] = createSignal(untrack(() => props.project.id));
-  const project = () => hub.projects.find((entry) => entry.id === directory()) ?? props.project;
+  const project = () => props.project;
   const bots = createMemo(() => hub.bots.filter((bot) => bot.machine_id === project().machine_id));
   const [botId, setBotId] = createSignal(untrack(() => props.bot?.id ?? bots()[0]?.id ?? ""));
-  const chosen = () => bots().find((bot) => bot.id === botId());
+  const chosen = () => bots().find((bot) => bot.id === botId()) ?? bots()[0];
+  const harnesses = createMemo(() => [...new Set(bots().map((bot) => bot.cli))]);
   const [branch, setBranch] = createSignal("");
   const [creating, setCreating] = createSignal(false);
   const [problem, setProblem] = createSignal("");
@@ -26,7 +26,8 @@ export function SessionDialog(props: { bot?: Bot; project: Project; onClose: () 
     event.preventDefault();
     if (creating()) return;
     const destination = project().id;
-    const bot = botId();
+    const bot = chosen()?.id;
+    if (!bot) return;
     setCreating(true);
     setProblem("");
     try {
@@ -46,33 +47,28 @@ export function SessionDialog(props: { bot?: Bot; project: Project; onClose: () 
   return (
     <Dialog title={t.session.title} onClose={props.onClose}>
       <div class="form session-directory">
-        <Select value={directory()} disabled={creating()} label={t.panel.tabs.tree} find={t.panel.tabs.tree}
-          options={hub.projects.map((entry) => ({ value: entry.id, label: entry.name,
-            note: hub.machines.find((machine) => machine.id === entry.machine_id)?.name, icon: "folder" as const }))}
-          onChange={(id) => {
-            const machine = hub.projects.find((entry) => entry.id === id)?.machine_id;
-            if (machine !== project().machine_id) {
-              setBotId(hub.bots.find((entry) => entry.machine_id === machine)?.id ?? "");
-            }
-            setDirectory(id);
-          }} />
+        <strong>{project().name}</strong>
         <code>{project().cwd}</code>
       </div>
       <Show when={chosen()} fallback={
         <div class="form"><p>{t.side.noBots}</p>
-          <Button kind="primary" onClick={() => setDialog({ kind: "bot", bot: null, machineId: project().machine_id })}>
+          <Button disabled={!canAddBot(project().machine_id)} kind="primary" onClick={() => setDialog({ kind: "bot", bot: null, machineId: project().machine_id })}>
             {t.side.newBot}
           </Button>
         </div>
       }>{(bot) => (
       <form class="form" onSubmit={submit}>
+        <Field label={t.bot.cli}>
+          <Segmented value={bot().cli} disabled={creating()}
+            options={harnesses().map((value) => ({ value, label: t.cli[value] }))}
+            onChange={(cli) => setBotId(bots().find((entry) => entry.cli === cli)!.id)} />
+        </Field>
         <Field label={t.session.bot}>
-          <Select value={botId()} disabled={creating()} options={bots().map((entry) => ({
-            value: entry.id, label: entry.name, note: t.cli[entry.cli],
+          <Select value={bot().id} disabled={creating()} options={bots().filter((one) => one.cli === bot().cli).map((entry) => ({
+            value: entry.id, label: entry.name, note: entry.model ?? t.chat.cliModel,
           }))} onChange={setBotId} />
         </Field>
-        <p class="form-note">{t.session.worktreeHint}</p>
-        <Field label={t.session.branch} hint={t.session.branchHint}>
+        <Field label={t.session.branch} hint={hub.provider.local_profiles ? t.session.branchHint : t.session.legacyBranchHint}>
           <input
             class="mono"
             disabled={creating()}

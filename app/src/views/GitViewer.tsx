@@ -1,7 +1,8 @@
-import { createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { createLoad } from "../lib/load";
+import { baseName } from "../lib/paths";
 import type { Query } from "../proto";
 import { query } from "../state/sessions";
 import { view } from "../state/ui";
@@ -17,6 +18,26 @@ export function GitViewer(props: {
   const diff = createLoad(() => query(props.sessionId, props.query, "diff"));
   const commit = () => props.query.kind === "git_show" ? props.query.commit : undefined;
   const [tree, setTree] = createSignal(false);
+  const [split, setSplit] = createSignal(false);
+  const [directory, setDirectory] = createSignal(false);
+  const [filter, setFilter] = createSignal("");
+  let patches!: HTMLDivElement;
+  const groups = createMemo(() => {
+    const matching = filter().trim().toLowerCase();
+    const dirs = new Map<string, string[]>();
+    for (const { path } of diff.data()?.diffs ?? []) {
+      if (!path.toLowerCase().includes(matching)) continue;
+      const folder = path.slice(0, Math.max(path.lastIndexOf("/"), 0)) || ".";
+      if (!dirs.has(folder)) dirs.set(folder, []);
+      dirs.get(folder)!.push(path);
+    }
+    return Array.from(dirs);
+  });
+  const locate = (path: string) => {
+    const target = Array.from(patches.querySelectorAll<HTMLElement>(".diff")).find((item) => item.dataset.path === path);
+    if (target) patches.scrollTop += target.getBoundingClientRect().top - patches.getBoundingClientRect().top;
+    if (patches.parentElement!.clientWidth < 720) setDirectory(false);
+  };
   if (untrack(commit)) onSettled(diff.reload);
   else useWorkingCopy(untrack(() => props.sessionId), diff, { active: () => props.active });
   const open = (path: string, line?: number, before = false) => {
@@ -29,25 +50,53 @@ export function GitViewer(props: {
     <Show when={!diff.problem() && diff.data()} fallback={<p class="hint">{diff.problem() || t.chat.loading}</p>}>
       {(loaded) => (
         <>
-          <Show when={commit()}>{(hash) => (
-            <header class="viewer-bar">
-              <Icon name="branch" /><code title={hash()}>{hash().slice(0, 10)}</code><span class="grow" />
+          <header class="viewer-bar patch-tools">
+            <Show when={!tree() && loaded().diffs.length}>
+              <button type="button" class="git-toggle" aria-pressed={directory() ? "true" : "false"} onClick={() => setDirectory(!directory())}>
+                <Icon name="folder" />{t.git.files} · {loaded().diffs.length}
+              </button>
+              <IconButton icon={split() ? "rows" : "columns"} label={split() ? t.git.unified : t.git.split}
+                onClick={() => setSplit(!split())} />
+            </Show>
+            <span class="grow" />
+            <Show when={commit()}>{(hash) => (
+              <>
+              <code title={hash()}>{hash().slice(0, 10)}</code>
               <button type="button" class="git-toggle" onClick={() => setTree((visible) => !visible)}>
                 <Icon name={tree() ? "rows" : "folder"} />{tree() ? t.git.patch : t.git.snapshot}
               </button>
-            </header>
-          )}</Show>
+              </>
+            )}</Show>
+          </header>
           <Show when={tree() && commit()}>{(hash) => (
             <Snapshot sessionId={props.sessionId} commit={hash()} open={open} />
           )}</Show>
-          <div class="dock-scroll viewer-diffs" hidden={tree()} onPointerDown={props.pan}>
+          <div class="patch-browser" hidden={tree()}>
+          <Show when={directory()}>
+            <nav class="patch-files" aria-label={t.git.files}>
+              <input type="search" placeholder={t.git.filter} aria-label={t.git.filter} value={filter()}
+                onInput={(event) => setFilter(event.currentTarget.value)} />
+              <For each={groups()} fallback={<p class="hint">{t.git.noMatches}</p>}>{([folder, files]) => (
+                <details open>
+                  <summary><FolderIcon open />{folder}</summary>
+                  <For each={files}>{(path) => (
+                    <button type="button" class="row-line" title={path} onClick={() => locate(path)}>
+                      <FileIcon path={path} /><bdi class="row-name">{baseName(path)}</bdi>
+                    </button>
+                  )}</For>
+                </details>
+              )}</For>
+            </nav>
+          </Show>
+          <div class="dock-scroll viewer-diffs" ref={patches} onPointerDown={props.pan}>
             <Show when={loaded().message}><pre class="commit-message">{loaded().message}</pre></Show>
             <For each={loaded().diffs} fallback={<p class="hint">{t.viewer.noChanges}</p>}>
               {(file) => (
-                <Diff diff={file} onOpen={() => open(file.path, undefined, /^@@ -\d+(?:,\d+)? \+0,0 @@/.test(file.patch))}
+                <Diff diff={file} split={split()} onOpen={() => open(file.path, undefined, /^@@ -\d+(?:,\d+)? \+0,0 @@/.test(file.patch))}
                   onLine={(line, before) => open(file.path, line, before)} />
               )}
             </For>
+          </div>
           </div>
         </>
       )}

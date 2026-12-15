@@ -100,6 +100,17 @@
 .tree-kids {
   position: relative;
 }
+.tree-note {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 26px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.tree-note .busy-dots { margin-inline: 2px; }
+.tree-note.problem { color: var(--red-t); }
 .tree-kids:not(.root)::before {
   content: "";
   position: absolute;
@@ -127,6 +138,13 @@
 }
 .shared:empty {
   display: none;
+}
+.shared-picture { position: relative; min-width: 0; }
+.shared-picture .thumb { width: 100%; border: 1px solid var(--soft); }
+.shared-picture > .icon-btn { position: absolute; top: 3px; right: 3px; background: var(--paper); }
+.shared-picture > .icon-btn.on { background: var(--hl); }
+@media (hover: hover) and (pointer: fine) {
+  .shared-picture:not(:hover, :focus-within) > .icon-btn:not(.on) { opacity: 0; }
 }
 .thumb {
   display: grid;
@@ -258,7 +276,7 @@
   margin: 12px 14px 18px;
   padding: 10px 14px 0;
   border: 1px solid var(--soft);
-  background: var(--threads) top / 100% 3px no-repeat, var(--paper);
+  background: var(--paper);
 }
 .context-overview header, .context-link, .context-sources, .context-scope {
   display: flex;

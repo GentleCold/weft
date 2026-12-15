@@ -7,28 +7,33 @@ import type { PlanStep } from "./PlanStep";
 import type { Question } from "./Question";
 import type { ToolKind } from "./ToolKind";
 import type { ToolStatus } from "./ToolStatus";
+import type { TurnStats } from "./TurnStats";
 
 /**
  * What a session is made of. A session is an ordered list of items; an item
  * changes in place while the agent streams into it.
  */
-export type ItemBody = { "kind": "user", 
+export type ItemBody = { "kind": "user",
 /**
  * May be empty when the message is its attachments.
  */
-text: string, attachments: Array<Attachment>, } | { "kind": "agent", text: string, done: boolean, } | { "kind": "thought", text: string, done: boolean, } | { "kind": "tool", tool: ToolKind, 
+text: string, attachments: Array<Attachment>, stats?: TurnStats, } | { "kind": "agent", text: string, done: boolean, } | { "kind": "thought", text: string, done: boolean, } | { "kind": "tool", tool: ToolKind,
+/**
+ * A dedicated sub-agent activity, even if its launch call was omitted.
+ */
+agent_path?: string,
 /**
  * One line: the command, the file, the query.
  */
-title: string, 
+title: string,
 /**
  * The full input, formatted for reading.
  */
-detail: string, output: string, status: ToolStatus, diffs: Array<FileDiff>, } | { "kind": "plan", steps: Array<PlanStep>, } | { "kind": "permission", title: string, detail: string, options: Array<PermissionOption>, 
+detail: string, output: string, status: ToolStatus, diffs: Array<FileDiff>, } | { "kind": "plan", steps: Array<PlanStep>, } | { "kind": "permission", title: string, detail: string, options: Array<PermissionOption>,
 /**
  * The option the user picked; `None` while the request is open.
  */
-chosen: string | null, } | { "kind": "question", questions: Array<Question>, 
+chosen: string | null, } | { "kind": "question", questions: Array<Question>,
 /**
  * One answer per question, in order; `None` while the agent waits.
  * Empty when the questions were dismissed.

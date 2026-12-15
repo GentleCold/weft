@@ -76,8 +76,9 @@ What does not work yet, and what has not been tested.
 - Nested activity appears when the adapter receives a parent call or a
   thread it can associate with one. Other calls show as single steps.
 - The Git browser shows up to 500 commits and previews text blobs up to
-  2 MB. Symbol lookup searches names and declaration patterns, not types
-  or lexical scope. Repository results cover up to 200 matching lines.
+  2 MB. Symbol lookup falls back to names and declaration patterns when a
+  language server is unavailable. Syntax matches are not type resolution.
+  Repository searches cover up to 200 matching lines.
 - The memory tab lists the files a CLI reads by where they are kept, not
   by asking the CLI which of them it loaded. Antigravity's are listed by
   the names it is known to look for.
@@ -106,7 +107,13 @@ What does not work yet, and what has not been tested.
 - The macOS app is not notarized and the Windows installer is not signed
   (see the [downloads](setup.md#downloads)). There is no build for Intel
   Macs.
-- Without a signing key in the repository secrets, each Android release is
-  signed with a new key and cannot update an installed app (see
-  [AGENTS.md](../AGENTS.md), Releases).
+- Only trial builds can use temporary Android signing keys. Production
+  releases require the existing signing keys before tagging.
 - Light theme only, and the interface text is Chinese.
+
+Document previews are read-only. DOCX and PPTX show content in reading
+order. Complex layouts, charts, fonts, animations and password-protected
+documents may require the original application. DOCX pages group 80 blocks.
+The spreadsheet preview shows up to 5,000 rows and 128 columns per sheet.
+HTML previews are limited to 2 MB. Office archives have a 64 MiB expansion
+limit and an 8 MB limit per XML part.

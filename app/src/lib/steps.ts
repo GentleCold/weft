@@ -18,7 +18,8 @@ export interface Run {
 /** A permission request is a step once it is answered: until then it is the
  *  thing to look at. */
 function isStep({ body }: Item): boolean {
-  return body.kind === "tool" || body.kind === "thought" || (body.kind === "permission" && body.chosen !== null);
+  return (body.kind === "tool" && !body.agent_path && !body.diffs.length) || body.kind === "thought" ||
+    (body.kind === "permission" && body.chosen !== null);
 }
 
 /** The run each step in `items` belongs to, by the step's position in the

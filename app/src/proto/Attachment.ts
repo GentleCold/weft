@@ -4,11 +4,11 @@
  * A file the user sent along with a message. The daemon keeps it on the
  * session's machine, for the agent to read.
  */
-export type Attachment = { marker: string | null, 
+export type Attachment = { marker: string | null,
 /**
  * The file's name on the device it came from.
  */
-name: string, mime: string, size: number, 
+name: string, mime: string, size: number,
 /**
  * Where the daemon keeps it: an absolute path on the session's machine.
  */

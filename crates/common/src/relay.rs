@@ -108,6 +108,15 @@ impl Meeting {
         format!("{}/{}/{verb}/{name}", self.relay, self.room)
     }
 
+    /// Dial-only address. No listener credentials are needed by a caller.
+    pub fn remote(&self, room: String) -> Self {
+        Self {
+            relay: self.relay.clone(),
+            room,
+            key: String::new(),
+        }
+    }
+
     /// The Cloudflare rule that fences the relay: what a custom rule of the
     /// relay's domain, with the action Block, has to match. It names every
     /// request to the relay's host whose path is not in this room, so
@@ -129,7 +138,7 @@ impl Meeting {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -261,6 +270,42 @@ impl Tunnel {
             .send(Message::text(BASE64.encode(&sealed[..length])))
             .await?;
         Ok(())
+    }
+}
+
+/// A TLS control connection to a personal Worker. This never carries
+/// session items. Only the local development endpoint can use plain WS.
+pub struct Control(Socket);
+
+impl Control {
+    pub async fn dial(worker: &str) -> anyhow::Result<Self> {
+        let uri: axum::http::Uri = worker.parse()?;
+        let local = matches!(uri.host(), Some("127.0.0.1" | "localhost" | "[::1]"));
+        anyhow::ensure!(
+            (uri.scheme_str() == Some("wss") || local && uri.scheme_str() == Some("ws"))
+                && uri
+                    .authority()
+                    .is_some_and(|auth| !auth.as_str().contains('@'))
+                && uri.path() == "/"
+                && uri.query().is_none(),
+            "expected a secure Worker domain"
+        );
+        Ok(Self(
+            open(&format!("{worker}/weft/v1"), None, 8 << 20).await?,
+        ))
+    }
+
+    pub async fn send(&mut self, text: &str) -> anyhow::Result<()> {
+        self.0.send(Message::text(text.to_owned())).await?;
+        Ok(())
+    }
+
+    pub async fn receive(&mut self) -> anyhow::Result<Option<String>> {
+        match self.0.next().await.context("Worker connection closed")?? {
+            Message::Text(data) => Ok(Some(data.to_string())),
+            Message::Close(_) => anyhow::bail!("Worker closed the connection"),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -520,6 +565,10 @@ async fn answer(
 /// environment names, showing `key` when the node listens or takes a
 /// tunnel.
 async fn connect(url: &str, key: Option<&str>) -> anyhow::Result<Socket> {
+    open(url, key, WIRE_MAX).await
+}
+
+async fn open(url: &str, key: Option<&str>, max: usize) -> anyhow::Result<Socket> {
     // Several TLS providers may be linked in; say which one once.
     static PROVIDER: Once = Once::new();
     PROVIDER.call_once(|| {
@@ -531,10 +580,9 @@ async fn connect(url: &str, key: Option<&str>) -> anyhow::Result<Socket> {
             .headers_mut()
             .insert("x-weft-key", HeaderValue::from_str(key)?);
     }
-    // Whatever comes through the relay is one Noise message at most.
     let config = WebSocketConfig::default()
-        .max_message_size(Some(WIRE_MAX))
-        .max_frame_size(Some(WIRE_MAX));
+        .max_message_size(Some(max))
+        .max_frame_size(Some(max));
     let secure = request.uri().scheme_str() == Some("wss");
     let host = request
         .uri()

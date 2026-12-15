@@ -2,7 +2,7 @@ import type { LineHit } from "../proto";
 
 const identifier = /[$_\p{ID_Start}][$\p{ID_Continue}]*/gu;
 
-export function symbolAt(event: MouseEvent): string | undefined {
+export function symbolAt(event: MouseEvent) {
   if (!getSelection()?.isCollapsed) return;
   const point = document.caretPositionFromPoint?.(event.clientX, event.clientY);
   const range = point ? null : document.caretRangeFromPoint?.(event.clientX, event.clientY);
@@ -11,7 +11,13 @@ export function symbolAt(event: MouseEvent): string | undefined {
   const offset = point?.offset ?? range?.startOffset ?? 0;
   for (const match of (node.textContent ?? "").matchAll(identifier)) {
     if (match.index > offset) break;
-    if (match.index + match[0].length >= offset) return match[0];
+    if (match.index + match[0].length >= offset) {
+      const prefix = document.createRange();
+      prefix.selectNodeContents(event.currentTarget as Element);
+      prefix.setEnd(node, match.index);
+      const lines = prefix.toString().split("\n");
+      return { name: match[0], line: lines.length, column: lines.at(-1)!.length };
+    }
   }
 }
 

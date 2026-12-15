@@ -8,7 +8,7 @@ import { view } from "../state/ui";
 import { Delta } from "./Diff";
 import { FileIcon, PathLabel } from "./fileicon";
 
-export function ChangeList(props: { changes: FileChange[] }): JSX.Element {
+export function ChangeList(props: { sessionId: string; changes: FileChange[] }): JSX.Element {
   return (
     <ul class="changes">
       <For each={props.changes}>
@@ -17,7 +17,7 @@ export function ChangeList(props: { changes: FileChange[] }): JSX.Element {
             <button
               type="button"
               class="change"
-              onClick={() => view({ kind: "diff", title: change.path, diffs: change.diffs })}
+              onClick={() => view({ kind: "diff", sessionId: props.sessionId, title: change.path, diffs: change.diffs })}
             >
               <FileIcon path={change.path} />
               <PathLabel path={change.path} />

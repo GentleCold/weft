@@ -82,7 +82,10 @@ impl Hub {
         cwd: Option<String>,
         error: Option<String>,
     ) {
-        let made = cwd.ok_or_else(|| error.unwrap_or_else(|| "no worktree was made".to_string()));
+        let made = match error {
+            Some(reason) => Err(reason),
+            None => cwd.ok_or_else(|| "no worktree was made".to_string()),
+        };
         self.machine_answered(machine_id, request_id, made.map(Some));
     }
 
@@ -138,7 +141,7 @@ impl Hub {
     /// project's machine first checks that branch out in a worktree of its
     /// own, and the session is created when the machine has answered.
     pub(super) fn create_session(
-        &self,
+        self: &Arc<Self>,
         request_id: String,
         bot_id: String,
         project_id: String,
@@ -157,15 +160,21 @@ impl Hub {
             return answer(reply, request_id, Err("unknown bot".to_string()));
         };
         let (machine_id, cwd) = (project.machine_id.clone(), project.cwd.clone());
+        // Legacy clients promise an automatic worktree for null. An explicit
+        // empty string is the new client's request to work in the project.
         let automatic = worktree.is_none();
-        let branch = worktree.unwrap_or_else(|| format!("weft/{}", new_id()));
+        let branch = worktree.map_or_else(|| format!("weft/{}", new_id()), |s| s.trim().to_owned());
+        if branch.is_empty() {
+            let session = new_session(bot_id, project_id, cwd, None);
+            return answer(reply, request_id, self.add_session(&mut inner, session));
+        }
         let waiting = Waiting {
             machine_id,
             session: new_session(bot_id, project_id, cwd.clone(), Some(branch.clone())),
             request_id,
             reply: reply.clone(),
         };
-        ask_machine(&mut inner, waiting, "make a worktree", |request_id| {
+        ask_machine(self, &mut inner, waiting, "make a worktree", |request_id| {
             HubToDaemon::MakeWorktree {
                 automatic,
                 request_id,
@@ -179,7 +188,7 @@ impl Hub {
     /// session of the same bot in the same directory, under the same title.
     /// It is created when the machine has copied the conversation, which
     /// the machine refuses in the middle of a turn.
-    pub(super) fn fork_session(&self, request_id: String, id: &str, reply: &Reply) {
+    pub(super) fn fork_session(self: &Arc<Self>, request_id: String, id: &str, reply: &Reply) {
         let mut inner = self.inner.lock().unwrap();
         let Some(source) = inner
             .sessions
@@ -215,7 +224,7 @@ impl Hub {
             request_id,
             reply: reply.clone(),
         };
-        ask_machine(&mut inner, waiting, "fork a session", |request_id| {
+        ask_machine(self, &mut inner, waiting, "fork a session", |request_id| {
             HubToDaemon::CopySession {
                 request_id,
                 source,
@@ -229,7 +238,7 @@ impl Hub {
     /// answers `reply` with its id. It is created when the machine has
     /// stored what was said in it.
     pub(super) fn import_session(
-        &self,
+        self: &Arc<Self>,
         request_id: String,
         bot_id: String,
         project_id: String,
@@ -252,7 +261,6 @@ impl Hub {
         let title = title.trim().to_string();
         let mut session = new_session(bot_id.clone(), project_id, cwd.clone(), None);
         session.title = title.clone();
-        session.worktree = Some(format!("weft/{}", session.id));
         let target = session.id.clone();
         let waiting = Waiting {
             machine_id,
@@ -261,6 +269,7 @@ impl Hub {
             reply: reply.clone(),
         };
         ask_machine(
+            self,
             &mut inner,
             waiting,
             "open its CLI's sessions",
@@ -278,7 +287,8 @@ impl Hub {
     /// Adds a session and tells its machine and every client.
     fn add_session(&self, inner: &mut Inner, mut session: Session) -> Result<String, String> {
         if let Some(bot) = inner.bots.get(&session.bot_id) {
-            session.effort = bot.cli.effort(session.effort);
+            session.model.clone_from(&bot.model);
+            session.effort = bot.cli.effort(session.effort.or(bot.last_effort));
         }
         let id = session.id.clone();
         self.store.commit(SESSIONS, &id, &session)?;
@@ -302,32 +312,36 @@ impl Hub {
         Ok(())
     }
 
-    /// Sets the model and effort of a session's next turns and
-    /// tells its machine.
-    pub(super) fn tune_session(&self, id: &str, model: Option<String>, effort: Option<Effort>) {
-        let model = model
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
-        let effort = {
-            let inner = self.inner.lock().unwrap();
-            inner
-                .sessions
-                .get(id)
-                .and_then(|session| inner.bots.get(&session.bot_id))
-                .and_then(|bot| bot.cli.effort(effort))
-        };
-        self.update_session(id, |session| {
-            session.model = model;
-            session.effort = effort;
-        });
-        let inner = self.inner.lock().unwrap();
-        let machine_id = inner
-            .sessions
-            .get(id)
-            .and_then(|session| inner.machine_of(&session.bot_id));
-        if let Some(machine_id) = machine_id {
-            self.push_config(&inner, &machine_id);
+    /// Persist the explicit choice with the session so the next creation
+    /// on any device sees it, even if the chosen level was already active.
+    pub(super) fn tune_session(
+        &self,
+        id: &str,
+        effort: Option<Effort>,
+    ) -> Result<(), &'static str> {
+        let mut inner = self.inner.lock().unwrap();
+        let mut session = inner.sessions.get(id).ok_or("unknown session")?.clone();
+        let mut bot = inner
+            .bots
+            .get(&session.bot_id)
+            .ok_or("unknown bot")?
+            .clone();
+        if effort == Some(Effort::Persistent) && !inner.machines[&bot.machine_id].persistent {
+            return Err("update the daemon to use persistent effort");
         }
+        if !effort.is_some_and(|value| bot.cli.efforts().contains(&value)) {
+            return Err("unsupported effort");
+        }
+        bot.last_effort = effort;
+        session.effort = effort;
+        self.store.save_bot(&bot, std::slice::from_ref(&session))?;
+        let machine = bot.machine_id.clone();
+        inner.bots.insert(bot.id.clone(), bot.clone());
+        inner.sessions.insert(session.id.clone(), session.clone());
+        self.emit(HubToClient::BotChanged { bot });
+        self.emit(HubToClient::SessionChanged { session });
+        self.push_config(&inner, &machine);
+        Ok(())
     }
 
     pub(super) fn update_session(&self, id: &str, change: impl FnOnce(&mut Session)) {
@@ -388,6 +402,7 @@ fn answer(reply: &Reply, request_id: String, made: Result<String, String>) {
 }
 
 fn ask_machine(
+    hub: &Arc<Hub>,
     inner: &mut Inner,
     waiting: Waiting,
     purpose: &str,
@@ -405,22 +420,20 @@ fn ask_machine(
             Err("the machine went offline".to_string()),
         );
     }
-    inner.waiting.insert(asked, waiting);
-}
-
-/// Fails the sessions that wait for a machine whose connection is gone: its
-/// answer cannot arrive any more.
-pub(super) fn abandon(inner: &mut Inner, machine_id: &str) {
-    let lost: Vec<String> = inner
-        .waiting
-        .iter()
-        .filter(|(_, waiting)| waiting.machine_id == machine_id)
-        .map(|(id, _)| id.clone())
-        .collect();
-    for id in lost {
-        if let Some(waiting) = inner.waiting.remove(&id) {
-            let problem = "the machine went offline before it answered";
-            answer(&waiting.reply, waiting.request_id, Err(problem.to_string()));
+    inner.waiting.insert(asked.clone(), waiting);
+    // A reconnect can deliver the result of the same request. Only the
+    // first reply consumes the entry. Expire abandoned work after 15 min.
+    let owner = Arc::downgrade(hub);
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(900)).await;
+        let Some(hub) = owner.upgrade() else { return };
+        let expired = hub.inner.lock().unwrap().waiting.remove(&asked);
+        if let Some(waiting) = expired {
+            answer(
+                &waiting.reply,
+                waiting.request_id,
+                Err("machine did not answer".into()),
+            );
         }
-    }
+    });
 }

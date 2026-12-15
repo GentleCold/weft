@@ -3,6 +3,76 @@
 How the parts reach each other, what is encrypted, what the relay and a
 proxy see, and what an outsider can do.
 
+### Machine settings and migration
+
+An explicit request in the harness settings tab opens the machine's user
+configuration over its encrypted daemon connection. It may include credentials
+or commands. Close the editor when finished. Weft never requests authentication
+files as configuration. It checks the revision and JSON or TOML format before
+replacing the selected settings file. A symlink or non-regular file cannot
+be edited here. Per-bot environment overrides may select another directory.
+
+Each daemon keeps named model providers and bot environment overrides in
+an authenticated, encrypted file. The app sends changes over the machine
+tunnel. The Hub receives opaque references. A separate owner-only key in
+the data directory protects a copy of the encrypted file, not an attacker
+who can read the entire installation. Protect the directory like a password.
+Changing the destination requires entering its key again. An exit must
+recognize the destination before forwarding a request. Its operator can
+see the request. Existing self-hosted bots retain their original settings
+until migrated. Editing a bot does not erase old exports or backups.
+
+Language servers run only when an absolute executable path is configured on
+the daemon. They can run project build scripts and read files as that user.
+Enable them only for trusted checkouts. Read-only browsing in the app does
+not sandbox external tools.
+
+Cloud migration must keep the existing relay paths available. The control
+plane and relay have different roles. The Cloudflare deployment uses a
+Durable Object for encrypted metadata, independent device authorization and
+email verification. Session content, CLI settings, and provider keys belong
+on the machines. Clients connect to the machines directly through encrypted
+tunnels. A legacy token must never become a cloud device credential.
+
+### Dedicated machines
+
+For mutually untrusted bots, provision a separate VM, container or OS user
+with its own home, daemon directory and checkout for each bot. Do not mount
+another bot's home, credentials, SSH agent, container socket or workspace.
+Restrict networking at the host. Select **Dedicated machine** before copying
+the join command, or add `--dedicated` to `weftd --invite`. Use a fresh data
+directory. The Worker and daemon reject multi-bot configurations and disable
+project transfers and provider routing for this enrollment. A recycled bot
+still counts. Rebuild the environment before giving it to another owner.
+
+Process and file isolation come from the OS. The transfer switch on an
+ordinary machine does not provision a sandbox. A paired client can still
+manage all machines and make encrypted backups. Protect client access.
+
+### Cloud hub deployment
+
+A personal Worker can serve the relay and a separate Hub Durable Object
+at `/weft/v1`. Control messages use TLS. The Worker is trusted to manage
+access and address machines. It sees the index while processing a request.
+Persistent records use AES-256-GCM with a deployment secret and fresh
+nonces. Protect the Worker account, secret bindings and deployment access.
+No session items, bot environment values or model API keys belong in this
+index. Machine and client roles have independent credentials. Invitations
+expire, are single use and require an email challenge through SMTP over TLS.
+Specify the recipient at deployment time. A paired client can revoke a
+device. A machine can report status only for its sessions.
+
+A machine listens in its own relay room. Clients and machines exchange
+X25519 public keys via the authenticated control connection. A separate
+shared secret for each pair authenticates Noise tunnels. A daemon removes
+cloud access on loss of the control connection. Roles that only forward
+model traffic cannot use the session API. Machine isolation excludes it
+from forwarding and project transfers. Agents on the same operating system
+account share its privileges. Use separate accounts or machines for
+untrusted code.
+
+### Existing self-hosted connections
+
 The hub and the daemons listen on this machine only (`127.0.0.1`, ports
 7717 and 7718). Every connection is a tunnel through the relay, encrypted
 from end to end (Noise `NNpsk0` with X25519, ChaCha20-Poly1305 and
@@ -47,8 +117,8 @@ flood does not lock you out of a relay that still answers. A relay on a
 `workers.dev` address cannot be fenced: the rule belongs to a domain.
 
 Each hub has its own token shared by its devices and machines. If a device
-is lost, stop each affected primary, run `weft-hub token --new` there and
-replace any standby credentials before restarting. The old token can no
+is lost, stop each affected local hub and run `weft-hub token --new`
+before restarting. The old token can no
 longer connect. Then join every daemon again
 (`weftd --token <new token>`) and pair every device again.
 
@@ -60,8 +130,9 @@ used or runs out, keep the code and its QR code to yourself. The phone app
 asks for the camera to read that QR code and for nothing else: it looks
 through the camera's pictures on the device and keeps none.
 
-The token is stored unencrypted in the app's local storage, in the hub's
-database and in the daemon's `daemon.json`. The app also keeps, unencrypted
+The legacy token remains in the local hub database and `daemon.json`.
+The app encrypts saved credentials with a non-exportable device key.
+Code running in its WebView can still use that key. The app keeps, unencrypted
 in its own storage on the device, the hub's lists, the items of the
 sessions opened there and the messages waiting to go out, until the device
 is unpaired. The hub's database also holds
@@ -104,3 +175,22 @@ daemon puts the provider's address before the request's path and follows
 no redirect, so what arrives this way reaches the provider and nothing
 else. It sees the requests and the answers that pass through it, as a
 proxy on that machine would.
+
+## Client archives
+
+The client requests a snapshot from each online machine over its authenticated
+tunnel. The snapshot includes private conversations, uploads, available CLI
+history and machine provider settings. It excludes operating system credentials,
+login files and pairing keys. Session data must never be sent to the Worker.
+The client encrypts the compressed payload and index with AES-256-GCM using
+a random salt and a password-derived key. Losing the password loses access.
+Keep the latest five completed archives on the client. Recovery uses a fresh
+machine enrollment and an empty destination. It does not replace a current
+database or an existing native history. Back up working directories separately.
+
+## Document previews
+
+HTML previews use a sandbox with a restrictive content security policy.
+Scripts and network resources are disabled. Office previews use embedded
+content and never run macros. The viewer decodes documents on the client.
+Only open files from sources you trust.

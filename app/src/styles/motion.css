@@ -1,6 +1,10 @@
 /* Motion, for those who have not asked for less of it. */
 
 @media (prefers-reduced-motion: no-preference) {
+  .tree-kids, .tool > .fold-body, .tree-note, .inline-upload { animation: arrive 130ms ease-out; }
+  .icon-btn > .icon, .send > .icon { transition: transform 120ms ease-out; }
+  .icon-btn:active > .icon, .send:active > .icon { transform: scale(.88); }
+  .icon-btn[aria-pressed="true"] > .icon { animation: thread-in 160ms ease-out; }
   .first-turn .weave, .chat-empty .weave { animation: thread-in 320ms ease-out; }
   .first-turn button, .space-tools button, .project-grip { transition: background-color 120ms, border-color 120ms; }
   .code-hits, .trash-entry, .context-group[open] > ul { animation: arrive 140ms ease-out; }

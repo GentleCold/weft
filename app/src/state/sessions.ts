@@ -12,8 +12,9 @@ import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { createRequests, type Requests } from "../lib/requests";
 import type { Meeting } from "../lib/tunnel";
 import { t } from "../strings";
-import { dropPending, orderedFiles } from "./attachments";
-import { hold, markPosted, outgoingOf, refused, release, type Outgoing } from "./outbox";
+import { clearFiles } from "./files";
+import { dropPending, moveDraft, orderedFiles, reconcileDraftFiles } from "./attachments";
+import { hold, markPosted, outbox, outgoingOf, refused, release, restoreUploads, type Outgoing } from "./outbox";
 import type {
   Attachment,
   ClientToDaemon,
@@ -24,6 +25,7 @@ import type {
   Query,
   Queued,
   Reply,
+  Session,
   SessionState,
   Terminal,
   SideNote,
@@ -37,6 +39,7 @@ export type ViewItem = Item & { fresh: boolean };
 export type Body<K extends ItemBody["kind"]> = Extract<ItemBody, { kind: K }>;
 
 export interface SessionView {
+  preview?: ViewItem[];
   items: ViewItem[];
   /** Counts what was placed in the list or taken from it; text that streams
    *  into an item does not count. See `readAll`. */
@@ -55,6 +58,9 @@ export interface SessionView {
   /** False until the view holds the session: as the device kept it, or as
    *  the daemon answered the first open. */
   loaded: boolean;
+  /** Cached content can be read while the open request is outstanding. */
+  syncing: boolean;
+  syncError?: string;
   /** The daemon's last complaint about this session, shown until the next prompt. */
   error: string;
 }
@@ -64,6 +70,8 @@ export interface Target {
   machineId: string;
   /** Where its machine listens in the relay. */
   meeting: Meeting;
+  /** An expired cloud target must never be used to reopen a tunnel. */
+  valid?: () => boolean;
 }
 
 interface ContentState {
@@ -111,7 +119,7 @@ export function listen(to: Beside): void {
 /** Sends a machine a message that is about no session's content. False when
  *  the machine is not connected; the message is dropped. */
 export function tell(target: Target, message: ClientToDaemon): boolean {
-  return daemonAt(target).link.send(message);
+  return daemonAt(target)?.link.send(message) ?? false;
 }
 
 const arrivals = new Set<() => void>();
@@ -121,6 +129,13 @@ const CONNECT_WAIT = 8000;
 
 /** What is known about a session besides what is shown. */
 interface Track {
+  /** Do not advance the cache cursor before the snapshot arrives, even if
+   *  a failed subscription still has updates in flight. */
+  awaiting?: boolean;
+  history?: Item[];
+  /** Kept across unwatch so moving a session cannot reuse another machine’s cursor. */
+  owner?: string;
+  moving?: boolean;
   /** The machine the session is watched on, if it is. */
   machineId?: string;
   /** Highest item version held; a reopen asks for what came after it. */
@@ -166,7 +181,7 @@ function track(sessionId: string): Track {
       ords: new Map(),
       pending: new Map(),
       unsentDraft: null,
-      restored: readSession(sessionId).then((kept) => kept && restore(sessionId, made, kept)),
+      restored: Promise.resolve(),
       unkept: new Set(),
     };
     tracks.set(sessionId, (held = made));
@@ -181,6 +196,7 @@ function track(sessionId: string): Track {
         draftFiles: [],
         side: null,
         loaded: false,
+        syncing: false,
         error: "",
       };
     });
@@ -191,12 +207,52 @@ function track(sessionId: string): Track {
 /** Subscribes to a session. Its view fills in and then follows the daemon. */
 export function watch(sessionId: string, target: Target, blocked: boolean): void {
   const held = track(sessionId);
+  if (target.valid && !target.valid()) return;
+  if (held.owner !== target.machineId) {
+    if (held.owner) {
+      resetHistory(sessionId, held);
+      clearFiles(sessionId);
+      moveDraft(sessionId, held.unsentDraft, content.views[sessionId]?.draftFiles ?? []);
+      held.moving = true;
+      held.conflict = undefined;
+      held.draftBase = held.sendingDraft = undefined;
+      setContent((draft) => {
+        const view = draft.views[sessionId];
+        view.queue = [];
+        view.side = null;
+        view.conflict = undefined;
+        view.draftFiles = [];
+        if (held.unsentDraft === null) view.draft = "";
+      });
+    }
+    held.owner = target.machineId;
+    held.restored = readSession(sessionId, target.machineId).then((kept) => {
+      if (kept && held.owner === target.machineId) restore(sessionId, held, kept);
+    });
+  }
   held.machineId = target.machineId;
   held.blocked = blocked;
   held.closing = false;
   if (!daemons.has(target.machineId)) return void daemonAt(target);
-  open(sessionId);
+  syncSession(sessionId);
   arrived();
+}
+
+// Reopen a background subscription after the Hub grants a fresh target.
+// Do not require the user to revisit a tab to send offline work.
+export function resumePending(sessions: Session[], owner: (bot: string) => Target | undefined): void {
+  const pending = new Set(outbox.list.filter((entry) => !entry.failed).map((entry) => entry.sessionId));
+  for (const [id, held] of tracks) if (held.unsentDraft !== null) pending.add(id);
+  if (!pending.size) return;
+  for (const session of sessions) {
+    if (!pending.has(session.id) || session.needs_access) continue;
+    const target = owner(session.bot_id);
+    if (!target) continue;
+    const held = track(session.id);
+    const closing = !held.machineId || held.closing;
+    watch(session.id, target, false);
+    held.closing = closing;
+  }
 }
 
 export function connectMachine(target: Target): void {
@@ -204,7 +260,8 @@ export function connectMachine(target: Target): void {
 }
 
 /** The connection to a machine, made when there is none. */
-function daemonAt(target: Target): Daemon {
+function daemonAt(target: Target): Daemon | undefined {
+  if (target.valid && !target.valid()) return;
   let daemon = daemons.get(target.machineId);
   if (!daemon) {
     const made: Daemon = { link: undefined!, requests: createRequests<Reply>(), online: false };
@@ -250,9 +307,13 @@ export async function ask<K extends Reply["kind"]>(
   expect: K,
 ): Promise<Extract<Reply, { kind: K }>> {
   const connection = daemonAt(target);
+  if (!connection) throw new Error("offline");
   const daemon = await reached(() => connection);
   if (!daemon) throw new Error("offline");
-  const reply = await daemon.requests.ask((request_id) => daemon.link.send({ type: "ask", request_id, query: what }));
+  const slow = what.kind === "archive" || what.kind === "project_transfer" || what.kind === "project_history" ||
+    what.kind === "update_server" || what.kind === "harness";
+  const reply = await daemon.requests.ask((request_id) => daemon.link.send({ type: "ask", request_id, query: what }),
+    slow ? 900_000 : 90_000);
   return expected(reply, expect);
 }
 
@@ -297,14 +358,15 @@ export function setDraft(sessionId: string, text: string): void {
  *  when the machine is back. */
 export function prompt(sessionId: string, text: string, attachments: Attachment[] = [], insert = false): boolean {
   showError(sessionId, "");
-  const machineId = tracks.get(sessionId)?.machineId;
-  const online = !!machineId && !!daemons.get(machineId)?.online;
+  const held = tracks.get(sessionId);
+  const machineId = held?.machineId;
+  const online = !!machineId && !held.awaiting && !!daemons.get(machineId)?.online;
   const turn = insert ? currentTurn(sessionId) : undefined;
   if (insert && (!online || !turn)) {
     showError(sessionId, t.chat.stopOffline);
     return false;
   }
-  const entry = hold(sessionId, text, attachments, !online, turn);
+  const entry = hold(sessionId, text, attachments, !online, machineId ?? tracks.get(sessionId)?.owner, turn);
   if (!entry) {
     showError(sessionId, t.chat.storageFull);
     return false;
@@ -318,8 +380,9 @@ export function prompt(sessionId: string, text: string, attachments: Attachment[
 }
 
 export function resend(sessionId: string, key: string): void {
-  if (tracks.get(sessionId)?.blocked) return;
-  const entry = markPosted(key);
+  const held = tracks.get(sessionId);
+  if (held?.blocked || held?.awaiting) return;
+  const entry = markPosted(key, tracks.get(sessionId)?.owner);
   showError(sessionId, entry ? "" : t.chat.storageFull);
   if (entry && !post(entry)) {
     refused(entry.key);
@@ -412,22 +475,68 @@ export function reachable(sessionId: string): boolean {
   return !!machineId && content.daemons[machineId] === "online";
 }
 
+// Queue edits belong to the device, even while another pane is open.
+// The original entry is the compare-and-swap value sent to the daemon.
+export interface QueueEdit {
+  entry: Queued;
+  scope: string;
+  text?: string;
+  saving: boolean;
+  error: string;
+}
+const [edits, setEdits] = createStore<Record<string, QueueEdit | undefined>>({});
+export const queueEdit = (id: string) => edits[id];
+export function beginEdit(id: string, entry: Queued): void {
+  setEdits((draft) => {
+    draft[id] ??= { entry, scope: id + ":" + entry.id, saving: false, error: "" };
+  });
+}
+export function updateEdit(id: string, fields: Partial<Pick<QueueEdit, "text" | "error" | "saving">>): void {
+  setEdits((draft) => {
+    const edit = draft[id];
+    if (edit) Object.assign(edit, fields);
+  });
+}
+export function endEdit(id: string): void {
+  const edit = edits[id];
+  if (!edit) return;
+  dropPending(edit.scope);
+  setEdits((draft) => { delete draft[id]; });
+}
+
 /** Drops everything held for a session that no longer exists. */
 export function forget(sessionId: string): void {
+  endEdit(sessionId);
   unwatch(sessionId);
   tracks.delete(sessionId);
-  for (const { key } of outgoingOf(sessionId)) release(key);
+  // The recycle bin keeps unsent prompts until their author dismisses them.
   void pruneSessions((id) => id !== sessionId);
   setContent((draft) => {
     delete draft.views[sessionId];
   });
 }
 
+/** Retain local history, pending prompts and drafts across authorization changes. */
+export function disconnectMachine(machineId: string): void {
+  const daemon = daemons.get(machineId);
+  if (!daemon) return;
+  daemons.delete(machineId);
+  daemon.online = false;
+  daemon.link.close();
+  daemon.requests.abandon();
+  for (const held of tracks.values()) if (held.machineId === machineId) held.history = undefined;
+  setContent((draft) => {
+    delete draft.terminals[machineId];
+    delete draft.daemons[machineId];
+    delete draft.delays[machineId];
+  });
+}
+
 /** Closes every daemon connection and drops all content. */
 export function closeAll(): void {
-  for (const daemon of daemons.values()) daemon.link.close();
-  daemons.clear();
+  for (const id of daemons.keys()) disconnectMachine(id);
   arrivals.clear();
+  for (const id of Object.keys(edits)) endEdit(id);
   tracks.clear();
   setContent((draft) => {
     draft.views = {};
@@ -442,11 +551,12 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
   return createLink<DaemonToClient, ClientToDaemon>({
     meeting: target.meeting,
     onMessage: (message) => {
+      if (daemons.get(machineId) !== daemon) return;
       if (message.type === "response") daemon.requests.settle(message.request_id, message.reply);
       else if (message.type === "terminals") {
         setContent((draft) => { draft.terminals[machineId] = message.terminals; });
       } else if (message.type === "term_output" || message.type === "term_exit") beside?.heard(machineId, message);
-      else receive(message);
+      else receive(machineId, message);
     },
     onStatus: (status) => {
       setContent((draft) => {
@@ -456,7 +566,7 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
       if (!daemon.online) return daemon.requests.abandon();
       arrived();
       for (const [sessionId, held] of tracks) {
-        if (held.machineId === machineId) open(sessionId);
+        if (held.machineId === machineId) syncSession(sessionId);
       }
       beside?.online(machineId);
     },
@@ -476,7 +586,7 @@ function send(sessionId: string, message: ClientToDaemon): boolean {
 function sendDraft(sessionId: string, held: Track): void {
   window.clearTimeout(held.draftTimer);
   const text = held.unsentDraft;
-  if (text === null) return;
+  if (text === null || held.awaiting) return;
   const attachments = orderedFiles(sessionId, text, content.views[sessionId]?.draftFiles ?? []);
   const { draftBase: base, draftOrigin: origin } = held;
   if (base === undefined || !origin || held.sendingDraft || held.conflict) return;
@@ -489,13 +599,28 @@ function receiveDraft(
   sessionId: string, held: Track, origin: string, text: string, attachments: Attachment[], opened = false,
 ): void {
   const own = origin === held.sendingDraft;
-  const unchanged = held.draftBase === undefined ? !text && !attachments.length : held.draftBase === origin;
+  const empty = !text.trim() && !attachments.length;
+  const unchanged = held.draftBase === undefined ? empty : held.draftBase === origin;
   if (!opened && unchanged && !own) return;
   held.draftBase = origin;
   held.sendingDraft = undefined;
   if (origin === held.draftOrigin) {
     held.unsentDraft = null;
     held.draftOrigin = undefined;
+    return;
+  }
+  // A clear from another device (often after sending) has no competing
+  // content. Keep typing against its new revision, including pending uploads.
+  if (empty && held.unsentDraft !== null) {
+    if (held.conflict) {
+      held.conflict = undefined;
+      setContent((state) => { state.views[sessionId].conflict = undefined; });
+    }
+    if (held.unsentDraft) sendDraft(sessionId, held);
+    else {
+      held.unsentDraft = null;
+      held.draftOrigin = undefined;
+    }
     return;
   }
   if (held.unsentDraft !== null && (own || unchanged) && !held.conflict) {
@@ -529,8 +654,14 @@ export function resolveDraft(sessionId: string, local: boolean): void {
   }
 }
 
+export function unsyncedText(): string {
+  const lines = Array.from(tracks.values(), (held) => held.unsentDraft);
+  for (const edit of Object.values(edits)) if (edit) lines.push(edit.text ?? edit.entry.text);
+  return lines.filter(Boolean).join("\n\n");
+}
+
 export function draftsSynced(): boolean {
-  return !Array.from(tracks.values()).some((held) => held.unsentDraft !== null);
+  return !Object.keys(edits).length && !Array.from(tracks.values()).some((held) => held.unsentDraft !== null);
 }
 
 export function resumeDraft(sessionId: string): void {
@@ -565,10 +696,20 @@ function setSide(sessionId: string, side: SideNote | null): void {
 
 /** Asks the daemon for what the view does not hold, once what the device
  *  kept is in it. */
-function open(sessionId: string): void {
+export function syncSession(sessionId: string): void {
   const held = tracks.get(sessionId);
-  void held?.restored.then(() => {
-    if (tracks.get(sessionId) === held) send(sessionId, { type: "open", session_id: sessionId, after: held.seq });
+  const restored = held?.restored;
+  if (!held) return;
+  void restored?.then(() => {
+    if (tracks.get(sessionId) !== held || !held.machineId || held.restored !== restored) return;
+    held.history = undefined;
+    const sent = send(sessionId, { type: "open", session_id: sessionId, after: held.seq, progressive: true });
+    held.awaiting = true;
+    setContent((draft) => {
+      const view = draft.views[sessionId];
+      view.syncing = sent;
+      if (sent) delete view.syncError;
+    });
   });
 }
 
@@ -602,7 +743,7 @@ function keep(sessionId: string, held: Track): void {
       return item;
     });
   held.unkept.clear();
-  void writeSession(sessionId, held.seq, shown.length, changed);
+  if (held.owner) void writeSession(sessionId, held.owner, held.seq, shown.length, changed);
 }
 
 /** Keeps every session now: the page may not live to see a timer. */
@@ -612,11 +753,13 @@ function keepAll(): void {
 window.addEventListener("pagehide", keepAll);
 document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" && keepAll());
 
-function receive(message: DaemonToClient): void {
+function receive(machineId: string, message: DaemonToClient): void {
   if (!("session_id" in message) || !message.session_id) return;
   const sessionId = message.session_id;
   const held = tracks.get(sessionId);
-  if (!held) return;
+  if (held?.machineId !== machineId) return;
+  if (held.awaiting && (message.type === "append" || message.type === "upsert" ||
+    message.type === "cut" || message.type === "state")) return;
   switch (message.type) {
     case "append": {
       const ord = held.ords.get(message.item_id);
@@ -633,12 +776,42 @@ function receive(message: DaemonToClient): void {
     case "cut":
       cut(sessionId, held, message.len);
       break;
+    case "preview":
+      held.history = [];
+      setContent((draft) => {
+        draft.views[sessionId].preview = message.items.map((item) => ({ ...item, fresh: false }));
+      });
+      break;
+    case "history":
+      if (!held.history) {
+        held.history = [];
+        setContent((draft) => { draft.views[sessionId].syncing = true; });
+      }
+      for (const item of message.items) held.history.push(item);
+      break;
     case "opened":
+      if (held.history?.length) {
+        message.items = held.history.concat(message.items);
+      }
+      held.history = undefined;
+      held.awaiting = false;
+      setContent((draft) => {
+        const view = draft.views[sessionId];
+        delete view.preview;
+        delete view.syncError;
+        view.syncing = false;
+      });
       // The session was rewound while this device was away.
       cut(sessionId, held, message.len);
       if (!place(sessionId, held, message.items, false)) return resync(sessionId, held);
       setStatus(sessionId, message.state, message.usage, message.default_model);
       setQueue(sessionId, message.queue);
+      restoreUploads(machineId, message);
+      if (held.moving) {
+        held.moving = false;
+        reconcileDraftFiles(sessionId, message.draft_files);
+        setContent((state) => { state.views[sessionId].draftFiles = message.draft_files; });
+      }
       receiveDraft(sessionId, held, message.draft_origin, message.draft, message.draft_files, true);
       setSide(sessionId, message.side);
       for (const outgoing of outgoingOf(sessionId)) {
@@ -660,7 +833,16 @@ function receive(message: DaemonToClient): void {
       setStatus(sessionId, message.state, message.usage, message.default_model);
       break;
     case "error": {
-      showError(sessionId, message.text);
+      if (message.opening || (message.opening === undefined && held.awaiting && !held.history && !message.key)) {
+        held.history = undefined;
+        held.awaiting = true;
+        if (message.opening) send(sessionId, { type: "close", session_id: sessionId });
+        setContent((draft) => {
+          const view = draft.views[sessionId];
+          view.syncing = false;
+          view.syncError = message.text;
+        });
+      } else showError(sessionId, message.text);
       if (message.key) refused(message.key);
       else held.sendingDraft = undefined;
       break;
@@ -741,15 +923,24 @@ function cut(sessionId: string, held: Track, len: number): void {
 
 /** The view and the daemon disagree: load the session again from the start. */
 function resync(sessionId: string, held: Track): void {
+  resetHistory(sessionId, held);
+  syncSession(sessionId);
+}
+
+function resetHistory(sessionId: string, held: Track): void {
+  held.history = undefined;
+  window.clearTimeout(held.keepTimer);
+  held.keepTimer = undefined;
   held.seq = 0;
   held.ords.clear();
   held.pending.clear();
   held.unkept.clear();
   setContent((draft) => {
     draft.views[sessionId].items = [];
+    draft.views[sessionId].loaded = false;
+    delete draft.views[sessionId].preview;
     draft.views[sessionId].rev++;
   });
-  open(sessionId);
 }
 
 function flushAll(): void {

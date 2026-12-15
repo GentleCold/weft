@@ -6,7 +6,7 @@
 
 import { createStore } from "solid-js";
 
-import type { Attachment } from "../proto";
+import type { Attachment, DaemonToClient } from "../proto";
 import { profileKey } from "./pairing";
 
 export interface Outgoing {
@@ -16,6 +16,8 @@ export interface Outgoing {
   failed?: boolean;
   withdrawalFailed?: boolean;
   sessionId: string;
+  machineId?: string;
+  missingUpload?: boolean;
   text: string;
   attachments: Attachment[];
   /** True once it has waited long enough to be worth showing: most arrive
@@ -33,7 +35,7 @@ function kept(): Outgoing[] {
     // What waited through a restart has waited long enough.
     return list.map((entry) => {
       const posted = entry.posted !== false || !!entry.failed;
-      return { ...entry, posted, failed: posted, shown: true };
+      return { ...entry, posted, failed: posted || entry.missingUpload, shown: true };
     });
   } catch {
     return [];
@@ -68,10 +70,10 @@ function display(next: Outgoing[]): void {
 /** Takes a message for a session; `waits` when it is known not to go out
  *  right now. */
 export function hold(
-  sessionId: string, text: string, attachments: Attachment[], waits: boolean, interrupt_turn?: string,
+  sessionId: string, text: string, attachments: Attachment[], waits: boolean, machineId?: string, interrupt_turn?: string,
 ): Outgoing | undefined {
   const key = `p-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  const outgoing: Outgoing = { key, sessionId, text, attachments, interrupt_turn, posted: !waits, shown: waits };
+  const outgoing: Outgoing = { key, sessionId, machineId, text, attachments, interrupt_turn, posted: !waits, shown: waits };
   if (!put([...list, outgoing], true)) return;
   if (!waits) window.setTimeout(() => show(key), SHOW_AFTER);
   return outgoing;
@@ -87,9 +89,35 @@ export function refused(key: string): void {
   display(list.map((entry) => entry.key === key ? { ...entry, failed: true, shown: true } : entry));
 }
 
-export function markPosted(key: string): Outgoing | undefined {
+// Restores keep upload filenames, including their random identifier.
+// Never send an old machine's absolute path, or match by display name.
+export function restoreUploads(machineId: string, opened: Extract<DaemonToClient, { type: "opened" }>): void {
+  const moving = (entry: Outgoing) => entry.sessionId === opened.session_id && entry.attachments.length &&
+    entry.machineId !== machineId;
+  if (!list.some(moving)) return;
+  const key = (file: Attachment) => file.path.split(/[\\/]/).pop();
+  const found = new Map<string | undefined, Attachment>();
+  const add = (file: Attachment) => found.set(key(file), file);
+  opened.draft_files.forEach(add);
+  for (const entry of opened.queue) entry.attachments.forEach(add);
+  for (const item of opened.items) if (item.body.kind === "user") item.body.attachments.forEach(add);
+  put(list.map((entry) => {
+    if (!moving(entry)) return entry;
+    let missing = false;
+    const attachments = entry.attachments.map((file) => {
+      const saved = found.get(key(file));
+      if (saved && saved.size === file.size && saved.name === file.name) return { ...file, path: saved.path };
+      missing = true;
+      return file;
+    });
+    if (missing) return { ...entry, shown: true, failed: true, missingUpload: true };
+    return { ...entry, machineId, attachments, missingUpload: false };
+  }));
+}
+
+export function markPosted(key: string, machineId?: string): Outgoing | undefined {
   const old = list.find((entry) => entry.key === key);
-  if (!old) return;
+  if (!old || old.missingUpload || (old.attachments.length && old.machineId !== machineId)) return;
   if (old.posted && !old.failed) return old;
   const next = { ...old, posted: true, failed: false, withdrawalFailed: false, interrupt_turn: old.failed ? undefined : old.interrupt_turn };
   if (put(list.map((entry) => entry === old ? next : entry), true)) return next;

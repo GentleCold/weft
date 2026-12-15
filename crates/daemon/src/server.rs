@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use weft_common::relay;
 use weft_common::serve::{frame, hello};
 use weft_common::VERSION;
-use weft_proto::{ClientToDaemon, DaemonToClient, DaemonToExit};
+use weft_proto::{ClientToDaemon, DaemonToClient, DaemonToExit, ItemBody};
 
 use crate::node::Node;
 use crate::session::Cmd;
@@ -27,10 +27,11 @@ use crate::via::exit;
 /// subscription falls behind and catches up with one `Opened`, so a slow
 /// client costs bounded memory.
 const OUTBOX: usize = 256;
+const TOO_LARGE: &str = "This session item exceeds the transfer limit.";
 
 pub struct Server {
     pub node: Arc<Node>,
-    pub token: String,
+    pub access: crate::access::Access,
     /// Where this machine's agents send their model requests when those
     /// leave through another machine.
     pub door: Door,
@@ -59,16 +60,20 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     let Some(first) = hello(&mut socket).await else {
         return Ok(());
     };
-    // A daemon comes for the way out, not for sessions.
+    let mut permissions = server.access.watch();
     if let Ok(DaemonToExit::Hello { protocol, token }) = serde_json::from_str(&first) {
-        let refused = weft_common::refusal(protocol, &token, &server.token);
-        return exit::serve(socket, server, refused).await;
+        let refused = weft_common::wrong_protocol(protocol)
+            .or_else(|| (!permissions.borrow().allows(&token, true)).then(|| "wrong token".into()));
+        return exit::serve(socket, server, refused, token, permissions).await;
     }
-    let reason = match serde_json::from_str::<ClientToDaemon>(&first) {
+    let (reason, token) = match serde_json::from_str::<ClientToDaemon>(&first) {
         Ok(ClientToDaemon::Hello { protocol, token }) => {
-            weft_common::refusal(protocol, &token, &server.token)
+            let reason = weft_common::wrong_protocol(protocol).or_else(|| {
+                (!permissions.borrow().allows(&token, false)).then(|| "wrong token".into())
+            });
+            (reason, token)
         }
-        _ => Some("expected hello".to_string()),
+        _ => (Some("expected hello".to_string()), String::new()),
     };
     let (mut sink, mut stream) = socket.split();
     if let Some(reason) = reason {
@@ -84,9 +89,45 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     let (out, mut outbox) = mpsc::channel::<Arc<DaemonToClient>>(OUTBOX);
     let writer = tokio::spawn(async move {
         while let Some(message) = outbox.recv().await {
+            // Dropping a versioned update also invalidates the subscription.
+            let opening = matches!(
+                &*message,
+                DaemonToClient::Opened { .. }
+                    | DaemonToClient::History { .. }
+                    | DaemonToClient::Upsert { .. }
+                    | DaemonToClient::Append { .. }
+            );
+            let session = match &*message {
+                DaemonToClient::Opened { session_id, .. }
+                | DaemonToClient::History { session_id, .. }
+                | DaemonToClient::Append { session_id, .. }
+                | DaemonToClient::Upsert { session_id, .. }
+                | DaemonToClient::Queue { session_id, .. }
+                | DaemonToClient::Draft { session_id, .. }
+                | DaemonToClient::Side { session_id, .. } => Some(session_id.as_str()),
+                _ => None,
+            };
             let Ok(message) = frame(&*message) else {
                 continue;
             };
+            // A single oversized item or draft cannot fit in a tunnel.
+            // Report it without breaking every session on this connection.
+            if matches!(&message, Message::Text(text) if text.len() > relay::FRAME_MAX) {
+                if let Some(id) = session {
+                    let error = DaemonToClient::Error {
+                        opening,
+                        session_id: Some(id.to_owned()),
+                        text: TOO_LARGE.to_string(),
+                        key: None,
+                    };
+                    if let Ok(error) = frame(&error) {
+                        if sink.send(error).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
             if sink.send(message).await.is_err() {
                 break;
             }
@@ -100,6 +141,11 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     shells.mark_changed();
     loop {
         let incoming = tokio::select! {
+            biased;
+            changed = permissions.changed() => {
+                if changed.is_err() || !permissions.borrow().allows(&token,false) { break; }
+                continue;
+            }
             received = stream.next() => match received { Some(Ok(frame)) => frame, _ => break },
             _ = shells.changed() => {
                 let terminals = server.node.terminals.list();
@@ -109,6 +155,9 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 continue;
             }
         };
+        if !permissions.borrow().allows(&token, false) {
+            break;
+        }
         let text = match incoming {
             Message::Text(text) => text,
             Message::Close(_) => break,
@@ -118,11 +167,16 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
         let reply = match serde_json::from_str::<ClientToDaemon>(&text) {
             Ok(ClientToDaemon::Hello { .. }) => None,
             Ok(ClientToDaemon::Ping) => Some(DaemonToClient::Pong),
-            Ok(ClientToDaemon::Open { session_id, after }) => {
+            Ok(ClientToDaemon::Open {
+                session_id,
+                after,
+                progressive,
+            }) => {
                 let task = tokio::spawn(forward(
                     node.clone(),
                     session_id.clone(),
                     after,
+                    progressive,
                     out.clone(),
                 ));
                 if let Some(old) = open.insert(session_id, task) {
@@ -168,7 +222,11 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             }) => {
                 // A query may take a while; the connection keeps serving.
                 let (node, out) = (node.clone(), out.clone());
+                let (permissions, token) = (permissions.clone(), token.clone());
                 tokio::spawn(async move {
+                    if out.is_closed() || !permissions.borrow().allows(&token, false) {
+                        return;
+                    }
                     let reply = node.query(&session_id, query).await;
                     let _ = out
                         .send(Arc::new(DaemonToClient::Response { request_id, reply }))
@@ -178,8 +236,27 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             }
             Ok(ClientToDaemon::Ask { request_id, query }) => {
                 let (node, out) = (node.clone(), out.clone());
+                let (permissions, token) = (permissions.clone(), token.clone());
                 tokio::spawn(async move {
-                    let reply = node.machine(query).await;
+                    let blocked = {
+                        let current = permissions.borrow();
+                        if out.is_closed() || !current.allows(&token, false) {
+                            return;
+                        }
+                        current.isolated
+                            && matches!(
+                                query,
+                                weft_proto::MachineQuery::ProjectTransfer { .. }
+                                    | weft_proto::MachineQuery::ProjectHistory { .. }
+                            )
+                    };
+                    let reply = if blocked {
+                        weft_proto::Reply::Failed {
+                            text: "isolated machine".into(),
+                        }
+                    } else {
+                        node.machine(query).await
+                    };
                     let _ = out
                         .send(Arc::new(DaemonToClient::Response { request_id, reply }))
                         .await;
@@ -272,6 +349,7 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 None
             }
             Err(err) => Some(DaemonToClient::Error {
+                opening: false,
                 session_id: None,
                 text: format!("bad message: {err}"),
                 key: None,
@@ -290,6 +368,39 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     Ok(())
 }
 
+// Count escaped JSON bytes without keeping an extra copy of a long turn.
+#[derive(Default)]
+struct Bytes(usize);
+
+impl std::io::Write for Bytes {
+    fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+        self.0 += part.len();
+        Ok(part.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn too_large(session_id: String) -> DaemonToClient {
+    DaemonToClient::Error {
+        opening: true,
+        session_id: Some(session_id),
+        text: TOO_LARGE.to_string(),
+        key: None,
+    }
+}
+
+fn json_bytes(value: &impl serde::Serialize) -> usize {
+    let mut size = Bytes::default();
+    if serde_json::to_writer(&mut size, value).is_ok() {
+        size.0
+    } else {
+        usize::MAX
+    }
+}
+
 /// Sends a session's missing items, then its live updates, until the client
 /// goes away. When the client falls behind the live stream, it is brought
 /// level with a new `Opened` from the last version it was sent.
@@ -297,6 +408,7 @@ async fn forward(
     node: Arc<Node>,
     session_id: String,
     mut after: u64,
+    progressive: bool,
     out: mpsc::Sender<Arc<DaemonToClient>>,
 ) {
     loop {
@@ -304,6 +416,7 @@ async fn forward(
             Ok(opened) => opened,
             Err(text) => {
                 let error = DaemonToClient::Error {
+                    opening: true,
                     session_id: Some(session_id),
                     text,
                     key: None,
@@ -312,14 +425,20 @@ async fn forward(
                 return;
             }
         };
+        let cold = progressive && after == 0 && opened.items.len() > 96;
         after = opened
             .items
             .iter()
             .map(|item| item.seq)
             .fold(after, u64::max);
-        let message = DaemonToClient::Opened {
+        let mut items = opened.items;
+        let mut message = DaemonToClient::Opened {
             session_id: session_id.clone(),
-            items: opened.items,
+            items: if progressive {
+                Vec::new()
+            } else {
+                std::mem::take(&mut items)
+            },
             state: opened.state,
             usage: opened.usage,
             default_model: opened.default_model,
@@ -330,6 +449,79 @@ async fn forward(
             side: opened.side,
             len: opened.len,
         };
+        // Refuse an impossible open before sending history or starting
+        // live forwarding. An incomplete open has no safe next cursor.
+        let envelope = json_bytes(&message);
+        if envelope > relay::FRAME_MAX {
+            let _ = out.send(Arc::new(too_large(session_id))).await;
+            return;
+        }
+        if cold {
+            let mut preview: Vec<_> = items
+                .iter()
+                .rev()
+                .filter(|item| item.parent.is_none())
+                .filter(|item| match &item.body {
+                    ItemBody::User { text, .. } | ItemBody::Agent { text, .. } => {
+                        text.len() <= 32768
+                    }
+                    _ => false,
+                })
+                .take(6)
+                .cloned()
+                .collect();
+            preview.reverse();
+            let first = DaemonToClient::Preview {
+                session_id: session_id.clone(),
+                items: preview,
+            };
+            if out.send(Arc::new(first)).await.is_err() {
+                return;
+            }
+        }
+        if progressive {
+            // Incremental opens contain sparse ordinals. Buffer them on the
+            // client until Opened so a dropped transfer never advances seq.
+            const PAGE: usize = 1 << 20;
+            let header = json_bytes(&DaemonToClient::History {
+                session_id: session_id.clone(),
+                items: Vec::new(),
+            });
+            let mut page = Vec::new();
+            let mut tail_bytes = 0;
+            for item in items {
+                let size = json_bytes(&item);
+                if size > relay::FRAME_MAX.saturating_sub(header) {
+                    let _ = out.send(Arc::new(too_large(session_id))).await;
+                    return;
+                }
+                if !page.is_empty() && (page.len() >= 64 || tail_bytes + size + 1 > PAGE) {
+                    let chunk = DaemonToClient::History {
+                        session_id: session_id.clone(),
+                        items: std::mem::take(&mut page),
+                    };
+                    if out.send(Arc::new(chunk)).await.is_err() {
+                        return;
+                    }
+                    tail_bytes = 0;
+                }
+                tail_bytes += size + usize::from(!page.is_empty());
+                page.push(item);
+            }
+            // The last page normally shares a frame with the queue and draft.
+            // If only their sum exceeds the limit, send the page separately.
+            if envelope + tail_bytes > relay::FRAME_MAX {
+                let chunk = DaemonToClient::History {
+                    session_id: session_id.clone(),
+                    items: page,
+                };
+                if out.send(Arc::new(chunk)).await.is_err() {
+                    return;
+                }
+            } else if let DaemonToClient::Opened { items, .. } = &mut message {
+                *items = page;
+            }
+        }
         if out.send(Arc::new(message)).await.is_err() {
             return;
         }
@@ -337,10 +529,19 @@ async fn forward(
         // stopped: open again. If the session is gone, the open reports it.
         let mut live = opened.live;
         while let Ok(message) = live.recv().await {
-            match &*message {
-                DaemonToClient::Upsert { item, .. } => after = after.max(item.seq),
-                DaemonToClient::Append { seq, .. } => after = after.max(*seq),
-                _ => {}
+            let version = match &*message {
+                DaemonToClient::Upsert { item, .. } => Some(item.seq),
+                DaemonToClient::Append { seq, .. } => Some(*seq),
+                _ => None,
+            };
+            if let Some(seq) = version {
+                // Falling behind will reopen from `after`. Never skip a
+                // version the writer would have to drop.
+                if json_bytes(&*message) > relay::FRAME_MAX {
+                    let _ = out.send(Arc::new(too_large(session_id))).await;
+                    return;
+                }
+                after = after.max(seq);
             }
             if out.send(message).await.is_err() {
                 return;
@@ -442,6 +643,7 @@ fn failure(
     key: Option<String>,
 ) -> Option<DaemonToClient> {
     done.err().map(|text| DaemonToClient::Error {
+        opening: false,
         session_id: Some(session_id),
         text,
         key,

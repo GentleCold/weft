@@ -4,6 +4,7 @@
 //! browser, a session that wants a look raises a system notification, and
 //! the desktop app replaces itself with a new release and starts again.
 
+mod archives;
 #[cfg(windows)]
 mod storage;
 #[cfg(desktop)]
@@ -12,6 +13,16 @@ mod tray;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            archives::archive_list,
+            archives::archive_start,
+            archives::archive_append,
+            archives::archive_cancel,
+            archives::archive_finish,
+            archives::archive_size,
+            archives::archive_reveal,
+            archives::archive_read
+        ])
         .plugin(tauri_plugin_websocket::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())

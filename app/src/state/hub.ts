@@ -8,6 +8,8 @@ import { createMemo, createSignal, createStore, merge, snapshot, untrack } from 
 
 import { clearCache, pruneSessions, readLists, writeLists } from "../lib/cache";
 import { phone } from "../lib/device";
+import { t } from "../strings";
+import { controlUrl, machineSecret } from "../lib/cloud";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { byId, removeById, upsertById } from "../lib/list";
 import { dismiss, notify } from "../lib/notify";
@@ -24,6 +26,7 @@ import type {
   ProviderView,
   Release,
   Session,
+  SpaceIndex,
 } from "../proto";
 import { forgetHub, loadPairing, type Pairing } from "./pairing";
 import { dropPending } from "./attachments";
@@ -31,7 +34,7 @@ import { clearFiles } from "./files";
 import { forgetPictures } from "./pictures";
 import { outbox } from "./outbox";
 import { atDevice, onPresence } from "./presence";
-import { ask, closeAll, forget, type Target } from "./sessions";
+import { ask, closeAll, disconnectMachine, forget, resumePending, type Target } from "./sessions";
 import { closePane, closeSessionViews, closeViews, looking, setZoomed } from "./ui";
 
 interface HubState {
@@ -71,13 +74,13 @@ function blank(pairing: Pairing | null): HubState {
     projects: [],
     bots: [],
     sessions: [],
-    provider: { base_url: "", key_set: false },
+    provider: { local_profiles: false, base_url: "", key_set: false },
     push: "",
     release: null,
   };
 }
 
-const [raw, setHub] = createStore<HubState>(blank(loadPairing()));
+const [raw, setHub] = createStore<HubState>(blank(null));
 const hidden = createMemo(() => new Set(raw.machines.flatMap((machine) => Object.keys(machine.trash ?? {}))));
 const projects = createMemo(() => {
   const rank = new Map<string, number>();
@@ -127,6 +130,24 @@ export function purge(id: string, deleted_at: number): void {
   link?.send({ type: "purge", id, deleted_at });
 }
 
+/** Capture exactly what the user saw, including children shared by two
+ *  deleted parents. New items cannot hitch a ride on an old confirmation. */
+export function trashSelection() {
+  const items = trash();
+  const entries: Record<string, number> = Object.fromEntries(items.map(({ id, at }) => [id, at]));
+  const sessions = raw.sessions.filter((s) => [s.id, s.bot_id, s.project_id].some((id) => Object.hasOwn(entries, id)))
+    .map((s) => s.id);
+  return {
+    projects: items.filter((item) => item.kind === "project").length,
+    bots: items.filter((item) => item.kind === "bot").length,
+    sessions: sessions.length,
+    async empty() {
+      const result = await request((request_id) => ({ type: "empty_trash", request_id, entries, sessions }), "trash_emptied");
+      if (result.error) throw new Error(result.error);
+    },
+  };
+}
+
 export function orderProjects(machine_id: string, ids: string[]): void {
   if (!link?.send({ type: "order_projects", machine_id, ids })) return;
   setHub((draft) => {
@@ -159,16 +180,23 @@ export async function unpair(): Promise<void> {
     await clearCache();
     forgetHub();
   } catch (error) {
-    resume();
+    void resume();
     throw error;
   }
 }
 
 /** Connects to the hub this device was paired with earlier, if any, and
  *  shows what the device kept of it until the hub has answered. */
-export function resume(): void {
-  const pairing = loadPairing();
+export async function resume(): Promise<void> {
+  let pairing: Pairing | null;
+  try {
+    pairing = await loadPairing();
+  } catch {
+    setHub((draft) => { draft.status = "rejected"; draft.reason = t.pair.keyLost; });
+    return;
+  }
   if (!pairing || link) return;
+  setHub((draft) => { draft.pairing = pairing; });
   connect(pairing);
   void readLists<Lists>().then((lists) => {
     if (!lists || !link || untrack(() => hub.loaded)) return;
@@ -184,7 +212,7 @@ function fill(draft: HubState, lists: Lists): void {
   draft.projects = lists.projects;
   draft.bots = lists.bots;
   draft.sessions = lists.sessions;
-  Object.assign(draft.provider, lists.provider);
+  draft.provider = lists.provider;
   draft.push = lists.push;
   draft.loaded = true;
 }
@@ -201,13 +229,13 @@ function keepSoon(): void {
   }, KEEP_DELAY);
 }
 
-export async function registerCopy(project: ProjectInput): Promise<void> {
+export async function saveProject(project: ProjectInput): Promise<void> {
+  if (!hub.provider.local_profiles) {
+    if (!link?.send({ type: "save_project", project })) throw new Error(t.link.hubOffline);
+    return;
+  }
   const saved = await request((request_id) => ({ type: "save_project", project, request_id }), "project_saved");
   if (saved.error) throw new Error(saved.error);
-}
-
-export function saveProject(project: ProjectInput): void {
-  link?.send({ type: "save_project", project });
 }
 
 export function deleteProject(id: string): void {
@@ -226,7 +254,11 @@ export function deleteBot(id: string): void {
  *  `worktree`, in a new git worktree on that branch. Resolves with the id of
  *  the new session; rejects with the reason there is none. */
 export function createSession(botId: string, projectId: string, worktree: string | null = null): Promise<string> {
-  return sessionFrom((request_id) => ({ type: "create_session", request_id, bot_id: botId, project_id: projectId, worktree }));
+  // Protocol 5 before direct project sessions interpreted null as auto-checkout.
+  const branch = worktree?.trim() || (hub.provider.local_profiles ? "" : null);
+  return sessionFrom((request_id) => ({
+    type: "create_session", request_id, bot_id: botId, project_id: projectId, worktree: branch,
+  }));
 }
 
 /** Forks a session: a new one of the same bot that begins with a copy of
@@ -246,7 +278,7 @@ export function importSession(botId: string, projectId: string, cliSession: stri
     bot_id: botId,
     project_id: projectId,
     cli_session: cliSession,
-    title,
+    title: hub.pairing?.privateKey ? "" : title,
   }));
 }
 
@@ -262,15 +294,16 @@ function change(id: string, fields: Partial<Session>, message: ClientToHub): voi
 }
 
 export function renameSession(id: string, title: string): void {
-  change(id, { title }, { type: "rename_session", id, title });
+  change(id, { title, named: true }, { type: "rename_session", id, title });
 }
 
 export function renameMachine(id: string, name: string): void {
   link?.send({ type: "rename_machine", id, name });
 }
 
-export function tuneSession(id: string, tune: Pick<Session, "model" | "effort">): void {
-  change(id, tune, { type: "tune_session", id, ...tune });
+export function tuneSession(id: string, effort: Session["effort"]): void {
+  const model = byId(hub.sessions, id)?.model ?? null;
+  change(id, { effort }, { type: "tune_session", id, model, effort });
 }
 
 /** Pins or archives a session, or takes that back. */
@@ -294,11 +327,6 @@ export function routeMachine(id: string, via: string | null): void {
   link?.send({ type: "route_machine", id, via });
 }
 
-/** `apiKey: null` keeps the key the hub already has. */
-export function setProvider(baseUrl: string, apiKey: string | null): void {
-  link?.send({ type: "set_provider", base_url: baseUrl, api_key: apiKey });
-}
-
 /** Sets the push address; an empty one turns the push off. */
 export function setPush(url: string): void {
   link?.send({ type: "set_push", url });
@@ -319,25 +347,11 @@ export async function newPairing(): Promise<{ code: string; qr: string[]; second
   return reply;
 }
 
-/** The models the provider lists. Rejects with the hub's error text. */
-export async function listModels(): Promise<string[]> {
-  const generation = modelGeneration;
+/** Only pre-migration bots still use the self-hosted hub's model list. */
+export async function legacyModels(): Promise<string[]> {
   const reply = await request((request_id) => ({ type: "list_models", request_id }), "models");
   if (reply.error) throw new Error(reply.error);
-  if (generation === modelGeneration) setModels(reply.models);
   return reply.models;
-}
-
-/** The provider's models as last read; empty until then. */
-export const [models, setModels] = createSignal<string[]>([]);
-let modelsAsked = false;
-let modelGeneration = 0;
-
-/** Reads the provider's models once, for whoever only wants them at hand. */
-export function wantModels(): void {
-  if (modelsAsked || !untrack(() => hub.provider.key_set)) return;
-  modelsAsked = true;
-  listModels().catch(() => (modelsAsked = false));
 }
 
 export function projectOf(session: Session): Project | undefined {
@@ -348,9 +362,44 @@ export function machineOf(bot: Bot | undefined): Machine | undefined {
   return byId(hub.machines, bot?.machine_id);
 }
 
+// Cache entries can describe a revoked machine. Only a live snapshot may
+// supply connection details. Invalidate references held by background work too.
+const targets = new Map<string, Target>();
+const [targetVersion, refreshTargets] = createSignal(0);
+function authorize(machines: Machine[], full: boolean): void {
+  const privateKey = raw.pairing?.privateKey;
+  if (!privateKey) return;
+  const ids = new Set(machines.map((m) => m.id));
+  let changed = false;
+  const remove = (id: string) => {
+    if (!targets.delete(id)) return;
+    disconnectMachine(id);
+    changed = true;
+  };
+  if (full) for (const id of targets.keys()) if (!ids.has(id)) remove(id);
+  for (const { id, endpoint } of machines) {
+    const secret = endpoint && machineSecret(privateKey, endpoint);
+    const old = targets.get(id);
+    if (old && endpoint && old.meeting.room === endpoint.room && old.meeting.secret === secret) continue;
+    remove(id);
+    if (!endpoint || !secret) continue;
+    const target: Target = {
+      machineId: id, meeting: { url: raw.pairing!.relay, room: endpoint.room, node: id, secret },
+      valid: () => targets.get(id) === target,
+    };
+    targets.set(id, target);
+    changed = true;
+  }
+  if (changed) refreshTargets((v) => v + 1);
+}
+
 /** Where a machine listens, once this device is paired. */
 export function targetOfMachine(machineId: string): Target | undefined {
   if (!hub.pairing) return undefined;
+  if (hub.pairing.privateKey) {
+    targetVersion();
+    return targets.get(machineId);
+  }
   return { machineId, meeting: meetingOf(hub.pairing, machineId) };
 }
 
@@ -369,10 +418,14 @@ function meetingOf(pairing: Pairing, node: string): Meeting {
 function connect(pairing: Pairing): void {
   link = createLink<HubToClient, ClientToHub>({
     meeting: meetingOf(pairing, HUB_NODE),
+    controlUrl: pairing.privateKey ? controlUrl(pairing.relay) : undefined,
     onMessage: receive,
     onStatus: (status, note) => {
       if (status === "online") reportPresence();
-      else requests.abandon();
+      else {
+        requests.abandon();
+        authorize([], true);
+      }
       setHub((draft) => {
         draft.status = status;
         draft.reason = note.reason ?? "";
@@ -389,6 +442,11 @@ function connect(pairing: Pairing): void {
 }
 
 function disconnect(): void {
+  window.clearTimeout(titleTimer);
+  titleTimer = undefined;
+  allTitles = false;
+  pendingTitles.clear();
+  authorize([], true);
   link?.close();
   link = undefined;
   requests.abandon();
@@ -401,15 +459,55 @@ async function request<K extends HubToClient["type"]>(
   make: (requestId: string) => ClientToHub,
   expect: K,
 ): Promise<Extract<HubToClient, { type: K }>> {
-  const reply = await requests.ask((id) => link?.send(make(id)) ?? false);
+  const reply = await requests.ask((id) => link?.send(make(id)) ?? false, expect === "session_created" || expect === "hub_updating" ? 910_000 : 90_000);
   if (reply.type !== expect) throw new Error("unexpected reply");
   return reply as Extract<HubToClient, { type: K }>;
 }
 
-export async function backupHub(): Promise<string> {
-  const reply = await request((request_id) => ({ type: "backup_hub", request_id }), "hub_backup");
-  if (!reply.path) throw new Error(reply.error ?? "backup failed");
-  return reply.path;
+/** Keep recycled entries in the portable index. Credentials and the
+ *  automatically generated first line of a conversation stay off the hub. */
+export function canAddBot(machineId: string): boolean {
+  return !byId(raw.machines, machineId)?.endpoint?.dedicated || !raw.bots.some((b) => b.machine_id === machineId);
+}
+
+export function emptyMachines() {
+  const occupied = new Set([...raw.bots, ...raw.projects].map((one) => one.machine_id));
+  return raw.machines.filter((machine) => machine.online && !occupied.has(machine.id));
+}
+
+export function portableSpaces() {
+  const { machines, bots, projects, sessions, provider } = snapshot(raw);
+  return machines.map((machine) => {
+    const machine_id = machine.id;
+    const agents = bots.filter((bot) => bot.machine_id === machine_id);
+    const ids = new Set(agents.map((bot) => bot.id));
+    const space: SpaceIndex = {
+      machine_id, order: machine.project_order, trash: machine.trash,
+      projects: projects.filter((p) => p.machine_id === machine_id),
+      bots: agents.map((b) => ({ ...b, env: {}, env_id: b.env_id ?? (Object.keys(b.env).length ? b.id : undefined),
+        provider_id: b.provider_id ?? (!b.native_auth && provider.base_url ? machine_id : undefined) })),
+      sessions: sessions.filter((s) => ids.has(s.bot_id)).map((s) => ({ ...s, title: s.named ? s.title : "" })),
+    };
+    return { name: machine.name, space };
+  });
+}
+
+export function projectAt(machine: string, cwd: string) {
+  return raw.projects.find((p) => p.machine_id === machine && p.cwd === cwd);
+}
+
+export async function importProject(space: SpaceIndex) {
+  const project = space.projects[0];
+  const existing = projectAt(space.machine_id, project.cwd);
+  if (existing?.id === project.id) return;
+  if (existing) throw new Error(t.project.duplicate);
+  const reply = await request((request_id) => ({ type: "import_project", request_id, space }), "space_restored");
+  if (reply.error) throw new Error(reply.error);
+}
+
+export async function restoreSpace(space: SpaceIndex, replaces?: string) {
+  const result = await request((request_id) => ({ type: "restore_space", request_id, space, replaces }), "space_restored");
+  if (result.error) throw new Error(result.error);
 }
 
 export async function updateHub(version: string): Promise<void> {
@@ -455,7 +553,10 @@ async function announce(message: Extract<HubToClient, { type: "notify" }>): Prom
   ]).catch(() => "");
   // Read in the meantime, here or on another device: nothing to say.
   if (looking(id) || byId(hub.sessions, id)?.unread === false) return;
-  void notify({ tag: id, title: message.title, body: said || message.text });
+  const session = byId(hub.sessions, id);
+  if (!session) return;
+  const text = hub.pairing?.privateKey ? t.settings.noticeState[session.state] : message.text;
+  void notify({ tag: id, title: session.title || message.title, body: said || text });
 }
 
 function discard(id: string): void {
@@ -467,12 +568,59 @@ function discard(id: string): void {
   clearFiles(id);
 }
 
+// A generated title often quotes the first prompt. Fetch it from the
+// owning daemon after the index renders, newest first, in bounded batches.
+const pendingTitles = new Set<string>();
+let titleTimer: number | undefined;
+let allTitles = false;
+function scheduleTitles(id?: string) {
+  if (id) pendingTitles.add(id);
+  else allTitles = true;
+  if (titleTimer !== undefined) return;
+  titleTimer = window.setTimeout(() => {
+    titleTimer = undefined;
+    const owners = new Map(raw.bots.map((b) => [b.id, b.machine_id]));
+    const work = new Map<string, Session[]>();
+    for (const session of hub.sessions) {
+      if (session.named || (!allTitles && !pendingTitles.has(session.id))) continue;
+      const owner = owners.get(session.bot_id);
+      if (!owner) continue;
+      if (!work.has(owner)) work.set(owner, []);
+      work.get(owner)!.push(session);
+    }
+    allTitles = false;
+    pendingTitles.clear();
+    for (const [machine, sessions] of work) void fetchTitles(machine, sessions, link);
+  }, 100);
+}
+
+async function fetchTitles(machine: string, sessions: Session[], origin: typeof link) {
+  const target = targetOfMachine(machine);
+  if (!target || !byId(raw.machines, machine)?.online) return;
+  sessions.sort((a, b) => b.updated_at - a.updated_at);
+  for (let i = 0; i < sessions.length; i += 256) {
+    const ids = sessions.slice(i, i + 256).map((session) => session.id);
+    const found = await ask(target, { kind: "titles", ids }, "titles").catch(() => undefined);
+    if (!found || link !== origin) return;
+    const wanted = new Set(ids);
+    setHub((draft) => {
+      for (const session of draft.sessions) {
+        if (!session.named && wanted.has(session.id) && found.titles[session.id]) {
+          session.title = found.titles[session.id]!;
+        }
+      }
+    });
+    keepSoon();
+  }
+}
+
 function receive(message: HubToClient): void {
   if ("request_id" in message) return requests.settle(message.request_id, message);
   if (message.type === "notify") return void announce(message);
   if (message.type === "error") return void setHubError(message.text);
   if (message.type === "snapshot" || message.type === "machine_changed") {
     const machines = message.type === "snapshot" ? message.machines : [message.machine];
+    authorize(machines, message.type === "snapshot");
     const gone = new Set(machines.flatMap((machine) => Object.keys(machine.trash ?? {})));
     if (gone.size) for (const session of message.type === "snapshot" ? message.sessions : raw.sessions) {
       if (gone.has(session.id) || gone.has(session.bot_id) || gone.has(session.project_id)) {
@@ -480,6 +628,23 @@ function receive(message: HubToClient): void {
         closePane(session.id);
         closeSessionViews(session.id);
       }
+    }
+  }
+  if (raw.pairing?.privateKey) {
+    if (message.type === "snapshot") {
+      const owners = new Map(message.bots.map((bot) => [bot.id, bot.machine_id]));
+      const recycled = new Set(message.machines.flatMap((machine) => Object.keys(machine.trash)));
+      resumePending(message.sessions.filter((s) => ![s.id, s.bot_id, s.project_id].some((id) => recycled.has(id))),
+        (id) => targets.get(owners.get(id) ?? ""));
+      const cached = new Map(raw.sessions.filter((s) => !s.named).map((s) => [s.id, s.title]));
+      for (const session of message.sessions) if (!session.named) session.title = cached.get(session.id) ?? "";
+      scheduleTitles();
+    } else if (message.type === "machine_changed" && message.machine.online) {
+      scheduleTitles();
+    } else if (message.type === "session_changed" && !message.session.named) {
+      const old = byId(raw.sessions, message.session.id);
+      message.session.title = old && !old.named ? old.title : "";
+      if (!old || old.state !== message.session.state) scheduleTitles(message.session.id);
     }
   }
   if (message.type !== "release") keepSoon();
@@ -505,7 +670,7 @@ function receive(message: HubToClient): void {
         break;
       }
       case "machine_changed":
-        upsertById(draft.machines, message.machine);
+        upsertById(draft.machines, { ...message.machine, endpoint: message.machine.endpoint });
         break;
       case "project_changed":
         upsertById(draft.projects, message.project);
@@ -514,7 +679,8 @@ function receive(message: HubToClient): void {
         removeById(draft.projects, message.id);
         break;
       case "bot_changed":
-        upsertById(draft.bots, message.bot);
+        upsertById(draft.bots, { ...message.bot, provider_id: message.bot.provider_id, env_id: message.bot.env_id,
+          last_effort: message.bot.last_effort });
         break;
       case "bot_deleted":
         removeById(draft.bots, message.id);
@@ -526,9 +692,6 @@ function receive(message: HubToClient): void {
         removeById(draft.sessions, message.id);
         break;
       case "provider_changed":
-        modelGeneration++;
-        modelsAsked = false;
-        setModels([]);
         Object.assign(draft.provider, message.provider);
         break;
       case "push_changed":

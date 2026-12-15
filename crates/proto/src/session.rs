@@ -7,6 +7,15 @@ use ts_rs::TS;
 
 use crate::{Attachment, Cli, FileDiff, Item, SessionState, Usage};
 
+/// Only the client and the two daemons see the cross-machine mapping.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct HistoryLink {
+    pub source: String,
+    pub target: String,
+    pub bot_id: String,
+    pub cli: Cli,
+}
+
 /// A prompt sent while a turn was running. It starts the next turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Queued {
@@ -42,6 +51,10 @@ pub enum Query {
         path: String,
     },
     NetChanges,
+    /// Paths absent from both the current index and HEAD.
+    Untracked {
+        paths: Vec<String>,
+    },
     /// Branches and recent commits of the working directory.
     GitStatus {
         reference: Option<String>,
@@ -58,6 +71,13 @@ pub enum Query {
     Symbols {
         name: String,
         commit: Option<String>,
+    },
+    Navigate {
+        path: String,
+        name: String,
+        commit: Option<String>,
+        line: u32,
+        column: u32,
     },
     /// The uncommitted changes to one file.
     GitDiff {
@@ -100,9 +120,15 @@ pub enum Query {
 pub enum Transfer {
     Prepare {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        group: Option<String>,
     },
     Receive {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        group: Option<String>,
         #[ts(type = "number")]
         bytes: u64,
         digest: String,
@@ -120,9 +146,58 @@ pub enum Transfer {
     },
     Finish {
         id: String,
+        /// A history import publishes both verified streams together.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project: Option<String>,
+    },
+    /// Verify a completed two-stream transfer before repeating registration.
+    CheckProject {
+        path: String,
+        files: String,
+        history: String,
+    },
+    /// Confirm this machine has the matching database before retrying a Hub restore.
+    CheckArchive {
+        digest: String,
     },
     Cancel {
         id: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub key_set: bool,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ProfileAction {
+    List,
+    Save {
+        id: Option<String>,
+        revision: Option<String>,
+        name: String,
+        base_url: String,
+        api_key: Option<String>,
+    },
+    Delete {
+        id: String,
+        revision: String,
+    },
+    Models {
+        id: String,
+    },
+    ReadEnv {
+        id: String,
+    },
+    SaveEnv {
+        env: std::collections::BTreeMap<String, String>,
     },
 }
 
@@ -132,6 +207,32 @@ pub enum Transfer {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
+    /// Automatically generated titles may contain the user's first words.
+    /// They travel only over the client-to-machine connection.
+    Titles {
+        ids: Vec<String>,
+    },
+    /// Compressed machine data, carried only inside a client tunnel.
+    Archive {
+        action: Transfer,
+    },
+    /// Prepare a new project's directory before registering it with the hub.
+    EnsureDirectory {
+        path: String,
+    },
+    Profiles {
+        change: ProfileAction,
+    },
+    HarnessConfig {
+        cli: Cli,
+        revision: Option<String>,
+        text: Option<String>,
+    },
+    ProjectHistory {
+        action: Transfer,
+        /// Sent with prepare and finish only.
+        sessions: Vec<HistoryLink>,
+    },
     ProjectTransfer {
         action: Transfer,
     },
@@ -307,6 +408,31 @@ pub struct MemoryFile {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    Titles {
+        titles: std::collections::BTreeMap<String, String>,
+    },
+    DirectoryReady {
+        path: String,
+    },
+    Profiles {
+        providers: Vec<ProviderInfo>,
+        selected: Option<String>,
+    },
+    ProviderModels {
+        models: Vec<String>,
+    },
+    Environment {
+        id: String,
+        env: std::collections::BTreeMap<String, String>,
+    },
+    HarnessConfig {
+        path: String,
+        revision: String,
+        text: String,
+    },
+    Untracked {
+        paths: Vec<String>,
+    },
     ProjectSnapshot {
         id: String,
         #[ts(type = "number")]
@@ -360,6 +486,12 @@ pub enum Reply {
     Source {
         text: String,
     },
+    Navigation {
+        definitions: Vec<LineHit>,
+        references: Vec<LineHit>,
+        more: bool,
+        semantic: bool,
+    },
     Diff {
         message: String,
         parent: Option<String>,
@@ -372,6 +504,9 @@ pub enum Reply {
     /// The answer to `Query::Memory`, in the order the files are listed.
     Memory {
         files: Vec<MemoryFile>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        briefing: Option<String>,
     },
     Stored {
         attachment: Attachment,
@@ -419,6 +554,8 @@ pub enum ClientToDaemon {
     /// (0 for none). Answered with `Opened`.
     Open {
         session_id: String,
+        #[serde(default)]
+        progressive: bool,
         #[ts(type = "number")]
         after: u64,
     },
@@ -571,6 +708,14 @@ pub enum DaemonToClient {
     Rejected {
         reason: String,
     },
+    Preview {
+        session_id: String,
+        items: Vec<Item>,
+    },
+    History {
+        session_id: String,
+        items: Vec<Item>,
+    },
     /// The items the client is missing, in `ord` order. Live updates follow.
     Opened {
         session_id: String,
@@ -637,6 +782,10 @@ pub enum DaemonToClient {
         default_model: Option<String>,
     },
     Error {
+        /// True when the subscription failed. A failed command may
+        /// arrive in between two pages of the same successful open.
+        #[serde(default)]
+        opening: bool,
         session_id: Option<String>,
         text: String,
         /// The key of the prompt that could not be taken, when that is

@@ -45,10 +45,14 @@
   width: 16px;
   height: 16px;
   color: var(--tone, var(--muted));
-  font: 800 10px/1 var(--mono);
-  letter-spacing: -0.8px;
+  font: 700 10px/1 var(--mono);
+  letter-spacing: -0.45px;
   flex: none;
   user-select: none;
+}
+.file-icon.letters {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border-block: 1px solid color-mix(in srgb, currentColor 30%, transparent);
 }
 .file-icon > svg {
   width: 16px;
@@ -59,7 +63,7 @@
   stroke-linecap: square;
 }
 .file-icon.folder {
-  color: var(--ink);
+  color: #805b24;
 }
 .file-icon.folder > svg {
   fill: var(--yellow);
@@ -123,6 +127,12 @@
   font-size: 12px;
   flex: none;
 }
+.step-changes {
+  margin: 2px 0 6px 10px;
+  border-inline-start: 1px solid var(--soft);
+  font-size: 13px;
+}
+.step-changes .change { min-height: 30px; padding-inline-start: 14px; }
 .turn-changes {
   margin-top: 14px;
   border: var(--line);
@@ -246,6 +256,12 @@
   justify-content: space-between;
   color: var(--muted);
 }
+.harness-all {
+  background: var(--hl-soft);
+  color: var(--ink);
+  padding: 6px 8px;
+}
+.harness-all small { color: var(--muted); font-variant-numeric: tabular-nums; }
 .harness-actions label {
   display: flex;
   align-items: center;

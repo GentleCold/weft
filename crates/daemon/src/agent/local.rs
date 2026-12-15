@@ -280,7 +280,11 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
                         (None, true) => None,
                     };
                     let attachments = Vec::new();
-                    let body = ItemBody::User { text, attachments };
+                    let body = ItemBody::User {
+                        text,
+                        attachments,
+                        stats: None,
+                    };
                     items.push(Kept::new(when, body, point));
                 }
             }

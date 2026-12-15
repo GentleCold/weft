@@ -4,7 +4,7 @@ import type { Load } from "../lib/load";
 import { content, reachable } from "../state/sessions";
 
 export function useWorkingCopy(
-  sessionId: string, load: Load<unknown>, options: { active?: () => boolean; history?: boolean } = {},
+  sessionId: string, load: Load<unknown>, options: { active?: () => boolean; history?: boolean; key?: () => string } = {},
 ): void {
   const active = options.active ?? (() => true);
   let timer: number | undefined;
@@ -28,7 +28,7 @@ export function useWorkingCopy(
   createEffect(load.busy, (busy) => {
     if (!busy && pending) refresh();
   });
-  createEffect(() => active() && [reachable(sessionId), content.views[sessionId]?.state], (state) => {
+  createEffect(() => active() && [reachable(sessionId), content.views[sessionId]?.state, options.key?.()], (state) => {
     if (state) refresh();
   });
   if (options.history) return;

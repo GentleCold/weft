@@ -1,4 +1,5 @@
 mod snapshot;
+pub(crate) use snapshot::Stats;
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -25,10 +26,20 @@ struct Incoming {
     hash: Sha256,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Files,
+    Backup,
+    History,
+}
+
 struct Job {
+    kind: Kind,
+    group: Option<String>,
     file: File,
     incoming: Option<Incoming>,
     touched: Instant,
+    preparing: std::sync::Weak<()>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -47,32 +58,75 @@ impl Default for Transfers {
     }
 }
 
+fn receipt(
+    path: &Path,
+    files: &str,
+    history: &str,
+    links: &[weft_proto::HistoryLink],
+) -> Result<String> {
+    let value = serde_json::to_vec(&(path, files, history, links))?;
+    Ok(STANDARD.encode(Sha256::digest(value)))
+}
+
 impl Transfers {
-    pub async fn run(&self, data: &Path, action: Transfer) -> Result<Reply, String> {
-        let (owner, data) = (self.clone(), data.to_owned());
-        tokio::task::spawn_blocking(move || owner.step(&data, action))
+    pub async fn run(
+        &self,
+        config: Arc<crate::session::Config>,
+        action: Transfer,
+        kind: Kind,
+        sessions: Vec<weft_proto::HistoryLink>,
+    ) -> Result<Reply, String> {
+        let owner = self.clone();
+        tokio::task::spawn_blocking(move || owner.step(&config, action, kind, &sessions))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("{error:#}"))
     }
 
-    fn step(&self, data: &Path, action: Transfer) -> Result<Reply> {
+    fn step(
+        &self,
+        config: &crate::session::Config,
+        action: Transfer,
+        kind: Kind,
+        sessions: &[weft_proto::HistoryLink],
+    ) -> Result<Reply> {
+        let data = config.data_dir.as_path();
+        let selection = (kind == Kind::History).then_some(sessions);
+        ensure!(data.is_absolute(), "wait for registration");
         let _active = weft_common::release::ACTIVITY
             .try_read()
             .context("update in progress")?;
         let expired = "transfer expired; prepare another snapshot";
         match action {
-            Transfer::Prepare { path } => {
-                let mut job = self.start(data)?;
-                let source = crate::workspace::expand_home(&path).canonicalize()?;
-                let private = data.canonicalize()?;
-                ensure!(
-                    source.is_dir()
-                        && !private.starts_with(&source)
-                        && !source.starts_with(private),
-                    "choose a project outside the daemon data directory"
-                );
-                let stats = snapshot::pack(&source, data, &mut job.file)?;
+            Transfer::Prepare { path, group } => {
+                let mut job = self.start(data, kind, group)?;
+                // The archive can take longer than an idle transfer. Pin
+                // an existing sibling while this snapshot is being built.
+                // A failed preparation drops the guard on every return path.
+                let guard = Arc::new(());
+                if let Some(group) = &job.group {
+                    for sibling in self.jobs.lock().unwrap().values_mut() {
+                        if sibling.group.as_ref() == Some(group) {
+                            sibling.preparing = Arc::downgrade(&guard);
+                        }
+                    }
+                }
+                let (stats, persisted) = if kind != Kind::Files {
+                    crate::archive::pack(config, &mut job.file, selection)?
+                } else {
+                    let source = crate::workspace::expand_home(&path).canonicalize()?;
+                    let private = data.canonicalize()?;
+                    ensure!(
+                        source.is_dir()
+                            && !private.starts_with(&source)
+                            && !source.starts_with(private),
+                        "choose a project outside the daemon data directory"
+                    );
+                    (
+                        snapshot::pack(&source, data, &mut job.file)?,
+                        Default::default(),
+                    )
+                };
                 let bytes = job.file.stream_position()?;
                 ensure!(bytes <= MAX_BYTES, "project exceeds 8 GiB");
                 job.file.rewind()?;
@@ -85,10 +139,19 @@ impl Transfers {
                     }
                     hash.update(&buffer[..count]);
                 }
+                let digest = STANDARD.encode(hash.finalize());
+                if kind == Kind::Backup {
+                    crate::archive::remember(
+                        &rusqlite::Connection::open(data.join("daemon.db"))?,
+                        &digest,
+                        &persisted,
+                        None,
+                    )?;
+                }
                 Ok(Reply::ProjectSnapshot {
                     id: self.keep(job),
                     bytes,
-                    digest: STANDARD.encode(hash.finalize()),
+                    digest,
                     files: stats.files,
                     skipped: stats.skipped,
                     git: stats.git,
@@ -96,6 +159,7 @@ impl Transfers {
             }
             Transfer::Receive {
                 path,
+                group,
                 bytes,
                 digest,
             } => {
@@ -103,21 +167,26 @@ impl Transfers {
                     (1..=MAX_BYTES).contains(&bytes) && STANDARD.decode(&digest)?.len() == 32,
                     "invalid project snapshot"
                 );
-                let path = crate::workspace::expand_home(&path);
-                ensure!(path.is_absolute(), "choose an absolute destination path");
-                let parent = path
-                    .parent()
-                    .context("choose a new directory")?
-                    .canonicalize()
-                    .context("destination parent must exist")?;
-                let name = path.file_name().context("choose a new directory")?;
-                let path = parent.join(name);
-                ensure!(
-                    parent.is_dir() && !parent.starts_with(data.canonicalize()?),
-                    "choose a project outside the daemon data directory"
-                );
-                vacant(&path)?;
-                let mut job = self.start(data)?;
+                let path = if kind != Kind::Files {
+                    data.to_owned()
+                } else {
+                    let path = crate::workspace::expand_home(&path);
+                    ensure!(path.is_absolute(), "choose an absolute destination path");
+                    let parent = path
+                        .parent()
+                        .context("choose a new directory")?
+                        .canonicalize()
+                        .context("destination parent must exist")?;
+                    let name = path.file_name().context("choose a new directory")?;
+                    let path = parent.join(name);
+                    ensure!(
+                        parent.is_dir() && !parent.starts_with(data.canonicalize()?),
+                        "choose a project outside the daemon data directory"
+                    );
+                    vacant(&path)?;
+                    path
+                };
+                let mut job = self.start(data, kind, group)?;
                 job.incoming = Some(Incoming {
                     path,
                     bytes,
@@ -129,7 +198,10 @@ impl Transfers {
             }
             Transfer::Read { id, offset } => {
                 let mut jobs = self.jobs.lock().unwrap();
-                let job = jobs.get_mut(&id).context(expired)?;
+                let job = jobs
+                    .get_mut(&id)
+                    .filter(|job| job.kind == kind)
+                    .context(expired)?;
                 ensure!(
                     job.incoming.is_none() && offset < job.file.metadata()?.len(),
                     "invalid snapshot offset"
@@ -146,7 +218,10 @@ impl Transfers {
                 ensure!(data.len() <= CHUNK.div_ceil(3) * 4, "chunk too large");
                 let chunk = STANDARD.decode(data)?;
                 let mut jobs = self.jobs.lock().unwrap();
-                let job = jobs.get_mut(&id).context(expired)?;
+                let job = jobs
+                    .get_mut(&id)
+                    .filter(|job| job.kind == kind)
+                    .context(expired)?;
                 let incoming = job.incoming.as_mut().context("not a destination")?;
                 if offset < incoming.written && incoming.written - offset == chunk.len() as u64 {
                     job.file.seek(SeekFrom::Start(offset))?;
@@ -169,36 +244,113 @@ impl Transfers {
                 incoming.written += chunk.len() as u64;
                 Ok(Reply::Transferred)
             }
-            Transfer::Finish { id } => {
-                let mut job = self.jobs.lock().unwrap().remove(&id).context(expired)?;
-                let incoming = job.incoming.context("not a destination")?;
+            Transfer::Finish { id, project } => {
+                let verified = |id: &str, kind| -> Result<(File, Incoming)> {
+                    let mut job = self.take(id, kind).context(expired)?;
+                    let incoming = job.incoming.context("not a destination")?;
+                    ensure!(
+                        incoming.written == incoming.bytes
+                            && STANDARD.encode(incoming.hash.clone().finalize()) == incoming.digest,
+                        "incomplete or damaged project snapshot"
+                    );
+                    job.file.rewind()?;
+                    Ok((job.file, incoming))
+                };
+                let (mut file, incoming) = verified(&id, kind)?;
+                match kind {
+                    Kind::Backup => {
+                        crate::archive::restore(config, &mut file, &incoming.digest, None, || {
+                            Ok(())
+                        })?
+                    }
+                    Kind::Files => {
+                        vacant(&incoming.path)?;
+                        snapshot::stage(&mut file, &incoming.path)?()?;
+                    }
+                    Kind::History => {
+                        let (mut files, target) =
+                            verified(&project.context("missing project")?, Kind::Files)?;
+                        vacant(&target.path)?;
+                        let install = snapshot::stage(&mut files, &target.path)?;
+                        crate::archive::restore(
+                            config,
+                            &mut file,
+                            &receipt(&target.path, &target.digest, &incoming.digest, sessions)?,
+                            selection,
+                            install,
+                        )?;
+                    }
+                }
+                Ok(Reply::Transferred)
+            }
+            Transfer::CheckProject {
+                path,
+                files,
+                history,
+            } => {
                 ensure!(
-                    incoming.written == incoming.bytes
-                        && STANDARD.encode(incoming.hash.finalize()) == incoming.digest,
-                    "incomplete or damaged project snapshot"
+                    kind == Kind::History && !sessions.is_empty(),
+                    "invalid project"
                 );
-                job.file.rewind()?;
-                vacant(&incoming.path)?;
-                snapshot::unpack(&mut job.file, &incoming.path)?;
+                let path = crate::workspace::expand_home(&path);
+                ensure!(path.symlink_metadata()?.is_dir(), "missing project");
+                let digest = receipt(&path.canonicalize()?, &files, &history, sessions)?;
+                let db = rusqlite::Connection::open_with_flags(
+                    data.join("daemon.db"),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )?;
+                ensure!(
+                    db.table_exists(None, "project_receipts")?
+                        && db
+                            .prepare("SELECT 1 FROM project_receipts WHERE digest=?1")?
+                            .exists([digest])?,
+                    "unconfirmed project transfer"
+                );
+                let mut exists = db.prepare("SELECT 1 FROM sessions WHERE id=?1")?;
+                for link in sessions {
+                    ensure!(exists.exists([&link.target])?, "missing project session");
+                }
+                Ok(Reply::Transferred)
+            }
+            Transfer::CheckArchive { digest } => {
+                ensure!(
+                    kind == Kind::Backup && crate::archive::matches(data, &digest)?,
+                    "backup does not match this machine"
+                );
                 Ok(Reply::Transferred)
             }
             Transfer::Cancel { id } => {
-                self.jobs.lock().unwrap().remove(&id);
+                self.take(&id, kind);
                 Ok(Reply::Transferred)
             }
         }
     }
 
-    fn start(&self, data: &Path) -> Result<Job> {
+    fn take(&self, id: &str, kind: Kind) -> Option<Job> {
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.get(id).filter(|job| job.kind == kind)?;
+        jobs.remove(id)
+    }
+
+    fn start(&self, data: &Path, kind: Kind, group: Option<String>) -> Result<Job> {
         let permit = self
             .slots
             .clone()
             .try_acquire_owned()
             .context("finish an existing transfer first")?;
+        ensure!(
+            group
+                .as_ref()
+                .is_none_or(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())),
+            "invalid group"
+        );
         Ok(Job {
+            group,
+            kind,
             file: tempfile::tempfile_in(data)?,
             incoming: None,
             touched: Instant::now(),
+            preparing: std::sync::Weak::new(),
             _permit: permit,
         })
     }
@@ -217,7 +369,20 @@ impl Transfers {
                     continue;
                 };
                 let Some(job) = jobs.get(&key) else { break };
-                if let Some(left) = EXPIRE.checked_sub(job.touched.elapsed()) {
+                if job.preparing.strong_count() != 0 {
+                    delay = Duration::from_secs(1);
+                    continue;
+                }
+                let last = if let Some(group) = &job.group {
+                    jobs.values()
+                        .filter(|other| other.group.as_ref() == Some(group))
+                        .map(|other| other.touched)
+                        .max()
+                        .unwrap_or(job.touched)
+                } else {
+                    job.touched
+                };
+                if let Some(left) = EXPIRE.checked_sub(last.elapsed()) {
                     delay = left;
                 } else {
                     jobs.remove(&key);

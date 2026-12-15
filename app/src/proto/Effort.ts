@@ -4,4 +4,4 @@
  * How hard a model is asked to think. A CLI takes the levels it knows
  * (`Cli::efforts`); a model may know fewer and answers for itself.
  */
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "persistent" | "max";
