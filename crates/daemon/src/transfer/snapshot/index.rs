@@ -130,7 +130,7 @@ pub(super) fn pack(
             copy(&mut input, out, bytes)?;
             let mut trailer = [0];
             input.read_exact(&mut trailer)?;
-            ensure!(trailer == [b'\n'], INVALID);
+            ensure!(trailer[0] == b'\n', INVALID);
         }
     }
     Ok(skipped)
