@@ -1,147 +1,75 @@
 <div align="center">
 
-<img src="docs/design/logo.svg" width="112" alt="Weft logo">
+<img src="docs/design/logo.svg" width="96" alt="Weft">
 
 # Weft
 
-**Switch devices, not sessions.**
+**Weft — Weave your thoughts into something real.**
 
-A personal workbench for coding agents: Claude Code, Codex and Antigravity,
-driven from Windows, macOS, Android and iOS (self-signed installation).
+A personal workbench for Claude Code, Codex and Antigravity.<br>
+Windows · macOS · Android · iOS (self-signed)
 
 English | [简体中文](README.zh-CN.md)
 
-![Platforms: Windows, macOS, Android, iOS](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS-88d0f5?style=flat-square&labelColor=1c1c1c)
-![Built with Rust, Tauri 2 and SolidJS](https://img.shields.io/badge/built%20with-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20SolidJS-fabfe0?style=flat-square&labelColor=1c1c1c)
-![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-fdedae?style=flat-square&labelColor=1c1c1c)
-
-[What it does](#what-it-does) ·
-[How it fits together](#how-it-fits-together) ·
-[Quick start](#quick-start) ·
-[Documentation](#documentation)
+[Get started](docs/setup.md) · [Guide](docs/guide.md) · [Downloads](../../releases) · [Security](docs/security.md)
 
 </div>
 
-![A session: a diagram, an image from the agent's machine, a formula, the files the turn changed, and the workspace panel](docs/screenshots/session.png)
+![A conversation beside its project files](docs/screenshots/session.png)
 
-Agents run on one or more machines. Every client shows the same bots,
-sessions and status, so you can start a task at your desk and pick it up on
-your phone.
+## Why Weft
 
-The name: on a loom the warp threads stay fixed and the weft travels across
-them. Here the machines and agents stay put, and you move across them from any
-device.
+On a loom, the warp stays in place while the weft passes between the
+threads. Your machines and agents stay where they are. You move between
+them from any device.
 
-## What it does
+The same idea shapes how you work. A thread holds a question steady as
+you move between discussion, research and practice. Ask why a test
+fails on your phone. At your desk, follow a function to its definition,
+send the relevant lines to an agent and review the fix. Save the
+explanation in a note that the next thread can cite.
 
 <p align="center">
-  <img src="docs/screenshots/question.png" width="41%" alt="The agent asks, in a session with a worktree of its own; a queued message waits above the message box">
-  <img src="docs/screenshots/diff.png" width="41%" alt="The diff of a file the turn changed, open beside the session">
-  <img src="docs/screenshots/phone.png" width="11.8%" alt="The same session on a phone">
+  <img src="docs/screenshots/question.png" width="41%" alt="A question from the agent and a queued follow-up">
+  <img src="docs/screenshots/diff.png" width="41%" alt="Reviewing a Git patch beside a conversation">
+  <img src="docs/screenshots/phone.png" width="11.8%" alt="A session on a phone">
 </p>
 
-In a session:
+- **Explore a question.** Ask a side question, fork a promising approach
+  or use `@` to cite a message or note from another thread, even across machines.
+- **Build and review.** Work in a project or a Git worktree. Review a
+  branch file by file and return to just the changes since your last pass.
+- **Keep what you learn.** Collect text, code and images in versioned notes.
+  Share a note with the project or archive a revision with its images.
+- **Pick up where you left off.** Guide a running agent, queue a follow-up
+  or approve a [scheduled wake](docs/guide.md#scheduled-wakes). Encrypted
+  local copies open first while the app catches up in the background.
 
-- Send messages while the agent works: they queue, and one can be withdrawn
-  or sent at once.
-- Answer the agent's questions and permission requests in a form.
-- Ask a side question with `/btw` without interrupting the turn.
-- Fork a session, or take it back to before one of your messages.
-- Put sessions side by side in panes.
-- Preview Markdown, math, diagrams, PDF, Word documents, presentations,
-  spreadsheets and static HTML. Browse tracked changes in Git. Edits to
-  untracked files appear in the steps that made them and in a turn summary.
-- Copy a project to another machine with its Weft sessions, attachments
-  and available native agent histories.
-- See the images and files the agent refers to on its machine, and send
-  it pictures and files with a message.
-- Choose a bot by agent and model on each machine. Start a session in
-  any directory there. Enter a branch name for a separate Git worktree.
-  Each session keeps its own effort. The next session starts at the last
-  level chosen for its bot.
-- Look into the workspace: changed files, the directory tree, git status
-  and commits, the CLI's skills, plugins and commands, and the instruction
-  and memory files it reads.
-- Open or rejoin a terminal on any machine, even without a session: it
-  runs on there and is the same on every device.
-- Follow nested agent activity from Claude Code and Codex.
-- Search what was said in every session, and the code of a project; a
-  result opens at its message or its line.
-- Go on with a conversation begun in a terminal: a bot opens the sessions
-  its CLI keeps by itself.
+## Where the data lives
 
-Across devices:
+![Clients, the Cloudflare Worker and the machines running weftd](docs/design/architecture.png)
 
-- Bots, sessions, status, unread marks, the queue and the half-typed
-  message are the same everywhere.
-- A session counts as read only once someone has looked at it.
-- The device you are at notifies you, and all of them when you are at
-  none.
-- Read cached messages while the app syncs new ones. Long sessions open
-  with their latest messages while earlier history loads in the background.
-  Messages queued offline go out when the machine reconnects.
-
-[docs/guide.md](docs/guide.md) says how each of these behaves.
-
-## How it fits together
-
-![Cloud architecture with a TLS connection to the Hub and encrypted tunnels to each daemon](docs/design/architecture.png)
-
-| Part | Runs on | Built with | Role |
-| --- | --- | --- | --- |
-| Hub | Cloudflare Worker | TypeScript Durable Object | Manages the machine, project, bot and session index. The cloud Hub encrypts stored records and verifies a device signature on each connection. |
-| Daemon (`weftd`) | every machine that runs agents | Rust: tokio, axum, SQLite | Starts the agent CLIs in their structured mode, turns what they do into session items, stores the items and serves them to clients. |
-| App | Windows, macOS, Android, iOS | Tauri 2 shell, SolidJS client | Shows a session as messages, steps (thoughts and tool calls), diffs, plans, questions and permission prompts, live. |
-| Relay (`relay/`) | your Cloudflare account | TypeScript, one Durable Object per room | Pairs sockets for each room and forwards encrypted session traffic. |
-
-Projects and bots belong to a machine independently. Saving a new project
-creates missing directories. Each bot runs one CLI with its model and
-authentication settings. A session selects a project and a bot.
-
-The hub carries the control plane only. Session content travels between the
-client and the daemon that owns the session. Every item has a position and a
-version, so a client that reconnects asks for what changed after the last
-version it holds.
-
-Each machine connects out to the relay. The client talks to the cloud Hub
-over TLS and to the daemon over an end-to-end encrypted tunnel. Generated
-titles, messages, uploads and provider credentials stay off the cloud index.
-
-## Quick start
-
-Follow the [Cloud Hub setup](docs/setup.md#cloud-hub) from the source
-matching your [release](../../releases). One Worker serves the Hub and
-relay. The installer fences a custom domain with a WAF rule. Enter
-the domain separately and use the first invitation on a device you
-will keep. Only that device can approve new clients and machines.
-Compare the six digits before approving. Transfer trust before replacing it.
-See [migration and recovery](docs/setup.md#back-up-and-recover-a-space)
-for an existing installation.
-
-In the app, add a project and a bot. Select a CLI account or a provider
-on that machine and choose a model. Start a session from the project.
-
-Recently viewed sessions continue to receive changes in the background
-without clearing unread marks. Review code with Ctrl-click and Vim keys. Local encrypted backups include
-project files, available agent histories and the machine index. Keep a
-separate recovery key if you plan to change devices.
-
-## Documentation
-
-| Page | What it covers |
+| Component | Responsibility |
 | --- | --- |
-| [Guide](docs/guide.md) | what a session can do, how devices stay in step, access |
-| [Setup](docs/setup.md) | installing, pairing, services, updating, troubleshooting |
-| [Network and security](docs/security.md) | what is encrypted, what the relay sees, what an outsider can do |
-| [Limits](docs/limits.md) | what does not work yet and what has not been tested |
-| [Development](docs/development.md) | building from source, the layout of the code, the UI style |
-| [AGENTS.md](AGENTS.md) | the rules the design follows, versions and releases |
+| Client | Drives sessions, invites devices and saves encrypted backups locally. One trusted client signs enrollment and revocation decisions. |
+| Machine · `weftd` | Runs CLIs and terminals. Keeps files, credentials, session content, native CLI histories and attachments on the machine. |
+| Cloudflare Worker | Hosts the Hub and relay on one custom domain. The Hub keeps an encrypted index and verifies device signatures. The relay forwards end-to-end encrypted traffic. |
 
-## Scope
+## Get started
 
-Personal use by one person. No accounts or login. Performance and ease of
-use come first.
+1. Follow [setup](docs/setup.md#cloud-hub) to deploy your Worker with a
+   WAF rule. Use the source matching your [release](../../releases).
+2. Enter the Worker domain in the app. Use the first invitation on a
+   device you plan to keep. Only the trusted client can approve peers.
+3. Invite a machine from a client, run `weftd` there and compare the
+   six digits. Sign in to a CLI or add a provider. Start in the general
+   directory or open a project. Choose the model on the thread.
 
-## License
+Weft is for one person. Every approved client has extensive access to the
+machines. Read [the trust model and backup contents](docs/security.md)
+before pairing a device. Keep a recovery key separately if you plan to
+restore on another device.
 
-[Apache-2.0](LICENSE).
+[Guide](docs/guide.md) · [Setup and updates](docs/setup.md) ·
+[Limits](docs/limits.md) · [Development](docs/development.md) ·
+[Contributing](AGENTS.md) · [Apache-2.0](LICENSE)

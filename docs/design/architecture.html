@@ -96,8 +96,8 @@
     <div class="head" style="background:var(--green)">Hub <small>Cloudflare Worker · Durable Object</small></div>
     <div class="body">
       <p class="label">Encrypted index</p>
-      <span class="chip">machines</span><span class="chip">bots</span><span class="chip">sessions</span><span class="chip">status · unread</span><span class="chip">projects</span><span class="chip">notices</span>
-      <p class="note">Devices pair by email and invitation. Each device has a separate credential.</p>
+      <span class="chip">machines</span><span class="chip">presets</span><span class="chip">threads</span><span class="chip">status · unread</span><span class="chip">projects</span><span class="chip">notices</span>
+      <p class="note">One trusted client approves peers. Each device signs a fresh challenge.</p>
     </div>
   </section>
 
@@ -110,8 +110,7 @@
         <div class="device"><b>macOS</b><div class="screen"><div class="list"><i></i><i></i><i></i></div><div class="chat"><i></i><i></i><i></i><i></i></div></div></div>
         <div class="device phone"><b>Mobile</b><div class="screen"><div class="chat"><i></i><i></i><i></i><i></i><i></i></div></div></div>
       </div>
-      <p class="note" style="margin-top:12px">Every device shows the same bots, sessions and status. A session renders as messages, thoughts,
-        tool cards, diffs, plans, questions and permission prompts.</p>
+      <p class="note" style="margin-top:12px">Clients invite devices, review code and follow threads. Each keeps an encrypted local cache and can save encrypted backups.</p>
     </div>
   </section>
 
@@ -122,7 +121,7 @@
     <div class="head" style="background:var(--pink)">Daemon <small>weftd · every machine that runs agents</small></div>
     <div class="body">
       <div class="rows">
-        <div class="row"><b>Sessions</b><span>turns, queue, draft and side questions</span></div>
+        <div class="row"><b>Threads</b><span>runs, queue, side discussions and notes</span></div>
         <div class="row"><b>Store</b><span>local history, uploads and encrypted credentials</span></div>
         <div class="row"><b>Workspace</b><span>files, git and worktrees, skills and plugins</span></div>
       </div>
@@ -138,7 +137,7 @@
   <section class="box" style="left:434px; top:200px; width:114px; height:246px;">
     <div class="head" style="background:var(--violet)">Relay</div>
     <div class="body" style="padding:9px 11px;">
-      <p class="label" style="margin:0 0 6px">Cloudflare Worker</p>
+      <p class="label" style="margin:0 0 6px">Same Worker</p>
       <p class="note" style="margin:0">Forwards encrypted frames between the app and a machine.</p>
     </div>
   </section>
@@ -147,8 +146,8 @@
   <section class="box" style="left:420px; top:470px; width:140px; height:40px; border-style:dashed; display:grid; place-content:center; font-weight:700; font-size:13.5px;">Model provider</section>
 
   <div class="tag control" style="left:0; top:38px; width:400px;"><b>Control plane</b>Device registration, snapshot and updates over TLS</div>
-  <div class="tag data" style="left:0; top:128px; width:400px;"><b>Session content</b>The app fetches only the items that changed since the last connection.</div>
-  <div class="tag" style="left:392px; top:514px; width:196px; text-align:center; color:var(--muted);">selected by the bot</div>
+  <div class="tag data" style="left:0; top:128px; width:400px;"><b>Session content</b>Noise encryption between devices. Reconnects resume from the last version.</div>
+  <div class="tag" style="left:392px; top:514px; width:196px; text-align:center; color:var(--muted);">chosen by the preset</div>
 </div>
 <div class="legend">
   <span class="control"><i></i>control plane</span>
