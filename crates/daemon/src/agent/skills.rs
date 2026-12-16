@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +24,7 @@ fn roots(home: &Path) -> [PathBuf; 3] {
 }
 
 /// Claude discovers user skills only under its own configuration directory.
-/// A symlink follows the shared switch even when another bot toggles it.
+/// A symlink follows the shared switch even when another preset toggles it.
 pub async fn prepare_claude(launch: &super::Launch) {
     let dir = super::claude::config_dir(launch).join("skills");
     let _guard = CHANGING.lock().await;
@@ -83,8 +83,8 @@ pub async fn include(extensions: &mut Vec<Extension>) {
     let Some(home) = dirs::home_dir() else { return };
     let mut shared = skills_in(&home.join(".agents/skills"), "shared", true).await;
     shared.extend(skills_in(&home.join(".agents/skills-disabled"), "shared", false).await);
-    let mut paths = HashSet::new();
-    for skill in &mut shared {
+    let mut paths = HashMap::new();
+    for (index, skill) in shared.iter_mut().enumerate() {
         let file = Path::new(&skill.path);
         let Some(folder) = file
             .parent()
@@ -96,29 +96,36 @@ pub async fn include(extensions: &mut Vec<Extension>) {
         if folder.starts_with('.') {
             continue;
         }
-        paths.insert(file.to_owned());
+        paths.insert(file.to_owned(), index);
         if let Ok(real) = tokio::fs::canonicalize(file).await {
-            paths.insert(real);
+            paths.insert(real, index);
         }
         skill.id = format!("shared:{folder}");
         skill.switchable = true;
     }
-    let mut index = 0;
-    while index < extensions.len() {
-        let skill = &extensions[index];
-        let file = Path::new(&skill.path);
+    let mut distinct = Vec::with_capacity(extensions.len() + shared.len());
+    for skill in extensions.drain(..) {
         if skill.kind == ExtensionKind::Skill
             && matches!(skill.source.as_str(), "user" | "admin" | "shared")
-            && (paths.contains(file)
-                || tokio::fs::canonicalize(file)
-                    .await
-                    .is_ok_and(|real| paths.contains(&real)))
         {
-            extensions.remove(index);
-        } else {
-            index += 1;
+            let file = Path::new(&skill.path);
+            let index = match paths.get(file) {
+                Some(index) => Some(*index),
+                None => tokio::fs::canonicalize(file)
+                    .await
+                    .ok()
+                    .and_then(|path| paths.get(&path).copied()),
+            };
+            if let Some(index) = index {
+                if !skill.enabled && shared[index].enabled {
+                    shared[index].disabled_by_cli = Some(skill.id);
+                }
+                continue;
+            }
         }
+        distinct.push(skill);
     }
+    *extensions = distinct;
     extensions.extend(shared);
 }
 

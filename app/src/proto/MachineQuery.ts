@@ -2,6 +2,7 @@
 import type { Cli } from "./Cli";
 import type { HistoryLink } from "./HistoryLink";
 import type { ProfileAction } from "./ProfileAction";
+import type { ThreadRevision } from "./ThreadRevision";
 import type { Transfer } from "./Transfer";
 
 /**
@@ -9,8 +10,16 @@ import type { Transfer } from "./Transfer";
  * may begin with `~`, the home directory, which is also what a relative
  * path is taken from.
  */
-export type MachineQuery = { "kind": "titles", ids: Array<string>, } | { "kind": "archive", action: Transfer, } | { "kind": "ensure_directory", path: string, } | { "kind": "profiles", change: ProfileAction, } | { "kind": "harness_config", cli: Cli, revision: string | null, text: string | null, } | { "kind": "project_history", action: Transfer,
+export type MachineQuery = { "kind": "notes" } | { "kind": "usage", boundaries: number[], } | { "kind": "titles", ids: Array<string>, } | { "kind": "previews", threads: Array<ThreadRevision>, } | { "kind": "archive",
 /**
- * Sent with prepare and finish only.
+ * Digest of the original portable index, including its source machine.
  */
-sessions: Array<HistoryLink>, } | { "kind": "project_transfer", action: Transfer, } | { "kind": "harness", cli: Cli, check: boolean, install: boolean, automatic: boolean | null, } | { "kind": "update_server", version: string, } | { "kind": "list_dir", path: string, } | { "kind": "search", text: string, } | { "kind": "cli_sessions", bot_id: string, cwd: string, text: string, } | { "kind": "excerpt", session_id: string, };
+index: string, action: Transfer, } | { "kind": "ensure_directory", path: string, } | { "kind": "profiles", change: ProfileAction, } | { "kind": "harness_config", cli: Cli, revision: string | null, text: string | null, } | { "kind": "project_transfer",
+/**
+ * Identity at the opposite end, fixed for the transfer and receipt.
+ */
+peer: string, index: string, action: Transfer,
+/**
+ * The selected mapping at preparation, installation and verification.
+ */
+sessions: Array<HistoryLink>, } | { "kind": "harness", cli: Cli, check: boolean, install: boolean, automatic: boolean | null, } | { "kind": "update_server", version: string, } | { "kind": "list_dir", path: string, } | { "kind": "search", text: string, } | { "kind": "cli_sessions", preset_id: string, cwd: string, text: string, } | { "kind": "excerpt", session_id: string, needs_input: boolean, };

@@ -1,3 +1,5 @@
+.row-group { height: calc(var(--count) * var(--row-height)); }
+
 /* Edited files, as a list to open from */
 .changes,
 .rows,
@@ -38,59 +40,37 @@
   font: 500 12.5px var(--mono);
 }
 
-/* One stroke weight at every file icon size. */
+/* A file mark follows the size of its slot. */
 .file-icon {
   display: inline-grid;
   place-items: center;
   width: 16px;
   height: 16px;
-  color: var(--tone, var(--muted));
+  color: #50566d;
+  --thread-color: #a17455;
   flex: none;
   user-select: none;
 }
-.file-icon path {
-  vector-effect: non-scaling-stroke;
-}
-.file-icon > svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5px;
-  stroke-linecap: square;
-}
-.file-icon.folder {
-  color: #805b24;
-}
-.file-icon.folder > svg {
-  fill: var(--yellow);
-}
-.file-icon[data-tone="blue"] {
-  --tone: oklch(52% 0.15 258);
-}
-.file-icon[data-tone="sky"] {
-  --tone: oklch(58% 0.12 232);
-}
-.file-icon[data-tone="teal"] {
-  --tone: oklch(55% 0.1 192);
-}
-.file-icon[data-tone="green"] {
-  --tone: oklch(55% 0.13 147);
-}
-.file-icon[data-tone="amber"] {
-  --tone: oklch(62% 0.13 80);
-}
-.file-icon[data-tone="orange"] {
-  --tone: oklch(58% 0.15 48);
-}
-.file-icon[data-tone="red"] {
-  --tone: oklch(55% 0.17 27);
-}
-.file-icon[data-tone="pink"] {
-  --tone: oklch(58% 0.16 350);
-}
-.file-icon[data-tone="violet"] {
-  --tone: oklch(52% 0.15 295);
+.file-icon > svg { width: 100%; height: 100%; }
+.file-icon.folder { color: #875529; --thread-color: #ce8434; }
+.file-icon.folder > svg { fill: #ffe8ba; }
+
+/* A dark warp holds the silhouette. A brighter weft crosses it. */
+.file-icon[data-tone="blue"]   { color: #30569f; --thread-color: #4289cd; }
+.file-icon[data-tone="sky"]    { color: #245b93; --thread-color: #219cb0; }
+.file-icon[data-tone="teal"]   { color: #146778; --thread-color: #25a498; }
+.file-icon[data-tone="green"]  { color: #24674f; --thread-color: #3d9c6c; }
+.file-icon[data-tone="amber"]  { color: #7d5424; --thread-color: #d59226; }
+.file-icon[data-tone="orange"] { color: #934126; --thread-color: #dd7138; }
+.file-icon[data-tone="red"]    { color: #97313e; --thread-color: #d75a42; }
+.file-icon[data-tone="pink"]   { color: #923b71; --thread-color: #cf5e80; }
+.file-icon[data-tone="violet"] { color: #584197; --thread-color: #9a70c5; }
+.file-icon[data-mark="python"] { --thread-color: #e4a126; }
+.file-icon[data-mark="image"]  { color: #364e82; }
+.file-icon[data-mark="rust"]   { color: #793b29; }
+.file-icon[data-mark="git"]    { color: #564368; }
+@media (forced-colors: active) {
+  .file-icon[data-tone], .file-icon.folder { color: CanvasText; --thread-color: CanvasText; }
 }
 
 /* A path: the name, then where it is, quieter. */
@@ -207,66 +187,4 @@
 .item.nested .permission > .muted {
   order: -1;
   flex: none;
-}
-
-.machines {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 0;
-  list-style: none;
-}
-.machines > li + li {
-  border-top: var(--line);
-  margin-top: 6px;
-  padding-top: 14px;
-}
-.machines > li {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-/* Where a machine's model requests leave: on a line of its own. */
-.machine-route {
-  flex-basis: 100%;
-  font-size: 13px;
-}
-
-.harness, .harness-actions {
-  display: flex;
-  align-items: center;
-  flex: 1 0 100%;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 13px;
-}
-.harness > .btn { padding: 5px 9px; font-size: 13px; }
-.harness > code { font-size: 12px; color: var(--muted); }
-.harness > .problem { flex-basis: 100%; overflow-wrap: anywhere; }
-.harness {
-  padding-block: 10px;
-  row-gap: 5px;
-  border-top: 1px solid var(--soft);
-}
-.harness-actions {
-  justify-content: space-between;
-  color: var(--muted);
-}
-.harness-all {
-  background: var(--hl-soft);
-  color: var(--ink);
-  padding: 6px 8px;
-}
-.harness-all small { color: var(--muted); font-variant-numeric: tabular-nums; }
-.harness-actions label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.harness-actions input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--ink);
-  margin: 0;
 }

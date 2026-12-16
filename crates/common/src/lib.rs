@@ -50,34 +50,46 @@ pub fn data_dir(chosen: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Where a binary keeps its files when it is not told: `data` beside the
-/// program, so that an installation is one directory and leaves nothing
-/// elsewhere. Three cases keep to `weft` under the user data directory: an
-/// installation from before 0.1.3 that has its files there, a program in a
-/// `bin` directory, which it shares with other programs, and a directory
-/// the program may not write in.
+/// An existing profile fixes the location of the device identity, database
+/// and absolute upload paths, even if the install folder changes permissions.
 fn own_data_dir() -> anyhow::Result<PathBuf> {
-    let shared = dirs::data_dir().map(|dir| dir.join("weft"));
-    let in_use = |dir: &PathBuf| dir.read_dir().is_ok_and(|mut files| files.next().is_some());
-    if let Some(dir) = shared.clone().filter(in_use) {
-        return Ok(dir);
+    let exe = std::env::current_exe().context("cannot locate the executable; pass --data-dir")?;
+    let folder = exe.parent().context("no installation directory")?;
+    let installed = dirs::data_dir().map(|dir| dir.join("weft"));
+    if !folder.ends_with("bin") {
+        let portable = folder.join("data");
+        // A database alone cannot shadow a paired installation. If both
+        // profiles are paired, only the operator can choose between them.
+        let mut paired = None;
+        for dir in installed.iter().chain([&portable]) {
+            if dir.join("identity.enc").try_exists()?
+                || dir.join("identity.pending").try_exists()?
+            {
+                anyhow::ensure!(paired.is_none(),
+                    "both the portable and user profiles have an identity. Select the original with --data-dir");
+                paired = Some(dir);
+            }
+        }
+        if let Some(dir) = paired {
+            return Ok(dir.clone());
+        }
+        for dir in installed.iter().chain([&portable]) {
+            if dir.join("daemon.db").try_exists()? {
+                return Ok(dir.clone());
+            }
+        }
+        if std::fs::create_dir_all(&portable).is_ok() && tempfile::tempfile_in(&portable).is_ok() {
+            return Ok(portable);
+        }
     }
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|program| Some(program.parent()?.to_path_buf()))
-        .filter(|dir| !dir.ends_with("bin"))
-        .map(|dir| dir.join("data"))
-        .filter(|dir| std::fs::create_dir_all(dir).is_ok());
-    beside
-        .or(shared)
-        .context("no directory to keep files in; pass --data-dir")
+    installed.context("no user data directory; pass --data-dir")
 }
 
 /// Opens a SQLite database tuned for one writer and frequent small writes.
 pub fn open_database(path: &Path) -> anyhow::Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
     Ok(conn)
 }
 

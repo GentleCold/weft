@@ -2,7 +2,7 @@
 // of the project the user is in. A message found is gone to; a line found
 // opens its file there.
 
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { clockTime, reasonOf } from "../lib/format";
@@ -10,7 +10,7 @@ import { byId } from "../lib/list";
 import { briefPath } from "../lib/paths";
 import { walk } from "../lib/walk";
 import type { LineHit, MessageHit, Session } from "../proto";
-import { hub, projectOf, targetOfMachine } from "../state/hub";
+import { hub, projectOf, targetOfMachine, sessionOf } from "../state/hub";
 import { ask, query } from "../state/sessions";
 import { seek, select, selected, view } from "../state/ui";
 import { t } from "../strings";
@@ -22,8 +22,12 @@ type Scope = "messages" | "code";
 
 /** What a search found, with what was searched for. */
 type Found =
-  | { scope: "messages"; needle: string; sessions: { session: Session; hits: MessageHit[] }[]; more: boolean }
+  | { scope: "messages"; needle: string; sessions: { session: Session; hits: MessageHit[] }[]; more: boolean; failed: number; offline: number }
   | { scope: "code"; needle: string; files: string[]; lines: { path: string; hits: LineHit[] }[]; more: boolean };
+
+function asScope<S extends Scope>(value: Found, scope: S) {
+  return value.scope === scope ? value as Extract<Found, { scope: S }> : undefined;
+}
 
 /** Shorter than this finds too much to be of use. */
 const SHORTEST = 2;
@@ -35,31 +39,40 @@ const TITLES = 6;
 /** What was searched for last, and where: the search opens with it. */
 const last = { text: "", scope: "messages" as Scope };
 
-/** Asks every machine that is online; what a machine does not answer is left out. */
-async function findMessages(needle: string): Promise<Found> {
-  const asked = hub.machines
-    .filter((machine) => machine.online)
-    .map((machine) => targetOfMachine(machine.id))
-    .filter((target) => !!target)
-    .map((target) => ask(target, { kind: "search", text: needle }, "messages"));
-  const answers = (await Promise.allSettled(asked)).flatMap((answer) =>
-    answer.status === "fulfilled" ? [answer.value] : [],
-  );
-  if (asked.length > 0 && answers.length === 0) throw new Error(t.search.unreachable);
-  const hits = answers.flatMap((answer) => answer.hits).sort((a, b) => b.at - a.at);
-  // By session, the session of the newest message first.
+/** Publish each machine independently. Keep keyboard focus on existing
+ * rows when a slower machine contributes newer hits above them. */
+async function findMessages(needle: string, signal: AbortSignal, show: (value: Found) => void) {
+  const machines = hub.machines.filter((machine) => machine.online);
+  const offline = hub.machines.length - machines.length;
+  const targets = machines.map((machine) => targetOfMachine(machine.id)).filter((target) => !!target);
   const sessions = new Map<string, { session: Session; hits: MessageHit[] }>();
-  for (const hit of hits) {
-    const session = byId(hub.sessions, hit.session_id);
-    if (!session) continue;
-    if (!sessions.has(session.id)) sessions.set(session.id, { session, hits: [] });
-    sessions.get(session.id)!.hits.push(hit);
-  }
-  return { scope: "messages", needle, sessions: [...sessions.values()], more: answers.some((answer) => answer.more) };
+  let answered = 0;
+  let more = false;
+  const publish = (failed = 0) => {
+    const ordered = [...sessions.values()].sort((a, b) => b.hits[0].at - a.hits[0].at);
+    show({ scope: "messages", needle, sessions: ordered, more, failed, offline });
+  };
+  if (!machines.length) return publish();
+  await Promise.allSettled(targets.map(async (target) => {
+    const result = await ask(target, { kind: "search", text: needle }, "messages", signal);
+    if (signal.aborted) return;
+    answered++;
+    more ||= result.more;
+    for (const hit of result.hits.sort((a, b) => b.at - a.at)) {
+      const session = sessionOf(hit.session_id);
+      if (!session || byId(hub.presets, session.preset_id)?.machine_id !== target.machineId) continue;
+      if (!sessions.has(session.id)) sessions.set(session.id, { session, hits: [] });
+      sessions.get(session.id)!.hits.push(hit);
+    }
+    publish();
+  }));
+  if (signal.aborted) return;
+  if (!answered) throw new Error(t.search.unreachable);
+  if (answered < machines.length) publish(machines.length - answered);
 }
 
-async function findLines(sessionId: string, needle: string): Promise<Found> {
-  const answer = await query(sessionId, { kind: "search", text: needle }, "lines");
+async function findLines(sessionId: string, needle: string, signal: AbortSignal): Promise<Found> {
+  const answer = await query(sessionId, { kind: "search", text: needle }, "lines", signal);
   const lines = new Map<string, LineHit[]>();
   for (const hit of answer.lines) lines.set(hit.path, [...(lines.get(hit.path) ?? []), hit]);
   const byPath = [...lines].map(([path, hits]) => ({ path, hits }));
@@ -70,7 +83,7 @@ export function Search(props: { onClose: () => void }): JSX.Element {
   // The session the user was in when the search opened: its directory is
   // what "code" searches.
   const sessionId = untrack(selected);
-  const session = () => byId(hub.sessions, sessionId ?? undefined);
+  const session = () => sessionOf(sessionId);
   const [scope, setScope] = createSignal<Scope>(last.scope);
   const [text, setText] = createSignal(last.text);
   const [found, setFound] = createSignal<Found | null>(null);
@@ -78,14 +91,15 @@ export function Search(props: { onClose: () => void }): JSX.Element {
   const [problem, setProblem] = createSignal("");
   let field!: HTMLInputElement;
   let results!: HTMLDivElement;
-  let latest = 0;
+  let current: AbortController | undefined;
   let timer = 0;
-
-  /** Asks for `needle` in `where`; an answer to an older question is dropped. */
-  const run = (needle: string, where: Scope) => {
-    Object.assign(last, { text: needle, scope: where });
-    const turn = ++latest;
+  const cancel = () => {
     window.clearTimeout(timer);
+    current?.abort();
+  };
+  const run = (needle: string, where: Scope) => {
+    cancel();
+    Object.assign(last, { text: needle, scope: where });
     setProblem("");
     const target = where === "code" ? sessionId : "";
     if (needle.length < SHORTEST || target === null) {
@@ -93,20 +107,23 @@ export function Search(props: { onClose: () => void }): JSX.Element {
       setBusy(false);
       return;
     }
+    const { signal } = current = new AbortController();
     setBusy(true);
-    (where === "code" ? findLines(target, needle) : findMessages(needle))
-      .then((value) => turn === latest && setFound(value))
-      .catch((error) => {
-        if (turn !== latest) return;
-        setFound(null);
-        setProblem(reasonOf(error));
-      })
-      .finally(() => turn === latest && setBusy(false));
+    const show = (value: Found) => { if (!signal.aborted) setFound(value); };
+    const search = where === "code" ? findLines(target, needle, signal).then(show) : findMessages(needle, signal, show);
+    void search.catch((error) => {
+      if (!signal.aborted) setProblem(reasonOf(error));
+    }).finally(() => { if (!signal.aborted) setBusy(false); });
   };
   const typed = (value: string) => {
+    cancel();
     setText(value);
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => run(value.trim(), untrack(scope)), REST);
+    setFound(null);
+    setProblem("");
+    setBusy(value.trim().length >= SHORTEST);
+    if (value.trim().length >= SHORTEST) {
+      timer = window.setTimeout(() => run(value.trim(), untrack(scope)), REST);
+    }
   };
   const turnTo = (next: Scope) => {
     setScope(next);
@@ -118,7 +135,7 @@ export function Search(props: { onClose: () => void }): JSX.Element {
     // What was searched for last is there again, ready to be typed over.
     field.select();
     run(last.text, last.scope);
-    return () => window.clearTimeout(timer);
+    return cancel;
   });
 
   // The sessions whose titles hold it are known here, before any machine
@@ -127,17 +144,33 @@ export function Search(props: { onClose: () => void }): JSX.Element {
     const needle = text().trim().toLowerCase();
     if (scope() !== "messages" || needle.length < SHORTEST) return [];
     const now = found();
-    const listed = now?.scope === "messages" ? now.sessions.map((group) => group.session.id) : [];
+    const listed = new Set(now?.scope === "messages" ? now.sessions.map((group) => group.session.id) : []);
     return hub.sessions
-      .filter((each) => each.title.toLowerCase().includes(needle) && !listed.includes(each.id))
+      .filter((each) => each.title.toLowerCase().includes(needle) && !listed.has(each.id))
       .sort((a, b) => b.updated_at - a.updated_at)
       .slice(0, TITLES);
   });
-  const offline = () => hub.machines.filter((machine) => !machine.online).length;
+  const failed = () => {
+    const result = found();
+    return result?.scope === "messages" ? result.failed : 0;
+  };
+  const offline = () => {
+    const result = found();
+    return result?.scope === "messages" ? result.offline : 0;
+  };
+  // Keep each result's coverage until a new search includes returning machines.
+  const online = () => hub.machines.filter((m) => m.online).map((m) => m.id).sort().join(",");
+  let searched = untrack(online);
+  createEffect(online, (available) => {
+    if (searched === available) return;
+    searched = available;
+    const needle = untrack(text).trim();
+    if (untrack(scope) === "messages" && needle === last.text && needle.length >= SHORTEST) run(needle, "messages");
+  });
   const nothing = () => {
     const now = found();
     if (!now || busy() || now.scope !== scope()) return false;
-    if (now.scope === "messages") return now.sessions.length === 0 && titled().length === 0;
+    if (now.scope === "messages") return !now.failed && !offline() && !now.sessions.length && !titled().length;
     return now.files.length === 0 && now.lines.length === 0;
   };
 
@@ -155,7 +188,9 @@ export function Search(props: { onClose: () => void }): JSX.Element {
 
   return (
     <Dialog title={t.search.title} onClose={props.onClose}>
-      <div class="search" onKeyDown={(event) => walk(event, field, results)}>
+      <div class="search" onKeyDown={(event) => {
+        if (!event.isComposing && event.keyCode !== 229 && field.value === text()) walk(event, field, results);
+      }}>
         <label class="search-field">
           <Icon name="search" />
           <input
@@ -190,7 +225,7 @@ export function Search(props: { onClose: () => void }): JSX.Element {
             )}
           </Show>
         </div>
-        <div class={{ "search-results": true, busy: busy() }} ref={results}>
+        <div class="search-results" aria-busy={busy() ? "true" : "false"} ref={results}>
           <Show when={titled().length > 0}>
             <ul class="rows">
               <For each={titled()}>
@@ -221,29 +256,34 @@ export function Search(props: { onClose: () => void }): JSX.Element {
               <p class="hint">{t.search.looking}</p>
             </Match>
           </Switch>
-          <Show when={found()} keyed>
+          <Show when={failed()}>
+            {(count) => <p class="hint problem" role="status">{t.search.partial(count())}</p>}
+          </Show>
+          <Show when={found()}>
             {(now) => (
               <Switch>
-                <Match when={now.scope === "messages" && now} keyed>
+                <Match when={asScope(now(), "messages")}>
                   {(messages) => (
-                    <For each={messages.sessions}>
+                    <For each={messages().sessions} keyed={(group) => group.session.id}>
                       {(group) => (
                         <section class="found-group">
-                          <button type="button" class="found-head" onClick={() => go(group.session.id)}>
-                            <SessionName session={group.session} needle={messages.needle} />
+                          <button type="button" class="found-head" onClick={() => go(group().session.id)}>
+                            <SessionName session={group().session} needle={messages().needle} />
                           </button>
-                          <For each={group.hits}>
+                          <For each={group().hits}>
                             {(hit) => (
                               <button
                                 type="button"
                                 class="found-row"
                                 onClick={() => go(hit.session_id, hit.item_id)}
                               >
-                                <Show when={hit.user}>
-                                  <span class="chip found-you">{t.search.you}</span>
+                                <Show when={hit.user || hit.source}>
+                                  <span class="chip found-you">
+                                    {hit.source ? t.thread.from + " " + (sessionOf(hit.source)?.title || t.side.untitled) : t.search.you}
+                                  </span>
                                 </Show>
                                 <span class="found-text">
-                                  <Marked text={hit.excerpt} needle={messages.needle} />
+                                  <Marked text={hit.excerpt} needle={messages().needle} />
                                 </span>
                                 <Show when={hit.at}>
                                   <time class="muted">{clockTime(hit.at)}</time>
@@ -256,7 +296,7 @@ export function Search(props: { onClose: () => void }): JSX.Element {
                     </For>
                   )}
                 </Match>
-                <Match when={now.scope === "code" && now} keyed>
+                <Match when={asScope(now(), "code")} keyed>
                   {(code) => (
                     <>
                       <Show when={code.files.length > 0}>
@@ -318,15 +358,15 @@ export function Search(props: { onClose: () => void }): JSX.Element {
 
 /** A session as a search lists it: whose it is, its title, where it lives. */
 function SessionName(props: { session: Session; needle: string }): JSX.Element {
-  const bot = () => byId(hub.bots, props.session.bot_id);
+  const preset = () => byId(hub.presets, props.session.preset_id);
   return (
     <>
-      <Show when={bot()}>{(current) => <Avatar index={current().avatar} size={20} />}</Show>
+      <Avatar index={props.session.avatar} size={24} />
       <strong class="row-name">
         <Marked text={props.session.title || t.side.untitled} needle={props.needle} />
       </strong>
       <span class="muted row-note">
-        {bot()?.name} · {projectOf(props.session)?.name}
+        {preset()?.name} · {projectOf(props.session)?.name}
       </span>
     </>
   );

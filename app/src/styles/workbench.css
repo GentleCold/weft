@@ -4,39 +4,13 @@
 
 .workbench {
   display: grid;
-  grid-template-columns: 332px minmax(0, 1fr) var(--dock, 0px) var(--panel, 0px);
   grid-template-rows: minmax(0, 1fr);
   height: var(--visible-height, 100dvh);
   overflow: clip;
   overscroll-behavior: none;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
-.workbench > .side {
-  grid-area: 1 / 1;
-}
-.workbench > .panes {
-  grid-area: 1 / 2;
-}
-.workbench > .dock {
-  grid-area: 1 / 3;
-}
-/* Without a column of its own the viewer lies over the sessions. */
-.workbench > .dock.over {
-  grid-area: 1 / 2;
-  z-index: 5;
-}
-.workbench > .panel {
-  grid-area: 1 / 4;
-}
-.workbench.below {
-  grid-template-rows: minmax(0, 1fr) var(--lower);
-}
-.workbench.below > :is(.side, .panel) {
-  grid-row: 1 / -1;
-}
-.workbench.below > .dock {
-  grid-area: 2 / 2;
-}
+.workbench > .dock.over { z-index: 5; }
 .panes {
   display: flex;
   min-width: 0;
@@ -74,7 +48,7 @@
   bottom: 0;
   left: -5px;
   width: 11px;
-  background: linear-gradient(to right, transparent 5px, var(--soft) 5px 6px, transparent 6px);
+  background: transparent;
   cursor: var(--drag-cursor, default);
 }
 .pane-line.horizontal::before,
@@ -82,15 +56,16 @@
   inset: -5px 0 auto;
   width: auto;
   height: 11px;
-  background: linear-gradient(transparent 5px, var(--soft) 5px 6px, transparent 6px);
+  background: transparent;
   cursor: var(--drag-cursor, default);
 }
-[data-ctrl] .pane-line { --drag-cursor: col-resize; }
-[data-ctrl] .pane-line.horizontal { --drag-cursor: row-resize; }
+.pane-line { --drag-cursor: var(--cursor-column, col-resize); }
+.pane-line.horizontal { --drag-cursor: var(--cursor-row, row-resize); }
 .pane-line::after {
   inset: calc(50% - 22px) auto auto -2px;
-  width: 4px;
+  width: 3px;
   height: 44px;
+  border-radius: 2px;
   background: var(--muted);
 }
 .pane-line.horizontal::after {
@@ -134,18 +109,218 @@
   white-space: pre-wrap;
   word-break: break-all;
 }
+/* A shared strip gives the active project one set of tools, however many
+   conversations are open. A narrow window carries it under the title. */
+.workspace-bar, .workspace-name, .workspace-tools, .workspace-tools button, .resume-views {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.workspace-bar {
+  container-type: inline-size;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.workspace-name { gap: 7px; padding-left: 4px; }
+.workspace-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
+}
+.workspace-bar .icon { width: 17px; height: 17px; flex: none; }
+.workspace-name .icon { width: 20px; height: 20px; }
+.workspace-tools { flex: none; gap: 3px; }
+.workspace-tools button, .workspace-bar .resume-views {
+  gap: 6px;
+  justify-content: center;
+  height: 34px;
+  padding-inline: 10px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
+  color: #464958;
+}
+.workspace-bar .resume-views { flex: none; color: var(--link); }
+.workspace-tools button.on {
+  color: var(--link);
+  background: var(--paper);
+  font-weight: 600;
+  box-shadow: var(--surface);
+}
+.workspace-bar button:focus-visible { outline-offset: -2px; }
+.pane-layout { flex: none; }
+.pane-layout .switch-trigger { color: var(--muted); gap: 6px; }
+.pane-layout .switch-list { width: min(288px, 100vw - 16px); }
+.pane-layout .arrangements .icon + .icon { margin-left: auto; color: var(--link); }
+.pane-choices button[draggable] { cursor: var(--cursor-grab, grab); }
+.pane-choices button[draggable]:active { cursor: var(--cursor-hold, grabbing); }
+.work-modes { display: flex; gap: 2px; }
+.work-modes button { flex: 1; gap: 6px; justify-content: center; }
+.work-modes button[aria-pressed="true"] { color: var(--indigo); background: #555b9614; font-weight: 600; }
+@media (hover: hover) {
+  .workspace-tools button:not(.on):hover, .rail-panes button:hover, .workspace-bar .resume-views:hover {
+    background: #ffffffbd;
+    color: var(--ink);
+  }
+}
 @media (min-width: 761px) {
-  .workbench.collapsed { grid-template-columns: 0 minmax(0, 1fr) var(--dock, 0px) var(--panel, 0px); }
+  @container (max-width: 650px) {
+    .workspace-tools button { padding-inline: 8px; }
+    .workspace-tools button span, .workspace-bar .resume-views span { display: none; }
+    .workspace-tools { gap: 0; }
+  }
+  @container (max-width: 490px) {
+    .pane-layout .switch-trigger > span { display: none; }
+    .workspace-name { padding-left: 0; gap: 4px; }
+    .workspace-bar > .icon-btn { width: 28px; }
+  }
   .workbench.collapsed > .side { display: none; }
+  .work-rail {
+    display: flex;
+    flex-direction: column;
+    grid-area: 1 / 1 / -1;
+    align-items: center;
+    gap: 5px;
+    padding-bottom: 10px;
+    min-height: 0;
+    background: transparent;
+  }
+  .rail-brand {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    flex: 0 0 48px;
+    background: transparent;
+  }
+  .rail-brand .weave { width: 25px; height: 25px; }
+  .rail-panes {
+    display: grid;
+    width: 100%;
+    gap: 3px;
+    padding-top: 6px;
+    border-top: 1px solid var(--soft);
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .rail-panes button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 38px;
+    border: 0;
+    background: none;
+  }
+  .rail-panes button.current { background: var(--paper); box-shadow: var(--surface); }
+  .rail-panes button { margin-inline: 4px; }
   .panel { position: relative; }
   .panel > .panel-line-grip { position: absolute; inset: 0 auto 0 0; }
-  .workbench { background: var(--tint); }
-  .panes > .chat, .workbench > .dock { background: var(--paper); }
-  .panes.split > .chat {
-    border: 4px solid var(--tint);
-    box-shadow: inset 0 0 0 1px var(--soft);
+  .workbench { --seam: 8px; }
+  .workbench > :is(.panes, .panel, .dock) {
+    margin-bottom: var(--seam);
+    margin-inline-end: var(--seam);
   }
-  .panes.split > .chat.focused { border-top-color: var(--hl); }
-  .workbench.below > .dock { border-top: 4px solid var(--tint); }
+  .panes.split { gap: calc(var(--seam) / 2); }
+  .panes > .chat, .workbench > .dock, .workbench > .panel {
+    min-width: 0;
+    background: var(--paper);
+    border: 1px solid var(--soft);
+    border-radius: var(--card);
+    box-shadow: var(--surface);
+  }
+  .panes.split > .chat.focused {
+    border-color: color-mix(in srgb, var(--thread) 52%, var(--paper));
+    box-shadow: var(--raised);
+  }
+  .panes.split > .chat.focused > .chat-head {
+    background: color-mix(in srgb, var(--thread) 6%, var(--paper));
+    border-bottom-color: color-mix(in srgb, var(--thread) 27%, var(--paper));
+  }
+  .workbench :is(.chat-head, .dock-head, .panel-head) { border-radius: 14px 14px 0 0; }
+  .workbench :is(.panel-body, .file-panes, .thread-stack) { border-radius: 0 0 14px 14px; }
+  .workbench.panel-over > .panel, .workbench > .dock.over { box-shadow: var(--popup); }
+  .panel-curtain { border-radius: var(--card); margin: 0 var(--seam) var(--seam) 0; }
+  .workbench > .side { border-right: 0; }
   .pane-line::after { opacity: .55; }
+  .workbench {
+    background: var(--canvas);
+    grid-template-columns: var(--list) minmax(0, 1fr) var(--dock) var(--panel);
+    grid-template-rows: 48px minmax(0, 1fr);
+  }
+  .workbench > .side { grid-area: 1 / 1 / -1; position: relative; min-width: 0; }
+  .workbench > .workspace-bar { grid-area: 1 / 2 / 2 / -1; z-index: 9; }
+  .workbench > .panes { grid-area: 2 / 2; }
+  .workbench > .dock { grid-area: 2 / 3; }
+  .workbench > .panel { grid-area: 2 / 4 / -1; }
+  .workbench > .dock.over { grid-area: 2 / 2; }
+  .workbench.below { grid-template-rows: 48px minmax(0, 1fr) var(--lower); }
+  .workbench.below > .dock { grid-area: 3 / 2; }
+  .workbench.panel-over > .panel {
+    grid-area: 2 / 2 / -1 / -1;
+    justify-self: end;
+    width: min(370px, 90%);
+    z-index: 8;
+  }
+  .panel-curtain {
+    grid-area: 2 / 2 / -1 / -1;
+    z-index: 7;
+    background: var(--scrim);
+    border: 0;
+  }
+  .side > .list-line { position: absolute; inset: 0 0 0 auto; }
+  .workbench .side-head { height: 48px; gap: 6px; padding-left: 8px; }
+  .workbench .panel-head, .workbench .chat-head, .workbench .dock-head {
+    background: var(--paper);
+    border-bottom: 1px solid var(--soft);
+  }
+  .workbench .dock-head, .workbench .panel-head, .workbench .chat-head { height: 50px; }
+  .workbench:not(.typing):has(> .dock.over:not([hidden])) > .panes { visibility: hidden; }
+}
+.workbench > .dock[hidden] { display: none; }
+@media (max-width: 760px) {
+  .workspace-bar {
+    flex: none;
+    height: 44px;
+    gap: 2px;
+    border-bottom: 1px solid var(--soft);
+    background: var(--paper);
+    padding: 0 5px;
+  }
+  .workspace-tools { flex: 1; gap: 0; margin: 0; padding: 0; border: 0; }
+  .workspace-bar .workspace-tools button {
+    flex: 1 1 0;
+    height: 42px;
+    gap: 4px;
+    font-size: 12px;
+    padding: 0 1px;
+  }
+  .workspace-tools [data-panel="tree"] { margin-left: 6px; }
+  .workspace-tools .marked::after { width: 7px; height: 7px; top: 3px; right: 2px; }
+  .workspace-tools button.on { background: var(--hl-soft); box-shadow: none; }
+  .workspace-bar .workspace-tools button span { display: inline; }
+  .workspace-bar .workspace-tools button:active { background: var(--tint); }
+  .workspace-tools .icon { width: 16px; height: 16px; }
+  [data-keyboard] .workspace-bar { display: none; }
+  .chat-head .resume-views {
+    height: 42px;
+    padding: 0 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: none;
+    border: 0;
+    font: 12px var(--mono);
+    color: var(--link);
+  }
+}
+@media (max-width: 589px) {
+  .workspace-bar .workspace-tools button { flex-direction: column; gap: 1px; font-size: 11.5px; }
+  .workspace-tools .icon { width: 16px; height: 16px; }
+}
+@media (max-width: 350px) {
+  .workspace-bar { padding: 0; }
+  .workspace-bar .workspace-tools button { font-size: 11px; }
 }

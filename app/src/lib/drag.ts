@@ -1,8 +1,8 @@
-/** A mouse selects text by default. Touch still has direct manipulation. */
+/** Handles drag directly. Only panning selectable code requires Space. */
 export function captureDrag(element: HTMLElement, event: PointerEvent, cancel: () => void, space = false): boolean {
-  const held = (e: PointerEvent) => space ? document.documentElement.hasAttribute("data-space") : e.ctrlKey;
+  const held = () => !space || document.documentElement.hasAttribute("data-space");
   const id = event.pointerId;
-  if (event.button !== 0 || (event.pointerType !== "touch" && !held(event))) {
+  if (event.button !== 0 || (event.pointerType !== "touch" && !held())) {
     // A pen may have implicit capture before this handler runs.
     if (element.hasPointerCapture(id)) element.releasePointerCapture(id);
     return false;
@@ -18,13 +18,9 @@ export function captureDrag(element: HTMLElement, event: PointerEvent, cancel: (
     listeners.abort();
     cancel();
   };
-  window.addEventListener("blur", release, options);
-  window.addEventListener("keyup", (key) => { if (space ? key.code === "Space" : !key.ctrlKey) release(); }, options);
-  const check = (move: PointerEvent) => {
-    if (move.pointerId === id && !held(move)) release();
-  };
-  window.addEventListener("pointermove", check, options);
-  window.addEventListener("pointerup", check, options);
+  // Moving focus to the handle blurs its sibling before pointer capture starts.
+  window.addEventListener("blur", release, { signal: listeners.signal });
+  if (space) window.addEventListener("keyup", (key) => { if (key.code === "Space") release(); }, options);
   window.addEventListener("pointercancel", (cancel) => {
     if (cancel.pointerId === id) release();
   }, options);
@@ -44,8 +40,9 @@ export function dragHints(): () => void {
     if (event.type === "keyup") return root.removeAttribute("data-space");
     if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey ||
         (event.target as Element)?.closest?.("input, textarea, button, summary, a, [contenteditable], .term, .scrim")) return;
-    const viewer = document.querySelector(".dock-view:not([hidden]) .dock-scroll:not([data-kind=image])");
-    if (!viewer || !(viewer.contains(event.target as Node) || viewer.matches(":hover"))) return;
+    const readers = document.querySelectorAll(".dock:not([hidden]) .dock-view:not([hidden]) .dock-scroll:not([data-kind=image])");
+    if (![...readers].some((area) => area.getClientRects().length &&
+      (area.contains(event.target as Node) || area.matches(":hover")))) return;
     event.preventDefault();
     root.setAttribute("data-space", "");
   };
@@ -55,9 +52,9 @@ export function dragHints(): () => void {
   };
   window.addEventListener("keydown", update, options);
   window.addEventListener("keyup", update, options);
-  window.addEventListener("blur", reset, options);
+  window.addEventListener("blur", reset, { signal: listeners.signal });
   window.addEventListener("contextmenu", (event) => {
-    if (event.ctrlKey && (event.target as Element)?.closest(".dock-scroll, .project-grip, .pane-line, .zoom")) {
+    if (event.ctrlKey && (event.target as Element)?.closest(".dock-scroll")) {
       event.preventDefault();
     }
   }, options);

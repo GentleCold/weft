@@ -78,9 +78,15 @@ fn codex_switches(config: &Value) -> Option<MemoryMode> {
     }
 }
 
-fn json_settings(path: &Path) -> Option<Value> {
-    let text = read_settings(path).ok()??;
-    serde_json::from_str(&text).ok()
+// Missing layers inherit. An unreadable override can hide a disabling
+// switch, so never infer permission to show notes from a lower layer.
+fn json_settings(path: &Path) -> anyhow::Result<Option<Value>> {
+    let Some(text) = read_settings(path)? else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::from_str(&text)?;
+    anyhow::ensure!(value.is_object(), "expected a JSON object");
+    Ok(Some(value))
 }
 
 fn on_off(enabled: bool) -> MemoryMode {
@@ -118,14 +124,15 @@ fn claude_mode(launch: &Launch) -> Option<MemoryMode> {
         launch.cwd.join(".claude/settings.json"),
         launch.cwd.join(".claude/settings.local.json"),
     ] {
-        let Some(config) = json_settings(&path) else {
+        let Some(config) = json_settings(&path).ok()? else {
             continue;
         };
-        enabled = config["autoMemoryEnabled"].as_bool().or(enabled);
-        env = config["env"][DISABLE]
-            .as_str()
-            .and_then(disable_flag)
-            .or(env);
+        if let Some(value) = config.get("autoMemoryEnabled") {
+            enabled = Some(value.as_bool()?);
+        }
+        if let Some(value) = config["env"].get(DISABLE) {
+            env = Some(disable_flag(value.as_str()?)?);
+        }
     }
     env.or_else(|| enabled.map(on_off))
 }
@@ -133,7 +140,7 @@ fn claude_mode(launch: &Launch) -> Option<MemoryMode> {
 fn agy_mode() -> Option<MemoryMode> {
     let home = dirs::home_dir()?.join(".gemini");
     for path in ["config/config.json", "antigravity-cli/config.json"] {
-        let Some(config) = json_settings(&home.join(path)) else {
+        let Some(config) = json_settings(&home.join(path)).ok()? else {
             continue;
         };
         if let Some(flag) = config["nativeMemoryEnabled"]

@@ -1,5 +1,5 @@
-import { defaultKeymap, history, historyKeymap, indentLess, indentMore, selectAll } from "@codemirror/commands";
-import { deleteMarkupBackward, insertNewlineContinueMarkup, markdownLanguage } from "@codemirror/lang-markdown";
+import { defaultKeymap, history, historyKeymap, invertedEffects, selectAll } from "@codemirror/commands";
+import { deleteMarkupBackward, insertNewlineContinueMarkupCommand, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import { Compartment, EditorState, Prec, type Range, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
@@ -14,7 +14,12 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 
+import { t } from "../strings";
+import { listIndent } from "./listEditing";
+import { fileSvg, fileType } from "./filetypes";
+import { iconSvg } from "./icons";
 import { HEADING, INLINE, isCodeBlock } from "./source";
+import { openExternal, webAddress, webLinks } from "./web";
 import { phone, touch } from "./device";
 
 export interface EditorOptions {
@@ -22,19 +27,24 @@ export interface EditorOptions {
   placeholder: string;
   /** The text changed under the user's hands. */
   onChange: (text: string) => void;
+  onMention?: (part?: string) => void;
   onSubmit: () => void;
+  onFiles?: (files: FileList) => void;
   /** A key before the editor acts on it; true when it was taken. */
   onKey?: (event: KeyboardEvent) => boolean;
-  browse?: (delta: number, boundary: boolean) => boolean;
+  browse?: (delta: number, empty: boolean) => boolean;
   clipboard?: {
-    copy: (data: DataTransfer, text: string) => boolean;
-    paste: (data: DataTransfer) => string | undefined;
+    copy: (data: DataTransfer, text: string, linewise: boolean) => boolean;
+    paste: (data: DataTransfer) => { text: string; linewise: boolean } | undefined;
+    removed: (before: string, after: string) => ((text: string) => void) | undefined;
   };
 }
 
 export interface Editor {
+  readonly input: HTMLElement;
   text(): string;
-  insert(text: string): void;
+  insert(text: string, at?: "end"): void;
+  complete(part: string, value: string): void;
   setFiles(files: InlineFile[]): void;
   /** Replaces the text, as when another device typed; the caret goes to
    *  the end. Not reported to `onChange`. */
@@ -79,17 +89,39 @@ function measurer(view: EditorView): (text: string) => number {
   };
 }
 
+/** Only the link at the caret gets an action. Normal taps inside its text
+ * place the caret, and copying a selection preserves the original URL. */
+class OpenLink extends WidgetType {
+  constructor(readonly href: string) { super(); }
+  eq(other: OpenLink) { return this.href === other.href; }
+  toDOM(): HTMLElement {
+    const button = document.createElement("button");
+    button.className = "draft-link";
+    button.type = "button";
+    button.title = this.href;
+    button.setAttribute("aria-label", t.common.openLink);
+    button.innerHTML = iconSvg("external");
+    button.onpointerdown = (event) => event.preventDefault();
+    button.onclick = () => openExternal(this.href);
+    return button;
+  }
+}
+
 function decorate(view: EditorView, widthOf: (text: string) => number): DecorationSet {
   const { doc } = view.state;
   const found: Range<Decoration>[] = [];
+  const { from: first, to: last } = view.viewport;
+  const links = new Map<number, string>();
   const eachLine = (from: number, to: number, add: (start: number, first: boolean, last: boolean) => void) => {
-    for (let at = from; at <= to; ) {
+    for (let at = Math.max(first, from); at <= Math.min(last, to); ) {
       const here = doc.lineAt(at);
       add(here.from, here.from <= from, here.to >= to);
       at = here.to + 1;
     }
   };
   syntaxTree(view.state).iterate({
+    from: first,
+    to: last,
     enter(node) {
       const { name, from, to } = node;
       if (name === "HeaderMark" && node.node.parent?.name.startsWith("ATXHeading")) {
@@ -98,6 +130,12 @@ function decorate(view: EditorView, widthOf: (text: string) => number): Decorati
           found.push(Decoration.replace({}).range(from, end));
           return;
         }
+      }
+      if (name === "URL") {
+        const raw = doc.sliceString(from, to);
+        const enclosed = raw.startsWith("<") && raw.endsWith(">");
+        const url = enclosed ? raw.slice(1, -1) : raw;
+        if (webAddress(url)) links.set(from + Number(enclosed), url);
       }
       const inline = INLINE[name];
       if (inline && to > from) found.push(mark(inline).range(from, to));
@@ -121,6 +159,25 @@ function decorate(view: EditorView, widthOf: (text: string) => number): Decorati
       }
     },
   });
+  for (const { from, to } of view.visibleRanges) {
+    const start = doc.lineAt(from).from;
+    for (const link of webLinks(doc.sliceString(start, doc.lineAt(to).to))) {
+      if (start + link.from < from && from !== start) continue;
+      // Markdown knows the exact end of a link, even inside emphasis.
+      // Fall back to plain URLs in code and as-yet unparsed input.
+      const begin = start + link.from;
+      if (!links.has(begin)) links.set(begin, link.href);
+    }
+  }
+  for (const [begin, href] of links) {
+    const end = begin + href.length;
+    const attrs = { "data-url": href, title: t.common.followLink };
+    found.push(Decoration.mark({ class: "cm-web", attributes: attrs }).range(begin, end));
+    const cursor = view.state.selection.main;
+    if (cursor.empty && cursor.head >= begin && cursor.head <= end) {
+      found.push(Decoration.widget({ widget: new OpenLink(href), side: 1 }).range(end));
+    }
+  }
   return Decoration.set(found, true);
 }
 
@@ -142,7 +199,11 @@ const preview = ViewPlugin.fromClass(
 );
 
 export interface InlineFile {
+  archived?: boolean;
   marker: string;
+  at?: number;
+  key?: number;
+  path?: string;
   name: string;
   image: string | null;
   status: string;
@@ -155,14 +216,19 @@ class FileWidget extends WidgetType {
   constructor(readonly file: InlineFile, readonly selected: boolean) { super(); }
   eq(other: FileWidget): boolean {
     return this.selected === other.selected && this.file.marker === other.file.marker &&
-      this.file.status === other.file.status && this.file.image === other.file.image;
+      this.file.status === other.file.status && this.file.image === other.file.image &&
+      this.file.key === other.file.key && this.file.path === other.file.path &&
+      this.file.archived === other.file.archived && this.file.failed === other.file.failed && this.file.name === other.file.name;
   }
   toDOM(view: EditorView): HTMLElement {
     const root = document.createElement("span");
     root.className = `inline-upload${this.file.failed ? " failed" : ""}`;
     root.classList.toggle("selected", this.selected);
+    root.classList.toggle("archived", !!this.file.archived);
+    root.classList.toggle("inline-reference", this.file.marker.startsWith("@{"));
     const open = document.createElement("button");
     open.type = "button";
+    open.tabIndex = -1;
     open.title = this.file.status || this.file.name;
     open.onclick = this.file.open;
     if (this.file.image) {
@@ -171,10 +237,14 @@ class FileWidget extends WidgetType {
       image.alt = this.file.name;
       image.draggable = false;
       open.append(image);
-    } else open.textContent = this.file.name;
+    } else {
+      if (!this.file.marker.startsWith("@{")) open.innerHTML = fileSvg(fileType(this.file.name));
+      open.append(this.file.name);
+    }
     if (this.file.status) open.append(` · ${this.file.status}`);
     const remove = document.createElement("button");
     remove.type = "button";
+    remove.tabIndex = -1;
     remove.setAttribute("aria-label", this.file.remove);
     remove.textContent = "×";
     remove.onclick = () => {
@@ -187,6 +257,7 @@ class FileWidget extends WidgetType {
   }
 }
 
+const restoreFiles = StateEffect.define<(text: string) => void>();
 const filesChanged = StateEffect.define<InlineFile[]>();
 const inlineFiles = StateField.define<{ files: InlineFile[]; ranges: DecorationSet }>({
   create: () => ({ files: [], ranges: Decoration.none }),
@@ -200,7 +271,9 @@ const inlineFiles = StateField.define<{ files: InlineFile[]; ranges: DecorationS
       const text = transaction.newDoc.toString();
       for (const file of files) {
         if (!file.marker) continue;
-        for (let at = text.indexOf(file.marker); at !== -1; at = text.indexOf(file.marker, at + file.marker.length)) {
+        for (let at = file.at ?? text.indexOf(file.marker); at !== -1;
+          at = file.at === undefined ? text.indexOf(file.marker, at + file.marker.length) : -1) {
+          if (!text.startsWith(file.marker, at)) break;
           const end = at + file.marker.length;
           const selected = transaction.newSelection.ranges.some((range) => range.from <= at && range.to >= end);
           ranges.push(Decoration.replace({ widget: new FileWidget(file, selected) }).range(at, end));
@@ -215,21 +288,20 @@ const inlineFiles = StateField.define<{ files: InlineFile[]; ranges: DecorationS
   ],
 });
 
-function listIndent(view: EditorView, out: boolean): boolean {
-  const { doc, selection } = view.state;
-  const first = doc.lineAt(selection.main.from);
-  if (!/^\s*(?:[-+*]|\d+[.)])\s/.test(first.text)) return false;
-  return out ? indentLess(view) : indentMore(view);
-}
-
 export function createEditor(parent: HTMLElement, options: EditorOptions): Editor {
   const hint = new Compartment();
   const copy = (event: ClipboardEvent, editor: EditorView) => {
-    const { from, to } = editor.state.selection.main;
-    if (!event.clipboardData || from === to ||
-        !options.clipboard?.copy(event.clipboardData, editor.state.sliceDoc(from, to))) return false;
+    if (!event.clipboardData || !options.clipboard) return false;
+    const { state } = editor;
+    const selection = state.selection.main;
+    const line = selection.empty ? state.doc.lineAt(selection.from) : undefined;
+    const text = line ? line.text : state.sliceDoc(selection.from, selection.to);
+    if (!options.clipboard.copy(event.clipboardData, text, !!line)) return false;
     event.preventDefault();
-    if (event.type === "cut") editor.dispatch(editor.state.replaceSelection(""), { userEvent: "delete.cut" });
+    if (event.type === "cut") {
+      const range = line ? { from: line.from, to: Math.min(state.doc.length, line.to + 1) } : selection;
+      editor.dispatch({ changes: { from: range.from, to: range.to }, scrollIntoView: true, userEvent: "delete.cut" });
+    }
     return true;
   };
   // Set while the text is replaced from outside.
@@ -243,11 +315,47 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
           EditorView.domEventHandlers({
             copy,
             cut: copy,
-            paste(event, editor) {
-              const text = event.clipboardData && options.clipboard?.paste(event.clipboardData);
-              if (!text) return false;
+            pointerdown(event) {
+              if (!(event.ctrlKey || event.metaKey) || event.button || event.shiftKey || event.altKey) return false;
+              const href = (event.target as Element).closest<HTMLElement>(".cm-web")?.dataset.url;
+              if (!href) return false;
+              // Ctrl-click is a context gesture on macOS. Handle it before
+              // the OS menu and before CodeMirror starts a second selection.
               event.preventDefault();
-              editor.dispatch(editor.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" });
+              openExternal(href);
+              return true;
+            },
+            contextmenu(event) {
+              if (!event.ctrlKey || !(event.target as Element).closest(".cm-web")) return false;
+              event.preventDefault();
+              return true;
+            },
+            paste(event, editor) {
+              const data = event.clipboardData;
+              if (!data) return false;
+              // Intercept native file paste before CodeMirror replaces a
+              // selection with an empty string or the image's source URI.
+              if (options.onFiles && data.files.length) {
+                const text = data.getData("text/plain").trim();
+                const names = text.split(/\r?\n/);
+                const paths = names.length === data.files.length && names.every((line, i) =>
+                  line.trim().replace(/^"|"$/g, "").split(/[\\/]/).pop() === data.files[i].name);
+                if (!text || paths || text === data.getData("text/uri-list").trim()) {
+                  event.preventDefault();
+                  options.onFiles(data.files);
+                  return true;
+                }
+              }
+              const part = options.clipboard?.paste(data);
+              if (!part) return false;
+              event.preventDefault();
+              const { state } = editor;
+              const { from, empty } = state.selection.main;
+              const paste = part.linewise && empty
+                ? { changes: { from: state.doc.lineAt(from).from, insert: part.text + "\n" },
+                    selection: { anchor: from + part.text.length + 1 } }
+                : state.replaceSelection(part.text);
+              editor.dispatch(paste, { scrollIntoView: true, userEvent: "input.paste" });
               return true;
             },
             keydown(event, editor) {
@@ -258,11 +366,10 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
               }
               if (options.onKey?.(event)) return true;
               if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
-              const { head, empty } = editor.state.selection.main;
+              const { empty } = editor.state.selection.main;
               if (!empty || !options.browse || parent.dataset.vim === "normal") return false;
-              if (event.key === "ArrowUp") return options.browse(1, editor.state.doc.lineAt(head).number === 1);
-              if (event.key === "ArrowDown") {
-                return options.browse(-1, editor.state.doc.lineAt(head).number === editor.state.doc.lines);
+              if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                return options.browse(event.key === "ArrowUp" ? 1 : -1, editor.state.doc.length === 0);
               }
               return false;
             },
@@ -274,22 +381,42 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
           { key: "Tab", run: (editor) => listIndent(editor, false), shift: (editor) => listIndent(editor, true) },
           {
             key: "Enter",
-            run: insertNewlineContinueMarkup,
+            run: insertNewlineContinueMarkupCommand({ nonTightLists: false }),
           },
           { key: "Backspace", run: deleteMarkupBackward },
           ...historyKeymap,
           ...defaultKeymap,
         ]),
         history(),
+        invertedEffects.of((transaction) => {
+          if (!options.clipboard || !transaction.docChanged) return [];
+          let removed = false;
+          transaction.changes.iterChangedRanges((from, to) => { if (to > from) removed = true; });
+          if (!removed) return [];
+          const restore = options.clipboard.removed(transaction.startState.doc.toString(), transaction.newDoc.toString());
+          return restore ? [restoreFiles.of(restore)] : [];
+        }),
         drawSelection({ drawRangeCursor: false }),
         inlineFiles,
         markdownLanguage,
         preview,
         EditorView.lineWrapping,
-        EditorView.contentAttributes.of({ autocapitalize: "sentences", spellcheck: "false" }),
+        EditorView.contentAttributes.of({
+          autocapitalize: "sentences", spellcheck: "false", "aria-label": t.chat.composer, "aria-autocomplete": "list",
+        }),
         hint.of(placeholder(options.placeholder)),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged && !quiet) options.onChange(update.state.doc.toString());
+          if (options.onMention && (update.selectionSet || update.docChanged)) {
+            const { from, empty } = update.state.selection.main;
+            const before = empty && !quiet && update.state.sliceDoc(Math.max(0, from - 96), from);
+            options.onMention(before ? /(?:^|[^a-zA-Z0-9_./@-])@([^@\s{}]{0,80})$/.exec(before)?.[1] : undefined);
+          }
+          if (!update.docChanged || quiet) return;
+          const text = update.state.doc.toString();
+          for (const { effects } of update.transactions) {
+            for (const effect of effects) if (effect.is(restoreFiles)) effect.value(text);
+          }
+          options.onChange(text);
         }),
       ],
     }),
@@ -305,9 +432,23 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
   });
   if (resize) resize.observe(view.scrollDOM);
   return {
+    input: view.contentDOM,
     text: () => view.state.doc.toString(),
-    insert(text) {
-      view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" });
+    insert(text, at) {
+      const end = view.state.doc.length;
+      const insert = at && end ? "\n\n" + text : text;
+      const edit = at === "end"
+        ? { changes: { from: end, insert }, selection: { anchor: end + insert.length } }
+        : view.state.replaceSelection(insert);
+      view.dispatch(edit, { scrollIntoView: true, userEvent: "input.paste" });
+      view.focus();
+    },
+    complete(part, value) {
+      const { from, empty } = view.state.selection.main;
+      const start = from - part.length;
+      if (!empty || start < 0 || view.state.sliceDoc(start, from) !== part) return;
+      view.dispatch({ changes: { from: start, to: from, insert: value },
+        selection: { anchor: start + value.length }, scrollIntoView: true, userEvent: "input.complete" });
       view.focus();
     },
     setFiles(files) {
@@ -315,13 +456,17 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
     },
     setText(text) {
       if (text === view.state.doc.toString()) return;
+      const insert = view.state.toText(text);
       quiet = true;
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: text },
-        selection: { anchor: text.length },
-        annotations: Transaction.addToHistory.of(false),
-      });
-      quiet = false;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert },
+          selection: { anchor: insert.length },
+          annotations: Transaction.addToHistory.of(false),
+        });
+      } finally {
+        quiet = false;
+      }
     },
     setPlaceholder: (text) => view.dispatch({ effects: hint.reconfigure(placeholder(text)) }),
     focus: () => view.focus(),

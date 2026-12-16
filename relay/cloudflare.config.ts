@@ -1,19 +1,16 @@
-import { bindings, defineConfig, exports, triggers } from "cf/config";
+import { bindings, defineConfig, exports } from "cf/config";
 
 const name = process.env.WEFT_WORKER || "weft-hub";
 
 const domain = process.env.WEFT_DOMAIN || "";
 const prefix = process.env.WEFT_PREFIX || "";
-const staged = !!domain && process.env.WEFT_ALONGSIDE === "1";
 
 export default defineConfig({
   worker: {
     name,
     compatibilityDate: "2026-12-01",
     previewUrls: false,
-    workersDev: !domain,
-    domains: domain && !staged ? [domain] : [],
-    triggers: staged ? [triggers.fetch({ pattern: domain + "/" + prefix + "/*" })] : [],
+    workersDev: false,
     entrypoint: "src/cloud.ts",
     env: {
       ROOMS: bindings.durableObject({ worker: name, exportName: "Room" }),

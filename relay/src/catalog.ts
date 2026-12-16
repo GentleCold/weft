@@ -1,11 +1,16 @@
-import type { Bot, ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, Project, Session, SpaceIndex } from "../../app/src/proto";
+import type {
+  Preset, ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, Project, Session, SessionSpec, SpaceIndex,
+  ThreadRevision,
+} from "../../app/src/proto";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
 import { random, type Vault } from "./vault";
+import { References, type Grant, type RouteChanges } from "./references";
 
-type RecordOf = Machine | Project | Bot | Session;
-type Start = Extract<ClientToHub, { type: "create_session" | "fork_session" | "import_session" }>;
+type RecordOf = Machine | Project | Preset | Session;
+type Start = Extract<ClientToHub, { type: "create_session" | "fork_session" | "import_session" | "continue_session" }>;
 export type Hello = Extract<DaemonToHub, { type: "hello" }> & { room: string };
 const now = () => Math.floor(Date.now() / 1000);
+const active = (s: Session) => s.background || s.state === "running" || s.state === "needs_input";
 function check(ok: unknown, reason = "invalid settings"): asserts ok {
   if (!ok) throw new Error(reason);
 }
@@ -23,18 +28,38 @@ function key(value: string) {
 export class Catalog {
   machines = new Map<string, Machine>();
   projects = new Map<string, Project>();
-  bots = new Map<string, Bot>();
+  presets = new Map<string, Preset>();
   sessions = new Map<string, Session>();
+  private archiveRevision = 0;
 
-  constructor(private vault: Vault, private emit: (m: HubToClient) => void) {}
+  // Survives restore and a missed snapshot. Several threads can enter
+  // the archive in the same millisecond, including during an import.
+  private nextArchive() {
+    this.archiveRevision = Math.max(Date.now(), this.archiveRevision + 1);
+    return this.archiveRevision;
+  }
+
+  readonly references: References;
+
+  constructor(private vault: Vault, private emit: (m: HubToClient) => void, notify: (changes: RouteChanges) => void) {
+    this.references = new References(notify);
+  }
+
+  link(issuer: string, request: Extract<ClientToHub, { type: "link_threads" }>) {
+    return this.references.add(this.vault, issuer, request.links, this.machines, (revision, machine) => {
+      const session = this.observed(revision);
+      return !session.archived && !session.needs_access && this.owner(session) === machine;
+    });
+  }
 
   private add(record: RecordOf, announce: boolean) {
-    if ("bot_id" in record) {
+    if ("preset_id" in record) {
+      this.archiveRevision = Math.max(this.archiveRevision, record.archive_revision ?? 0);
       this.sessions.set(record.id, record);
       if (announce) this.emit({ type: "session_changed", session: record });
     } else if ("cli" in record) {
-      this.bots.set(record.id, record);
-      if (announce) this.emit({ type: "bot_changed", bot: record });
+      this.presets.set(record.id, record);
+      if (announce) this.emit({ type: "preset_changed", preset: record });
     } else if ("machine_id" in record) {
       this.projects.set(record.id, record);
       if (announce) this.emit({ type: "project_changed", project: record });
@@ -44,27 +69,120 @@ export class Catalog {
     }
   }
 
+  // Order is a preference, never a source of membership. Keep unlisted
+  // machines at the end and use the latest rows, including live presence.
+  private orderMachines(ids: string[]) {
+    const ordered = new Map<string, Machine>();
+    for (const id of ids) {
+      const machine = this.machines.get(id);
+      if (machine) ordered.set(id, machine);
+    }
+    for (const [id, machine] of this.machines) ordered.set(id, machine);
+    this.machines = ordered;
+  }
+
   async load() {
-    for await (const row of this.vault.entries<RecordOf>()) this.add(row, false);
+    // Upgrade in one transaction. Keep every directory, configuration and
+    // hidden thread, including those hidden through a parent.
+    type Prior = Omit<Session, "archived" | "preset_id"> & { bot_id: string; archived: boolean };
+    const prior: Prior[] = [];
+    const previous = new Set<string>();
+    const changed: RecordOf[] = [];
+    for await (const row of this.vault.entries<RecordOf | Prior | Grant>()) {
+      if ("issuer" in row) { this.references.load(row); continue; }
+      if ("bot_id" in row) { prior.push(row); continue; }
+      if ("online" in row && "trash" in row) {
+        for (const id of Object.keys(row.trash ?? {})) previous.add(id);
+        delete row.trash;
+        changed.push(row);
+      } else if ("cli" in row && row.automatic === undefined) {
+        row.automatic = false;
+        if ("avatar" in row) delete row.avatar;
+        changed.push(row);
+      } else if ("machine_id" in row && "cwd" in row && row.general === undefined) {
+        row.general = false;
+        changed.push(row);
+      }
+      this.add(row, false);
+    }
+    const order = await this.vault.read<string[]>("machine_order");
+    if (order) this.orderMachines(order);
+    for (const [index, { bot_id, ...session }] of prior.entries()) {
+      const preset = this.presets.get(bot_id);
+      check(preset, "missing harness configuration");
+      const hidden = session.archived || [session.id, session.project_id, bot_id].some((id) => previous.has(id));
+      changed.push({ ...session, avatar: index % AVATARS, preset_id: preset.id, model: preset.model, run_id: session.id,
+        archived: hidden ? random() : null, pinned: !hidden && !!session.pinned,
+        ...(hidden ? { archive_revision: this.nextArchive(), state: "idle", background: undefined,
+          question_seq: undefined, notice_seq: undefined, unread: false, notice: undefined } as const : {}) });
+    }
+    if (changed.length) {
+      await this.vault.write(this.records(changed));
+      this.apply(changed, false);
+    }
   }
 
   /** Preserve the index for recovery, never credentials or routes to a removed machine. */
-  async revoke(id: string) {
-    const changes: Machine[] = [];
+  detach(id: string) {
+    const routes: string[] = [];
+    const changes: RecordOf[] = [];
     for (const machine of this.machines.values()) {
-      if (machine.id === id) changes.push({ ...machine, endpoint: undefined, online: false, via: null });
-      else if (machine.via === id) changes.push({ ...machine, via: null });
+      if (machine.id === id && (machine.endpoint || machine.online || machine.via)) {
+        changes.push({ ...machine, endpoint: undefined, online: false, via: null });
+      } else if (machine.via === id) {
+        routes.push(machine.id);
+        changes.push({ ...machine, via: null });
+      }
     }
-    if (changes.length) await this.commit(changes);
+    for (const session of this.sessions.values()) {
+      if (active(session) && this.owner(session) === id) {
+        changes.push({ ...session, state: "error", background: undefined, updated_at: now(), unread: true, notice: random(), notice_seq: undefined, question_seq: undefined });
+      }
+    }
+    const writes = this.records(changes);
+    const retire = this.references.retire(writes, new Set(), new Set(), id);
+    return { routes, writes, apply: () => { retire(); this.apply(changes, true); } };
+  }
+
+  // A socket can close while the durable write is in flight. Never replay
+  // the online flag captured when a settings change began.
+  private apply(rows: RecordOf[], announce: boolean) {
+    for (const row of rows) {
+      if ("online" in row) row.online = !!row.endpoint && !!this.machines.get(row.id)?.online;
+      this.add(row, announce);
+    }
+  }
+
+  private records(rows: RecordOf[]) {
+    const writes = new Map<string, unknown>();
+    for (const row of rows) writes.set(row.id, "online" in row ? { ...row, online: false } : row);
+    return writes;
   }
 
   async commit(rows: RecordOf[], remove: string[] = [], retire?: string) {
-    const writes = new Map<string, unknown>();
-    for (const row of rows) writes.set(row.id, "online" in row ? { ...row, online: false } : row);
+    const writes = this.records(rows);
     for (const id of remove) writes.set(id, undefined);
     if (retire) writes.set(retire, undefined);
+    const threads = new Set(remove);
+    const isolated = new Set<string>();
+    const added: string[] = [];
+    for (const row of rows) {
+      if ("preset_id" in row) {
+        const before = this.sessions.get(row.id);
+        if (before && (before.run_id !== row.run_id || row.archived || row.needs_access ||
+            row.archive_revision !== before.archive_revision)) threads.add(row.id);
+      } else if ("online" in row) {
+        if (row.endpoint?.isolated) isolated.add(row.id);
+        if (!this.machines.has(row.id)) added.push(row.id);
+      }
+    }
+    if (added.length || retire) {
+      writes.set("machine_order", [...this.machines.keys(), ...added].filter((id) => id !== retire));
+    }
+    const revoke = this.references.retire(writes, threads, isolated, retire);
     await this.vault.write(writes);
-    for (const row of rows) this.add(row, !retire);
+    revoke();
+    this.apply(rows, !retire);
     if (retire) {
       this.machines.delete(retire);
       this.emit(this.snapshot());
@@ -72,30 +190,38 @@ export class Catalog {
     for (const id of remove) {
       if (this.sessions.delete(id)) this.emit({ type: "session_deleted", id });
       if (this.projects.delete(id)) this.emit({ type: "project_deleted", id });
-      if (this.bots.delete(id)) this.emit({ type: "bot_deleted", id });
+      if (this.presets.delete(id)) this.emit({ type: "preset_deleted", id });
     }
   }
 
   snapshot(): HubToClient {
-    return { type: "snapshot", machines: [...this.machines.values()], bots: [...this.bots.values()],
-      projects: [...this.projects.values()], sessions: [...this.sessions.values()],
-      push: "", provider: { key_set: false, local_profiles: true, base_url: "" } };
+    return { type: "snapshot", machines: [...this.machines.values()], presets: [...this.presets.values()],
+      projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }
 
-  async register(id: string, public_key: string, hello: Hello) {
+  async register(id: string, public_key: string, hello: Hello, initiallyIsolated = false) {
     const old = this.machines.get(id);
     check(hello.machine_id === id && hello.room === key(hello.room) && Array.isArray(hello.clis));
     check(![...this.machines.values()].some((m) => m.id !== id && m.endpoint?.room === hello.room));
     const clis = [...new Set(hello.clis)].filter((cli) => Object.hasOwn(EFFORTS, cli));
-    const dedicated = old?.endpoint?.dedicated ?? (hello.dedicated === true);
-    check(dedicated === (hello.dedicated === true));
-    await this.commit([{ id, endpoint: { room: hello.room, public_key, dedicated,
-      isolated: dedicated || !!old?.endpoint?.isolated },
+    const defaults: RecordOf[] = [];
+    const general = field(hello.workspace, 8192);
+    check(general);
+    const directories = [...this.projects.values()].filter((p) => p.machine_id === id);
+    if (!directories.some((p) => p.general)) {
+      const existing = directories.find((p) => p.cwd === general);
+      defaults.push(existing ? { ...existing, general: true } :
+        { machine_id: id, id: random(), cwd: general, general: true, name: "General", created_at: now() });
+    }
+    for (const cli of clis) {
+      if ([...this.presets.values()].some((p) => p.machine_id === id && p.cli === cli)) continue;
+      defaults.push({ id: random(), machine_id: id, name: cli, cli, model: null,
+        native_auth: true, automatic: true, created_at: now() });
+    }
+    await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
-      clis, version: field(hello.version, 80), online: false, persistent: hello.persistent === true,
-      fork_at: hello.fork_at === true, project_history: hello.project_history === true,
-      ensure_directory: hello.ensure_directory === true, project_order: old?.project_order ?? [],
-      trash: old?.trash ?? {}, purged: old?.purged ?? [], via: old?.via ?? null }]);
+      clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
+      purged: old?.purged ?? [], via: old?.via ?? null }, ...defaults]);
   }
 
   online(id: string, online: boolean, emit = true) {
@@ -104,42 +230,96 @@ export class Catalog {
   }
 
   owner(s: Session) {
-    return this.bots.get(s.bot_id)?.machine_id;
+    return this.presets.get(s.preset_id)?.machine_id;
   }
 
-  config(machine: Machine): HubToDaemon {
-    const exit = machine.via && this.machines.get(machine.via);
-    const bots = [...this.bots.values()].filter((bot) => bot.machine_id === machine.id);
+  private spec(session: Session): SessionSpec {
+    const { id, preset_id, model, run_id, project_id, needs_access, cwd, effort, worktree } = session;
+    return { id, preset_id, run_id, project_id, title: session.named ? session.title : "", root: this.projects.get(project_id)!.cwd,
+      context_limit: session.context_limit,
+      needs_access, cwd, effort, model, worktree, archived: !!session.archived, archive_revision: session.archive_revision ?? 0 };
+  }
+
+  config(machine: Machine, preparing: string[]): HubToDaemon {
+    const presets = [...this.presets.values()].filter((preset) => preset.machine_id === machine.id);
     const sessions = [...this.sessions.values()].filter((one) => this.owner(one) === machine.id)
-      .map(({ id, bot_id, project_id, needs_access, cwd, model, effort, worktree }) => ({
-        id, bot_id, needs_access, cwd, model, effort: !machine.persistent && effort === "persistent" ? "xhigh" : effort, worktree,
-        recycled: [id, bot_id, project_id].some((key) => !!machine.trash[key]),
-      }));
-    return { type: "config", generation: 1, purged: machine.purged, bots, sessions, provider: null,
-      via: exit ? { machine_id: exit.id, name: exit.name } : null };
+      .map((s) => this.spec(s));
+    const projects = [...this.projects.values()].filter((p) => p.machine_id === machine.id)
+      .map(({ id, name, cwd }) => ({ id, name, cwd }));
+    return { type: "config", preparing, purged: machine.purged, presets, sessions, projects, via: !!machine.via };
   }
 
   async isolate(id: string, isolated: boolean) {
     const machine = this.machines.get(id);
-    check(machine?.endpoint && !machine.endpoint.dedicated && typeof isolated === "boolean");
+    check(machine?.endpoint && typeof isolated === "boolean");
     const changes = [{ ...machine, endpoint: { ...machine.endpoint, isolated }, via: isolated ? null : machine.via }];
     if (isolated) {
       for (const other of this.machines.values()) {
         if (other.via === id && other.endpoint) changes.push({ ...other, endpoint: other.endpoint, via: null });
       }
     }
+    const routes = changes.filter((row) => this.machines.get(row.id)?.via !== row.via).map((row) => row.id);
     await this.commit(changes);
+    return routes;
   }
 
   async status(machine: string, message: Extract<DaemonToHub, { type: "session_status" }>) {
     const session = this.sessions.get(message.id);
-    if (!session || this.owner(session) !== machine) return;
+    if (!session || session.archived || this.owner(session) !== machine) return;
     const state = message.state;
+    const background = message.background === true || undefined;
     check(["idle", "running", "needs_input", "error"].includes(state));
-    if (session.state === state) return;
-    const notify = state !== "running" && (state !== "idle" || session.state === "running" || session.state === "needs_input");
-    await this.commit([{ ...session, state, updated_at: now(), unread: notify || session.unread }]);
-    if (notify) this.emit({ type: "notify", session_id: session.id, title: session.title || "Weft", text: state, pushed: false });
+    const through = message.through;
+    const question = message.question_seq ?? undefined;
+    check(question === undefined || (Number.isSafeInteger(question) && question > 0));
+    const asked = question !== undefined && question !== session.question_seq;
+    const resolved = question === undefined && session.question_seq !== undefined;
+    check(through === null ? state === "idle" : Number.isSafeInteger(through) && through >= 0);
+    // A rewind can remove a completion while leaving the session idle.
+    // An unopened session on a restarted daemon has no cursor to compare.
+    if (state === "idle" && through !== null && session.notice_seq !== undefined && through < session.notice_seq) {
+      await this.commit([{ ...session, state, background, unread: false, notice: undefined, notice_seq: undefined, question_seq: undefined }]);
+      return;
+    }
+    // A background approval resolving does not finish the work. The last
+    // child can finish without changing the parent's idle state.
+    const finished = state === "idle" && !background && through !== null &&
+      (session.state === "running" || session.state === "needs_input" || session.background === true);
+    if (!finished && !asked && !resolved && (session.state === state || (through === null && session.state === "error"))) {
+      // A repeated launch failure can append a new error without going
+      // through running. A reconnect at the same cursor is still a replay.
+      if (state !== "error" || through === null || through <= (session.notice_seq ?? -1)) {
+        if (session.background !== background) await this.commit([{ ...session, background }]);
+        return;
+      }
+      if (session.notice_seq === undefined) {
+        await this.commit([{ ...session, background, notice_seq: through }]);
+        return;
+      }
+    }
+    const notify = asked || state === "error" || finished;
+    await this.commit([{ ...session, state, background, question_seq: question, updated_at: now(),
+      unread: notify || !resolved && session.unread,
+      notice: notify ? random() : resolved ? undefined : session.notice,
+      notice_seq: finished || state === "error" ? through ?? undefined : resolved || asked ? undefined : session.notice_seq }]);
+    if (notify) this.emit({ type: "notify", session_id: session.id, title: session.title || "Weft", state });
+  }
+
+  private observed({ id, run_id, archive_seen }: ThreadRevision) {
+    const session = this.sessions.get(key(id));
+    check(session && session.run_id === key(run_id) && archive_seen === (session.archive_revision ?? 0), "thread changed");
+    return session;
+  }
+
+  archiveTarget(m: Extract<ClientToHub, { type: "archive_session" | "delete_archived" }>) {
+    const session = m.type === "archive_session" ? this.observed(m) : this.sessions.get(key(m.id));
+    const owner = session && this.owner(session);
+    const machine = owner && this.machines.get(owner);
+    check(session && machine);
+    check(!active(session), "stop running sessions");
+    if (m.type === "delete_archived") check(session.archived === key(m.stamp));
+    else check(m.restore === session.archived);
+    return { session, machine };
   }
 
   async update(m: ClientToHub): Promise<string | undefined> {
@@ -150,37 +330,49 @@ export class Catalog {
         const machine_id = old?.machine_id ?? p.machine_id;
         const cwd = old?.cwd ?? field(p.cwd, 8192).trim();
         const machine = this.machines.get(machine_id);
-        check(machine && cwd && (!p.id || old));
-        if (!old && [...this.projects.values()].some((one) => one.machine_id === machine_id &&
-          one.cwd === cwd && !machine.trash[one.id])) return;
+        check(machine?.endpoint && cwd && (!p.id || old));
+        const existing = [...this.projects.values()].filter((one) => one.machine_id === machine_id);
+        if (!old && existing.some((one) => one.cwd === cwd)) return;
         const name = field(p.name).trim() || cwd.split(/[/\\]/).filter(Boolean).at(-1) || cwd;
-        await this.commit([{ id: old?.id ?? random(), name, machine_id, cwd, created_at: old?.created_at ?? now() }]);
-        return;
+        const reset = p.make_general === true ? existing.filter((one) => one.general && one.id !== old?.id)
+          .map((one) => ({ ...one, general: false })) : [];
+        await this.commit([...reset, { id: old?.id ?? random(), name, general: p.make_general === true || !!old?.general,
+          machine_id, cwd, created_at: old?.created_at ?? now() }]);
+        return old ? undefined : machine_id;
       }
-      case "save_bot": {
-        const b = m.bot;
-        const old = b.id ? this.bots.get(b.id) : undefined;
+      case "save_preset": {
+        const b = m.preset;
+        const old = b.id ? this.presets.get(b.id) : undefined;
         const machine_id = old?.machine_id ?? b.machine_id;
         const cli = old?.cli ?? b.cli;
-        if (!old && this.machines.get(machine_id)?.endpoint?.dedicated) {
-          check(![...this.bots.values()].some((bot) => bot.machine_id === machine_id), "dedicated machine");
-        }
+        check(this.machines.get(machine_id)?.endpoint, "machine revoked");
         check(Object.hasOwn(b, "model") && (!b.id || old) && (old || this.machines.get(machine_id)?.clis.includes(cli)));
-        check(!Object.keys(b.env).length && typeof b.native_auth === "boolean" &&
+        check(typeof b.native_auth === "boolean" &&
           (b.native_auth ? !b.provider_id : !!b.provider_id), "choose a local provider or a CLI account");
         const model = b.model ? field(b.model).trim() || null : null;
-        const changed = old && old.model !== model ? [...this.sessions.values()]
-          .filter((session) => session.bot_id === old.id).map((session) => ({ ...session, model })) : [];
-        await this.commit([{ id: old?.id ?? random(), name: field(b.name), machine_id, cli,
+        if (old && old.env_id !== b.env_id) {
+          check(![...this.sessions.values()].some((s) => s.preset_id === old.id),
+            "create a separate configuration for a different environment");
+        }
+        await this.commit([{ id: old?.id ?? random(), automatic: false, name: field(b.name), machine_id, cli,
           model, last_effort: old?.last_effort, native_auth: b.native_auth,
           provider_id: b.provider_id ? key(b.provider_id) : undefined, env_id: b.env_id ? key(b.env_id) : undefined,
-          env: {}, avatar: old?.avatar ?? this.bots.size % AVATARS, created_at: old?.created_at ?? now() }, ...changed]);
+          created_at: old?.created_at ?? now() }]);
         return machine_id;
+      }
+      case "order_machines": {
+        const ids = new Set(this.machines.keys());
+        check(Array.isArray(m.ids) && ids.size === m.ids.length && m.ids.every((id) => ids.delete(id)),
+          "the machine list changed");
+        await this.vault.put("machine_order", m.ids);
+        this.orderMachines(m.ids);
+        this.emit({ type: "machines_ordered", ids: [...this.machines.keys()] });
+        return;
       }
       case "order_projects": {
         const machine = this.machines.get(m.machine_id);
         check(machine && Array.isArray(m.ids));
-        const ids = new Set([...this.projects.values()].filter((p) => p.machine_id === machine.id && !machine.trash[p.id])
+        const ids = new Set([...this.projects.values()].filter((p) => p.machine_id === machine.id)
           .map((p) => p.id));
         check(ids.size === m.ids.length && m.ids.every((id) => ids.delete(id)), "the directory list changed");
         await this.commit([{ ...machine, project_order: m.ids }]);
@@ -202,47 +394,91 @@ export class Catalog {
         await this.commit([{ ...machine, via: m.via }]);
         return machine.id;
       }
-      case "recycle": case "purge": case "restore": return this.trash(m);
-      case "mark_read": case "tune_session": case "rename_session": case "set_session": case "confirm_access": {
-        const session = this.sessions.get(m.id);
-        check(session);
+      case "remove_config": {
+        const id = key(m.id);
+        const project = this.projects.get(id);
+        const owner = project?.machine_id ?? this.presets.get(id)?.machine_id;
+        const machine = owner && this.machines.get(owner);
+        check(machine && !project?.general);
+        check(![...this.sessions.values()].some((s) => s.project_id === id || s.preset_id === id), "in use");
+        await this.commit(project ? [{ ...machine, project_order: machine.project_order.filter((p) => p !== id) }] : [], [id]);
+        return machine.id;
+      }
+      case "archive_session": case "delete_archived": {
+        const { session, machine } = this.archiveTarget(m);
+        if (m.type === "delete_archived") {
+          await this.commit([{ ...machine, purged: [...machine.purged, session.id] }], [session.id]);
+        } else {
+          await this.commit([{ ...session, archived: m.restore ? null : random(), pinned: false,
+            archive_revision: m.restore ? session.archive_revision : this.nextArchive() }]);
+        }
+        return machine.id;
+      }
+      case "set_context_limit": {
+        const session = this.observed(m);
+        check(!session.archived && (session.context_limit ?? null) === m.previous);
+        check(m.limit === null || Number.isInteger(m.limit) && m.limit > 0 && m.limit <= 0xffffffff);
+        await this.commit([{ ...session, context_limit: m.limit ?? undefined }]);
+        return this.owner(session);
+      }
+      case "mark_read": case "tune_session": case "rename_session": case "pin_session": case "confirm_access": {
+        const session = this.observed(m);
+        check(!session.archived || m.type === "mark_read");
         const next = { ...session };
-        if (m.type === "mark_read") next.unread = false;
+        if (m.type === "mark_read") {
+          if (!session.unread || m.notice !== (session.notice ?? null)) return;
+          next.unread = false;
+          delete next.notice;
+          if (session.state !== "error") delete next.notice_seq;
+        }
         if (m.type === "confirm_access") next.needs_access = false;
         if (m.type === "rename_session") { next.title = field(m.title); next.named = true; }
-        if (m.type === "set_session") {
-          if (typeof m.pinned === "boolean") next.pinned = m.pinned;
-          if (typeof m.archived === "boolean") next.archived = m.archived;
-          if (next.archived) next.pinned = false;
+        if (m.type === "pin_session") {
+          check(typeof m.pinned === "boolean");
+          next.pinned = m.pinned;
         }
         if (m.type === "tune_session") {
-          const bot = this.bots.get(next.bot_id)!;
-          check(m.effort && EFFORTS[bot.cli].includes(m.effort));
-          check(m.effort !== "persistent" || this.machines.get(bot.machine_id)?.persistent);
+          const preset = this.presets.get(next.preset_id)!;
+          check(m.effort && EFFORTS[preset.cli].includes(m.effort));
           next.effort = m.effort;
-          await this.commit([{ ...bot, last_effort: m.effort }, next]);
-          return bot.machine_id;
+          await this.commit([{ ...preset, last_effort: m.effort }, next]);
+          return preset.machine_id;
         }
         await this.commit([next]);
-        return m.type === "confirm_access" ? this.owner(session) : undefined;
+        return m.type === "confirm_access" || m.type === "rename_session" ? this.owner(session) : undefined;
       }
       default: throw new Error("unsupported hub command");
     }
   }
 
-  async restore(space: SpaceIndex, replaces?: string, projectOnly = false) {
+  async restore(request: Extract<ClientToHub, { type: "import_project" | "restore_space" }>, commit: boolean) {
+    const { space } = request;
     const machine = this.machines.get(key(space.machine_id));
-    check(machine?.online);
+    check(machine?.online && machine.endpoint);
+    const projectOnly = request.type === "import_project";
+    const threadOnly = space.thread_only === true;
+    check(space.thread_only === undefined || (projectOnly && threadOnly));
+    const replaces = !projectOnly ? request.replaces : undefined;
     if (projectOnly) {
-      check(machine.project_history && !machine.endpoint?.isolated && !replaces && space.projects.length === 1 &&
-        !space.bots.length && !space.order.length && !Object.keys(space.trash).length && space.sessions.length &&
-        space.projects[0].cwd && ![...this.projects.values()].some((p) =>
-          p.machine_id === machine.id && p.cwd === space.projects[0].cwd));
+      const source = this.machines.get(key(request.source));
+      check(request.source !== machine.id);
+      if (!commit) check(source?.online && source.endpoint && !source.endpoint.isolated && !machine.endpoint.isolated);
+      check(space.projects.length === 1 && space.projects[0].cwd &&
+        (commit || !space.presets.length) && !space.order.length);
+      const project = space.projects[0];
+      if (threadOnly) {
+        const existing = this.projects.get(project.id);
+        check(existing?.machine_id === machine.id && existing.cwd === project.cwd &&
+          space.sessions.length === 1 && space.sessions[0].worktree === null &&
+          space.sessions[0].forked_from === null, "destination project changed");
+      } else {
+        check(![...this.projects.values()].some((p) => p.machine_id === machine.id && p.cwd === project.cwd));
+      }
     } else {
-      check(![...this.bots.values(), ...this.projects.values()].some((one) =>
-        one.machine_id === space.machine_id), "choose an empty machine");
+      check(![...this.presets.values()].some((p) => p.machine_id === machine.id && !p.automatic) &&
+        ![...this.projects.values()].some((p) => p.machine_id === machine.id && !p.general) &&
+        ![...this.sessions.values()].some((s) => this.owner(s) === machine.id), "choose an empty machine");
     }
-    check(!machine.endpoint?.dedicated || space.bots.length <= 1, "dedicated machine");
     // Moving a revoked identity must not drop a newer session, or claim
     // records belonging to any other machine. Check the entire set by kind.
     const previous = replaces === undefined ? undefined : this.machines.get(key(replaces));
@@ -250,132 +486,192 @@ export class Catalog {
     if (replaces !== undefined) {
       check(previous && !previous.online && !previous.endpoint);
       for (const p of this.projects.values()) if (p.machine_id === replaces) owned.set(p.id, "project");
-      for (const b of this.bots.values()) if (b.machine_id === replaces) owned.set(b.id, "bot");
+      for (const b of this.presets.values()) if (b.machine_id === replaces) owned.set(b.id, "preset");
       for (const s of this.sessions.values()) if (this.owner(s) === replaces) owned.set(s.id, "session");
     }
     const ids = new Set<string>();
     const id = (value: string, kind: string) => {
       check(!ids.has(value) && !this.machines.has(value));
       if (previous) check(owned.get(value) === kind);
-      else check(!this.bots.has(value) && !this.projects.has(value) && !this.sessions.has(value));
+      else check(!this.presets.has(value) && !this.projects.has(value) && !this.sessions.has(value));
       ids.add(key(value));
       return value;
     };
     const stamp = (value: number) => { check(Number.isSafeInteger(value) && value >= 0); return value; };
     const machine_id = machine.id;
-    const projects = space.projects.map((p) => ({
-      machine_id, id: id(p.id, "project"), name: field(p.name), cwd: field(p.cwd, 8192), created_at: stamp(p.created_at),
+    const projects = threadOnly ? [this.projects.get(space.projects[0].id)!] : space.projects.map((p) => ({
+      machine_id, id: id(p.id, "project"), general: !projectOnly && !!p.general, name: field(p.name), cwd: field(p.cwd, 8192), created_at: stamp(p.created_at),
     }));
+    check(projects.filter((p) => p.general).length <= 1);
     const directories = new Set(projects.map((p) => p.id));
-    const bots = space.bots.map((b): Bot => {
-      check(Object.hasOwn(EFFORTS, b.cli) && typeof b.native_auth === "boolean" && !Object.keys(b.env).length);
+    // A project receipt signs existing destination presets. Verify again
+    // here, after signature verification and just before catalog publication.
+    const bound = new Map<string, Preset>();
+    if (projectOnly) for (const b of space.presets) {
+      const live = this.presets.get(b.id);
+      check(live?.machine_id === machine_id && !bound.has(b.id) &&
+        b.cli === live.cli && b.env_id === live.env_id && b.provider_id === live.provider_id &&
+        b.native_auth === live.native_auth, "destination configuration changed");
+      bound.set(b.id, live);
+    }
+    const presets = projectOnly ? [] : space.presets.map((b): Preset => {
+      check(Object.hasOwn(EFFORTS, b.cli) && typeof b.native_auth === "boolean" &&
+        (b.native_auth ? !b.provider_id : !!b.provider_id), "choose a local provider or a CLI account");
       check(!b.last_effort || EFFORTS[b.cli].includes(b.last_effort));
-      return { machine_id, id: id(b.id, "bot"), name: field(b.name), cli: b.cli, env: {}, native_auth: b.native_auth,
+      return { machine_id, id: id(b.id, "preset"), automatic: !!b.automatic && b.native_auth && !b.env_id, name: field(b.name), cli: b.cli, native_auth: b.native_auth,
         provider_id: b.provider_id ? key(b.provider_id) : undefined, env_id: b.env_id ? key(b.env_id) : undefined,
         last_effort: b.last_effort, model: b.model ? field(b.model) : null,
-        avatar: stamp(b.avatar) % AVATARS, created_at: stamp(b.created_at) };
+        created_at: stamp(b.created_at) };
     });
-    const agents = new Map(bots.map((b) => [b.id, b]));
+    const agents = new Map(presets.map((b) => [b.id, b]));
     const sessions = space.sessions.map((s): Session => {
-      const bot = (projectOnly ? this.bots : agents).get(s.bot_id);
-      if (projectOnly) check(bot?.machine_id === machine_id && !machine.trash[s.bot_id] &&
-        s.cwd === projects[0].cwd && s.worktree === null);
-      check(bot && directories.has(s.project_id) && (s.effort === null || EFFORTS[bot.cli].includes(s.effort)));
-      return { id: id(s.id, "session"), bot_id: bot.id, project_id: s.project_id, cwd: field(s.cwd, 8192),
+      const preset = (projectOnly ? (commit ? bound : this.presets) : agents).get(s.preset_id);
+      if (projectOnly) {
+        check(preset?.machine_id === machine_id);
+        const root = projects[0].cwd.replaceAll("\\", "/");
+        const leaf = commit && s.worktree ? field(s.worktree).replaceAll("/", "-") : "";
+        check(!leaf || (!leaf.startsWith(".") && !/[\\:]/.test(leaf)));
+        check(field(s.cwd, 8192).replaceAll("\\", "/") === (leaf ? root + "/.weft/worktrees/" + leaf : root));
+      }
+      check(preset && directories.has(s.project_id) && (s.effort === null || EFFORTS[preset.cli].includes(s.effort)));
+      return { id: id(s.id, "session"), avatar: stamp(s.avatar) % AVATARS, preset_id: preset.id, project_id: s.project_id, cwd: field(s.cwd, 8192),
+        model: s.model ? field(s.model) : null, run_id: key(s.run_id),
         worktree: s.worktree ? field(s.worktree) : null, forked_from: s.forked_from ? key(s.forked_from) : null,
-        named: !!s.named, title: s.named ? field(s.title) : "", state: "idle", needs_access: true,
-        pinned: !!s.pinned && !s.archived, archived: !!s.archived, unread: !!s.unread,
-        effort: s.effort, model: bot.model, created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
+        named: !!s.named, title: s.named ? field(s.title) : "", state: s.state === "error" ? "error" : "idle", needs_access: true,
+        pinned: !!s.pinned && !s.archived, archived: s.archived ? random() : null,
+        archive_revision: s.archived || s.archive_revision ? this.nextArchive() : undefined,
+        unread: !!s.unread, notice: s.unread ? random() : undefined,
+        effort: s.effort, created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
     });
-    check(space.order.every((key) => directories.has(key)));
-    const trash: Record<string, number> = {};
-    for (const [key, at] of Object.entries(space.trash)) { check(ids.has(key)); trash[key] = stamp(at); }
+    check(new Set(space.order).size === space.order.length && space.order.every((key) => directories.has(key)));
     if (projectOnly) {
       check(!machine.purged.some((id) => ids.has(id)));
+      if (!commit) return;
+      if (threadOnly) return this.commit(sessions);
       return this.commit([{ ...machine, project_order: [...machine.project_order, projects[0].id] }, ...projects, ...sessions]);
     }
-    if (previous) check(owned.size === ids.size);
-    await this.commit([{ ...machine, project_order: space.order, trash, purged: machine.purged.filter((key) => !ids.has(key)) },
-      ...projects, ...bots, ...sessions], [], previous?.id);
-  }
-
-  async empty(entries: Record<string, number>, sessions: string[]) {
-    const changed = "the recycle bin changed";
-    const machines = [...this.machines.values()].filter((one) => Object.keys(one.trash).length);
-    const current = machines.flatMap((m) => Object.entries(m.trash));
-    check(current.length && entries && current.length === Object.keys(entries).length &&
-      current.every(([id, at]) => entries[id] === at), changed);
-    const remove = new Set(Object.keys(entries));
-    const targets = [...this.sessions.values()].filter((s) =>
-      remove.has(s.id) || remove.has(s.bot_id) || remove.has(s.project_id));
-    check(Array.isArray(sessions) && sessions.length === targets.length, changed);
-    const confirmed = new Set(sessions);
-    check(targets.every((s) => confirmed.has(s.id)), changed);
-    check(!targets.some((s) => s.state === "running" || s.state === "needs_input"), "stop running sessions");
-    for (const session of targets) remove.add(session.id);
-    const rows = machines.map((machine) => ({ ...machine, trash: {},
-      project_order: machine.project_order.filter((id) => !remove.has(id)),
-      purged: [...machine.purged, ...targets.filter((s) => this.owner(s) === machine.id).map((s) => s.id)] }));
-    await this.commit(rows, [...remove]);
-  }
-
-  private async trash(m: Extract<ClientToHub, { type: "recycle" | "purge" | "restore" }>) {
-    const id = key(m.id);
-    const session = this.sessions.get(id);
-    const owner = this.bots.get(id)?.machine_id ?? this.projects.get(id)?.machine_id ??
-      (session ? this.owner(session) : undefined);
-    const machine = owner && this.machines.get(owner);
-    check(machine);
-    const trash = { ...machine.trash };
-    const affected = [...this.sessions.values()].filter((one) => [one.id, one.project_id, one.bot_id].includes(id));
-    const remove = new Set<string>();
-    if (m.type === "restore") {
-      check(!session || !trash[session.bot_id] && !trash[session.project_id], "restore the project and bot first");
-      delete trash[id];
-    } else {
-      check(!affected.some((one) => one.state === "running" || one.state === "needs_input"), "stop the session first");
-      if (m.type === "recycle") trash[id] ??= Date.now();
-      else {
-        check(trash[id] && m.deleted_at === trash[id], "the trash changed");
-        remove.add(id);
-        for (const row of affected) remove.add(row.id);
-        for (const gone of remove) delete trash[gone];
+    if (previous) {
+      check(owned.size === ids.size);
+      if (request.index_only) {
+        // A receipt for a surviving installation cannot replace a later
+        // run with an old route, even when all the entity ids match.
+        for (const p of projects) check(this.projects.get(p.id)?.cwd === p.cwd);
+        for (const b of presets) {
+          const old = this.presets.get(b.id);
+          check(old?.cli === b.cli && old.native_auth === b.native_auth && old.env_id === b.env_id &&
+            old.provider_id === b.provider_id);
+        }
+        for (const s of sessions) {
+          const old = this.sessions.get(s.id);
+          check(old?.run_id === s.run_id && old.preset_id === s.preset_id && old.project_id === s.project_id &&
+            old.cwd === s.cwd && old.worktree === s.worktree && old.model === s.model);
+        }
       }
     }
-    const purged = remove.size ? [...machine.purged, ...affected.map((s) => s.id)] : machine.purged;
-    await this.commit([{ ...machine, trash, purged,
-      project_order: machine.project_order.filter((key) => !remove.has(key)) }], [...remove]);
-    return machine.id;
+    if (!commit) return;
+    const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
+      row.machine_id === machine.id).map((row) => row.id);
+    await this.commit([{ ...machine, project_order: space.order, purged: machine.purged.filter((key) => !ids.has(key)) },
+      ...projects, ...presets, ...sessions], defaults, previous?.id);
+  }
+
+  // The daemon has a durable private snapshot and the user's exact approval.
+  // Never accept a preset, model, title, task or an access grant from this path.
+  registerThread(machine: string, registration: Extract<DaemonToHub, { type: "register_thread" }>["registration"]): Session {
+    const id = key(registration.id);
+    const source = this.observed({ id: registration.source, run_id: registration.run_id, archive_seen: registration.archive_seen });
+    const project = this.projects.get(key(registration.project_id));
+    const space = this.machines.get(machine);
+    const fork = registration.fork;
+    check(project && space?.endpoint && this.owner(source) === machine && project.machine_id === machine);
+    check(!source.needs_access && typeof fork === "boolean");
+    check(!source.archived);
+    check(!fork || source.project_id === project.id);
+    check(!this.machines.has(id) && !this.presets.has(id) && !this.projects.has(id) && id !== source.id);
+    const worktree = registration.worktree === null ? null : field(registration.worktree);
+    const cwd = field(registration.cwd, 8192);
+    if (worktree && !(fork && source.worktree === worktree && source.cwd === cwd)) {
+      const leaf = worktree.replaceAll("/", "-");
+      check(leaf && !leaf.startsWith(".") && !/[\\:]/.test(leaf));
+      const suffix = "/.weft/worktrees/" + leaf;
+      const path = cwd.replaceAll("\\", "/");
+      const at = path.lastIndexOf(suffix);
+      check(at > 0 && (path.endsWith(suffix) || path[at + suffix.length] === "/") &&
+        !path.split("/").some((part) => part === ".." || part === "."));
+      const base = (path.slice(0, at) + path.slice(at + suffix.length)).replace(/\/+$/, "");
+      const expected = project.cwd.replaceAll("\\", "/").replace(/\/+$/, "");
+      check(base === expected || (expected.startsWith("~/") && base.endsWith(expected.slice(1))));
+    } else {
+      check(worktree === (fork ? source.worktree : null) && cwd === (fork ? source.cwd : project.cwd));
+    }
+    check(!this.sessions.has(id) && !space.purged.includes(id));
+    return { id, avatar: this.avatar(project.id, id), project_id: project.id, run_id: id, preset_id: source.preset_id, cwd, worktree,
+      model: source.model, effort: source.effort, title: "", named: false, pinned: false, archived: null,
+      forked_from: fork ? source.id : null, needs_access: false, state: "idle", unread: true,
+      created_at: now(), updated_at: now() };
+  }
+
+  // Balance the patterns within each project. A switch of engine or
+  // workspace keeps the original tile. A fork gets a new one.
+  private avatar(project: string, id: string) {
+    const usage = new Uint32Array(AVATARS);
+    const last = new Float64Array(AVATARS);
+    for (const row of this.sessions.values()) {
+      if (row.project_id !== project || row.archived) continue;
+      usage[row.avatar]++;
+      last[row.avatar] = Math.max(last[row.avatar], row.updated_at);
+    }
+    let avatar = parseInt(id.slice(-2), 16) % AVATARS;
+    for (let i = 0; i < AVATARS && usage[avatar]; i++) {
+      if (usage[i] < usage[avatar] || (usage[i] === usage[avatar] && last[i] < last[avatar])) avatar = i;
+    }
+    return avatar;
   }
 
   start(m: Start, request_id: string): { machine: string; session: Session; command: HubToDaemon | null } {
-    const source = m.type === "fork_session" ? this.sessions.get(m.id) : undefined;
+    const source = m.type === "fork_session" ? this.observed(m) : undefined;
     const p = this.projects.get(m.type === "fork_session" ? source?.project_id ?? "" : m.project_id);
-    const b = this.bots.get(m.type === "fork_session" ? source?.bot_id ?? "" : m.bot_id);
-    check(p && b && p.machine_id === b.machine_id, "unknown project or bot");
-    const machine = this.machines.get(p.machine_id)!;
-    check(!machine.trash[b.id] && !machine.trash[p.id] && !(source && machine.trash[source.id]), "in recycle bin");
+    const b = this.presets.get(m.type === "fork_session" ? source?.preset_id ?? "" : m.preset_id);
+    check(p && b && p.machine_id === b.machine_id, "unknown project or preset");
+    const machine = this.machines.get(p.machine_id);
+    check(machine?.endpoint, "machine revoked");
+    check(!source?.archived);
     const target = random();
-    const requested = m.type === "create_session" ? m.worktree : null;
-    const branch = requested ? field(requested).trim() || null : null;
+    const choice = m.type === "create_session" || m.type === "continue_session" ? m : null;
+    const branch = choice?.worktree ? field(choice.worktree).trim() || null : null;
+    const model = choice && choice.model !== undefined ? choice.model && field(choice.model).trim() || null :
+      source ? source.model : b.model;
+    const effort = b.last_effort ?? (b.cli === "codex" ? "xhigh" : b.cli === "claude" ? "high" : null);
+    const checkout = choice?.reuse ? this.observed(choice.reuse) : undefined;
+    check(!checkout || !branch && checkout.project_id === p.id && checkout.worktree &&
+      !checkout.archived && !checkout.needs_access);
+    if (m.type === "continue_session") {
+      const old = this.observed(m);
+      check(!active(old) && !old.needs_access && this.owner(old) === machine.id);
+      check(!old.archived);
+      const session = { ...old, run_id: target, model, project_id: p.id, preset_id: b.id,
+        effort: this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort,
+        cwd: checkout?.cwd ?? p.cwd, worktree: checkout?.worktree ?? branch };
+      return { machine: machine.id, session, command: { type: "prepare_run", request_id, id: old.id,
+        run_id: old.run_id, next: this.spec(session), checkout: !!branch } };
+    }
     const session: Session = {
-      id: target, project_id: p.id, bot_id: b.id, cwd: source?.cwd ?? p.cwd,
-      worktree: source ? source.worktree : branch, forked_from: source?.id ?? null,
+      id: target, avatar: this.avatar(p.id, target), run_id: target, model, project_id: p.id, preset_id: b.id, cwd: source?.cwd ?? checkout?.cwd ?? p.cwd,
+      worktree: source ? source.worktree : checkout?.worktree ?? branch, forked_from: source?.id ?? null,
       named: source?.named ?? false, title: source?.named ? source.title : "",
-      pinned: false, archived: false, needs_access: source?.needs_access ?? false, state: "idle", unread: false,
-      model: b.model, effort: source?.effort ?? b.last_effort ?? (b.cli === "codex" ? "xhigh" : b.cli === "claude" ? "high" : null),
+      pinned: false, archived: null, needs_access: source?.needs_access ?? false, state: "idle", unread: false,
+      effort: source ? source.effort : effort,
       created_at: now(), updated_at: now(),
     };
     const through = m.type === "fork_session" ? m.through : undefined;
     if (through !== undefined) {
       check(Array.isArray(through) && through.length === 2 &&
-        through.every((n) => Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff));
-      check(machine.fork_at, "update daemon");
+        through[0] <= 0xffffffff && through.every((n) => Number.isSafeInteger(n) && n >= 0));
     }
     const command: HubToDaemon | null = source ? { type: "copy_session", request_id, source: source.id, target, through }
       : m.type === "import_session" ? { type: "import_session", request_id, target, cwd: p.cwd,
-          bot_id: b.id, cli_session: field(m.cli_session, 8192), title: session.title }
-      : branch ? { type: "make_worktree", request_id, cwd: p.cwd, branch, automatic: false } : null;
+          preset_id: b.id, cli_session: field(m.cli_session, 8192), title: session.title }
+      : branch ? { type: "make_worktree", request_id, cwd: p.cwd, branch } : null;
     return { machine: machine.id, session, command };
   }
 }

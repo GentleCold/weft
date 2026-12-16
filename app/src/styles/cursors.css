@@ -1,0 +1,29 @@
+/* The hotspot is the tip for the arrow and the index finger, the centre
+   for precision tools. Touch and forced colours keep native cursors. */
+@media (pointer: fine) and (forced-colors: none) {
+  :root {
+    --cursor-arrow: url("../cursors/arrow.svg") 3 2, default;
+    --cursor-link: url("../cursors/link.svg") 9 2, pointer;
+    --cursor-text: url("../cursors/text.svg") 12 12, text;
+    --cursor-grab: url("../cursors/grab.svg") 12 12, grab;
+    --cursor-hold: url("../cursors/hold.svg") 12 12, grabbing;
+    --cursor-move: url("../cursors/move.svg") 12 12, move;
+    --cursor-cross: url("../cursors/cross.svg") 12 12, crosshair;
+    --cursor-zoom: url("../cursors/zoom.svg") 10 10, zoom-in;
+    --cursor-column: url("../cursors/column.svg") 12 12, col-resize;
+    --cursor-row: url("../cursors/row.svg") 12 12, row-resize;
+    --cursor-blocked: url("../cursors/blocked.svg") 12 12, not-allowed;
+    cursor: var(--cursor-arrow);
+  }
+  :where(a[href], a[data-file], summary, [role="button"], input:is([type="checkbox"], [type="radio"])) {
+    cursor: var(--cursor-link);
+  }
+  :where(input:not([type]), input:is([type="text"], [type="search"], [type="url"], [type="password"], [type="number"]),
+    textarea, [contenteditable="true"], .md, .sent-source, .diff-text, .thought-text, .request-source) {
+    cursor: var(--cursor-text);
+  }
+  .composer-text :is(.cm-content, .cm-line, .cm-scroller), .term .xterm { cursor: var(--cursor-text); }
+  .term .xterm.enable-mouse-events { cursor: var(--cursor-arrow); }
+  .term .xterm.column-select.focus { cursor: var(--cursor-cross); }
+  .term .xterm.xterm-cursor-pointer, .term .xterm .xterm-cursor-pointer { cursor: var(--cursor-link); }
+}

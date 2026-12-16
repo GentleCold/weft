@@ -10,6 +10,7 @@ import { Button, Weave } from "./ui";
 
 export function DeviceApproval(): JSX.Element {
   const [now, setNow] = createSignal(0);
+  const [isolate, setIsolate] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal("");
   const pending = () => approvals()?.pending.find((one) => one.expires * 1000 > now());
@@ -28,7 +29,10 @@ export function DeviceApproval(): JSX.Element {
     setBusy(true);
     setProblem("");
     try {
-      const result = await control(pairing.relay, pairing.privateKey, { type: "decide", token: pairing.token, challenge, allow });
+      const result = await control(pairing.relay, pairing.privateKey, {
+        type: "decide", token: pairing.token, challenge, allow,
+        isolated: allow && item.role === "machine" && isolate() === challenge,
+      });
       if (result.type !== "devices") throw new Error();
     } catch {
       if (pending()?.challenge === challenge) setProblem(t.pair.decisionFailed);
@@ -43,6 +47,14 @@ export function DeviceApproval(): JSX.Element {
       <Show when={!item.transfer} fallback={<p>{t.pair.firstHint}</p>}>
         <code class="approval-id">{checkDigits(item.challenge)}</code>
         <p>{t.pair.review}</p>
+        <Show when={item.role === "client"}><p>{t.pair.clientAccess}</p></Show>
+        <Show when={item.role === "machine"}>
+          <label class="trust-first">
+            <input type="checkbox" disabled={busy()} checked={isolate() === item.challenge}
+              onChange={(e) => setIsolate(e.currentTarget.checked ? item.challenge : "")} />
+            <span>{t.settings.isolate}<small>{t.settings.isolateHint}</small></span>
+          </label>
+        </Show>
       </Show>
       <Show when={problem()}><p class="problem">{problem()}</p></Show>
       <div class="form-foot">

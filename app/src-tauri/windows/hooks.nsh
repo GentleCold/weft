@@ -1,10 +1,14 @@
-; The app keeps its data in `data` inside its folder. The uninstaller's
-; "delete the application data" box takes it away with the rest; an update
-; and an uninstall without the box leave it.
+; The daemon may share this installation directory. Only erase WebView
+; storage and Weft client backups when the user selects data removal.
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
-    RMDir /r "$INSTDIR\data"
+    RMDir /r "$INSTDIR\data\EBWebView"
+    Delete "$INSTDIR\data\backups\v3\weft-*.weft"
+    Delete "$INSTDIR\data\backups\v3\.weft-pending-*"
+    RMDir "$INSTDIR\data\backups\v3"
+    RMDir "$INSTDIR\data\backups"
+    RMDir "$INSTDIR\data"
     RMDir "$INSTDIR"
   ${EndIf}
 !macroend

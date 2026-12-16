@@ -5,9 +5,10 @@ import type {
   ClientToHub, CloudReply, CloudRequest, DaemonToHub, HubHandshake, HubToClient, HubToDaemon, Release, Session,
 } from "../../app/src/proto";
 import { PROTOCOL_VERSION } from "../../app/src/proto/constants";
-import { Access, verifyProof } from "./access";
+import { Access, verifyProof, verifySignature } from "./access";
 import { Catalog, type Hello } from "./catalog";
 import { relayRequest, Room } from "./index";
+import type { RouteChanges } from "./references";
 import { checkRelease } from "./release";
 import { digest, random, Vault } from "./vault";
 
@@ -28,12 +29,13 @@ interface Env {
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
-    if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (!local && url.protocol !== "https:") {
       return new Response(null, { status: 403 });
     }
     const prefix = "/" + env.HUB_PREFIX + "/";
     if (!/^[0-9a-f]{32}$/.test(env.HUB_PREFIX) || !url.pathname.startsWith(prefix) ||
-        (env.WEFT_DOMAIN && url.hostname !== env.WEFT_DOMAIN)) return new Response(null, { status: 404 });
+        (env.WEFT_DOMAIN ? url.hostname !== env.WEFT_DOMAIN : !local)) return new Response(null, { status: 404 });
     const pathname = url.pathname.slice(prefix.length - 1);
     const hub = () => env.HUB.getByName("private");
     const route = relayRequest(request, pathname);
@@ -41,30 +43,50 @@ export default {
     if (!/^[0-9a-f]{64}$/.test(env.HUB_KEY) || !/^[0-9a-f]{64}$/.test(env.BOOTSTRAP_HASH) ||
         !/^[0-9]+$/.test(env.BOOTSTRAP_EXPIRES)) return new Response("configure the hub first", { status: 503 });
     if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("WebSocket required", { status: 426,
-        headers: { "X-Weft-Deployment": env.WEFT_DEPLOYMENT ?? "local", "Cache-Control": "no-store" } });
+      const headers = new Headers({ "X-Weft-Deployment": env.WEFT_DEPLOYMENT ?? "local", "Cache-Control": "no-store" });
+      const probe = request.headers.get("X-Weft-Invitation");
+      if (!route && probe && (probe === "check" || /^[0-9a-f]{64}$/.test(probe))) {
+        headers.set("X-Weft-Invitation", await hub().bootstrapStatus(probe));
+      }
+      return new Response("WebSocket required", { status: 426, headers });
     }
     if (!route) return hub().fetch(request);
     const { key, room, verb, name, browser } = route;
-    if (!key || !/^[a-f0-9]{64}$/.test(key) || !await hub().allowsRelay(await digest(key), room, verb, name)) {
-      return new Response("device or route not authorized", { status: 403 });
-    }
+    const status = key && /^[a-f0-9]{64}$/.test(key)
+      ? await hub().relayStatus(await digest(key), room, verb, name) : 403;
+    if (status === 404) return new Response("that node is not listening\n", { status });
+    if (status !== 101) return new Response("device or route not authorized", { status: 403 });
     const headers = new Headers({ Upgrade: "websocket" });
     if (browser) headers.set("Sec-WebSocket-Protocol", "weft");
     return env.ROOMS.getByName(room).fetch("https://internal" + pathname, { headers });
   },
 } satisfies ExportedHandler<Env>;
 
+type Archive = Extract<ClientToHub, { type: "archive_session" }>;
+interface Pause {
+  daemon: WebSocket;
+  client: WebSocket;
+  change: Archive;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface Waiting {
   machine: string;
   session: Session;
+  previous?: string;
   expires: number;
   timer?: ReturnType<typeof setTimeout>;
   reply?: { client: WebSocket; request: string };
 }
 
 function send(socket: WebSocket, message: HubToClient | HubToDaemon | CloudReply | HubHandshake) {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+  if (socket.readyState !== WebSocket.OPEN) return;
+  try {
+    socket.send(JSON.stringify(message));
+  } catch {
+    // One broken peer must not prevent grant withdrawal on the others.
+    socket.close(1011, "delivery failed");
+  }
 }
 
 function reject(socket: WebSocket, reason: string, release: Release | null = null) {
@@ -79,9 +101,12 @@ function connection(socket: WebSocket): string | undefined {
 
 export class CloudHub extends DurableObject<Env> {
   private readonly vault: Vault;
+  private hubId!: string;
   private access!: Access;
   private catalog!: Catalog;
   private waiting = new Map<string, Waiting>();
+  private pauses = new Map<string, Pause>();
+  private registrations = new Map<string, { since: number; count: number }>();
   private serial = Promise.resolve();
   private readonly check: ReturnType<typeof checkRelease>;
   private notices = new Map<string, ReturnType<typeof setTimeout>>();
@@ -91,17 +116,24 @@ export class CloudHub extends DurableObject<Env> {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     const vault = this.vault = new Vault(ctx.storage, env.HUB_KEY);
-    this.check = checkRelease(vault);
+    this.check = checkRelease(vault, env.WEFT_VERSION);
     ctx.blockConcurrencyWhile(async () => {
+      this.hubId = await digest("weft hub identity v1\n" + env.HUB_KEY);
       this.access = await Access.load(vault, env.BOOTSTRAP_HASH, Number(env.BOOTSTRAP_EXPIRES), env.HUB_PREFIX);
-      this.catalog = new Catalog(vault, (msg) => this.broadcast(msg));
+      this.catalog = new Catalog(vault, (msg) => this.broadcast(msg), (ids) => this.threadRoutes(ids));
       await this.catalog.load();
       for (const machine of this.catalog.machines.values()) {
-        if (machine.endpoint && this.access.find(machine.id)?.role !== "machine") await this.catalog.revoke(machine.id);
+        if (!machine.endpoint || this.access.find(machine.id)?.role !== "machine") {
+          const change = this.catalog.detach(machine.id);
+          if (!change.writes.size) continue;
+          await vault.write(change.writes);
+          change.apply();
+        }
       }
       const jobs = await vault.read<[string, Waiting][]>("operations") ?? [];
       for (const [id, job] of jobs) {
-        if (job.expires > Date.now() && !this.catalog.sessions.has(job.session.id) && this.access.find(job.machine)) {
+        const current = this.catalog.sessions.get(job.session.id);
+        if (job.session.run_id && job.expires > Date.now() && current?.run_id === job.previous && this.access.find(job.machine)) {
           this.track(id, job);
         }
       }
@@ -115,10 +147,20 @@ export class CloudHub extends DurableObject<Env> {
     });
   }
 
+  async bootstrapStatus(hash: string) {
+    return this.access.bootstrapStatus(hash);
+  }
+
   async fetch(request: Request): Promise<Response> {
     const sockets = this.sockets();
-    if (sockets.length >= 160 || sockets.filter((one) => !connection(one)).length >= 24) {
-      return new Response("busy", { status: 429 });
+    // Enrollment and management use short-lived signed sockets. Keep
+    // their budget independent of the 64 devices' live connections.
+    const pending = sockets.filter((one) => !connection(one));
+    if (pending.length >= 24) {
+      const oldest = pending.find((one) => one.deserializeAttachment()?.deadline < Date.now() + 12000);
+      if (!oldest) return new Response("busy", { status: 429 });
+      this.clearDeadline(oldest);
+      oldest.close(1001, "retry handshake");
     }
     const [client, socket] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(socket);
@@ -137,19 +179,29 @@ export class CloudHub extends DurableObject<Env> {
 
   // The Worker calls this only on upgrade. No credentials, control calls
   // or database reads in the relay's frame path.
-  allowsRelay(hash: string, room: string, verb: string, name: string): boolean {
+  relayStatus(hash: string, room: string, verb: string, name: string): 101 | 403 | 404 {
     const socket = this.sockets().find((s) => s.deserializeAttachment()?.relay === hash);
     const device = socket && this.access.find(connection(socket));
-    if (!device) return false;
+    if (!device) return 403;
     if (verb === "listen" || verb === "accept") {
       return device.role === "machine" && (verb === "accept" || name === device.id) &&
-        this.catalog.machines.get(device.id)?.endpoint?.room === room;
+        this.catalog.machines.get(device.id)?.endpoint?.room === room ? 101 : 403;
     }
     const target = this.catalog.machines.get(name);
-    if (!target?.online || target.endpoint?.room !== room || !this.machine(name)) return false;
-    if (device.role === "client") return true;
-    const source = this.catalog.machines.get(device.id);
-    return source?.via === name && !source.endpoint?.isolated && !target.endpoint.isolated;
+    if (target?.endpoint?.room !== room || this.access.find(name)?.role !== "machine") return 403;
+    if (verb === "thread") {
+      return device.role === "machine" && this.catalog.machines.get(device.id)?.online && target.online &&
+        !target.endpoint.isolated && this.machine(name) && this.catalog.references.allows(device.id, name) ? 101 : 403;
+    }
+    if (verb !== "connect") return 403;
+    if (device.role === "machine") {
+      const source = this.catalog.machines.get(device.id);
+      if (!source?.endpoint || source.via !== name || name === device.id || target.via ||
+          source.endpoint.isolated || target.endpoint.isolated) return 403;
+    }
+    if (target.online && this.machine(name)) return 101;
+    // Only an authorized machine route can retry while its exit reconnects.
+    return device.role === "machine" ? 404 : 403;
   }
 
   private sockets() {
@@ -164,6 +216,13 @@ export class CloudHub extends DurableObject<Env> {
     return this.sockets().filter((socket) => this.access.find(connection(socket))?.role === "client");
   }
 
+  private connectedClients() {
+    const clients = this.clients();
+    const versions = Object.fromEntries(clients.map((socket) =>
+      [connection(socket)!, socket.deserializeAttachment().version ?? ""]));
+    for (const socket of clients) send(socket, { type: "connected_clients", versions });
+  }
+
   private broadcast(message: HubToClient) {
     if (message.type !== "notify") {
       for (const socket of this.clients()) send(socket, message);
@@ -171,34 +230,88 @@ export class CloudHub extends DurableObject<Env> {
     }
     // Give the reader time to acknowledge the turn before notifying.
     const id = message.session_id;
+    const ticket = this.catalog.sessions.get(id)?.notice;
     clearTimeout(this.notices.get(id) ?? null);
     this.notices.set(id, setTimeout(() => {
       this.notices.delete(id);
       const session = this.catalog.sessions.get(id);
       const machine = session && this.catalog.machines.get(this.catalog.owner(session) ?? "");
-      if (!machine || !session?.unread || session.state !== message.text ||
-        [id, session.project_id, session.bot_id].some((key) => machine.trash[key])) return;
+      if (!machine || !session?.unread || session.notice !== ticket || session.state !== message.state ||
+        session.archived) return;
       const clients = this.clients();
       const active = clients.filter((s) => s.deserializeAttachment()?.until > Date.now());
       for (const socket of active.length ? active : clients) send(socket, message);
     }, 1500));
   }
 
-  private configure(id: string) {
+  private configure(id: string, grantsOnly = false) {
     const machine = this.catalog.machines.get(id);
     const socket = this.machine(id);
     if (!machine?.endpoint || !socket) return;
     const exit = machine.via && this.catalog.machines.get(machine.via);
-    const callers = [...this.catalog.machines.values()].flatMap((one) => one.via === id &&
-      one.endpoint && !one.endpoint.isolated && !machine.endpoint?.isolated && this.access.find(one.id)
-      ? [one.endpoint.public_key] : []);
-    send(socket, { type: "access", isolated: !!machine.endpoint?.isolated, clients: this.access.clients(), callers,
-      exit: exit && this.access.find(exit.id) ? exit.endpoint ?? null : null });
-    send(socket, this.catalog.config(machine));
+    const peers: string[] = [];
+    const callers: string[] = [];
+    if (!machine.endpoint.isolated) {
+      for (const other of this.catalog.machines.values()) {
+        if (other.id === id || !other.endpoint || other.endpoint.isolated || !this.access.find(other.id)) continue;
+        if (other.online) peers.push(other.id);
+        if (other.via === id) callers.push(other.endpoint.public_key);
+      }
+    }
+    send(socket, { type: "access", isolated: machine.endpoint.isolated, peers, clients: this.access.clients(), callers,
+      exit: exit && exit.endpoint && !machine.endpoint.isolated && !exit.endpoint.isolated && this.access.find(exit.id)
+        ? { machine_id: exit.id, endpoint: exit.endpoint } : null });
+    if (!grantsOnly) {
+      const preparing = [...this.waiting.values()].filter((job) => job.previous && job.machine === id)
+        .map((job) => job.session.run_id);
+      send(socket, this.catalog.config(machine, preparing));
+    }
   }
 
-  private refresh() {
-    for (const key of this.catalog.machines.keys()) this.configure(key);
+  private threadRoutes(ids: Set<string> | RouteChanges) {
+    const epochs = new Map(this.sockets().map((s) => [connection(s), s.deserializeAttachment()?.epoch]));
+    for (const id of ids.keys()) {
+      const socket = this.machine(id);
+      const changed = ids instanceof Map ? ids.get(id) : undefined;
+      if (socket) send(socket, this.catalog.references.routes(id, this.catalog.machines, (id) => epochs.get(id), changed));
+    }
+  }
+
+  private async expireLinks() {
+    const deadline = this.catalog.references.deadline();
+    if (Number.isFinite(deadline) && deadline < (await this.ctx.storage.getAlarm() ?? Infinity)) {
+      await this.ctx.storage.setAlarm(deadline);
+    }
+  }
+
+  async alarm() {
+    const sweep = this.serial.then(async () => {
+      await this.catalog.references.sweep(this.vault);
+      await this.expireLinks();
+    });
+    this.serial = sweep.catch(() => {});
+    await sweep;
+  }
+
+  // A presence change updates grants, never the session index.
+  private presence(id: string, online: boolean, reconcile = false) {
+    const machine = this.catalog.machines.get(id);
+    if (!machine?.endpoint) return;
+    if (machine.online !== online) this.catalog.online(id, online);
+    else if (reconcile) this.broadcast({ type: "machine_changed", machine });
+    else return;
+    const related = this.catalog.references.neighbors(id);
+    if (related.size) this.threadRoutes(related.add(id));
+    if (!machine.endpoint.isolated) {
+      for (const other of this.catalog.machines.values()) {
+        if (other.id !== id && other.endpoint && !other.endpoint.isolated) this.configure(other.id, true);
+      }
+    }
+  }
+
+  // Only a machine whose routing flag changed needs a fresh session config.
+  private refreshGrants(routes: string[] = []) {
+    for (const id of this.catalog.machines.keys()) this.configure(id, !routes.includes(id));
   }
 
   private approvals() {
@@ -206,14 +319,21 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async manage(message: CloudRequest, signer: string): Promise<CloudReply> {
+    if (message.type === "verify_domain") return this.access.verifyDomain(message.nonce, signer, this.env.WEFT_DOMAIN);
     if (message.type === "verify") return this.access.verify(message, signer);
+    if (message.type === "confirm_machine") {
+      const device = await this.access.authenticate(message.token, signer, "machine", message.machine_id);
+      return device ? { type: "confirmed" } : { type: "rejected", reason: "check machine approval" };
+    }
     if (!("token" in message)) return { type: "rejected", reason: "expected device" };
     const device = await this.access.authenticate(message.token, signer);
-    if (message.type === "resume_device" && device) {
-      return { type: "registered", id: device.id, role: device.role };
+    // A retry after losing the leave acknowledgement reveals no registry information.
+    if (!device && message.type === "leave") {
+      await this.access.cancelJoining(message.token, signer);
+      return { type: "left" };
     }
     if (device?.role !== "client") return { type: "rejected", reason: "pair a client first" };
-    if (message.type === "decide") return this.access.decide(device.id, message.challenge, message.allow);
+    if (message.type === "decide") return this.access.decide(device.id, message.challenge, message.allow, message.isolated);
     if (message.type === "transfer_trust") return this.access.transfer(device.id, message.id);
     if ((message.type === "revoke" || message.type === "isolate") && !this.access.trusted(device.id)) {
       return { type: "rejected", reason: "Use the trusted device." };
@@ -223,25 +343,35 @@ export class CloudHub extends DurableObject<Env> {
       case "devices": return this.access.list(device.id);
       case "leave": {
         if (this.access.trusted(device.id)) return { type: "rejected", reason: "transfer trust" };
-        await this.access.revoke(device.id, true);
+        const change = this.catalog.detach(device.id);
+        await this.access.revoke(device.id, change.writes, true);
+        change.apply();
         for (const peer of this.sockets()) if (connection(peer) === device.id) reject(peer, "unpaired");
-        this.refresh();
-        return this.access.list(device.id);
+        this.refreshGrants();
+        this.connectedClients();
+        return { type: "left" };
       }
       case "revoke": {
-        if (message.id === device.id || !this.access.find(message.id)) {
+        const target = message.id;
+        if (target === device.id || typeof target !== "string" || !/^[a-f0-9]{32}$/.test(target)) {
           return { type: "rejected", reason: "choose another device" };
         }
-        await this.access.revoke(message.id);
-        for (const peer of this.sockets()) if (connection(peer) === message.id) reject(peer, "access revoked");
-        await this.catalog.revoke(message.id);
-        for (const [id, job] of this.waiting) if (job.machine === message.id) await this.failed(id);
-        this.refresh();
+        if (!this.access.listed(target)) return this.access.list(device.id);
+        // The registry, routes and pending work change in one transaction.
+        // A failed write leaves the original device visible and retryable.
+        const client = this.access.find(target)?.role === "client";
+        const change = this.catalog.detach(target);
+        change.writes.set("operations", this.operations(target));
+        await this.access.revoke(target, change.writes);
+        change.apply();
+        this.refreshGrants(change.routes);
+        for (const peer of this.sockets()) if (connection(peer) === target) reject(peer, "access revoked");
+        if (client) this.connectedClients();
+        for (const [id, job] of this.waiting) if (job.machine === target) this.cancelJob(id);
         return this.access.list(device.id);
       }
       case "isolate": {
-        await this.catalog.isolate(message.id, message.isolated);
-        this.refresh();
+        this.refreshGrants(await this.catalog.isolate(message.id, message.isolated));
         return this.access.list(device.id);
       }
       default: return { type: "rejected", reason: "unknown operation" };
@@ -254,7 +384,7 @@ export class CloudHub extends DurableObject<Env> {
     if (frame.type === "identify" && !state.nonce) {
       const nonce = random(32);
       socket.serializeAttachment({ deadline: state.deadline, nonce });
-      return send(socket, { type: "nonce", nonce, upgrade_key: this.access.upgradeKey });
+      return send(socket, { type: "nonce", nonce });
     }
     // Consume before the first await. A failed attempt closes the socket.
     socket.serializeAttachment(null);
@@ -264,8 +394,9 @@ export class CloudHub extends DurableObject<Env> {
     }
     const signer = frame.signing_key;
     const message: CloudRequest | Hello | Extract<ClientToHub, { type: "hello" }> = JSON.parse(frame.body);
-    if (message.type === "resume_device" && !this.access.initialized) return reject(socket, "pair the trusted device first");
-    if (message.type === "resume_device" && frame.binding) await this.access.bind(message.token, state.nonce, frame);
+    if (message.type !== "hello" && message.protocol !== PROTOCOL_VERSION) {
+      return reject(socket, "check protocol");
+    }
     if (message.type !== "hello") {
       const revision = this.access.revision;
       const reply = message.type === "enroll"
@@ -279,37 +410,112 @@ export class CloudHub extends DurableObject<Env> {
     }
     if (message.protocol !== PROTOCOL_VERSION) {
       if (!await this.access.authenticate(message.token, signer)) return reject(socket, "check device");
-      const cached = await this.vault.read<{ release?: Release }>("release");
-      return reject(socket, "check protocol", cached?.release);
+      // A deployment can leave every client on a different protocol.
+      // Refresh even then, outside the serialized control-message path.
+      this.ctx.waitUntil(this.check().catch(() => null).then((release) => {
+        if (socket.readyState === WebSocket.OPEN) reject(socket, "check protocol", release);
+      }));
+      return;
     }
-    if (frame.binding) await this.access.bind(message.token, state.nonce, frame);
     const before = this.access.revision;
-    const device = await this.access.authenticate(message.token, signer, "machine_id" in message ? "machine" : "client");
+    const device = "machine_id" in message
+      ? await this.access.authenticate(message.token, signer, "machine", message.machine_id)
+      : await this.access.authenticate(message.token, signer, "client");
     if (!device) return reject(socket, "check device and protocol");
     if (device.role === "machine") {
       if (!("machine_id" in message) || device.id !== message.machine_id) return reject(socket, "wrong machine");
-      await this.catalog.register(device.id, device.public_key, message);
+      await this.catalog.register(device.id, device.public_key, message, device.initiallyIsolated);
       if (socket.readyState !== WebSocket.OPEN) {
-        this.catalog.online(device.id, !!this.machine(device.id)?.deserializeAttachment()?.listening);
+        this.presence(device.id, !!this.machine(device.id)?.deserializeAttachment()?.listening);
         return;
       }
       this.machine(device.id)?.close(1000, "replaced");
+      this.presence(device.id, false);
     } else if ("machine_id" in message) return reject(socket, "wrong device");
-    if (socket.readyState !== WebSocket.OPEN) return;
-    socket.serializeAttachment({ signed: true, protocol: PROTOCOL_VERSION, id: device.id, relay: device.relay_hash });
-    send(socket, { type: "welcome", version: this.env.WEFT_VERSION });
-    this.refresh();
+    // Reconnecting a phone must not republish every machine's session index.
+    const joined = this.access.revision !== before;
+    if (joined && device.role === "client") this.refreshGrants();
+    if (socket.readyState !== WebSocket.OPEN) {
+      if (joined) this.approvals();
+      return;
+    }
+    const version = typeof message.version === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(message.version)
+      ? message.version : "";
+    const since = Date.now();
     if (device.role === "client") {
+      const peers = this.sockets().filter((one) => connection(one) === device.id);
+      if (peers.length >= 4) {
+        const visible = (socket: WebSocket) => Number(socket.deserializeAttachment().until > since);
+        peers.sort((a, b) => visible(a) - visible(b) || a.deserializeAttachment().since - b.deserializeAttachment().since);
+        for (const old of peers.slice(0, -3)) {
+          send(old, { type: "suspended" });
+          old.close(1001, "suspended");
+        }
+      }
+    }
+    socket.serializeAttachment({
+      signed: true, protocol: PROTOCOL_VERSION, id: device.id, relay: device.relay_hash, version, since, epoch: random(),
+    });
+    if (device.role === "machine") {
+      send(socket, { type: "welcome", version: this.env.WEFT_VERSION });
+      this.configure(device.id);
+      if (joined) this.approvals();
+    } else {
+      send(socket, { type: "welcome", version: this.env.WEFT_VERSION, hub_id: this.hubId, device_id: device.id });
       send(socket, this.catalog.snapshot());
-      if (this.access.revision !== before) this.approvals();
+      this.connectedClients();
+      if (joined) this.approvals();
       else send(socket, this.access.approvals(device.id));
       this.ctx.waitUntil(this.check().then((release) => {
-        if (release) send(socket, release);
+        if (release) send(socket, { type: "release", ...release });
       }).catch(() => {}));
     }
   }
 
-  private async client(socket: WebSocket, m: ClientToHub) {
+  // A scheduled wake and a client can both beat an idle status report.
+  // The writer confirms it is idle and parks just this thread until the
+  // decision arrives, in order after the committed machine configuration.
+  private pause(client: WebSocket, daemon: WebSocket, m: Archive) {
+    if (this.pauses.size >= 32 || [...this.pauses.values()].some((p) => p.change.id === m.id)) {
+      throw new Error("stop running sessions");
+    }
+    const request_id = random();
+    const timer = setTimeout(() => {
+      this.serial = this.serial.then(() => this.settle(request_id, daemon, false)).catch(() => {});
+    }, 8000);
+    const { id, run_id, archive_seen, restore } = m;
+    const change: Archive = { type: "archive_session", id, run_id, archive_seen, restore, request_id: m.request_id };
+    this.pauses.set(request_id, { daemon, client, change, timer });
+    send(daemon, { type: "prepare_archive", request_id, id });
+  }
+
+  private async settle(request_id: string, daemon: WebSocket, idle: boolean) {
+    const pause = this.pauses.get(request_id);
+    if (!pause || pause.daemon !== daemon) return;
+    this.pauses.delete(request_id);
+    clearTimeout(pause.timer);
+    const { client, change } = pause;
+    try {
+      const requester = this.access.find(connection(client));
+      if (client.readyState !== WebSocket.OPEN || requester?.role !== "client") return;
+      if (idle && daemon.readyState === WebSocket.OPEN) await this.client(client, change, daemon);
+      else send(client, { type: "config_saved", request_id: change.request_id, error: "busy" });
+    } finally {
+      send(daemon, { type: "archive_settled", request_id });
+    }
+  }
+
+  private async client(socket: WebSocket, m: ClientToHub, parked?: WebSocket) {
+    if (m.type === "link_threads") {
+      let error = null;
+      try {
+        await this.catalog.link(connection(socket)!, m);
+        await this.expireLinks();
+      } catch (e) {
+        error = e instanceof Error && e.message === "too many links" ? "limit" : "changed";
+      }
+      return send(socket, { type: "config_saved", request_id: m.request_id, error });
+    }
     if (m.type === "presence") {
       socket.serializeAttachment({ ...socket.deserializeAttachment(), until: m.present ? Date.now() + 50000 : 0 });
       return;
@@ -323,7 +529,7 @@ export class CloudHub extends DurableObject<Env> {
         Array.from({ length: image.getModuleCount() }, (_, x) => image.isDark(y, x) ? "1" : "0").join(""));
       return send(socket, { type: "pairing_code", request_id: m.request_id, code, qr: lines, seconds: 600, error: null });
     }
-    if (m.type === "create_session" || m.type === "fork_session" || m.type === "import_session") {
+    if (m.type === "create_session" || m.type === "fork_session" || m.type === "import_session" || m.type === "continue_session") {
       try {
         const id = random();
         const { machine, session, command } = this.catalog.start(m, id);
@@ -336,7 +542,11 @@ export class CloudHub extends DurableObject<Env> {
         if (!daemon || this.waiting.size >= 32) throw new Error("machine offline or busy");
         // Git checkout alone can take three minutes, plus several
         // metadata calls. Retain the destination across Worker restarts.
-        this.track(id, { machine, session, expires: Date.now() + 15 * 60_000,
+        const previous = command.type === "prepare_run" ? command.run_id : undefined;
+        if (previous && [...this.waiting.values()].some((job) => job.session.id === session.id)) {
+          throw new Error("already switching");
+        }
+        this.track(id, { machine, session, previous, expires: Date.now() + 15 * 60_000,
           reply: { client: socket, request: m.request_id } });
         try {
           await this.persistJobs();
@@ -347,7 +557,7 @@ export class CloudHub extends DurableObject<Env> {
         return send(daemon, command);
       } catch {
         return send(socket, { type: "session_created", request_id: m.request_id, session_id: null,
-          error: "check machine, bot and directory" });
+          error: "check machine, preset and directory" });
       }
     }
     if (m.type === "restore_space" || m.type === "import_project") {
@@ -358,46 +568,73 @@ export class CloudHub extends DurableObject<Env> {
         }
         const replaces = m.type === "restore_space" ? m.replaces : undefined;
         if (replaces !== undefined && this.access.find(replaces)) throw new Error("machine still authorized");
-        await this.catalog.restore(m.space, replaces, m.type === "import_project");
-        this.configure(m.space.machine_id);
+        const target = this.access.find(m.space.machine_id);
+        if (target?.role !== "machine") throw new Error("machine revoked");
+        // The destination can confirm publication without another connection
+        // to the source. Preflight and every new byte still require both peers.
+        const commit = m.receipt !== null;
+        if (commit) {
+          const project = m.type === "import_project";
+          const kind = project ? "project" : m.index_only ? "index" : "restore";
+          const other = project ? m.source : replaces ?? "";
+          const hash = await digest(JSON.stringify(m.space));
+          const message = ['weft ' + kind + ' v1', target.id, other, hash].join("\n");
+          if (typeof m.receipt !== "string" || !await verifySignature(target.signing_key, m.receipt, message)) {
+            throw new Error("unconfirmed installation");
+          }
+        }
+        await this.catalog.restore(m, commit);
+        if (commit) this.configure(m.space.machine_id);
       } catch {
         error = "check the index and choose an empty machine";
       }
       return send(socket, { type: "space_restored", request_id: m.request_id, error });
     }
-    if (m.type === "empty_trash") {
-      let error = null;
-      try {
-        if (this.waiting.size) throw new Error("stop running sessions");
-        await this.catalog.empty(m.entries, m.sessions);
-        this.refresh();
-      } catch (problem) {
-        error = problem instanceof Error && problem.message.startsWith("stop running")
-          ? "stop running sessions" : "the recycle bin changed";
+    if (m.type === "save_project" || m.type === "save_preset" || m.type === "remove_config" ||
+        m.type === "set_context_limit" || m.type === "archive_session" || m.type === "delete_archived") {
+      const id = m.type === "save_project" ? null : m.type === "save_preset" ? m.preset.id : m.id;
+      if (id && [...this.waiting.values()].some(({ session: s }) =>
+        [s.id, s.project_id, s.preset_id, s.forked_from].includes(id))) {
+        return send(socket, { type: "config_saved", request_id: m.request_id, error: "busy" });
       }
-      return send(socket, { type: "trash_emptied", request_id: m.request_id, error });
-    }
-    if ((m.type === "purge" || m.type === "recycle") && [...this.waiting.values()].some(({ session }) =>
-      [session.bot_id, session.project_id, session.forked_from].includes(m.id))) {
-      return send(socket, { type: "error", text: "stop running sessions" });
-    }
-    if (m.type === "save_project" && m.request_id) {
       try {
-        await this.catalog.update(m);
-        return send(socket, { type: "project_saved", request_id: m.request_id, error: null });
-      } catch {
-        return send(socket, { type: "project_saved", request_id: m.request_id, error: "check project and machine" });
+        if (m.type === "archive_session" && !m.restore) {
+          const { machine } = this.catalog.archiveTarget(m);
+          const daemon = this.machine(machine.id);
+          if (parked && daemon !== parked) throw new Error("machine changed");
+          if (daemon && !parked) return this.pause(socket, daemon, m);
+        }
+        const machine = await this.catalog.update(m);
+        if (machine) this.configure(machine);
+        return send(socket, { type: "config_saved", request_id: m.request_id, error: null });
+      } catch (error) {
+        const reason = error instanceof Error && error.message === "stop running sessions" ? "busy" :
+          error instanceof Error && error.message === "in use" ? "in_use" : "changed";
+        return send(socket, { type: "config_saved", request_id: m.request_id, error: reason });
       }
     }
-    const machine = await this.catalog.update(m);
-    if (m.type === "route_machine") this.refresh();
+    if (m.type === "route_machine" && !this.access.trusted(connection(socket)!)) {
+      return send(socket, { type: "error", text: "Use the trusted device." });
+    }
+    const machine = await this.catalog.update(m).catch((error) => {
+      // Undo an optimistic move if membership changed or the write failed.
+      if (m.type === "order_machines") {
+        send(socket, { type: "machines_ordered", ids: [...this.catalog.machines.keys()] });
+      }
+      throw error;
+    });
+    if (m.type === "route_machine") this.refreshGrants([m.id]);
     else if (machine) this.configure(machine);
   }
 
-  private persistJobs() {
+  private operations(excluding?: string) {
     // No CLI conversation id, command, token or WebSocket is persisted.
-    return this.vault.put("operations", [...this.waiting].map(([id, { machine, session, expires }]) =>
-      [id, { machine, session, expires }]));
+    return [...this.waiting].filter(([, job]) => job.machine !== excluding)
+      .map(([id, { machine, session, previous, expires }]) => [id, { machine, session, previous, expires }]);
+  }
+
+  private persistJobs() {
+    return this.vault.put("operations", this.operations());
   }
 
   private track(id: string, job: Waiting) {
@@ -414,37 +651,98 @@ export class CloudHub extends DurableObject<Env> {
 
   private async failed(id: string) {
     const job = this.waiting.get(id);
+    this.cancelJob(id);
+    await this.persistJobs();
+    if (job?.previous) this.configure(job.machine);
+  }
+
+  private cancelJob(id: string) {
+    const job = this.waiting.get(id);
     if (!job) return;
     this.untrack(id);
     if (job.reply) send(job.reply.client, { type: "session_created", request_id: job.reply.request,
       session_id: null, error: "machine did not answer" });
-    await this.persistJobs();
   }
 
   private async daemon(machine: string, m: DaemonToHub) {
+    if (m.type === "update_links") {
+      const epoch = this.machine(machine)?.deserializeAttachment()?.epoch;
+      await this.catalog.references.update(this.vault, machine, epoch, m.action, m.scopes);
+      if (m.action === "activate") await this.expireLinks();
+      return;
+    }
     if (m.type === "session_status") return this.catalog.status(machine, m);
-    if (m.type !== "worktree_made" && m.type !== "session_copied") return;
+    if (m.type === "register_thread") {
+      const id = m.registration?.id;
+      if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || typeof m.registration.retire !== "boolean") return;
+      const owner = this.catalog.machines.get(machine);
+      if (!owner?.endpoint) return;
+      // Only this device can recover an acknowledgment. Never turn a
+      // collision with another registration into a purge instruction.
+      const existing = this.catalog.sessions.get(id);
+      if (existing && this.catalog.owner(existing) !== machine) return;
+      if (existing || owner.purged.includes(id)) return this.configure(machine);
+      if (this.catalog.projects.has(id) || this.catalog.presets.has(id) || this.catalog.machines.has(id) ||
+          [...this.waiting.values()].some((job) => job.session.id === id)) return;
+      const source = this.catalog.sessions.get(m.registration.source);
+      if (source ? this.catalog.owner(source) !== machine : !owner.purged.includes(m.registration.source)) return;
+      const now = Date.now();
+      let burst = this.registrations.get(machine);
+      if (!burst || now - burst.since >= 60000) {
+        this.registrations.set(machine, burst = { since: now, count: 0 });
+      }
+      if (++burst.count > 48) {
+        this.machine(machine)?.close(1013, "retry registration later");
+        return;
+      }
+      let thread: Session | undefined;
+      try {
+        if (!m.registration.retire) thread = this.catalog.registerThread(machine, m.registration);
+      } catch {
+        // The source, its run or its project is no longer usable.
+      }
+      try {
+        await this.catalog.commit([thread ?? { ...owner, purged: [...owner.purged, id] }]);
+      } catch {
+        // If storage is unavailable, retry after reconnect. A transient
+        // failure must never be treated as a definitive refusal.
+        this.machine(machine)?.close(1011, "registration unavailable");
+        return;
+      }
+      return this.configure(machine);
+    }
+    if (m.type !== "worktree_made" && m.type !== "session_copied" && m.type !== "run_prepared" && m.type !== "updating") return;
     const job = this.waiting.get(m.request_id);
     if (!job || job.machine !== machine) return;
     const { session, reply } = job;
-    if (Boolean(session.worktree && !session.forked_from) !== (m.type === "worktree_made")) return;
-    let error = m.error ? "machine could not prepare the session" : null;
+    if (m.type !== "updating" && (job.previous ? m.type !== "run_prepared" :
+        m.type === "run_prepared" || !!(session.worktree && !session.forked_from) !== (m.type === "worktree_made"))) return;
+    let error = m.type === "updating" ? "machine updating" :
+      m.type === "session_copied" && m.ok !== true ? "machine could not prepare the session" : null;
+    if (m.type === "run_prepared") {
+      const current = this.catalog.sessions.get(session.id);
+      const owner = this.catalog.machines.get(machine);
+      if (!current || current.run_id !== job.previous || current.archive_revision !== session.archive_revision ||
+          current.state === "running" || current.background ||
+          current.state === "needs_input" || !m.cwd || typeof m.cwd !== "string" || m.cwd.length > 8192 ||
+          !owner || current.archived) {
+        error = "finish the turn, questions and queue before switching";
+      } else {
+        Object.assign(session, { cwd: m.cwd, updated_at: Math.floor(Date.now() / 1000), title: current.title,
+          named: current.named, state: current.state, pinned: current.pinned, archived: current.archived,
+          unread: current.unread, notice: current.notice, notice_seq: current.notice_seq });
+      }
+    }
     if (m.type === "worktree_made") {
       if (!m.cwd || typeof m.cwd !== "string" || m.cwd.length > 8192) error = "no worktree was made";
-      else {
-        if (session.cwd === m.cwd) session.worktree = null;
-        session.cwd = m.cwd;
-      }
+      else session.cwd = m.cwd;
     }
     if (this.catalog.owner(session) !== machine || !this.catalog.projects.has(session.project_id)) {
       error = "session destination no longer exists";
     }
-    if (!error) {
-      session.model = this.catalog.bots.get(session.bot_id)!.model;
-      await this.catalog.commit([session]);
-      this.configure(machine);
-    }
+    if (!error) await this.catalog.commit([session]);
     this.untrack(m.request_id);
+    if (!error || job.previous) this.configure(machine);
     if (reply) send(reply.client, { type: "session_created", request_id: reply.request,
       session_id: error ? null : session.id, error });
     await this.persistJobs();
@@ -462,16 +760,19 @@ export class CloudHub extends DurableObject<Env> {
       if (!device) return reject(socket, "access revoked");
       if (message.type === "ping") return send(socket, { type: "pong" });
       if (device.role === "machine") {
+        if (this.machine(id) !== socket) return;
         if (message.type === "relay_ready" && typeof message.listening === "boolean") {
           socket.serializeAttachment({ ...socket.deserializeAttachment(), listening: message.listening });
-          return this.catalog.online(id, message.listening);
+          return this.presence(id, message.listening);
         }
+        if (message.type === "archive_ready") return this.settle(message.request_id, socket, message.idle === true);
         return this.daemon(id, message);
       }
       return this.client(socket, message);
     };
-    this.serial = this.serial.then(run).catch(() => {
-      if (connection(socket)) send(socket, { type: "error", text: "The change could not be saved. Check the settings." });
+    this.serial = this.serial.then(run).catch((error) => {
+      if (connection(socket)) send(socket, { type: "error", text: error instanceof Error && error.message === "stop running sessions"
+        ? error.message : "The change could not be saved. Check the settings." });
       else if (socket.readyState === WebSocket.OPEN) socket.close(1011, "handshake failed");
     });
     return this.serial;
@@ -480,8 +781,17 @@ export class CloudHub extends DurableObject<Env> {
   webSocketClose(socket: WebSocket) {
     this.clearDeadline(socket);
     const id = connection(socket);
-    if (id && !this.machine(id)) this.catalog.online(id, false);
+    // On a wake-up the closing socket may already be absent from getWebSockets.
+    // The other open sockets still remember the last relay grant.
+    const listening = socket.deserializeAttachment()?.listening === true;
     socket.close(1000);
+    for (const [key, pause] of this.pauses) {
+      if (pause.daemon === socket || pause.client === socket) {
+        this.serial = this.serial.then(() => this.settle(key, pause.daemon, false)).catch(() => {});
+      }
+    }
+    if (this.access.find(id)?.role === "client") this.connectedClients();
+    else if (id && !this.machine(id)) this.presence(id, false, listening);
   }
 
   webSocketError(socket: WebSocket) {

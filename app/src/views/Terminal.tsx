@@ -2,17 +2,21 @@
 // belongs to the machine and runs on when this view is shut; the view shows
 // what it wrote and types into it.
 
-import { createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { ITheme, Terminal as Xterm } from "@xterm/xterm";
 
 import { byId } from "../lib/list";
-import { openExternal } from "../lib/markdown";
+import { mac, touch } from "../lib/device";
+import { readText, writeText } from "../lib/clipboard";
+import { terminalQr } from "../lib/terminalQr";
+import { openExternal, webAddress } from "../lib/web";
 import { hub } from "../state/hub";
 import { content } from "../state/sessions";
 import {
   end,
   follow,
+  interrupt,
   newTerminal,
   resize,
   restart,
@@ -22,22 +26,15 @@ import {
   type as typeInto,
   unfollow,
 } from "../state/terminals";
-import { confirm } from "../state/ui";
+import { confirm, mayFocusViewer, setZoomed, terminalFocus, viewing } from "../state/ui";
 import { t } from "../strings";
 import { Icon, IconButton } from "./ui";
 
 /** xterm.js is large: it loads when the first terminal is shown. */
-let library: Promise<{ Terminal: typeof Xterm; FitAddon: typeof import("@xterm/addon-fit").FitAddon }> | undefined;
-
-function loadXterm(): NonNullable<typeof library> {
-  library ??= Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit"), import("@xterm/xterm/css/xterm.css")])
-    .then(([xterm, fit]) => ({ Terminal: xterm.Terminal, FitAddon: fit.FitAddon }))
-    .catch((error: Error) => {
-      // The next terminal tries again.
-      library = undefined;
-      throw error;
-    });
-  return library;
+async function loadXterm() {
+  const [terminal, fit, links] = await Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit"),
+    import("@xterm/addon-web-links"), import("@xterm/xterm/css/xterm.css")]);
+  return { Terminal: terminal.Terminal, FitAddon: fit.FitAddon, WebLinksAddon: links.WebLinksAddon };
 }
 
 const FONT_SIZE = 13;
@@ -93,10 +90,10 @@ function withCtrl(text: string): string {
 
 /** Opens a link a program wrote, once the user has seen where it leads: the
  *  words it stands under may say anything. Only the web is opened. */
-async function openLink(address: string): Promise<void> {
-  if (/^https?:\/\//i.test(address) && (await confirm(t.term.linkConfirm(address), t.term.openLink))) {
-    openExternal(address);
-  }
+async function openLink(event: MouseEvent, address: string, hidden: boolean): Promise<void> {
+  if (!(event.ctrlKey || event.metaKey || touch) || !webAddress(address)) return;
+  event.preventDefault();
+  if (!hidden || await confirm(t.term.linkConfirm(address), t.common.openLink)) openExternal(address);
 }
 
 /** What the bar says of a terminal, where there is something to say. */
@@ -105,7 +102,7 @@ interface Note {
   failed: boolean;
 }
 
-type Status = "waiting" | "running" | Note;
+type Status = "waiting" | "running" | "replaying" | Note;
 
 export function TerminalView(props: {
   terminal: Shell;
@@ -117,19 +114,46 @@ export function TerminalView(props: {
   const { machineId, termId } = shell;
   let command!: HTMLInputElement;
   const [problem, setProblem] = createSignal("");
+  const [ending, setEnding] = createSignal(false);
+  let endTimer: number | undefined;
+  const [selected, setSelected] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+  const [qr, setQr] = createSignal<string | null>(null);
+  const scan = terminalQr(setQr);
+  const copy = async () => {
+    if (!term?.hasSelection()) return;
+    try {
+      await writeText(term.getSelection());
+      setCopied(true);
+      setProblem("");
+    } catch {
+      setProblem(t.term.copyFailed);
+    }
+  };
   let box!: HTMLDivElement;
   let term: Xterm | undefined;
+  createEffect(terminalFocus, (request) => {
+    if (touch || request?.id !== termId || !term) return;
+    const frame = requestAnimationFrame(() => {
+      if (box.clientWidth && !box.closest("[inert]") && viewing() === shell && mayFocusViewer()) term?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  });
   // A shell that is over leaves a note.
   const [status, setStatus] = createSignal<Status>("waiting");
   // The Ctrl of the row of keys: held for the next character typed.
   const [ctrl, setCtrl] = createSignal(false);
-  /** What was written before this view asked is on its way to the screen. */
-  let catchingUp = 0;
   // How large the screen is, once it was fitted.
   const [size, setSize] = createSignal<Size>();
 
+  const interruptCommand = () => {
+    if (!canEnd() || !interrupt(termId)) setProblem(t.term.inputFailed);
+    else setProblem("");
+    setCtrl(false);
+  };
   const send = (data: string) => {
-    if (!typeInto(termId, ctrl() ? withCtrl(data) : data)) setProblem(t.term.disconnected);
+    if (!ready()) return;
+    if (!typeInto(termId, ctrl() ? withCtrl(data) : data)) setProblem(t.term.inputFailed);
     setCtrl(false);
   };
   const press = (key: (typeof KEYS)[number]) => {
@@ -145,42 +169,80 @@ export function TerminalView(props: {
     let watcher: ResizeObserver | undefined;
     const family = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim() || "monospace";
     const begin = async () => {
-      const { Terminal, FitAddon } = await loadXterm();
+      const { Terminal, FitAddon, WebLinksAddon } = await loadXterm();
       // The cells are measured with the font: it has to be there first.
       await document.fonts.load(`${FONT_SIZE}px ${family}`).catch(() => {});
       if (shut) return;
       const made = new Terminal({
+        disableStdin: true,
         fontFamily: family,
         fontSize: FONT_SIZE,
         // As code reads in the rest of the app.
         fontWeight: "400",
         fontWeightBold: "700",
-        lineHeight: 1.3,
+        lineHeight: 1.08,
+        customGlyphs: true,
         theme: THEME,
         // A program that paints for a dark terminal stays readable.
         minimumContrastRatio: 4.5,
         cursorBlink: window.matchMedia("(prefers-reduced-motion: no-preference)").matches,
         scrollback: 5000,
-        linkHandler: { activate: (_, address) => void openLink(address) },
+        linkHandler: { activate: (event, address) => void openLink(event, address, true) },
       });
       const fit = new FitAddon();
       made.loadAddon(fit);
+      made.loadAddon(new WebLinksAddon((event, url) => void openLink(event, url, false)));
       made.open(box);
+      // The GPU renderer draws box and block glyphs edge to edge. Keep
+      // the DOM renderer usable when the WebView has no WebGL context.
+      void import("@xterm/addon-webgl").then(({ WebglAddon }) => {
+        if (shut) return;
+        const renderer = new WebglAddon();
+        renderer.onContextLoss(() => renderer.dispose());
+        made.loadAddon(renderer);
+      }).catch(() => {});
+      made.onSelectionChange(() => {
+        setSelected(made.hasSelection());
+        setCopied(false);
+      });
       term = made;
       const sized = () => ({ cols: made.cols, rows: made.rows });
+      let replay = 0;
       const screen: Screen = {
-        write(bytes, anew, old) {
+        inputFailed() { setProblem(t.term.inputFailed); },
+        waiting() {
+          replay++;
+          made.options.disableStdin = true;
+          setStatus("waiting");
+        },
+        write(bytes, anew, phase) {
+          scan(bytes, anew);
           if (anew) made.reset();
-          if (old) {
-            catchingUp++;
-            made.write(bytes, () => catchingUp--);
-          } else made.write(bytes);
-          if (old) setProblem("");
-          setStatus("running");
+          const current = phase === "live" ? replay : ++replay;
+          if (phase !== "live") {
+            made.options.disableStdin = true;
+            setStatus("replaying");
+          }
+          // Keep credits with the emulator until it has parsed the block.
+          // Never answer historical escape sequences while catching up.
+          return new Promise<void>((done) => made.write(bytes, () => {
+            done();
+            if (shut || phase !== "caught_up" || replay !== current) return;
+            made.options.disableStdin = false;
+            setStatus("running");
+          }));
         },
         ended(code, error) {
+          replay++;
+          made.options.disableStdin = true;
           const text = error ? t.term.failed(error) : code === null ? t.term.gone : t.term.ended(code);
           setStatus({ text, failed: !!error });
+          if (endTimer !== undefined) {
+            window.clearTimeout(endTimer);
+            endTimer = undefined;
+            setEnding(false);
+            if (!error) props.onShut();
+          }
         },
       };
       let following = false;
@@ -194,7 +256,7 @@ export function TerminalView(props: {
         following = true;
         setSize(sized());
         follow(shell, sized(), screen);
-        if (!window.matchMedia("(pointer: coarse)").matches) command.focus();
+        if (!touch && viewing() === shell && mayFocusViewer() && !box.closest("[inert]")) made.focus();
       };
       made.onResize((next) => {
         setSize(next);
@@ -205,16 +267,41 @@ export function TerminalView(props: {
         // here as well. Old ones were answered long ago, and of the devices
         // that show the terminal only the one in use answers.
         const inUse = document.hasFocus() && document.activeElement === made.textarea;
-        if (catchingUp === 0 && inUse) send(data);
+        if (inUse) send(data);
       });
+      // xterm disables keyboard processing during replay. Capture only
+      // the explicit interrupt, leaving a selection available for copy.
+      box.addEventListener("keydown", (event) => {
+        if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing ||
+            event.key.toLowerCase() !== "c" || made.hasSelection()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.shiftKey && !event.repeat) interruptCommand();
+      }, true);
       made.attachCustomKeyEventHandler((event) => {
-        const letter = event.ctrlKey && event.shiftKey && !event.altKey ? event.key.toLowerCase() : "";
-        if (letter === "c" && event.type === "keydown" && made.hasSelection()) {
-          navigator.clipboard?.writeText(made.getSelection()).catch(() => {});
+        if (event.altKey || event.isComposing) return true;
+        if (event.ctrlKey && event.key === "`") return false;
+        const mod = event.ctrlKey || (mac && event.metaKey);
+        const letter = mod ? event.key.toLowerCase() : "";
+        const copying = letter === "c" && (event.shiftKey || event.metaKey || made.hasSelection());
+        const pasting = letter === "v" && (mac && event.metaKey || event.ctrlKey && event.shiftKey);
+        if (!copying && !pasting) return true; // Leave Ctrl+V and unselected Ctrl+C to the shell.
+        if (event.type === "keydown") {
           event.preventDefault();
+          if (copying) void copy();
+          else void paste();
         }
-        // Left alone, Ctrl+Shift+V pastes, and Ctrl+` is the app's.
-        return letter !== "c" && letter !== "v" && !(event.ctrlKey && event.key === "`");
+        return false;
+      });
+      box.addEventListener("paste", (event) => {
+        const text = event.clipboardData?.getData("text/plain");
+        if (!text) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void paste(text);
+      }, true);
+      box.addEventListener("contextmenu", (event) => {
+        if (event.ctrlKey) event.preventDefault();
       });
       // The shell is as large as the device in use shows it.
       made.textarea?.addEventListener("focus", () => resize(termId, sized()));
@@ -227,6 +314,7 @@ export function TerminalView(props: {
     begin().catch((error: Error) => setStatus({ text: t.term.failed(error.message), failed: true }));
     return () => {
       shut = true;
+      window.clearTimeout(endTimer);
       cancelAnimationFrame(frame);
       watcher?.disconnect();
       unfollow(termId);
@@ -234,37 +322,38 @@ export function TerminalView(props: {
     };
   });
 
-  const again = () => {
-    if (!term) return;
-    term.reset();
-    setStatus("waiting");
-    restart(termId);
-    command.focus();
-  };
   const finish = async () => {
-    if (!over()) {
-      if (!(await confirm(t.term.endConfirm, t.term.end))) return;
-      end(termId);
-    }
-    props.onShut();
+    if (over()) return props.onShut();
+    if (!canEnd() || !await confirm(t.term.endConfirm, t.term.end)) return;
+    if (over()) return props.onShut();
+    if (!canEnd() || !end(termId)) return setProblem(t.term.disconnected);
+    // A successful send does not prove the shell has exited.
+    setEnding(true);
+    endTimer = window.setTimeout(() => {
+      endTimer = undefined;
+      setEnding(false);
+      setProblem(t.term.unconfirmed);
+    }, 15_000);
   };
   const cwd = () => content.terminals[machineId]?.find((entry) => entry.id === termId)?.cwd ?? shell.cwd;
   const machine = () => byId(hub.machines, machineId)?.name;
   const offline = () => content.daemons[machineId] !== "online";
+  const canEnd = () => !offline() && !ending() && (status() === "running" || status() === "replaying");
+  const ready = () => !offline() && !ending() && status() === "running";
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
-    if (!command.value || over()) return;
-    if (!typeInto(termId, `${command.value}\r`)) return setProblem(t.term.disconnected);
+    if (!command.value || !ready()) return;
+    if (!typeInto(termId, `${command.value}\r`)) return setProblem(t.term.inputFailed);
     setProblem("");
     command.value = "";
     command.focus();
   };
-  const paste = async () => {
+  const paste = async (fromEvent?: string) => {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = fromEvent ?? await readText();
       if (!text || !term) return;
-      if (/[\r\n\x1b]/.test(text) && !(await confirm(t.term.multiline, t.term.paste))) return;
-      if (offline() || catchingUp || status() !== "running") return setProblem(t.term.disconnected);
+      if (/[\p{Cc}]/u.test(text) && !(await confirm(t.term.multiline, t.term.paste))) return;
+      if (!ready()) return setProblem(t.term.disconnected);
       setProblem("");
       term.focus();
       term.paste(text);
@@ -281,6 +370,8 @@ export function TerminalView(props: {
   const note = (): Note | undefined => {
     if (over()) return over();
     if (offline()) return { text: t.term.offline, failed: false };
+    if (ending()) return { text: t.term.ending, failed: false };
+    if (status() === "replaying") return { text: t.term.replaying, failed: false };
     return status() === "waiting" ? { text: t.term.waiting, failed: false } : undefined;
   };
   /** How the terminal is, as the colour of its mark. */
@@ -299,21 +390,28 @@ export function TerminalView(props: {
         <Show when={note()}>{(said) => <span class={said().failed ? "problem" : "muted"}>{said().text}</span>}</Show>
         <span class="grow" />
         <Show when={size()}>{(fitted) => <span class="term-size">{`${fitted().cols}×${fitted().rows}`}</span>}</Show>
+        <Show when={qr()}>{(url) => (
+          <IconButton icon="qr" label={t.term.qr} onClick={() => setZoomed({
+            kind: "image", sessionId: "", slides: [{ url: url(), label: t.term.qr }], index: 0,
+          })} />
+        )}</Show>
+        <IconButton icon={copied() ? "check" : "copy"} label={t.term.copy} disabled={!selected()} onClick={() => void copy()} />
         <Show when={over()}>
-          <IconButton icon="refresh" label={t.term.restart} onClick={again} />
+          <IconButton icon="refresh" label={t.term.restart} onClick={() => restart(shell)} />
         </Show>
         <Show when={!over()}>
-          <IconButton icon="paste" label={t.term.paste} onClick={() => void paste()} />
+          <IconButton icon="paste" label={t.term.paste} disabled={!ready()} onClick={() => void paste()} />
         </Show>
         <IconButton icon="plus" label={t.term.another} onClick={() => newTerminal(machineId, cwd())} />
-        <IconButton icon="trash" label={t.term.end} onClick={() => void finish()} />
+        <IconButton icon="trash" label={t.term.end} disabled={!over() && !canEnd()} onClick={() => void finish()} />
       </header>
-      <div class={{ term: true, over: !!over() }} ref={box} />
+      <div class={{ term: true, over: !!over() }} aria-busy={!over() && !ready() ? "true" : "false"} ref={box} />
       <Show when={problem()}><div class="term-problem problem" role="alert">{problem()}</div></Show>
       <form class="term-command" onSubmit={submit} hidden={!!over()}>
         <Icon name="terminal" />
         <input
           ref={command}
+          disabled={!ready()}
           aria-label={t.term.input}
           placeholder={t.term.input}
           title={t.term.inputHint}
@@ -323,7 +421,11 @@ export function TerminalView(props: {
           spellcheck={false}
           onKeyDown={(event) => {
             if (event.isComposing || event.keyCode === 229) return;
-            if (event.key === "Escape") term?.focus();
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              return term?.focus();
+            }
             if (event.key === "Tab" && !event.shiftKey && command.value) {
               event.preventDefault();
               if (!typeInto(termId, `${command.value}\t`)) return setProblem(t.term.disconnected);
@@ -336,13 +438,16 @@ export function TerminalView(props: {
             }
           }}
         />
-        <button type="submit" class="icon-btn" aria-label={t.term.send} title={t.term.send}><Icon name="send" /></button>
+        <button type="button" class="term-interrupt mono" disabled={!canEnd()}
+          aria-label={t.term.interrupt} title={t.term.interrupt} onClick={interruptCommand}>^C</button>
+        <button type="submit" class="icon-btn" disabled={!ready()} aria-label={t.term.send} title={t.term.send}><Icon name="send" /></button>
       </form>
       <div class="term-keys" role="toolbar" aria-label={t.term.keys}>
         <For each={KEYS}>
           {(key) => (
             <button
               type="button"
+              disabled={!ready()}
               class={{ on: "ctrl" in key && ctrl() }}
               aria-label={"name" in key ? key.name : undefined}
               aria-pressed={"ctrl" in key ? (ctrl() ? "true" : "false") : undefined}

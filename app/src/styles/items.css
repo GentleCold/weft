@@ -4,14 +4,34 @@
   margin-top: 14px;
 }
 .item[data-kind="user"] {
+  display: grid;
+  justify-content: end;
+  justify-items: end;
+  grid-template-columns: minmax(0, 86%) auto;
+  align-items: start;
+}
+.run-marker {
   display: flex;
-  justify-content: flex-end;
+  gap: 8px;
+  align-items: center;
+  margin: 16px 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.run-marker code { overflow: hidden; text-overflow: ellipsis; }
+.run-marker .icon { flex: none; color: var(--link); }
+.run-marker::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid currentColor;
+  opacity: .24;
 }
 .speaker {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 20px 0 6px;
+  margin: 10px 0 6px;
   font-size: 13.5px;
 }
 .speaker + .steps-head,
@@ -48,51 +68,43 @@
 .steps-head > .minus {
   font-weight: 600;
 }
+.steps-page {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin-left: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.steps-page .icon-btn { width: 32px; height: 32px; }
 .item.nested {
   margin: 0 0 0 6px;
   padding-left: 14px;
   border-left: 1px solid var(--soft);
 }
-.user-mark {
-  margin-left: 8px;
-  --tile: var(--hl);
-}
-/* When a message was sent: beside it, in small figures, while the message
-   is pointed at or once a finger has tapped it. */
-.item-time {
-  color: var(--muted);
-  font-size: 11.5px;
+.user-foot {
+  grid-area: 2 / 1;
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  margin-top: 2px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  opacity: 0;
+  color: var(--muted);
+  user-select: none;
 }
-.item-time.on,
-.speaker.timed > .item-time {
-  opacity: 1;
-}
-@media (hover: hover) {
-  .item[data-kind="user"]:hover > .item-time,
-  .speaker:hover > .item-time,
-  /* All a bot said in a turn stands under one speaker: the one above what
-     is pointed at, with no other speaker between. */
-  .speaker:has(~ :hover:not(.speaker, [data-kind="user"])):not(:has(~ .speaker ~ :hover)) > .item-time {
-    opacity: 1;
-  }
-}
-.item[data-kind="user"] > .item-time {
-  align-self: flex-end;
-  margin: 0 8px 6px 0;
-}
-.speaker > .item-time {
-  margin-left: 2px;
-}
+.user-foot time { padding-right: 4px; }
+.user-foot .icon-btn { width: 28px; height: 28px; color: inherit; }
+.user-foot .icon { width: 16px; height: 16px; }
 .user {
   width: fit-content;
   min-width: 0;
-  max-width: 82%;
-  padding: 7px 14px;
-  border: var(--line);
-  background: var(--hl-soft);
+  max-width: 100%;
+  padding: 9px 15px;
+  border-radius: 15px 5px 15px 15px;
+  background: #f8eee6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -113,7 +125,7 @@
   max-width: 100%;
   min-height: 44px;
   aspect-ratio: auto;
-  cursor: zoom-in;
+  cursor: var(--cursor-zoom, zoom-in);
 }
 .thumb.sent-picture > .muted {
   width: 156px;
@@ -137,41 +149,7 @@
 }
 @media (hover: hover) {
   .sent-file:hover {
-    box-shadow: 3px 3px 0 var(--ink);
-  }
-}
-/* Beside a message of the user: goes back to before it. */
-.item-act {
-  display: grid;
-  place-items: center;
-  align-self: flex-start;
-  margin-top: 4px;
-  width: 28px;
-  height: 28px;
-  margin-right: 6px;
-  padding: 0;
-  border: 2px solid transparent;
-  background: none;
-  color: var(--muted);
-  opacity: 0;
-  flex: none;
-}
-.item-act > .icon {
-  width: 16px;
-  height: 16px;
-}
-.item-act.on,
-.item-act:focus-visible {
-  opacity: 1;
-}
-@media (hover: hover) {
-  .item-act:hover {
-    border-color: var(--ink);
-    background: var(--hl-soft);
-    color: var(--ink);
-  }
-  .item[data-kind="user"]:hover > .item-act {
-    opacity: 1;
+    border-color: var(--thread);
   }
 }
 .notice {
@@ -239,6 +217,84 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.user-copy { align-self: flex-end; flex: none; }
-.user-copy .icon-btn { width: 28px; height: 28px; color: var(--muted); }
-.user-copy .icon { width: 16px; height: 16px; }
+
+/* A thread-to-thread message has two ends, joined by the shuttle. */
+.peer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--link);
+  padding: 0;
+  background: none;
+  border: 0;
+  white-space: nowrap;
+}
+.peer-link .icon { flex: none; width: 16px; height: 16px; }
+.peer-link bdi { text-overflow: ellipsis; overflow: hidden; }
+.peer-link:disabled { color: var(--muted); }
+@media (hover: hover) {
+  .peer-link:not(:disabled):hover bdi { text-decoration: underline; text-underline-offset: 3px; }
+}
+.thread-dispatch {
+  border-left: 3px solid var(--hl);
+  padding: 0 0 1px 12px;
+  margin-block: 10px;
+}
+.thread-dispatch header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.thread-dispatch header .icon-btn { width: 28px; height: 28px; }
+.thread-dispatch time { font-variant-numeric: tabular-nums; }
+.thread-dispatch p { font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread-dispatch:is([data-status="steered"], [data-status="started"], [data-status="interrupted"]) {
+  border-color: var(--green);
+  strong { color: var(--green-t); }
+}
+.thread-dispatch:is([data-status="failed"], [data-status="unconfirmed"]) {
+  border-color: var(--red);
+  strong { color: var(--red-t); }
+}
+.item[data-kind="user"]:has(.incoming) { justify-content: start; justify-items: start; }
+.incoming.user { background: var(--tint); }
+.incoming .peer-link { display: flex; width: fit-content; margin-bottom: 2px; }
+.message-route { margin-right: 6px; color: var(--link); font-weight: 500; }
+
+/* File details belong to the thread, below its final reply. */
+.thread-changes {
+  margin-top: 10px;
+  border-top: 1px solid var(--soft);
+  font-size: 13px;
+}
+.thread-changes > .fold-head {
+  color: var(--muted);
+  padding-left: 0;
+}
+.thread-changes .changes li {
+  display: flex;
+  align-items: center;
+}
+.thread-changes .change {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding-inline: 4px 8px;
+}
+.thread-changes .delta { font-weight: 500; }
+.thread-changes .icon-btn { flex: none; }
+@media (hover: hover) {
+  .thread-changes > .fold-head:hover { color: var(--ink); }
+}
+@media (pointer: coarse) {
+  .thread-changes :is(.fold-head, .change, .icon-btn) { min-height: 42px; }
+  .thread-changes .icon-btn { min-width: 42px; }
+}

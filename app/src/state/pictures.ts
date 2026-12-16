@@ -1,9 +1,7 @@
 import { createSignal } from "solid-js";
 
-import { sharedFiles } from "../lib/changes";
-import { baseName } from "../lib/paths";
+import { filesFrom } from "./runs";
 import { profileKey } from "./pairing";
-import { readAll } from "./sessions";
 import { setZoomed, type Picture } from "./ui";
 
 type Pin = Picture & { sessionId: string };
@@ -13,7 +11,8 @@ function saved(): Pin[] {
   try {
     const list = JSON.parse(localStorage.getItem(KEY) ?? "[]");
     if (Array.isArray(list)) return list.filter((entry) => typeof entry?.sessionId === "string" &&
-      typeof entry.path === "string" && typeof entry.label === "string");
+      typeof entry.path === "string" && typeof entry.label === "string" &&
+      (entry.name === undefined || typeof entry.name === "string"));
   } catch {}
   return [];
 }
@@ -43,15 +42,14 @@ export function forgetPictures(gone: Set<string>): void {
 }
 
 export function togglePicture(sessionId: string, picture: Picture): void {
-  const { path, label } = picture;
+  const { path, label, name } = picture;
   const rest = pins.filter((entry) => entry.sessionId !== sessionId || entry.path !== path);
-  keep(rest.length !== pins.length ? rest : [{ sessionId, path, label }, ...rest]);
+  keep(rest.length !== pins.length ? rest : [{ sessionId, path, label, name }, ...rest]);
 }
 
-export function showPicture(sessionId: string, path: string, label: string, siblings?: Picture[]): void {
-  const slides = siblings ?? readAll(sessionId, (items) =>
-    sharedFiles(items, true).filter((file) => file.image).reverse());
-  const index = slides.findIndex((file) => file.path === path);
+export function showPicture(sessionId: string, picture: Picture, siblings?: Picture[]): void {
+  const slides = siblings ?? filesFrom(sessionId, true).files.filter((file) => file.image);
+  const index = slides.findIndex((file) => file.path === picture.path);
   setZoomed({ kind: "image", sessionId, index: Math.max(index, 0),
-    slides: index < 0 ? [{ path, label: label || baseName(path) }] : slides });
+    slides: index < 0 ? [picture] : slides });
 }

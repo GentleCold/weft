@@ -1,152 +1,299 @@
-import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { sha256 } from "@noble/hashes/sha2.js";
+import { hex, utf8 } from "../lib/bytes";
 import { createLoad } from "../lib/load";
-import { baseName } from "../lib/paths";
-import type { Query } from "../proto";
+import { changeTree } from "../lib/changeTree";
+import { joinPath } from "../lib/paths";
+import type { NetChange, Reply } from "../proto";
+import { viewerDrawer } from "../state/back";
+import { explorer, Read } from "../state/explorer";
+import { fileOf, reloadFile } from "../state/files";
+import { sessionAsset } from "../state/hub";
 import { query } from "../state/sessions";
-import { symbolAt } from "../lib/symbols";
-import { jumpTo, view, viewing } from "../state/ui";
+import { currentPatch, jumpTo, requested, type Viewing } from "../state/ui";
 import { t } from "../strings";
+import { RangeBar } from "./BranchReview";
+import { ChangeTree } from "./ChangeTree";
 import { Diff } from "./Diff";
 import { FileIcon, FolderIcon } from "./fileicon";
-import { Icon, IconButton } from "./ui";
+import { Review } from "./Review";
+import { Trail } from "./Tree";
+import { BusyDots, Icon, IconButton } from "./ui";
 import { useWorkingCopy } from "./workingCopy";
 
-export function GitViewer(props: {
-  sessionId: string; query: Query; pan: (event: PointerEvent) => void; active: boolean;
-}): JSX.Element {
-  const diff = createLoad(() => query(props.sessionId, props.query, "diff"));
-  const commit = () => props.query.kind === "git_show" ? props.query.commit : undefined;
+type Git = Extract<Viewing, { kind: "git" }>;
+type Patch = Extract<Reply, { kind: "diff" }>;
+type List = { message?: string; head?: string | null; files: NetChange[] | null; truncated: boolean };
+
+export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => void; active: boolean }): JSX.Element {
+  const source = untrack(() => props.source);
+  const { sessionId, commit, range } = source;
+  const base = range?.base;
+  const state = explorer(sessionId);
+  const changes = state.changes;
+  const list = createLoad<List>((refresh, signal) =>
+    commit ? query(sessionId, { kind: "git_show", commit, base }, "commit", signal) : changes.load(refresh, signal),
+    commit ? { active: () => props.active } : { initial: changes.data });
+  if (!commit) useWorkingCopy(sessionId, list, { active: () => props.active, key: state.revision });
   const [tree, setTree] = createSignal(false);
   const [split, setSplit] = createSignal(false);
-  const [directory, setDirectory] = createSignal(false);
-  const [filter, setFilter] = createSignal("");
-  let patches!: HTMLDivElement;
-  const groups = createMemo(() => {
-    const matching = filter().trim().toLowerCase();
-    const dirs = new Map<string, string[]>();
-    for (const { path } of diff.data()?.diffs ?? []) {
-      if (!path.toLowerCase().includes(matching)) continue;
-      const folder = path.slice(0, Math.max(path.lastIndexOf("/"), 0)) || ".";
-      if (!dirs.has(folder)) dirs.set(folder, []);
-      dirs.get(folder)!.push(path);
-    }
-    return Array.from(dirs);
+  const [wide, setWide] = createSignal(false);
+  const [drawer, setDrawer] = createSignal<boolean>();
+  const [selected, setSelected] = createSignal(source.path);
+  type Marks = Map<string, { digest: string; revision?: string }>;
+  const [reviewed, setReviewed] = createSignal<Marks>(new Map());
+  const saved = untrack(() => sessionAsset<[string, { digest: string; revision?: string }][]>(
+    sessionId, "review", (base ?? "") + "/" + (commit ?? "work")));
+  let writes = Promise.resolve();
+  let touched = false;
+  if (saved) void saved.read().then((record) => { if (record && !touched) setReviewed(new Map(record.meta)); });
+  const directory = () => drawer() ?? (wide() && files().length > 1);
+  createEffect(() => props.active && !tree() && !wide() && directory(),
+    (shown) => shown ? viewerDrawer(dismiss) : undefined);
+  const directoryTree = createMemo(() => changeTree(list.data()?.files ?? []));
+  const files = () => directoryTree().files;
+  const path = createMemo(() => {
+    const pick = selected();
+    if (pick && (!list.data() || list.data()?.truncated || files().some((file) => file.path === pick))) return pick;
+    return files()[0]?.path;
   });
-  const locate = (path: string) => {
-    const target = Array.from(patches.querySelectorAll<HTMLElement>(".diff")).find((item) => item.dataset.path === path);
-    if (target) patches.scrollTop += target.getBoundingClientRect().top - patches.getBoundingClientRect().top;
-    if (patches.parentElement!.clientWidth < 720) setDirectory(false);
+  onSettled(() => currentPatch(source).follow(() => tree() ? undefined : path()));
+  const index = createMemo(() => files().findIndex((file) => file.path === path()));
+  const adjacent = (delta: number) => files()[index() + delta]?.path;
+  let body!: HTMLDivElement;
+  const dismiss = () => {
+    if (body?.contains(document.activeElement)) body.focus({ preventScroll: true });
+    setDrawer(false);
   };
-  if (untrack(commit)) onSettled(diff.reload);
-  else useWorkingCopy(untrack(() => props.sessionId), diff, { active: () => props.active });
-  const definition = (event: PointerEvent) => {
-    if (!(event.ctrlKey || event.metaKey)) return props.pan(event);
-    if (event.button !== 0 || event.defaultPrevented) return;
-    const text = (event.target as Element).closest<HTMLElement>(".diff-text");
-    const row = text?.closest<HTMLElement>(".diff-line");
-    const path = row?.closest<HTMLElement>(".diff")?.dataset.path;
-    const from = viewing();
-    if (!row || !text || !path || from?.kind !== "git") return;
-    const before = !row.dataset.after;
-    const revision = before ? diff.data()?.parent : commit();
-    const line = Number(row.dataset.after || row.dataset.before);
-    const symbol = symbolAt(event, text);
-    if (!line || !symbol || (before && !revision)) return;
-    event.preventDefault();
-    jumpTo({ kind: "file", sessionId: props.sessionId, path: revision ? path : diff.data()?.root + "/" + path,
-      line, commit: revision ?? undefined, symbol: { ...symbol, line } }, from);
+  const choose = (path?: string) => {
+    if (!path) return;
+    setSelected(path);
+    if (!wide()) dismiss();
   };
-  const open = (path: string, line?: number, before = false) => {
-    const revision = before ? diff.data()?.parent : commit();
-    if (before && !revision) return;
-    const source = revision ? path : `${diff.data()?.root}/${path}`;
-    view({ kind: "file", sessionId: props.sessionId, path: source, line, commit: revision ?? undefined });
+  const navigate = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.isComposing || tree()) return;
+    if (e.key === "Escape" && directory() && !wide()) {
+      e.preventDefault();
+      dismiss();
+    }
+    if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+    if (e.target instanceof Element && e.target.closest("input, textarea, [contenteditable]")) return;
+    e.preventDefault();
+    body.focus({ preventScroll: true });
+    choose(adjacent(e.key === "ArrowDown" ? 1 : -1));
+  };
+  const revisions = createMemo(() => {
+    const head = list.data()?.head ?? "";
+    return new Map(files().map((f) => [f.path, commit ?? (f.revision && head + "/" + f.revision)]));
+  });
+  // The directory can contain reviewed patches long since evicted from
+  // the reader. Never use the added/removed counts as a content version.
+  const checked = createMemo(() => {
+    const held = new Map<string, string>();
+    if (list.problem() || list.busy()) return held;
+    const current = revisions();
+    for (const [path, { digest, revision }] of reviewed()) {
+      if (revision && revision === current.get(path)) held.set(path, digest);
+    }
+    return held;
+  });
+  const mark = (path: string, stamp?: string) => {
+    const revision = revisions().get(path);
+    touched = true;
+    setReviewed((previous) => {
+      const next = new Map(previous);
+      if (stamp && revision) next.set(path, { digest: stamp, revision });
+      else next.delete(path);
+      if (saved) writes = writes.then(() => saved.write([...next]));
+      return next;
+    });
+  };
+  createEffect(requested, (request) => {
+    const next = request?.destination;
+    if (request?.tab === source && next?.kind === "git") untrack(() => choose(next.path));
+  });
+  onSettled(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry.contentRect.width) return;
+      const room = entry.contentRect.width >= 720;
+      if (room !== wide()) { setWide(room); setDrawer(undefined); }
+    });
+    observer.observe(body);
+    return () => observer.disconnect();
+  });
+  // Only the visible file and a few neighbours keep their patch data.
+  const recent = new Map<string, Read<Patch>>();
+  const patch = (path: string) => {
+    const held = recent.get(path) ?? new Read((signal) =>
+      query(sessionId, { kind: "git_diff", path, commit: commit ?? null, base }, "diff", signal));
+    recent.delete(path);
+    recent.set(path, held);
+    if (recent.size > 4) recent.delete(recent.keys().next().value!);
+    return held;
+  };
+  createEffect(() => props.active && !tree() && files()[index() + 1], (next) => {
+    if (!next || document.hidden || next.added === null || next.added + (next.removed ?? 0) > 500) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const read = patch(next.path);
+      if (!read.data) void read.load(false, controller.signal).catch(() => {});
+    }, 420);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  });
+  const open = (file: string, line?: number, revision = commit) => {
+    // A working file may already be open on an earlier revision.
+    if (!revision && fileOf(sessionId, file, false).status === "ready") reloadFile(sessionId, file);
+    jumpTo({ kind: "file", sessionId, path: file, line, commit: revision }, { ...source, path: path() });
   };
   return (
-    <Show when={!diff.problem() && diff.data()} fallback={<p class="hint">{diff.problem() || t.chat.loading}</p>}>
-      {(loaded) => (
-        <>
-          <header class="viewer-bar patch-tools">
-            <Show when={!tree() && loaded().diffs.length}>
-              <button type="button" class="git-toggle" aria-pressed={directory() ? "true" : "false"} onClick={() => setDirectory(!directory())}>
-                <Icon name="folder" />{t.git.files} · {loaded().diffs.length}
-              </button>
-              <IconButton icon={split() ? "rows" : "columns"} label={split() ? t.git.unified : t.git.split}
-                onClick={() => setSplit(!split())} />
-            </Show>
-            <span class="grow" />
-            <Show when={commit()}>{(hash) => (
-              <>
-              <code title={hash()}>{hash().slice(0, 10)}</code>
-              <button type="button" class="git-toggle" onClick={() => setTree((visible) => !visible)}>
-                <Icon name={tree() ? "rows" : "folder"} />{tree() ? t.git.patch : t.git.snapshot}
-              </button>
-              </>
-            )}</Show>
-          </header>
-          <Show when={tree() && commit()}>{(hash) => (
-            <Snapshot sessionId={props.sessionId} commit={hash()} open={open} />
+    <>
+      <header class="viewer-bar patch-tools" onKeyDown={navigate}>
+        <Show when={!tree() && files().length}>
+          <button type="button" class="git-toggle" aria-label={t.git.files} title={t.git.files}
+            aria-pressed={directory() ? "true" : "false"} onClick={() => setDrawer(!directory())}>
+            <Icon name="folder" /><span>{t.git.files}</span>
+          </button>
+          <IconButton icon="back" label={t.git.previousFile} disabled={!adjacent(-1)} onClick={() => choose(adjacent(-1))} />
+          <small class="mono">{index() + 1}/{files().length}</small>
+          <IconButton icon="forward" label={t.git.nextFile} disabled={!adjacent(1)} onClick={() => choose(adjacent(1))} />
+          <IconButton icon={split() ? "rows" : "columns"} on={split()} label={split() ? t.git.unified : t.git.split}
+            onClick={() => setSplit(!split())} />
+        </Show>
+        <span class="grow" />
+        <Show when={commit}>
+          <code title={commit}>{commit?.slice(0, 8)}</code>
+          <button type="button" class="git-toggle" title={tree() ? t.git.patch : t.git.snapshot}
+            aria-label={tree() ? t.git.patch : t.git.snapshot} onClick={() => setTree((visible) => !visible)}>
+            <Icon name={tree() ? "rows" : "branch"} /><span>{tree() ? t.git.patch : t.git.snapshot}</span>
+          </button>
+        </Show>
+        <Show when={list.busy()}><BusyDots /></Show>
+        <Show when={!commit}>
+          <IconButton icon="refresh" label={t.viewer.reload} disabled={list.busy()} onClick={state.refresh} />
+        </Show>
+      </header>
+      <Show when={range && !tree()}>
+        <RangeBar id={sessionId} range={range!} count={files().length} seen={checked().size}
+          disabled={list.busy() || !list.data() || !!list.problem() || !!list.data()?.truncated} />
+      </Show>
+      <Show when={tree() && commit}>{(hash) => <Snapshot active={props.active} sessionId={sessionId} commit={hash()} open={open} />}</Show>
+      <div class="patch-browser" ref={body} tabindex={-1} hidden={tree()} onKeyDown={navigate}>
+        <Show when={directory()}>
+          <Show when={!wide()}><button class="patch-away" type="button" aria-label={t.common.close} onClick={dismiss} /></Show>
+          <ChangeTree drawer tree={directoryTree()} select={choose} path={path()} reviewed={checked()} truncated={list.data()?.truncated} />
+        </Show>
+        <div class="patch-page">
+          <Show when={list.problem()}>{(error) => <p class="hint problem">{error()} <button class="link" type="button"
+            onClick={list.reload}>{t.attach.retry}</button></p>}</Show>
+          <Show when={list.data()?.message}>{(message) => (
+            <details class="patch-message">
+              <summary><Icon name="branch" /><strong>{source.title}</strong><Icon name="chevron" /></summary>
+              <pre class="commit-message">{message()}</pre>
+            </details>
           )}</Show>
-          <div class="patch-browser" hidden={tree()}>
-          <Show when={directory()}>
-            <nav class="patch-files" aria-label={t.git.files}>
-              <input type="search" placeholder={t.git.filter} aria-label={t.git.filter} value={filter()}
-                onInput={(event) => setFilter(event.currentTarget.value)} />
-              <For each={groups()} fallback={<p class="hint">{t.git.noMatches}</p>}>{([folder, files]) => (
-                <details open>
-                  <summary><FolderIcon open />{folder}</summary>
-                  <For each={files}>{(path) => (
-                    <button type="button" class="row-line" title={path} onClick={() => locate(path)}>
-                      <FileIcon path={path} /><bdi class="row-name">{baseName(path)}</bdi>
-                    </button>
-                  )}</For>
-                </details>
-              )}</For>
-            </nav>
+          <Show when={path()} keyed fallback={<p class="hint">{list.busy() ? t.chat.loading : t.viewer.noChanges}</p>}>
+            {(file) => <FilePatch sessionId={sessionId} path={file} commit={commit} read={patch(file)} split={split()}
+              active={props.active && !tree()} pan={props.pan} open={open} stamp={checked().get(file)}
+              expected={!list.busy() && !list.problem() ? revisions().get(file) : undefined} mark={(stamp) => mark(file, stamp)} />}
           </Show>
-          <div class="dock-scroll viewer-diffs" ref={patches} onPointerDown={definition}>
-            <Show when={loaded().message}><pre class="commit-message">{loaded().message}</pre></Show>
-            <For each={loaded().diffs} fallback={<p class="hint">{t.viewer.noChanges}</p>}>
-              {(file) => (
-                <Diff diff={file} split={split()} onOpen={() => open(file.path, undefined, /^@@ -\d+(?:,\d+)? \+0,0 @@/.test(file.patch))}
-                  onLine={(line, before) => open(file.path, line, before)} />
-              )}
-            </For>
-          </div>
-          </div>
-        </>
-      )}
-    </Show>
+        </div>
+      </div>
+      <Review source={source} active={props.active && !tree()} path={path()} returnTo={choose} />
+    </>
   );
 }
 
-function Snapshot(props: { sessionId: string; commit: string; open: (path: string) => void }): JSX.Element {
-  let path = "";
-  const dir = createLoad(() => query(props.sessionId, { kind: "git_tree", commit: props.commit, path }, "dir"));
-  const browse = (next: string) => {
-    path = next;
-    dir.reload();
+function FilePatch(props: {
+  sessionId: string; path: string; commit?: string; read: Read<Patch>; split: boolean; active: boolean;
+  pan: (event: PointerEvent) => void; expected?: string; stamp?: string; mark: (stamp?: string) => void;
+  open: (path: string, line?: number, revision?: string) => void;
+}): JSX.Element {
+  const { sessionId, path, commit, read } = untrack(() => ({
+    sessionId: props.sessionId, path: props.path, commit: props.commit, read: props.read,
+  }));
+  const load = createLoad(read.load, { initial: read.data, active: commit ? () => props.active : undefined });
+  // A reviewed file can outlive the patch cache. Keep just the digest of
+  // what was reviewed, and verify it whenever the patch is read again.
+  const stamp = (diff: Patch) => hex(sha256(utf8.encode(diff.patch)));
+  const current = createMemo(() => {
+    const diff = load.data();
+    if (!diff || load.busy() || load.problem()) return false;
+    const revision = commit ?? (diff.revision && (diff.parent ?? "") + "/" + diff.revision);
+    return !!revision && props.expected === revision;
+  });
+  const valid = createMemo(() => {
+    const diff = load.data();
+    if (!props.stamp) return false;
+    if (!diff || !current()) return undefined;
+    return !!diff.patch && !diff.truncated && stamp(diff) === props.stamp;
+  });
+  createEffect(() => props.stamp && valid() === false, (stale) => { if (stale) props.mark(); });
+  if (!commit) {
+    const state = explorer(sessionId);
+    useWorkingCopy(sessionId, load, { active: () => props.active, key: state.revision });
+    // A neighbour may have been prefetched before the list refreshed.
+    createEffect(() => props.expected, (expected) => {
+      if (expected && untrack(() => props.active && load.data() && !load.busy() && !current())) load.reload();
+    });
+  }
+  // Preserve the expanded rows across an identical working-copy refresh.
+  // A different revision owns a new blob read and new navigation requests.
+  const snapshot = createMemo<Patch | undefined>((previous) => {
+    const next = load.data();
+    return next && previous && next.patch === previous.patch && next.parent === previous.parent &&
+      next.revision === previous.revision && next.root === previous.root && next.deleted === previous.deleted &&
+      next.truncated === previous.truncated ? previous : next;
+  });
+  const open = (line?: number, before = false) => {
+    const diff = snapshot();
+    if (!diff || before && !diff.parent) return;
+    const revision = before ? diff.parent! : commit;
+    props.open(revision ? path : joinPath(diff.root, path), line, revision);
   };
-  onSettled(dir.reload);
+  return (
+    <div class="dock-scroll viewer-diffs" onPointerDown={props.pan} tabindex="0" aria-label={t.viewer.pan}>
+      <Show when={load.problem()}>{(error) => <p class="hint problem">{error()} <button class="link" type="button"
+        onClick={load.reload}>{t.attach.retry}</button></p>}</Show>
+      <Show when={snapshot()} keyed fallback={!load.problem() && <p class="hint"><BusyDots /> {path}</p>}>
+        {(diff) => <>
+          <Show when={diff.truncated}><p class="hint">{t.git.clipped}</p></Show>
+          <Show when={diff.patch || diff.truncated} fallback={<p class="hint">{t.git.changedOnly}</p>}>
+            <Diff diff={{ path, patch: diff.patch }} split={props.split} onOpen={() => open(undefined, diff.deleted)}
+              git={{ sessionId, path, commit, diff, open: props.open }} active={props.active}
+              onLine={open} reviewed={valid()}
+              mark={diff.truncated || !diff.patch || !current() ? undefined
+                : () => props.mark(valid() ? undefined : stamp(diff))} />
+          </Show>
+        </>}
+      </Show>
+    </div>
+  );
+}
+
+function Snapshot(props: { active: boolean; sessionId: string; commit: string; open: (path: string) => void }): JSX.Element {
+  let path = "";
+  const dir = createLoad((_, signal) =>
+    query(props.sessionId, { kind: "git_tree", commit: props.commit, path }, "dir", signal),
+    { active: () => props.active });
+  const browse = (next: string) => { path = next; dir.reload(); };
   return (
     <div class="dock-scroll snapshot">
-      <Show when={dir.busy()}><p class="hint">{t.chat.loading}</p></Show>
+      <Show when={dir.busy()}><p class="hint"><BusyDots /></p></Show>
       <Show when={dir.problem()}><p class="hint problem">{dir.problem()}</p></Show>
       <Show when={dir.data()}>{(current) => (
         <>
           <header class="viewer-bar">
-            <IconButton icon="home" label={t.git.snapshot} onClick={() => browse("")} />
-            <Show when={current().path}>
-              <IconButton icon="up" label=".." onClick={() => browse(current().path.split("/").slice(0, -1).join("/"))} />
-            </Show>
-            <code>/{current().path}</code>
+            <IconButton icon="up" label={t.panel.parentDir} disabled={!current().path}
+              onClick={() => browse(current().path.split("/").slice(0, -1).join("/"))} />
+            <Trail path={"/" + current().path} navigate={(next) => browse(next.slice(1))} />
           </header>
+          <Show when={current().truncated}><p class="hint">{t.panel.dirLimit}</p></Show>
           <For each={current().entries} keyed={(file) => file.name} fallback={<p class="hint">{t.git.emptyTree}</p>}>
             {(file) => (
               <button type="button" class="row-line" onClick={() => {
-                const next = [current().path, file().name].filter(Boolean).join("/");
+                const next = joinPath(current().path, file().name);
                 if (file().dir) browse(next);
                 else props.open(next);
               }}>

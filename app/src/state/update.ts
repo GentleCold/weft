@@ -3,12 +3,12 @@
 
 import { createSignal } from "solid-js";
 
-import { appVersion, newer } from "../lib/update";
+import { clientVersion, newer } from "../lib/update";
 import type { Release } from "../proto";
 import { hub } from "./hub";
 
 const [own, setOwn] = createSignal("");
-void appVersion().then(setOwn);
+void clientVersion.then(setOwn);
 
 /** This app's version; "" in a browser. */
 export const ownVersion = own;
@@ -21,6 +21,6 @@ export function appUpdate(): Release | null {
 /** The Worker is deployed separately with cf. */
 export function behind() {
   const latest = hub.release?.version ?? "";
-  return hub.machines.filter((machine) => newer(latest, machine.version))
+  return hub.machines.filter((machine) => machine.endpoint && newer(latest, machine.version))
     .map(({ name, id, version }) => ({ name, machineId: id, version, command: "weftd update" }));
 }

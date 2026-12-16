@@ -5,6 +5,7 @@
 
 import { markdownLanguage } from "@codemirror/lang-markdown";
 
+import type { ReviewRange } from "../proto";
 import { escapeHtml } from "./format";
 
 /** The class a node of the Markdown tree is set with. */
@@ -119,4 +120,18 @@ export function sourceHtml(text: string): string {
       return `<div class="${name} cm-item" style="--lead: calc(${item.lead})">${lead}${emit(split, end)}</div>`;
     })
     .join("");
+}
+
+export function codeQuote(text: string) {
+  let width = 3;
+  for (const run of text.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
+  const fence = "`".repeat(width);
+  return [fence, text, fence].join("\n");
+}
+
+/** Keep a comparison legible in plain-text prompts and CLI history. */
+export function revisionLabel(commit?: string, range?: ReviewRange) {
+  if (!commit) return "";
+  const from = range ? range.base.slice(0, 12) + ".." : "";
+  return " @ " + from + commit.slice(0, 12);
 }

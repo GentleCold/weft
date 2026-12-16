@@ -1,8 +1,26 @@
-import type { LineHit } from "../proto";
-
 const identifier = /[$_\p{ID_Start}][$\p{ID_Continue}]*/gu;
 
 export type SymbolPosition = { name: string; line: number; column: number };
+
+export function lineNumber(text: string): number {
+  let count = 1;
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) count++;
+  return count;
+}
+
+export function wordMotion(rows: string[], line: number, column: number, key: "w" | "b" | "e", count: number) {
+  const backward = key === "b";
+  for (let index = line - 1; index >= 0 && index < rows.length; index += backward ? -1 : 1) {
+    const words = rows[index].matchAll(/[$_\p{ID_Continue}]+|[^\s$_\p{ID_Continue}]+/gu);
+    for (const word of backward ? Array.from(words).reverse() : words) {
+      const at = word.index + (key === "e" ? word[0].length - 1 : 0);
+      if (index === line - 1 && (backward ? at >= column : at <= column)) continue;
+      if (--count === 0) return { line: index + 1, column: at };
+    }
+  }
+  if (backward) return { line: 1, column: 0 };
+  return { line: rows.length, column: Math.max(0, rows.at(-1)!.length - 1) };
+}
 
 export function identifierAt(text: string, offset: number) {
   for (const match of text.matchAll(identifier)) {
@@ -12,7 +30,7 @@ export function identifierAt(text: string, offset: number) {
 }
 
 export function symbolAt(event: MouseEvent, element = event.currentTarget as Element) {
-  if (!getSelection()?.isCollapsed) return;
+  if (!event.ctrlKey && !event.metaKey && !getSelection()?.isCollapsed) return;
   const point = document.caretPositionFromPoint?.(event.clientX, event.clientY);
   const range = point ? null : document.caretRangeFromPoint?.(event.clientX, event.clientY);
   const node = point?.offsetNode ?? range?.startContainer;
@@ -23,28 +41,6 @@ export function symbolAt(event: MouseEvent, element = event.currentTarget as Ele
   const prefix = document.createRange();
   prefix.selectNodeContents(element);
   prefix.setEnd(node, found.column);
-  const lines = prefix.toString().split("\n");
-  return { name: found.name, line: lines.length, column: lines.at(-1)!.length };
-}
-
-export function classify(name: string, lines: LineHit[]) {
-  const escaped = name.replaceAll("$", "\\$");
-  const exact = new RegExp(`(?:^|[^$\\p{ID_Continue}])${escaped}(?![$\\p{ID_Continue}])`, "u");
-  const declared = /(?:^|\s)(?:fn|def|function\s*\*?|func|class|struct|enum|type|interface|trait|const|let|var|static|mod|val|mut|record|namespace|alias|macro_rules!)\s+$/;
-  const definitions: LineHit[] = [];
-  const references: LineHit[] = [];
-  for (const line of lines) {
-    const match = exact.exec(line.text);
-    if (!match) continue;
-    const index = match.index + match[0].length - name.length;
-    const left = line.text.slice(0, index).trimStart();
-    const right = line.text.slice(index + name.length).trimStart();
-    const assignment = !left && /^(?::=|=(?!=|>))/.test(right);
-    const method = !/^(return|throw|new|await|if|while|switch)\b/.test(left) &&
-      /^(?:[\w<>?*\[\]]+\s+)*$/.test(left) && /^\([^;]*\)\s*(?::[^=]+)?\s*\{/.test(right);
-    const binding = /(?:^|[(,])\s*(?:mut\s+)?$/.test(left) && /^:\s*[\w&]/.test(right);
-    const isDefinition = declared.test(left) || assignment || method || binding;
-    (isDefinition ? definitions : references).push(line);
-  }
-  return { definitions, references };
+  const before = prefix.toString();
+  return { name: found.name, line: lineNumber(before), column: before.length - before.lastIndexOf("\n") - 1 };
 }

@@ -3,15 +3,17 @@
 // speak the same envelope (welcome / rejected / pong), so one link serves both.
 // The pings also say how long the peer takes to answer.
 
-import { EXPORT_HUB_PROTOCOL, PROTOCOL_VERSION, type Release } from "../proto";
+import { PROTOCOL_VERSION, type HubToClient, type Release } from "../proto";
 import { openControl } from "./cloud";
 import type { Socket, SocketEvents } from "./socket";
-import { HUB_NODE, type Meeting, openTunnel } from "./tunnel";
+import { type Meeting, openTunnel } from "./tunnel";
 
-export type LinkStatus = "connecting" | "online" | "offline" | "rejected";
+export type LinkStatus = "connecting" | "online" | "offline" | "rejected" | "suspended";
 
 /** What comes with a status. */
+export type Membership = Pick<Extract<HubToClient, { type: "welcome" }>, "hub_id" | "device_id">;
 export interface LinkNote {
+  membership?: Membership;
   /** With "rejected": why. */
   reason?: string;
   /** With "rejected" by a hub: the release it names, when it names one. */
@@ -20,11 +22,10 @@ export interface LinkNote {
   version?: string;
 }
 
-export interface LinkOptions<In> {
-  /** Where the peer listens in the relay. Its secret is the token, which
-   *  is also sent in the first frame. */
-  meeting: Meeting;
-  controlKey?: string;
+export type LinkOptions<In> = (
+  | { hub: { url: string; token: string; privateKey: string; version: string; membership?: Membership } }
+  | { meeting: Meeting }
+) & {
   /** Every message except the envelope ones. */
   onMessage(message: In): void;
   onStatus(status: LinkStatus, note: LinkNote): void;
@@ -49,6 +50,7 @@ const RETRY_MAX = 10_000;
 export function createLink<In extends { type: string }, Out>(options: LinkOptions<In>): Link<Out> {
   let socket: Socket | undefined;
   let online = false;
+  let suspended = false;
   let closed = false;
   // Bumped on every connect and drop, so callbacks of an old socket are ignored.
   let generation = 0;
@@ -68,17 +70,18 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     try {
       const events: SocketEvents = {
         onText: (text) => mine === generation && receive(text),
+        onProgress: () => { if (mine === generation) heard = Date.now(); },
         onClose: () => mine === generation && lost(),
       };
-      const opened = await (options.controlKey
-        ? openControl(options.meeting.url, options.controlKey, events)
+      const opened = await ("hub" in options
+        ? openControl(options.hub.url, options.hub.privateKey, events)
         : openTunnel(options.meeting, events));
       if (mine !== generation) return opened.close();
       socket = opened;
       heard = Date.now();
-      const localHub = !options.controlKey && options.meeting.node === HUB_NODE;
-      const protocol = localHub ? EXPORT_HUB_PROTOCOL : PROTOCOL_VERSION;
-      socket.send(JSON.stringify({ type: "hello", protocol, token: options.meeting.secret }));
+      const identity = "hub" in options ? { token: options.hub.token, version: options.hub.version }
+        : { token: options.meeting.secret };
+      socket.send(JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, ...identity }));
     } catch {
       if (mine === generation) lost();
     }
@@ -86,20 +89,50 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   const receive = (text: string) => {
     heard = Date.now();
-    let message: { type: string; reason?: string; release?: Release | null; version?: string };
+    let message: Partial<Membership> & { type: string; reason?: string; release?: Release | null; version?: string };
     try {
       message = JSON.parse(text);
     } catch {
       return;
     }
+    if (!message || typeof message.type !== "string") return lost();
+    if (!online && message.type !== "welcome" && message.type !== "rejected") {
+      // Only the signed connection's own welcome can admit application frames.
+      return lost();
+    }
     switch (message.type) {
-      case "welcome":
+      case "welcome": {
+        if (online) return;
+        let membership: Membership | undefined;
+        if ("hub" in options) {
+          const { hub_id, device_id } = message;
+          const known = options.hub.membership;
+          if (!hub_id || !device_id || !/^[a-f0-9]{64}$/.test(hub_id) || !/^[a-f0-9]{32}$/.test(device_id) ||
+              (known && (known.hub_id !== hub_id || known.device_id !== device_id))) {
+            close();
+            options.onStatus("rejected", { reason: "check device and protocol" });
+            return;
+          }
+          membership = options.hub.membership = { hub_id, device_id };
+        }
         window.clearTimeout(deadline);
         online = true;
         retry = RETRY_MIN;
-        options.onStatus("online", { version: message.version });
-        // The first measure of the way there and back, without waiting a beat.
+        // Measure the connection before subscriptions can queue history.
         ping();
+        options.onStatus("online", { version: message.version, membership });
+        break;
+      }
+      case "suspended":
+        // A fifth window displaced us. Rejoining on a timer would keep
+        // every other window reconnecting and rebuilding its tunnels.
+        if ("hub" in options) {
+          suspended = true;
+          lost();
+          window.addEventListener("focus", resume);
+          window.addEventListener("pointerdown", resume, true);
+          window.addEventListener("keydown", resume, true);
+        }
         break;
       case "rejected":
         // Retrying cannot help: the token or the version is wrong.
@@ -124,6 +157,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     online = false;
     pinged = 0;
     if (closed) return;
+    if (suspended) return options.onStatus("suspended", {});
     options.onStatus("offline", {});
     retryTimer = window.setTimeout(connect, retry);
     retry = Math.min(retry * 2, RETRY_MAX);
@@ -142,8 +176,23 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   // Timers stop while a phone app is in the background, so the connection
   // may be long dead when the app returns. Check at once instead of waiting.
-  const wake = () => {
+  const release = () => {
+    suspended = false;
+    window.removeEventListener("focus", resume);
+    window.removeEventListener("pointerdown", resume, true);
+    window.removeEventListener("keydown", resume, true);
+  };
+  const resume = () => {
+    if (!suspended || document.visibilityState !== "visible") return;
+    release();
+    connect();
+  };
+  const wake = (event: Event) => {
     if (closed || document.visibilityState !== "visible") return;
+    if (suspended) {
+      if (event.type === "visibilitychange") resume();
+      return;
+    }
     if (!online) {
       retry = RETRY_MIN;
       if (!socket) connect();
@@ -158,6 +207,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   const close = () => {
     closed = true;
+    release();
     generation++;
     window.clearTimeout(retryTimer);
     window.clearTimeout(deadline);

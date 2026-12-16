@@ -14,6 +14,11 @@ id: string, kind: ExtensionKind, name: string, description: string,
  */
 source: string, enabled: boolean,
 /**
+ * A shared skill can also be disabled by this CLI's own preferences.
+ * The id enables it there, independently of the global installation.
+ */
+disabled_by_cli?: string,
+/**
  * Whether `SetExtension` works for it.
  */
 switchable: boolean,

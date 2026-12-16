@@ -1,0 +1,82 @@
+import groovy.xml.XmlSlurper
+import java.util.zip.ZipInputStream
+import org.gradle.maven.MavenModule
+import org.gradle.maven.MavenPomArtifact
+
+// AARs can carry notices both directly and in their runtime JARs. Skip lint.jar.
+static List archiveNotices(InputStream input, boolean aar) {
+    def entries = []
+    new ZipInputStream(input).withCloseable { zip ->
+        for (def entry = zip.nextEntry; entry; entry = zip.nextEntry) {
+            if (entry.directory) continue
+            def name = entry.name.tokenize('/').last()
+            if (aar && (entry.name == 'classes.jar' || entry.name ==~ /libs\/.*\.jar/)) {
+                entries.addAll(archiveNotices(new ByteArrayInputStream(zip.readAllBytes()), false))
+            } else if (name ==~ /(?i)(.*[-_.])?(licen[cs]e|notice|copying|copyright)s?([-_].*)?(\.txt|\.md|\.html)?/) {
+                def text = new String(zip.readAllBytes(), 'UTF-8').trim()
+                if (text) entries << [name, text]
+            }
+        }
+    }
+    return entries
+}
+
+// Use the local Apache text for modules that omit it. Never fetch license URLs.
+static boolean apacheLicensed(String module, File pom) {
+    def licenses = new XmlSlurper().parse(pom).licenses.license
+    // ListenableFuture inherits Apache-2.0 from guava-parent:26.0-android.
+    if (licenses.isEmpty()) return module == 'com.google.guava:listenablefuture:1.0'
+    return licenses.any { it.url.text() ==~ /https?:\/\/www\.apache\.org\/licenses\/LICENSE-2\.0(\.txt)?/ }
+}
+
+def notices = tasks.register('weftAndroidNotices') {
+    notCompatibleWithConfigurationCache('Queries Maven metadata for the release runtime')
+    doLast {
+        // Tauri and its local plugin projects are already covered by Cargo.
+        def artifacts = configurations.universalReleaseRuntimeClasspath.incoming.artifactView {
+            componentFilter { it instanceof ModuleComponentIdentifier }
+        }.artifacts.artifacts
+        def modules = artifacts.groupBy { it.id.componentIdentifier }
+        if (!modules) throw new GradleException('Empty Android release runtime')
+        def poms = dependencies.createArtifactResolutionQuery().forComponents(modules.keySet())
+            .withArtifacts(MavenModule, MavenPomArtifact).execute().resolvedComponents.collectEntries {
+                [(it.id): it.getArtifacts(MavenPomArtifact).first()]
+            }
+
+        def dist = rootProject.file('../../../dist')
+        def output = new File(dist, 'NATIVE-NOTICES.txt')
+        if (!output.isFile()) throw new GradleException('Vite did not include NATIVE-NOTICES.txt')
+        def apache = new File(dist, 'WEFT-LICENSE.txt').getText('UTF-8').trim()
+        def credits = [:].withDefault { new TreeSet() }
+        modules.sort { it.key.displayName }.each { id, files ->
+            def module = id.displayName
+            def pom = poms[id]
+            if (!(pom instanceof ResolvedArtifactResult)) throw new GradleException("Missing POM for $module")
+            def useApache = apacheLicensed(module, pom.file)
+            def entries = files*.file.unique().collectMany { file ->
+                file.withInputStream { archiveNotices(it, file.name.endsWith('.aar')) }
+            }
+            if (useApache) {
+                credits[apache] << module
+            } else if (!entries.any { name, text -> name ==~ /(?i)(licen[cs]e|copying)(\..*)?/ }) {
+                throw new GradleException("Missing Android license text for $module")
+            }
+            entries.each { name, text ->
+                // AndroidX omits the Apache appendix. Keep separate bundled terms and NOTICE files.
+                if (!useApache || !apache.startsWith(text)) credits[text] << "$module ($name)".toString()
+            }
+        }
+
+        def cargo = rootProject.file('../../../../NATIVE-NOTICES.txt')
+        output.withWriter('UTF-8') { out ->
+            out << cargo.getText('UTF-8') << '\nWeft Android runtime dependencies\n'
+            credits.each { text, names -> out << '\n' << names.join('\n') << '\n\n' << text << '\n' }
+        }
+    }
+}
+
+// Vite runs before the initial Rust build creates the plugin graph. Update its
+// tracked asset before Gradle invokes Cargo again to embed it in the arm64 library.
+afterEvaluate {
+    tasks.named('rustBuildArm64Release') { dependsOn(notices) }
+}

@@ -107,6 +107,7 @@
 }
 .md pre,
 .code {
+  border-radius: 10px;
   padding: 9px 12px;
   border: var(--line);
   background: var(--tint);
@@ -121,6 +122,8 @@
 }
 .codeblock {
   border: var(--line);
+  border-radius: 10px;
+  overflow: hidden;
 }
 .codeblock-head {
   display: flex;
@@ -132,7 +135,14 @@
   color: var(--muted);
   font: 12px var(--mono);
 }
+.codeblock-head > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.codeblock-head .file-icon { width: 14px; height: 14px; margin-right: 6px; vertical-align: -2px; }
 .codeblock-head button {
+  flex: none;
   padding: 1px 8px;
   border: 0;
   background: none;
@@ -147,19 +157,62 @@
 }
 .codeblock pre {
   border: 0;
+  border-radius: 0;
   background: var(--paper);
+}
+@container (max-width: 460px) {
+  .codeblock pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 4;
+  }
 }
 .math-block {
   overflow-x: auto;
   padding: 4px 0;
 }
+.diagram, .diagram-window, .diagram-preview {
+  background-color: #fdfcf9;
+  background-image: radial-gradient(#72698419 .8px, transparent 1px);
+  background-size: 12px 12px;
+}
 .diagram {
+  border-radius: 12px;
   padding: 12px;
-  border: var(--line);
+  border: 1px solid var(--soft);
   overflow-x: auto;
   text-align: center;
 }
-.diagram svg {
+.diagram-tools {
+  display: flex;
+  justify-content: flex-end;
+  margin: -8px -6px 4px;
+  gap: 2px;
+}
+.diagram-tools button {
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  width: 32px;
+  height: 30px;
+}
+.diagram-tools .icon { width: 16px; height: 16px; }
+@media (hover: hover) {
+  .diagram-tools button:hover { background: var(--hl-soft); color: var(--ink); }
+}
+@media (pointer: coarse) {
+  .diagram-tools button { width: 42px; height: 40px; }
+}
+.diagram > svg :is(text, tspan, .nodeLabel, .edgeLabel, p, span) {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: var(--cursor-text, text);
+}
+.diagram > svg {
+  display: block;
+  margin: 2px auto 6px;
   max-width: 100%;
   height: auto;
 }
@@ -168,7 +221,7 @@
   max-width: min(100%, 560px);
   max-height: 420px;
   border: var(--line);
-  cursor: zoom-in;
+  cursor: var(--cursor-zoom, zoom-in);
 }
 .shot-note {
   display: inline-block;

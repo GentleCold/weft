@@ -92,6 +92,7 @@ async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
             description: describe(manifest["description"].as_str().unwrap_or("")),
             source: market.to_string(),
             enabled,
+            disabled_by_cli: None,
             switchable: true,
             path: readme(root).await,
         });
@@ -139,6 +140,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 description: describe(&text(&plugin["interface"]["shortDescription"])),
                 source: text(&market["name"]),
                 enabled: plugin["enabled"] == true,
+                disabled_by_cli: None,
                 switchable: false,
                 path: String::new(),
             });
@@ -157,6 +159,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 description: describe(&text(&skill["description"])),
                 source,
                 enabled: skill["enabled"] == true,
+                disabled_by_cli: None,
                 switchable: true,
                 path: text(&skill["path"]),
             });
@@ -180,6 +183,7 @@ async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
                 description: describe(plugin["description"].as_str().unwrap_or("")),
                 source: plugin["marketplace"].as_str().unwrap_or("").to_string(),
                 enabled: plugin["enabled"].as_bool().unwrap_or(true),
+                disabled_by_cli: None,
                 switchable: true,
                 path: String::new(),
             }
@@ -258,6 +262,7 @@ pub(super) async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Ex
             description: describe(&front_matter(&header, "description").unwrap_or_default()),
             source: source.to_string(),
             enabled,
+            disabled_by_cli: None,
             switchable: false,
             path: file.to_string_lossy().into_owned(),
         });
@@ -305,6 +310,7 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
                 description: describe(&said),
                 source: source.to_string(),
                 enabled,
+                disabled_by_cli: None,
                 switchable: false,
                 path: file.to_string_lossy().into_owned(),
             });

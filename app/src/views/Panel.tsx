@@ -1,63 +1,93 @@
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { sharedFiles, type SharedFile } from "../lib/changes";
+import { byId } from "../lib/list";
+import { hub, sessionOf } from "../state/hub";
+import { changeTree } from "../lib/changeTree";
 import { branchLabel, compactBytes, compactNumber, relativeTime } from "../lib/format";
 import { createLoad, type Load } from "../lib/load";
-import { baseName, isImagePath } from "../lib/paths";
-import type { DirEntry, MemoryFile } from "../proto";
-import { fileOf } from "../state/files";
-import { isPinned, pinnedPictures, showPicture, temporaryPins, togglePicture } from "../state/pictures";
-import { content, extensions, extensionVersion, memory, query, readAll, refreshContext } from "../state/sessions";
-import { panel, narrow, sizePanel, PANEL_TABS, showPanel, view, viewing, type PanelTab } from "../state/ui";
+import type { MemoryFile } from "../proto";
+import { explorer } from "../state/explorer";
+import { content, extensions, extensionVersion, memory, refreshContext } from "../state/sessions";
+import { panel, panelOver, narrow, sizePanel, groupOf, PANEL_GROUPS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
-import { Delta } from "./Diff";
+import { BranchReview } from "./BranchReview";
+import { ChangeTree } from "./ChangeTree";
 import { Extensions } from "./Extensions";
-import { FileIcon, FolderIcon, PathLabel } from "./fileicon";
+import { FileIcon, PathLabel } from "./fileicon";
 import { Select } from "./pick";
-import { BusyDots, DragLine, Icon, IconButton } from "./ui";
+import { SharedFiles } from "./SharedFiles";
+import { Tree } from "./Tree";
+import { DragLine, Icon, IconButton } from "./ui";
 import { useWorkingCopy } from "./workingCopy";
 
-export function Panel(props: { sessionId: string }): JSX.Element {
+export function Panel(props: { sessionId: string; covered: boolean }): JSX.Element {
   // A panel belongs to one session for its whole life.
   const sessionId = untrack(() => props.sessionId);
-  const tab = (): PanelTab => panel() ?? PANEL_TABS[0];
+  const tab = (): PanelTab => panel() ?? "tree";
+  const tabs = (): readonly PanelTab[] => PANEL_GROUPS[groupOf(tab())];
+  let body!: HTMLDivElement;
+  const position = (name: PanelTab) => name === "tree" ? "treeTop" : name === "git" ? "gitTop" : null;
+  createEffect(tab, (name) => {
+    const key = position(name);
+    const top = key ? explorer(sessionId)[key] : 0;
+    // An evicted directory can fill in later, including expanded children.
+    // Keep restoring until the offset fits or the user takes over.
+    let watcher: ResizeObserver | undefined;
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"];
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      watcher?.disconnect();
+      for (const event of events) body.removeEventListener(event, stop);
+    };
+    const restore = () => {
+      body.scrollTop = top;
+      if (body.scrollTop >= top - 1) stop();
+    };
+    const frame = requestAnimationFrame(() => {
+      const tree = name === "tree" && top > 0 && body.querySelector(".tree");
+      if (tree) {
+        watcher = new ResizeObserver(restore);
+        watcher.observe(tree);
+      }
+      restore();
+    });
+    for (const event of events) body.addEventListener(event, stop, { passive: true });
+    return stop;
+  });
   return (
-    <aside class="panel">
-      <Show when={!narrow()}>
+    <aside class="panel" tabindex="-1" aria-label={t.panel.tabs[tab()]} inert={props.covered}>
+      <Show when={!narrow() && !panelOver()}>
         <DragLine class="panel-line-grip" title={t.panel.resize}
           edge={(line) => line.parentElement!.getBoundingClientRect().left}
-          onMove={(line, position, keep) => sizePanel(line.parentElement!.getBoundingClientRect().right - position, keep)}
+          onMove={(line, position, keep) => sizePanel(line.closest(".workbench")!.getBoundingClientRect().right - position, keep)}
           onReset={() => sizePanel(0, true)} />
       </Show>
       <header class="panel-head">
         <span class="only-narrow">
           <IconButton icon="back" label={t.chat.back} onClick={() => showPanel(null)} />
         </span>
-        <div class="tabs" role="tablist">
-          <For each={PANEL_TABS}>
-            {(name) => (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab() === name ? "true" : "false"}
-                class={{ on: tab() === name }}
-                onClick={() => showPanel(name)}
-              >
+        <Show when={tabs().length > 1} fallback={<strong class="panel-heading">{t.panel.tabs[tab()]}</strong>}>
+          <div class="tabs" role="group" aria-label={t.panel.groups[groupOf(tab())]}>
+            <For each={tabs()}>{(name) => (
+              <button type="button" aria-pressed={tab() === name ? "true" : "false"}
+                class={{ on: tab() === name }} onClick={() => showPanel(name)}>
                 {t.panel.tabs[name]}
               </button>
-            )}
-          </For>
-        </div>
+            )}</For>
+          </div>
+        </Show>
         <span class="not-narrow">
           <IconButton icon="close" label={t.common.close} onClick={() => showPanel(null)} />
         </span>
       </header>
-      <div class="panel-body">
+      <div class="panel-body" ref={body} onScroll={() => {
+        const key = position(tab());
+        if (key) explorer(sessionId)[key] = body.scrollTop;
+      }}>
         <Switch>
           <Match when={tab() === "files"}>
-            <Show when={temporaryPins()}><p class="hint problem" role="status">{t.zoom.temporary}</p></Show>
-            <Shared sessionId={sessionId} />
+            <SharedFiles sessionId={sessionId} />
           </Match>
           <Match when={tab() === "tree"}>
             <Tree sessionId={sessionId} />
@@ -97,232 +127,27 @@ function Waiting(props: { load: Load<unknown> }): JSX.Element {
   return <p class={{ hint: true, problem: !!props.load.problem() }}>{props.load.problem() || t.chat.loading}</p>;
 }
 
-function Shared(props: { sessionId: string }): JSX.Element {
-  const files = createMemo(() => readAll(props.sessionId, sharedFiles));
-  const pins = createMemo(() => pinnedPictures(props.sessionId));
-  const open = (file: SharedFile) => view({ kind: "file", sessionId: props.sessionId, path: file.path });
-  const visible = new WeakMap<Element, (show: boolean) => void>();
-  const observer = new IntersectionObserver((entries) => {
-    for (const entry of entries) visible.get(entry.target)?.(entry.isIntersecting);
-  });
-  onSettled(() => () => observer.disconnect());
-  return (
-    <Show when={files().length || pins().length} fallback={<p class="hint">{t.panel.noFiles}</p>}>
-      <Show when={pins().length > 0}>
-        <h3 class="panel-title">{t.zoom.pinned}</h3>
-        <ul class="rows">
-          <For each={pins()}>{(picture) => (
-            <li class="pinned-picture">
-              <button type="button" class="row-line" title={picture.path}
-                onClick={() => showPicture(props.sessionId, picture.path, picture.label, pins())}>
-                <FileIcon path={picture.path} />
-                <span class="row-name">{picture.label || baseName(picture.path)}</span>
-              </button>
-              <IconButton icon="pin" on label={t.zoom.unpin} onClick={() => togglePicture(props.sessionId, picture)} />
-            </li>
-          )}</For>
-        </ul>
-      </Show>
-      <div class="shared">
-        <For each={files().filter((file) => file.image)} keyed={(file) => file.path}>
-          {(file) => {
-            let thumb!: HTMLButtonElement;
-            const [shown, setShown] = createSignal(false);
-            onSettled(() => {
-              visible.set(thumb, setShown);
-              observer.observe(thumb);
-              return () => observer.unobserve(thumb);
-            });
-            const url = () => {
-              if (!shown()) return null;
-              const current = fileOf(props.sessionId, file().path);
-              return current.status === "ready" ? current.file.url : null;
-            };
-            const pinned = () => isPinned(props.sessionId, file().path);
-            return (
-              <div class="shared-picture">
-                <button ref={thumb} type="button" class="thumb" title={file().path}
-                  onClick={() => showPicture(props.sessionId, file().path, file().label)}>
-                  <Show when={url()} fallback={<span class="muted">{baseName(file().path)}</span>}>
-                    {(source) => <img src={source()} alt={file().label} />}
-                  </Show>
-                </button>
-                <IconButton icon="pin" on={pinned()} label={pinned() ? t.zoom.unpin : t.zoom.pin}
-                  onClick={() => togglePicture(props.sessionId, file())} />
-              </div>
-            );
-          }}
-        </For>
-      </div>
-      <ul class="rows">
-        <For each={files().filter((file) => !file.image)}>
-          {(file) => (
-            <li>
-              <button type="button" class="row-line" title={file.path} onClick={() => open(file)}>
-                <FileIcon path={file.path} />
-                <span class="row-name">{file.label || baseName(file.path)}</span>
-                <Show when={file.label && file.label !== baseName(file.path)}>
-                  <span class="muted row-note">{baseName(file.path)}</span>
-                </Show>
-              </button>
-            </li>
-          )}
-        </For>
-      </ul>
-    </Show>
-  );
-}
-
-function Tree(props: { sessionId: string }): JSX.Element {
-  const [path, setPath] = createSignal(".");
-  return (
-    <div class="tree">
-      <Show when={path()} keyed>
-        {(root) => <TreeDir sessionId={props.sessionId} path={root} depth={0} navigate={setPath} />}
-      </Show>
-    </div>
-  );
-}
-
-/** The directories opened in each session's tree, by path: the tree is
- *  as it was left when the panel shows it again. */
-const openedDirs = new Map<string, Set<string>>();
-
-/** A directory and, once opened, what is in it. The root is always open. */
-function TreeDir(props: { sessionId: string; path: string; name?: string; depth: number; navigate?: (path: string) => void }): JSX.Element {
-  const root = untrack(() => props.depth === 0);
-  const kept = untrack(() => {
-    const dirs = openedDirs.get(props.sessionId) ?? new Set<string>();
-    openedDirs.set(props.sessionId, dirs);
-    return dirs;
-  });
-  const [open, setOpen] = createSignal(root || untrack(() => kept.has(props.path)));
-  const listing = createLoad(() => query(props.sessionId, { kind: "list_dir", path: props.path }, "dir"));
-  if (root) useFresh(props.sessionId, listing);
-  else if (untrack(open)) onSettled(listing.reload);
-  const toggle = () => {
-    const now = !open();
-    setOpen(now);
-    if (now) kept.add(props.path);
-    else kept.delete(props.path);
-    if (now && !listing.data()) listing.reload();
-  };
-  // Keep project internals and dependencies out of the default tree.
-  const shown = (entries: DirEntry[]) => entries.filter((entry) => !(entry.dir && [".git", ".weft", "node_modules", ".venv", "__pycache__"].includes(entry.name)));
-  const child = (entry: DirEntry) => `${listing.data()?.path ?? props.path}/${entry.name}`;
-  const openFile = (entry: DirEntry) => {
-    const siblings = isImagePath(entry.name) ? listing.data()?.entries
-      .filter((other) => !other.dir && isImagePath(other.name))
-      .map((other) => ({ path: child(other), label: other.name })) : undefined;
-    view({ kind: "file", sessionId: props.sessionId, path: child(entry), siblings });
-  };
-  // The file the viewer shows is marked in the tree.
-  const showing = (path: string) => {
-    const now = viewing();
-    return now?.kind === "file" && now.sessionId === props.sessionId && now.path === path;
-  };
-  const indent = (depth: number) => ({ "padding-left": `${8 + depth * 14}px` });
-  const note = (message?: string) => (
-    <div class={{ "tree-note": true, problem: !!listing.problem() }} style={indent(props.depth)} role="status">
-      <Show when={!message}><BusyDots /></Show>
-      {message || t.chat.loading}
-    </div>
-  );
-  // A line down from the directory's chevron, beside what is in it.
-  const guide = (depth: number) => ({ "--guide": `${8 + (depth - 1) * 14 + 6}px` });
-  return (
-    <>
-      <Show when={root}>
-        <div class="panel-line tree-nav">
-          <IconButton icon="up" label={t.panel.parentDir} onClick={() => {
-            const path = listing.data()?.path ?? props.path;
-            const parent = path.replace(/[\\/][^\\/]+[\\/]*$/, "");
-            props.navigate?.(/^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent || "/");
-          }} />
-          <IconButton icon="home" label={t.panel.homeDir} onClick={() => props.navigate?.("~")} />
-          <IconButton icon="folder" label={t.panel.workDir} onClick={() => props.navigate?.(".")} />
-          <code title={listing.data()?.path}>{baseName(listing.data()?.path ?? props.path)}</code>
-          <IconButton icon="refresh" label={t.viewer.reload} onClick={listing.reload} />
-        </div>
-      </Show>
-      <Show when={!root}>
-        <button
-          type="button"
-          class={{ "tree-row": true, open: open() }}
-          style={indent(props.depth - 1)}
-          onClick={toggle}
-        >
-          <Icon name="chevron" />
-          <FolderIcon open={open()} />
-          <span class="row-name">{props.name}</span>
-        </button>
-      </Show>
-      <Show when={open()}>
-        <div class={{ "tree-kids": true, root }} style={guide(props.depth)}>
-          <Show when={listing.data()} fallback={note(listing.problem())}>
-            {(dir) => (
-              <For
-                each={shown(dir().entries)}
-                keyed={(entry) => entry.name}
-                fallback={note(t.panel.emptyDir)}
-              >
-                {(entry) => (
-                  <Show
-                    when={entry().dir}
-                    fallback={
-                      <button
-                        type="button"
-                        class={{ "tree-row": true, on: showing(child(entry())) }}
-                        style={indent(props.depth)}
-                        onClick={() => openFile(entry())}
-                      >
-                        <span class="tree-gap" />
-                        <FileIcon path={entry().name} />
-                        <span class="row-name">{entry().name}</span>
-                        <span class="muted row-note">{compactBytes(entry().size)}</span>
-                      </button>
-                    }
-                  >
-                    <TreeDir
-                      sessionId={props.sessionId}
-                      path={child(entry())}
-                      name={entry().name}
-                      depth={props.depth + 1}
-                    />
-                  </Show>
-                )}
-              </For>
-            )}
-          </Show>
-        </div>
-      </Show>
-    </>
-  );
-}
-
 function Git(props: { sessionId: string }): JSX.Element {
-  const [reference, setReference] = createSignal("HEAD");
-  const [limit, setLimit] = createSignal(30);
   const sessionId = untrack(() => props.sessionId);
-  const net = createLoad(() => query(sessionId, { kind: "net_changes" }, "net_changes"));
-  const status = createLoad(() => query(sessionId, {
-    kind: "git_status", reference: untrack(reference), limit: untrack(limit),
-  }, "git"));
-  useWorkingCopy(sessionId, net);
-  useWorkingCopy(sessionId, status, { history: true });
+  const state = explorer(sessionId);
+  const [reference, setReference] = createSignal(state.history);
+  const [limit, setLimit] = createSignal(state.limit);
+  const net = createLoad(state.changes.load, { initial: state.changes.data });
+  const status = createLoad((refresh, signal) => state.log().load(refresh, signal), { initial: state.log().data });
+  useWorkingCopy(sessionId, net, { key: state.revision });
+  useWorkingCopy(sessionId, status, { history: true, key: state.revision });
   const load = (branch: string, count: number) => {
     setReference(branch);
     setLimit(count);
-    queueMicrotask(status.reload);
+    state.log(branch, count);
+    status.reload();
   };
-  const diffs = (title: string, what: Parameters<typeof query>[1]) =>
-    view({ kind: "git", sessionId, title, query: what });
-  const reload = () => { net.reload(); status.reload(); };
   const branch = () => status.data()?.branch;
-  const summary = () => {
-    const result = net.data();
-    if (net.problem() || !result?.files) return;
-    return result.truncated ? t.panel.truncated : t.panel.changed(result.files.length);
+  const head = () => net.data()?.head;
+  const tree = createMemo(() => changeTree(net.data()?.files ?? []));
+  const current = () => {
+    const tab = viewing();
+    return tab?.kind === "git" && tab.sessionId === sessionId && !tab.commit ? tab.path : undefined;
   };
   return (
     <>
@@ -330,32 +155,22 @@ function Git(props: { sessionId: string }): JSX.Element {
         <Show when={status.data() && net.data()?.files}>
           <span class="chip chip-branch" title={branch()}>{branchLabel(branch() ?? "") || "HEAD"}</span>
         </Show>
-        <span class="git-summary" title={net.data()?.head ?? t.panel.emptyTree}>{summary()}</span>
+        <Show when={net.data()?.files}>
+          <code class="git-summary" title={head() ?? t.panel.emptyTree}>{head()?.slice(0, 8) ?? t.panel.emptyTree}</code>
+        </Show>
         <span class="grow" />
-        <IconButton icon="refresh" label={t.viewer.reload} disabled={net.busy() || status.busy()} onClick={reload} />
+        <IconButton icon="refresh" label={t.viewer.reload} disabled={net.busy() || status.busy()} onClick={state.refresh} />
       </header>
       <Show when={net.problem() || !net.data()}><Waiting load={net} /></Show>
       <Show when={net.data()?.files !== null} fallback={<p class="hint">{t.panel.noRepository}</p>}>
-        <Show when={!net.problem() && net.data()?.files}>{(files) => (
-          <ul class="changes" aria-busy={net.busy() ? "true" : "false"}>
-            <For each={files()} keyed={(file) => file.path}>
-              {(file) => (
-                <li>
-                  <button type="button" class="change" title={file().path}
-                    onClick={() => diffs(file().path, { kind: "git_diff", path: file().path })}>
-                    <FileIcon path={file().path} />
-                    <PathLabel path={file().path} />
-                    <Show when={file().added || file().removed} fallback={
-                      <small class="muted">{file().untracked ? t.panel.newFile : t.panel.metadata}</small>
-                    }>
-                      <Delta added={file().added ?? 0} removed={file().removed ?? 0} />
-                    </Show>
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-        )}</Show>
+        <Show when={status.data()}>{(git) => <BranchReview id={sessionId} git={git()} />}</Show>
+        <Show when={!net.problem() && net.data()?.files}>{(files) => <>
+          <h3 class="panel-title" aria-busy={net.busy() ? "true" : "false"}>{t.panel.changed(files().length)}</h3>
+          <Show when={files().length}>
+            <ChangeTree tree={tree()} path={current()} truncated={net.data()?.truncated}
+              select={(path) => view({ kind: "git", sessionId, title: t.git.current, path })} />
+          </Show>
+        </>}</Show>
         <Show when={status.data()} fallback={net.data() && !net.problem() && <Waiting load={status} />}>{(git) => (
           <>
             <h3 class="panel-title">{t.panel.commits}</h3>
@@ -366,7 +181,6 @@ function Git(props: { sessionId: string }): JSX.Element {
                 }))]} />
             </div>
             <Show when={status.problem()}><p class="hint problem">{status.problem()}</p></Show>
-            <Show when={status.busy()}><p class="hint">{t.chat.loading}</p></Show>
             <ul class="rows">
               <For
                 each={git().commits}
@@ -379,11 +193,7 @@ function Git(props: { sessionId: string }): JSX.Element {
                       type="button"
                       class="row-line"
                       title={commit().subject}
-                      onClick={() =>
-                        diffs(`${commit().hash.slice(0, 8)} ${commit().subject}`, {
-                          kind: "git_show", commit: commit().hash,
-                        })
-                      }
+                      onClick={() => view({ kind: "git", sessionId, title: commit().subject, commit: commit().hash })}
                     >
                       <span class="commit-summary">
                         <strong>{commit().subject}</strong>
@@ -421,8 +231,9 @@ function Memory(props: { sessionId: string }): JSX.Element {
     skills.reload();
   });
   const reload = () => refreshContext(props.sessionId);
-  const enabled = createMemo(() => skills.data()?.extensions.filter((item) => item.kind === "skill" && item.enabled));
+  const enabled = createMemo(() => skills.data()?.extensions.filter((item) => item.kind === "skill" && item.enabled && !item.disabled_by_cli));
   const usage = () => content.views[props.sessionId]?.usage;
+  const windowOnly = () => byId(hub.presets, sessionOf(props.sessionId)?.preset_id)?.cli === "agy";
   const cached = () => Math.min(100, Math.round(100 * (usage()?.cached ?? 0) / Math.max(1, usage()?.input ?? 0)));
   const mode = () => listing.data()?.mode ?? "unknown";
   const rulesOnly = () => mode() === "unknown" || mode() === "disabled" || mode() === "write_only" || mode() === "read_disabled";
@@ -453,7 +264,7 @@ function Memory(props: { sessionId: string }): JSX.Element {
       {(memory) => (
         <>
           <section class="context-overview">
-            <header><span class="weave" aria-hidden="true" /><strong>{t.panel.context}</strong>
+            <header><span class="weave" aria-hidden="true" /><strong>{t.panel.memoryTitle}</strong>
               <span class="grow" /><IconButton icon="refresh" label={t.viewer.reload}
                 disabled={listing.busy()} onClick={reload} />
             </header>
@@ -464,16 +275,18 @@ function Memory(props: { sessionId: string }): JSX.Element {
               </div>
             </div>
             <Show when={usage()?.input} fallback={<p class="context-empty muted">{t.panel.contextEmpty}</p>}>
-              <p class="muted">{t.panel.contextInfo}</p>
-              <div class="context-totals">
-                <div>{t.panel.usage.input}<b>{compactNumber(usage()?.input ?? 0)}</b></div>
-                <div>{t.panel.usage.output}<b>{compactNumber(usage()?.output ?? 0)}</b></div>
-                <div>{t.panel.usage.cached}<b>{cached()}%</b></div>
-              </div>
-              <div class="context-meter" role="meter" aria-label={t.panel.usage.cached}
-                aria-valuemin={0} aria-valuemax={100} aria-valuenow={cached()}>
-                <i style={{ width: `${cached()}%` }} />
-              </div>
+              <Show when={!windowOnly()} fallback={<p>{t.chat.window(compactNumber(usage()?.input ?? 0))}</p>}>
+                <p class="muted">{t.panel.contextInfo}</p>
+                <div class="context-totals">
+                  <div>{t.panel.usage.input}<b>{compactNumber(usage()?.input ?? 0)}</b></div>
+                  <div>{t.panel.usage.output}<b>{compactNumber(usage()?.output ?? 0)}</b></div>
+                  <div>{t.panel.usage.cached}<b>{cached()}%</b></div>
+                </div>
+                <div class="context-meter" role="meter" aria-label={t.panel.usage.cached}
+                  aria-valuemin={0} aria-valuemax={100} aria-valuenow={cached()}>
+                  <i style={{ width: `${cached()}%` }} />
+                </div>
+              </Show>
             </Show>
             <Show when={enabled()}>{(list) => (
               <button class="context-link" type="button" onClick={() => showPanel("extensions")}>

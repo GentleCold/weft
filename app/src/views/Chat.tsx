@@ -4,84 +4,79 @@
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { changesByTurn, visibleEdits } from "../lib/changes";
+import { type FileChange, threadEdits, visibleStep } from "../lib/changes";
 import { touch } from "../lib/device";
 import { branchLabel, clockTime, compactNumber, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
-import { byId } from "../lib/list";
+import { byId, lowerBound } from "../lib/list";
 import { createLoad } from "../lib/load";
 import { briefPath } from "../lib/paths";
-import { insideCalls, type Run, stepRuns } from "../lib/steps";
-import type { Session, TurnStats } from "../proto";
+import { firstStep, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, stepRuns } from "../lib/steps";
+import type { ContextUsage, Session, TurnStats } from "../proto";
+import { boundaries, followRuns, locations } from "../state/runs";
+import { closeThreadPanel, openNote, openSide, openWakes, panelOf } from "../state/thread";
+import { followNotes } from "../state/notes";
+import { reading } from "../state/reading";
 import { outbox } from "../state/outbox";
-import { attach, pendingOf } from "../state/attachments";
-import { confirmAccess, forkSession, hub, machineOf, markRead, renameSession, setSession, targetOf } from "../state/hub";
-import { content, query, rewind, syncSession, unwatch, type ViewItem, watch } from "../state/sessions";
+import { reference } from "../state/references";
+import { attach, insertText } from "../state/attachments";
 import {
-  canSplit,
+  archiveSession, archiving, confirmAccess, forkSession, hub, machineOf, markRead, missingMessages,
+  pinSession, renameSession, targetOf, sessionOf, threadRevision,
+} from "../state/hub";
+import {
+  answerPreview, answerFacts, childPages, content, itemPosition, query, readAll, receivedThrough, retryMachine,
+  rewind, synchronized, syncSession, unwatch, type ViewItem, watch,
+} from "../state/sessions";
+import {
   narrow,
+  opened,
+  restoreViewer,
+  viewerLayer,
+  viewing,
   closePane,
   confirm,
   focusPane,
+  fromPane,
+  modal,
   looking,
+  pane,
   paneCount,
-  panel,
   select,
   selected,
   setPane,
   setDialog,
   setSought,
-  showPanel,
-  toggleSidebar,
-  sidebarHidden,
-  shown,
   sought,
-  split,
-  stacked,
-  stackPanes,
+  switchRun,
 } from "../state/ui";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
 import { Composer } from "./Composer";
-import { ItemView, StepsHead, TurnChanges } from "./items";
+import { ContextMeter } from "./Context";
+import { ItemView, StepsHead } from "./items";
+import { ThreadChanges } from "./changes";
 import { createPage } from "./page";
 import { useWorkingCopy } from "./workingCopy";
-import { removeSession } from "./session";
+import { WorkspaceBar } from "./WorkspaceBar";
+import { ExcerptTools } from "./ExcerptTools";
+import { SideThread, sideRunning } from "./SideThread";
+import { NoteLinks, ThreadNote } from "./ThreadNote";
+import { Wakes } from "./Wakes";
 import { TurnRail } from "./TurnRail";
-import { Button, CopyMessage, Icon, IconButton, Menu, StateMark, BusyDots, Weave } from "./ui";
-
-/** The button that shows and shuts the panel. The panel is about the pane
- *  the user is in, whichever pane's bar the button stands in: pressing it
- *  does not move the user there. */
-function PanelToggle(): JSX.Element {
-  return (
-    <span class="panel-toggle">
-      <IconButton
-        icon="panel"
-        label={t.panel.title}
-        on={!!panel()}
-        onClick={() => showPanel(panel() && !narrow() ? null : "tree")}
-      />
-    </span>
-  );
-}
-
-/** Whether an event came from the panel's button, which is not the pane's. */
-const fromToggle = (event: Event) => !!(event.target as Element).closest?.(".panel-toggle");
+import { Button, CopyMessage, Icon, IconButton, MenuList, StateMark, BusyDots, Weave } from "./ui";
 
 /** A pane and the session it shows, or none while it waits for one to be
  *  picked. A pane shows the same session for its whole life. `share` is its
  *  part of the room the panes on screen have. */
 export function Chat(props: { session: string | null; share: number }): JSX.Element {
   const id = untrack(() => props.session);
-  const session = createMemo(() => byId(hub.sessions, id ?? undefined));
-  const focused = () => selected() === id;
-  // The panel's button stands at the end of the last bar on screen.
-  const last = () => shown().at(-1) === id;
+  const session = createMemo(() => sessionOf(id));
+  const focused = createMemo(() => selected() === id);
   let root!: HTMLElement;
   // Files dragged over a session are dropped into its next message.
   const [dropping, setDropping] = createSignal(false);
-  const carried = (event: DragEvent) => (id && event.dataTransfer?.types.includes("Files") ? id : null);
+  const carried = (event: DragEvent) => (id && !session()?.archived && event.dataTransfer?.types.includes("Files") ? id : null);
   const onDragOver = (event: DragEvent) => {
     if (!carried(event)) return;
     event.preventDefault();
@@ -90,10 +85,16 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
   const onDrop = (event: DragEvent) => {
     const into = carried(event);
     if (!into) return;
+    // Capture before CodeMirror can also insert a text file as source.
     event.preventDefault();
+    event.stopPropagation();
     setDropping(false);
-    attach(into, event.dataTransfer?.files);
+    if (!root.querySelector(".composer-text[inert]")) attach(into, event.dataTransfer?.files);
   };
+  onSettled(() => {
+    root.addEventListener("drop", onDrop, true);
+    return () => root.removeEventListener("drop", onDrop, true);
+  });
   // The keyboard follows the user into the pane.
   createEffect(focused, (now) => {
     if (!now || touch || root.contains(document.activeElement)) return;
@@ -106,9 +107,8 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
       style={{ "flex-grow": props.share }}
       onDragOver={onDragOver}
       onDragLeave={(event) => root.contains(event.relatedTarget as Node | null) || setDropping(false)}
-      onDrop={onDrop}
-      onPointerDown={(event) => fromToggle(event) || focusPane(id)}
-      onFocusIn={(event) => fromToggle(event) || focusPane(id)}
+      onPointerDown={() => focusPane(id)}
+      onFocusIn={() => focusPane(id)}
     >
       <Show
         when={session()}
@@ -121,13 +121,9 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
                   <strong>{t.chat.newPane}</strong>
                 </div>
                 <IconButton icon="close" label={t.chat.closePane} onClick={() => closePane(id)} />
-                <Show when={last() && selected()}>
-                  <PanelToggle />
-                </Show>
               </header>
             </Show>
             <div class="chat-empty">
-              <Show when={sidebarHidden()}><Button onClick={toggleSidebar}>{t.side.show}</Button></Show>
               <Weave />
               <strong>Weft</strong>
               <Show when={hub.loaded} fallback={<p>{t.link.connecting}</p>}>
@@ -149,200 +145,453 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
           </>
         }
       >
-        {(current) => <SessionPane session={current()} focused={focused()} last={last()} />}
+        {(current) => <SessionPane session={current()} focused={focused()} />}
       </Show>
     </main>
   );
 }
 
-/** The session of a pane. `last` says the pane is the last one on screen. */
-function TurnFacts(props: { stats: TurnStats }): JSX.Element {
+/** Totals reported for the whole turn, once below its final answer. */
+function TurnFacts(props: { stats: TurnStats; windowOnly: boolean }): JSX.Element {
   const usage = () => props.stats.usage;
   return (
-    <span class="foot-facts" title={usage() ? t.chat.usageHint(usage()!.input, usage()!.cached, usage()!.output) : ""}>
+    <span class="foot-facts" title={usage() && !props.windowOnly ? t.chat.usageHint(usage()!.input, usage()!.cached, usage()!.output) : ""}>
       <Show when={props.stats.elapsed_ms > 0}>
         <span>{t.chat.took(spanText(props.stats.elapsed_ms))}</span>
       </Show>
       <Show when={usage()}>{(used) => (
         <>
-          <Show when={used().input}><span>{t.chat.context(compactNumber(used().input))}</span></Show>
-          <Show when={used().input && used().cached}>
+          <Show when={used().input}><span>{(props.windowOnly ? t.chat.window : t.chat.input)(compactNumber(used().input))}</span></Show>
+          <Show when={!props.windowOnly && used().input && used().cached}>
             <span>{t.chat.cached(Math.round(100 * used().cached / used().input))}</span>
           </Show>
-          <Show when={used().output}><span>{t.chat.written(compactNumber(used().output))}</span></Show>
+          <Show when={!props.windowOnly && used().output}><span>{t.chat.written(compactNumber(used().output))}</span></Show>
         </>
       )}</Show>
     </span>
   );
 }
 
-function SessionPane(props: { session: Session; focused: boolean; last: boolean }): JSX.Element {
+function SessionPane(props: { session: Session; focused: boolean }): JSX.Element {
   const id = untrack(() => props.session.id);
-  const bot = createMemo(() => byId(hub.bots, props.session.bot_id));
-  const machine = createMemo(() => machineOf(bot()));
+  const preset = createMemo(() => byId(hub.presets, props.session.preset_id));
+  const machine = createMemo(() => machineOf(preset()));
   const view = () => content.views[id];
+  const archived = () => !!props.session.archived;
+  const contextOptions = (reading?: ContextUsage) =>
+    setDialog({ kind: "context", thread: { ...props.session }, reading });
   const daemon = (): LinkStatus => (machine() && content.daemons[machine()!.id]) || "connecting";
-  const syncing = () => machine()?.online && daemon() === "online" && view()?.syncing;
+  const syncing = () => machine()?.online && (daemon() === "online" || daemon() === "connecting") && view()?.syncing;
 
-  // Follow the session to the machine it lives on.
-  const target = createMemo(() => targetOf(id), {
-    equals: (a, b) => a === b || (!a?.valid && !b?.valid && a?.machineId === b?.machineId),
-  });
-  createEffect(() => ({ where: target(), blocked: props.session.needs_access !== false }), ({ where, blocked }) => {
-    if (!where) return;
-    watch(id, where, blocked);
-    return () => unwatch(id);
-  });
-
-  // Looking at a session reads it, on every device. It takes someone at
-  // this device to look.
+  // A cached machine id is enough to display local items. Only a current
+  // Hub grant can start a tunnel. The pane outlives either connection.
   createEffect(
-    () => props.session.unread && looking(id),
-    (unread) => {
-      if (unread) markRead(id);
+    () => ({
+      id: machine()?.id, target: targetOf(id), blocked: archived() || props.session.needs_access !== false,
+      route: { effort: props.session.effort, run_id: props.session.run_id, forked_from: props.session.forked_from },
+    }),
+    ({ id: machineId, target, blocked, route }) => {
+      if (machineId) untrack(() => watch(id, target ?? { machineId }, blocked, route));
     },
   );
+  createEffect(() => props.session.id, (mounted) => () => unwatch(mounted));
 
-  const page = createPage(id);
+  followRuns(id);
+  const notes = followNotes(id, () => machine()?.id);
+  const tab = () => panelOf(id)?.tab;
+  createEffect(() => archived() && tab() === "wake", (hide) => { if (hide) closeThreadPanel(id); });
+  const wake = () => content.wakes[machine()?.id ?? ""]?.[id];
+  const close = () => {
+    if (stack.querySelector(".thread-panel")?.contains(document.activeElement)) {
+      stack.closest(".chat")?.querySelector<HTMLButtonElement>(
+        ".chat-head > button[aria-pressed=true], .workspace-tools .icon-btn[aria-pressed=true]",
+      )?.focus({ preventScroll: true });
+    }
+    closeThreadPanel(id);
+  };
+  const ThreadActions = () => <>
+    <IconButton icon="side" caption={t.thread.question} showClose={!narrow()}
+      label={t.thread.question} on={tab() === "side"}
+      mark={view()?.side ? sideRunning(view().side) ? t.thread.sideRunning : t.thread.sideHistory : undefined}
+      onClick={() => tab() === "side" ? close() : openSide(id)} />
+    <IconButton icon="note" caption={t.thread.noteTab} showClose={!narrow()}
+      label={t.thread.note} on={tab() === "note"}
+      onClick={() => tab() === "note" ? close() : openNote(id)} />
+  </>;
+  const Wake = () => <IconButton icon="wake" caption={narrow() ? undefined : t.wake.tab} showClose={!narrow()}
+      label={t.wake.title} on={tab() === "wake"}
+      mark={wake() ? wake()?.at ? t.wake.next(clockTime(wake()!.at!)) : t.wake.paused : undefined}
+      onClick={() => tab() === "wake" ? close() : openWakes(id)} />;
+  createEffect(() => !!tab() && props.focused, (visible) => {
+    if (!visible) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (modal() || viewerLayer() || pane() !== "chat") return;
+      e.preventDefault();
+      close();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  });
+  const origins = createMemo(() => locations(id));
+  const starts = createMemo(() => boundaries(props.session, preset()?.cli ?? "claude"));
+  const busy = () => view()?.state === "running" || view()?.state === "needs_input";
+  // Git only affects the summary. Paging never waits for file status.
+  const page = createPage(id, () => false);
+  // A child can keep updating earlier rows after the foreground stops.
+  // Coalesce those revisions, but read a new result or rewind immediately.
+  const collectEdits = () => readAll(id, (items) => threadEdits(items, origins().at, props.session.cwd));
+  type EditSnapshot = ReturnType<typeof threadEdits> & {
+    rev: number; length: number; origin: ReturnType<typeof locations>; next: number;
+  };
+  const [due, setDue] = createSignal(0);
+  const edits = createMemo<EditSnapshot | undefined>((previous) => {
+    const current = view();
+    if (!current?.loaded || busy() || !current.items.length) return;
+    // Replay keeps the last complete transcript on screen, including its file rows.
+    if (current.syncing) return previous;
+    const rev = current.rev;
+    const length = current.items.length;
+    const origin = origins();
+    if (previous?.origin === origin && length >= previous.length) {
+      if (rev === previous.rev || performance.now() < previous.next && due() < previous.next) return previous;
+    }
+    return { ...collectEdits(), rev, length, origin, next: performance.now() + 200 };
+  });
+  createEffect(() => {
+    const snapshot = edits();
+    if (snapshot && !view().syncing && snapshot.rev !== view().rev) return snapshot.next;
+  }, (next) => {
+    if (!next) return;
+    const timer = window.setTimeout(() => setDue(next), Math.max(0, next - performance.now()));
+    return () => window.clearTimeout(timer);
+  });
+  // Reuse a check for new patches to the same files. Starting a turn
+  // invalidates the result even when the names are identical.
+  const batch = createMemo(() => {
+    const paths = edits()?.paths;
+    if (!paths?.length) return;
+    return { paths, key: JSON.stringify([props.session.run_id, paths]) };
+  }, { equals: (a, b) => a?.key === b?.key });
+  const outside = createLoad(async (_, signal) => {
+    const request = batch()!;
+    const allowed = new Map<number, Set<string>>();
+    // Use the Git rules of each original checkout, even if the new
+    // workspace is not a repo. A removed checkout cannot hide newer edits.
+    for (const [end, files] of request.paths) {
+      const found = new Set<string>();
+      for (let from = 0; from < files.length; from += 2000) {
+        try {
+          const result = await query(id, {
+            kind: "outside_git", end: end || undefined, paths: files.slice(from, from + 2000),
+          }, "outside_git", signal);
+          for (const path of result.paths) found.add(path);
+        } catch (error) {
+          if (!end || signal.aborted) throw error;
+          break;
+        }
+      }
+      allowed.set(end, found);
+    }
+    if (request === batch()) page.preserve();
+    return { request, allowed };
+  });
+  useWorkingCopy(id, outside, { active: () => !!batch() && !view().syncing, history: true, key: () => batch()!.key });
+  const allowed = createMemo(() => {
+    const result = outside.data();
+    if (result && result.request === batch()) return result.allowed;
+  });
+  const changes = createMemo(() => {
+    const files = allowed();
+    const current = edits();
+    return current && files ? untrack(() => current.changes(files)) : [];
+  });
+  // A click can land between a tool replacement and the next batched read.
+  const latestFile = (file: FileChange) => {
+    if (edits()?.rev === view().rev) return file;
+    const files = allowed();
+    if (files) return collectEdits().changes(files).find((one) => one.path === file.path);
+  };
+  // A saved file position takes the reader back to the last page.
+  const summaryId = () => !busy() && changes().length ? page.item(page.turns().at(-1) ?? 0)?.id : undefined;
+  const [covered, setCovered] = createSignal(false);
+  let stack!: HTMLDivElement;
+  createEffect(() => !!tab(), (open) => {
+    if (!open) { setCovered(false); return; }
+    const watch = new ResizeObserver(() => setCovered(getComputedStyle(list).visibility === "hidden"));
+    watch.observe(stack);
+    return () => watch.disconnect();
+  });
   let list!: HTMLDivElement;
   // Opening a step is reading it: the view stays on it instead of following
   // the bottom, and says where it stands once the step has unfolded.
   const onClick = (event: MouseEvent) => {
-    if (!(event.target as Element).closest(".fold-head, .steps-head")) return;
+    const head = (event.target as Element).closest(".fold-head, .steps-head, .steps-page");
+    if (!head) return;
+    const item = head.closest<HTMLElement>(".item[data-ord]");
+    if (item) freezeRun(Number(item.dataset.ord));
     page.hold();
     requestAnimationFrame(() => requestAnimationFrame(page.onScroll));
   };
-  // The turn of the bot whose time a finger asked for, by the item it
-  // begins with. A pointer asks by pointing, which the style sheet sees.
-  const [timed, setTimed] = createSignal<number>();
-  const onTap = (event: PointerEvent) => {
-    if (event.pointerType === "mouse") return;
-    // What was tapped belongs to the speaker above it.
-    let part = (event.target as Element).closest<HTMLElement>(".chat-column > *");
-    while (part && !part.matches(".speaker")) {
-      part = part.matches('[data-kind="user"]') ? null : (part.previousElementSibling as HTMLElement | null);
-    }
-    const ord = part?.dataset.ord ? Number(part.dataset.ord) : undefined;
-    setTimed((was) => (was === ord ? undefined : ord));
-  };
   onSettled(() => page.watch(list));
 
+  // Leave token-by-token tracking to the visible items.
+  const scan = <T,>(items: ViewItem[], project: (items: ViewItem[]) => T) => untrack(() => project(items));
+  const visible = createMemo(() => scan(page.shown(), (items) => items.filter(visibleStep)));
+
+  // A run of steps reads as one line once the agent has moved on; the run
+  // it is still adding to shows its steps. A click on the line overrides
+  // either, kept by the id of the run's first item.
+  const runs = createMemo(() => {
+    const parts = page.parts();
+    return scan(visible(), (items) => stepRuns(items, parts));
+  });
+  const facts = createMemo(() => scan(page.shown(), (items) => {
+    const result = new Map<number, NonNullable<ReturnType<typeof answerFacts>>>();
+    for (const item of items) {
+      if (item.parent || item.body.kind !== "agent" || !item.body.done) continue;
+      const reply = answerFacts(id, item.ord);
+      if (reply) result.set(item.ord, reply);
+    }
+    return result;
+  }));
+  // What sub-agents said and did, shown inside the calls that started them.
+  const inside = createMemo(() => childPages(id, visible()));
+  const madeIn = (parent: string) => inside()?.(parent);
+  const lastOwn = createMemo(() => {
+    if (!page.attached()) return -1;
+    const parts = page.parts();
+    return scan(visible(), (items) => {
+      for (let at = items.length - 1; at >= 0; at--) {
+        const item = items[at];
+        if (!item.parent) return parts.get(item.ord)?.positions.at(-1) ?? item.ord;
+      }
+      return -1;
+    });
+  });
+  const saved = reading(id);
+  const [toggled, setToggled] = createSignal(saved.steps);
+  const [frozen, setFrozen] = createSignal(saved.frozen);
+  const unfreeze = () => {
+    saved.frozen = undefined;
+    setFrozen(undefined);
+  };
+  const latest = () => {
+    unfreeze();
+    page.toEnd();
+  };
+  const showSteps = (run: Run, position: StepPage) => {
+    const key = run.id;
+    page.hold();
+    if (saved.frozen?.id === key) unfreeze();
+    saved.steps = new Map(saved.steps).set(key, position);
+    setToggled(saved.steps);
+  };
+  const [notFound, setNotFound] = createSignal(false);
   // A message the user asked for, once the session is here: brought to the
   // upper part of the list and marked for a moment.
   createEffect(
-    () => (sought()?.sessionId === id && view()?.loaded ? sought()!.itemId : null),
-    (itemId) => {
-      if (!itemId) return;
+    () => {
+      const target = sought();
+      if (target?.sessionId !== id || !view()?.loaded) return;
+      return { itemId: target.itemId, rev: view().rev, ready: synchronized(id) };
+    },
+    (target) => {
+      if (!target) return;
       const frame = requestAnimationFrame(() => {
-        setSought(null);
-        page.bring(itemId, (found) => {
+        const { itemId } = target;
+        if (sought()?.sessionId !== id || sought()?.itemId !== itemId) return;
+        setNotFound(false);
+        const shown = page.bring(itemId, (found) => {
+          setSought(null);
           const top = found.getBoundingClientRect().top - list.getBoundingClientRect().top;
           list.scrollTop += top - list.clientHeight * 0.2;
           found.classList.add("sought");
           window.setTimeout(() => found.classList.remove("sought"), 2200);
+        }, (ord, parents) => {
+          const run = runs().get(ord);
+          if (run) showSteps(run, Math.max(0, lowerBound(run.positions, ord) - 4));
+          for (const parent of parents) {
+            const positions = madeIn(parent.id)?.positions;
+            if (!positions) return;
+            const index = lowerBound(positions, ord);
+            if (positions[index] !== ord) return;
+            saved.show(parent.id, true, { id: page.item(ord).id, offset: Math.min(4, index) });
+            ord = parent.ord;
+          }
         });
+        if (!shown && target.ready && synchronized(id)) {
+          setSought(null);
+          setNotFound(true);
+        }
       });
       return () => cancelAnimationFrame(frame);
     },
   );
 
-  const busy = () => view()?.state === "running" || view()?.state === "needs_input";
-  // Query once per visible set of paths, never per item or streamed token.
-  const paths = createMemo(() => Array.from(new Set(page.shown().flatMap(({ body }) =>
-    body.kind === "tool" ? body.diffs.map((file) => file.path) : []))));
-  const key = createMemo(() => JSON.stringify(paths()));
-  const hasEdits = createMemo(() => paths().length > 0);
-  const edits = createLoad(async () => {
-    const files = paths();
-    const allowed = new Set<string>();
-    for (let from = 0; from < files.length; from += 2000) {
-      const result = await query(id, { kind: "untracked", paths: files.slice(from, from + 2000) }, "untracked");
-      for (const path of result.paths) allowed.add(path);
-    }
-    page.preserve();
-    return allowed;
+  const expanded = createMemo(() => {
+    const override = toggled();
+    const live = view()?.state === "running" ? lastOwn() : -1;
+    const paused = frozen();
+    return (run: Run) => firstStep(run.positions.length, paused?.id === run.id ? paused.first :
+      override.get(run.id) ?? (run.positions.at(-1) === live ? "latest" : "closed"));
   });
-  useWorkingCopy(id, edits, { active: hasEdits, history: true, key });
-  const visible = createMemo(() => paths().length ? visibleEdits(page.shown(), edits.data() ?? new Set()) : page.shown());
-  const changes = createMemo(() => changesByTurn(visible(), !busy() || !page.attached()));
-  /** Whether the item at `ord` opens the agent's side of a turn. */
-  const leads = (ord: number) => {
-    const items = view()?.items ?? [];
-    return items[ord]?.body.kind !== "user" && (ord === 0 || items[ord - 1]?.body.kind === "user");
+  // Pin the visible range as soon as someone reads an older step. New
+  // output must not unmount an expanded tool, even at a page boundary.
+  const freezeRun = (ord: number) => {
+    const run = runs().get(ord);
+    if (!run) return;
+    const first = expanded()(run);
+    if (first >= 0 && typeof saved.steps.get(run.id) !== "number" && saved.frozen?.id !== run.id) {
+      saved.frozen = { id: run.id, first };
+      setFrozen(saved.frozen);
+    }
   };
-
-  // A run of steps reads as one line once the agent has moved on; the run
-  // it is still adding to shows its steps. A click on the line overrides
-  // either, kept by the id of the run's first item.
-  const runs = createMemo(() => stepRuns(visible()));
-  const replies = createMemo(() => {
-    const byReply = new Map<number, TurnStats | undefined>();
-    let turn: TurnStats | undefined;
-    for (const item of page.shown()) {
-      if (item.parent) continue;
-      if (item.body.kind === "user") turn = item.body.stats;
-      if (item.body.kind === "agent" && item.body.done) byReply.set(item.ord, turn);
-    }
-    return byReply;
+  createEffect(page.away, (away) => {
+    if (away) untrack(() => freezeRun(lastOwn()));
   });
-  // What sub-agents said and did, shown inside the calls that started them.
-  const inside = createMemo(() => insideCalls(visible()));
-  const madeIn = (id: string) => inside().get(id);
-  /** The position of the last item in the line of the conversation. */
-  const lastOwn = createMemo(() => {
-    const items = view()?.items ?? [];
-    let at = items.length - 1;
-    while (at >= 0 && items[at].parent) at--;
-    return at;
-  });
-  const latestReply = createMemo(() => {
-    const items = view()?.items ?? [];
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].parent) continue;
-      const body = items[i].body;
-      if (body.kind === "agent" && body.done) return i;
-      if (body.kind === "user") break;
-    }
-    return -1;
-  });
-  const [toggled, setToggled] = createSignal<Record<string, boolean>>({});
-  const runKey = (run: Run) => view()?.items[run.start]?.id ?? "";
-  const runOpen = (run: Run) => toggled()[runKey(run)] ?? (view()?.state === "running" && run.end === lastOwn());
-  /** The run that reads as one line and starts at `ord`. A lone step shows as itself. */
+  const inPage = ({ positions }: Run, ord: number, first: number) =>
+    first >= 0 && positions[first] <= ord && ord <= (positions[first + STEP_PAGE - 1] ?? Infinity);
   const runFrom = (ord: number) => {
     const run = runs().get(ord);
-    return run && run.start === ord && run.end > ord ? run : undefined;
+    return run && run.positions[0] === ord && run.positions.length > 1 ? run : undefined;
   };
   const folded = (ord: number) => {
     const run = runs().get(ord);
-    if (!run || run.end === run.start) return undefined;
-    return runOpen(run) ? "in" : "away";
+    if (!run || run.positions.length === 1) return undefined;
+    return inPage(run, ord, expanded()(run)) ? "in" : "away";
   };
 
-  /** How the agent's answer to a message starts. */
-  const answerTo = (turn: ViewItem) => {
-    const items = view()?.items ?? [];
-    for (let at = turn.ord + 1; at < items.length; at++) {
-      const { body, parent } = items[at];
-      if (body.kind === "user") break;
-      if (body.kind === "agent" && !parent && body.text.trim()) return body.text.trim().slice(0, 240);
-    }
-    return "";
+  // All unresolved forms have a single keyed home. An older history page
+  // cannot hide a new question or remount its inputs while someone types.
+  const queued = createMemo(() => new Set(view()?.queue.map((q) => q.reply?.question)));
+  const openRequests = createMemo(() => {
+    const current = view();
+    if (!current) return [];
+    return current.attention ?? current.unanswered.map((ord) => current.items[ord])
+      .filter((item) => item && !queued().has(item.id));
+  });
+  // A pane can be visible with an old page, stale cache or disconnected
+  // machine. Acknowledge only the actual question or last rendered reply.
+  createEffect(
+    () => {
+      const current = view();
+      if (!props.session.unread || covered() || !looking(id) || hub.status !== "online" || !machine()?.online ||
+          daemon() !== "online" || !current || !synchronized(id)) return;
+      const version = props.session.question_seq;
+      const question = version === undefined ? undefined : openRequests().find((item) => item.seq === version)?.id;
+      if (version !== undefined) {
+        if (!question || (props.session.state === "needs_input" && current.blocking !== version)) return;
+      } else if (props.session.state === "running" || props.session.state === "needs_input" ||
+          !page.attached() || current.state !== props.session.state || !receivedThrough(id, props.session.notice_seq)) return;
+      const target = question ?? page.lastReply();
+      const at = target && itemPosition(id, target);
+      const body = typeof at === "number" ? current.items[at]?.body : undefined;
+      if (body?.kind === "agent" && !body.done) return;
+      return { notice: props.session.notice ?? null, target, end: body?.kind === "agent", rev: current.rev, expanded: expanded() };
+    },
+    (read) => {
+      if (!read) return;
+      let observer: IntersectionObserver | undefined;
+      const frame = requestAnimationFrame(() => {
+        const line = read.target
+          ? list.querySelector<HTMLElement>('[data-id="' + CSS.escape(read.target) + '"]')
+          : Array.from(list.querySelectorAll<HTMLElement>(".chat-column > :is(.item, .steps-head)")).at(-1);
+        if (!line) return;
+        const footer = line.nextElementSibling;
+        // Seeing the first line of a long answer does not mean it has been read.
+        const last = read.end && footer?.matches(".reply-actions") ? footer : line;
+        const threshold = Math.min(1, 12 / Math.max(1, last.clientHeight));
+        observer = new IntersectionObserver(([entry]) => {
+          if (entry.isIntersecting && entry.intersectionRatio >= threshold && looking(id) &&
+              getComputedStyle(last).visibility === "visible" &&
+              view()?.rev === read.rev && synchronized(id)) markRead(id, read.notice);
+        }, { root: list, threshold });
+        observer.observe(last);
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+        observer?.disconnect();
+      };
+    },
+  );
+  // Never mount hundreds of hidden tool renderers for a collapsed turn.
+  const rows = createMemo(() => {
+    const answered = queued();
+    const steps = runs();
+    const open = expanded();
+    return scan(visible(), (items) => {
+      const rows: ViewItem[] = [];
+      for (const item of items) {
+        if (needsReply(item)) {
+          if (answered.has(item.id)) rows.push(item);
+          continue;
+        }
+        if (item.parent) continue;
+        const run = steps.get(item.ord);
+        if (!run || run.positions.length === 1) {
+          rows.push(item);
+          continue;
+        }
+        if (run.positions[0] !== item.ord) continue;
+        rows.push(item);
+        const first = open(run);
+        if (first < 0) continue;
+        const end = Math.min(first + STEP_PAGE, run.positions.length);
+        for (let at = Math.max(1, first); at < end; at++) rows.push(page.item(run.positions[at]));
+      }
+      return rows;
+    });
+  });
+  let lastRequest = "";
+  const focusQuestion = (target: string) => {
+    lastRequest = target;
+    // Pagination must settle before measuring a form mounted below the page.
+    page.toEnd();
+    const node = list.querySelector<HTMLElement>('.item[data-id="' + CSS.escape(target) + '"]');
+    if (!node) return;
+    list.scrollTop += node.getBoundingClientRect().top - list.getBoundingClientRect().top - 12;
+    const input = node.querySelector<HTMLElement>(".ask-own.on input:not(:disabled)");
+    (input ?? node.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)"))?.focus({ preventScroll: true });
   };
+  const goToQuestion = () => {
+    const open = openRequests();
+    if (open.length) focusQuestion(open[(open.findIndex((entry) => entry.id === lastRequest) + 1) % open.length].id);
+  };
+  const [editingAnswer, editAnswer] = createSignal<{ id: string; current: () => boolean }>();
+  createEffect(
+    () => {
+      const target = editingAnswer();
+      return target && !queued().has(target.id) && openRequests().some((entry) => entry.id === target.id) ? target : undefined;
+    },
+    (target) => {
+      if (!target) return;
+      const frame = requestAnimationFrame(() => {
+        editAnswer(undefined);
+        if (target.current() && list.isConnected && selected() === id && looking(id)) focusQuestion(target.id);
+      });
+      return () => cancelAnimationFrame(frame);
+    },
+  );
+  /** How the agent's answer to a message starts. */
+  const answerTo = (turn: ViewItem) => answerPreview(id, turn.ord);
   // Antigravity cannot go back in a conversation, and no session can in the
   // middle of a turn.
-  const canRewind = () => bot()?.cli !== "agy" && !busy();
+  const canRewind = () => !archived() && preset()?.cli !== "agy" && !busy();
   const goBack = async (itemId: string) => {
-    const occupied = () => view()?.draft || view()?.draftFiles.length || pendingOf(id).length ||
+    const occupied = () => view()?.draft || view()?.draftFiles.length ||
       outbox.list.some((sent) => sent.sessionId === id);
     if (occupied()) return void confirm(t.chat.draftBusy, t.common.close);
     if (await confirm(t.chat.rewindConfirm, t.chat.rewind) && !occupied()) rewind(id, itemId);
   };
 
   const [renaming, setRenaming] = createSignal(false);
+  const [actions, setActions] = createSignal(false);
+  let titleBar!: HTMLDivElement;
+  const title = () => props.session.title || t.side.untitled;
   const rename = (title: string | null) => {
     setRenaming(false);
-    if (title?.trim() && title.trim() !== props.session.title) renameSession(id, title.trim());
+    if (!archived() && title?.trim() && title.trim() !== props.session.title) renameSession(id, title.trim());
   };
   /** Whether the agent is at work on a message it has not answered yet. */
   const awaited = () => busy() && (view()?.items.at(-1)?.body.kind ?? "user") === "user";
@@ -352,8 +601,10 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
     if (now) setForkProblem("");
   });
   const fork = async (through?: [number, number]) => {
+    const current = fromPane();
     try {
-      select(await forkSession(id, through));
+      const forked = await forkSession(id, through);
+      if (current() && selected() === id && !modal() && (!narrow() || pane() === "chat")) select(forked);
     } catch (error) {
       setForkProblem(t.chat.forkFailed(reasonOf(error)));
     }
@@ -362,18 +613,36 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
   return (
     <>
       <header class="chat-head">
-        <Show when={sidebarHidden() && shown()[0] === id}>
-          <IconButton icon="sidebar" label={t.side.show} onClick={toggleSidebar} />
-        </Show>
         <span class="only-narrow">
-          <IconButton icon="back" label={t.chat.back} onClick={() => setPane("list")} />
+          <IconButton icon="back" label={tab() ? t.thread.main : t.chat.back}
+            onClick={() => tab() ? close() : setPane("list")} />
         </span>
-        <Show when={bot()}>{(current) => <Avatar index={current().avatar} size={32} />}</Show>
+        <Avatar index={props.session.avatar} size={34} />
         <div class="chat-title">
-          <Show when={renaming()} fallback={<strong title={props.session.title}>{props.session.title || t.side.untitled}</strong>}>
+          <Show when={renaming() && !archived()} fallback={
+            <div class="chat-actions" ref={titleBar}>
+              <button type="button" class="chat-name" aria-haspopup="menu" aria-expanded={actions() ? "true" : "false"}
+                title={archived() ? t.side.readOnly : t.side.actions(title())}
+                disabled={archived()} onClick={() => setActions(!actions())}>
+                <strong>{title()}</strong>
+                <Show when={props.session.pinned}><Icon name="pin" /></Show>
+                <Show when={!archived()}><Icon name="down" /></Show>
+              </button>
+              <Show when={actions() && !archived()}>
+                <MenuList within={() => titleBar} onClose={() => setActions(false)} items={[
+                  { icon: "edit", label: t.chat.rename, onSelect: () => setRenaming(true) },
+                  { icon: "context", label: t.context.title, onSelect: () => contextOptions() },
+                  { icon: "pin", label: props.session.pinned ? t.side.unpin : t.side.pin,
+                    onSelect: () => pinSession(id, !props.session.pinned) },
+                  { icon: "archive", label: archiving(id) ? t.side.archiving : t.side.archive,
+                    disabled: archiving(id), onSelect: () => void archiveSession(props.session) },
+                ]} />
+              </Show>
+            </div>
+          }>
             <TitleInput title={props.session.title} onDone={rename} />
           </Show>
-          <span class="chat-meta">
+          <button type="button" class="chat-meta" disabled={archived()} title={archived() ? props.session.cwd : t.session.change} onClick={() => switchRun(props.session)}>
             <Show when={syncing() && (view()?.loaded || view()?.preview?.length)}>
               <span class="sync-badge" role="status" aria-label={t.chat.syncing}>
                 <BusyDots />
@@ -382,7 +651,7 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               </span>
             </Show>
             <span class="chat-who">
-              {bot()?.name} · {machine()?.name}
+              <span class="chat-engine">{preset() && t.cli[preset()!.cli]} · </span>{machine()?.name}
             </span>
             <Show
               when={props.session.worktree}
@@ -396,68 +665,65 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                 <span class="chip chip-branch" title={`${branch()} · ${props.session.cwd}`}>{branchLabel(branch())}</span>
               )}
             </Show>
-          </span>
+          </button>
         </div>
-        <IconButton icon="pin" label={props.session.pinned ? t.side.unpin : t.side.pin} on={props.session.pinned}
-          onClick={() => setSession(id, { pinned: !props.session.pinned })} />
-        <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
-        <IconButton icon="context" label={t.panel.context} on={panel() === "memory" && selected() === id}
-          onClick={() => showPanel(panel() === "memory" && !narrow() ? null : "memory")} />
-        <Show when={canSplit(false) || canSplit(true) || (paneCount() > 1 && !narrow())}>
-          <Menu icon="layout" label={t.chat.layout} items={[
-            ...(canSplit(false) ? [{ label: t.chat.split, onSelect: () => split(id, null, false) }] : []),
-            ...(canSplit(true) ? [{ label: t.chat.splitBelow, onSelect: () => split(id, null, true) }] : []),
-            ...(paneCount() > 1 ? [{
-              label: stacked() ? t.chat.columns : t.chat.rows, onSelect: () => stackPanes(!stacked()),
-            }, { label: t.chat.closePane, onSelect: () => closePane(id) }] : []),
-          ]} />
+        <Show when={!narrow()} fallback={
+          <Show when={opened().length && !viewing()}>
+            <button type="button" class="resume-views" aria-label={t.viewer.open(opened().length)}
+              title={t.viewer.open(opened().length)} onClick={restoreViewer}>
+              <Icon name="tabs" /><span>{opened().length}</span>
+            </button>
+          </Show>
+        }><ThreadActions /></Show>
+        <Show when={!archived()}><Wake /></Show>
+        <Show when={narrow()}>
+          <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
         </Show>
-        <Menu
-          label={t.chat.more}
-          items={[
-            { label: t.chat.rename, onSelect: () => setRenaming(true) },
-            {
-              label: props.session.archived ? t.side.unarchive : t.side.archive,
-              onSelect: () => setSession(id, { archived: !props.session.archived }),
-            },
-            { label: t.chat.delete, danger: true, onSelect: () => removeSession(props.session) },
-          ]}
-        />
-        <Show when={props.last}>
-          <PanelToggle />
+        <Show when={paneCount() > 1 && !narrow()}>
+          <IconButton icon="close" label={t.chat.closePane} onClick={() => closePane(id)} />
         </Show>
       </header>
+      <Show when={narrow()}><WorkspaceBar><ThreadActions /></WorkspaceBar></Show>
 
+      <div class="thread-stack" ref={stack}>
+      <div class="thread-main">
+      <NoteLinks id={id} head={notes.own()} shared={notes.shared()} />
       <div class="chat-body">
-        <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick} onPointerUp={onTap}>
+        <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick}>
           <div class="chat-column">
             <Show when={view()?.loaded} fallback={
               <>
                 <Show when={syncing() && !view()?.preview?.length}>
                   <div class="sync-placeholder" role="status"><BusyDots />{t.chat.waiting}</div>
                 </Show>
-                <For each={visibleEdits(view()?.preview ?? [], new Set())}>{(item) => <ItemView item={item} sessionId={id} />}</For>
+                <For each={(view()?.preview ?? []).filter(visibleStep)}>
+                  {(item) => <ItemView item={item} sessionId={id} />}
+                </For>
               </>
             }>
-              <For each={visible()} fallback={
-                <section class="first-turn">
-                  <Weave />
-                  <h2>{t.chat.emptySession}</h2>
-                  <p>{t.chat.ready(bot()?.name ?? "", byId(hub.projects, props.session.project_id)?.name ?? "")}</p>
-                  <div class="start-actions">
-                    <button type="button" onClick={() => showPanel("tree")}><Icon name="folder" />{t.panel.tabs.tree}</button>
-                    <button type="button" onClick={() => showPanel("git")}><Icon name="branch" />{t.panel.tabs.git}</button>
-                    <button type="button" onClick={() => showPanel("memory")}><Icon name="context" />{t.panel.context}</button>
-                  </div>
-                </section>
+              <For each={rows()} fallback={
+                <Show when={!view().items.length}>
+                  <section class="first-turn">
+                    <Weave />
+                    <h2>{t.chat.emptySession}</h2>
+                    <p>{t.chat.ready(preset()?.name ?? "", byId(hub.projects, props.session.project_id)?.name ?? "")}</p>
+                  </section>
+                </Show>
               }>
-                {(item) => (
+                {(item, index) => (
                   <>
-                    <Show when={leads(item.ord) && bot()}>
+                    <Show when={starts().get(item.ord)}>{(where) => (
+                      <div class="run-marker" role="separator" title={where().cwd}>
+                        <Icon name="shuttle" /><strong>{t.cli[where().cli]}</strong>
+                        <Show when={where().model}>{(name) => <code>{name()}</code>}</Show>
+                        <code>{where().worktree || briefPath(where().cwd)}</code>
+                      </div>
+                    )}</Show>
+                    <Show when={item.body.kind !== "user" && (!item.ord || startsTurn(rows()[index() - 1])) && preset()}>
                       {(current) => (
-                        <div class={{ speaker: true, timed: timed() === item.ord }} data-ord={item.ord}>
-                          <Avatar index={current().avatar} size={24} />
-                          <strong>{current().name}</strong>
+                        <div class="speaker" data-ord={item.ord}>
+                          <Avatar index={props.session.avatar} size={24} />
+                          <strong>{t.cli[origins().at(item.ord)?.cli ?? current().cli]}</strong>
                         </div>
                       )}
                     </Show>
@@ -465,48 +731,57 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
                       {(run) => (
                         <StepsHead
                           run={run()}
-                          open={runOpen(run())}
-                          onToggle={() => {
-                            const [key, next] = [runKey(run()), !runOpen(run())];
-                            setToggled((all) => ({ ...all, [key]: next }));
-                          }}
+                          first={expanded()(run())}
+                          onPage={(next) => showSteps(run(), next)}
                         />
                       )}
                     </Show>
-                    <Show when={!item.parent}>
+                    <Show when={needsReply(item) || (!item.parent && folded(item.ord) !== "away")}>
                       <ItemView
                         item={item}
                         sessionId={id}
                         folded={folded(item.ord)}
                         inside={madeIn}
-                        onRewind={item.body.kind === "user" && canRewind() ? () => goBack(item.id) : undefined}
+                        onRewind={startsTurn(item) && item.body.kind === "user" && !item.body.route?.source && !item.body.route?.wake_at && canRewind() ? () => goBack(item.id) : undefined}
                       />
                     </Show>
-                    <Show when={replies().has(item.ord) &&
-                      folded(item.ord) !== "away" &&
-                      item.body.kind === "agent" && item.body}>
+                    <Show when={!item.parent && item.body.kind === "agent" && item.body.done && item.body}>
                       {(reply) => (
                         <footer class="turn-foot reply-actions">
                           <CopyMessage compact text={() => reply().text} />
-                          <IconButton icon="fork" label={t.chat.forkHere} disabled={busy() || (!machine()?.fork_at && latestReply() !== item.ord)}
-                            onClick={() => void fork(machine()?.fork_at ? [item.ord, item.seq] : undefined)} />
+                          <Show when={!archived()}>
+                            <IconButton icon="quote" label={t.thread.quote}
+                              onClick={() => insertText(id, reference(id, item.id) + " ")} />
+                            <IconButton icon="note" label={t.thread.add}
+                              onClick={() => openNote(id, undefined, { text: reply().text, source: item.id })} />
+                            <IconButton icon="fork" label={t.chat.forkHere} disabled={busy() && item.ord >= (page.turns().at(-1) ?? 0)}
+                              onClick={() => void fork([item.ord, item.seq])} />
+                          </Show>
                           <Show when={item.at}><time>{clockTime(item.at)}</time></Show>
-                          <Show when={replies().get(item.ord)}>{(stats) => <TurnFacts stats={stats()} />}</Show>
+                          <Show when={facts().get(item.ord)?.context}>{(reading) =>
+                            <ContextMeter reading={reading()} limit={props.session.context_limit}
+                              onOpen={() => contextOptions(reading())} />
+                          }</Show>
+                          <Show when={facts().get(item.ord)?.stats}>{(stats) =>
+                            <TurnFacts stats={stats()} windowOnly={(origins().at(item.ord)?.cli ?? preset()?.cli) === "agy"} />
+                          }</Show>
                         </footer>
                       )}
                     </Show>
-                    <Show when={changes().get(item.ord)}>{(changed) => <TurnChanges sessionId={id} changes={changed()} />}</Show>
                   </>
                 )}
               </For>
             </Show>
+            <For each={openRequests()} keyed={(item) => item.id}>
+              {(item) => <ItemView item={item()} sessionId={id} />}
+            </For>
             {/* What stands under the end of the session, where the page reaches it. */}
             <Show when={page.attached()}>
               {/* The agent has the word before it has said anything. */}
-              <Show when={awaited() && bot()}>
+              <Show when={awaited() && preset()}>
                 {(current) => (
                   <div class="speaker fresh">
-                    <Avatar index={current().avatar} size={24} />
+                    <Avatar index={props.session.avatar} size={24} />
                     <strong>{current().name}</strong>
                   </div>
                 )}
@@ -514,25 +789,32 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               <Switch>
                 <Match when={view()?.state === "running"}>
                   <p class="activity">
-                    <BusyDots />
+                    <StateMark state="running" />
                     {t.chat.running}
                   </p>
                 </Match>
-                <Match when={view()?.state === "needs_input"}>
+                <Match when={view()?.state === "needs_input" && !openRequests().length}>
                   <p class="activity">
                     <StateMark state="needs_input" />
                     {t.chat.needsInput}
                   </p>
                 </Match>
+                <Match when={props.session.background}>
+                  <p class="activity"><StateMark state="idle" background />{t.item.activity.background}</p>
+                </Match>
               </Switch>
+              <Show when={summaryId()}>
+                {(anchor) => <ThreadChanges sessionId={id} anchor={anchor()} changes={changes()} latest={latestFile} />}
+              </Show>
             </Show>
           </div>
         </div>
         <Show when={page.turns().length > 1}>
-          <TurnRail turns={page.turns()} list={() => list} answer={answerTo} onGo={page.toTurn} />
+          <TurnRail turns={page.turns()} initialOrd={saved.anchor && itemPosition(id, saved.anchor.id)}
+            item={page.item} list={() => list} answer={answerTo} onGo={page.toTurn} />
         </Show>
         <Show when={page.away()}>
-          <button type="button" class="latest" title={t.chat.latest} onClick={page.toEnd}>
+          <button type="button" class="latest" title={t.chat.latest} onClick={latest}>
             <Icon name="down" />
             <span class="not-narrow">{t.chat.latest}</span>
           </button>
@@ -540,9 +822,32 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
       </div>
 
       <div class="chat-foot">
+        <Show when={openRequests().length}>
+          {(count) => (
+            <button type="button" class="ask-anchor" onClick={goToQuestion}>
+              <StateMark state="needs_input" />{t.item.pending(count())}
+              <span class="grow" /><Icon name="up" />
+            </button>
+          )}
+        </Show>
+        <Show when={view()?.error === t.chat.draftStorage || view()?.error === t.chat.storageFull}>
+          <p class="notice-line problem" role="alert">{view()?.error}</p>
+        </Show>
         <Switch>
+          <Match when={machine() && !machine()!.endpoint}>
+            <div class="notice-line">{t.link.detached}
+              <Show when={view()?.pendingDraft || missingMessages().some((entry) => entry.sessionId === id)}>
+                <Button onClick={() => setDialog({ kind: "recovery" })}>{t.recovery.recover}</Button>
+              </Show>
+            </div>
+          </Match>
           <Match when={!machine()?.online}>
             <p class="notice-line">{t.link.machineOffline}</p>
+          </Match>
+          <Match when={machine() && content.rejections[machine()!.id]}>
+            {(text) => <div class="notice-line problem" role="alert">
+              {text()} <Button onClick={() => retryMachine(targetOf(id))}>{t.link.reconnect}</Button>
+            </div>}
           </Match>
           <Match when={daemon() !== "online"}>
             <p class="notice-line">{t.link.machineConnecting}</p>
@@ -552,28 +857,71 @@ function SessionPane(props: { session: Session; focused: boolean; last: boolean 
               {text()} <Button onClick={() => syncSession(id)}>{t.chat.retrySync}</Button>
             </div>}
           </Match>
-          <Match when={view()?.error}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>
+          <Match when={view()?.error !== t.chat.draftStorage && view()?.error !== t.chat.storageFull && view()?.error}>
+            {(text) => <p class="notice-line problem">{text()}</p>}
+          </Match>
+          <Match when={notFound()}>
+            <button type="button" class="notice-line" onClick={() => setNotFound(false)}>{t.chat.notFound} ×</button>
+          </Match>
           <Match when={forkProblem()}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>
         </Switch>
-        <Show when={props.session.needs_access}>
-          <div class="notice-line">
-            {t.chat.restricted}
-            <Button disabled={hub.status !== "online"} onClick={async () => {
-              if (await confirm(t.chat.restricted, t.chat.confirmAccess)) confirmAccess(id);
-            }}>{t.chat.confirmAccess}</Button>
+        <Show when={!archived()} fallback={
+          <div class="archive-notice">
+            <Icon name="archive" /><span>{t.side.readOnly}</span>
+            <Button disabled={archiving(id) || hub.status !== "online"} onClick={() => void archiveSession(props.session)}>
+              {archiving(id) ? t.side.restoring : t.side.unarchive}
+            </Button>
           </div>
+        }>
+          <Show when={machine()?.endpoint}>
+            <Show when={props.session.needs_access}>
+              <div class="notice-line">
+                {t.chat.restricted}
+                <Button disabled={hub.status !== "online"} onClick={async () => {
+                  const thread = threadRevision(props.session);
+                  if (await confirm(t.chat.restricted, t.chat.confirmAccess)) confirmAccess(thread);
+                }}>{t.chat.confirmAccess}</Button>
+              </div>
+            </Show>
+            <Composer
+              sessionId={id}
+              cli={preset()?.cli ?? "claude"}
+              session={props.session}
+              preset={preset()}
+              focus={untrack(() => props.focused)}
+              busy={busy()}
+              queue={view()?.queue ?? []}
+              // Whoever sends a message wants to see what comes of it.
+              onSend={latest}
+              onRename={(title) => title ? rename(title) : setRenaming(true)}
+              onFork={() => {
+                const end = busy() ? (page.turns().at(-1) ?? 0) : Infinity;
+                const items = view()?.items ?? [];
+                for (let at = Math.min(end, items.length) - 1; at >= 0; at--) {
+                  const item = items[at];
+                  if (!item.parent && item.body.kind === "agent" && item.body.done) {
+                    void fork([item.ord, item.seq]);
+                    return true;
+                  }
+                }
+                return false;
+              }}
+              onEditAnswer={(id, current) => editAnswer({ id, current })}
+            />
+          </Show>
         </Show>
-        <Composer
-          sessionId={id}
-          cli={bot()?.cli ?? "claude"}
-          session={props.session}
-          bot={bot()}
-          focus={untrack(() => props.focused)}
-          busy={busy()}
-          queue={view()?.queue ?? []}
-          // Whoever sends a message wants to see what comes of it.
-          onSend={page.toEnd}
-        />
+      </div>
+      </div>
+      <Show when={tab()}>
+        <aside class="thread-panel" aria-label={tab() === "side" ? t.thread.question : tab() === "note" ? t.thread.note : t.wake.title}>
+          <Switch>
+            <Match when={tab() === "side"}><SideThread id={id} /></Match>
+            <Match when={tab() === "note"}><ThreadNote id={id} head={notes.own()} /></Match>
+            <Match when={tab() === "wake"}><Wakes session={props.session} machine={machine()?.id ?? ""} /></Match>
+          </Switch>
+        </aside>
+      </Show>
+      <Show when={!archived()}><ExcerptTools id={id} root={() => stack} /></Show>
       </div>
     </>
   );
@@ -600,8 +948,12 @@ function TitleInput(props: { title: string; onDone: (title: string | null) => vo
       value={props.title}
       aria-label={t.chat.rename}
       onKeyDown={(event) => {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key === "Enter") finish(event.currentTarget.value);
-        else if (event.key === "Escape") finish(null);
+        else if (event.key === "Escape") {
+          event.preventDefault();
+          finish(null);
+        }
       }}
       onBlur={(event) => finish(event.currentTarget.value)}
     />

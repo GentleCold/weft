@@ -1,74 +1,102 @@
 //! A Worker authenticates the control connection. A separate X25519
 //! secret authenticates each pair of endpoints on the relay.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{bail, ensure};
+use anyhow::{bail, ensure, Context};
 use curve25519_dalek::montgomery::MontgomeryPoint;
-use ring::hmac;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use weft_common::relay::{self, hex, Psk};
-use weft_proto::{CloudReply, CloudRequest, DeviceBinding, DeviceRole, Endpoint, HubHandshake};
+use weft_proto::{
+    CloudReply, CloudRequest, DeviceRole, Endpoint, Exit, HubHandshake, LinkAction, ThreadLink,
+    PROTOCOL_VERSION,
+};
 
 use crate::Saved;
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Grants {
-    pub isolated: bool,
+    isolated: bool,
+    pub peers: Vec<String>,
     clients: Vec<String>,
     callers: Vec<String>,
-    exit: Option<(String, String)>,
+    pub exit: Option<Arc<Route>>,
+}
+
+/// One grant is the identity of a tunnel. Never mix a new room or key with
+/// the previous destination, including across a brief revocation.
+#[derive(PartialEq)]
+pub struct Route {
+    pub machine_id: String,
+    pub room: String,
+    pub token: String,
+}
+
+#[derive(PartialEq)]
+pub struct Permit {
+    pub link: ThreadLink,
+    pub route: Arc<Route>,
+    pub incoming: bool,
+    pub active: bool,
+}
+
+#[derive(Default)]
+pub struct Permits {
+    pub by_scope: HashMap<String, Arc<Permit>>,
+    // One Noise key per peer, independent of the number of shared passages.
+    incoming: Vec<Psk>,
+}
+
+impl Permits {
+    pub fn accepts(&self, token: &str) -> bool {
+        self.incoming.contains(&relay::psk(token))
+    }
 }
 
 #[derive(Clone)]
 pub struct Access {
-    private: Option<[u8; 32]>,
+    private: [u8; 32],
     grants: watch::Sender<Grants>,
+    permits: watch::Sender<Permits>,
+    updates: broadcast::Sender<(LinkAction, Vec<String>)>,
 }
 
 impl Access {
     pub fn new(saved: &Saved) -> Self {
-        let mut initial = Grants::default();
-        if saved.private.is_none() {
-            initial.clients.push(saved.token.clone());
-            initial.callers.push(saved.token.clone());
-        }
         Self {
             private: saved.private,
-            grants: watch::channel(initial).0,
+            grants: watch::channel(Grants::default()).0,
+            permits: watch::channel(Permits::default()).0,
+            updates: broadcast::channel(128).0,
         }
     }
 
     pub async fn identify(&self, socket: &mut relay::Control, body: String) -> anyhow::Result<()> {
-        let private = self
-            .private
-            .ok_or_else(|| anyhow::anyhow!("missing device key"))?;
-        sign_first(socket, &private, body).await
-    }
-
-    pub fn cloud(&self) -> bool {
-        self.private.is_some()
+        sign_first(socket, &self.private, body).await
     }
 
     pub fn update(
         &self,
         isolated: bool,
+        peers: Vec<String>,
         clients: Vec<String>,
         callers: Vec<String>,
-        exit: Option<Endpoint>,
+        exit: Option<Exit>,
     ) {
-        let Some(secret) = self.private else { return };
         let derive = |key: &str| -> Option<String> {
-            let shared = shared_key(&secret, key)?;
+            let shared = shared_key(&self.private, key)?;
             Some(hex(&Sha256::digest(format!(
                 "weft peer v1\n{}",
                 hex(&shared)
             ))))
         };
-        let next = Grants {
+        let mut next = Grants {
             isolated,
+            peers: if isolated { vec![] } else { peers },
             clients: clients.iter().filter_map(|key| derive(key)).collect(),
             callers: callers
                 .iter()
@@ -76,12 +104,21 @@ impl Access {
                 .filter_map(|key| derive(key))
                 .collect(),
             exit: exit
-                .filter(|other| !isolated && !other.isolated)
-                .and_then(|other| Some((other.room, derive(&other.public_key)?))),
+                .filter(|other| !isolated && !other.endpoint.isolated)
+                .and_then(|other| {
+                    Some(Arc::new(Route {
+                        machine_id: other.machine_id,
+                        room: other.endpoint.room,
+                        token: derive(&other.endpoint.public_key)?,
+                    }))
+                }),
         };
         self.grants.send_if_modified(|held| {
             if *held == next {
                 return false;
+            }
+            if held.exit == next.exit {
+                next.exit = held.exit.take();
             }
             *held = next;
             true
@@ -89,28 +126,128 @@ impl Access {
     }
 
     pub fn drop_cloud(&self) {
-        if self.cloud() {
-            self.grants.send_replace(Grants::default());
+        self.permits.send_replace(Permits::default());
+        self.grants.send_replace(Grants::default());
+    }
+
+    pub fn thread_routes(
+        &self,
+        this: &str,
+        full: bool,
+        mut revoked: Vec<String>,
+        links: Vec<ThreadLink>,
+        endpoints: BTreeMap<String, Endpoint>,
+        active: Vec<String>,
+    ) {
+        let active: HashSet<_> = active.into_iter().collect();
+        let isolated = self.grants.borrow().isolated;
+        let mut routes = HashMap::new();
+        let mut next = HashMap::with_capacity(links.len());
+        for link in links {
+            let incoming = link.to == this;
+            let peer = if incoming { &link.from } else { &link.to };
+            let Some(endpoint) = endpoints.get(peer) else {
+                revoked.push(link.scope);
+                continue;
+            };
+            if incoming == (link.from == this)
+                || (incoming && isolated)
+                || (!incoming && endpoint.isolated)
+            {
+                revoked.push(link.scope);
+                continue;
+            }
+            let Some(route) = routes.entry((incoming, peer.clone())).or_insert_with(|| {
+                let shared = shared_key(&self.private, &endpoint.public_key)?;
+                let token = hex(&Sha256::digest(format!(
+                    "weft thread v1\n{}\n{}\n{}",
+                    link.from,
+                    link.to,
+                    hex(&shared)
+                )));
+                Some(Arc::new(Route {
+                    machine_id: peer.clone(),
+                    room: endpoint.room.clone(),
+                    token,
+                }))
+            }) else {
+                revoked.push(link.scope);
+                continue;
+            };
+            next.insert(
+                link.scope.clone(),
+                Arc::new(Permit {
+                    active: incoming && active.contains(&link.scope),
+                    link,
+                    incoming,
+                    route: route.clone(),
+                }),
+            );
+        }
+        self.permits.send_if_modified(|old| {
+            let before = old.by_scope.len();
+            if full {
+                old.by_scope.retain(|scope, _| next.contains_key(scope));
+            }
+            for scope in revoked {
+                old.by_scope.remove(&scope);
+            }
+            let mut changed = old.by_scope.len() != before;
+            // Preserve identity only for grants continuously held through
+            // this update. A disconnect or revocation breaks a live request.
+            for (key, item) in next {
+                if old.by_scope.get(&key) != Some(&item) {
+                    old.by_scope.insert(key, item);
+                    changed = true;
+                }
+            }
+            if changed {
+                let mut tokens = HashSet::new();
+                old.incoming = old
+                    .by_scope
+                    .values()
+                    .filter(|p| p.incoming && tokens.insert(&p.route.token))
+                    .map(|p| relay::psk(&p.route.token))
+                    .collect();
+            }
+            changed
+        });
+    }
+
+    pub fn permit(&self, scope: &str) -> Option<Arc<Permit>> {
+        let permit = self.permits.borrow().by_scope.get(scope).cloned()?;
+        (!permit.incoming || !self.grants.borrow().isolated).then_some(permit)
+    }
+
+    pub fn watch_permits(&self) -> watch::Receiver<Permits> {
+        self.permits.subscribe()
+    }
+
+    pub fn updates(&self) -> broadcast::Receiver<(LinkAction, Vec<String>)> {
+        self.updates.subscribe()
+    }
+
+    pub fn update_links(&self, action: LinkAction, scopes: Vec<String>) {
+        if !scopes.is_empty() {
+            let _ = self.updates.send((action, scopes));
         }
     }
 
     pub fn keys(&self) -> Vec<Psk> {
         let grants = self.grants.borrow();
+        let permits = self.permits.borrow();
+        let incoming: &[Psk] = if grants.isolated {
+            &[]
+        } else {
+            &permits.incoming
+        };
         grants
             .clients
             .iter()
             .chain(&grants.callers)
             .map(|key| relay::psk(key))
+            .chain(incoming.iter().copied())
             .collect()
-    }
-
-    pub fn exit(&self, meeting: &relay::Meeting) -> Option<(relay::Meeting, String)> {
-        let grants = self.grants.borrow();
-        if !self.cloud() {
-            return Some((meeting.clone(), grants.callers.first()?.clone()));
-        }
-        let (room, secret) = grants.exit.as_ref()?;
-        Some((meeting.remote(room.clone()), secret.clone()))
     }
 
     pub fn watch(&self) -> watch::Receiver<Grants> {
@@ -139,6 +276,30 @@ fn shared_key(secret: &[u8; 32], key: &str) -> Option<[u8; 32]> {
     (shared != [0; 32]).then_some(shared)
 }
 
+fn signing_key(private: &[u8; 32]) -> anyhow::Result<Ed25519KeyPair> {
+    let seed = Sha256::digest(format!("weft device signing v1\n{}", hex(private)));
+    Ed25519KeyPair::from_seed_unchecked(&seed).map_err(|_| anyhow::anyhow!("invalid signing key"))
+}
+
+/// A committed project can be registered after its source disconnects.
+/// Only the destination signs, after verifying the durable receipt.
+pub fn identity(dir: &std::path::Path) -> anyhow::Result<Saved> {
+    crate::sealed::read::<Saved>(dir, "identity.enc")?.context("machine is not paired")
+}
+
+pub fn installation(
+    device: &Saved,
+    kind: &'static str,
+    other: &str,
+    index: &[u8],
+) -> anyhow::Result<String> {
+    let hash = hex(&Sha256::digest(index));
+    let message = format!("weft {kind} v1\n{}\n{other}\n{hash}", device.machine_id);
+    Ok(hex(signing_key(&device.private)?
+        .sign(message.as_bytes())
+        .as_ref()))
+}
+
 /// Sign the exact JSON bytes once, using a key separate from the Noise
 /// secret. A reconnect starts with a fresh challenge from the Hub.
 async fn sign_first(
@@ -147,49 +308,34 @@ async fn sign_first(
     body: String,
 ) -> anyhow::Result<()> {
     socket
+        .tx
         .send(&serde_json::to_string(&HubHandshake::Identify)?)
         .await?;
-    let (nonce, upgrade_key) = tokio::time::timeout(Duration::from_secs(18), async {
+    let nonce = tokio::time::timeout(Duration::from_secs(18), async {
         loop {
-            if let Some(text) = socket.receive().await? {
-                let HubHandshake::Nonce { nonce, upgrade_key } = serde_json::from_str(&text)?
-                else {
+            if let Some(text) = socket.rx.receive().await? {
+                let HubHandshake::Nonce { nonce } = serde_json::from_str(&text)? else {
                     bail!("expected a Hub challenge");
                 };
                 ensure!(
                     nonce.len() == 64 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
                     "invalid Hub challenge"
                 );
-                return Ok((nonce, upgrade_key));
+                return Ok(nonce);
             }
         }
     })
     .await??;
-    let seed = Sha256::digest(format!("weft device signing v1\n{}", hex(private)));
-    let key = Ed25519KeyPair::from_seed_unchecked(&seed)
-        .map_err(|_| anyhow::anyhow!("invalid signing key"))?;
+    let key = signing_key(private)?;
     let signature = key.sign(format!("weft hub proof v1\n{nonce}\n{body}").as_bytes());
     let signing_key = hex(key.public_key().as_ref());
     let signature = hex(signature.as_ref());
-    let binding = if let Some(peer) = upgrade_key {
-        let shared =
-            shared_key(private, &peer).ok_or_else(|| anyhow::anyhow!("invalid upgrade key"))?;
-        let relay_hash = hex(&Sha256::digest(relay::access_key(&hex(private))));
-        let input =
-            format!("weft hub upgrade v1\n{nonce}\n{signing_key}\n{signature}\n{relay_hash}");
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &shared);
-        let mac = hex(hmac::sign(&key, input.as_bytes()).as_ref());
-        Some(DeviceBinding { relay_hash, mac })
-    } else {
-        None
-    };
     let frame = HubHandshake::Signed {
         signing_key,
         signature,
-        binding,
         body,
     };
-    socket.send(&serde_json::to_string(&frame)?).await
+    socket.tx.send(&serde_json::to_string(&frame)?).await
 }
 
 async fn exchange(
@@ -201,7 +347,7 @@ async fn exchange(
         let mut socket = relay::Control::dial(worker).await?;
         sign_first(&mut socket, private, serde_json::to_string(&request)?).await?;
         loop {
-            if let Some(text) = socket.receive().await? {
+            if let Some(text) = socket.rx.receive().await? {
                 return Ok(serde_json::from_str(&text)?);
             }
         }
@@ -209,43 +355,87 @@ async fn exchange(
     .await?
 }
 
-/// An upgrade changes only the path. Do not send a saved token to an
-/// operator-supplied hostname or replace an identity before verification.
-pub async fn resume_device(saved: &mut Saved, prefix: &str) -> anyhow::Result<()> {
-    let uri: axum::http::Uri = saved.relay.parse()?;
+/// Prove that the new TLS host owns both credential digests before
+/// allowing it to receive a token or relay key. Keep the same path.
+pub async fn bind_domain(dir: &std::path::Path, domain: &str) -> anyhow::Result<()> {
+    use ring::hmac;
+    let mut saved = identity(dir)?;
+    ensure!(!dir.join(PENDING).try_exists()?, "finish pairing first");
+    let origin = relay::address(domain)?;
+    ensure!(origin.starts_with("wss://"), "use the secure Worker domain");
+    let (_, prefix) = saved
+        .relay
+        .rsplit_once('/')
+        .context("invalid Hub address")?;
     ensure!(
-        uri.path() == "/" && prefix.len() == 32 && prefix.bytes().all(|c| c.is_ascii_hexdigit()),
-        "expected a legacy cloud address and its 32-digit path"
+        prefix.len() == 32 && prefix.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid Hub path"
     );
-    let address = format!(
-        "{}/{}",
-        saved.relay.trim_end_matches('/'),
-        prefix.to_ascii_lowercase()
-    );
-    let request = CloudRequest::ResumeDevice {
-        token: saved.token.clone(),
+    let worker = format!("{origin}/{prefix}");
+    let mut nonce = [0u8; 32];
+    getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("no device challenge"))?;
+    let nonce = hex(&nonce);
+    let request = CloudRequest::VerifyDomain {
+        protocol: PROTOCOL_VERSION,
+        nonce: nonce.clone(),
     };
-    let private = saved
-        .private
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("no device key"))?;
-    match exchange(&address, private, request).await? {
-        CloudReply::Registered {
-            id,
-            role: DeviceRole::Machine,
-        } if id == saved.machine_id => {
-            saved.relay = address;
-            Ok(())
-        }
-        CloudReply::Rejected { reason } if reason == "pair the trusted device first" => {
-            bail!("pair the trusted device before upgrading this machine")
-        }
-        _ => bail!("could not verify this machine on the upgraded Hub"),
-    }
+    let CloudReply::DomainProof { proof } = exchange(&worker, &saved.private, request).await?
+    else {
+        bail!("the Worker did not recognize this machine");
+    };
+    let token = hex(&Sha256::digest(saved.token.as_bytes()));
+    let relay = hex(&Sha256::digest(relay::access_key(&hex(&saved.private))));
+    let key = hmac::Key::new(hmac::HMAC_SHA256, format!("{token}\n{relay}").as_bytes());
+    let input = format!("weft worker domain v1\n{worker}\n{nonce}");
+    let expected = hmac::sign(&key, input.as_bytes());
+    ensure!(
+        weft_common::same(&proof, &hex(expected.as_ref())),
+        "Hub address verification failed"
+    );
+    saved.relay = worker;
+    crate::sealed::write(dir, "identity.enc", &saved)
 }
 
-/// Only the enrolling machine knows the verifier.
-pub async fn enroll(worker: &str, name: &str, code: String) -> anyhow::Result<Saved> {
+const ATTEMPT: &str = "identity.attempt";
+const PENDING: &str = "identity.pending";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Attempt {
+    fingerprint: String,
+    private: [u8; 32],
+    verifier: String,
+    challenge: Option<String>,
+}
+
+// Bind a retry to the same Worker, invitation and displayed machine name.
+// The Worker may consume the invitation even if its reply never arrives.
+fn attempt(dir: &std::path::Path, worker: &str, code: &str, name: &str) -> anyhow::Result<Attempt> {
+    let fingerprint = hex(&Sha256::digest(serde_json::to_vec(&(worker, code, name))?));
+    if let Some(saved) = crate::sealed::read::<Attempt>(dir, ATTEMPT)? {
+        if saved.fingerprint == fingerprint {
+            return Ok(saved);
+        }
+    }
+    let mut private = [0u8; 32];
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut private).map_err(|_| anyhow::anyhow!("no device key"))?;
+    getrandom::fill(&mut secret).map_err(|_| anyhow::anyhow!("no enrollment secret"))?;
+    let saved = Attempt {
+        fingerprint,
+        private,
+        verifier: hex(&secret),
+        challenge: None,
+    };
+    crate::sealed::write(dir, ATTEMPT, &saved)?;
+    Ok(saved)
+}
+
+pub async fn enroll(
+    dir: &std::path::Path,
+    worker: &str,
+    name: &str,
+    code: String,
+) -> anyhow::Result<Saved> {
     let rest = code
         .strip_prefix("W2-")
         .ok_or_else(|| anyhow::anyhow!("expected a machine invitation"))?;
@@ -260,34 +450,41 @@ pub async fn enroll(worker: &str, name: &str, code: String) -> anyhow::Result<Sa
     );
     let address = format!("{worker}/{prefix}");
     let worker = address.as_str();
-    let mut private = [0u8; 32];
-    getrandom::fill(&mut private).map_err(|_| anyhow::anyhow!("no device key"))?;
-    let public_key = hex(&MontgomeryPoint::mul_base_clamped(private).to_bytes());
-    let mut secret = [0u8; 32];
-    getrandom::fill(&mut secret).map_err(|_| anyhow::anyhow!("no enrollment secret"))?;
-    let verifier = hex(&secret);
-    let request = CloudRequest::Enroll {
-        proof: hex(&Sha256::digest(verifier.as_bytes())),
-        relay_hash: hex(&Sha256::digest(relay::access_key(&hex(&private)))),
-        code,
-        name: format!(
-            "{} ({} {})",
-            name.chars().take(58).collect::<String>(),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ),
-        role: DeviceRole::Machine,
-        public_key,
+    let name = format!(
+        "{} ({} {})",
+        name.chars().take(58).collect::<String>(),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let mut attempt = attempt(dir, worker, &code, &name)?;
+    let private = attempt.private;
+    let challenge = if let Some(challenge) = attempt.challenge.take() {
+        challenge
+    } else {
+        let request = CloudRequest::Enroll {
+            protocol: PROTOCOL_VERSION,
+            proof: hex(&Sha256::digest(attempt.verifier.as_bytes())),
+            relay_hash: hex(&Sha256::digest(relay::access_key(&hex(&private)))),
+            code,
+            name,
+            role: DeviceRole::Machine,
+            public_key: hex(&MontgomeryPoint::mul_base_clamped(private).to_bytes()),
+        };
+        let challenge = match exchange(worker, &private, request).await? {
+            CloudReply::Challenge {
+                protocol: PROTOCOL_VERSION,
+                challenge,
+            } if challenge.len() == 64 && challenge.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                challenge
+            }
+            CloudReply::Rejected { reason } => bail!("device invitation refused: {reason}"),
+            _ => bail!("invalid reply; check the Worker version"),
+        };
+        attempt.challenge = Some(challenge.clone());
+        crate::sealed::write(dir, ATTEMPT, &attempt)?;
+        challenge
     };
-    let challenge = match exchange(worker, &private, request).await? {
-        CloudReply::Challenge { challenge }
-            if challenge.len() == 64 && challenge.bytes().all(|b| b.is_ascii_hexdigit()) =>
-        {
-            challenge
-        }
-        CloudReply::Rejected { reason } => bail!("device invitation refused: {reason}"),
-        _ => bail!("invalid reply; check the Worker version"),
-    };
+    let verifier = attempt.verifier;
     let digits = u32::from_str_radix(&challenge[..8], 16)? % 1_000_000;
     eprintln!("Open Weft on the trusted device. Check {:03} {:03} before approving this machine within five minutes.",
         digits / 1000, digits % 1000);
@@ -307,11 +504,16 @@ pub async fn enroll(worker: &str, name: &str, code: String) -> anyhow::Result<Sa
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
         let request = CloudRequest::Verify {
+            protocol: PROTOCOL_VERSION,
             challenge: challenge.clone(),
             verifier: verifier.clone(),
         };
         match exchange(worker, &private, request).await {
-            Ok(CloudReply::Enrolled { token, id }) => break (token, id),
+            Ok(CloudReply::Enrolled {
+                protocol: PROTOCOL_VERSION,
+                token,
+                id,
+            }) => break (token, id),
             Ok(CloudReply::Challenge { .. }) => lost = None,
             Ok(CloudReply::Rejected { reason }) => bail!("device approval refused: {reason}"),
             Ok(_) => bail!("unexpected approval reply; check the Worker version"),
@@ -331,10 +533,41 @@ pub async fn enroll(worker: &str, name: &str, code: String) -> anyhow::Result<Sa
     };
     ensure!(token.len() == 64 && id.len() == 32, "invalid Worker answer");
     Ok(Saved {
-        dedicated: false,
         relay: worker.into(),
         machine_id: id,
         token,
-        private: Some(private),
+        private,
     })
+}
+
+/// The Worker can activate a machine only after a durable local save.
+/// A lost reply leaves the same candidate for an idempotent retry on
+/// startup. No old identity is touched before a positive acknowledgement.
+pub async fn install(dir: &std::path::Path, candidate: Option<Saved>) -> anyhow::Result<()> {
+    if let Some(saved) = candidate {
+        crate::sealed::write(dir, PENDING, &saved)?;
+        std::fs::remove_file(dir.join(ATTEMPT))?;
+    }
+    let Some(saved) = crate::sealed::read::<Saved>(dir, PENDING)? else {
+        return Ok(());
+    };
+    let request = CloudRequest::ConfirmMachine {
+        protocol: PROTOCOL_VERSION,
+        token: saved.token.clone(),
+        machine_id: saved.machine_id.clone(),
+    };
+    match exchange(&saved.relay, &saved.private, request)
+        .await
+        .context("pairing not confirmed; start weftd to retry before approval expires")?
+    {
+        CloudReply::Confirmed => crate::sealed::write(dir, "identity.enc", &saved)?,
+        CloudReply::Rejected { reason } if reason == "check machine approval" => {
+            std::fs::remove_file(dir.join(PENDING))?;
+            bail!("approval expired or revoked; any previous credentials are unchanged");
+        }
+        CloudReply::Rejected { reason } => bail!("machine approval refused: {reason}"),
+        _ => bail!("unexpected confirmation; check the Worker version"),
+    }
+    std::fs::remove_file(dir.join(PENDING))?;
+    Ok(())
 }

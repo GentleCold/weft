@@ -20,9 +20,9 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
-use weft_proto::{now_ms, DaemonToClient};
+use weft_proto::{now_ms, DaemonToClient, TermPhase};
 
 /// How much of what a terminal wrote is kept for a client that comes
 /// later: some thousand lines.
@@ -34,15 +34,8 @@ const MOST: usize = 16;
 const FRAME: Duration = Duration::from_millis(16);
 /// How much is read from a shell at once.
 const READ: usize = 32 << 10;
-/// Messages a follower may fall behind by before it starts over from what
-/// is kept.
-const BEHIND: usize = 256;
 /// When a shell has ended, what it wrote last gets this long to be read.
 const LAST_WORDS: Duration = Duration::from_millis(200);
-
-/// What goes to the followers of a terminal, with the position its output
-/// has reached by then.
-pub type Told = (u64, Arc<DaemonToClient>);
 
 /// The terminals of this machine, by id.
 #[derive(Default)]
@@ -57,7 +50,8 @@ pub struct Terminal {
     at: u64,
     shared: Arc<Shared>,
     /// What was typed, on its way to the thread that writes to the shell.
-    input: blocking::Sender<Vec<u8>>,
+    input: blocking::Sender<(Vec<u8>, OwnedSemaphorePermit)>,
+    budget: Arc<Semaphore>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
@@ -66,7 +60,7 @@ pub struct Terminal {
 /// nothing else of the terminal, so it is let go while they still run.
 struct Shared {
     kept: Mutex<Kept>,
-    live: broadcast::Sender<Told>,
+    live: watch::Sender<u64>,
     /// Wakes the task that passes output on.
     wake: Notify,
 }
@@ -76,21 +70,77 @@ struct Kept {
     bytes: VecDeque<u8>,
     /// The position of the first kept byte in all the shell wrote.
     start: u64,
-    /// Up to where the followers were told.
-    told: u64,
     /// Set once the shell has ended: its exit code, where there is one.
     ended: Option<Option<i32>>,
     /// Whether the followers were told that it ended.
     over: bool,
 }
 
-/// What a client that begins to follow a terminal gets.
-pub struct Followed {
-    /// The output it is missing.
-    pub first: Told,
-    /// The message that the terminal is over, when it is.
-    pub over: Option<Arc<DaemonToClient>>,
-    pub live: broadcast::Receiver<Told>,
+/// Followers keep a position, never a queue of encoded screen contents.
+pub struct Follower {
+    shared: Arc<Shared>,
+    changed: watch::Receiver<u64>,
+    id: String,
+    after: u64,
+    replay: Option<u64>,
+    first: bool,
+}
+
+impl Follower {
+    pub async fn next(&mut self) -> DaemonToClient {
+        loop {
+            let position = *self.changed.borrow_and_update();
+            {
+                let kept = self.shared.kept.lock().unwrap();
+                let until = position.max(kept.start);
+                if self.after < kept.start
+                    || self.after > until
+                    || self.replay.is_some_and(|end| end < self.after)
+                {
+                    self.after = kept.start;
+                    self.replay = Some(until);
+                }
+                if self.first || self.after < until {
+                    let offset = self.after;
+                    let limit = if self.first { 3072 } else { READ as u64 };
+                    self.first = false;
+                    let target = self.replay.unwrap_or(until);
+                    self.after = (offset + limit).min(until).min(target);
+                    let phase = match self.replay {
+                        None => TermPhase::Live,
+                        Some(end) if self.after < end => TermPhase::Replaying,
+                        Some(_) => {
+                            self.replay = None;
+                            TermPhase::CaughtUp
+                        }
+                    };
+                    let start = (offset - kept.start) as usize;
+                    let size = (self.after - offset) as usize;
+                    let bytes: Vec<u8> = kept.bytes.range(start..start + size).copied().collect();
+                    drop(kept);
+                    return DaemonToClient::TermOutput {
+                        term_id: self.id.clone(),
+                        offset,
+                        phase,
+                        data: BASE64.encode(bytes),
+                    };
+                }
+                if kept.over && until == kept.start + kept.bytes.len() as u64 {
+                    return over(&self.id, kept.ended.flatten(), None);
+                }
+            }
+            if self.changed.changed().await.is_err() {
+                return over(&self.id, None, None);
+            }
+        }
+    }
+}
+
+pub struct Start {
+    pub cols: u16,
+    pub rows: u16,
+    pub login: Option<weft_proto::CliLogin>,
+    pub config: Arc<crate::session::Config>,
 }
 
 impl Terminals {
@@ -101,7 +151,7 @@ impl Terminals {
         self: &Arc<Self>,
         id: &str,
         cwd: &Path,
-        start: Option<(u16, u16, Option<weft_proto::Cli>)>,
+        start: Option<Start>,
     ) -> Result<Arc<Terminal>, Option<String>> {
         let full = {
             let open = self.open.lock().unwrap();
@@ -110,7 +160,7 @@ impl Terminals {
             }
             open.len() >= MOST
         };
-        let Some((cols, rows, login)) = start else {
+        let Some(start) = start else {
             return Err(None);
         };
         if full {
@@ -119,7 +169,7 @@ impl Terminals {
         }
         let cwd = cwd.to_path_buf();
         // Starting a process blocks.
-        let started = tokio::task::spawn_blocking(move || Terminal::start(&cwd, cols, rows, login));
+        let started = tokio::task::spawn_blocking(move || Terminal::start(&cwd, start));
         let terminal = match started.await {
             Ok(Ok(terminal)) => Arc::new(terminal),
             Ok(Err(err)) => return Err(Some(format!("cannot start a shell: {err:#}"))),
@@ -151,11 +201,20 @@ impl Terminals {
         self.open.lock().unwrap().get(id).cloned()
     }
 
-    /// Hands a terminal what was typed.
-    pub fn input(&self, id: &str, data: String) {
-        if let Some(terminal) = self.get(id) {
-            let _ = terminal.input.send(data.into_bytes());
+    /// Charge both text and queue entries until written. A process that
+    /// stops reading must not stall other terminals or grow an unbounded queue.
+    pub fn input(&self, id: &str, data: String) -> bool {
+        let Some(terminal) = self.get(id) else {
+            return false;
+        };
+        if data.len() > weft_proto::PROMPT_LIMIT {
+            return false;
         }
+        let cost = (data.len() + 128) as u32;
+        let Ok(permit) = terminal.budget.clone().try_acquire_many_owned(cost) else {
+            return false;
+        };
+        terminal.input.send((data.into_bytes(), permit)).is_ok()
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) {
@@ -191,9 +250,12 @@ impl Terminal {
     /// Blocks.
     fn start(
         cwd: &Path,
-        cols: u16,
-        rows: u16,
-        login: Option<weft_proto::Cli>,
+        Start {
+            cols,
+            rows,
+            login,
+            config,
+        }: Start,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             cwd.is_dir(),
@@ -207,9 +269,28 @@ impl Terminal {
         // The shell the user logs in with, started as a login shell, so it
         // is set up as in a terminal of the machine however the daemon was
         // started.
-        let mut command = if let Some(cli) = login {
+        let mut command = if let Some(weft_proto::CliLogin { cli, preset_id }) = login {
             use weft_proto::Cli;
             let mut login = CommandBuilder::new(cli.binary());
+            if let Some(id) = preset_id {
+                let preset = config
+                    .presets
+                    .get(&id)
+                    .filter(|preset| preset.native_auth && preset.cli == cli)
+                    .ok_or_else(|| anyhow::anyhow!("choose a preset using this CLI's account"))?;
+                // Login needs only the effective CLI directory. Never copy provider
+                // secrets or arbitrary executable overrides into its environment.
+                let env = config
+                    .profiles
+                    .env_at(preset.env_id.as_deref(), cwd)
+                    .map_err(anyhow::Error::msg)?;
+                if let Some(key) = crate::agent::home_key(cli) {
+                    if let Some(dir) = crate::agent::env_dir(cwd, &env, key) {
+                        crate::transfer::exclusions::remember(&config.data_dir, [dir.clone()])?;
+                        login.env(key, dir);
+                    }
+                }
+            }
             match cli {
                 Cli::Claude => login.args(["auth", "login", "--claudeai"]),
                 Cli::Codex => login.args(["login", "--device-auth"]),
@@ -246,14 +327,13 @@ impl Terminal {
             kept: Mutex::new(Kept {
                 bytes: VecDeque::new(),
                 start: 0,
-                told: 0,
                 ended: None,
                 over: false,
             }),
-            live: broadcast::channel(BEHIND).0,
+            live: watch::channel(0).0,
             wake: Notify::new(),
         });
-        let (input, typed) = blocking::channel::<Vec<u8>>();
+        let (input, typed) = blocking::channel::<(Vec<u8>, OwnedSemaphorePermit)>();
         let (read_all, all_read) = blocking::channel::<()>();
 
         let reading = shared.clone();
@@ -279,7 +359,7 @@ impl Terminal {
             .name("weft-term-write".to_string())
             .spawn(move || {
                 // Ends when the terminal is let go, or the shell is.
-                while let Ok(bytes) = typed.recv() {
+                while let Ok((bytes, _permit)) = typed.recv() {
                     if writer.write_all(&bytes).is_err() {
                         break;
                     }
@@ -301,6 +381,7 @@ impl Terminal {
             at: now_ms(),
             shared,
             input,
+            budget: Arc::new(Semaphore::new(4 << 20)),
             master: Mutex::new(pair.master),
             killer: Mutex::new(killer),
         })
@@ -312,24 +393,16 @@ impl Terminal {
         let _ = self.killer.lock().unwrap().kill();
     }
 
-    /// What the terminal wrote after position `after`, or all that is kept
-    /// when that is not kept any more, and what it writes from here on.
-    pub fn follow(&self, id: &str, after: u64) -> Followed {
-        let kept = self.shared.kept.lock().unwrap();
-        // Under the lock, so that nothing falls between the two.
-        let live = self.shared.live.subscribe();
-        let from = if (kept.start..=kept.told).contains(&after) {
-            after
-        } else {
-            kept.start
-        };
-        let over = kept
-            .over
-            .then(|| Arc::new(over(id, kept.ended.flatten(), None)));
-        Followed {
-            first: (kept.told, Arc::new(kept.output(id, from))),
-            over,
-            live,
+    pub fn follow(&self, id: String, after: u64) -> Follower {
+        let changed = self.shared.live.subscribe();
+        let until = *changed.borrow();
+        Follower {
+            shared: self.shared.clone(),
+            changed,
+            id,
+            after,
+            replay: Some(until),
+            first: true,
         }
     }
 }
@@ -342,23 +415,6 @@ impl Kept {
         if over > 0 {
             self.bytes.drain(..over);
             self.start += over as u64;
-            // What was let go before the followers heard of it is lost to
-            // them: they start over from what is kept.
-            self.told = self.told.max(self.start);
-        }
-    }
-
-    /// The bytes from position `from` up to where the followers were told.
-    fn output(&self, id: &str, from: u64) -> DaemonToClient {
-        let (skip, until) = (
-            (from - self.start) as usize,
-            (self.told - self.start) as usize,
-        );
-        let bytes: Vec<u8> = self.bytes.range(skip..until).copied().collect();
-        DaemonToClient::TermOutput {
-            term_id: id.to_string(),
-            offset: from,
-            data: BASE64.encode(bytes),
         }
     }
 }
@@ -392,17 +448,13 @@ async fn pass_on(shared: Arc<Shared>, terminals: Arc<Terminals>, id: String) {
         next = Instant::now() + FRAME;
         let mut kept = shared.kept.lock().unwrap();
         let end = kept.start + kept.bytes.len() as u64;
-        if end > kept.told {
-            let from = kept.told;
-            kept.told = end;
-            // An error only means nobody follows.
-            let _ = shared.live.send((end, Arc::new(kept.output(&id, from))));
-        }
-        if let Some(code) = kept.ended {
+        if kept.ended.is_some() {
             terminals.open.lock().unwrap().remove(&id);
             terminals.changed.send_replace(());
             kept.over = true;
-            let _ = shared.live.send((end, Arc::new(over(&id, code, None))));
+        }
+        shared.live.send_replace(end);
+        if kept.over {
             return;
         }
     }

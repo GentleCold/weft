@@ -4,4 +4,8 @@ import type { Cli } from "./Cli";
 /**
  * Only the client and the two daemons see the cross-machine mapping.
  */
-export type HistoryLink = { source: string, target: string, bot_id: string, cli: Cli, };
+export type HistoryLink = { source: string, target: string,
+/**
+ * Bind to an existing root. No project files or Git state may follow.
+ */
+thread_only?: boolean, project_id: string, run_id: string, worktree: string | null, preset_id: string, cli: Cli, };

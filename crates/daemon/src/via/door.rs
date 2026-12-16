@@ -1,106 +1,47 @@
-//! The end that asks: an address on this machine that agents take for the
-//! provider, and the tunnel that carries what they send there to the exit.
-//!
-//! One tunnel carries every request, each under an id, so a request does
-//! not wait for a tunnel of its own to open. The tunnel is opened by the
-//! first request and shut once none has used it for a while.
+//! The agent's loopback HTTP endpoint. The body stays on this machine
+//! until the exit is ready. A dropped handler or response body
+//! releases its place on the shared tunnel.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
-use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::body::{Body, BodyDataStream, Bytes, HttpBody};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Json, Router};
-use futures_util::stream;
+use futures_util::stream::{self, FusedStream, StreamExt};
 use serde_json::json;
-use tokio::sync::mpsc;
-use tokio::time::Instant;
-use weft_common::relay::{self, Heard, Meeting, Tunnel};
-use weft_proto::{DaemonToExit, ExitToDaemon, PROTOCOL_VERSION};
+use tokio::sync::{watch, Mutex, Semaphore, SemaphorePermit};
+use tokio::time::timeout;
+use weft_common::relay::{self, Meeting};
+use weft_proto::{DaemonToExit, ProviderError};
 
-use super::{carried, pack, unpack};
+use super::link::{Event, Failure, Link, Waiting};
+use super::{carried, encode, pack, BATCH, CHUNK, REQUESTS, WINDOW};
+use crate::access::{Access, Grants, Route};
 use crate::server::Server;
 
-/// What an agent's address begins with on this machine's listener.
 const PREFIX: &str = "/provider/";
-/// The largest request an agent may send: a conversation with its
-/// pictures. The tunnel carries twice as much.
-const BODY_MAX: usize = 32 << 20;
-const PING_EVERY: Duration = Duration::from_secs(20);
-/// The exit's end of the tunnel answers every ping, so this much silence
-/// means it is gone.
-const SILENCE_LIMIT: Duration = Duration::from_secs(60);
-/// A tunnel no request has used for this long is shut: a machine whose
-/// agents are idle keeps none.
-const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
-/// A tunnel that did not open is tried once more after this long.
-const REDIAL_AFTER: Duration = Duration::from_secs(1);
+const START_LIMIT: Duration = Duration::from_secs(20);
+const DRAIN_LIMIT: Duration = Duration::from_millis(500);
+const BACKOFF_MS: &[u64] = &[250, 500, 1000, 2000, 4000];
+static SLOTS: Semaphore = Semaphore::const_new(REQUESTS);
+type Incoming = stream::Fuse<BodyDataStream>;
 
-/// The door of this machine.
 pub struct Door {
     meeting: Meeting,
-    access: crate::access::Access,
-    /// A part of the address, made anew for every run. Only an agent this
-    /// daemon started knows it, so nobody else on the machine gets through.
+    access: Access,
+    /// A new address for every run, known only to agents we started.
     key: String,
-    /// The tunnel to the exit, while there is one.
+    /// Concurrent requests share a single dial as well as the live tunnel.
     link: Mutex<Option<Link>>,
 }
 
-struct Link {
-    exit: String,
-    asks: mpsc::UnboundedSender<Ask>,
-}
-
-/// What the task that holds the tunnel is told.
-enum Ask {
-    Fetch {
-        id: String,
-        fetch: DaemonToExit,
-        events: mpsc::UnboundedSender<Event>,
-    },
-    Cancel {
-        id: String,
-    },
-}
-
-/// What comes back for a request, in this order.
-enum Event {
-    Head {
-        status: u16,
-        headers: Vec<(String, String)>,
-    },
-    Chunk(Vec<u8>),
-    /// The last one: the answer is complete, or why it is not.
-    End(Option<String>),
-}
-
-/// A request on its way. Dropped before its answer is complete, it tells
-/// the exit to give the request up.
-struct Waiting {
-    id: String,
-    events: mpsc::UnboundedReceiver<Event>,
-    asks: mpsc::UnboundedSender<Ask>,
-    done: bool,
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        if !self.done {
-            let id = std::mem::take(&mut self.id);
-            let _ = self.asks.send(Ask::Cancel { id });
-        }
-    }
-}
-
 impl Door {
-    pub fn new(meeting: Meeting, access: crate::access::Access) -> Self {
+    pub fn new(meeting: Meeting, access: Access) -> Self {
         Self {
             meeting,
             access,
@@ -109,310 +50,294 @@ impl Door {
         }
     }
 
-    /// The address an agent is given in the provider's place, for a daemon
-    /// that listens at `listen`.
     pub fn address(&self, listen: SocketAddr) -> String {
         format!("http://{}{PREFIX}{}", relay::reachable(listen), self.key)
     }
 
-    /// Hands a request to the machine `exit`, through the tunnel to it or a
-    /// new one.
-    fn ask(&self, exit: &str, id: String, fetch: DaemonToExit) -> Option<Waiting> {
-        let (meeting, token) = self.access.exit(&self.meeting)?;
-        let (events, heard) = mpsc::unbounded_channel();
-        let ask = Ask::Fetch {
-            id: id.clone(),
-            fetch,
-            events,
-        };
-        let mut link = self.link.lock().unwrap();
-        let held = link.take().filter(|held| held.exit == exit);
-        // A tunnel that was shut in the meantime hands the request back.
-        let sent = match held {
-            Some(Link { asks, .. }) => asks.send(ask).map(|()| asks).map_err(|back| back.0),
-            None => Err(ask),
-        };
-        let asks = sent.unwrap_or_else(|ask| {
-            let (asks, asked) = mpsc::unbounded_channel();
-            let caller = Caller {
-                meeting,
-                token,
-                exit: exit.to_string(),
+    async fn connect(
+        &self,
+        route: Arc<Route>,
+        permissions: watch::Receiver<Grants>,
+    ) -> Result<Link, Failure> {
+        let mut held = self.link.lock().await;
+        if let Some(link) = held.as_ref().filter(|link| link.active(&route)) {
+            return Ok(link.clone());
+        }
+        let meeting = self.meeting.remote(route.room.clone());
+        let link = Link::open(meeting, route, permissions).await?;
+        *held = Some(link.clone());
+        Ok(link)
+    }
+
+    /// Only retry while the writer can prove Fetch has never been sent.
+    /// A reconnect needs a fresh grant for the same machine, room and key.
+    async fn start(
+        &self,
+        server: &Arc<Server>,
+        target: &str,
+        fetch: Arc<str>,
+        id: &str,
+    ) -> Result<Waiting, &'static str> {
+        let mut online = server.node.clock.online.subscribe();
+        let mut permissions = self.access.watch();
+        let mut expected = permissions.borrow().exit.clone();
+        let mut delays = BACKOFF_MS.iter();
+        loop {
+            online
+                .wait_for(|online| *online)
+                .await
+                .map_err(|_| "the Hub is unavailable")?;
+            let route = permissions.borrow_and_update().exit.clone();
+            if !*online.borrow() {
+                continue;
+            }
+            let route = route.ok_or("the Hub has not authorized an exit for this machine")?;
+            let bound = expected.get_or_insert_with(|| route.clone());
+            if **bound != *route || !approved(server, target) {
+                return Err("the provider route changed. Start a new turn");
+            }
+            let connect = self.connect(route.clone(), permissions.clone());
+            let connected = tokio::select! {
+                biased;
+                _ = permissions.wait_for(|g| !current(g, &route)) => Err(Failure::Offline),
+                link = connect => link,
             };
-            tokio::spawn(caller.run(asked));
-            let _ = asks.send(ask);
-            asks
-        });
-        *link = Some(Link {
-            exit: exit.to_string(),
-            asks: asks.clone(),
-        });
-        Some(Waiting {
-            id,
-            events: heard,
-            asks,
-            done: false,
-        })
+            // Never race the dispatch acknowledgement against a retry.
+            let result = match connected {
+                Ok(link) => link.start(server, target, fetch.clone(), id).await,
+                Err(failure) => Err(failure),
+            };
+            match result {
+                Ok(waiting) => return Ok(waiting),
+                Err(Failure::Refused) => {
+                    return Err(
+                        "the exit refused the connection. Check the route and device authorization",
+                    )
+                }
+                Err(Failure::Offline) => {
+                    if *online.borrow() && permissions.borrow().exit.as_deref() != Some(&route) {
+                        return Err("the provider route changed. Start a new turn");
+                    }
+                    let delay = delays
+                        .next()
+                        .ok_or("the exit is unavailable. Check its Hub connection")?;
+                    tokio::time::sleep(Duration::from_millis(*delay)).await;
+                }
+            }
+        }
     }
 }
 
-/// The routes of the door, beside the daemon's own.
-pub fn routes() -> Router<Arc<Server>> {
-    Router::new()
-        .route(&format!("{PREFIX}{{key}}/{{*path}}"), any(forward))
-        .layer(DefaultBodyLimit::max(BODY_MAX))
+pub(super) fn current(grants: &Grants, route: &Arc<Route>) -> bool {
+    grants
+        .exit
+        .as_ref()
+        .is_some_and(|held| Arc::ptr_eq(held, route))
 }
 
-async fn forward(
-    State(server): State<Arc<Server>>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+pub(super) fn approved(server: &Server, target: &str) -> bool {
+    let config = server.node.config();
+    config.via && config.profiles.approved_root(target).is_some()
+}
+
+pub fn routes() -> Router<Arc<Server>> {
+    Router::new().route(&format!("{PREFIX}{{key}}/{{*path}}"), any(forward))
+}
+
+fn length(headers: &HeaderMap, body: &Body) -> Result<Option<u64>, ()> {
+    let mut values = headers.get_all(header::CONTENT_LENGTH).iter();
+    let Some(value) = values.next() else {
+        return Ok(body.is_end_stream().then_some(0));
+    };
+    if values.next().is_some()
+        || headers.contains_key(header::TRANSFER_ENCODING)
+        || !value.as_bytes().iter().all(u8::is_ascii_digit)
+    {
+        return Err(());
+    }
+    value
+        .to_str()
+        .map_err(|_| ())?
+        .parse()
+        .map(Some)
+        .map_err(|_| ())
+}
+
+async fn forward(State(server): State<Arc<Server>>, request: Request) -> Response {
     let door = &server.door;
-    // What the provider is asked goes on as the agent wrote it: the path
-    // after the key, with the query.
-    let whole = uri
+    let (parts, body) = request.into_parts();
+    let whole = parts
+        .uri
         .path_and_query()
-        .map_or(uri.path(), |whole| whole.as_str());
+        .map_or(parts.uri.path(), |whole| whole.as_str());
     let asked = whole
         .strip_prefix(PREFIX)
         .and_then(|rest| rest.split_once('/'));
     let Some((_, path)) = asked.filter(|(key, _)| weft_common::same(key, &door.key)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let config = server.node.config();
-    let Some(exit) = &config.via else {
-        return refusal("this machine's model requests leave from the machine itself again");
+    let Some((target, path)) = path.strip_prefix("to/").and_then(|p| p.split_once('/')) else {
+        return StatusCode::NOT_FOUND.into_response();
     };
-    let (target, path) = if let Some(addressed) = path.strip_prefix("to/") {
-        let Some((target, rest)) = addressed.split_once('/') else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if config.profiles.approved_root(target).is_none() {
-            return refusal("the provider changed; start a new turn");
-        }
-        (Some(target.to_owned()), rest)
-    } else {
-        (None, path)
+    if !approved(&server, target) {
+        return refusal("the provider route changed. Start a new turn");
+    }
+    let Ok(slot) = SLOTS.try_acquire() else {
+        return refusal("too many model requests. Wait for one to finish");
+    };
+    let Ok(length) = length(&parts.headers, &body) else {
+        return refusal("invalid request length");
     };
     let id = weft_common::new_id();
-    let fetch = DaemonToExit::Fetch {
+    let Ok(fetch) = encode(&DaemonToExit::Fetch {
         id: id.clone(),
-        target,
-        method: method.as_str().to_string(),
+        target: target.to_owned(),
+        method: parts.method.to_string(),
         path: format!("/{path}"),
-        headers: carried(&headers),
-        body: pack(body.into()),
+        headers: carried(&parts.headers),
+        length,
+    }) else {
+        return refusal("the provider path or headers are too large");
     };
-    let Some(mut waiting) = door.ask(&exit.machine_id, id, fetch) else {
-        return refusal("the exit is unavailable");
-    };
-    let (status, headers) = match waiting.events.recv().await {
-        Some(Event::Head { status, headers }) => (status, headers),
-        Some(Event::End(error)) => {
-            waiting.done = true;
-            let error = error.unwrap_or_else(|| "it sent no answer".to_string());
-            return refusal(&format!(
-                "this machine's model requests leave through the machine {}, and that did \
-                 not work: {error}. Check that weftd runs there and reaches the provider, or \
-                 pick another way out for this machine in the app's settings",
-                exit.name
-            ));
+    let slot = Arc::new(slot);
+    let mut body = body.into_data_stream().fuse();
+    let start = door.start(&server, target, fetch.into(), &id);
+    let mut start = std::pin::pin!(timeout(START_LIMIT, start));
+    // Hyper detects a truncated upload when its body is polled. While
+    // waiting for authorization or a dial, keep a bounded local prefix
+    // so a caller that already left need not start a provider request.
+    let mut prefix = Vec::new();
+    let mut buffered = 0;
+    let ready = loop {
+        tokio::select! {
+            biased;
+            next = body.next(), if !body.is_terminated() && buffered < CHUNK && prefix.len() < WINDOW => {
+                match next {
+                    Some(Ok(bytes)) => {
+                        buffered += bytes.len();
+                        prefix.push(bytes);
+                    }
+                    None if length.is_none_or(|n| n == buffered as u64) => {}
+                    _ => return refusal("the upload was interrupted"),
+                }
+            }
+            result = &mut start => break result,
         }
-        _ => return refusal("the tunnel to the other machine closed"),
     };
-    let mut response = Response::new(Body::from_stream(stream::unfold(waiting, body_part)));
-    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-    for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes());
-        if let (Ok(name), Ok(value)) = (name, HeaderValue::from_str(&value)) {
-            response.headers_mut().append(name, value);
+    let mut waiting = match ready.unwrap_or(Err(
+        "the exit did not connect in time. Check the Hub connection",
+    )) {
+        Ok(waiting) => waiting,
+        Err(error) => {
+            discard(body, slot);
+            return refusal(error);
         }
-    }
+    };
+    let first = tokio::select! {
+        biased;
+        event = waiting.events.recv() => {
+            discard(body, slot.clone());
+            event
+        }
+        result = upload(prefix, &mut body, length, &waiting.upload) => {
+            if result.is_err() {
+                return refusal("the upload was interrupted");
+            }
+            waiting.events.recv().await
+        }
+    };
+    let (status, headers) = match first {
+        Some(Event::Head(status, headers)) => (status, headers),
+        Some(Event::End(Some(error))) => return refusal(reason(error)),
+        _ => return refusal("the tunnel closed during the request. Check the exit machine"),
+    };
+    let stream = stream::try_unfold(
+        (waiting, slot, 0),
+        |(mut waiting, slot, mut count)| async move {
+            match waiting.events.recv().await {
+                Some(Event::Chunk(bytes)) => {
+                    count += 1;
+                    if count == BATCH {
+                        waiting.upload.received().await;
+                        count = 0;
+                    }
+                    Ok(Some((bytes, (waiting, slot, count))))
+                }
+                Some(Event::End(None)) => Ok(None),
+                _ => Err(std::io::Error::other("the provider answer broke off")),
+            }
+        },
+    );
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
     response
 }
 
-/// The next part of an answer's body; none once it is complete.
-async fn body_part(mut waiting: Waiting) -> Option<(std::io::Result<Bytes>, Waiting)> {
-    if waiting.done {
-        return None;
+/// Closing a loopback socket with unread upload bytes can reset it before
+/// the agent reads an early answer. Return the answer immediately and
+/// briefly drain locally under the same concurrency limit.
+fn discard(mut body: Incoming, slot: Arc<SemaphorePermit<'static>>) {
+    if !body.is_terminated() {
+        tokio::spawn(async move {
+            let _slot = slot;
+            let _ = timeout(DRAIN_LIMIT, async {
+                while let Some(Ok(_)) = body.next().await {}
+            })
+            .await;
+        });
     }
-    let part = match waiting.events.recv().await {
-        Some(Event::Chunk(bytes)) => Ok(Bytes::from(bytes)),
-        Some(Event::End(None)) => {
-            waiting.done = true;
-            return None;
-        }
-        Some(Event::End(Some(error))) => {
-            waiting.done = true;
-            Err(std::io::Error::other(error))
-        }
-        Some(Event::Head { .. }) | None => {
-            waiting.done = true;
-            Err(std::io::Error::other("the answer broke off"))
-        }
-    };
-    Some((part, waiting))
 }
 
-/// Tells an agent why its request went nowhere. The answer is one an agent
-/// CLI shows and does not try again: trying again would only make the user
-/// wait for the same words.
+/// Pull only as fast as the exit's HTTP writer consumes the upload. The
+/// known length is a counter, never a buffer size. EOF on a short body
+/// cancels the request instead of turning it into a successful upload.
+async fn upload(
+    prefix: Vec<Bytes>,
+    incoming: &mut Incoming,
+    mut left: Option<u64>,
+    upload: &super::link::Upload,
+) -> Result<(), ()> {
+    let mut body = stream::iter(prefix.into_iter().map(Ok)).chain(incoming);
+    let mut bytes = Bytes::new();
+    while left != Some(0) {
+        upload.credit().await?;
+        while bytes.is_empty() {
+            match body.next().await {
+                Some(Ok(next)) => bytes = next,
+                None if left.is_none() => return upload.finish().await,
+                _ => return Err(()),
+            }
+        }
+        let size = CHUNK.min(bytes.len());
+        if let Some(remaining) = &mut left {
+            *remaining = remaining.checked_sub(size as u64).ok_or(())?;
+        }
+        upload.send(pack(bytes.split_to(size).to_vec())).await?;
+    }
+    Ok(())
+}
+
+fn reason(error: ProviderError) -> &'static str {
+    match error {
+        ProviderError::Busy => "the exit is busy. Wait for another request to finish",
+        ProviderError::Chained => "the exit uses another machine for its model requests",
+        ProviderError::Unapproved => "add this provider address on the exit machine first",
+        ProviderError::Invalid => "check the provider path, method and headers",
+        ProviderError::Unreachable => {
+            "the exit could not reach the provider. Check the exit's provider settings"
+        }
+        ProviderError::Interrupted => "the provider answer broke off",
+        ProviderError::Timeout => "the provider request timed out",
+    }
+}
+
+/// Use a non-retryable status for local failures, including an uncertain
+/// dispatch. The CLI must not silently submit the same generation again.
 fn refusal(text: &str) -> Response {
     let said = json!({
         "type": "error",
         "error": { "type": "invalid_request_error", "message": format!("Weft: {text}") },
     });
     (StatusCode::BAD_REQUEST, Json(said)).into_response()
-}
-
-/// The task that holds a tunnel to an exit.
-struct Caller {
-    meeting: Meeting,
-    token: String,
-    exit: String,
-}
-
-impl Caller {
-    /// Carries requests until the tunnel breaks or lies idle, then tells
-    /// whoever still waits why there is no answer.
-    async fn run(self, mut asks: mpsc::UnboundedReceiver<Ask>) {
-        let mut waiting: HashMap<String, mpsc::UnboundedSender<Event>> = HashMap::new();
-        let Err(err) = self.carry(&mut asks, &mut waiting).await else {
-            return;
-        };
-        let why = format!("{err:#}");
-        tracing::warn!("the way out through {} is lost: {why}", self.exit);
-        asks.close();
-        while let Ok(ask) = asks.try_recv() {
-            if let Ask::Fetch { id, events, .. } = ask {
-                waiting.insert(id, events);
-            }
-        }
-        for events in waiting.into_values() {
-            let _ = events.send(Event::End(Some(why.clone())));
-        }
-    }
-
-    /// Returns once the tunnel has lain idle and no request waits.
-    async fn carry(
-        &self,
-        asks: &mut mpsc::UnboundedReceiver<Ask>,
-        waiting: &mut HashMap<String, mpsc::UnboundedSender<Event>>,
-    ) -> anyhow::Result<()> {
-        let mut wire = self.dial().await?;
-        let hello = DaemonToExit::Hello {
-            protocol: PROTOCOL_VERSION,
-            token: self.token.clone(),
-        };
-        wire.send(&serde_json::to_string(&hello)?).await?;
-
-        let mut supports_profiles = None;
-        let mut heard = Instant::now();
-        let mut used = Instant::now();
-        let mut ping = tokio::time::interval(PING_EVERY);
-        // False once no more requests come this way.
-        let mut open = true;
-        while open || !waiting.is_empty() {
-            tokio::select! {
-                incoming = hear(&mut wire) => {
-                    let incoming = incoming?;
-                    heard = Instant::now();
-                    let Some(text) = incoming else {
-                        continue;
-                    };
-                    match serde_json::from_str::<ExitToDaemon>(&text) {
-                        Ok(ExitToDaemon::Welcome { profiles, .. }) => supports_profiles = Some(profiles),
-                        // What a daemon from before there were exits says.
-                        Ok(ExitToDaemon::Rejected { reason }) if reason == "expected hello" => {
-                            anyhow::bail!("the weftd of the other machine is too old; update it")
-                        }
-                        Ok(ExitToDaemon::Rejected { reason }) => {
-                            anyhow::bail!("the other machine refused: {reason}")
-                        }
-                        Ok(ExitToDaemon::Head { id, status, headers }) => {
-                            tell(waiting, &id, Event::Head { status, headers });
-                        }
-                        Ok(ExitToDaemon::Chunk { id, data }) => {
-                            tell(waiting, &id, Event::Chunk(unpack(data)?));
-                        }
-                        Ok(ExitToDaemon::End { id, error }) => {
-                            if let Some(events) = waiting.remove(&id) {
-                                let _ = events.send(Event::End(error));
-                            }
-                            used = Instant::now();
-                        }
-                        Err(err) => tracing::debug!("ignored a message of the exit: {err}"),
-                    }
-                }
-                ask = asks.recv(), if open && supports_profiles.is_some() => match ask {
-                    Some(Ask::Fetch { id, fetch, events }) => {
-                        if supports_profiles == Some(false) && matches!(fetch, DaemonToExit::Fetch { target: Some(_), .. }) {
-                            let _ = events.send(Event::End(Some("update the exit daemon to use this provider".into())));
-                            continue;
-                        }
-                        waiting.insert(id, events);
-                        used = Instant::now();
-                        wire.send(&serde_json::to_string(&fetch)?).await?;
-                    }
-                    Some(Ask::Cancel { id }) => {
-                        // An answer that is complete needs no giving up.
-                        if waiting.remove(&id).is_some() {
-                            let cancel = DaemonToExit::Cancel { id };
-                            wire.send(&serde_json::to_string(&cancel)?).await?;
-                        }
-                    }
-                    None => open = false,
-                },
-                _ = ping.tick() => {
-                    anyhow::ensure!(heard.elapsed() < SILENCE_LIMIT, "the other machine went silent");
-                    if waiting.is_empty() && used.elapsed() > IDLE_LIMIT {
-                        // A request that is on its way here is still taken.
-                        asks.close();
-                    }
-                    wire.ping().await?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    async fn dial(&self) -> anyhow::Result<Tunnel> {
-        let key = relay::psk(&self.token);
-        let first = relay::dial(&self.meeting, &self.exit, &key).await;
-        let wire = match first {
-            Ok(wire) => Ok(wire),
-            Err(_) => {
-                tokio::time::sleep(REDIAL_AFTER).await;
-                relay::dial(&self.meeting, &self.exit, &key).await
-            }
-        };
-        wire.context("it cannot be reached through the relay")
-    }
-}
-
-/// Passes `event` to whoever waits for the request `id`. A request nobody
-/// waits for any more was given up.
-fn tell(waiting: &mut HashMap<String, mpsc::UnboundedSender<Event>>, id: &str, event: Event) {
-    if let Some(events) = waiting.get(id) {
-        if events.send(event).is_err() {
-            waiting.remove(id);
-        }
-    }
-}
-
-/// The exit's next message, or `None` for a sign of life. Fails when the
-/// tunnel is over. Safe to drop while it waits.
-async fn hear(tunnel: &mut Tunnel) -> anyhow::Result<Option<String>> {
-    match tunnel
-        .recv()
-        .await?
-        .context("the other machine closed the tunnel")?
-    {
-        Heard::Text(text) => Ok(Some(text)),
-        Heard::Ping => tunnel.pong().await.map(|()| None),
-        Heard::Pong => Ok(None),
-    }
 }

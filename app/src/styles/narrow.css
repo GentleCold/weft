@@ -52,44 +52,11 @@
     padding-right: 14px;
   }
   /* The ticks stay within the margin beside the text. */
-  .turn-tick {
-    padding-left: 2px;
-  }
-  .turn-tick::before {
-    width: 3px;
-  }
-  .turn-tick.near::before,
-  .turn-tick.on::before {
-    width: 6px;
-  }
-  /* A message of the user takes the width; when it was sent, and the way
-     back to before it, stand under it while they show. */
-  .item[data-kind="user"] {
-    display: grid;
-    grid-template-columns: 1fr auto auto;
-    align-items: center;
-  }
-  .item[data-kind="user"] > .user {
-    grid-area: 1 / 1 / 2 / -1;
-    justify-self: end;
-    max-width: 92%;
-  }
-  .item[data-kind="user"] > .item-act {
-    grid-area: 2 / 2;
-    align-self: center;
-    width: 24px;
-    height: 24px;
-    margin: 2px 4px 0 0;
-  }
-  .item[data-kind="user"] > .item-time {
-    grid-area: 2 / 3;
-    margin: 2px 0 0;
-  }
-  /* While they do not show they take no room, so no line stays empty. */
-  .item[data-kind="user"] > :is(.item-act, .item-time):not(.on, :focus-visible) {
-    position: absolute;
-    pointer-events: none;
-  }
+  .chat-body:has(.turn-rail) .chat-column { padding-left: 25px; }
+  .item[data-kind="user"] { grid-template-columns: minmax(0, 94%); }
+  .user-foot .icon-btn, .reply-actions .icon-btn { width: 34px; height: 34px; }
+  .reply-actions .foot-facts { flex-basis: 100%; gap: 3px 11px; font-size: 12px; }
+  .composer-bar { padding-inline: 5px; }
   /* The way down is a button at the edge, clear of the text. */
   .latest {
     bottom: 14px;
@@ -138,21 +105,13 @@
   .dock-head {
     padding-left: 4px;
   }
-  .dock-tab.on:first-child {
-    margin-left: 0;
-  }
   .viewer-code > .viewer-gutter {
     padding-inline: 8px 6px;
   }
   .viewer-code > pre {
     padding-inline: 10px;
   }
-  /* What a machine can run stands on a line of its own. */
-  .machines li > .grow {
-    flex-basis: 100%;
-    height: 0;
-    margin-top: -8px;
-  }
+  .viewer-mark > span { left: calc(var(--gutter) + 2px); }
   /* A dialog fills the screen, clear of the system's bars. */
   .scrim {
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
@@ -163,7 +122,9 @@
   .panel {
     animation: none;
   }
+  .dialog:not(.compact) :is(.dialog-head, .dialog-body) { border-radius: 0; }
   .dialog:not(.compact) {
+    border-radius: 0;
     width: 100%;
     border: 0;
     box-shadow: none;
@@ -192,11 +153,12 @@
     place-items: center;
     background: var(--scrim);
   }
-}
-/* Under a pointer they show, and stand under the message as well. */
-@media (max-width: 760px) and (hover: hover) {
-  .item[data-kind="user"]:hover > :is(.item-act, .item-time) {
-    position: static;
-    pointer-events: auto;
+  .zoom-head {
+    gap: 1px;
+    padding-inline: max(6px, env(safe-area-inset-left)) max(4px, env(safe-area-inset-right));
   }
+  .zoom-head small { padding-right: 5px; margin-right: 4px; }
+  .zoom-head .icon-btn { width: 40px; }
+  .viewer-bar { gap: 4px; }
+  .viewer-bar > .icon-btn { width: 40px; height: 42px; }
 }

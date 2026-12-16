@@ -29,7 +29,7 @@
   margin-left: -6px;
 }
 @media (hover: hover) {
-  .tool > .fold-head:hover {
+  .tool > button.fold-head:hover {
     background: var(--hl-soft);
   }
 }
@@ -49,10 +49,18 @@
   background: color-mix(in srgb, var(--sky) 10%, var(--paper));
   border-left-color: var(--sky);
 }
-.tool > .fold-body .output {
-  color: color-mix(in srgb, var(--ink) 85%, var(--muted));
-  background: var(--tint);
+.activity-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
+.activity-detail p { color: var(--ink); margin: 0; width: 100%; font-size: 13px; }
+.activity-detail code { white-space: pre-wrap; min-width: 0; }
+.tool-kind[data-tool="skill"] { color: #874a79; }
 .tool > .fold-body > :is(.tool-made, .diff) { margin-block: 6px; }
 .tool-kind { display: inline-flex; color: var(--muted); flex: none; }
 .tool-kind > .icon { width: 16px; height: 16px; }

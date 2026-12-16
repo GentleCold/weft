@@ -1,45 +1,60 @@
 // Requests that wait for the reply carrying their id.
 
 export interface Requests<Reply> {
-  /** Sends a request under a new id. Rejects when it cannot be sent, or when
-   *  the connection drops before the reply. */
-  ask(send: (id: string) => boolean, timeout?: number): Promise<Reply>;
-  /** Hands a reply to the request it answers. */
+  /** Rejects on inactivity or disconnect. A queued upload starts its
+   *  inactivity timer with progress() just before the first write. */
+  ask(send: (id: string) => boolean, timeout?: number | "queued", signal?: AbortSignal): Promise<Reply>;
+  /** An authenticated part of a reply arrived. False for an expired request. */
+  progress(id: string): boolean;
   settle(id: string, reply: Reply): void;
-  /** Fails every request still waiting: their connection is gone. */
+  reject(id: string, reason: string): void;
   abandon(): void;
 }
 
-export function createRequests<Reply>(): Requests<Reply> {
-  const waiting = new Map<string, (reply: Reply | null) => void>();
+export function createRequests<Reply>(drop?: (id: string, expired: boolean) => void): Requests<Reply> {
+  const waiting = new Map<string, { renew(): void; finish(reply?: Reply, problem?: string): void }>();
   let count = 0;
   return {
-    ask: (send, timeout = 90_000) =>
+    ask: (send, timeout = 90_000, signal) =>
       new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
         const id = `r${++count}`;
-        const offline = () => reject(new Error("offline"));
-        const timer = window.setTimeout(() => {
-          waiting.delete(id);
-          reject(new Error("request timed out"));
-        }, timeout);
-        waiting.set(id, (reply) => {
+        let timer: number;
+        const abort = () => finish(undefined, "request cancelled");
+        const finish = (reply?: Reply, problem = "offline") => {
           window.clearTimeout(timer);
-          if (reply) resolve(reply);
-          else offline();
-        });
-        if (!send(id)) {
-          window.clearTimeout(timer);
+          signal?.removeEventListener("abort", abort);
           waiting.delete(id);
-          offline();
+          drop?.(id, reply === undefined && problem !== "offline");
+          if (reply !== undefined) resolve(reply);
+          else reject(new Error(problem));
+        };
+        const renew = () => {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => finish(undefined, "request timed out"), timeout === "queued" ? 90_000 : timeout);
+        };
+        signal?.addEventListener("abort", abort);
+        waiting.set(id, { finish, renew });
+        if (timeout !== "queued") renew();
+        try {
+          if (!send(id)) finish();
+        } catch {
+          finish();
         }
       }),
+    progress(id) {
+      const request = waiting.get(id);
+      request?.renew();
+      return !!request;
+    },
     settle(id, reply) {
-      waiting.get(id)?.(reply);
-      waiting.delete(id);
+      waiting.get(id)?.finish(reply);
+    },
+    reject(id, reason) {
+      waiting.get(id)?.finish(undefined, reason);
     },
     abandon() {
-      for (const settle of waiting.values()) settle(null);
-      waiting.clear();
+      for (const request of waiting.values()) request.finish();
     },
   };
 }

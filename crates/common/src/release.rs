@@ -156,9 +156,20 @@ async fn install(requested: Option<&str>) -> anyhow::Result<()> {
         let signature = Signature::decode(&String::from_utf8(STANDARD.decode(signature.trim())?)?)?;
         key.verify(&archive, &signature, true)
             .context("invalid server signature")?;
+        let signed = signature.trusted_comment();
+        let field = |name: &str| {
+            signed
+                .split('\t')
+                .find_map(|entry| entry.strip_prefix(name))
+        };
+        anyhow::ensure!(
+            field("version:") == Some(latest.as_str())
+                && field("file:") == Some(format!("{name}.{ending}").as_str()),
+            "the signed archive does not match this release and platform"
+        );
         let guard = ACTIVITY
             .try_write()
-            .context("finish running turns and close terminals before updating")?;
+            .context("finish running turns and transfers, then close terminals before updating")?;
         let program = unpack(&archive, &format!("{name}/{file}"))
             .with_context(|| format!("cannot read {file} from the release"))?;
         replace(&dir.join(file), &program, &latest)?;

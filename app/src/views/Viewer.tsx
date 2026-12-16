@@ -1,10 +1,10 @@
-// The viewer: the files, diffs and terminals that were opened, one of them
-// showing, each under its tab. It stands beside the sessions where the window has
-// the room and lies over them where it has not.
+// One reading surface. Other files, reviews and terminals stay mounted so
+// switching preserves selections, unsent comments and terminal buffers.
 
 import { createMemo, createSignal, createEffect, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { Download } from "./Download";
 import { DocumentView } from "./DocumentView";
 import { formatOf } from "../lib/documents";
 import { captureDrag } from "../lib/drag";
@@ -13,96 +13,95 @@ import { compactBytes } from "../lib/format";
 import { createLoad } from "../lib/load";
 import { fileProse } from "../lib/markdown";
 import { Review } from "./Review";
-import type { SymbolPosition } from "../lib/symbols";
 import { Listing } from "./Listing";
-import { byId } from "../lib/list";
 import { baseName, extension } from "../lib/paths";
 import type { FileDiff } from "../proto";
+import { fileLayout } from "../state/fileLayout";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
-import { hub } from "../state/hub";
 import { isPinned, showPicture, temporaryPins, togglePicture } from "../state/pictures";
-import { content, query } from "../state/sessions";
+import { query } from "../state/sessions";
 import {
-  canMoveDock,
-  panel,
-  showPanel,
-  selected,
-  toggleSidebar,
-  sidebarHidden,
+  narrow,
+  historySize, jumpBack, jumpForward, requested,
+  modal,
+  panelOver,
+  focusedViewer,
+  expandViewer,
+  hideViewer,
   closeView,
+  focusView,
   dockBelow,
-  moveDock,
-  closeViews,
   docked,
   opened,
   resizeDock,
-  type Picture,
-  showView,
+  viewerLayer,
   viewing,
   type Viewing,
 } from "../state/ui";
 import { t } from "../strings";
+import { FileTabs, FileArrangement, nameOf } from "./FileTabs";
 import { Diff } from "./Diff";
 import { GitViewer } from "./GitViewer";
 import { Markdown } from "./Markdown";
 import { TerminalView } from "./Terminal";
-import { FileIcon } from "./fileicon";
 import { DragLine, Icon, IconButton } from "./ui";
 
-/** Text beyond this is not shown; the file can still be downloaded. */
-const TEXT_LIMIT = 400_000;
+/** Cover the daemon's text search range. Rich Markdown has a smaller budget. */
+const TEXT_LIMIT = 1 << 20;
+const PROSE_LIMIT = 400_000;
 
-/** What a tab is called, and what it says when pointed at. */
-function nameOf(one: Viewing): { name: string; full: string } {
-  if (one.kind === "file") {
-    const revision = one.commit ? ` · ${one.commit.slice(0, 8)}` : "";
-    return { name: (one.name ?? baseName(one.path)) + revision, full: one.path + revision };
-  }
-  if (one.kind === "terminal") {
-    const machine = byId(hub.machines, one.machineId)?.name ?? "";
-    const at = content.terminals[one.machineId]?.findIndex((entry) => entry.id === one.termId) ?? -1;
-    const label = at < 0 ? t.term.name : t.term.numbered(at + 1);
-    return { name: `${machine} · ${label}`, full: `${machine} · ${one.cwd}` };
-  }
-  // Diffs of one file go by the file; a commit goes by its line.
-  const file = one.kind === "diff" || one.query.kind === "git_diff";
-  return { name: file ? baseName(one.title) : one.title, full: one.title };
+function FileTools(props: { file: FileTab }) {
+  const path = () => props.file.path;
+  const name = () => props.file.name ?? baseName(path());
+  const id = () => props.file.sessionId;
+  const loaded = createMemo(() => {
+    // The visible FileView owns the transfer.
+    const state = fileOf(id(), path(), false);
+    return state.status === "ready" ? state.file : undefined;
+  });
+  const pin = () => isPinned(id(), path());
+  return <>
+    <Show when={loaded()}>{(file) => <small class="file-size">{compactBytes(file().size)}</small>}</Show>
+    <Show when={loaded()?.url && loaded()?.mime.startsWith("image/")}>
+      <IconButton icon="pin" on={pin()} label={pin() ? t.zoom.unpin : t.zoom.pin}
+        onClick={() => togglePicture(id(), { path: path(), label: name(), name: name() })} />
+    </Show>
+    <Download file={loaded()} name={name()} />
+    <IconButton icon="refresh" label={t.viewer.reload} onClick={() => reloadFile(id(), path())} />
+  </>;
 }
 
-export function Viewer(): JSX.Element {
-  let tabs!: HTMLDivElement;
-  // The tab of what shows is in view among the tabs.
-  let frame = 0;
-  const reveal = () => {
-    frame ||= requestAnimationFrame(() => {
-      frame = 0;
-      const on = tabs.querySelector<HTMLElement>(".dock-tab.on");
-      if (!on) return;
-      const past = on.offsetLeft + on.offsetWidth - tabs.clientWidth;
-      if (on.offsetLeft < tabs.scrollLeft) tabs.scrollLeft = on.offsetLeft;
-      else if (past > tabs.scrollLeft) tabs.scrollLeft = past;
-    });
-  };
-  createEffect(viewing, reveal);
+const hasJumps = () => viewing()?.kind !== "terminal" && (historySize().back > 0 || historySize().forward > 0);
+
+export function Viewer(props: { covered: boolean }): JSX.Element {
+  let body!: HTMLDivElement;
+  const layout = fileLayout(() => body);
   onSettled(() => {
     // A viewer that lies over the sessions is left with Escape, as a dialog is.
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       // In a terminal the key is the shell's.
       const typed = event.target instanceof Element && event.target.closest(".term");
-      if (event.key === "Escape" && !event.defaultPrevented && !typed && !docked() &&
-          !document.querySelector(".scrim")) closeViews();
+      if (event.ctrlKey && !event.altKey && !event.metaKey && !event.defaultPrevented && !typed &&
+          event.target instanceof Element && event.target.closest(".dock") &&
+          !event.target.closest("input, textarea, [contenteditable]") && (event.key === "o" || event.key === "i")) {
+        event.preventDefault();
+        if (event.key === "o") jumpBack();
+        else jumpForward();
+        return;
+      }
+      if (event.key === "Escape" && !event.defaultPrevented && !typed && !panelOver() && !modal() && viewerLayer()) {
+        event.preventDefault();
+        if (focusedViewer()) expandViewer(false);
+        else hideViewer();
+      }
     };
     window.addEventListener("keydown", onKey);
-    const watcher = new ResizeObserver(reveal);
-    watcher.observe(tabs);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      watcher.disconnect();
-      cancelAnimationFrame(frame);
-    };
+    return () => window.removeEventListener("keydown", onKey);
   });
   return (
-    <aside class={{ dock: true, over: !docked() }}>
+    <aside class={{ dock: true, over: !docked() }} hidden={!viewing()} inert={props.covered}
+      tabindex="-1" aria-label={t.viewer.title}>
       <Show when={docked()}>
         <DragLine
           class="dock-line"
@@ -110,99 +109,88 @@ export function Viewer(): JSX.Element {
           horizontal={dockBelow()}
           edge={(line) => line.parentElement!.getBoundingClientRect()[dockBelow() ? "top" : "left"]}
           onMove={(line, position, keep) => {
-            const dock = line.parentElement!;
-            const from = dock.previousElementSibling!.getBoundingClientRect()[dockBelow() ? "top" : "left"];
-            const end = dock.getBoundingClientRect()[dockBelow() ? "bottom" : "right"];
-            resizeDock((end - position) / (end - from), keep);
+            const grid = line.closest(".workbench")!.getBoundingClientRect();
+            resizeDock((dockBelow() ? grid.bottom : grid.right) - position, keep);
           }}
-          onReset={() => resizeDock(0.5, true)}
+          onReset={() => resizeDock(null, true)}
         />
       </Show>
       <header class="dock-head">
         <span class="only-narrow">
-          <IconButton icon="back" label={t.chat.back} onClick={closeViews} />
+          <IconButton icon="back" label={t.chat.back} onClick={hideViewer} />
         </span>
-        <span class="not-narrow">
-          <IconButton icon="sidebar" label={sidebarHidden() ? t.side.show : t.side.hide} onClick={toggleSidebar} />
-        </span>
-        <div class="dock-tabs" role="tablist" ref={tabs}>
-          <For each={opened()}>
-            {(one) => (
-              <div
-                class={{ "dock-tab": true, on: one === viewing() }}
-                onAuxClick={(event) => event.button === 1 && closeView(one)}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={one === viewing() ? "true" : "false"}
-                  title={nameOf(one).full}
-                  onClick={() => showView(one)}
-                >
-                  <FileIcon path={one.kind === "terminal" ? "shell.sh" : nameOf(one).name} />
-                  <span class="dock-name">{nameOf(one).name}</span>
-                  <Show when={one.kind === "diff" || one.kind === "git"}>
-                    <span class="dock-kind">±</span>
-                  </Show>
-                </button>
-                <button type="button" class="dock-shut" aria-label={t.common.close} onClick={() => closeView(one)}>
-                  <Icon name="close" />
-                </button>
-              </div>
-            )}
-          </For>
-        </div>
-        <Show when={selected()}>
-          <span class="not-narrow"><IconButton icon="panel" label={t.panel.title} on={!!panel()}
-            onClick={() => showPanel(panel() ? null : "tree")} /></span>
+        <Show when={!narrow() && hasJumps()}>
+          <span class="jump-controls">
+            <IconButton icon="back" disabled={!historySize().back} label={t.git.back} onClick={jumpBack} />
+            <IconButton icon="forward" disabled={!historySize().forward} label={t.git.forward} onClick={jumpForward} />
+          </span>
         </Show>
-        <Show when={canMoveDock()}>
-          <IconButton icon={dockBelow() ? "columns" : "rows"}
-            label={dockBelow() ? t.viewer.beside : t.viewer.below} onClick={moveDock} />
-        </Show>
-        <span class="not-narrow">
-          <IconButton icon="close" label={t.viewer.closeAll} onClick={closeViews} />
-        </span>
+        <Show when={viewing()}>{(tab) => <>
+          <FileTabs layout={layout} />
+          <Show when={tab().kind === "file" && tab() as FileTab}>{(file) =>
+            <Show when={!file().commit}><FileTools file={file()} /></Show>
+          }</Show>
+          <Show when={opened().length > 1 || narrow() && hasJumps()}>
+            <FileArrangement layout={layout} />
+          </Show>
+          <Show when={!narrow()}>
+            <IconButton icon="fold" label={t.viewer.hide} onClick={hideViewer} />
+          </Show>
+        </>}</Show>
       </header>
-      <For each={opened()}>
-        {(one) => (
-          <section class="dock-view" hidden={one !== viewing()}>
-            <Switch>
-              <Match when={one.kind === "file" && one} keyed>
-                {(file) => (
-                  <Show when={file.commit} fallback={<FileView
-                    sessionId={file.sessionId}
-                    path={file.path}
-                    active={one === viewing()}
-                    name={file.name ?? baseName(file.path)}
-                    siblings={file.siblings}
-                    line={file.line} symbol={file.symbol}
-                  />}>
-                    {(commit) => <HistoricalFile sessionId={file.sessionId} path={file.path} commit={commit()} line={file.line} symbol={file.symbol} />}
-                  </Show>
-                )}
-              </Match>
-              <Match when={one.kind === "diff" && one} keyed>
-                {(diff) => <DiffList diffs={diff.diffs} />}
-              </Match>
-              <Match when={one.kind === "git" && one} keyed>
-                {(git) => <GitViewer sessionId={git.sessionId} query={git.query} pan={pan} active={one === viewing()} />}
-              </Match>
-              <Match when={one.kind === "terminal" && one} keyed>
-                {(terminal) => (
-                  <TerminalView
-                    terminal={terminal}
-                    onShut={() => closeView(terminal)}
-                  />
-                )}
-              </Match>
-            </Switch>
-            <Show when={one.kind !== "terminal" && one} keyed>
-              {(source) => <Review source={source} active={one === viewing()} />}
-            </Show>
-          </section>
-        )}
-      </For>
+      <div class="file-panes" ref={body} data-mode={layout.mode()} style={layout.style()}>
+        <For each={opened()}>
+          {(one, at) => {
+            const slot = createMemo(() => layout.slot(one));
+            const visible = createMemo(() => slot() >= 0);
+            return (
+              <section class={{ "dock-view": true, focused: one === viewing() }} hidden={!visible()}
+                id={"reader-" + at()} data-slot={slot()} aria-label={nameOf(one).name} role="tabpanel"
+                onPointerDown={() => focusView(one)} onFocusIn={() => focusView(one)}>
+                <Switch>
+                  <Match when={one.kind === "file" && one} keyed>
+                    {(file) => (
+                      <Show when={file.commit} fallback={<FileView
+                        {...file}
+                        target={destination(file)}
+                        active={visible()}
+                        name={file.name ?? baseName(file.path)}
+                      />}>
+                        {(commit) => (
+                          <HistoricalFile {...file} active={visible()} commit={commit()} target={destination(file)} />
+                        )}
+                      </Show>
+                    )}
+                  </Match>
+                  <Match when={one.kind === "diff" && one} keyed>
+                    {(diff) => <DiffList active={visible()} sessionId={diff.sessionId} diffs={diff.diffs} />}
+                  </Match>
+                  <Match when={one.kind === "git" && one} keyed>
+                    {(git) => <GitViewer source={git} pan={pan} active={visible()} />}
+                  </Match>
+                  <Match when={one.kind === "terminal" && one} keyed>
+                    {(terminal) => (
+                      <TerminalView
+                        terminal={terminal}
+                        onShut={() => closeView(terminal)}
+                      />
+                    )}
+                  </Match>
+                </Switch>
+                <Show when={one.kind !== "terminal" && one.kind !== "git" && one} keyed>
+                  {(source) => <Review source={source} active={visible()} />}
+                </Show>
+              </section>
+            );
+          }}
+        </For>
+        <Show when={layout.columns()}>
+          <DragLine {...layout.axis(false)} title={t.viewer.resizeFiles} />
+        </Show>
+        <Show when={layout.rows()}>
+          <DragLine {...layout.axis(true)} title={t.viewer.resizeFiles} />
+        </Show>
+      </div>
     </aside>
   );
 }
@@ -235,24 +223,31 @@ function pan(event: PointerEvent): void {
   room.addEventListener("lostpointercapture", finish);
 }
 
-function DiffList(props: { diffs: FileDiff[] }): JSX.Element {
+function DiffList(props: { active: boolean; sessionId: string; diffs: FileDiff[] }): JSX.Element {
   return (
     <div class="dock-scroll viewer-diffs" onPointerDown={pan} aria-label={t.viewer.pan}>
       <For each={props.diffs} fallback={<p class="hint">{t.viewer.noChanges}</p>}>
-        {(diff) => <Diff diff={diff} />}
+        {(diff) => <Diff active={props.active} diff={diff} sessionId={props.sessionId} />}
       </For>
     </div>
   );
 }
 
-function HistoricalFile(props: { sessionId: string; path: string; commit: string; symbol?: SymbolPosition; line?: number }): JSX.Element {
-  const source = createLoad(() => query(props.sessionId, { kind: "git_blob", path: props.path, commit: props.commit }, "source"));
-  onSettled(source.reload);
+type FileTab = Extract<Viewing, { kind: "file" }>;
+
+function destination(tab: FileTab) {
+  const next = requested();
+  if (next?.tab === tab && next.destination.kind === "file") return next.destination;
+}
+
+function HistoricalFile(props: FileTab & { active: boolean; commit: string; target?: FileTab }): JSX.Element {
+  const source = createLoad((_, signal) =>
+    query(props.sessionId, { kind: "git_blob", path: props.path, commit: props.commit }, "source", signal),
+    { active: () => props.active });
   return (
     <Show when={source.data()} fallback={<p class="hint">{source.problem() || t.chat.loading}</p>}>
       {(loaded) => (
         <>
-          <header class="viewer-bar"><Icon name="branch" /><code>{props.commit.slice(0, 8)} · {props.path}</code></header>
           <div class="dock-scroll viewer-file" data-kind="text" onPointerDown={pan} aria-label={t.viewer.pan}>
             <Listing {...props} text={loaded().text} />
           </div>
@@ -262,53 +257,15 @@ function HistoricalFile(props: { sessionId: string; path: string; commit: string
   );
 }
 
-function FileView(props: {
-  sessionId: string; path: string; name: string; active: boolean; symbol?: SymbolPosition; line?: number; siblings?: Picture[];
-}): JSX.Element {
-  const state = () => fileOf(props.sessionId, props.path);
-  const pinned = () => isPinned(props.sessionId, props.path);
+function FileView(props: FileTab & { active: boolean; name: string; target?: FileTab }): JSX.Element {
+  const picture = () => ({ path: props.path, label: props.name, name: props.name });
+  const state = createMemo(() => fileOf(props.sessionId, props.path, props.active));
   const file = () => {
     const current = state();
     return current.status === "ready" ? current.file : undefined;
   };
-  const path = () => file()?.path ?? props.path;
-  /** Where the file is: from the session's directory when it is under it. */
-  const crumbs = () => {
-    const cwd = byId(hub.sessions, props.sessionId)?.cwd;
-    const under = cwd && path().startsWith(cwd) && /^[\\/]/.test(path().slice(cwd.length));
-    return under ? path().slice(cwd.length).split(/[\\/]/).filter(Boolean) : [path()];
-  };
   return (
     <>
-      <header class="viewer-bar">
-        <FileIcon path={props.path} />
-        <code title={path()}>
-          <bdi>
-            <For each={crumbs().slice(0, -1)}>{(part) => <span class="viewer-crumb">{part}</span>}</For>
-            {crumbs().at(-1)}
-          </bdi>
-        </code>
-        <Show when={file()}>{(loaded) => <span class="muted">{compactBytes(loaded().size)}</span>}</Show>
-        <span class="grow" />
-        <Show when={file()?.url && file()?.mime.startsWith("image/")}>
-          <IconButton icon="pin" on={pinned()} label={pinned() ? t.zoom.unpin : t.zoom.pin}
-            onClick={() => togglePicture(props.sessionId, { path: props.path, label: props.name })} />
-        </Show>
-        <Show when={file()?.url}>
-          {(url) => (
-            <a
-              class="icon-btn"
-              href={url()}
-              download={props.name}
-              title={t.viewer.download}
-              aria-label={t.viewer.download}
-            >
-              <Icon name="download" />
-            </a>
-          )}
-        </Show>
-        <IconButton icon="refresh" label={t.viewer.reload} onClick={() => reloadFile(props.sessionId, props.path)} />
-      </header>
       <Show when={temporaryPins() && file()?.mime.startsWith("image/")}>
         <p class="hint problem" role="status">{t.zoom.temporary}</p>
       </Show>
@@ -320,18 +277,21 @@ function FileView(props: {
           {(failed) => <p class="hint problem">{failed.status === "failed" ? failed.reason : ""}</p>}
         </Match>
         <Match when={file()} keyed>
-          {(loaded) => <FileBody active={props.active} name={props.name} file={loaded} sessionId={props.sessionId} line={props.line} symbol={props.symbol}
-            enlarge={() => showPicture(props.sessionId, props.path, props.name, props.siblings)} />}
+          {(loaded) => <FileBody {...props} file={loaded}
+            enlarge={() => showPicture(props.sessionId, picture(), props.siblings)} />}
         </Match>
       </Switch>
     </>
   );
 }
 
-function FileBody(props: { file: LoadedFile; active: boolean; name: string; sessionId: string; symbol?: SymbolPosition; line?: number; enlarge: () => void }): JSX.Element {
+function FileBody(props: FileTab & {
+  file: LoadedFile; active: boolean; name: string; target?: FileTab; enlarge: () => void;
+}): JSX.Element {
   const suffix = () => extension(props.file.path) || extension(props.name);
-  const [source, setSource] = createSignal(!!props.line);
-  const canReadSource = () => ["html", "htm", "csv", "tsv"].includes(suffix());
+  const [source, setSource] = createSignal(() => !!props.line);
+  createEffect(() => props.target, (target) => { if (target?.line) setSource(true); });
+  const canReadSource = () => ["html", "htm", "csv", "tsv", "md", "markdown"].includes(suffix());
   const kind = createMemo(() => {
     const { mime, blob } = props.file;
     if (!blob) return "large";
@@ -342,14 +302,13 @@ function FileBody(props: { file: LoadedFile; active: boolean; name: string; sess
     return "binary";
   });
   const [text, setText] = createSignal("");
+  const limit = () => kind() === "markdown" ? PROSE_LIMIT : TEXT_LIMIT;
   createEffect(
-    () => (kind() === "text" || kind() === "markdown" ? props.file.blob : null),
+    () => kind() === "text" || kind() === "markdown" ? props.file.blob?.slice(0, limit()) : null,
     (blob) => {
-      blob
-        ?.slice(0, TEXT_LIMIT)
-        .text()
-        .then(setText)
-        .catch(() => {});
+      let current = true;
+      blob?.text().then((text) => { if (current) setText(text); }).catch(() => {});
+      return () => { current = false; };
     },
   );
   return (
@@ -375,10 +334,12 @@ function FileBody(props: { file: LoadedFile; active: boolean; name: string; sess
         <Match when={kind() === "markdown"}>
           <div class="viewer-prose">
             <Markdown text={fileProse(text())} final sessionId={props.sessionId} />
+            <Show when={props.file.size > PROSE_LIMIT}><p class="hint">{t.viewer.cut}</p></Show>
           </div>
         </Match>
         <Match when={kind() === "text"}>
-          <Listing text={text()} sessionId={props.sessionId} path={props.file.path} line={props.line} symbol={props.symbol} />
+          <Listing text={text()} sessionId={props.sessionId} path={props.file.path} target={props.target}
+            line={props.line} />
           <Show when={props.file.size > TEXT_LIMIT}>
             <p class="hint">{t.viewer.cut}</p>
           </Show>

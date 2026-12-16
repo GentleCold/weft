@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use super::MAX_BYTES;
+use crate::workspace::linked;
+
+mod index;
 
 const MAX_FILE_BYTES: u64 = 100 << 20;
 const MAX_FILES: u32 = 200_000;
@@ -27,6 +30,15 @@ enum Record {
     Repository {
         branch: Option<String>,
         bytes: u64,
+    },
+    Checkout {
+        branch: Option<String>,
+        head: String,
+    },
+    Index {
+        path: String,
+        bytes: Option<u64>,
+        executable: bool,
     },
     File {
         path: String,
@@ -45,10 +57,15 @@ fn header(out: &mut impl Write, record: &Record) -> Result<()> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<Output> {
-    run_git(root, args, None)
+    run_git(root, args, None, None)
 }
 
-fn run_git(root: &Path, args: &[&str], bundle: Option<File>) -> Result<Output> {
+fn run_git(
+    root: &Path,
+    args: &[&str],
+    input: Option<File>,
+    bundle: Option<File>,
+) -> Result<Output> {
     let mut command = Command::new("git");
     command
         .current_dir(root)
@@ -80,6 +97,7 @@ fn run_git(root: &Path, args: &[&str], bundle: Option<File>) -> Result<Output> {
         .block_on(crate::workspace::git_output(
             &mut command,
             Duration::from_secs(limit),
+            input,
             bundle.map(|file| (tokio::fs::File::from_std(file), MAX_BYTES)),
         ))
         .map_err(anyhow::Error::msg)?;
@@ -92,7 +110,43 @@ fn run_git(root: &Path, args: &[&str], bundle: Option<File>) -> Result<Output> {
     Ok(output)
 }
 
-fn allowed(path: &str) -> bool {
+// Apply the same boundary even when the selected project starts inside a
+// credential directory. A worktree under .weft/worktrees remains a project.
+fn private_name(name: &str) -> bool {
+    name.starts_with(".env")
+        || name.starts_with(".claude.json.")
+        || name.starts_with(".dev.vars.")
+        || matches!(
+            name,
+            ".git"
+                | ".ssh"
+                | ".codex"
+                | ".claude"
+                | ".claude.json"
+                | ".gemini"
+                | ".antigravity"
+                | ".config"
+                | ".cloudflare"
+                | ".wrangler"
+                | ".credentials.json"
+                | "credentials.json"
+                | "auth.json"
+                | "oauth_creds.json"
+                | "application_default_credentials.json"
+                | ".dev.vars"
+                | ".gnupg"
+                | ".aws"
+                | ".kube"
+                | ".docker"
+                | ".npmrc"
+                | ".netrc"
+                | ".git-credentials"
+                | "id_rsa"
+                | "id_ed25519"
+        )
+}
+
+pub(crate) fn allowed(path: &str) -> bool {
     path.len() <= 4096
         && path.split('/').all(|part| {
             let name = part.to_ascii_lowercase();
@@ -101,40 +155,13 @@ fn allowed(path: &str) -> bool {
                 && !name.contains(['\\', ':'])
                 && !name.chars().any(char::is_control)
                 && !name.starts_with("git~")
-                && !name.starts_with(".env")
-                && !name.starts_with(".claude.json.")
-                && !name.starts_with(".dev.vars.")
+                && !private_name(&name)
                 && ![".key", ".pem", ".p12", ".pfx"]
                     .iter()
                     .any(|ext| name.ends_with(ext))
                 && !matches!(
                     name.as_str(),
-                    ".git"
-                        | ".weft"
-                        | ".ssh"
-                        | ".codex"
-                        | ".claude"
-                        | ".claude.json"
-                        | ".gemini"
-                        | ".antigravity"
-                        | ".config"
-                        | ".cloudflare"
-                        | ".wrangler"
-                        | ".credentials.json"
-                        | "credentials.json"
-                        | "auth.json"
-                        | "oauth_creds.json"
-                        | "application_default_credentials.json"
-                        | ".dev.vars"
-                        | ".gnupg"
-                        | ".aws"
-                        | ".kube"
-                        | ".docker"
-                        | ".npmrc"
-                        | ".netrc"
-                        | ".git-credentials"
-                        | "id_rsa"
-                        | "id_ed25519"
+                    ".weft"
                         | "node_modules"
                         | "__pycache__"
                         | ".venv"
@@ -158,154 +185,24 @@ fn allowed(path: &str) -> bool {
         })
 }
 
-// A transfer runs on one blocking thread. Scope just the directory names
-// to this preparation, including all projects packed by the archive writer.
-tokio::task_local! {
-    static CLI_HOMES: HashSet<PathBuf>;
-}
-
-pub(super) fn with_homes<T>(
-    config: &crate::session::Config,
-    pack: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    const KEYS: [&str; 2] = ["CODEX_HOME", "CLAUDE_CONFIG_DIR"];
-    let mut homes = HashSet::new();
-    if let Some(home) = dirs::home_dir() {
-        for name in [".codex", ".claude", ".gemini", ".antigravity"] {
-            homes.insert(home.join(name));
-        }
-    }
-    let mut inherited: Vec<_> = KEYS
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .collect();
-    homes.extend(inherited.iter().cloned());
-    inherited.retain(|p| p.is_relative());
-    let mut relative = HashMap::<_, Vec<PathBuf>>::new();
-    for (id, bot) in &config.bots {
-        let stored = bot
-            .env_id
-            .as_ref()
-            .map(|key| config.profiles.env(key))
-            .transpose()
-            .map_err(anyhow::Error::msg)?;
-        let env = stored.as_ref().unwrap_or(&bot.env);
-        for key in KEYS {
-            if let Some(path) = env.get(key).map(PathBuf::from) {
-                if path.is_relative() {
-                    relative.entry(id).or_default().push(path.clone());
-                }
-                homes.insert(path);
-            }
-        }
-    }
-    // Launch resolves relative overrides after chdir. A session can also
-    // have run in a nested directory or a worktree of the selected project.
-    if !relative.is_empty() || !inherited.is_empty() {
-        for session in config.sessions.values() {
-            let paths = relative.get(&session.bot_id).into_iter().flatten();
-            for path in paths.chain(&inherited) {
-                homes.insert(crate::workspace::expand_home(&session.cwd).join(path));
-            }
-        }
-    }
-    // Resolve absolute homes once per backup. Retain both spellings so
-    // Git paths at a symlink's old location are excluded as well.
-    let resolved = homes
-        .iter()
-        .filter(|p| p.is_absolute())
-        .map(|p| resolve_home(p))
-        .collect::<Result<Vec<_>>>()?;
-    homes.extend(resolved);
-    CLI_HOMES.sync_scope(homes, pack)
-}
-
-// A home can have disappeared from disk but still exist in Git. Resolve
-// symlinks in the existing prefix and retain the missing suffix.
-fn resolve_home(path: &Path) -> Result<PathBuf> {
-    for prefix in path.ancestors() {
-        match prefix.canonicalize() {
-            Ok(mut resolved) => {
-                for part in path.strip_prefix(prefix)?.components() {
-                    if part == std::path::Component::ParentDir {
-                        resolved.pop();
-                    } else {
-                        resolved.push(part);
-                    }
-                }
-                return Ok(resolved);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(path.to_owned())
-}
-
-fn project_homes(root: &Path, homes: &HashSet<PathBuf>) -> Result<HashSet<PathBuf>> {
-    let mut excluded = HashSet::new();
-    let mut exclude = |dir: &Path| -> Result<()> {
-        ensure!(
-            !root.starts_with(dir),
-            "choose a project outside the CLI home"
-        );
-        if let Ok(relative) = dir.strip_prefix(root) {
-            excluded.insert(PathBuf::from(relative.to_string_lossy().to_lowercase()));
-        }
-        Ok(())
-    };
-    for home in homes {
-        if home.is_absolute() {
-            exclude(home)?;
-        } else {
-            let path = root.join(home);
-            exclude(&path)?;
-            exclude(&resolve_home(&path)?)?;
-        }
-    }
-    Ok(excluded)
-}
-
-fn linked(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
+// A branch created from a linked worktree shares the entire object store.
+// A private path in any checkout is private in all branch and tag history.
+fn worktree_paths(root: &Path, exclusions: &super::exclusions::Paths) -> Result<HashSet<PathBuf>> {
+    let list = git(root, &["worktree", "list", "--porcelain", "-z"])?;
+    let mut paths = HashSet::new();
+    let mut found = false;
+    for location in list
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|line| line.strip_prefix(b"worktree "))
     {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return true;
-        }
+        let tree = Path::new(std::str::from_utf8(location)?);
+        ensure!(tree.is_absolute(), "invalid worktree path");
+        paths.extend(exclusions.project(tree)?);
+        found = true;
     }
-    meta.is_symlink()
-}
-
-#[cfg(unix)]
-fn open(root: &Path, path: &str) -> Result<File> {
-    use rustix::fs::{openat, Mode, OFlags};
-    let mut handle = File::open(root)?;
-    for part in path.split('/') {
-        handle = openat(
-            &handle,
-            part,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?
-        .into();
-    }
-    Ok(handle)
-}
-
-#[cfg(windows)]
-fn open(root: &Path, path: &str) -> Result<File> {
-    let path = root.join(path);
-    ensure!(
-        path.canonicalize()?.starts_with(root),
-        "file left the project"
-    );
-    Ok(File::open(path)?)
+    ensure!(found, "missing worktree paths");
+    Ok(paths)
 }
 
 fn repository(root: &Path) -> Result<Option<&Path>> {
@@ -352,6 +249,26 @@ fn repository(root: &Path) -> Result<Option<&Path>> {
     Ok(None)
 }
 
+fn current_branch(root: &Path) -> Result<Option<String>> {
+    let reference = git(root, &["symbolic-ref", "-q", "HEAD"])?;
+    Ok(reference
+        .status
+        .success()
+        .then(|| String::from_utf8(reference.stdout))
+        .transpose()?
+        .map(|name| name.trim_end().to_owned()))
+}
+
+fn revision(root: &Path, name: &str) -> Result<String> {
+    let oid = String::from_utf8(git(root, &["rev-parse", "--verify", name])?.stdout)?;
+    let oid = oid.trim_end();
+    ensure!(
+        matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid Git commit"
+    );
+    Ok(oid.to_owned())
+}
+
 // A local shared clone copies the refs but borrows the object store. Both
 // walks and the bundle must use these same private refs, even if the source
 // switches branches or gains a tag while we inspect it.
@@ -361,13 +278,7 @@ fn inspect_history(
     include: &impl Fn(&str) -> bool,
 ) -> Result<(Option<String>, bool)> {
     // Clone can attach a detached HEAD that happens to match a branch.
-    let reference = git(source, &["symbolic-ref", "-q", "HEAD"])?;
-    let branch = reference
-        .status
-        .success()
-        .then(|| String::from_utf8(reference.stdout))
-        .transpose()?
-        .map(|name| name.trim_end().to_owned());
+    let branch = current_branch(source)?;
     git(
         root,
         &[
@@ -429,6 +340,11 @@ fn inspect_history(
     )?;
     ensure!(!objects.stdout.contains(&b'~'), "oversized Git blob");
     drop(objects);
+    validate_paths(root, include)?;
+    Ok((branch, false))
+}
+
+fn validate_paths(root: &Path, include: &impl Fn(&str) -> bool) -> Result<()> {
     let paths = git(
         root,
         &[
@@ -450,7 +366,7 @@ fn inspect_history(
     for name in paths.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
         ensure!(include(std::str::from_utf8(name)?), "excluded Git path");
     }
-    Ok((branch, false))
+    Ok(())
 }
 
 fn history(
@@ -470,6 +386,7 @@ fn history(
         run_git(
             frozen.path(),
             &["bundle", "create", "-", "--branches", "--tags", "HEAD"],
+            None,
             Some(bundle.try_clone()?),
         )?;
     }
@@ -480,15 +397,25 @@ fn history(
     Ok(Some(bytes))
 }
 
-pub(crate) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
+pub(crate) fn pack(
+    root: &Path,
+    data: &Path,
+    file: &mut File,
+    exclusions: &super::exclusions::Paths,
+    checkout: Option<bool>,
+) -> Result<Stats> {
+    ensure!(
+        !root
+            .iter()
+            .any(|part| private_name(&part.to_string_lossy().to_ascii_lowercase())),
+        "project is inside a private directory"
+    );
     let private = data.canonicalize()?;
     ensure!(
         root.is_dir() && !private.starts_with(root) && !root.starts_with(&private),
         "choose a project outside the daemon data directory"
     );
-    let homes = CLI_HOMES
-        .try_with(|homes| project_homes(root, homes))
-        .context("missing snapshot exclusions")??;
+    let mut homes = exclusions.project(root)?;
     let mut out = BufWriter::new(file);
     let repository = repository(root)?;
     let mut stats = Stats {
@@ -496,6 +423,15 @@ pub(crate) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
         skipped: 0,
         git: repository == Some(root),
     };
+    if stats.git {
+        match worktree_paths(root, exclusions) {
+            Ok(paths) => homes.extend(paths),
+            Err(_) => {
+                stats.git = false;
+                stats.skipped += 1;
+            }
+        }
+    }
     let mut size = 0;
     let include = |path: &str| {
         allowed(path)
@@ -505,7 +441,18 @@ pub(crate) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
                     .any(|part| homes.contains(part)))
     };
     if stats.git {
-        if let Some(bytes) = history(root, data, &include, &mut out)? {
+        if let Some(parent_has_git) = checkout {
+            // All linked checkouts borrow the one validated pack. Never
+            // export another object store from a path inside a project.
+            if parent_has_git && root.join(".git").is_file() {
+                let branch = current_branch(root)?;
+                let head = revision(root, "HEAD^{commit}")?;
+                header(&mut out, &Record::Checkout { branch, head })?;
+            } else {
+                stats.git = false;
+                stats.skipped += 1;
+            }
+        } else if let Some(bytes) = history(root, data, &include, &mut out)? {
             size = bytes;
         } else {
             stats.git = false;
@@ -513,6 +460,7 @@ pub(crate) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
         }
     }
     let mut directories_skipped = 0;
+    let mut directories = HashSet::new();
     let mut add = |path: &str| -> Result<()> {
         if !include(path) {
             stats.skipped += 1;
@@ -535,11 +483,10 @@ pub(crate) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
             stats.skipped += 1;
             return Ok(());
         }
-        let mut input = open(root, path)?;
+        let mut input = crate::workspace::open_regular(root, Path::new(path))?;
         let meta = input.metadata()?;
-        ensure!(meta.is_file(), "file type changed during snapshot");
         let bytes = meta.len();
-        if bytes > MAX_FILE_BYTES {
+        if bytes > MAX_FILE_BYTES || !crate::workspace::single_link(&input)? {
             stats.skipped += 1;
             return Ok(());
         }
@@ -547,6 +494,19 @@ pub(crate) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
             bytes <= MAX_BYTES - size && stats.files < MAX_FILES,
             "project exceeds 8 GiB or 200,000 files"
         );
+        for dir in Path::new(path)
+            .ancestors()
+            .skip(1)
+            .take_while(|p| !p.as_os_str().is_empty())
+        {
+            if !directories.insert(dir.to_owned()) {
+                break;
+            }
+            ensure!(
+                directories.len() <= MAX_FILES as usize,
+                "too many project directories"
+            );
+        }
         size += bytes;
         #[cfg(unix)]
         let executable = {
@@ -617,6 +577,18 @@ pub(crate) fn pack(root: &Path, data: &Path, file: &mut File) -> Result<Stats> {
         }
     }
     stats.skipped += directories_skipped;
+    if repository.is_some()
+        && stats.files == 0
+        && stats.skipped == 0
+        && !stats.git
+        && fs::read_dir(root)?.next().transpose()?.is_some()
+    {
+        // An enclosing repository can ignore an entire nested project.
+        stats.skipped += 1;
+    }
+    if stats.git {
+        stats.skipped += index::pack(root, data, &include, &mut out, MAX_BYTES - size)?;
+    }
     header(&mut out, &Record::End)?;
     out.flush()?;
     Ok(stats)
@@ -632,6 +604,8 @@ fn copy(input: &mut impl Read, out: &mut impl Write, bytes: u64) -> Result<()> {
 
 fn restore(root: &Path, bundle: &Path, branch: Option<String>) -> Result<()> {
     git(root, &["init", "--template="])?;
+    fs::create_dir_all(root.join(".git/info"))?;
+    fs::write(root.join(".git/info/exclude"), ".weft/\n")?;
     if let Some(name) = &branch {
         ensure!(name.starts_with("refs/heads/"), "invalid branch name");
         git(root, &["check-ref-format", name])?;
@@ -670,30 +644,104 @@ fn restore(root: &Path, bundle: &Path, branch: Option<String>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn stage(file: &mut File, destination: &Path) -> Result<impl FnOnce() -> Result<()>> {
-    let parent = destination.parent().context("missing destination parent")?;
+fn restore_checkout(parent: &Path, root: &Path, branch: Option<String>, head: &str) -> Result<()> {
     ensure!(
-        parent.canonicalize()? == parent,
-        "destination parent changed"
+        parent.join(".git").is_dir()
+            && matches!(head.len(), 40 | 64)
+            && head.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid Git checkout"
     );
-    let staging = tempfile::Builder::new()
-        .prefix(".weft-transfer-")
-        .tempdir_in(parent)?;
-    let root = staging.path().join("project");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o700))?;
+    let mut args = vec![
+        "-c",
+        "worktree.useRelativePaths=true",
+        "worktree",
+        "add",
+        "--no-checkout",
+    ];
+    let start = if let Some(name) = &branch {
+        let short = name
+            .strip_prefix("refs/heads/")
+            .context("invalid checkout branch")?;
+        git(parent, &["check-ref-format", name])?;
+        ensure!(
+            !short.starts_with('-') && revision(parent, name)? == head,
+            "worktree branch changed during snapshot"
+        );
+        short
+    } else {
+        args.push("--detach");
+        head
+    };
+    args.extend(["--", root.to_str().context("invalid checkout path")?, start]);
+    git(parent, &args)?;
+    ensure!(
+        revision(root, "HEAD^{commit}")? == head && current_branch(root)? == branch,
+        "worktree does not match its snapshot"
+    );
+    git(root, &["read-tree", "HEAD"])?;
+    Ok(())
+}
+
+// Git before 2.48 writes absolute links. Only rewrite the two files just
+// generated by Git, inside the private stage, before the atomic rename.
+fn relocate(parent: &Path, root: &Path, destination: &Path) -> Result<()> {
+    let marker = root.join(".git");
+    let contents = fs::read_to_string(&marker)?;
+    let pointer = Path::new(
+        contents
+            .trim_end()
+            .strip_prefix("gitdir: ")
+            .context("invalid Git link")?,
+    );
+    if !pointer.is_absolute() {
+        return Ok(());
     }
-    fs::create_dir(&root)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-    }
-    let bundle: PathBuf = staging.path().join("history.bundle");
+    let future = destination
+        .ancestors()
+        .nth(3)
+        .context("invalid checkout location")?;
+    let pool = parent.join(".git/worktrees").canonicalize()?;
+    let dir = pointer.canonicalize()?;
+    ensure!(
+        dir.parent() == Some(&pool) && !destination.to_string_lossy().contains(['\n', '\r']),
+        "invalid checkout pointer"
+    );
+    let target = future
+        .join(".git/worktrees")
+        .join(dir.file_name().context("invalid checkout name")?);
+    fs::write(marker, format!("gitdir: {}\n", target.display()))?;
+    fs::write(
+        dir.join("gitdir"),
+        format!("{}\n", destination.join(".git").display()),
+    )?;
+    Ok(())
+}
+
+/// Extract only inside a private directory owned by the restore journal.
+pub(crate) fn extract(
+    file: &mut File,
+    root: &Path,
+    reserved: &HashSet<PathBuf>,
+    parent: Option<&Path>,
+    destination: &Path,
+) -> Result<()> {
+    // Source filters cannot know about the destination's relative CLI
+    // homes. Also reject a file replacing an ancestor of such a home.
+    let include = |path: &str| {
+        if !allowed(path) {
+            return false;
+        }
+        if reserved.is_empty() {
+            return true;
+        }
+        let path = PathBuf::from(path.to_lowercase());
+        !path.ancestors().any(|p| reserved.contains(p))
+            && !reserved.iter().any(|home| home.starts_with(&path))
+    };
+    super::vacant(&root.join(".git"))?;
     let mut stream = BufReader::new(file);
-    let mut repo = None;
+    let mut repo = false;
+    let mut index = index::Stage::default();
     let mut files = 0;
     let mut directories = HashSet::new();
     loop {
@@ -704,9 +752,36 @@ pub(crate) fn stage(file: &mut File, destination: &Path) -> Result<impl FnOnce()
         ensure!(line.last() == Some(&b'\n'), "invalid project snapshot");
         match serde_json::from_slice(&line)? {
             Record::Repository { branch, bytes } => {
-                ensure!(repo.is_none() && files == 0, "unexpected repository");
-                copy(&mut stream, &mut File::create_new(&bundle)?, bytes)?;
-                repo = Some(branch);
+                ensure!(
+                    parent.is_none() && !repo && files == 0,
+                    "unexpected repository"
+                );
+                let bundle = tempfile::tempdir_in(root)?;
+                let path = bundle.path().join("history.bundle");
+                copy(&mut stream, &mut File::create_new(&path)?, bytes)?;
+                restore(root, &path, branch)?;
+                if !reserved.is_empty() && bytes > 0 {
+                    validate_paths(root, &include)?;
+                }
+                repo = true;
+            }
+            Record::Checkout { branch, head } => {
+                ensure!(!repo && files == 0, "unexpected checkout");
+                restore_checkout(
+                    parent.context("missing checkout parent")?,
+                    root,
+                    branch,
+                    &head,
+                )?;
+                repo = true;
+            }
+            Record::Index {
+                path,
+                bytes,
+                executable,
+            } => {
+                ensure!(repo && include(&path), "invalid index path");
+                index.push(root, path, bytes, executable, &mut stream)?;
             }
             Record::File {
                 path,
@@ -714,10 +789,10 @@ pub(crate) fn stage(file: &mut File, destination: &Path) -> Result<impl FnOnce()
                 executable,
             } => {
                 ensure!(
-                    allowed(&path) && bytes <= MAX_FILE_BYTES && files < MAX_FILES,
-                    "invalid project path or file count"
+                    include(&path) && bytes <= MAX_FILE_BYTES && files < MAX_FILES,
+                    "invalid project path, private CLI directory or file count"
                 );
-                let mut target = root.clone();
+                let mut target = root.to_owned();
                 let mut parts = path.split('/').peekable();
                 while let Some(part) = parts.next() {
                     target.push(part);
@@ -747,27 +822,33 @@ pub(crate) fn stage(file: &mut File, destination: &Path) -> Result<impl FnOnce()
         }
     }
     ensure!(stream.fill_buf()?.is_empty(), "trailing project data");
-    super::vacant(&root.join(".git"))?;
-    if let Some(branch) = repo {
-        restore(&root, &bundle, branch)?;
+    if repo {
+        index.apply(root)?;
+        if let Some(parent) = parent {
+            relocate(parent, root, destination)?;
+        }
+    } else {
+        super::vacant(&root.join(".git"))?;
     }
-    let parent = parent.to_owned();
-    let destination = destination.to_owned();
-    Ok(move || {
-        let _keep = staging;
-        publish(&root, &destination, &parent)
-    })
+    Ok(())
 }
 
-pub(crate) fn publish(root: &Path, destination: &Path, parent: &Path) -> Result<()> {
+pub(crate) fn publish(
+    root: &Path,
+    destination: &Path,
+    parent: &Path,
+    authorize: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    #[cfg(unix)]
+    File::open(root)?.sync_all()?;
     ensure!(
         parent.canonicalize()? == parent,
         "destination parent changed"
     );
+    authorize()?;
     #[cfg(unix)]
     {
         use rustix::fs::{renameat_with, RenameFlags, CWD};
-        File::open(root)?.sync_all()?;
         renameat_with(CWD, root, CWD, destination, RenameFlags::NOREPLACE)?;
         File::open(parent)?.sync_all()?;
     }

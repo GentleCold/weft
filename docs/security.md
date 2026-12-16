@@ -1,162 +1,170 @@
 # Network and security
 
-How the parts reach each other, what is encrypted, what the relay and a
-proxy see, and what an outsider can do.
+Weft gives one person remote access to machines they control. Pair only
+devices you trust with a shell on every connected machine. Use a separate
+low-privilege OS account for the daemon, protect its data directory and
+keep an independent way to administer the host.
 
-### Machine settings and migration
+## Devices and trust
 
-An explicit request in the harness settings tab opens the machine's user
-configuration over its encrypted daemon connection. It may include credentials
-or commands. Close the editor when finished. Weft never requests authentication
-files as configuration. It checks the revision and JSON or TOML format before
-replacing the selected settings file. A symlink or non-regular file cannot
-be edited here. Per-bot environment overrides may select another directory.
+One Cloudflare Worker serves the Hub and the relay on a custom domain.
+The random path prefix and its host-specific WAF rule reduce unsolicited
+traffic. A URL can appear in a log. Access always requires device proof.
+The Worker controls which device keys a daemon accepts and distributes
+the public keys for encrypted connections. Protect control of the
+Cloudflare account, Worker code and deployment credentials accordingly.
 
-Each daemon keeps named model providers and bot environment overrides in
-an authenticated, encrypted file. The app sends changes over the machine
-tunnel. The Hub receives opaque references. A separate owner-only key in
-the data directory protects a copy of the encrypted file, not an attacker
-who can read the entire installation. Protect the directory like a password.
-Changing the destination requires entering its key again. An exit must
-recognize the destination before forwarding a request. Its operator can
-see the request. Existing self-hosted bots retain their original settings
-until migrated. Editing a bot does not erase old exports or backups.
+When a paired device reconnects to a new hostname, it sends a signed
+random challenge before releasing any credential. The Worker proves
+knowledge of both stored credential digests for the signer with an HMAC
+over its configured domain, the existing path and the challenge. A
+different Hub or a forwarded proof for another host cannot change the
+saved address. The candidate host sees the path and public signing key.
+Only enter a hostname you control.
+Public requests can consume Cloudflare quota.
 
-Language servers run only when an absolute executable path is configured on
-the daemon. They can run project build scripts and read files as that user.
-Enable them only for trusted checkouts. Read-only browsing in the app does
-not sandbox external tools.
+- **First client.** A single-use bootstrap invitation establishes the sole
+  trusted client. Keep that device safe. Transfer trust before uninstalling
+  it. The receiving client must sign acceptance within five minutes.
+  Loss of the trusted private key requires a new Hub and recovery.
+- **Enrollment.** Only a paired client can invite a client or machine.
+  The new device enters the domain separately. Invitations expire after
+  ten minutes. Compare the six digits on both screens. The trusted client
+  signs a decision bound to the pending device, role, Hub and expiry.
+  The comparison code alone cannot enroll a device.
+- **Management.** Only the trusted client can revoke peers, set machine
+  isolation or start a handoff. Revocation shuts down the affected access
+  and invalidates unused invitations. It cannot erase offline copies.
+- **Proof.** Every control socket at `/<prefix>/weft/v1` has a fresh,
+  single-use challenge. The device signs the nonce and exact opening
+  request with Ed25519. The Hub checks the signature, deadline and token
+  against the enrolled identity. A copied token alone cannot open a
+  connection or replace a device key. Revoke a lost device promptly.
 
-Cloud migration must keep the existing relay paths available. The control
-plane and relay have different roles. The Cloudflare deployment uses a
-Durable Object for encrypted metadata, independent device authorization and
-trusted-device approval. Session content, CLI settings, and provider keys belong
-on the machines. Clients connect to the machines directly through encrypted
-tunnels. A legacy token must never become a cloud device credential.
+## What each component can see
 
-For cloud devices enrolled before signing was introduced, the Worker
-accepts a key binding only with the original token, a valid signature and
-an HMAC derived from X25519 with the registered device key and a temporary
-Worker key. The HMAC covers the connection challenge, signature, signing
-key and relay credential hash. A saved binding cannot be replaced this way.
+| Location | Data and protection |
+| --- | --- |
+| Hub | Device public keys, credential hashes, machine and project paths, preset references, model choices, user-set context limits, thread index, user-set titles, status and unread state. The Worker processes this metadata over TLS. Durable Object records are sealed with AES-GCM under the deployment key. Protect the Cloudflare account and Worker secrets. |
+| Relay | Endpoint addresses, room identifiers, timing and traffic sizes. The live Hub authorizes socket upgrades. Each client and machine authenticate their peer with enrolled Noise keys. Session data crosses the relay as ciphertext. |
+| Daemon | Weft transcripts, file changes, drafts, questions, notes, uploads, local files and native CLI data. Protect these with OS permissions and disk encryption. Provider keys and preset environments are encrypted separately with a key in the data directory. Someone with the complete directory can recover them. |
+| Client | Pairing credentials, cached index and conversation pages, file and directory data, local drafts and pending sends use a non-exportable device encryption key. Layout preferences and bookkeeping such as IDs, sizes and timestamps may be visible locally. Software running as the device user may still use the key. |
 
-### Dedicated machines
+The Worker checks the public Weft release manifest on GitHub. Its request
+uses a fixed URL and includes no device, project or thread data. For a
+given Worker version, clients share the result for 24 hours. A failed
+check can retry after an hour.
 
-For mutually untrusted bots, provision a separate VM, container or OS user
-with its own home, daemon directory and checkout for each bot. Do not mount
-another bot's home, credentials, SSH agent, container socket or workspace.
-Restrict networking at the host. Select **Dedicated machine** before copying
-the join command, or add `--dedicated` to `weftd --invite`. Use a fresh data
-directory. The Worker and daemon reject multi-bot configurations and disable
-project transfers and provider routing for this enrollment. A recycled bot
-still counts. Rebuild the environment before giving it to another owner.
+Clearing the cache removes replaceable copies. Pending work, pairing and
+backups have separate lifetimes. Unpairing or reinstalling does not recall
+files saved outside Weft. Keep the recovery key of each important backup
+before removing the original installation.
 
-Process and file isolation come from the OS. The transfer switch on an
-ordinary machine does not provision a sandbox. A paired client can still
-manage all machines and make encrypted backups. Protect client access.
+When a thread is restored on another machine, the client can check the
+opaque IDs of previously posted messages against the current owner's
+receipts. This check sends no text or attachments. A retry on the new
+machine requires your confirmation.
 
-### Cloud hub deployment
+## Machine boundaries
 
-A personal Worker can serve the relay and a separate Hub Durable Object
-at `/<prefix>/weft/v1`. Control messages use TLS. The Worker is trusted to manage
-access and address machines. It sees the index while processing a request.
-Persistent records use AES-256-GCM with a deployment secret and fresh
-nonces. Protect the Worker account, secret bindings and deployment access.
-No session items, bot environment values or model API keys belong in this
-index. Machine and client roles have independent credentials. Invitations
-expire in ten minutes and work once.
+Isolation blocks Weft project transfer and provider forwarding in both
+directions. An isolated machine can initiate a reference or an approved
+notification to an ordinary machine. Other machines cannot reference it
+or send it notifications. If you authorize an outbound notification,
+the selected agent can send text from that machine to its destination.
+Isolation leaves client access, backups and
+local harnesses available. Use OS users, containers or virtual machines,
+separate home directories and network controls for mutually untrusted
+workloads. Avoid sharing credentials, SSH agents or control sockets.
 
-The first client claims the only approval role with a 256-bit deployment
-invitation. Other clients can issue invitations. Only the trusted client
-can approve or deny requests, revoke other devices, change isolation or
-offer the role to another client. Handoff requires signed acceptance by
-that client. Transferring trust or revoking a device invalidates pending
-invitations. Transfer before uninstalling. Losing the only approval key
-means losing device administration on that Hub. Backup recovery keys do
-not grant device privileges.
+An optional provider route has one exit machine. The source daemon gives
+the harness a private loopback URL. An authenticated tunnel carries the
+request to a configured provider on that exit. The exit sees the complete
+request, including authorization, and the response. Choose it accordingly.
+The exit cannot use its forwarding grant to open a session connection.
+Only an authorized route can retry a temporary connection failure. Once
+the exit might have received a request, Weft will not replay it. Check
+the provider's usage before manually repeating an uncertain request.
 
-The six digits help compare screens. The signed decision binds the entire
-request digest, including the Hub prefix, device keys, role, expiry and
-trust generation. A relay upgrade requires a live, authenticated control
-connection and the right room and route. A custom domain has one WAF
-block rule scoped to the exact host. The random URL prefix filters scans.
-URLs may be logged, so the prefix grants no access by itself.
+## Agent and file access
 
-Every control connection, including short device-management operations,
-starts with a 256-bit random challenge. The device signs the challenge and
-the exact opening request with Ed25519. The Hub accepts one response on
-that socket within 18 seconds and matches both the token and the signing
-key bound during approval. A copied token cannot register a new key, use
-the relay or impersonate the device. Protect the device storage too. Anyone
-with both the private device secret and the token can act as the device
-until you revoke it.
-
-The signing seed and relay credential use separate domain-separated hashes
-of the device secret. The Hub stores only the signing public key and a
-relay credential hash. It never receives the private device secret.
-A machine listens in its own relay room. Clients and machines exchange
-X25519 public keys via the authenticated control connection. A separate
-shared secret for each pair authenticates Noise tunnels. A daemon removes
-cloud access on loss of the control connection. Roles that only forward
-model traffic cannot use the session API. Machine isolation excludes it
-from forwarding and project transfers. Agents on the same operating system
-account share its privileges. Use separate accounts or machines for
-untrusted code.
-
-### Devices and network
-
-The relay sees network addresses, room identifiers, timing and traffic
-volume. Requests to public endpoints consume Cloudflare quota. Device credentials and encrypted tunnels
-authenticate native connections. Clients protect pairing credentials with
-a non-extractable key. Session caches rely on OS storage protection.
-Keep old daemon.json files private during export and retire old credentials
-once migration is verified.
-
-A paired device can read the files of a session's machine, so what a CLI
-keeps there in files is within its reach. The list of MCP servers in the
-workspace panel takes less than that: a daemon reads the files a CLI keeps
-its servers in and sends each server's name and the program it is started
-as or the host it is reached at. Arguments, environment, headers and the
-rest of an address stay on the machine.
-
-Regular agent turns run without approval or sandbox restrictions imposed by
-Weft. Legacy sessions with restricted access require explicit confirmation
-before their next unrestricted turn. Run the daemon as a
-dedicated, least-privileged OS user. Do not pair an untrusted device.
-
-A paired device can also open a terminal on any machine: a shell
-of the user the daemon runs as, with the daemon's environment. That is no
-more than it could have an agent do there, and it is everything that user
-can do. Pair only devices that are yours. A link that a program in a
-terminal writes is opened only when it is a web address, and only once the
-app has shown where it leads.
-
-When the model requests of a machine leave through another machine, its
-daemon gives its agents an address on `127.0.0.1` in the provider's place.
-The address ends in a key that the daemon makes anew every time it starts
-and tells only the agents it starts; a request without it is not taken.
-Each request goes to the other machine's daemon in a tunnel of the same
-kind as every other, as the agent made it, the provider key included. That
-daemon puts the provider's address before the request's path and follows
-no redirect, so what arrives this way reaches the provider and nothing
-else. It sees the requests and the answers that pass through it, as a
-proxy on that machine would.
+- Agents and terminals can perform operations allowed by the daemon's OS
+  account, including outside a project. Normal execution may run without
+  per-command approval. Inspect projects before granting access. A
+  read-only viewer cannot constrain a CLI or language server. An enabled
+  language server may execute build scripts.
+- A user-selected `@` reference scopes the `weft` helper's read access.
+  Across machines the Hub keeps an encrypted route, the two thread
+  revisions and an opaque scope digest. The daemons exchange the selected
+  material over a separate authenticated Noise connection, even after
+  the client closes. A shared note grants access to the note.
+  Provisional links expire after ten minutes unless the source commits
+  the prompt. Only the live source connection can activate a notification
+  route once. The recipient checks at most 16 distinct delivery slots and
+  remembers them across rewinds. Ending the turn leaves pending receipts
+  readable for up to 30 days. Receipt checks cannot send a message.
+  Separate `@!` confirmation grants text delivery to one destination run in the
+  current main turn. A notification carries its source, grants no new
+  reference and cannot act as a Weft control command. Treat peer text as
+  untrusted instructions. These checks govern the helper. An agent with
+  shell access still has the account's filesystem and network permissions.
+  The helper needs a live Hub connection to read or send across threads.
+  Only the user can force a running CLI to stop.
+- An agent can propose creating a thread, forking or scheduling a wake.
+  A paired client approves the exact proposal. Check the prompt, target
+  and any recurrence before granting access. A new thread can reply to
+  its source only with an explicit grant, once, in its first turn. A
+  schedule can start a CLI while all clients are closed. Restored plans
+  are paused. Review the checkout, permissions and queued prompts before
+  starting them again.
+- Tool cards retain a short description. Older databases may still
+  contain full tool inputs and outputs. Diffs, permission details,
+  questions, agent replies and native histories may contain sensitive
+  data. Review these before sharing, archiving or exporting.
+- Opening raw harness settings sends the selected settings file over the
+  encrypted connection. It can contain credentials or commands. Saving
+  checks the version, format and file type, then replaces the file
+  atomically. Close the editor when done. The MCP overview shows names
+  and a program or host, omitting arguments, headers and environment values.
 
 ## Client archives
 
-The client streams compressed project snapshots, sessions, uploads,
-available native histories and provider settings through encrypted tunnels.
-Each copy has a random AES-256-GCM key wrapped by the device key. The
-header, index and position of each chunk are authenticated. A recovery
-key opens only its matching copy. Store it separately. Losing both the
-device storage and the recovery key makes a backup unrecoverable.
-The client retains five copies. Pairing credentials and CLI login files
-are excluded from settings exports. Project files and Git history can
-still contain secrets. Restore only trusted copies.
+A thread copy leaves the original in place. An existing project receives
+one conversation with its related records and attachments. Its files and
+Git review state stay in place. A new directory also receives eligible
+project files and associated checkouts. Neither mode transfers account
+credentials. Check the destination and any pending work before resuming.
+
+A full backup is an encrypted version 3 `.weft` file saved on the client. The client
+retains five local copies. Each uses a fresh random AES-256-GCM key
+protected by the device key. The header, chunk positions, final length
+and index are authenticated. A separate recovery key opens **one backup**.
+Store it apart from the file. It grants no Hub management rights.
+
+| Scope | Full backup | Project transfer |
+| --- | --- | --- |
+| Index | Per-machine projects and order, presets, threads and their archive state | Selected project and mapped thread entries |
+| Conversation | Weft history, runs, synchronized drafts, queues and paused schedules, side discussions, note revisions, referenced attachments and available native records | Selected threads and related material when history is included |
+| Workspace | Eligible project files and associated worktrees, Git data where safe | Selected directories and associated worktrees within the transfer |
+| Providers | Machine provider configuration including keys, and used preset environments with known login variables removed | Destination presets and their local credentials |
+| Device trust | Pair again separately | Unchanged |
+
+The backup covers connected machine data. A revoked machine's cached index,
+unsent device-only work, active terminal processes, cloud deployment keys,
+device private keys and separate CLI login files are outside its scope.
+The file filter cannot identify all secrets. Ordinary project files, Git
+history, environment variables and transcripts can contain credentials.
+Inspect omission counts, keep the source and verify a restore. See
+[transfer rules](guide.md#moving-a-project-between-machines) and
+[recovery steps](setup.md#back-up-and-recover-a-space).
 
 ## Document previews
 
-HTML previews use a sandbox with a restrictive content security policy.
-Scripts and network resources are disabled. Office previews use embedded
-content and never run macros. The viewer decodes documents on the client.
-Only open files from sources you trust.
+The client sanitizes Markdown before adding local images, math, code and
+diagrams. Mermaid uses strict mode. Weft controls the theme, fonts and
+sanitizer even when a diagram supplies its own configuration. Diagram
+links are inactive. HTML previews disable scripts and network resources
+in a sandbox. Office previews read embedded content and do not run macros.
+Open trusted documents only. Downloading a file or image gives the chosen
+destination a regular, unencrypted copy. On iOS a temporary private copy
+lasts through the system export dialog.

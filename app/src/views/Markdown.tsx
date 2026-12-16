@@ -1,17 +1,21 @@
 // Markdown from an agent or from a file on its machine, with what a click
 // inside it does.
 
-import { createRenderEffect } from "solid-js";
+import { writeText } from "../lib/clipboard";
+import { createRenderEffect, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { blockRenderer, openExternal, proseAction, type ImageState } from "../lib/markdown";
-import { placeOf } from "../lib/paths";
+import { openExternal } from "../lib/web";
+import { blockRenderer, drawDiagram, proseAction, type ImageState } from "../lib/markdown";
+import { filePath, placeOf } from "../lib/paths";
 import { fileOf } from "../state/files";
 import { showPicture } from "../state/pictures";
-import { setZoomed, view } from "../state/ui";
+import { showDiagram, view } from "../state/ui";
 
-function imageState(sessionId: string, path: string): ImageState {
-  const state = fileOf(sessionId, path);
+import { observePreview } from "./visibility";
+
+function imageState(sessionId: string, path: string, visible: boolean): ImageState {
+  const state = fileOf(sessionId, path, visible);
   return state.status === "ready" ? { status: "ready", url: state.file.url } : state;
 }
 
@@ -36,25 +40,99 @@ function show(host: HTMLElement, shown: Shown[], blocks: string[]): void {
   for (const gone of shown.splice(blocks.length)) for (const node of gone.nodes) node.remove();
 }
 
-export function Markdown(props: { text: string; final: boolean; sessionId: string }): JSX.Element {
+export function Markdown(props: { text: string; final: boolean; sessionId: string; base?: string | null }): JSX.Element {
   const render = blockRenderer();
   const onClick = (event: MouseEvent) => {
     const action = proseAction(event);
-    if (action?.kind === "copy") navigator.clipboard?.writeText(action.text).catch(() => {});
-    else if (action?.kind === "file") view({ kind: "file", sessionId: props.sessionId, ...placeOf(action.path) });
+    if (action?.kind === "copy") writeText(action.text).catch(() => {});
+    else if (action?.kind === "file" && props.base !== null) {
+      const { path, line } = placeOf(action.path);
+      view({ kind: "file", sessionId: props.sessionId, path: filePath(props.base, path), line });
+    }
     else if (action?.kind === "link") openExternal(action.href);
-    else if (action?.kind === "drawing") setZoomed(action);
-    else if (action?.kind === "image") {
+    else if (action?.kind === "drawing") showDiagram(props.sessionId, action.source, action.svg, action.pin);
+    else if (action?.kind === "image" && props.base !== null) {
       const siblings = host.closest(".viewer-prose") ? Array.from(host.querySelectorAll<HTMLImageElement>("img.shot"),
-        (image) => ({ path: image.dataset.open!, label: image.alt })) : undefined;
-      showPicture(props.sessionId, action.path, action.label, siblings);
+        (image) => ({ path: filePath(props.base ?? undefined, image.dataset.open!), label: image.alt })) : undefined;
+      showPicture(props.sessionId, { path: filePath(props.base, action.path), label: action.label }, siblings);
     }
   };
-  const host = (<div class={{ md: true, streaming: !props.final }} onClick={onClick} />) as HTMLDivElement;
+  // macOS delivers a Control-click as a context menu, without a click.
+  const host = (<div class={{ md: true, streaming: !props.final }} onClick={onClick}
+    onContextMenu={(event) => {
+      if (event.ctrlKey && (event.target as Element).closest(".diagram > svg")) onClick(event);
+    }} />) as HTMLDivElement;
   const shown: Shown[] = [];
+  const [visible, setVisible] = createSignal<Set<string>>();
+  let previews: ReturnType<typeof watchPreviews> | undefined;
+  onCleanup(() => previews?.clear());
   createRenderEffect(
-    () => render(props.text, { final: props.final, image: (path) => imageState(props.sessionId, path) }),
-    (blocks) => show(host, shown, blocks),
+    () => render(props.text, {
+      final: props.final, image: (path) => props.base === null ? { status: "loading" }
+        : imageState(props.sessionId, filePath(props.base, path), !!visible()?.has(path)),
+    }),
+    (blocks) => {
+      show(host, shown, blocks);
+      if (!previews && !blocks.some((html) => html.includes('class="shot') || html.includes('class="diagram-pending"'))) return;
+      (previews ??= watchPreviews(host, setVisible)).update();
+    },
   );
   return host;
+}
+
+// A streaming block can replace the same placeholder every frame. Keep
+// its file reader until the replacement has its first visibility result.
+function watchPreviews(host: Element, publish: (paths: Set<string>) => void) {
+  const watched = new Map<Element, () => void>();
+  const nearby = new Map<Element, string>();
+  let visible = new Set<string>();
+  let queued = false;
+  let closed = false;
+  const refresh = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (closed) return;
+      const next = new Set(nearby.values());
+      if (next.size === visible.size && [...next].every((path) => visible.has(path))) return;
+      publish(visible = next);
+    });
+  };
+  return {
+    update() {
+      for (const [node, stop] of watched) if (!host.contains(node)) {
+        stop();
+        watched.delete(node);
+        if (nearby.delete(node)) refresh();
+      }
+      for (const node of host.querySelectorAll<HTMLElement>(".diagram-pending")) {
+        if (watched.has(node)) continue;
+        let visible = false;
+        const stop = observePreview(node, (near) => {
+          visible = near;
+          if (near) void drawDiagram(node, () => visible).then(() => {
+            if (node.classList.contains("diagram-pending")) return;
+            watched.get(node)?.();
+            watched.delete(node);
+          });
+        });
+        watched.set(node, () => { visible = false; stop(); });
+      }
+      for (const node of host.querySelectorAll<HTMLElement>(".shot-note[data-path], img.shot[data-open]")) {
+        if (watched.has(node)) continue;
+        const path = node.dataset.path ?? node.dataset.open!;
+        if (visible.has(path)) nearby.set(node, path);
+        watched.set(node, observePreview(node, (near) => {
+          if (near) nearby.set(node, path);
+          else if (!nearby.delete(node)) return;
+          refresh();
+        }));
+      }
+    },
+    clear() {
+      closed = true;
+      for (const stop of watched.values()) stop();
+    },
+  };
 }

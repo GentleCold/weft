@@ -1,7 +1,7 @@
-//! Machine-local provider credentials and bot environment overrides.
+//! Machine-local provider credentials and preset environment overrides.
 //! The hub and the client cache only the opaque ids of new profiles.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -11,7 +11,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use weft_common::new_id;
-use weft_proto::{ProfileAction, Provider, ProviderInfo, Reply};
+use weft_proto::{Preset, ProfileAction, Provider, ProviderInfo, Reply};
 
 use crate::{archive::FileId, session::Config};
 
@@ -19,19 +19,18 @@ static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const FILE: &str = "profiles.enc";
 const STAGED: &str = "profiles.restore.enc";
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub(crate) struct Restoration {
     pub id: String,
-    root: Option<PathBuf>,
-    pub projects: Option<PathBuf>,
-    #[serde(default)]
+    pub root: PathBuf,
+    pub projects: PathBuf,
     pub stage: PathBuf,
-    stage_id: Option<FileId>,
-    projects_id: Option<FileId>,
+    stage_id: FileId,
+    projects_id: FileId,
 }
 
 impl Restoration {
-    fn begin(dir: &Path, root: Option<&Path>) -> anyhow::Result<Self> {
+    fn begin(dir: &Path, root: &Path, existing: bool) -> anyhow::Result<Self> {
         ensure!(
             !dir.join(STAGED).try_exists()?,
             "restart to finish restore cleanup"
@@ -49,23 +48,25 @@ impl Restoration {
             Ok(temp)
         };
         let stage = prepare(&dir.canonicalize()?)?;
-        let projects = root
-            .map(|path| prepare(path.parent().context("missing destination parent")?))
-            .transpose()?;
+        let projects = if existing {
+            prepare(&dir.canonicalize()?)?
+        } else {
+            prepare(root.parent().context("missing destination parent")?)?
+        };
         let identity = |d: &tempfile::TempDir| FileId::read(&d.path().symlink_metadata()?);
         let journal = Self {
             id,
-            root: root.map(Path::to_owned),
-            projects: projects.as_ref().map(|p| p.path().to_owned()),
+            root: root.to_owned(),
+            projects: projects.path().to_owned(),
             stage: stage.path().to_owned(),
-            stage_id: Some(identity(&stage)?),
-            projects_id: projects.as_ref().map(identity).transpose()?,
+            stage_id: identity(&stage)?,
+            projects_id: identity(&projects)?,
         };
         crate::sealed::write(dir, STAGED, &journal)?;
         #[cfg(unix)]
         File::open(dir)?.sync_all()?;
         let _ = stage.keep();
-        let _ = projects.map(tempfile::TempDir::keep);
+        let _ = projects.keep();
         Ok(journal)
     }
 
@@ -91,7 +92,6 @@ impl Restoration {
     }
 
     fn clean_directory(&self, path: &Path, committed: bool) -> anyhow::Result<()> {
-        // A different directory may have won the no-replace rename.
         if !path.try_exists()? || path.canonicalize()? != path {
             return Ok(());
         }
@@ -101,21 +101,28 @@ impl Restoration {
         } else {
             &self.projects_id
         };
-        if !meta.is_dir() || expected.is_some() && *expected != Some(FileId::read(&meta)?) {
+        if !meta.is_dir() || *expected != FileId::read(&meta)? {
             return Ok(());
         }
-        let keep = committed && self.root.as_deref() == Some(path);
         let owner = path.join(format!(".weft-restore-{}", self.id));
         if !owner.try_exists()? || !owner.symlink_metadata()?.is_file() {
-            // A crash or a read-only parent can interrupt the last two
-            // removals. Only retry rmdir on the same, now empty directory.
-            if !keep && expected.is_some() && fs::read_dir(path)?.next().transpose()?.is_none() {
+            if path != self.root && fs::read_dir(path)?.next().transpose()?.is_none() {
                 fs::remove_dir(path)?;
             }
             return Ok(());
         }
-        if keep {
-            fs::remove_file(owner)?;
+        if path == self.root {
+            // Once visible the tree can contain someone else's changes. A
+            // failed commit frees the original name but never deletes it.
+            if !committed {
+                let parent = path.parent().context("missing destination parent")?;
+                let saved = parent.join(format!("weft-recovered-{}", self.id));
+                crate::transfer::snapshot::publish(path, &saved, parent, &|| Ok(()))?;
+                tracing::warn!("interrupted restore preserved at {}", saved.display());
+                fs::remove_file(saved.join(owner.file_name().unwrap()))?;
+            } else {
+                fs::remove_file(owner)?;
+            }
             return Ok(());
         }
         if !committed && path == self.stage {
@@ -136,14 +143,8 @@ impl Restoration {
     }
 
     fn finish(&self, dir: &Path, committed: bool) -> anyhow::Result<()> {
-        // Older journals did not record file ownership and their receipts
-        // could already have been evicted. Never infer rollback in that case.
-        ensure!(
-            committed || !self.stage.as_os_str().is_empty(),
-            "cannot verify an older restore; inspect the destination before recovery"
-        );
         let mut cleanup = Ok(());
-        for path in self.root.iter().chain(&self.projects).chain([&self.stage]) {
+        for path in [&self.root, &self.projects, &self.stage] {
             cleanup = cleanup.and(self.clean_directory(path, committed));
         }
         if !committed {
@@ -172,6 +173,17 @@ impl Restoration {
 
 type Env = BTreeMap<String, String>;
 
+// Command applies environment pairs in sorted order. Windows folds key
+// case; use that same final value for launch, lookup, exclusion and restore.
+fn normalize_env(env: &mut Env) {
+    if cfg!(windows) {
+        *env = std::mem::take(env)
+            .into_iter()
+            .map(|(key, value)| (key.to_ascii_uppercase(), value))
+            .collect();
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
     name: String,
@@ -183,9 +195,16 @@ struct Entry {
 pub(crate) struct Contents {
     providers: BTreeMap<String, Entry>,
     pub(crate) environments: BTreeMap<String, Env>,
+    /// Relative CLI homes from different projects must stay separate.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) relocated: BTreeMap<String, BTreeMap<PathBuf, Env>>,
+    /// Restored bases that represent a project-relative override, including
+    /// projects with no exported session and directories created later.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) relative: BTreeSet<String>,
 }
 
-/// Disk writes are serialized separately. Launching a bot only takes a
+/// Disk writes are serialized separately. Launching a preset only takes a
 /// snapshot, even while a slow filesystem is committing a change.
 #[derive(Default, Clone)]
 pub struct Profiles(Arc<RwLock<Arc<Contents>>>);
@@ -195,72 +214,88 @@ pub fn destination(provider: &Provider) -> String {
         .encode(Sha256::digest(provider.root().as_bytes()))
 }
 
+// The OS account is shared with login and history discovery. Only
+// explicit CLI directories can be relocated on restore.
+fn check_home(env: &Env) -> Result<(), String> {
+    if env.keys().any(|key| {
+        matches!(
+            key.to_ascii_uppercase().as_str(),
+            "HOME" | "USERPROFILE" | "HOMEDRIVE" | "HOMEPATH"
+        )
+    }) {
+        return Err(
+            "Use CODEX_HOME or CLAUDE_CONFIG_DIR instead of overriding the system home.".into(),
+        );
+    }
+    for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+        let Some(value) = env.get(key) else { continue };
+        let mut depth = 0usize;
+        for part in Path::new(value).components() {
+            match part {
+                std::path::Component::Normal(_) => depth += 1,
+                std::path::Component::ParentDir => depth = depth.saturating_sub(1),
+                _ => (),
+            }
+        }
+        if value.trim().is_empty() || depth == 0 {
+            return Err(
+                "Choose a separate CLI home, not the project directory or its parent.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Profiles {
     pub fn open(dir: &Path) -> anyhow::Result<Self> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Journal {
-            Restore(Restoration),
-            Legacy(String),
-        }
-        if let Some(journal) = crate::sealed::read::<Journal>(dir, STAGED)? {
-            let restoration = match journal {
-                Journal::Restore(restore) => restore,
-                Journal::Legacy(id) => Restoration {
-                    id,
-                    ..Default::default()
-                },
-            };
+        if let Some(restoration) = crate::sealed::read::<Restoration>(dir, STAGED)? {
             let committed = crate::archive::committed(dir, &restoration.id)?;
             restoration.finish(dir, committed)?;
         }
-        let data: Contents = crate::sealed::read(dir, FILE)?.unwrap_or_default();
+        let mut data: Contents = crate::sealed::read(dir, FILE)?.unwrap_or_default();
+        data.normalize();
         Ok(Self(Arc::new(RwLock::new(Arc::new(data)))))
     }
 
-    // A local Hub export may later be registered on the same machine
-    // without restoring the archive. Persist the references the index uses.
-    pub fn archive(&self, config: &Config) -> anyhow::Result<Contents> {
-        let _guard = WRITER.blocking_lock();
-        let current = self.0.read().unwrap().clone();
-        let mut data = current.as_ref().clone();
-        for bot in config.bots.values() {
-            if !bot.env.is_empty() && bot.env_id.is_none() {
-                data.environments.insert(bot.id.clone(), bot.env.clone());
-            }
-            if !bot.native_auth && bot.provider_id.is_none() {
-                if let Some(provider) = config.provider.as_ref() {
-                    let entry = data
-                        .providers
-                        .entry(bot.machine_id.clone())
-                        .or_insert_with(|| Entry {
-                            name: "Imported provider".into(),
-                            provider: provider.clone(),
-                            revision: new_id(),
-                        });
-                    if entry.provider != *provider {
-                        ensure!(
-                            entry.name == "Imported provider",
-                            "check the imported provider before migration"
-                        );
-                        entry.provider = provider.clone();
-                        entry.revision = new_id();
+    pub fn snapshot(&self) -> Arc<Contents> {
+        self.0.read().unwrap().clone()
+    }
+
+    pub(crate) fn backup(&self, config: &Config) -> anyhow::Result<Contents> {
+        let mut copy = self.snapshot().as_ref().clone();
+        copy.validate(config.presets.values())?;
+        let used: std::collections::HashSet<_> = config
+            .presets
+            .values()
+            .filter_map(|preset| preset.env_id.as_ref())
+            .collect();
+        copy.environments.retain(|id, _| used.contains(id));
+        // Provider keys belong in the encrypted provider records. CLI
+        // sign-in tokens are tied to the original machine and user.
+        for env in copy.environments.values_mut() {
+            env.retain(|key, _| !login_key(key));
+        }
+        let mut relative = BTreeSet::new();
+        for env in copy.environments.values() {
+            for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+                if let Some(value) = env.get(key) {
+                    if Path::new(value).is_relative() || copy.relative.contains(value) {
+                        relative.insert(value.clone());
                     }
                 }
             }
         }
-        if data != *current {
-            crate::sealed::write(&config.data_dir, FILE, &data)?;
-            *self.0.write().unwrap() = Arc::new(data.clone());
-        }
-        Ok(data)
+        copy.relative = relative;
+        copy.relocated.clear();
+        Ok(copy)
     }
 
     pub fn restore(
         &self,
         dir: &Path,
         history: bool,
-        root: Option<&Path>,
+        root: &Path,
+        existing: bool,
         unpack: impl FnOnce(&Restoration) -> anyhow::Result<Option<Contents>>,
     ) -> anyhow::Result<()> {
         let _guard = (!history).then(|| WRITER.blocking_lock());
@@ -268,7 +303,7 @@ impl Profiles {
             history || !dir.join(FILE).try_exists()?,
             "restore requires an empty machine"
         );
-        let journal = Restoration::begin(dir, root)?;
+        let journal = Restoration::begin(dir, root, existing)?;
         match unpack(&journal) {
             Ok(Some(data)) => *self.0.write().unwrap() = Arc::new(data),
             Ok(None) => (),
@@ -277,6 +312,17 @@ impl Profiles {
                 journal
                     .finish(dir, committed)
                     .context("restore cleanup failed; restart to retry")?;
+                if !committed {
+                    let saved = journal
+                        .root
+                        .with_file_name(format!("weft-recovered-{}", journal.id));
+                    if saved.is_dir() {
+                        return Err(error.context(format!(
+                            "interrupted restore preserved at {}",
+                            saved.display()
+                        )));
+                    }
+                }
                 return Err(error);
             }
         }
@@ -313,7 +359,28 @@ impl Profiles {
             .environments
             .get(id)
             .cloned()
-            .ok_or_else(|| "restore this bot's environment on this machine".to_string())
+            .ok_or_else(|| "restore this preset's environment on this machine".to_string())
+    }
+
+    pub fn env_at(&self, id: Option<&str>, cwd: &Path) -> Result<Env, String> {
+        let mut env = id.map(|key| self.env(key)).transpose()?.unwrap_or_default();
+        check_home(&env)?;
+        let data = self.0.read().unwrap();
+        let dirs = data.relocated.get(id.unwrap_or_default());
+        if dirs.is_some() || !data.relative.is_empty() {
+            let canonical = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+            for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+                if let Some(value) = env.get_mut(key).filter(|v| data.relative.contains(*v)) {
+                    let project = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+                    value.push('-');
+                    value.push_str(&weft_common::relay::hex(&project));
+                }
+            }
+            if let Some(extras) = dirs.and_then(|dirs| dirs.get(&canonical)) {
+                env.extend(extras.clone());
+            }
+        }
+        Ok(env)
     }
 
     pub async fn apply(&self, config: Arc<Config>, action: ProfileAction) -> anyhow::Result<Reply> {
@@ -324,7 +391,7 @@ impl Profiles {
         match action {
             ProfileAction::Models { ref id } => {
                 let mut provider = self.provider(id).map_err(anyhow::Error::msg)?;
-                if config.via.is_some() {
+                if config.via {
                     provider.base_url = format!("{}/to/{}", config.door, destination(&provider));
                 }
                 let models = weft_common::models::list(&provider).await.map_err(|_| {
@@ -335,9 +402,9 @@ impl Profiles {
             ProfileAction::ReadEnv { id } => {
                 ensure!(
                     config
-                        .bots
+                        .presets
                         .values()
-                        .any(|bot| bot.env_id.as_ref() == Some(&id)),
+                        .any(|preset| preset.env_id.as_ref() == Some(&id)),
                     "unknown environment"
                 );
                 let env = self.env(&id).map_err(anyhow::Error::msg)?;
@@ -361,7 +428,60 @@ impl Profiles {
     }
 }
 
+/// File overrides can point anywhere inside a project, under any name.
+pub(crate) const LOGIN_FILES: [&str; 3] = [
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GHA_CREDS_PATH",
+    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+];
+
+fn login_key(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    key.contains("OAUTH")
+        || key.ends_with("_ACCESS_TOKEN")
+        || key.ends_with("_REFRESH_TOKEN")
+        || key.ends_with("_ID_TOKEN")
+        || key.ends_with("_AUTH_TOKEN")
+        || LOGIN_FILES.contains(&key.as_str())
+        || matches!(
+            key.as_str(),
+            "OPENAI_SESSION_TOKEN"
+                | "CHATGPT_SESSION_TOKEN"
+                | "CODEX_AUTH_JSON"
+                | "ANTIGRAVITY_CLI_TOKEN"
+                | "AGY_TOKEN"
+        )
+}
+
 impl Contents {
+    pub(crate) fn validate<'a>(
+        &self,
+        presets: impl Iterator<Item = &'a Preset>,
+    ) -> anyhow::Result<()> {
+        for preset in presets {
+            ensure!(
+                preset
+                    .provider_id
+                    .as_ref()
+                    .is_none_or(|id| self.providers.contains_key(id)),
+                "The provider for a preset is missing. Restore the machine from backup."
+            );
+            if let Some(id) = &preset.env_id {
+                let env = self.environments.get(id).context(
+                    "The environment for a preset is missing. Restore the machine from backup.",
+                )?;
+                check_home(env).map_err(anyhow::Error::msg)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn normalize(&mut self) {
+        for env in self.environments.values_mut() {
+            normalize_env(env);
+        }
+    }
+
     fn list(&self, selected: Option<String>) -> Reply {
         let mut providers: Vec<_> = self
             .providers
@@ -407,7 +527,7 @@ impl Contents {
                     "invalid provider URL"
                 );
                 let url = reqwest::Url::parse(base_url.trim()).context("invalid provider URL")?;
-                let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+                let local = weft_common::models::local(&url);
                 ensure!(
                     (url.scheme() == "https" || url.scheme() == "http" && local)
                         && url.host_str().is_some()
@@ -453,10 +573,10 @@ impl Contents {
             ProfileAction::Delete { id, revision } => {
                 ensure!(
                     !config
-                        .bots
+                        .presets
                         .values()
-                        .any(|bot| bot.provider_id.as_ref() == Some(&id)),
-                    "select another provider for the bots using this one first"
+                        .any(|preset| preset.provider_id.as_ref() == Some(&id)),
+                    "select another provider for the presets using this one first"
                 );
                 ensure!(
                     self.providers
@@ -467,21 +587,47 @@ impl Contents {
                 self.providers.remove(&id);
                 Ok(self.list(None))
             }
-            ProfileAction::SaveEnv { env } => {
+            ProfileAction::SaveEnv { base, mut env } => {
+                normalize_env(&mut env);
+                check_home(&env).map_err(anyhow::Error::msg)?;
                 ensure!(
                     env.len() <= 256
                         && env.iter().all(|(k, v)| !k.is_empty()
                             && !k.contains(['=', '\0'])
                             && !v.contains('\0')
                             && k.len() + v.len() <= 65536),
-                    "invalid bot environment"
+                    "invalid preset environment"
                 );
+                let base = base.as_deref().unwrap_or_default();
+                let original = self.environments.get(base);
+                ensure!(
+                    base.is_empty()
+                        || original.is_some()
+                            && config
+                                .presets
+                                .values()
+                                .any(|preset| preset.env_id.as_deref() == Some(base)),
+                    "unknown environment"
+                );
+                // A restored relative home can differ per project. Preserve
+                // that mapping only while its specific override is unchanged.
+                let mut homes = self.relocated.get(base).cloned().unwrap_or_default();
+                homes.retain(|_, paths| {
+                    paths.retain(|key, _| original.and_then(|old| old.get(key)) == env.get(key));
+                    !paths.is_empty()
+                });
                 let id = self
                     .environments
                     .iter()
-                    .find(|(_, value)| **value == env)
+                    .find(|(id, value)| {
+                        **value == env
+                            && self.relocated.get(*id) == (!homes.is_empty()).then_some(&homes)
+                    })
                     .map(|(key, _)| key.clone())
                     .unwrap_or_else(new_id);
+                if !homes.is_empty() {
+                    self.relocated.insert(id.clone(), homes);
+                }
                 self.environments.insert(id.clone(), env.clone());
                 Ok(Reply::Environment { id, env })
             }

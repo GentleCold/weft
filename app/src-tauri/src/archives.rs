@@ -5,32 +5,52 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[cfg(not(windows))]
 use tauri::Manager;
 use tauri::{ipc, AppHandle};
 use tempfile::NamedTempFile;
 
-const CHUNK: usize = (1 << 20) + 16;
+use crate::chunk;
 const KEEP: usize = 5;
+const PENDING: &str = ".weft-pending-";
 type Result<T> = std::result::Result<T, String>;
 type Pending = (String, NamedTempFile, Instant);
 static JOB: Mutex<Option<Pending>> = Mutex::new(None);
+const IDLE: Duration = Duration::from_secs(600);
+
+// The app owns one WebView. A fresh document cannot finish a job
+// belonging to the renderer it replaced.
+pub fn release() {
+    if let Ok(mut held) = JOB.lock() {
+        held.take();
+    }
+}
+
+async fn expire(id: String) {
+    let mut wait = IDLE;
+    loop {
+        tokio::time::sleep(wait).await;
+        let Ok(mut held) = JOB.lock() else { return };
+        let Some(job) = held.as_ref().filter(|job| job.0 == id) else {
+            return;
+        };
+        wait = IDLE.saturating_sub(job.2.elapsed());
+        if wait.is_zero() {
+            held.take();
+            return;
+        }
+    }
+}
+
 fn reason(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
 fn directory(_app: &AppHandle) -> Result<PathBuf> {
     #[cfg(windows)]
-    let base = std::env::current_exe()
-        .map_err(reason)?
-        .parent()
-        .ok_or("application folder")?
-        .join("data");
+    let base = &_app.state::<crate::Profile>().inner().0;
     #[cfg(not(windows))]
     let base = _app.path().app_local_data_dir().map_err(reason)?;
-    let dir = base.join("backups");
-    fs::create_dir_all(&dir).map_err(reason)?;
-    Ok(dir)
+    Ok(base.join("backups").join("v3"))
 }
 
 fn valid(name: &str) -> bool {
@@ -39,8 +59,38 @@ fn valid(name: &str) -> bool {
         .is_some_and(|id| id.len() == 19 && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
+// Clean only our own abandoned jobs. Another process may still be writing
+// one, so hold a file lock from creation through publication.
+pub fn cleanup(app: &AppHandle) {
+    let Ok(dir) = directory(app) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .strip_prefix(PENDING)
+            .is_some_and(|suffix| {
+                suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        if let Ok(file) = File::options().read(true).write(true).open(entry.path()) {
+            if file.try_lock().is_ok() {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 fn files(dir: &Path) -> Result<Vec<String>> {
     let mut names = Vec::new();
+    if !dir.try_exists().map_err(reason)? {
+        return Ok(names);
+    }
     for file in fs::read_dir(dir).map_err(reason)? {
         let entry = file.map_err(reason)?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -78,10 +128,7 @@ pub fn archive_list(app: AppHandle) -> Result<serde_json::Value> {
 pub fn archive_start(app: AppHandle) -> Result<String> {
     let dir = directory(&app)?;
     let mut held = JOB.lock().map_err(reason)?;
-    if held
-        .as_ref()
-        .is_some_and(|job| job.2.elapsed() < Duration::from_secs(600))
-    {
+    if held.as_ref().is_some_and(|job| job.2.elapsed() < IDLE) {
         return Err("backup in progress".into());
     }
     let stamp = SystemTime::now()
@@ -89,30 +136,28 @@ pub fn archive_start(app: AppHandle) -> Result<String> {
         .map_err(reason)?
         .as_nanos();
     let id = format!("weft-{stamp:019}.weft");
-    let pending = NamedTempFile::new_in(dir).map_err(reason)?;
+    fs::create_dir_all(&dir).map_err(reason)?;
+    let pending = tempfile::Builder::new()
+        .prefix(PENDING)
+        .rand_bytes(16)
+        .tempfile_in(dir)
+        .map_err(reason)?;
+    pending.as_file().try_lock().map_err(reason)?;
     *held = Some((id.clone(), pending, Instant::now()));
+    tauri::async_runtime::spawn(expire(id.clone()));
     Ok(id)
 }
 
 #[tauri::command]
 pub fn archive_append(request: ipc::Request<'_>) -> Result<()> {
-    let ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("expected bytes".into());
-    };
-    let headers = request.headers();
+    let next = chunk::read(&request)?;
     let mut held = JOB.lock().map_err(reason)?;
     let (id, file, touched) = held.as_mut().ok_or("missing backup")?;
-    if data.len() > CHUNK
-        || headers.get("x-weft-id").and_then(|v| v.to_str().ok()) != Some(id.as_str())
-        || headers
-            .get("x-weft-offset")
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            != Some(file.stream_position().map_err(reason)?)
-    {
+    if id != next.id || file.stream_position().map_err(reason)? != next.offset {
         return Err("unexpected chunk".into());
     }
     *touched = Instant::now();
-    file.write_all(data).map_err(reason)
+    file.write_all(&next.data).map_err(reason)
 }
 
 #[tauri::command]
@@ -129,25 +174,25 @@ pub fn archive_finish(app: AppHandle, id: String, bytes: u64) -> Result<String> 
     let dir = directory(&app)?;
     let mut held = JOB.lock().map_err(reason)?;
     let (_, mut file, _) = held.take_if(|job| job.0 == id).ok_or("missing backup")?;
-    if bytes < 44 || file.stream_position().map_err(reason)? != bytes {
+    if bytes < 100 || file.stream_position().map_err(reason)? != bytes {
         return Err("incomplete archive".into());
     }
     let mut magic = [0u8; 8];
     file.rewind()
         .and_then(|_| file.read_exact(&mut magic))
         .map_err(reason)?;
-    if &magic != b"WEFTARC2" || bytes < 100 {
+    if &magic != b"WEFTARC3" {
         return Err("invalid archive".into());
     }
     file.as_file().sync_all().map_err(reason)?;
     let path = dir.join(&id);
     file.persist_noclobber(&path).map_err(reason)?;
-    for old in files(&dir)?
-        .iter()
-        .filter(|name| **name != id)
-        .skip(KEEP - 1)
-    {
-        fs::remove_file(dir.join(old)).map_err(reason)?;
+    // Persistence is the commit point. The refreshed list reports any
+    // extra copies separately if retention could not remove them.
+    if let Ok(names) = files(&dir) {
+        for old in names.iter().filter(|name| **name != id).skip(KEEP - 1) {
+            let _ = fs::remove_file(dir.join(old));
+        }
     }
     Ok(path.to_string_lossy().into_owned())
 }
@@ -164,7 +209,7 @@ pub fn archive_read(
     offset: u64,
     length: usize,
 ) -> Result<ipc::Response> {
-    if length > CHUNK {
+    if length > chunk::LIMIT {
         return Err("invalid read length".into());
     }
     let mut input = open(&app, &name)?;
@@ -177,8 +222,21 @@ pub fn archive_read(
     Ok(ipc::Response::new(bytes))
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn archive_reveal(app: AppHandle, name: String) -> Result<()> {
     let _ = open(&app, &name)?;
     tauri_plugin_opener::reveal_item_in_dir(directory(&app)?.join(name)).map_err(reason)
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn archive_reveal(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    name: String,
+) -> Result<bool> {
+    let _ = open(&app, &name)?;
+    let path = directory(&app)?.join(&name);
+    crate::document::export(window, name, crate::document::Source::Backup(path)).await
 }

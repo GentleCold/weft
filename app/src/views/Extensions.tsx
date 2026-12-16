@@ -9,9 +9,9 @@ import { reasonOf } from "../lib/format";
 import { createLoad } from "../lib/load";
 import type { Extension } from "../proto";
 import { content, extensions, extensionVersion, reachable, setExtension } from "../state/sessions";
-import { view } from "../state/ui";
+import { extensionKind, setExtensionKind, view } from "../state/ui";
 import { t } from "../strings";
-import { Icon } from "./ui";
+import { Icon, IconButton } from "./ui";
 
 const KINDS = ["plugin", "skill", "command", "mcp"] as const;
 
@@ -23,10 +23,10 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
   const switching = () => !!content.views[props.sessionId]?.switchingExtension;
   const [sought, setSought] = createSignal("");
   createEffect(() => extensionVersion(props.sessionId), listing.reload);
-  const flip = async (extension: Extension) => {
+  const flip = async (extension: Extension, local?: string) => {
     setFailure("");
     try {
-      await setExtension(props.sessionId, extension.id, !extension.enabled);
+      await setExtension(props.sessionId, local ?? extension.id, local ? true : !extension.enabled);
     } catch (error) {
       setFailure(reasonOf(error));
     }
@@ -46,7 +46,7 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
    *  hold it; otherwise plugins and skills, and commands and MCP servers
    *  where the CLI has any. */
   const shown = () =>
-    KINDS.filter((kind) =>
+    extensionKind() ? [extensionKind()!] : KINDS.filter((kind) =>
       sought().trim() || kind === "command" || kind === "mcp" ? groups()[kind].length > 0 : true,
     );
   return (
@@ -81,6 +81,9 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
           <>
             <h3 class="panel-title">
               {t.panel.extensionKinds[kind]} · {groups()[kind].length}
+              <Show when={extensionKind()}>
+                <IconButton icon="close" label={t.panel.showExtensions} onClick={() => setExtensionKind(undefined)} />
+              </Show>
             </h3>
             <ul class="extensions">
               <For
@@ -89,7 +92,7 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
                 fallback={<p class="hint">{t.panel.none}</p>}
               >
                 {(extension) => (
-                  <li class={{ off: !extension().enabled }}>
+                  <li class={{ off: !extension().enabled || !!extension().disabled_by_cli }}>
                     <div class="extension-head">
                       <Name extension={extension()} sessionId={props.sessionId} />
                       {/* Where it comes from, unless that is its own name. */}
@@ -117,6 +120,11 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
                         </button>
                       </Show>
                     </div>
+                    <Show when={extension().disabled_by_cli}>
+                      {(id) => <p class="muted">{t.panel.localOff} <button type="button" class="link"
+                        disabled={switching() || listing.busy() || !reachable(props.sessionId)}
+                        onClick={() => flip(extension(), id())}>{t.panel.localOn}</button></p>}
+                    </Show>
                     <Show when={extension().description}>
                       <p class="muted">{extension().description}</p>
                     </Show>

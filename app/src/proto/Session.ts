@@ -2,11 +2,21 @@
 import type { Effort } from "./Effort";
 import type { SessionState } from "./SessionState";
 
-export type Session = { needs_access: boolean, project_id: string, id: string, bot_id: string,
+export type Session = {
 /**
- * The directory the session works in, on its project's machine. Set when
- * the session is created and never changed: the CLI keeps its own
- * session by directory.
+ * The thread's pattern stays the same across runs and project transfers.
+ */
+avatar: number, needs_access: boolean, project_id: string, id: string, preset_id: string,
+/**
+ * The model for this thread. Null uses the selected CLI's default.
+ */
+model: string | null,
+/**
+ * A compare-and-set token for changes to the execution context.
+ */
+run_id: string,
+/**
+ * Directory of the current native run. Older links retain their own base.
  */
 cwd: string,
 /**
@@ -24,18 +34,40 @@ forked_from: string | null, title: string,
  */
 named: boolean, pinned: boolean,
 /**
- * Put away: listed apart from the rest until it is taken back.
+ * A fresh stamp for each stay in the archive. Only this exact
+ * revision may be restored or permanently removed.
  */
-archived: boolean,
+archived: string | null,
 /**
- * The bot's model mirrored for older clients.
+ * Remains on the thread after restore to fence older pending work.
  */
-model: string | null,
+archive_revision?: number,
 /**
  * The effort of this session's next turns.
  */
-effort: Effort | null, state: SessionState,
+effort: Effort | null,
+/**
+ * A user threshold in tokens. Absence follows the CLI.
+ */
+context_limit?: number, state: SessionState,
+/**
+ * A child is still using the session after its foreground turn ended.
+ */
+background?: boolean,
 /**
  * Set when a turn ends or needs input; cleared when any device reads it.
  */
-unread: boolean, created_at: number, updated_at: number, };
+unread: boolean,
+/**
+ * Identifies this notification, even for two turns in one second.
+ */
+notice?: string,
+/**
+ * Version of the actionable question, including an asynchronous one
+ * while the agent continues running. Its contents stay on the machine.
+ */
+question_seq?: number,
+/**
+ * A completion notice may beat the corresponding encrypted history.
+ */
+notice_seq?: number, created_at: number, updated_at: number, };

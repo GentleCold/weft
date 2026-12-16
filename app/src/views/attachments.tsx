@@ -10,6 +10,7 @@ import { fileOf } from "../state/files";
 import { showPicture } from "../state/pictures";
 import { view } from "../state/ui";
 import { FileIcon } from "./fileicon";
+import { previewVisibility } from "./visibility";
 
 /** A larger picture is not fetched to be shown small: it opens on a click. */
 const PREVIEW_LIMIT = 4 << 20;
@@ -26,10 +27,11 @@ export function SentFiles(props: { sessionId: string; attachments: Attachment[] 
 }
 
 export function SentFile(props: { sessionId: string; sent: Attachment }): JSX.Element {
+  const preview = previewVisibility();
   const shown = () => props.sent.mime.startsWith("image/") && props.sent.size <= PREVIEW_LIMIT;
   const url = () => {
     if (!shown()) return null;
-    const state = fileOf(props.sessionId, props.sent.path);
+    const state = fileOf(props.sessionId, props.sent.path, preview.visible());
     return state.status === "ready" ? state.file.url : null;
   };
   const open = () =>
@@ -47,10 +49,11 @@ export function SentFile(props: { sessionId: string; sent: Attachment }): JSX.El
     >
       <button
         type="button"
+        ref={preview.ref}
         class="thumb sent-picture"
         title={described(props.sent.name, props.sent.size)}
         onClick={() => {
-          if (url()) showPicture(props.sessionId, props.sent.path, props.sent.name);
+          if (url()) showPicture(props.sessionId, { path: props.sent.path, name: props.sent.name, label: props.sent.name });
           else open();
         }}
       >

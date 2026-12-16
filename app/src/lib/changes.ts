@@ -1,30 +1,17 @@
 // What a session's items say about files: the edits tools made and the files
 // the agent pointed the user at.
 
-import type { FileDiff, Item } from "../proto";
+import type { FileDiff, FileSelection, Item, RunLocation } from "../proto";
+import { utf8 } from "./bytes";
 import { diffCounts } from "./diff";
-import { isImagePath, localPath } from "./paths";
+import { filePath, isImagePath, placeOf } from "./paths";
+import { handovers } from "./markdown";
 
-/** Keep the transcript intact. Filter only the review UI, including mixed
- *  tool calls where some of the files already have a Git diff. */
-export function visibleEdits<T extends Item>(items: readonly T[], allowed: ReadonlySet<string>): T[] {
-  const visible: T[] = [];
-  for (const item of items) {
-    const { body } = item;
-    if (body.kind !== "tool" || !body.diffs.length) {
-      visible.push(item);
-      continue;
-    }
-    const diffs = body.diffs.filter((diff) => allowed.has(diff.path));
-    if (diffs.length === body.diffs.length) visible.push(item);
-    else if (diffs.length || body.tool !== "edit" || body.status === "failed") {
-      const summary = body.tool === "edit" && body.status !== "failed"
-        ? { title: diffs.map((file) => file.path).join(", "), detail: "", output: "" }
-        : {};
-      visible.push({ ...item, body: { ...body, ...summary, diffs } });
-    }
-  }
-  return visible;
+/** Completed edits have a single home below the conversation. Keep live
+ * activity, failures and the calls that own nested work in the transcript. */
+export function visibleStep({ body }: Item): boolean {
+  return body.kind !== "tool" || body.tool !== "edit" || !body.diffs.length || !!body.agent ||
+    body.status !== "done" && body.status !== "inactive";
 }
 
 /** One file and every edit made to it, oldest first. */
@@ -35,68 +22,127 @@ export interface FileChange {
   removed: number;
 }
 
-/** Keep the order of first touch, and all patches in application order. */
-export function fileChanges(diffs: readonly FileDiff[]): FileChange[] {
-  const byPath = new Map<string, FileChange>();
-  for (const diff of diffs) {
-    let change = byPath.get(diff.path);
-    if (!change) byPath.set(diff.path, (change = { path: diff.path, diffs: [], added: 0, removed: 0 }));
-    const { added, removed } = diffCounts(diff.patch);
-    change.diffs.push(diff);
-    change.added += added;
-    change.removed += removed;
+/** Read in transcript order, including late child edits. The daemon needs
+ * each original spelling once per checkout. The viewer needs every patch. */
+export function threadEdits(
+  items: readonly Item[], at: (ord: number) => RunLocation | null | undefined, cwd: string,
+) {
+  const names = new Map<number, Set<string>>();
+  const patches: { end: number; base?: string; diff: FileDiff }[] = [];
+  for (const { ord, body } of items) {
+    if (body.kind !== "tool" || body.status !== "done" || !body.diffs.length) continue;
+    const run = at(ord);
+    if (run === null || run?.cwd === "") continue;
+    const end = run?.end ?? 0;
+    for (const diff of body.diffs) {
+      const { path } = diff;
+      if (!path || path.includes("\0") || utf8.encode(path).length > 4096) continue;
+      let files = names.get(end);
+      if (!files) names.set(end, files = new Set());
+      files.add(path);
+      patches.push({ end, base: run?.cwd, diff });
+    }
   }
-  return [...byPath.values()];
+  const paths = Array.from(names, ([end, files]) => [end, Array.from(files)] as const);
+  const changes = (allowed: ReadonlyMap<number, Set<string>>) => {
+    const byPath = new Map<string, FileChange>();
+    for (const { end, base, diff } of patches) {
+      if (!allowed.get(end)?.has(diff.path)) continue;
+      // An earlier checkout needs an absolute link. A relative link in
+      // the current checkout can still refer to that very same file.
+      const path = filePath(base, diff.path);
+      const key = filePath(cwd, path);
+      let file = byPath.get(key);
+      if (!file) byPath.set(key, file = { path, diffs: [], added: 0, removed: 0 });
+      const { source, patch } = diff;
+      const { added, removed } = source ?? diffCounts(patch);
+      file.diffs.push({ path: file.path, patch, source: source && { ...source } });
+      file.added += added;
+      file.removed += removed;
+    }
+    return Array.from(byPath.values());
+  };
+  return { paths, changes };
 }
 
-/** The edits of each finished turn in `items`, keyed by the position in the
- *  session of the turn's last item. `items` follow each other and begin where
- *  a turn does. The last turn counts as finished when `settled` says so. */
-export function changesByTurn(items: readonly Item[], settled: boolean): Map<number, FileChange[]> {
-  const turns = new Map<number, FileChange[]>();
-  let start = 0;
-  const close = (end: number) => {
-    const changes = fileChanges(items.slice(start, end).flatMap(({ body }) =>
-      body.kind === "tool" && body.status === "done" ? body.diffs : []));
-    if (changes.length > 0) turns.set(items[end - 1].ord, changes);
-    start = end;
-  };
-  items.forEach((item, at) => {
-    if (!item.parent && item.body.kind === "user" && at > start) close(at);
-  });
-  if (settled && items.length > start) close(items.length);
-  return turns;
-}
+export type FileSlot = FileSelection["slots"][number];
+
+export const slotKey = (slot: FileSlot) => slot.join(":");
 
 /** A file the agent handed over in a message. */
 export interface SharedFile {
+  slot: FileSlot;
   path: string;
+  /** An upload keeps its download name even if the agent adds a caption. */
+  name?: string;
   /** What the agent called it. */
   label: string;
   image: boolean;
 }
 
-const LINK = /(!?)\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g;
+export interface SharedDiagram {
+  slot: FileSlot;
+  id: string;
+  message: string;
+  source: string;
+  title: string;
+  name: string;
+}
 
-/** The local images and files linked from the agent messages in `items`,
- *  newest first, each path once. */
-export function sharedFiles(items: readonly Item[], includeSentImages = false): SharedFile[] {
+const indexed = new WeakMap<Item, { seq: number } & ReturnType<typeof handovers>>();
+
+// Code references stay clickable in prose but are not file handovers.
+const lineLabel = /^#?L\d+(?:C\d+)?(?:[-–]L?\d+(?:C\d+)?)?$/i;
+
+/** Files groups the newest reply first, preserving the author's order in
+ * each reply. The conversation gallery follows the transcript, including
+ * the user's pictures. Each path occurs once at its latest mention. */
+export function sharedFiles(items: readonly Item[], gallery = false,
+  base?: (ord: number) => string | undefined | null) {
+  const figures = new Map<string, SharedDiagram>();
   const seen = new Map<string, SharedFile>();
+  const names = new Map<string, string>();
   for (const item of items) {
-    if (includeSentImages && item.body.kind === "user") {
-      for (const file of item.body.attachments) {
-        if (!file.mime.startsWith("image/")) continue;
-        seen.delete(file.path);
-        seen.set(file.path, { path: file.path, label: file.name, image: true });
+    if (item.body.kind === "user") {
+      for (const [i, file] of item.body.attachments.entries()) {
+        const { path, name } = file;
+        names.set(path, name);
+        if (!gallery || !file.mime.startsWith("image/")) continue;
+        seen.delete(path);
+        seen.set(path, { slot: [item.ord, item.seq, i], path, name, label: name, image: true });
       }
     }
-    if (item.body.kind !== "agent") continue;
-    for (const [, bang, label, href] of item.body.text.matchAll(LINK)) {
-      const path = localPath(href);
-      if (!path) continue;
+    if (item.body.kind !== "agent" || !gallery && !item.body.done) continue;
+    let row = indexed.get(item);
+    if (row?.seq !== item.seq) {
+      row = { seq: item.seq, ...handovers(item.body.text) };
+      indexed.set(item, row);
+    }
+    const { links, drawings } = row;
+    if (!gallery) {
+      for (let i = drawings.length - 1; i >= 0; i--) {
+        const { source, title } = drawings[i];
+        figures.delete(source);
+        figures.set(source, {
+          slot: [item.ord, item.seq, -i - 1],
+          id: `${item.id}:${i}`, message: item.id, source, title, name: `diagram-${item.ord + 1}-${i + 1}.mmd`,
+        });
+      }
+    }
+    if (!links.length) continue;
+    const cwd = base?.(item.ord);
+    if (cwd === null) continue;
+    for (let i = 0; i < links.length; i++) {
+      const index = gallery ? i : links.length - 1 - i;
+      const { path: local, label, image } = links[index];
+      if (placeOf(local).line !== undefined || lineLabel.test(local) ||
+          (!image && (lineLabel.test(label.trim()) || placeOf(label.trim()).line !== undefined))) continue;
+      const path = filePath(cwd, local);
       seen.delete(path);
-      seen.set(path, { path, label, image: bang === "!" || isImagePath(path) });
+      seen.set(path, { slot: [item.ord, item.seq, index], path, name: names.get(path), label,
+        image: image || isImagePath(path) });
     }
   }
-  return [...seen.values()].reverse();
+  const files = [...seen.values()];
+  return { files: gallery ? files : files.reverse(), drawings: [...figures.values()].reverse() };
 }

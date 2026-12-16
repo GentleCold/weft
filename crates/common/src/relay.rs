@@ -18,6 +18,7 @@ use std::time::Duration;
 use anyhow::Context;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
 use snow::{Builder, TransportState};
@@ -26,14 +27,12 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::proxy;
-
-/// The name the hub listens under.
-pub const HUB_NODE: &str = "hub";
 
 const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
 /// The last piece of a text frame.
@@ -69,8 +68,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// A secret both ends of a tunnel hold.
 pub type Psk = [u8; 32];
 
-/// A relay and the room a hub and its machines meet in, as a holder of
-/// the hub's token knows them.
+/// A daemon room and the caller's independent relay credential.
 #[derive(Clone)]
 pub struct Meeting {
     /// `wss://host` or `ws://host:port`, without a slash at the end.
@@ -81,23 +79,17 @@ pub struct Meeting {
 }
 
 impl Meeting {
-    /// The room of the hub with this token, at `relay`.
-    pub fn new(relay: &str, token: &str) -> Self {
-        let key = Sha256::digest(format!("weft relay listen\n{token}"));
+    pub fn new(relay: &str, private: &str) -> Self {
+        let key = Sha256::digest(format!("weft relay listen\n{private}"));
         Self {
             relay: relay.to_string(),
             room: hex(&Sha256::digest(key)[..16]),
-            key: hex(&key),
+            key: access_key(private),
         }
     }
 
     fn url(&self, verb: &str, name: &str) -> String {
         format!("{}/{}/{verb}/{name}", self.relay, self.room)
-    }
-
-    /// Bind the relay handshake to this device's authenticated Hub connection.
-    pub fn authorize(&mut self, private: &str) {
-        self.key = access_key(private);
     }
 
     /// The caller keeps its own credential when dialing an assigned exit.
@@ -137,10 +129,29 @@ pub fn address(input: &str) -> anyhow::Result<String> {
         None => ("wss", input),
     };
     anyhow::ensure!(
-        !rest.is_empty() && rest.len() <= 200 && !rest.contains(char::is_whitespace),
-        "the relay address is empty or too long"
+        !rest.is_empty()
+            && rest.len() <= 320
+            && !rest.contains(char::is_whitespace)
+            && !rest.contains(['/', '?', '#', '@', '\\', '%']),
+        "enter only the Worker domain"
     );
-    Ok(format!("{scheme}://{rest}"))
+    let url = reqwest::Url::parse(&format!("{scheme}://{rest}"))?;
+    let host = url.host_str().unwrap_or_default();
+    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    anyhow::ensure!(
+        local
+            || (scheme == "wss"
+                && host.len() <= 253
+                && host.contains('.')
+                && host.split('.').all(|label| (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-'))),
+        "use a valid Worker domain and a secure connection"
+    );
+    Ok(url.origin().ascii_serialization())
 }
 
 /// Where a listener on this machine is reached from this machine.
@@ -176,13 +187,73 @@ pub enum Heard {
 /// One end of a tunnel after the handshake: text frames in both directions,
 /// as on the connection it stands in for.
 pub struct Tunnel {
-    socket: Socket,
-    noise: TransportState,
-    /// The pieces so far of a text frame that is still arriving.
+    reader: Reader,
+    writer: Writer,
+}
+
+// A blocked network write must not prevent the daemon from receiving a
+// stop, an answer or a new request. Noise owns both directions' counters.
+// Hold its lock for one cipher operation only, never across socket I/O.
+pub struct Reader {
+    socket: SplitStream<Socket>,
+    noise: Arc<Mutex<TransportState>>,
     partial: Vec<u8>,
 }
 
+pub struct Writer {
+    socket: SplitSink<Socket, Message>,
+    noise: Arc<Mutex<TransportState>>,
+}
+
 impl Tunnel {
+    fn new(socket: Socket, state: TransportState) -> Self {
+        let (sink, stream) = socket.split();
+        let noise = Arc::new(Mutex::new(state));
+        Self {
+            reader: Reader {
+                socket: stream,
+                noise: noise.clone(),
+                partial: Vec::new(),
+            },
+            writer: Writer {
+                socket: sink,
+                noise,
+            },
+        }
+    }
+
+    pub async fn send(&mut self, text: &str) -> anyhow::Result<()> {
+        self.writer.send(text).await
+    }
+
+    pub async fn ping(&mut self) -> anyhow::Result<()> {
+        self.writer.ping().await
+    }
+
+    pub async fn pong(&mut self) -> anyhow::Result<()> {
+        self.writer.pong().await
+    }
+
+    pub async fn recv(&mut self) -> anyhow::Result<Option<Heard>> {
+        self.reader.recv(FRAME_MAX).await
+    }
+
+    /// Keep receiving cancellations and flow control while a write waits.
+    /// Dropping an unfinished write requires dropping both halves.
+    pub fn split(self) -> (Reader, Writer) {
+        (self.reader, self.writer)
+    }
+}
+
+impl Writer {
+    pub async fn ping(&mut self) -> anyhow::Result<()> {
+        self.seal(PING, &[]).await
+    }
+
+    pub async fn pong(&mut self) -> anyhow::Result<()> {
+        self.seal(PONG, &[]).await
+    }
+
     pub async fn send(&mut self, text: &str) -> anyhow::Result<()> {
         let bytes = text.as_bytes();
         let mut pieces = bytes.chunks(PIECE).peekable();
@@ -196,37 +267,52 @@ impl Tunnel {
         Ok(())
     }
 
-    /// Asks the other end for a sign of life; it answers with `Heard::Pong`.
-    pub async fn ping(&mut self) -> anyhow::Result<()> {
-        self.seal(PING, &[]).await
+    async fn seal(&mut self, flag: u8, piece: &[u8]) -> anyhow::Result<()> {
+        let mut plain = Vec::with_capacity(piece.len() + 1);
+        plain.push(flag);
+        plain.extend_from_slice(piece);
+        let mut sealed = vec![0; plain.len() + 16];
+        let length = self
+            .noise
+            .lock()
+            .unwrap()
+            .write_message(&plain, &mut sealed)?;
+        self.socket
+            .send(Message::text(BASE64.encode(&sealed[..length])))
+            .await?;
+        Ok(())
     }
+}
 
-    /// Answers a ping.
-    pub async fn pong(&mut self) -> anyhow::Result<()> {
-        self.seal(PONG, &[]).await
-    }
-
+impl Reader {
     /// The next thing the other end says, or `None` when the tunnel closed.
     /// Safe to drop while it waits: nothing that arrived is lost.
-    pub async fn recv(&mut self) -> anyhow::Result<Option<Heard>> {
+    pub async fn recv(&mut self, limit: usize) -> anyhow::Result<Option<Heard>> {
         loop {
             let Some(frame) = self.socket.next().await else {
                 return Ok(None);
             };
             let sealed = match frame? {
                 Message::Text(text) => BASE64.decode(text.as_bytes())?,
+                Message::Close(Some(close)) if !transport_close(close.code) => {
+                    anyhow::bail!("the relay refused the connection")
+                }
                 Message::Close(_) => return Ok(None),
                 _ => continue,
             };
             let mut plain = vec![0; sealed.len()];
-            let length = self.noise.read_message(&sealed, &mut plain)?;
+            let length = self
+                .noise
+                .lock()
+                .unwrap()
+                .read_message(&sealed, &mut plain)?;
             let Some((flag, piece)) = plain[..length].split_first() else {
                 continue;
             };
             match *flag {
                 LAST | MORE => {
                     anyhow::ensure!(
-                        self.partial.len() + piece.len() <= FRAME_MAX,
+                        self.partial.len() + piece.len() <= limit.min(FRAME_MAX),
                         "a frame through the relay is too long"
                     );
                     self.partial.extend_from_slice(piece);
@@ -241,23 +327,17 @@ impl Tunnel {
             }
         }
     }
-
-    async fn seal(&mut self, flag: u8, piece: &[u8]) -> anyhow::Result<()> {
-        let mut plain = Vec::with_capacity(piece.len() + 1);
-        plain.push(flag);
-        plain.extend_from_slice(piece);
-        let mut sealed = vec![0; plain.len() + 16];
-        let length = self.noise.write_message(&plain, &mut sealed)?;
-        self.socket
-            .send(Message::text(BASE64.encode(&sealed[..length])))
-            .await?;
-        Ok(())
-    }
 }
 
 /// A TLS control connection to a personal Worker. This never carries
 /// session items. Only the local development endpoint can use plain WS.
-pub struct Control(Socket);
+pub struct Control {
+    pub tx: ControlWriter,
+    pub rx: ControlReader,
+}
+
+pub struct ControlWriter(SplitSink<Socket, Message>);
+pub struct ControlReader(SplitStream<Socket>);
 
 impl Control {
     pub async fn dial(worker: &str) -> anyhow::Result<Self> {
@@ -273,16 +353,28 @@ impl Control {
                 && uri.query().is_none(),
             "expected a secure Worker domain"
         );
-        Ok(Self(
-            open(&format!("{worker}/weft/v1"), None, 8 << 20).await?,
-        ))
+        let socket = open(&format!("{worker}/weft/v1"), None, 8 << 20).await?;
+        let (tx, rx) = socket.split();
+        Ok(Self {
+            tx: ControlWriter(tx),
+            rx: ControlReader(rx),
+        })
     }
+}
 
+impl ControlWriter {
     pub async fn send(&mut self, text: &str) -> anyhow::Result<()> {
-        self.0.send(Message::text(text.to_owned())).await?;
+        tokio::time::timeout(
+            Duration::from_secs(8),
+            self.0.send(Message::text(text.to_owned())),
+        )
+        .await
+        .context("Hub write timed out")??;
         Ok(())
     }
+}
 
+impl ControlReader {
     pub async fn receive(&mut self) -> anyhow::Result<Option<String>> {
         match self.0.next().await.context("Worker connection closed")?? {
             Message::Text(data) => Ok(Some(data.to_string())),
@@ -292,15 +384,86 @@ impl Control {
     }
 }
 
+// Keep policy and protocol refusals distinct from a dropped peer, even
+// after Noise has opened and the caller is waiting for a greeting.
+fn transport_close(code: CloseCode) -> bool {
+    matches!(
+        code,
+        CloseCode::Normal
+            | CloseCode::Away
+            | CloseCode::Error
+            | CloseCode::Restart
+            | CloseCode::Again
+    )
+}
+
+/// Only interrupted transport and temporary relay failures warrant another
+/// attempt. An explicit refusal or failed authentication ends the call.
+pub fn interrupted(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind;
+    use tokio_tungstenite::tungstenite::error::ProtocolError;
+
+    let temporary = |io: &std::io::Error| {
+        !matches!(
+            io.kind(),
+            ErrorKind::InvalidData
+                | ErrorKind::InvalidInput
+                | ErrorKind::PermissionDenied
+                | ErrorKind::Unsupported
+        )
+    };
+    match error.downcast_ref::<Error>() {
+        Some(Error::Http(response)) => {
+            let status = response.status();
+            status.is_server_error() || matches!(status.as_u16(), 404 | 408 | 429)
+        }
+        Some(Error::Io(io)) => temporary(io),
+        Some(
+            Error::ConnectionClosed
+            | Error::Protocol(
+                ProtocolError::ResetWithoutClosingHandshake | ProtocolError::HandshakeIncomplete,
+            ),
+        ) => true,
+        _ => {
+            error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(temporary)
+                || error.is::<tokio::time::error::Elapsed>()
+        }
+    }
+}
+
 /// Opens a tunnel to `node`. Fails when the node is not listening, does not
 /// answer in time, or holds another secret.
 pub async fn dial(meeting: &Meeting, node: &str, psk: &Psk) -> anyhow::Result<Tunnel> {
-    let mut socket = connect(&meeting.url("connect", node), Some(&meeting.key)).await?;
+    open_tunnel(meeting, "connect", node, psk).await
+}
+
+/// Thread traffic has its own Hub route and directional Noise key.
+pub async fn thread(meeting: &Meeting, node: &str, psk: &Psk) -> anyhow::Result<Tunnel> {
+    open_tunnel(meeting, "thread", node, psk).await
+}
+
+async fn open_tunnel(
+    meeting: &Meeting,
+    verb: &str,
+    node: &str,
+    psk: &Psk,
+) -> anyhow::Result<Tunnel> {
+    let mut socket = connect(&meeting.url(verb, node), Some(&meeting.key)).await?;
     tokio::time::timeout(HANDSHAKE_LIMIT, async {
         // The relay says `ready` once the node has taken the tunnel.
         match socket.next().await {
             Some(Ok(Message::Text(text))) if text.as_str() == "ready" => {}
-            _ => anyhow::bail!("the relay closed the tunnel"),
+            Some(Err(err)) => return Err(err.into()),
+            Some(Ok(Message::Close(Some(close)))) if !transport_close(close.code) => {
+                anyhow::bail!("the relay refused the connection")
+            }
+            None | Some(Ok(Message::Close(_))) => {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof))
+                    .context("the relay closed the tunnel")
+            }
+            _ => anyhow::bail!("invalid relay greeting"),
         }
         let mut noise = Builder::new(PATTERN.parse()?)
             .psk(0, psk)?
@@ -313,14 +476,19 @@ pub async fn dial(meeting: &Meeting, node: &str, psk: &Psk) -> anyhow::Result<Tu
             .await?;
         let answer = match socket.next().await {
             Some(Ok(Message::Text(text))) => BASE64.decode(text.as_bytes())?,
+            Some(Err(err)) => return Err(err.into()),
+            // During Noise a clean close without a reply signals an
+            // invalid secret. Only a transient failure can be retried.
+            Some(Ok(Message::Close(Some(close))))
+                if close.code != CloseCode::Normal && transport_close(close.code) =>
+            {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into())
+            }
+            None => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()),
             _ => anyhow::bail!("the other end holds another secret"),
         };
         noise.read_message(&answer, &mut buffer)?;
-        Ok(Tunnel {
-            socket,
-            noise: noise.into_transport_mode()?,
-            partial: Vec::new(),
-        })
+        Ok(Tunnel::new(socket, noise.into_transport_mode()?))
     })
     .await
     .context("the other end did not answer through the relay")?
@@ -488,34 +656,42 @@ async fn serve(
         .await
         .with_context(|| format!("cannot reach {local}"))?;
     let (mut inner_sink, mut inner_stream) = inner.split();
-    let mut tunnel = Tunnel {
-        socket,
-        noise,
-        partial: Vec::new(),
-    };
-    loop {
-        tokio::select! {
-            heard = tunnel.recv() => match heard? {
+    let Tunnel {
+        mut reader,
+        mut writer,
+    } = Tunnel::new(socket, noise);
+    let pong = tokio::sync::Notify::new();
+    let incoming = async {
+        loop {
+            match reader.recv(FRAME_MAX).await? {
                 Some(Heard::Text(text)) => inner_sink.send(Message::text(text)).await?,
-                // The listener hears the ping too, as it would from a caller
-                // that had connected to it.
                 Some(Heard::Ping) => {
+                    pong.notify_one();
                     inner_sink.send(Message::Ping(Default::default())).await?;
-                    tunnel.pong().await?;
                 }
                 Some(Heard::Pong) => {}
-                None => break,
-            },
-            frame = inner_stream.next() => match frame {
-                Some(Ok(Message::Text(text))) => tunnel.send(text.as_str()).await?,
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                Some(Ok(_)) => {}
-            },
+                None => return Ok(()),
+            }
         }
+    };
+    let outgoing = async {
+        loop {
+            tokio::select! {
+                biased;
+                _ = pong.notified() => writer.seal(PONG, &[]).await?,
+                frame = inner_stream.next() => match frame {
+                    Some(Ok(Message::Text(text))) => writer.send(text.as_str()).await?,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Ok(()),
+                    Some(Ok(_)) => {}
+                },
+            }
+        }
+    };
+    // Cancel only on connection termination, never between Noise pieces.
+    tokio::select! {
+        result = incoming => result,
+        result = outgoing => result,
     }
-    let _ = tunnel.socket.close(None).await;
-    let _ = inner_sink.close().await;
-    Ok(())
 }
 
 /// The listening end of the handshake. The caller is let in when its first
@@ -591,7 +767,7 @@ async fn open(url: &str, key: Option<&str>, max: usize) -> anyhow::Result<Socket
             // The relay's word for a node that is not there, or a tunnel
             // that is gone.
             Err(Error::Http(response)) if response.status() == StatusCode::NOT_FOUND => {
-                anyhow::bail!("the other end is not listening in the relay")
+                Err(Error::Http(response)).context("the other end is not listening in the relay")
             }
             Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN => {
                 anyhow::bail!(
@@ -603,6 +779,6 @@ async fn open(url: &str, key: Option<&str>, max: usize) -> anyhow::Result<Socket
     };
     match tokio::time::timeout(CONNECT_LIMIT, opening).await {
         Ok(result) => result,
-        Err(_) => anyhow::bail!("the relay did not answer"),
+        Err(err) => Err(err).context("the relay did not answer"),
     }
 }

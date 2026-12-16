@@ -1,15 +1,17 @@
 import { ed25519, x25519 } from "@noble/curves/ed25519.js";
-import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 
+import { PROTOCOL_VERSION } from "../proto";
 import type { CloudRequest, CloudReply, Endpoint, HubHandshake } from "../proto";
-import { open, seal } from "./credentials";
+import { open, prepareDevice, seal } from "./credentials";
 import { hex, utf8 } from "./bytes";
 import { openSocket, type Socket, type SocketEvents } from "./socket";
 
 const hash = (value: string) => sha256(utf8.encode(value));
 export const relayKey = (privateKey: string) => hex(hash("weft relay access\n" + privateKey));
+export const referenceScope = (owner: string, prompt: string, marker: string) =>
+  hex(hash(`weft reference v1\n${owner}\n${prompt}\n${marker}`));
 
 /** Only the first frame on this socket is signed. It includes the exact
  * operation and token. A new connection always needs a new nonce. */
@@ -35,8 +37,6 @@ export function openControl(relay: string, privateKey: string, events: SocketEve
         let frame: HubHandshake;
         try { frame = JSON.parse(text); } catch { return fail(); }
         if (!socket || frame.type !== "nonce" || !/^[0-9a-f]{64}$/.test(frame.nonce)) return fail();
-        if (frame.upgrade_key !== undefined && !/^[0-9a-f]{64}$/.test(frame.upgrade_key)) return fail();
-        const upgrade = frame.upgrade_key;
         clearTimeout(timer);
         const ws = socket;
         let nonce = frame.nonce;
@@ -50,12 +50,6 @@ export function openControl(relay: string, privateKey: string, events: SocketEve
             const signing_key = hex(ed25519.getPublicKey(seed));
             const signature = hex(ed25519.sign(input, seed));
             const signed: HubHandshake = { type: "signed", body, signing_key, signature };
-            if (upgrade) {
-              const shared = x25519.getSharedSecret(hexToBytes(privateKey), hexToBytes(upgrade));
-              const relay_hash = hex(hash(relayKey(privateKey)));
-              const data = ["weft hub upgrade v1", nonce, signing_key, signature, relay_hash].join("\n");
-              signed.binding = { relay_hash, mac: hex(hmac(sha256, shared, utf8.encode(data))) };
-            }
             nonce = "";
             ws.send(JSON.stringify(signed));
           },
@@ -69,8 +63,10 @@ export function openControl(relay: string, privateKey: string, events: SocketEve
   });
 }
 
+type Action<T> = T extends CloudRequest ? Omit<T, "protocol"> : never;
+
 /** One short control exchange. Never send a device credential to a machine. */
-export async function control(relay: string, privateKey: string, message: CloudRequest): Promise<CloudReply> {
+export async function control(relay: string, privateKey: string, message: Action<CloudRequest>): Promise<CloudReply> {
   return new Promise((resolve, reject) => {
     let socket: Socket | undefined;
     let done = false;
@@ -88,12 +84,13 @@ export async function control(relay: string, privateKey: string, message: CloudR
         try {
           const reply: CloudReply = JSON.parse(text);
           switch (reply.type) {
+            case "domain_proof": if (/^[0-9a-f]{64}$/.test(reply.proof)) return end(reply); break;
             case "challenge": if (/^[0-9a-f]{64}$/.test(reply.challenge)) return end(reply); break;
             case "enrolled":
               if (/^[0-9a-f]{32}$/.test(reply.id) && /^[0-9a-f]{64}$/.test(reply.token)) return end(reply);
               break;
             case "invitation": if (/^W2-[a-f0-9]{32}-[0-9a-f]{32}$/.test(reply.code)) return end(reply); break;
-            case "registered": if (/^[0-9a-f]{32}$/.test(reply.id)) return end(reply); break;
+            case "left": if (message.type === "leave") return end(reply); break;
             case "devices": if (Array.isArray(reply.devices)) return end(reply); break;
             case "rejected": if (typeof reply.reason === "string") return end(reply); break;
           }
@@ -104,9 +101,20 @@ export async function control(relay: string, privateKey: string, message: CloudR
     }).then((opened) => {
       if (done) return opened.close();
       socket = opened;
-      socket.send(JSON.stringify(message));
+      socket.send(JSON.stringify({ ...message, protocol: PROTOCOL_VERSION } satisfies CloudRequest));
     }).catch(() => end());
   });
+}
+
+export async function verifyDomain(relay: string, privateKey: string, token: string) {
+  if (!relay.startsWith("wss://")) return false;
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
+  const reply = await control(relay, privateKey, { type: "verify_domain", nonce });
+  if (reply.type !== "domain_proof") return false;
+  const secret = utf8.encode(hex(hash(token)) + "\n" + hex(hash(relayKey(privateKey))));
+  const mac = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const input = utf8.encode(`weft worker domain v1\n${relay}\n${nonce}`);
+  return crypto.subtle.verify("HMAC", mac, new Uint8Array(hexToBytes(reply.proof)), input);
 }
 
 export function checkDigits(challenge: string): string {
@@ -137,7 +145,7 @@ export function clearEnrollment(context: string) {
 export async function enroll(domain: string, ticket: NonNullable<ReturnType<typeof invitation>>) {
   const { code, prefix, first } = ticket;
   const relay = domain + "/" + prefix;
-  const context = hex(hash("weft enrollment v1\n" + domain + "\n" + code));
+  const context = hex(hash("weft enrollment " + PROTOCOL_VERSION + "\n" + domain + "\n" + code));
   // Keep independent attempts separate. A stale encrypted attempt can no
   // longer be redeemed once both invitation and retry windows have elapsed.
   for (const key of Object.keys(localStorage)) {
@@ -159,6 +167,7 @@ export async function enroll(domain: string, ticket: NonNullable<ReturnType<type
   };
   const { privateKey, verifier, name } = attempt;
   if (!attempt.challenge) {
+    await prepareDevice();
     await save(attempt);
     const reply = await control(relay, privateKey, {
       proof: hex(hash(verifier)), relay_hash: hex(hash(relayKey(privateKey))),
@@ -166,6 +175,7 @@ export async function enroll(domain: string, ticket: NonNullable<ReturnType<type
     });
     if (reply.type === "rejected") return reply;
     if (reply.type !== "challenge") return;
+    if (reply.protocol !== PROTOCOL_VERSION) return { type: "rejected" as const, reason: "check protocol" };
     attempt.challenge = reply.challenge;
     await save(attempt);
   }
