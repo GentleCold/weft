@@ -263,7 +263,7 @@ async fn ripgrep(
     let paths = async {
         let mut files = Vec::new();
         if !symbols {
-            let output = workspace::git_output(command().arg("--files"), SEARCH_LIMIT, None)
+            let output = workspace::git_output(command().arg("--files"), SEARCH_LIMIT, None, None)
                 .await
                 .ok()?;
             if !output.status.success() && output.status.code() != Some(1) {

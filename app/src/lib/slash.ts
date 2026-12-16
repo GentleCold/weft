@@ -1,0 +1,114 @@
+// Resolve shortcuts from a fixed vocabulary. The daemon can suggest a
+// spelling and description, never a client action or a shell command.
+import { EFFORTS, type Choice, type Cli, type Extension } from "../proto";
+import { t } from "../strings";
+import type { IconName } from "./icons";
+
+const local = {
+  new: "plus", resume: "history", fork: "fork", rename: "edit", model: "shuttle", effort: "bolt",
+  diff: "delta", files: "clip", tree: "folder", context: "context", skills: "extension", mcp: "network",
+  plugins: "extension", note: "note", wake: "wake", usage: "usage", settings: "sliders", terminal: "terminal",
+  search: "search", login: "lock", help: "question", memory: "context", clear: "plus",
+} satisfies Record<keyof typeof t.command.local, IconName>;
+type Local = keyof typeof local;
+
+const c = t.command;
+const core = { goal: c.goal, compact: c.compact, plan: c.plan };
+const native = {
+  codex: { ...core, goal: c.codexGoal, review: c.review, ps: c.ps,
+    status: c.codexStatus, hooks: c.hooks, permissions: c.permissions },
+  claude: { ...core, review: c.nativeReview, usage: c.usage, context: c.context,
+    model: c.nativeModel, effort: c.nativeEffort, mcp: c.nativeMcp },
+  agy: { ...core, usage: c.usage, schedule: c.nativeSchedule },
+} as const;
+const aliases = new Map<string, Local>([
+  ["reset", "clear"], ["name", "rename"], ["status", "settings"], ["git", "diff"], ["plugin", "plugins"],
+]);
+
+const owns = (cli: Cli, name: string) => Object.hasOwn(native[cli], name);
+
+export function isNative(cli: Cli, name: string, announced?: Choice[]) {
+  return owns(cli, name.slice(1)) || !!announced?.some((choice) => choice.label === name);
+}
+
+/** An empty question opens the side panel. Menu completion appends a space. */
+export function sideQuestion(text: string): string | undefined {
+  const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (match) return match[1] ?? "";
+}
+
+export function shortcut(cli: Cli, text: string) {
+  if (!text.startsWith("/")) return;
+  const token = /^\/([a-z-]+)(?=\s|$)/.exec(text)?.[1];
+  if (!token || owns(cli, token)) return;
+  const name = aliases.get(token) ?? (Object.hasOwn(local, token) ? token as Local : undefined);
+  if (name) return { name, args: text.slice(token.length + 1).trim() };
+}
+
+interface Suggestion {
+  value: string;
+  label: string;
+  note: string;
+  icon: IconName;
+}
+
+function row(value: string, note: string, icon: IconName): Suggestion {
+  return { value, label: value, note, icon };
+}
+
+export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions: Extension[]) {
+  const items = new Map<string, Suggestion>();
+  const add = (choice: Suggestion) => {
+    if (!items.has(choice.value)) items.set(choice.value, choice);
+  };
+  add(row("/btw", c.btw, "side"));
+  for (const [name, note] of Object.entries(native[cli])) add(row("/" + name, note, "shuttle"));
+  for (const name of Object.keys(local) as Local[]) {
+    if (name === "effort" && !EFFORTS[cli].length || owns(cli, name)) continue;
+    add(row("/" + name, c.local[name], local[name]));
+  }
+  const command = (label: string, note: string, icon: IconName) => {
+    // A remote command cannot silently replace a local action. The
+    // explicit spelling survives history recall, copying and offline sends.
+    if (shortcut(cli, label) || label === "/btw" || label.startsWith("/cli:")) {
+      if (cli === "codex") return;
+      if (["/new", "/reset", "/clear"].includes(label) && cli === "claude" && icon === "shuttle") return;
+      add(row("/cli:" + label.slice(1), t.cli[cli] + " · " + (note || label), icon));
+    } else add(row(label, note, icon));
+  };
+  for (const item of announced ?? []) command(item.label, item.description, "shuttle");
+  for (const item of extensions) {
+    if (!item.enabled || item.disabled_by_cli || item.kind !== "skill" && item.kind !== "command" ||
+        !/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
+    const call = (cli === "codex" ? "$" : "/") + item.name;
+    command(call, item.description, "extension");
+  }
+  return [...items.values()];
+}
+
+/** Only complete fixed choices. Free-form tasks stay in the editor. */
+export function completion(cli: Cli, text: string): string | null {
+  if (text[0] !== "/") return null;
+  if (/^\/[^\s/]*$/.test(text)) return text.toLowerCase();
+  if (cli === "codex" && /^\/(?:goal|review|effort) [a-z]*$/.test(text)) return text;
+  return null;
+}
+
+export function suggestions(menu: Suggestion[], typed: string): Suggestion[] {
+  const [name, part] = typed.split(" ");
+  if (part !== undefined) {
+    const choices = name === "/goal" ? Object.entries(c.goalAction) :
+      name === "/review" ? [["base", c.reviewBase], ["commit", c.reviewCommit]] :
+      EFFORTS.codex.map((level) => [level, t.chat.effort]);
+    return choices.filter(([key]) => key.startsWith(part)).map(([key, note]) => row(name + " " + key, note, "shuttle"));
+  }
+  const starts: Suggestion[] = [];
+  const other: Suggestion[] = [];
+  const query = name.slice(1);
+  for (const item of menu) {
+    const call = item.value.slice(1).toLowerCase();
+    if (call.startsWith(query)) starts.push(item);
+    else if (call.includes(query) || item.note.toLowerCase().includes(query)) other.push(item);
+  }
+  return starts.concat(other);
+}

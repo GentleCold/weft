@@ -2,6 +2,7 @@
 
 .pair {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   min-height: 100%;
   padding: 16px;
@@ -15,7 +16,16 @@
   padding: 26px;
   border: var(--line);
   background: var(--paper);
-  box-shadow: 6px 6px 0 var(--ink);
+  border-radius: var(--card);
+  box-shadow: var(--raised);
+}
+.pair-card .settings-versions {
+  justify-content: center;
+  padding-top: 8px;
+  border-top: 1px solid var(--soft);
+  color: var(--muted);
+  font-size: 13px;
+  gap: 4px 16px;
 }
 .pair-brand {
   display: flex;
@@ -32,6 +42,23 @@
 }
 .pair-slogan {
   font-weight: 700;
+}
+.saved-connections {
+  min-width: 0;
+  padding-block: 8px;
+  border-top: 1px solid var(--ink);
+}
+.saved-connections summary {
+  cursor: var(--cursor-link, pointer);
+  font-weight: 700;
+}
+.saved-connections .btn {
+  display: block;
+  max-width: 100%;
+  margin: 10px 2px 2px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
 }
 .pair-worker { font-size: 16px; }
 .pair-code {
@@ -62,7 +89,8 @@
 }
 .scanner-frame {
   position: relative;
-  width: min(68vw, 46vh);
+  width: min(calc(100vw - 28px), 66dvh);
+  margin-top: -9dvh;
   aspect-ratio: 1;
   border: 3px solid var(--paper);
   box-shadow: 0 0 0 100vmax color-mix(in oklch, var(--ink) 55%, transparent);
@@ -71,14 +99,26 @@
   position: absolute;
   left: 16px;
   right: 16px;
-  bottom: calc(28px + env(safe-area-inset-bottom));
+  bottom: calc(12px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 8px;
   color: var(--paper);
   font-weight: 700;
   text-align: center;
+}
+.scanner-zoom {
+  min-width: 54px;
+  height: 40px;
+  font: 700 14px var(--mono);
+  color: var(--ink);
+  background: var(--yellow);
+  border: var(--line);
+}
+@media (max-height: 680px) {
+  .scanner-foot { flex-direction: row; justify-content: center; font-size: 12px; }
+  .scanner-frame { width: min(calc(100vw - 28px), 72dvh); }
 }
 /* The code that lets one more device in, to scan or to type. */
 .invite {
@@ -133,6 +173,7 @@
   gap: 12px;
   overflow-wrap: anywhere;
 }
+.trust-first small { display: block; margin-top: 4px; color: var(--muted); }
 .trust-card header { display: flex; align-items: center; gap: 10px; }
 .trust-card .weave { width: 24px; height: 24px; }
 .trust-card p { line-height: 1.55; }

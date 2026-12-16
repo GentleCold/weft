@@ -1,7 +1,9 @@
-import { createSignal } from "solid-js";
+import { createSignal, getObserver, onCleanup } from "solid-js";
 
-import { fromBase64 } from "../lib/bytes";
-import { query, reachable } from "./sessions";
+import { fileKey, sessionAsset } from "./hub";
+import type { FileReply } from "../lib/fileWorker";
+import { fromBase64, hex } from "../lib/bytes";
+import { DaemonError, query, reachable } from "./sessions";
 
 export interface LoadedFile {
   /** The absolute path on the machine. */
@@ -19,90 +21,197 @@ export type FileState =
   | { status: "ready"; file: LoadedFile }
   | { status: "failed"; reason: string; offline?: boolean };
 
-// A plain map and one signal that counts its changes. Files are few, and a
-// file's state is replaced whole, which is not what a store is for.
-const files = new Map<string, FileState>();
-const [changes, setChanges] = createSignal(0);
-const LOADING: FileState = { status: "loading" };
-const MAX_BYTES = 64 * 1024 * 1024;
-const viewed = new Set<string>();
+// Each mounted consumer holds a lease. Readers that share a URL also
+// share the transfer, but unrelated file changes do not rerender them.
+interface Entry {
+  state: FileState;
+  readers: number;
+  sessions: Map<string, string>;
+  digest?: string;
+  stale?: boolean;
+  request?: { session: string; controller: AbortController };
+  track: () => number;
+  changed: () => void;
+}
+const files = new Map<string, Entry>();
+const MAX_BYTES = 160 << 20;
+type Header = { path: string; mime: string; digest: string };
 let trimTimer: number | undefined;
+
+function entry(key: string, id: string, path: string): Entry {
+  let value = files.get(key);
+  if (!value) {
+    const [track, change] = createSignal(0);
+    value = { state: { status: "loading" }, sessions: new Map([[id, path]]), readers: 0, track,
+      changed: () => change((n) => n + 1) };
+  } else {
+    files.delete(key);
+    if (!value.sessions.has(id)) {
+      value.sessions.set(id, path);
+      void sessionAsset(id, "file", path)?.retain();
+      if (!value.request) value.stale = true;
+    }
+  }
+  files.set(key, value);
+  return value;
+}
+
+function release(file: Entry) {
+  file.request?.controller.abort();
+  file.request = undefined;
+  if (file.state.status === "ready" && file.state.file.url) URL.revokeObjectURL(file.state.file.url);
+}
 
 function trim(): void {
   trimTimer = undefined;
   let bytes = 0;
-  for (const state of files.values()) if (state.status === "ready") bytes += state.file.blob?.size ?? 0;
-  for (const [key, state] of files) {
-    if (bytes <= MAX_BYTES && files.size <= 256) break;
-    if (state.status === "loading" || viewed.has(key)) continue;
-    if (state.status === "ready") {
-      bytes -= state.file.blob?.size ?? 0;
-      if (state.file.url) URL.revokeObjectURL(state.file.url);
-    }
+  for (const { state } of files.values()) if (state.status === "ready") bytes += state.file.blob?.size ?? 0;
+  for (const [key, file] of files) {
+    if (bytes <= MAX_BYTES && files.size <= 512) break;
+    if (file.readers) continue;
+    if (file.state.status === "ready") bytes -= file.state.file.blob?.size ?? 0;
+    release(file);
     files.delete(key);
   }
 }
 
-/** The file at `path` on the machine of session `sessionId`. The first call
- *  starts the fetch; whatever reads this follows its progress. */
-export function fileOf(sessionId: string, path: string): FileState {
-  changes();
-  const key = `${sessionId}\n${path}`;
-  const known = files.get(key);
-  const again = known?.status === "failed" && known.offline && reachable(sessionId);
-  if (known && !again) {
-    viewed.add(key);
-    files.delete(key);
-    files.set(key, known);
-    return known;
-  }
-  // Reading must not write: the fetch starts after the caller is done.
-  queueMicrotask(() => {
-    if (files.get(key) === known) load(sessionId, path, key);
-  });
-  return LOADING;
+function put(file: Entry, state: FileState): void {
+  release(file);
+  file.state = state;
+  trimTimer ??= window.setTimeout(trim, 1000);
+  file.changed();
 }
 
-/** Fetches the file again, for one that may have changed. */
+/** A hidden tab keeps its loaded file and scroll position. Only visible
+ * readers start or continue a transfer. */
+export function fileOf(sessionId: string, path: string, active = true): FileState {
+  const key = fileKey(sessionId, path);
+  const file = entry(key, sessionId, path);
+  file.track();
+  const state = file.state;
+  // A cached URL survives a link loss. Keep a visibility dependency
+  // after a placeholder becomes an image, and validate by digest on return.
+  if (state.status === "ready" && !reachable(sessionId)) file.stale = true;
+  if (getObserver() && (active || state.status === "ready")) {
+    file.readers++;
+    onCleanup(() => {
+      if (--file.readers) return;
+      // Let a rerender or a thumbnail opening in the viewer take over.
+      queueMicrotask(() => {
+        if (file.readers || files.get(key) !== file) return;
+        if (file.request) {
+          file.request.controller.abort();
+          file.request = undefined;
+          if (file.state.status === "ready") file.stale = true;
+        }
+        trimTimer ??= window.setTimeout(trim, 1000);
+      });
+    });
+  }
+  if (active && !file.request && (state.status === "loading" ||
+      (file.stale || (state.status === "failed" && state.offline)) && reachable(sessionId))) {
+    queueMicrotask(() => {
+      if (file.readers && !file.request && file.state === state && files.get(key) === file &&
+          file.sessions.has(sessionId) && fileKey(sessionId, path) === key) void load(sessionId, path, file);
+    });
+  }
+  return state;
+}
+
 export function reloadFile(sessionId: string, path: string): void {
-  load(sessionId, path, `${sessionId}\n${path}`);
+  void load(sessionId, path, entry(fileKey(sessionId, path), sessionId, path));
 }
 
-/** Holds a file this device handed to the machine, as if it had been
- *  fetched from there. */
+/** The sender already has this blob. */
 export function keepFile(sessionId: string, path: string, mime: string, blob: Blob): void {
   const file = { path, mime, size: blob.size, blob, url: URL.createObjectURL(blob) };
-  put(`${sessionId}\n${path}`, { status: "ready", file });
+  const held = entry(fileKey(sessionId, path), sessionId, path);
+  put(held, { status: "ready", file });
+  held.digest = undefined;
+  held.stale = false;
+  const cache = sessionAsset<Header>(sessionId, "file", path);
+  if (cache) void blob.arrayBuffer().then(async (bytes) => {
+    const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+    if (held.state.status !== "ready" || held.state.file !== file) return;
+    held.digest = digest;
+    await cache.write({ path, mime, digest }, bytes);
+    retainShared(held, sessionId);
+  }).catch(() => {});
+}
+
+// A second view may have joined while the first was fetching or sealing
+// the bytes. Record its interest without making another copy.
+function retainShared(file: Entry, sessionId: string) {
+  for (const [id, path] of file.sessions) {
+    if (id !== sessionId && files.get(fileKey(id, path)) === file) void sessionAsset(id, "file", path)?.retain();
+  }
 }
 
 export function clearFiles(sessionId?: string): void {
-  for (const [key, state] of files) {
-    if (sessionId && !key.startsWith(`${sessionId}\n`)) continue;
-    if (state.status === "ready" && state.file.url) URL.revokeObjectURL(state.file.url);
+  for (const [key, file] of files) {
+    if (sessionId && !file.sessions.delete(sessionId)) continue;
+    if (sessionId && file.sessions.size) {
+      if (file.request?.session === sessionId) {
+        file.request.controller.abort();
+        file.request = undefined;
+        file.stale = true;
+        file.changed();
+      }
+      continue;
+    }
+    release(file);
     files.delete(key);
   }
 }
 
-function put(key: string, state: FileState): void {
-  const old = files.get(key);
-  if (old?.status === "ready" && old.file.url) URL.revokeObjectURL(old.file.url);
-  files.set(key, state);
-  viewed.clear();
-  trimTimer ??= window.setTimeout(trim, 1000);
-  setChanges((count) => count + 1);
+function loaded(path: string, mime: string, size: number, data?: ArrayBuffer, prepared?: Blob): FileState {
+  const blob = prepared ?? (data ? new Blob([data], { type: mime }) : null);
+  return { status: "ready", file: { path, mime, size, blob, url: blob && URL.createObjectURL(blob) } };
 }
 
-function load(sessionId: string, path: string, key: string): void {
-  const loading: FileState = { status: "loading" };
-  put(key, loading);
-  query(sessionId, { kind: "read_file", path }, "file")
-    .then((reply) => {
-      if (files.get(key) !== loading) return;
-      const blob = reply.data === null ? null : new Blob([fromBase64(reply.data)], { type: reply.mime });
-      const url = blob && URL.createObjectURL(blob);
-      put(key, { status: "ready", file: { path: reply.path, mime: reply.mime, size: reply.size, blob, url } });
-    })
-    .catch((error: Error) => {
-      if (files.get(key) === loading) put(key, { status: "failed", reason: error.message, offline: error.message === "offline" });
-    });
+async function load(sessionId: string, path: string, file: Entry) {
+  file.request?.controller.abort();
+  file.stale = false;
+  const controller = new AbortController();
+  const { signal } = controller;
+  file.request = { session: sessionId, controller };
+  const cache = sessionAsset<Header>(sessionId, "file", path);
+  try {
+    if (file.state.status !== "ready") {
+      const saved = await cache?.read();
+      if (signal.aborted) return;
+      if (saved?.bytes) {
+        const { path, mime, digest } = saved.meta;
+        file.digest = digest;
+        file.state = loaded(path, mime, saved.bytes.byteLength, saved.bytes);
+        file.changed();
+      }
+    }
+    const known = file.state.status === "ready" ? file.digest : undefined;
+    const reply: FileReply = await query(sessionId, { kind: "read_file", path, known }, "file", signal);
+    if (signal.aborted) return;
+    file.stale = false;
+    if (known && reply.digest === known) {
+      file.request = undefined;
+      return;
+    }
+    const bytes = reply.decoded?.bytes ?? (reply.data === null ? undefined : fromBase64(reply.data).buffer);
+    file.digest = reply.digest;
+    put(file, loaded(reply.path, reply.mime, reply.size, bytes, reply.decoded?.blob));
+    if (bytes && reply.digest) {
+      void cache?.write({ path: reply.path, mime: reply.mime, digest: reply.digest }, bytes)
+        .then(() => retainShared(file, sessionId));
+    } else void cache?.drop();
+  } catch (error) {
+    if (signal.aborted) return;
+    const reason = error instanceof Error ? error.message : String(error);
+    const offline = reason === "offline";
+    if (error instanceof DaemonError) void cache?.drop();
+    if (file.state.status === "ready" && (offline || reason === "request timed out")) {
+      file.request = undefined;
+      // Leave the cached view in place. A fresh reader or a reconnect
+      // retries validation. An immediate rerender would loop on timeout.
+      file.stale = true;
+    } else put(file, { status: "failed", reason, offline });
+  }
 }

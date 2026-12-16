@@ -1,18 +1,22 @@
 //! The Weft daemon: runs on every machine that hosts agents. It starts the
 //! agent CLIs, turns what they do into session items, stores them and serves
-//! them to clients. The hub tells it which bots and sessions exist. It finds
+//! them to clients. The hub tells it which presets and sessions exist. It finds
 //! the hub, and clients find it, through the relay.
 
 mod access;
+mod agenda;
 mod agent;
 mod archive;
+mod article;
 mod harness;
 mod harness_config;
 mod hub_link;
 mod language;
 mod navigation;
 mod node;
+mod notebook;
 mod profiles;
+mod reader;
 mod sealed;
 mod search;
 mod server;
@@ -47,12 +51,9 @@ struct Args {
     /// Pair this machine with a personal Worker using a one-time invitation.
     #[arg(long)]
     invite: Option<String>,
-    /// Move an existing cloud identity to the prefixed path on the same host.
-    #[arg(long, conflicts_with_all = ["invite", "relay"])]
-    hub_path: Option<String>,
-    /// Reserve a freshly paired machine for one bot without cross-machine routes.
+    /// Replace this installation's credentials after fresh trusted-device approval.
     #[arg(long, requires = "invite")]
-    dedicated: bool,
+    replace_pairing: bool,
     /// Where the daemon listens on this machine. Nothing connects here
     /// from outside: clients come through the relay, and their tunnels end
     /// at this address.
@@ -61,8 +62,8 @@ struct Args {
     /// Name shown for this machine. Defaults to the host name.
     #[arg(long)]
     name: Option<String>,
-    /// Where sessions and settings live. Defaults to `data` beside the
-    /// program.
+    /// Use this profile on every run. Defaults to data/ beside the
+    /// program or the user's app data for a shared installation.
     #[arg(long, env = "WEFT_DATA_DIR")]
     data_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -71,19 +72,27 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read local context using the calling thread's capability.
+    Workspace {
+        /// Proposal label supplied in the latest turn of a reused CLI.
+        #[arg(long, global = true)]
+        turn: Option<String>,
+        #[command(subcommand)]
+        command: reader::Command,
+    },
+    /// Verify a new custom hostname for the same Hub, keeping this device identity.
+    BindDomain { domain: String },
     /// Install the latest signed daemon and exit.
     Update,
 }
 
-/// What the daemon remembers between runs, in `daemon.json`.
-#[derive(Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
+/// A sealed, device-bound Worker identity.
+#[derive(Serialize, Deserialize)]
 struct Saved {
-    dedicated: bool,
-    private: Option<[u8; 32]>,
+    private: [u8; 32],
     token: String,
     machine_id: String,
-    /// The relay the hub and this machine listen in.
+    /// Worker endpoint including its private path.
     relay: String,
 }
 
@@ -91,6 +100,9 @@ struct Saved {
 async fn main() -> anyhow::Result<()> {
     weft_common::init_logging();
     let args = Args::parse();
+    if let Some(Command::Workspace { command, turn }) = args.command {
+        return reader::client(command, turn).await;
+    }
     if let Some(Command::Update) = args.command {
         return weft_common::release::update().await;
     }
@@ -99,96 +111,86 @@ async fn main() -> anyhow::Result<()> {
         "weftd must listen on a loopback address"
     );
     let data_dir = weft_common::data_dir(args.data_dir)?;
+    // One writer for a device identity and its database. A Windows update
+    // starts the replacement process just before its parent exits.
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(data_dir.join("daemon.lock"))?;
+    if lock.try_lock().is_err() {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        lock.try_lock()
+            .context("stop the running daemon before opening this installation")?;
+    }
 
-    if let Some(prefix) = args.hub_path {
-        let mut saved =
-            sealed::read::<Saved>(&data_dir, "identity.enc")?.context("no saved cloud identity")?;
-        access::resume_device(&mut saved, &prefix).await?;
-        sealed::write(&data_dir, "identity.enc", &saved)?;
-        tracing::info!("existing cloud identity verified");
+    if let Some(Command::BindDomain { domain }) = args.command {
+        anyhow::ensure!(
+            args.relay.is_none() && args.invite.is_none(),
+            "use bind-domain without pairing options"
+        );
+        access::bind_domain(&data_dir, &domain).await?;
+        tracing::info!("Hub domain verified");
         return Ok(());
     }
-    let saved_path = data_dir.join("daemon.json");
-    let saved: Saved = match std::fs::read(&saved_path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .with_context(|| format!("{} is damaged; fix or remove it", saved_path.display()))?,
-        Err(_) => Saved::default(),
-    };
+
     let name = args
         .name
         .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
     if let Some(code) = args.invite {
         anyhow::ensure!(
-            !data_dir.join("identity.enc").try_exists()?,
-            "this machine is already paired"
+            args.replace_pairing || (!data_dir.join("identity.enc").try_exists()? && !data_dir.join("identity.pending").try_exists()?),
+            "already paired; to replace revoked credentials, use a new invitation with --replace-pairing"
         );
         let worker = relay::address(
             args.relay
                 .as_deref()
                 .context("pass the Worker domain with --relay")?,
         )?;
-        if args.dedicated {
-            anyhow::ensure!(
-                !saved_path.try_exists()?
-                    && !data_dir.join("daemon.db").try_exists()?
-                    && !data_dir.join("profiles.enc").try_exists()?,
-                "choose a new data directory for a dedicated machine"
-            );
-        }
-        let mut identity = access::enroll(&worker, &name, code).await?;
-        identity.dedicated = args.dedicated;
-        sealed::write(&data_dir, "identity.enc", &identity)?;
+        sealed::verify(&data_dir)?;
+        let identity = access::enroll(&data_dir, &worker, &name, code).await?;
+        access::install(&data_dir, Some(identity)).await?;
         tracing::info!("machine paired");
         return Ok(());
     }
     anyhow::ensure!(args.relay.is_none(), "only specify --relay when pairing");
-    // Existing installations can still connect to export their space.
-    // A new installation must enroll with the Worker.
-    let saved = sealed::read::<Saved>(&data_dir, "identity.enc")?.unwrap_or(saved);
-    anyhow::ensure!(
-        !saved.machine_id.is_empty() && !saved.relay.is_empty() && !saved.token.is_empty(),
-        "first run: use weftd --relay <Worker domain> --invite <invitation>"
-    );
-
-    anyhow::ensure!(
-        saved.private.is_none() || saved.relay.parse::<axum::http::Uri>()?.path() != "/",
-        "update this cloud installation with --hub-path <prefix> before starting"
-    );
+    access::install(&data_dir, None).await?;
+    let saved = sealed::read::<Saved>(&data_dir, "identity.enc")?
+        .context("first run: use weftd --relay <Worker domain> --invite <invitation>")?;
     let clis: Vec<Cli> = Cli::ALL
         .into_iter()
         .filter(|cli| which::which(cli.binary()).is_ok())
         .collect();
     if clis.is_empty() {
-        tracing::warn!("none of claude, codex, agy is on PATH; bots cannot run on this machine");
+        tracing::warn!("none of claude, codex, agy is on PATH; presets cannot run on this machine");
     }
 
     // Agents are told where an attached file lies, whatever directory they
     // work in.
     let uploads = uploads::Uploads::new(std::path::absolute(data_dir.join("uploads"))?);
-    let store = store::Store::open(&data_dir.join("daemon.db"), uploads.clone())?;
     let (status_tx, status_rx) = mpsc::unbounded_channel();
     let access = access::Access::new(&saved);
-    let room_secret = saved
-        .private
-        .map(|private| relay::hex(&private))
-        .unwrap_or_else(|| saved.token.clone());
-    let mut meeting = Meeting::new(&saved.relay, &room_secret);
-    if saved.private.is_some() {
-        meeting.authorize(&room_secret);
-    }
+    let meeting = Meeting::new(&saved.relay, &relay::hex(&saved.private));
+    let store = store::Store::open(&data_dir.join("daemon.db"), uploads.clone(), &meeting.room)?;
     let door = via::door::Door::new(meeting.clone(), access.clone());
     tokio::spawn(harness::daily(data_dir.clone()));
     let node = node::Node::new(
         store,
         uploads,
         profiles::Profiles::open(&data_dir)?,
+        Arc::new(reader::Reader::install(
+            &std::path::absolute(&data_dir)?,
+            args.listen,
+            meeting.clone(),
+            access.clone(),
+        )?),
         std::path::absolute(data_dir)?,
         door.address(args.listen),
         status_tx,
     );
-    let node = Arc::new(node);
     let identity = hub_link::Identity {
-        dedicated: saved.dedicated,
+        workspace: workspace::general().await?.to_string_lossy().into_owned(),
         access: access.clone(),
         meeting,
         token: saved.token.clone(),

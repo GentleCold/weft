@@ -9,8 +9,9 @@ import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } f
 import { createSignal } from "solid-js";
 
 import { t } from "../strings";
-import { inTauri } from "./device";
-import { fenceLanguage } from "./filetypes";
+import { iconSvg } from "./icons";
+import { webAddress } from "./web";
+import { fenceType, fileSvg } from "./filetypes";
 import { escapeHtml } from "./format";
 import { baseName, localPath } from "./paths";
 
@@ -34,10 +35,7 @@ export type ProseAction =
   | { kind: "link"; href: string }
   /** A closer look at a picture or a diagram. */
   | { kind: "image"; path: string; label: string }
-  | { kind: "drawing"; svg: string };
-
-const [revision, setRevision] = createSignal(0);
-const bump = () => setRevision((count) => count + 1);
+  | { kind: "drawing"; svg: string; source: string; pin: boolean };
 
 // ------------------------------------------------------------ libraries ----
 
@@ -47,17 +45,18 @@ type Mermaid = typeof import("mermaid").default;
 
 /** A library that is fetched on first use. */
 function lazy<T>(fetch: () => Promise<T>): { get(): T | undefined; load(): Promise<T> } {
+  const [ready, setReady] = createSignal(false);
   let loaded: T | undefined;
   let loading: Promise<T> | undefined;
   return {
     get() {
-      if (!loaded && !loading) this.load().catch(() => {});
+      if (!ready() && !loading) this.load().catch(() => {});
       return loaded;
     },
     load() {
       loading ??= fetch().then((library) => {
         loaded = library;
-        bump();
+        setReady(true);
         return library;
       });
       return loading;
@@ -98,20 +97,43 @@ const hljs = lazy<Hljs>(async () => {
   names.forEach((name, at) => library.default.registerLanguage(name, more[at].default));
   return library.default;
 });
+const DIAGRAM_LIMIT = 50_000;
 const mermaid = lazy<Mermaid>(async () => {
   const library = (await import("mermaid")).default;
-  // Mermaid's forest theme as its older versions drew it: flat boxes that
-  // fit their text, dark outlines, and thick edges that bend smoothly. In
-  // the app's typeface.
   library.initialize({
     startOnLoad: false,
+    maxTextSize: DIAGRAM_LIMIT,
+    suppressErrorRendering: true,
     securityLevel: "strict",
-    theme: "forest",
+    // The SVG shares the document with the app. A diagram must never
+    // supply a stylesheet or change the sanitizer and text metrics.
+    secure: [
+      ...library.mermaidAPI.defaultConfig.secure ?? [],
+      "theme", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "fontSize",
+      "dompurifyConfig", "htmlLabels", "look", "layout",
+    ],
+    theme: "base",
     look: "classic",
     layout: "dagre",
-    flowchart: { look: "classic", curve: "basis", minNodeWidth: 0 },
-    themeVariables: { fontFamily: "inherit", fontSize: "14px" },
-    themeCSS: ".flowchart-link { stroke-width: 2px; }",
+    flowchart: { curve: "basis", minNodeWidth: 0, nodeSpacing: 32, rankSpacing: 42, padding: 12 },
+    themeVariables: {
+      fontFamily: "var(--sans)", fontSize: "14px", textColor: "#292c3e",
+      primaryColor: "#f0f1fa", primaryBorderColor: "#707aa3", primaryTextColor: "#292c3e",
+      secondaryColor: "#e4f2ee", secondaryBorderColor: "#59877f", secondaryTextColor: "#254943",
+      tertiaryColor: "#fbf0e6", tertiaryBorderColor: "#bd7954", tertiaryTextColor: "#683f32",
+      lineColor: "#b05a3c", edgeLabelBackground: "#fcfaf6", clusterBkg: "#f9f8f4", clusterBorder: "#ccc9d3",
+      actorBkg: "#eff0f8", actorBorder: "#757d9d", actorLineColor: "#969fba", signalColor: "#93513a",
+      noteBkgColor: "#fbf0e6", noteBorderColor: "#cf8c69", noteTextColor: "#61382a",
+    },
+    // Labels are measured outside the Markdown host. Wrap long identifiers
+    // before Mermaid calculates the size of the foreignObject.
+    themeCSS: `
+      foreignObject { overflow: visible; overflow-wrap: anywhere; word-break: normal; }
+      .flowchart-link { stroke-width: 1.7px; stroke-linecap: round; }
+      .node > rect, .cluster > rect, rect.actor, rect.note { rx: 8px; ry: 8px; }
+      .node > polygon { fill: #fbf0e6; stroke: #bc7958; }
+      .node > circle { fill: #e4f2ee; stroke: #59877f; }
+    `,
   });
   return library;
 });
@@ -196,6 +218,29 @@ marked.use({
   },
 });
 
+/** Walk the same tokens as the renderer. In particular, fenced examples
+ * are inert and brackets, escaped characters and reference definitions
+ * follow Markdown syntax. The caller keeps the result for unchanged rows. */
+export function handovers(text: string) {
+  const links: { path: string; label: string; image: boolean }[] = [];
+  const drawings: { source: string; title: string }[] = [];
+  if (!text.includes("](") && !text.includes("]:") && !/mermaid/i.test(text)) return { links, drawings };
+  let heading = "";
+  try {
+    marked.walkTokens(marked.lexer(text), (token) => {
+      if (token.type === "heading") heading = token.text;
+      if (token.type === "code" && /^mermaid(?:\s|$)/i.test(token.lang?.trim() ?? "") && token.text.trim()) {
+        const title = token.text.match(/^[ \t]*(?:accTitle|title):[ \t]*(.+)$/mi)?.[1] ?? heading;
+        drawings.push({ source: token.text, title: title.trim().slice(0, 120) });
+      }
+      if (token.type !== "link" && token.type !== "image") return;
+      const path = localPath(token.href);
+      if (path) links.push({ path, label: token.text, image: token.type === "image" });
+    });
+  } catch { /* A malformed reply must not break the file panel. */ }
+  return { links, drawings };
+}
+
 // None of these belongs in a chat message. Images come back in after the
 // sanitizer, for files on the agent's machine only.
 const FORBIDDEN = ["img", "picture", "video", "audio", "iframe", "form", "input", "button", "style"];
@@ -215,7 +260,9 @@ interface Block {
 
 function parseBlock(tokens: Token[]): Block {
   const parsed = marked.parser(tokens);
-  const clean = DOMPurify.sanitize(parsed, { FORBID_TAGS: FORBIDDEN, FORBID_ATTR: ["style", "class", "id"] });
+  const clean = DOMPurify.sanitize(parsed, {
+    USE_PROFILES: { html: true }, FORBID_TAGS: FORBIDDEN, FORBID_ATTR: ["style", "class", "id", "background"],
+  });
   return { clean, open: / data-(?:mermaid|lang|math)=| data-file="image"/.test(clean) };
 }
 
@@ -238,11 +285,27 @@ function fill(clean: string, options: RenderOptions): string {
 export function blockRenderer(): (text: string, options: RenderOptions) => string[] {
   let kept = new Map<string, Block>();
   return (text, options) => {
-    revision();
+    // Reuse only sanitized placeholders. Never share file URLs or a
+    // machine's image state across messages, runs or sessions.
+    const cached = options.final && prose.get(text);
+    if (cached) {
+      kept.clear();
+      return cached.map((block) => block.open ? fill(block.clean, options) : block.clean);
+    }
     const tokens = marked.lexer(text);
+    // A complete long reply can have hundreds of plain paragraphs. Parse
+    // them together on first mount. Streamed, interactive and embedded
+    // content keeps independent blocks for updates and selection.
+    if (options.final && !kept.size && tokens.length > 40 && !/[<`$!\\~]/.test(text)) {
+      const block = parseBlock(tokens);
+      if (!block.open) {
+        prose.set(text, [block]);
+        return [block.clean];
+      }
+    }
     const linked = Object.keys(tokens.links).length > 0;
     const seen = new Map<string, Block>();
-    const blocks: string[] = [];
+    const blocks: Block[] = [];
     for (let at = 0; at < tokens.length; at++) {
       const first = tokens[at];
       if (first.type === "space" || first.type === "def") continue;
@@ -254,32 +317,60 @@ export function blockRenderer(): (text: string, options: RenderOptions) => strin
       while (first.type === "text" && tokens[at + 1]?.type === "text") group.push(tokens[++at]);
       const raw = group.length === 1 ? first.raw : group.map((token) => token.raw).join("");
       const block = (!linked && kept.get(raw)) || parseBlock(group);
-      if (!linked) seen.set(raw, block);
-      blocks.push(block.open ? fill(block.clean, options) : block.clean);
+      if (!linked && !options.final) seen.set(raw, block);
+      blocks.push(block);
     }
     kept = seen;
-    return blocks;
+    if (options.final) prose.set(text, blocks);
+    return blocks.map((block) => block.open ? fill(block.clean, options) : block.clean);
   };
 }
 
 // ------------------------------------------------------------- the parts ----
 
-/** Results by source text, so streaming does not redo finished work. */
-function remember<T>(limit: number): { get(key: string): T | undefined; set(key: string, value: T): void } {
-  const kept = new Map<string, T>();
+/** Bound both the number of tiny entries and the size of large renderings. */
+function remember<T>(limit: number, length: (value: T) => number, budget = 4 << 20) {
+  const kept = new Map<string, { value: T; size: number }>();
+  let total = 0;
+  const remove = (key: string) => {
+    const entry = kept.get(key);
+    if (entry && kept.delete(key)) total -= entry.size;
+  };
   return {
-    get: (key) => kept.get(key),
-    set(key, value) {
-      if (kept.size >= limit) kept.clear();
-      kept.set(key, value);
+    get(key: string) {
+      const entry = kept.get(key);
+      if (entry) {
+        kept.delete(key);
+        kept.set(key, entry);
+        return entry.value;
+      }
     },
+    set(key: string, value: T) {
+      const size = 64 + key.length + length(value);
+      remove(key);
+      if (size > budget) return;
+      while (total + size > budget || kept.size >= limit) remove(kept.keys().next().value!);
+      kept.set(key, { value, size });
+      total += size;
+    },
+    clear() { kept.clear(); total = 0; },
   };
 }
 
-const mathHtml = remember<string>(2000);
-const codeHtml = remember<string>(500);
-const diagrams = remember<{ svg: string } | { problem: string } | "drawing">(200);
+const prose = remember<Block[]>(512, (blocks) => blocks.reduce((n, block) => n + block.clean.length + 40, 0));
+const mathHtml = remember<string>(2000, (html) => html.length, 1 << 20);
+const codeHtml = remember<string>(500, (html) => html.length);
+const diagrams = remember<string>(200, (svg) => svg.length, 8 << 20);
 let diagramCount = 0;
+let generation = 0;
+
+export function clearRenderings() {
+  prose.clear();
+  codeHtml.clear();
+  mathHtml.clear();
+  diagrams.clear();
+  generation++;
+}
 
 function math(tex: string, display: boolean): string {
   const library = katex.get();
@@ -298,9 +389,8 @@ function math(tex: string, display: boolean): string {
  *  the highlighter has not arrived yet. `named` is a language's name, or
  *  the extension of a file in it. */
 export function highlightCode(source: string, named: string): string {
-  revision();
   const library = hljs.get();
-  const language = fenceLanguage(named);
+  const language = fenceType(named)?.language || named;
   if (!library || !library.getLanguage(language)) return escapeHtml(source);
   const key = `${language}\n${source}`;
   let html = codeHtml.get(key);
@@ -312,40 +402,81 @@ export function highlightCode(source: string, named: string): string {
 }
 
 function codeBlock(source: string, language: string, note = ""): string {
-  const label = `<span>${escapeHtml(language)}${note && ` · ${note}`}</span>`;
+  const type = fenceType(language);
+  const mark = type ? fileSvg(type) : "";
+  const label = `<span>${mark}${escapeHtml(language)}${note && ` · ${note}`}</span>`;
   const copy = `<button type="button" data-copy="true">${t.item.copy}</button>`;
   const head = `<div class="codeblock-head">${label}${copy}</div>`;
   return `<div class="codeblock">${head}<pre><code>${highlightCode(source, language)}</code></pre></div>`;
 }
 
-function diagram(source: string, final: boolean): string {
-  const known = diagrams.get(source);
-  if (known && known !== "drawing") {
-    return "svg" in known
-      ? `<div class="diagram">${known.svg}</div>`
-      : codeBlock(source, "mermaid", t.item.diagramFailed);
+// Mermaid sanitizes the SVG in strict mode. Also remove link targets so
+// middle click and keyboard activation stay local in every preview.
+function staticDiagram(svg: string): string {
+  if (!/<a[\s>]/i.test(svg)) return svg;
+  const template = document.createElement("template");
+  template.innerHTML = svg;
+  for (const link of template.content.querySelectorAll("a")) {
+    link.removeAttribute("href");
+    link.removeAttribute("xlink:href");
+    link.removeAttribute("tabindex");
   }
-  if (final && !known) {
-    diagrams.set(source, "drawing");
-    draw(source);
-  }
-  return codeBlock(source, "mermaid", final ? t.item.diagramDrawing : "");
+  return template.innerHTML;
 }
 
-/** One diagram at a time: mermaid measures in the page while it draws. */
+function diagramButton(icon: "copy" | "expand" | "pin", label: string) {
+  return `<button type="button" data-action="${icon}" aria-label="${label}" title="${label}">` +
+    `${iconSvg(icon)}</button>`;
+}
+
+function diagram(source: string, final: boolean): string {
+  if (!final) return codeBlock(source, "mermaid");
+  if (source.length > DIAGRAM_LIMIT) return codeBlock(source, "mermaid", t.item.diagramFailed);
+  return `<div class="diagram-pending">${codeBlock(source, "mermaid", t.item.diagramDrawing)}</div>`;
+}
+
+// Mermaid measures in the page. Draw one visible block at a time without
+// invalidating any other mounted prose, even after its SVG leaves the cache.
 let drawing: Promise<void> = Promise.resolve();
 
-function draw(source: string): void {
-  drawing = drawing.then(async () => {
+export function renderDiagram(source: string, visible: () => boolean) {
+  const version = generation;
+  if (source.length > DIAGRAM_LIMIT) return Promise.resolve("");
+  const task = drawing.then(async () => {
+    if (!visible() || generation !== version) return;
+    const cached = diagrams.get(source);
+    if (cached !== undefined) return cached;
+    let svg = "";
     try {
       const library = await mermaid.load();
-      const { svg } = await library.render(`weft-diagram-${++diagramCount}`, source);
-      diagrams.set(source, { svg });
-    } catch (error) {
-      diagrams.set(source, { problem: String(error) });
+      if (!visible() || generation !== version) return;
+      const result = await library.render(`weft-diagram-${++diagramCount}`, source);
+      if (result.svg.length <= 4 << 20) svg = staticDiagram(result.svg);
+    } catch { /* Keep the original source available. */ }
+    if (generation === version) {
+      diagrams.set(source, svg);
+      return svg;
     }
-    bump();
   });
+  // Keep neither the last SVG nor a rejection on the serial queue.
+  drawing = task.then(() => {}, () => {});
+  return task;
+}
+
+export async function drawDiagram(node: HTMLElement, visible: () => boolean): Promise<void> {
+  const current = () => visible() && node.isConnected && node.classList.contains("diagram-pending");
+  const source = node.querySelector("pre")?.textContent ?? "";
+  const svg = await renderDiagram(source, current);
+  if (svg === undefined || !current()) return;
+  if (!svg) {
+    node.className = "";
+    node.innerHTML = codeBlock(source, "mermaid", t.item.diagramFailed);
+    return;
+  }
+  node.className = "diagram";
+  node.dataset.source = source;
+  node.innerHTML = `<div class="diagram-tools">${diagramButton("copy", t.zoom.copy)}` +
+    `${diagramButton("expand", t.zoom.expand)}${diagramButton("pin", t.zoom.float)}</div>${svg}`;
 }
 
 function image(encodedPath: string, label: string, options: RenderOptions): string {
@@ -380,8 +511,18 @@ export function proseAction(event: MouseEvent): ProseAction | null {
     event.preventDefault();
     return { kind: "image", path: shot.dataset.open, label: shot.alt };
   }
-  const drawing = target.closest(".diagram")?.querySelector("svg");
-  if (drawing) return { kind: "drawing", svg: drawing.outerHTML };
+  const diagram = target.closest<HTMLElement>(".diagram");
+  if (diagram) {
+    // Diagram labels remain selectable. Do not navigate links from SVG.
+    event.preventDefault();
+    const action = target.closest<HTMLElement>(".diagram-tools button")?.dataset.action;
+    if (action === "copy") return { kind: "copy", text: diagram.dataset.source ?? "" };
+    if (!action && !event.ctrlKey && !event.metaKey) return null;
+    const drawing = diagram.querySelector(":scope > svg");
+    return drawing
+      ? { kind: "drawing", svg: drawing.outerHTML, source: diagram.dataset.source ?? "", pin: action === "pin" }
+      : null;
+  }
   const file = target.closest("[data-open], [data-file]");
   if (file) {
     event.preventDefault();
@@ -392,14 +533,5 @@ export function proseAction(event: MouseEvent): ProseAction | null {
   if (!anchor) return null;
   event.preventDefault();
   const href = anchor.getAttribute("href") ?? "";
-  return /^https?:\/\//i.test(href) ? { kind: "link", href } : null;
-}
-
-/** Opens a web address outside the app. */
-export function openExternal(href: string): void {
-  if (inTauri) {
-    import("@tauri-apps/plugin-opener").then(({ openUrl }) => openUrl(href)).catch(() => {});
-  } else {
-    window.open(href, "_blank", "noopener");
-  }
+  return webAddress(href) ? { kind: "link", href } : null;
 }

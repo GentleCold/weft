@@ -4,6 +4,8 @@
 //! agent can already read these files through it, so nothing here widens
 //! what a paired device may do.
 
+pub mod review;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -12,7 +14,7 @@ use std::time::Duration;
 use base64::Engine;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use weft_proto::{DirEntry, FileDiff, GitCommit, NetChange, Reply, UPLOAD_LIMIT};
+use weft_proto::{DirEntry, GitCommit, NetChange, Reply, UPLOAD_LIMIT};
 
 /// Larger files are described but not sent: a file travels as one message.
 /// What a client may send along with a message, it can also fetch back.
@@ -23,6 +25,79 @@ const DIR_LIMIT: usize = 2000;
 const PATCH_LIMIT: usize = 512 * 1024;
 const GIT_LIMIT: Duration = Duration::from_secs(15);
 
+pub(crate) fn linked(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+
+/// Hard links may alias private files outside this tree. Inspect the
+/// handle we actually opened, even when the path changed during the walk.
+pub(crate) fn single_link(file: &std::fs::File) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(file.metadata()?.nlink() == 1)
+    }
+    #[cfg(windows)]
+    {
+        Ok(winapi_util::file::information(file)?.number_of_links() == 1)
+    }
+}
+
+/// Open an ordinary file below a trusted root. Scanning a directory first
+/// does not prevent a link or pipe from replacing an entry before it opens.
+pub(crate) fn open_regular(root: &Path, relative: &Path) -> anyhow::Result<std::fs::File> {
+    use anyhow::ensure;
+    use std::fs::File;
+    use std::path::Component;
+    #[cfg(unix)]
+    let mut file = File::open(root)?;
+    #[cfg(windows)]
+    let mut path = root.to_owned();
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            anyhow::bail!("invalid file path");
+        };
+        #[cfg(unix)]
+        {
+            use rustix::fs::{openat, Mode, OFlags};
+            file = openat(
+                &file,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?
+            .into();
+        }
+        #[cfg(windows)]
+        {
+            path.push(name);
+            ensure!(!linked(&path.symlink_metadata()?), "linked file");
+        }
+    }
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        ensure!(
+            path.canonicalize()?.starts_with(root.canonicalize()?),
+            "file left its directory"
+        );
+        // Open a replaced reparse point itself, never its target.
+        File::options()
+            .read(true)
+            .custom_flags(0x00200000)
+            .open(path)?
+    };
+    ensure!(file.metadata()?.is_file(), "file type changed");
+    Ok(file)
+}
+
 /// Expands a leading `~` to the home directory.
 pub fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix('~'), dirs::home_dir()) {
@@ -31,7 +106,18 @@ pub fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// Only a submitted project path may create directories. Browsing, typing,
+/// A general thread has a real directory, independent of the installation.
+/// Never place generated instructions or credentials in the user's projects.
+pub async fn general() -> anyhow::Result<PathBuf> {
+    let path = dirs::home_dir()
+        .ok_or_else(|| anyhow::anyhow!("no home directory"))?
+        .join(".weft")
+        .join("workspace");
+    tokio::fs::create_dir_all(&path).await?;
+    Ok(tokio::fs::canonicalize(path).await?)
+}
+
+/// Only a submitted project path may create other directories. Browsing, typing,
 /// and opening a session never create one. Keep the user's home shorthand.
 pub async fn ensure_directory(input: &str) -> Result<Reply, String> {
     use std::path::Component;
@@ -66,43 +152,67 @@ pub async fn ensure_directory(input: &str) -> Result<Reply, String> {
     })
 }
 
-pub async fn read_file(cwd: &Path, path: &str) -> Result<Reply, String> {
+fn digest(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    weft_common::relay::hex(&Sha256::digest(data))
+}
+
+/// A cached file can be displayed immediately. Confirm its exact bytes
+/// even for same-size replacements with an unchanged modification time.
+pub async fn read_file(cwd: &Path, path: &str, known: Option<String>) -> Result<Reply, String> {
     let path = resolve(cwd, path);
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .map_err(|e| problem(&path, e))?;
-    if !meta.is_file() {
-        return Err(format!("{} is not a file", path.display()));
-    }
-    let named = mime_of(&path);
-    let (mime, data) = if meta.len() > FILE_LIMIT {
-        (named.unwrap_or("application/octet-stream"), None)
-    } else {
-        let bytes = tokio::fs::read(&path)
-            .await
-            .map_err(|e| problem(&path, e))?;
-        let mime = named.unwrap_or(if std::str::from_utf8(&bytes).is_ok() {
-            "text/plain"
-        } else {
-            "application/octet-stream"
-        });
-        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-        (mime, Some(data))
-    };
-    Ok(Reply::File {
-        path: path.to_string_lossy().into_owned(),
-        mime: mime.to_string(),
-        size: meta.len(),
-        data,
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let meta = std::fs::metadata(&path).map_err(|e| problem(&path, e))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a file", path.display()));
+        }
+        let named = mime_of(&path);
+        let mut reply = Reply::File {
+            path: path.to_string_lossy().into_owned(),
+            mime: named.unwrap_or("application/octet-stream").to_owned(),
+            size: meta.len(),
+            digest: None,
+            data: None,
+        };
+        if meta.len() <= FILE_LIMIT {
+            let mut bytes = Vec::with_capacity(meta.len() as usize);
+            std::fs::File::open(&path)
+                .and_then(|f| f.take(FILE_LIMIT + 1).read_to_end(&mut bytes))
+                .map_err(|e| problem(&path, e))?;
+            if bytes.len() as u64 > FILE_LIMIT {
+                return Err("file changed while reading it".into());
+            }
+            let hash = digest(&bytes);
+            let mime = named.unwrap_or_else(|| {
+                if std::str::from_utf8(&bytes).is_ok() {
+                    "text/plain"
+                } else {
+                    "application/octet-stream"
+                }
+            });
+            reply = Reply::File {
+                path: path.to_string_lossy().into_owned(),
+                mime: mime.to_owned(),
+                size: bytes.len() as u64,
+                data: (known.as_ref() != Some(&hash))
+                    .then(|| base64::engine::general_purpose::STANDARD.encode(bytes)),
+                digest: Some(hash),
+            };
+        }
+        Ok(reply)
     })
+    .await
+    .map_err(|_| "cannot read file".to_owned())?
 }
 
 /// The entries of a directory: directories first, then by name.
-pub async fn list_dir(cwd: &Path, path: &str) -> Result<Reply, String> {
+pub async fn list_dir(cwd: &Path, path: &str, known: Option<String>) -> Result<Reply, String> {
     let path = resolve(cwd, path);
     let listing = tokio::task::spawn_blocking(move || {
-        let reader = std::fs::read_dir(&path).map_err(|e| problem(&path, e))?;
+        let mut reader = std::fs::read_dir(&path).map_err(|e| problem(&path, e))?;
         let mut entries: Vec<DirEntry> = reader
+            .by_ref()
             .flatten()
             .take(DIR_LIMIT)
             .map(|entry| {
@@ -115,9 +225,19 @@ pub async fn list_dir(cwd: &Path, path: &str) -> Result<Reply, String> {
             })
             .collect();
         entries.sort_by_cached_key(|entry| (!entry.dir, entry.name.to_lowercase()));
+        let truncated = reader.next().is_some();
+        let path = path.to_string_lossy().into_owned();
+        let bytes =
+            serde_json::to_vec(&(&path, &entries, truncated)).map_err(|err| err.to_string())?;
+        let hash = digest(&bytes);
+        if known.as_ref() == Some(&hash) {
+            entries.clear();
+        }
         Ok(Reply::Dir {
-            path: path.to_string_lossy().into_owned(),
+            path,
             entries,
+            truncated,
+            digest: Some(hash),
         })
     });
     let lost = |_| "the directory was not read to its end".to_string();
@@ -135,9 +255,52 @@ async fn diff_base(cwd: &Path) -> Result<(Option<String>, String), String> {
     Ok((None, empty.trim().into()))
 }
 
-/// Check only the visible edits. A staged deletion still belongs to HEAD,
-/// and a newly staged file already belongs to the index.
-pub async fn untracked_edits(cwd: &Path, paths: Vec<String>) -> Result<Reply, String> {
+// Resolve each parent once, without following the last component: a
+// tracked symlink is itself a Git entry. For removed directories, use the
+// nearest existing ancestor and normalize the missing suffix.
+fn edit_paths(cwd: &Path, paths: Vec<String>) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
+    use std::path::Component;
+    let root = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+    let mut parents = BTreeMap::new();
+    parents.insert(cwd.to_owned(), root.clone());
+    let mut outside = Vec::new();
+    let mut names = BTreeMap::<String, Vec<String>>::new();
+    for path in paths {
+        let full = resolve(cwd, &path);
+        let (Some(dir), Some(file)) = (full.parent(), full.file_name()) else {
+            continue;
+        };
+        let parent = parents.entry(dir.to_owned()).or_insert_with(|| {
+            for top in dir.ancestors() {
+                if let Ok(mut real) = top.canonicalize() {
+                    for part in dir.strip_prefix(top).unwrap().components() {
+                        if part == Component::ParentDir {
+                            real.pop();
+                        } else {
+                            real.push(part);
+                        }
+                    }
+                    return real;
+                }
+            }
+            dir.to_owned()
+        });
+        let Ok(relative) = parent.strip_prefix(&root) else {
+            outside.push(path);
+            continue;
+        };
+        let name = relative
+            .join(file)
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        names.entry(name).or_default().push(path);
+    }
+    (outside, names)
+}
+
+/// Chat shows only edits outside the Git panel's scope. Git decides
+/// ignore rules, including nested negations, global excludes and the index.
+pub async fn outside_git(cwd: &Path, paths: Vec<String>) -> Result<Reply, String> {
     if paths.len() > DIR_LIMIT
         || paths
             .iter()
@@ -147,39 +310,46 @@ pub async fn untracked_edits(cwd: &Path, paths: Vec<String>) -> Result<Reply, St
     }
     let head = match git(cwd, &["rev-parse", "--revs-only", "HEAD"], GIT_LIMIT).await {
         Ok(value) => !value.trim().is_empty(),
-        Err(reason) if reason.starts_with("fatal: not a git repository") => {
-            return Ok(Reply::Untracked { paths })
+        Err(reason)
+            if reason.starts_with("fatal: not a git repository")
+                || reason.starts_with("cannot run git:") =>
+        {
+            return Ok(Reply::OutsideGit { paths })
         }
         Err(reason) => return Err(reason),
     };
-    let mut names = BTreeMap::<String, Vec<String>>::new();
-    for path in paths {
-        let file = Path::new(&path);
-        let relative = file.strip_prefix(cwd).unwrap_or(file);
-        if !relative.components().all(|c| {
-            matches!(
-                c,
-                std::path::Component::Normal(_) | std::path::Component::CurDir
-            )
-        }) {
-            continue;
-        }
-        let name = relative
-            .components()
-            .filter_map(|part| match part {
-                std::path::Component::Normal(value) => value.to_str(),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("/");
-        if !name.is_empty() {
-            names.entry(name).or_default().push(path);
+    let base = cwd.to_owned();
+    let (mut outside, mut names) = tokio::task::spawn_blocking(move || edit_paths(&base, paths))
+        .await
+        .map_err(|_| "could not resolve the project directory".to_owned())?;
+    // Prefixing each argument with ./ prevents a leading dash or colon
+    // being read as an option or pathspec. A NUL list preserves newlines.
+    let mut input = Vec::new();
+    for name in names.keys() {
+        input.extend_from_slice(b"./");
+        input.extend_from_slice(name.as_bytes());
+        input.push(0);
+    }
+    if !input.is_empty() {
+        let ignored = ignored_paths(cwd, input).await?;
+        if let Some(ignored) = ignored {
+            names.retain(|name, _| ignored.contains(name));
         }
     }
-    let mut tracked = BTreeSet::new();
+    // An entry removed from the index can match an ignore rule even
+    // though the panel reports its deletion relative to HEAD. A path
+    // through a symlink also makes check-ignore refuse the whole batch.
     let mut remaining = names.keys().peekable();
+    let mut visible = BTreeSet::new();
     while remaining.peek().is_some() {
-        let mut args = vec!["--literal-pathspecs", "ls-files", "--cached", "-z"];
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ];
         if head {
             args.push("--with-tree=HEAD");
         }
@@ -189,15 +359,56 @@ pub async fn untracked_edits(cwd: &Path, paths: Vec<String>) -> Result<Reply, St
             bytes += name.len() + 3;
             args.push(name);
         }
-        let listed = git(cwd, &args, GIT_LIMIT).await?;
-        tracked.extend(listed.split_terminator('\0').map(str::to_owned));
+        visible.extend(
+            git(cwd, &args, GIT_LIMIT)
+                .await?
+                .split_terminator('\0')
+                .map(str::to_owned),
+        );
     }
-    let paths = names
-        .into_iter()
-        .filter(|(name, _)| !tracked.contains(name))
-        .flat_map(|(_, original)| original)
-        .collect();
-    Ok(Reply::Untracked { paths })
+    outside.extend(
+        names
+            .into_iter()
+            .filter(|(name, _)| !visible.contains(name))
+            .flat_map(|(_, paths)| paths),
+    );
+    Ok(Reply::OutsideGit { paths: outside })
+}
+
+async fn ignored_paths(cwd: &Path, input: Vec<u8>) -> Result<Option<BTreeSet<String>>, String> {
+    use tokio::io::AsyncWriteExt;
+    let mut child = Command::new("git")
+        .env("LC_ALL", "C")
+        .arg("-C")
+        .arg(cwd)
+        .args(["check-ignore", "--stdin", "-z"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().unwrap();
+    let operation = async {
+        tokio::join!(
+            async move { stdin.write_all(&input).await },
+            child.wait_with_output()
+        )
+    };
+    let (written, result) = tokio::time::timeout(GIT_LIMIT, operation)
+        .await
+        .map_err(|_| "git timed out")?;
+    let output = result.map_err(|e| e.to_string())?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Ok(None);
+    }
+    written.map_err(|e| e.to_string())?;
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout)
+            .split_terminator('\0')
+            .filter_map(|p| p.strip_prefix("./").map(str::to_string))
+            .collect(),
+    ))
 }
 
 async fn untracked(cwd: &Path, path: &str) -> Result<String, String> {
@@ -242,6 +453,7 @@ fn numstat(stats: &str) -> impl Iterator<Item = NetChange> + '_ {
         let added = values.next()?.parse().ok();
         let removed = values.next()?.parse().ok();
         Some(NetChange {
+            revision: None,
             path: values.next()?.into(),
             untracked: false,
             added,
@@ -277,7 +489,11 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
         "--",
         ".",
     ];
-    let (stats, others) = tokio::try_join!(git(cwd, &args, GIT_LIMIT), untracked(cwd, "."))?;
+    let (stats, others, root) = tokio::try_join!(
+        git(cwd, &args, GIT_LIMIT),
+        untracked(cwd, "."),
+        git(cwd, &["rev-parse", "--show-toplevel"], GIT_LIMIT),
+    )?;
     let mut files: BTreeMap<_, _> = numstat(&stats)
         .take(DIR_LIMIT + 1)
         .map(|file| (file.path.clone(), file))
@@ -294,6 +510,7 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
             files.insert(
                 path.to_string(),
                 NetChange {
+                    revision: None,
                     path: path.into(),
                     untracked: true,
                     added: None,
@@ -317,16 +534,99 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
             files.insert(file.path.clone(), file);
         }
     }
+    truncated |= files.len() > DIR_LIMIT;
+    // One blocking job, no per-file Git process or background download
+    // of patches. The viewer still verifies the full patch when opened.
+    let files = tokio::task::spawn_blocking(move || {
+        let root = Path::new(root.strip_suffix('\n').unwrap_or(&root));
+        let mut budget = 8 * 1024 * 1024;
+        let mut buffer = Vec::new();
+        files
+            .into_values()
+            .take(DIR_LIMIT)
+            .map(|mut file| {
+                file.revision = file_revision(root, &file.path);
+                if file.untracked && budget > 0 {
+                    file.added = new_lines(root, &file.path, &mut budget, &mut buffer);
+                }
+                file
+            })
+            .collect()
+    })
+    .await
+    .map_err(|_| "unable to check working files")?;
     Ok(Reply::NetChanges {
         head,
-        truncated: truncated || files.len() > DIR_LIMIT,
-        files: Some(files.into_values().take(DIR_LIMIT).collect()),
+        truncated,
+        files: Some(files),
     })
+}
+
+// Git's numstat omits untracked files. Count only small text files, within
+// a shared read budget. Binary, linked and oversized entries keep no count.
+fn new_lines(root: &Path, path: &str, budget: &mut u64, buffer: &mut Vec<u8>) -> Option<u32> {
+    use std::io::Read;
+    check_path(path).ok()?;
+    let meta = root.join(path).symlink_metadata().ok()?;
+    if !meta.is_file() || linked(&meta) || meta.len() > (*budget).min(PATCH_LIMIT as u64) {
+        return None;
+    }
+    let file = open_regular(root, Path::new(path)).ok()?;
+    if !single_link(&file).ok()? {
+        return None;
+    }
+    buffer.clear();
+    let read = file.take(meta.len() + 1).read_to_end(buffer);
+    *budget = budget.saturating_sub(buffer.len() as u64);
+    if read.ok()? as u64 != meta.len() || buffer.contains(&0) {
+        return None;
+    }
+    Some(std::str::from_utf8(buffer).ok()?.lines().count() as u32)
+}
+
+fn file_revision(root: &Path, path: &str) -> Option<String> {
+    check_path(path).ok()?;
+    let file = match root.join(path).symlink_metadata() {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some("deleted".into()),
+        Err(_) => return None,
+    };
+    revision_of(&file)
+}
+
+fn revision_of(file: &std::fs::Metadata) -> Option<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut state = DefaultHasher::new();
+    (
+        file.modified().ok()?,
+        file.len(),
+        file.permissions().readonly(),
+    )
+        .hash(&mut state);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (file.ino(), file.ctime(), file.ctime_nsec(), file.mode()).hash(&mut state);
+    }
+    Some(format!("{:x}", state.finish()))
+}
+
+pub async fn verify_revision(path: &Path, expected: Option<&str>) -> Result<(), String> {
+    if let Some(expected) = expected {
+        let meta = tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(|_| "git_file_changed")?;
+        if !meta.is_file() || linked(&meta) || revision_of(&meta).as_deref() != Some(expected) {
+            return Err("git_file_changed".into());
+        }
+    }
+    Ok(())
 }
 
 /// Branches and recent commits.
 pub async fn git_status(
     cwd: &Path,
+    db: &crate::store::Store,
     reference: Option<&str>,
     limit: Option<u32>,
 ) -> Result<Reply, String> {
@@ -380,6 +680,7 @@ pub async fn git_status(
     let more = commits.len() > limit && limit < 500;
     commits.truncate(limit);
     Ok(Reply::Git {
+        review: review::last(cwd, db, branch.trim_end()).await?,
         branch: branch.trim_end().to_owned(),
         commits,
         branches,
@@ -424,12 +725,16 @@ pub async fn git_tree(cwd: &Path, commit: &str, path: &str) -> Result<Reply, Str
                 size: 0,
             })
         })
-        .take(DIR_LIMIT)
+        .take(DIR_LIMIT + 1)
         .collect();
+    let truncated = entries.len() > DIR_LIMIT;
+    entries.truncate(DIR_LIMIT);
     entries.sort_by_key(|entry| !entry.dir);
     Ok(Reply::Dir {
         path: path.into(),
+        digest: None,
         entries,
+        truncated,
     })
 }
 
@@ -448,15 +753,58 @@ pub async fn git_blob(cwd: &Path, commit: &str, path: &str) -> Result<Reply, Str
     Ok(Reply::Source { text })
 }
 
-/// The uncommitted changes to one file. A file git does not track yet is
-/// shown as all new.
-pub async fn git_diff(cwd: &Path, data: &Path, path: &str) -> Result<Reply, String> {
+/// Fetch only the file being reviewed. Literal paths preserve whitespace,
+/// tabs and non-ASCII names without having to parse quoted diff headers.
+pub async fn git_diff(
+    cwd: &Path,
+    data: &Path,
+    path: &str,
+    commit: Option<&str>,
+    base: Option<&str>,
+) -> Result<Reply, String> {
     // `git status` names files from the top of the checkout, which `cwd`
     // may be below.
     let top = git(cwd, &["rev-parse", "--show-toplevel"], GIT_LIMIT).await?;
-    let top = Path::new(top.trim_end());
+    let top = Path::new(top.strip_suffix('\n').unwrap_or(&top));
     check_path(path)?;
+    if let Some(base) = base {
+        let patch = review::diff(top, base, commit.ok_or("missing commit")?, Some(path)).await?;
+        return Ok(single_patch(top, Some(base.to_owned()), None, &patch));
+    }
+    if let Some(revision) = commit {
+        check_revision(revision)?;
+        let output = git(
+            top,
+            &[
+                "--literal-pathspecs",
+                "show",
+                "--format=%P%x00",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--no-color",
+                "--diff-merges=first-parent",
+                "--patch",
+                &format!("{revision}^{{commit}}"),
+                "--",
+                path,
+            ],
+            GIT_LIMIT,
+        )
+        .await?;
+        let (parents, patch) = output
+            .split_once('\0')
+            .ok_or("path is not in this commit")?;
+        let parent = parents.split_whitespace().next().map(str::to_owned);
+        return Ok(single_patch(top, parent, None, patch));
+    }
+    let revision = || {
+        let root = top.to_owned();
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || file_revision(&root, &path))
+    };
     let (parent, base) = diff_base(top).await?;
+    let before = revision().await.ok().flatten();
     let args = [
         "--literal-pathspecs",
         "--no-optional-locks",
@@ -491,20 +839,63 @@ pub async fn git_diff(cwd: &Path, data: &Path, path: &str) -> Result<Reply, Stri
             diff_from_head(top, data, &base, &args).await?
         };
     }
-    let mut diffs = split_patch(&patch);
-    if let [file] = diffs.as_mut_slice() {
-        file.path = path.to_string();
-    }
-    Ok(Reply::Diff {
-        message: String::new(),
+    let after = revision().await.ok().flatten();
+    Ok(single_patch(
+        top,
         parent,
-        root: top.to_string_lossy().into_owned(),
-        diffs,
-    })
+        after.filter(|value| Some(value) == before.as_ref()),
+        &patch,
+    ))
 }
 
-/// What one commit changed.
-pub async fn git_show(cwd: &Path, commit: &str) -> Result<Reply, String> {
+fn single_patch(
+    top: &Path,
+    parent: Option<String>,
+    revision: Option<String>,
+    output: &str,
+) -> Reply {
+    let mut patch = String::new();
+    let mut truncated = false;
+    let mut deleted = false;
+    let mut hunks = false;
+    for (i, line) in output.lines().enumerate() {
+        if !hunks {
+            if line.starts_with("@@") {
+                hunks = true;
+                patch.clear();
+            } else if line.starts_with("deleted file mode ") {
+                deleted = true;
+            } else if !["old mode ", "new mode ", "new file mode ", "Binary files"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+            {
+                continue;
+            }
+        }
+        if patch.len() + line.len() + 1 > PATCH_LIMIT || i >= 20_000 {
+            truncated = true;
+            break;
+        }
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    Reply::Diff {
+        parent,
+        revision,
+        root: top.to_string_lossy().into_owned(),
+        patch,
+        deleted,
+        truncated,
+    }
+}
+
+/// A commit opens with its message and file list. Even a many-file commit
+/// needs no patch data until the client picks a file.
+pub async fn git_show(cwd: &Path, commit: &str, base: Option<&str>) -> Result<Reply, String> {
+    if let Some(base) = base {
+        let changes = review::diff(cwd, base, commit, None).await?;
+        return Ok(commit_files("", &changes));
+    }
     check_revision(commit)?;
     let output = git(
         cwd,
@@ -513,32 +904,35 @@ pub async fn git_show(cwd: &Path, commit: &str) -> Result<Reply, String> {
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
+            "--no-relative",
+            "--no-color",
             "--diff-merges=first-parent",
-            "--format=%P%x00%an · %aI%n%B%x00",
-            "--patch",
+            "--format=%an · %aI%n%B%x00",
+            "--numstat",
+            "-z",
             &format!("{commit}^{{commit}}"),
             "--",
         ],
         GIT_LIMIT,
     )
     .await?;
-    let mut parts = output.splitn(3, '\0');
-    let parent = parts
-        .next()
-        .and_then(|parents| parents.split_whitespace().next())
-        .map(str::to_string);
-    let message = parts.next().unwrap_or_default().trim().to_string();
-    let diffs = split_patch(parts.next().unwrap_or_default());
-    Ok(Reply::Diff {
-        message,
-        parent,
-        root: String::new(),
-        diffs,
-    })
+    let (message, stats) = output.split_once('\0').ok_or("missing commit")?;
+    Ok(commit_files(message, stats))
 }
 
-/// A path from a client: `~` is the home directory, a relative path starts
-/// at the working directory.
+fn commit_files(message: &str, stats: &str) -> Reply {
+    let mut files: Vec<_> = numstat(stats.trim_start_matches(['\0', '\n']))
+        .take(DIR_LIMIT + 1)
+        .collect();
+    let truncated = files.len() > DIR_LIMIT;
+    files.truncate(DIR_LIMIT);
+    Reply::Commit {
+        message: message.trim().to_owned(),
+        files,
+        truncated,
+    }
+}
+
 fn resolve(cwd: &Path, path: &str) -> PathBuf {
     // Collecting the components drops the `.` of paths like `./notes.md`.
     cwd.join(expand_home(path)).components().collect()
@@ -592,7 +986,7 @@ async fn git_with_index(
             "core.splitIndex=false",
         ]);
     }
-    let output = git_output(command.args(args), limit, None).await?;
+    let output = git_output(command.args(args), limit, None, None).await?;
     if output.status.success()
         || (output.status.code() == Some(1)
             && args.contains(&"--no-index")
@@ -613,10 +1007,11 @@ async fn git_with_index(
 pub async fn git_output(
     command: &mut Command,
     limit: Duration,
+    input: Option<std::fs::File>,
     destination: Option<(tokio::fs::File, u64)>,
 ) -> Result<Output, String> {
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -655,53 +1050,4 @@ async fn read_output(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("git output exceeds 12 MiB"));
     }
     Ok(bytes)
-}
-
-/// Splits what `git diff` printed into one diff per file. Each keeps its
-/// hunks only; the path stands in for the header lines.
-fn split_patch(patch: &str) -> Vec<FileDiff> {
-    let mut diffs: Vec<FileDiff> = Vec::new();
-    let mut in_hunks = false;
-    for line in patch.lines() {
-        if let Some(names) = line.strip_prefix("diff --git ") {
-            // `a/old b/new`: the new name, until a `+++` line says it better.
-            let path = names.rsplit(" b/").next().unwrap_or(names).to_string();
-            diffs.push(FileDiff {
-                path,
-                patch: String::new(),
-            });
-            in_hunks = false;
-            continue;
-        }
-        let Some(current) = diffs.last_mut() else {
-            continue;
-        };
-        if !in_hunks {
-            if let Some(path) = line.strip_prefix("+++ b/") {
-                current.path = path.to_string();
-            }
-            in_hunks = line.starts_with("@@");
-            if in_hunks {
-                current.patch.clear();
-            }
-            if !in_hunks
-                && (line.starts_with("old mode ")
-                    || line.starts_with("new mode ")
-                    || line.starts_with("new file mode ")
-                    || line.starts_with("deleted file mode "))
-            {
-                current.patch.push_str(line);
-                current.patch.push('\n');
-                continue;
-            }
-            if !in_hunks && !line.starts_with("Binary files") {
-                continue;
-            }
-        }
-        if current.patch.len() < PATCH_LIMIT {
-            current.patch.push_str(line);
-            current.patch.push('\n');
-        }
-    }
-    diffs
 }

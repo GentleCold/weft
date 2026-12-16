@@ -12,6 +12,7 @@ export interface Socket {
 
 export interface SocketEvents {
   onText(text: string): void;
+  onProgress?(): void;
   /** Called once, when the connection ends for any reason but `close()`. */
   onClose(): void;
 }
@@ -57,9 +58,12 @@ async function openTauriSocket(url: string, events: SocketEvents, relayKey?: str
     if (message.type === "Text") events.onText(message.data);
     else if (message.type === "Close") end(true);
   });
+  // The native bridge can complete concurrent invocations out of order.
+  // Preserve the exact Noise nonce order, including across large uploads.
+  let sent = Promise.resolve();
   return {
     send: (text) => {
-      ws.send(text).catch(() => end(true));
+      sent = sent.then(() => ended ? undefined : ws.send(text)).catch(() => end(true));
     },
     close: () => end(false),
   };

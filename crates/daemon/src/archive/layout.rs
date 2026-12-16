@@ -1,0 +1,285 @@
+//! Logical roots, filesystem aliases and linked working directories. Only
+//! this machine chooses the final paths; source strings are lookup keys.
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{ensure, Context, Result};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use weft_proto::HistoryLink;
+
+use crate::{
+    session::{runs::Timeline, Config},
+    store,
+    workspace::expand_home,
+};
+
+const INVALID: &str = "invalid project layout";
+const MAX: usize = 1024;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Checkout {
+    pub parent: usize,
+    pub branch: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Layout {
+    pub folders: Vec<Option<Checkout>>,
+    pub(super) names: BTreeMap<String, usize>,
+}
+
+pub(super) struct Source {
+    pub layout: Layout,
+    pub paths: Vec<PathBuf>,
+}
+
+// Weft may be opened on a subdirectory of the original repository.
+// The same suffix follows the worktree name on disk.
+fn owner(path: &Path, branch: &str) -> Option<PathBuf> {
+    let name = crate::worktree::leaf(branch);
+    for top in path.ancestors() {
+        if top.file_name()? != name.as_str() {
+            continue;
+        }
+        let container = top.parent()?;
+        if container.ends_with(".weft/worktrees") {
+            return Some(
+                container
+                    .parent()?
+                    .parent()?
+                    .join(path.strip_prefix(top).ok()?),
+            );
+        }
+    }
+    None
+}
+
+impl Source {
+    pub fn scan(
+        db: &Connection,
+        config: &Config,
+        roots: &[String],
+        selection: Option<&[HistoryLink]>,
+    ) -> Result<Self> {
+        if let Some([link]) = selection.filter(|s| super::thread_only(Some(s))) {
+            let spec = config.sessions.get(&link.source).context(INVALID)?;
+            ensure!(roots == std::slice::from_ref(&spec.root), INVALID);
+            let mut layout = Layout::default();
+            layout.folders.push(None);
+            // The destination chooses the checkout. Keep earlier references
+            // to other projects detached and never walk the file tree.
+            for cwd in [&spec.root, &spec.cwd] {
+                layout.names.insert(cwd.clone(), 0);
+                if let Ok(path) = expand_home(cwd).canonicalize() {
+                    layout.names.insert(path.to_string_lossy().into_owned(), 0);
+                }
+            }
+            return Ok(Self {
+                layout,
+                paths: Vec::new(),
+            });
+        }
+        let selected = selection.map(|links| {
+            links
+                .iter()
+                .map(|l| l.source.as_str())
+                .collect::<HashSet<_>>()
+        });
+        let include = |id: &str| selected.as_ref().is_none_or(|ids| ids.contains(id));
+        let mut branches = BTreeMap::new();
+        let mut historical = Vec::new();
+        for (id, spec) in &config.sessions {
+            if !include(id) {
+                continue;
+            }
+            if let Some(branch) = &spec.worktree {
+                branches.insert(spec.cwd.clone(), branch.clone());
+            }
+        }
+        let mut stmt = db.prepare("SELECT id,timeline FROM sessions WHERE timeline != '{}'")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if !include(&id) || !config.sessions.contains_key(&id) {
+                continue;
+            }
+            let timeline: Timeline = store::json_field(row, 1)?;
+            timeline.ready().map_err(anyhow::Error::msg)?;
+            for (cwd, branch) in timeline.locations() {
+                if let Some(branch) = branch {
+                    branches
+                        .entry(cwd.to_owned())
+                        .or_insert_with(|| branch.to_owned());
+                } else {
+                    historical.push(cwd.to_owned());
+                }
+            }
+        }
+
+        let mut layout = Layout::default();
+        let linked: HashSet<_> = branches
+            .keys()
+            .filter_map(|s| expand_home(s).canonicalize().ok())
+            .collect();
+        let mut paths = Vec::new();
+        let mut known = HashMap::new();
+        for root in roots {
+            let path = expand_home(root).canonicalize()?;
+            if linked.contains(&path) && !config.projects.iter().any(|p| p.cwd == *root) {
+                continue;
+            }
+            let pos = *known.entry(path.clone()).or_insert_with(|| {
+                layout.folders.push(None);
+                paths.push(path);
+                paths.len() - 1
+            });
+            layout.names.insert(root.clone(), pos);
+        }
+        let mut owners = HashSet::new();
+        for (cwd, branch) in branches {
+            let Ok(path) = expand_home(&cwd).canonicalize() else {
+                continue;
+            };
+            let Some(parent) = owner(&path, &branch).and_then(|base| known.get(&base).copied())
+            else {
+                // Earlier runs can belong to a different project. Copying a
+                // single project never grants access to that other checkout.
+                continue;
+            };
+            let pos = if let Some(&at) = known.get(&path) {
+                at
+            } else {
+                ensure!(
+                    owners.insert((parent, crate::worktree::leaf(&branch))),
+                    INVALID
+                );
+                let at = paths.len();
+                layout.folders.push(Some(Checkout { parent, branch }));
+                known.insert(path.clone(), at);
+                paths.push(path);
+                at
+            };
+            layout.names.insert(cwd, pos);
+        }
+        for (path, index) in &known {
+            layout
+                .names
+                .insert(path.to_string_lossy().into_owned(), *index);
+        }
+        for cwd in historical.into_iter().chain(roots.iter().cloned()) {
+            if let Some(pos) = expand_home(&cwd)
+                .canonicalize()
+                .ok()
+                .and_then(|p| known.get(&p))
+            {
+                layout.names.insert(cwd, *pos);
+            }
+        }
+        ensure!(
+            paths.len() <= MAX && roots.iter().all(|p| layout.names.contains_key(p)),
+            INVALID
+        );
+        if let Some(links) = selection {
+            for link in links {
+                let spec = config.sessions.get(&link.source).context(INVALID)?;
+                ensure!(layout.at(&spec.cwd)? == layout.for_project(link)?, INVALID);
+            }
+        }
+        Ok(Self { layout, paths })
+    }
+}
+
+impl Layout {
+    pub fn at(&self, name: &str) -> Result<usize> {
+        self.names
+            .get(name)
+            .copied()
+            .filter(|i| *i < self.folders.len())
+            .context(INVALID)
+    }
+
+    pub fn relocate(&self, name: &str, paths: &[PathBuf]) -> String {
+        self.names
+            .get(name)
+            .and_then(|i| paths.get(*i))
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn relocate_thread(&self, meta: &mut store::Meta, paths: &[PathBuf]) -> Result<()> {
+        meta.timeline.ready().map_err(anyhow::Error::msg)?;
+        if let Some(note) = &mut meta.side {
+            note.cwd = self.relocate(&note.cwd, paths);
+        }
+        for part in &mut meta.timeline.parts {
+            let loc = &mut part.location;
+            let tree = self
+                .names
+                .get(&loc.cwd)
+                .and_then(|i| self.folders[*i].as_ref());
+            loc.cwd = self.relocate(&loc.cwd, paths);
+            loc.root = tree.map_or_else(
+                || loc.cwd.clone(),
+                |t| paths[t.parent].to_string_lossy().into_owned(),
+            );
+            loc.worktree = tree.map(|t| t.branch.clone());
+        }
+        meta.timeline.empty.retain_mut(|(cwd, branch)| {
+            let Some(tree) = self.names.get(cwd).and_then(|i| self.folders[*i].as_ref()) else {
+                return false;
+            };
+            *cwd = self.relocate(cwd, paths);
+            branch.clone_from(&tree.branch);
+            true
+        });
+        Ok(())
+    }
+
+    pub fn for_project(&self, link: &HistoryLink) -> Result<usize> {
+        let Some(branch) = &link.worktree else {
+            return Ok(0);
+        };
+        self.folders
+            .iter()
+            .position(|tree| {
+                tree.as_ref()
+                    .is_some_and(|t| t.parent == 0 && t.branch == *branch)
+            })
+            .context(INVALID)
+    }
+
+    pub fn paths(&self, base: &Path, project: bool) -> Result<Vec<PathBuf>> {
+        ensure!(
+            self.folders.len() <= MAX && self.names.values().all(|i| *i < self.folders.len()),
+            INVALID
+        );
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut unique = HashSet::new();
+        for (pos, tree) in self.folders.iter().enumerate() {
+            let path = if let Some(tree) = tree {
+                let name = crate::worktree::leaf(&tree.branch);
+                ensure!(
+                    tree.parent < pos
+                        && self.folders[tree.parent].is_none()
+                        && super::safe_name(&name)
+                        && name.len() <= 255,
+                    INVALID
+                );
+                paths[tree.parent]
+                    .join(".weft")
+                    .join("worktrees")
+                    .join(name)
+            } else if project {
+                ensure!(pos == 0, INVALID);
+                base.to_owned()
+            } else {
+                base.join(format!("project-{}", pos + 1))
+            };
+            ensure!(unique.insert(path.clone()), INVALID);
+            paths.push(path);
+        }
+        ensure!(!project || !paths.is_empty(), INVALID);
+        Ok(paths)
+    }
+}

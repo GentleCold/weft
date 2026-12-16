@@ -7,26 +7,52 @@ import type { JSX } from "@solidjs/web";
 
 import { captureDrag } from "../lib/drag";
 
+import { Download } from "./Download";
 import { baseName } from "../lib/paths";
 import { fileOf, reloadFile } from "../state/files";
 import { isPinned, temporaryPins, togglePicture } from "../state/pictures";
-import { docked, setZoomed, view, type Zoomed } from "../state/ui";
+import { openNote } from "../state/thread";
+import { ImageSelection } from "./ImageSelection";
+import { hideViewer, select, selected, docked, setFloating, setZoomed, view, type Zoomed } from "../state/ui";
 import { t } from "../strings";
-import { Icon, IconButton } from "./ui";
+import { CopyMessage, Icon, IconButton } from "./ui";
 
-export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Element {
+export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () => void }): JSX.Element {
   let stage!: HTMLDivElement;
   let body!: HTMLDivElement;
   const shown = untrack(() => props.zoomed);
   const gallery = shown.kind === "image" ? shown : null;
+  const drawing = shown.kind === "drawing" ? shown : null;
+  const moveTo = (x: number, y: number) => {
+    const right = window.innerWidth - stage.offsetWidth - 8;
+    const bottom = (window.visualViewport?.height ?? window.innerHeight) - stage.offsetHeight - 8;
+    stage.style.left = `${Math.max(8, Math.min(x, right))}px`;
+    stage.style.top = `${Math.max(8, Math.min(y, bottom))}px`;
+  };
+  const toggleDrawing = () => {
+    if (!drawing) return;
+    const position = { x: stage.offsetLeft, y: stage.offsetTop };
+    props.onClose();
+    if (props.floating) setZoomed({ ...drawing, position });
+    else setFloating({ ...drawing, position });
+  };
+  const drag = (event: PointerEvent) => {
+    if ((event.target as Element).closest("button")) return;
+    const handle = event.currentTarget as HTMLElement;
+    const left = event.clientX - stage.offsetLeft, top = event.clientY - stage.offsetTop;
+    const clear = () => { handle.onpointermove = null; };
+    if (!captureDrag(handle, event, clear)) return;
+    handle.onlostpointercapture = clear;
+    handle.onpointermove = (move) => moveTo(move.clientX - left, move.clientY - top);
+  };
   const slide = gallery?.slides[gallery.index];
   const picture = slide && "path" in slide ? slide : null;
   const label = slide?.label || (picture ? baseName(picture.path) : "");
+  const name = picture ? picture.name || baseName(picture.path) : "";
   const pinned = () => !!gallery && !!picture && isPinned(gallery.sessionId, picture.path);
   const openFile = () => {
     if (!gallery || !picture) return;
     const { path } = picture;
-    const name = label && baseName(path).endsWith(`-${label}`) ? label : undefined;
     const siblings = gallery.slides.filter((entry) => "path" in entry);
     view({ kind: "file", sessionId: gallery.sessionId, path, name, siblings });
   };
@@ -35,12 +61,25 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
     if (!pinned() && docked()) openFile();
     togglePicture(gallery.sessionId, picture);
   };
+  const [choosing, choose] = createSignal(false);
+  const collect = () => {
+    if (!gallery || !picture) return;
+    const title = label.replace(/[\[\]\r\n]/g, " ");
+    const text = "![" + title + "](<" + encodeURI(picture.path).replaceAll("%5C", "/") + ">)";
+    props.onClose();
+    hideViewer();
+    select(gallery.sessionId);
+    openNote(gallery.sessionId, undefined, { text });
+  };
   const [broken, setBroken] = createSignal(false);
   const file = () => gallery && picture ? fileOf(gallery.sessionId, picture.path) : null;
+  const loaded = () => {
+    const current = file();
+    return current?.status === "ready" ? current.file : undefined;
+  };
   const source = () => {
     if (slide && "url" in slide) return slide.url;
-    const state = file();
-    return state?.status === "ready" ? state.file.url : null;
+    return loaded()?.url;
   };
   const message = () => {
     const state = file();
@@ -77,8 +116,8 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
     const room = stage.getBoundingClientRect();
     const most = gallery ? 1 : 3;
     const inset = Math.min(64, Math.max(20, room.width * 0.05));
-    const top = stage.querySelector(".zoom-head")?.getBoundingClientRect().bottom ?? 0;
-    const bottom = stage.querySelector(".zoom-bar")!.getBoundingClientRect().top;
+    const top = stage.querySelector<HTMLElement>(".zoom-head")?.offsetHeight ?? 0;
+    const bottom = stage.querySelector<HTMLElement>(".zoom-bar")!.offsetTop;
     whole = Math.max(0.001, Math.min((room.width - 2 * inset) / width, (bottom - top - 24) / height, most));
     scale = whole;
     x = (room.width - width * scale) / 2;
@@ -88,6 +127,9 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
   /** Changes the size by `factor`, the point at (`px`, `py`) staying put. */
   const zoomAt = (px: number, py: number, factor: number) => {
     if (!width) return;
+    const rect = stage.getBoundingClientRect();
+    px -= rect.left;
+    py -= rect.top;
     const next = Math.min(Math.max(scale * factor, Math.min(whole, 1) / 2), Math.max(8, whole * 4));
     x = px - ((px - x) * next) / scale;
     y = py - ((py - y) * next) / scale;
@@ -96,7 +138,7 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
   };
   const zoomMiddle = (factor: number) => {
     const room = stage.getBoundingClientRect();
-    zoomAt(room.width / 2, room.height / 2, factor);
+    zoomAt(room.left + room.width / 2, room.top + room.height / 2, factor);
   };
   const measured = (w: number, h: number) => {
     if (!(w > 0 && h > 0)) return;
@@ -117,6 +159,7 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
     return { gap: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
   };
   const onDown = (event: PointerEvent) => {
+    if (choosing()) return;
     if ((event.target as Element).closest("button, .zoom-head, .zoom-bar")) return;
     swipe = several && !fingers.size && event.pointerType === "touch" && scale <= whole
       ? { x: event.clientX, y: event.clientY } : null;
@@ -161,10 +204,12 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
   };
   const onWheel = (event: WheelEvent) => {
     event.preventDefault();
+    if (choosing()) return;
     // A pinch on a trackpad arrives as a wheel with Ctrl held, in small steps.
     zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015)));
   };
   const onTwice = (event: MouseEvent) => {
+    if (choosing()) return;
     if ((event.target as Element).closest("button, .zoom-head, .zoom-bar")) return;
     if (Math.abs(scale - whole) > 0.01) fit();
     else zoomAt(event.clientX, event.clientY, Math.max(1 / whole, 2));
@@ -172,20 +217,26 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
 
   onSettled(() => {
     const opener = document.activeElement;
-    stage.focus({ preventScroll: true });
+    if (!props.floating) stage.focus({ preventScroll: true });
+    if (drawing) {
+      const x = props.floating ? window.innerWidth - stage.offsetWidth - 20 : (window.innerWidth - stage.offsetWidth) / 2;
+      const y = props.floating ? 64 : (window.innerHeight - stage.offsetHeight) / 2;
+      moveTo(drawing.position?.x ?? x, drawing.position?.y ?? y);
+    }
     if (shown.kind === "drawing") {
       const box = body.querySelector("svg")?.viewBox.baseVal;
       measured(box?.width ?? 0, box?.height ?? 0);
     }
     // Before any dialog under the picture hears of the key.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") props.onClose();
+      if (props.floating && (!stage.contains(document.activeElement) || event.key === "Tab")) return;
+      if (event.key === "Escape") choosing() ? choose(false) : props.onClose();
       else if (event.key === "Tab") {
-        const controls = [...stage.querySelectorAll<HTMLButtonElement>("button:enabled")];
+        const controls = [...stage.querySelectorAll<HTMLElement>("button:enabled, a[href]")];
         const focused = controls.findIndex((button) => button === document.activeElement);
         const next = focused < 0 ? (event.shiftKey ? -1 : 0) : focused + (event.shiftKey ? -1 : 1);
         controls.at(next % controls.length)?.focus();
-      } else if (event.altKey || event.metaKey || event.ctrlKey) return;
+      } else if (choosing() || event.altKey || event.metaKey || event.ctrlKey) return;
       else if (several && event.key === "ArrowLeft") step(-1);
       else if (several && event.key === "ArrowRight") step(1);
       else if (event.key === "+" || event.key === "=") zoomMiddle(1.25);
@@ -195,13 +246,22 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
       event.stopPropagation();
       event.preventDefault();
     };
-    const onResize = () => width && fit();
+    const onResize = () => {
+      if (drawing) moveTo(stage.offsetLeft, stage.offsetTop);
+      if (width) fit();
+    };
+    const observer = new ResizeObserver(onResize);
+    observer.observe(stage);
+    window.visualViewport?.addEventListener("resize", onResize);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onResize);
     stage.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
+      observer.disconnect();
+      if (props.floating) return;
       if (opener instanceof HTMLElement && opener.isConnected && !opener.closest(".zoom")) {
         opener.focus({ preventScroll: true });
       }
@@ -209,12 +269,14 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
   });
 
   return (
+    <>
+    <Show when={drawing && !props.floating}><div class="diagram-backdrop" onClick={props.onClose} /></Show>
     <div
-      class="zoom"
+      class={{ zoom: true, "diagram-window": !!drawing, floating: !!props.floating }}
       ref={stage}
       role="dialog"
       tabindex={-1}
-      aria-modal="true"
+      aria-modal={props.floating ? "false" : "true"}
       aria-label={t.zoom.title}
       onPointerDown={onDown}
       onPointerMove={onMove}
@@ -222,11 +284,21 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
       onPointerCancel={onUp}
       onLostPointerCapture={onUp}
       onDblClick={onTwice}
-      onClick={(event) => event.target === stage && beside && !dragged && props.onClose()}
+      onClick={(event) => !choosing() && !drawing && event.target === stage && beside && !dragged && props.onClose()}
     >
       <Show
         when={gallery}
-        fallback={<div class="zoom-body" ref={body} innerHTML={shown.kind === "drawing" ? shown.svg : ""} />}
+        fallback={<>
+          <div class="zoom-body" ref={body} innerHTML={drawing?.svg ?? ""} />
+          <header class="zoom-head" title={t.zoom.move} onPointerDown={drag}>
+            <Icon name="grip" />
+            <div class="zoom-title">{t.zoom.diagram}</div>
+            <CopyMessage compact label={t.zoom.copy} text={() => drawing?.source ?? ""} />
+            <IconButton icon="pin" on={props.floating ?? false} label={props.floating ? t.zoom.detach : t.zoom.float}
+              onClick={toggleDrawing} />
+            <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
+          </header>
+        </>}
       >
         <div class="zoom-body" ref={body}>
           <Show when={source()} keyed>{(url) => (
@@ -256,14 +328,23 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
               <output>{temporaryPins() ? t.zoom.temporary : t.zoom.kept}</output>
             </Show>
           </div>
+          <Show when={gallery?.sessionId && selected() === gallery.sessionId && !!source() && !broken()}>
+            <IconButton icon="crop" label={t.zoom.crop} on={choosing()} onClick={() => choose(!choosing())} />
+            <Show when={picture}><IconButton icon="note" label={t.thread.add} onClick={collect} /></Show>
+          </Show>
           <Show when={picture}>
+            <Download file={loaded()} name={name} />
             <IconButton icon="pin" on={pinned()} label={pinned() ? t.zoom.unpin : t.zoom.pin}
               disabled={!pinned() && (!source() || broken())} onClick={toggle} />
           </Show>
           <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
         </header>
       </Show>
-      <div class="zoom-bar">
+      <Show when={gallery && choosing() && source() && !broken()}>
+        <ImageSelection image={() => body.querySelector("img")!} id={shown.sessionId}
+          cancel={() => choose(false)} done={props.onClose} />
+      </Show>
+      <div class="zoom-bar" style={{ visibility: choosing() ? "hidden" : undefined }}>
         <Show when={several}>
           <IconButton icon="back" label={t.zoom.previous} disabled={index === 0} onClick={() => step(-1)} />
         </Show>
@@ -282,8 +363,8 @@ export function Zoom(props: { zoomed: Zoomed; onClose: () => void }): JSX.Elemen
         <Show when={several}>
           <IconButton icon="chevron" label={t.zoom.next} disabled={index === count - 1} onClick={() => step(1)} />
         </Show>
-        <Show when={!gallery}><IconButton icon="close" label={t.common.close} onClick={props.onClose} /></Show>
       </div>
     </div>
+    </>
   );
 }

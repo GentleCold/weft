@@ -17,28 +17,15 @@ const QUICK: Duration = Duration::from_secs(15);
 /// Checking out a large repository takes a while.
 const CHECKOUT: Duration = Duration::from_secs(180);
 
-pub async fn prepare(directory: &str, branch: &str, automatic: bool) -> Result<String, String> {
-    let cwd = crate::workspace::expand_home(directory);
-    if automatic
-        && cwd.is_dir()
-        && line(&cwd, &["rev-parse", "--verify", "HEAD"])
-            .await
-            .is_err()
-        && (!cwd.ancestors().any(|dir| dir.join(".git").exists())
-            || line(&cwd, &["rev-parse", "--is-inside-work-tree"])
-                .await
-                .as_deref()
-                == Ok("true"))
-    {
-        return Ok(directory.to_string());
-    }
-    make(&cwd, branch, automatic).await
+pub(crate) fn leaf(branch: &str) -> String {
+    branch.replace('/', "-")
 }
 
 /// Checks out `branch` in a new worktree of the repository `cwd` is in,
 /// creating the branch from the commit `cwd` is on when it does not exist.
 /// Returns the directory in the worktree that corresponds to `cwd`.
-async fn make(cwd: &Path, branch: &str, automatic: bool) -> Result<String, String> {
+pub async fn prepare(directory: &str, branch: &str) -> Result<String, String> {
+    let cwd = &crate::workspace::expand_home(directory);
     if !cwd.is_dir() {
         return Err(format!("directory {} does not exist", cwd.display()));
     }
@@ -54,11 +41,21 @@ async fn make(cwd: &Path, branch: &str, automatic: bool) -> Result<String, Strin
         })?;
     let top = PathBuf::from(top);
     let prefix = line(cwd, &["rev-parse", "--show-prefix"]).await?;
-    let root = top
-        .join(HOME[0])
-        .join(HOME[1])
-        .join(branch.replace('/', "-"));
-    if root.exists() {
+    let mut root = top;
+    for part in HOME {
+        root.push(part);
+        match tokio::fs::create_dir(&root).await {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(error.to_string())
+            }
+            _ => {}
+        }
+        if !plain_directory(&root).await {
+            return Err("the checkout parent must be a real directory".into());
+        }
+    }
+    root.push(leaf(branch));
+    if tokio::fs::symlink_metadata(&root).await.is_ok() {
         return Err(format!(
             "{} already exists; pick another branch name",
             root.display()
@@ -77,31 +74,113 @@ async fn make(cwd: &Path, branch: &str, automatic: bool) -> Result<String, Strin
     };
     git(cwd, add, CHECKOUT).await?;
     // `cwd` may be a directory below the top of its checkout.
-    let inside = root.join(prefix.trim_end_matches('/'));
-    if !inside.is_dir() {
+    let mut inside = root.clone();
+    let mut safe = plain_directory(&inside).await;
+    for part in Path::new(&prefix).components() {
+        if !safe || !matches!(part, std::path::Component::Normal(_)) {
+            safe = false;
+            break;
+        }
+        inside.push(part);
+        safe = plain_directory(&inside).await;
+    }
+    if !safe {
         let _ = git(cwd, &["worktree", "remove", &at], QUICK).await;
         if !exists {
             let _ = git(cwd, &["branch", "-d", branch], QUICK).await;
         }
         return Err("the selected directory is not in this commit".to_string());
     }
-    if automatic && !exists {
-        if let Ok(marker) = owner_file(&root).await {
-            if let Err(error) = tokio::fs::write(marker, format!("{branch}\n{at}")).await {
-                tracing::warn!(%error, "cannot record automatic branch ownership");
-            }
-        }
-    }
     Ok(inside.to_string_lossy().into_owned())
 }
 
-async fn owner_file(top: &Path) -> Result<PathBuf, String> {
-    let gitdir = line(top, &["rev-parse", "--absolute-git-dir"]).await?;
-    Ok(PathBuf::from(gitdir).join("weft-owner"))
+/// A registration can wait for a network reconnect. Fail closed if a
+/// directory was replaced between approval and the first turn.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Identity {
+    path: PathBuf,
+    #[cfg(unix)]
+    node: (u64, u64),
+    #[cfg(windows)]
+    created: u64,
 }
 
-/// Removes the worktree a deleted session worked in, and its branch when
-/// that holds nothing unmerged. A worktree with uncommitted changes stays,
+pub(crate) async fn identity(dir: &str) -> Result<Identity, String> {
+    let path = tokio::fs::canonicalize(crate::workspace::expand_home(dir))
+        .await
+        .map_err(|e| e.to_string())?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err("The project directory is missing.".into());
+    }
+    Ok(Identity {
+        path,
+        #[cfg(unix)]
+        node: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        },
+        #[cfg(windows)]
+        created: std::os::windows::fs::MetadataExt::creation_time(&meta),
+    })
+}
+
+pub(crate) async fn verify(
+    project: &str,
+    dir: &str,
+    branch: Option<&str>,
+    expected: &Identity,
+) -> Result<(), String> {
+    let changed =
+        "The approved directory or branch changed. Review the checkout before continuing.";
+    if identity(dir).await? != *expected {
+        return Err(changed.into());
+    }
+    let Some(branch) = branch else {
+        return Ok(());
+    };
+    let project = crate::workspace::expand_home(project);
+    let cwd = &expected.path;
+    let top = PathBuf::from(line(&project, &["rev-parse", "--show-toplevel"]).await?);
+    let prefix = line(&project, &["rev-parse", "--show-prefix"]).await?;
+    let mut root = top;
+    for part in HOME
+        .into_iter()
+        .chain(std::iter::once(leaf(branch).as_str()))
+    {
+        root.push(part);
+        if !plain_directory(&root).await {
+            return Err(changed.into());
+        }
+    }
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .map_err(|e| e.to_string())?;
+    if root.join(&prefix) != *cwd
+        || line(cwd, &["symbolic-ref", "--quiet", "HEAD"]).await? != format!("refs/heads/{branch}")
+        || line(cwd, &["rev-parse", "--show-prefix"]).await? != prefix
+    {
+        return Err(changed.into());
+    }
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    if identity(&line(&project, &common).await?).await?
+        != identity(&line(cwd, &common).await?).await?
+    {
+        return Err(changed.into());
+    }
+    Ok(())
+}
+
+async fn plain_directory(path: &Path) -> bool {
+    tokio::fs::symlink_metadata(path)
+        .await
+        .is_ok_and(|m| m.is_dir() && !crate::workspace::linked(&m))
+}
+
+/// Remove only the checkout. The user named its branch and may still need
+/// it. A worktree with uncommitted changes stays,
 /// and so does one that a session in `others` still works in.
 pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
     let Ok(top) = line(&cwd, &["rev-parse", "--show-toplevel"]).await else {
@@ -120,14 +199,28 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
         return;
     };
     for other in others.into_iter().collect::<std::collections::HashSet<_>>() {
-        let Ok(path) = tokio::fs::canonicalize(other).await else {
-            return;
-        };
-        if path.starts_with(&root) {
-            return;
+        // A deleted project elsewhere must not pin every checkout on this
+        // machine. For a missing leaf check its nearest existing ancestor,
+        // which can still be a symlink into the worktree.
+        for ancestor in other.ancestors() {
+            match tokio::fs::canonicalize(ancestor).await {
+                Ok(path) if path.starts_with(&root) => return,
+                Ok(_) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return,
+            }
         }
     }
     let shown = top.display();
+    // Status intentionally skips assume-unchanged and sparse entries.
+    // Auto-removal needs positive evidence that *every* file was checked.
+    match git(&top, &["ls-files", "-v", "-z"], QUICK).await {
+        Ok(entries)
+            if entries
+                .split_terminator('\0')
+                .all(|row| row.starts_with("H ")) => {}
+        _ => return tracing::info!("kept worktree {shown}: the index can hide local changes"),
+    }
     match git(
         &top,
         &[
@@ -144,16 +237,7 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
         Ok(changes) if changes.is_empty() => {}
         _ => return tracing::info!("kept worktree {shown}: it has uncommitted changes"),
     }
-    let Ok(common) = line(&top, &["rev-parse", "--git-common-dir"]).await else {
-        return;
-    };
     let at = top.to_string_lossy();
-    let owned = match owner_file(&top).await {
-        Ok(marker) => tokio::fs::read_to_string(marker)
-            .await
-            .is_ok_and(|owner| owner == format!("{branch}\n{at}")),
-        Err(_) => false,
-    };
     let current = line(&top, &["symbolic-ref", "--quiet", "HEAD"]).await;
     if current != Ok(format!("refs/heads/{branch}")) {
         return tracing::info!("kept worktree {shown}: no longer on branch {branch}");
@@ -162,13 +246,6 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
         return tracing::warn!("kept worktree {shown}: {problem}");
     }
     tracing::info!("removed worktree {shown}");
-    if !owned || !branch.starts_with("weft/") {
-        return;
-    }
-    // `-d` refuses a branch with commits that are not merged anywhere.
-    if let Err(problem) = git(Path::new(&common), &["branch", "-d", &branch], QUICK).await {
-        tracing::info!("kept branch {branch}: {problem}");
-    }
 }
 
 /// Adds the worktrees' directory to the repository's exclude file, so the

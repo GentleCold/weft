@@ -21,7 +21,7 @@ pub async fn daily(dir: PathBuf) {
                 .await
                 .unwrap_or(false)
             {
-                if let Err(error) = manage(&dir, cli, true, true, None).await {
+                if let Err(error) = manage(&dir, cli, true, Install::Scheduled, None).await {
                     tracing::warn!(?cli, %error, "automatic CLI update skipped");
                 }
             }
@@ -30,46 +30,67 @@ pub async fn daily(dir: PathBuf) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Install {
+    None,
+    Manual,
+    Scheduled,
+}
+
 pub async fn manage(
     dir: &Path,
     cli: Cli,
     check: bool,
-    install: bool,
+    install: Install,
     automatic: Option<bool>,
 ) -> anyhow::Result<Reply> {
-    let mut installed = current(cli).await?;
     let flag = preference(dir, cli);
     if let Some(enabled) = automatic {
         if enabled {
             tokio::fs::write(&flag, b"enabled").await?;
-        } else if tokio::fs::try_exists(&flag).await? {
-            tokio::fs::remove_file(&flag).await?;
+        } else if let Err(error) = tokio::fs::remove_file(&flag).await {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
         }
     }
-    let automatic = tokio::fs::try_exists(&flag).await?;
-    let latest = if check || install {
-        let version = published(cli).await?;
-        if install && newer(&version, &installed) {
-            let _install = INSTALLING.try_lock().context("another CLI is updating")?;
-            let _idle = ACTIVITY
-                .try_write()
-                .context("finish active turns and terminals, then retry")?;
-            upgrade(cli, &version).await?;
-            crate::agent::GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            installed = current(cli).await?;
-            ensure!(
-                !newer(&version, &installed),
-                "version unchanged; update with the original package manager"
-            );
+    if automatic.is_some() || (!check && install == Install::None) {
+        return Ok(Reply::Harness {
+            installed: if automatic.is_some() {
+                None
+            } else {
+                current(cli).await.ok()
+            },
+            latest: None,
+            automatic: tokio::fs::try_exists(&flag).await?,
+        });
+    }
+    let mut installed = current(cli).await?;
+    let version = published(cli).await?;
+    if install != Install::None && newer(&version, &installed) {
+        let _install = INSTALLING.try_lock().context("another CLI is updating")?;
+        let _idle = ACTIVITY
+            .try_write()
+            .context("finish active turns and terminals, then retry")?;
+        if install == Install::Scheduled && !tokio::fs::try_exists(&flag).await? {
+            return Ok(Reply::Harness {
+                installed: Some(installed),
+                latest: Some(version),
+                automatic: false,
+            });
         }
-        Some(version)
-    } else {
-        None
-    };
+        upgrade(cli, &version).await?;
+        crate::agent::GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        installed = current(cli).await?;
+        ensure!(
+            !newer(&version, &installed),
+            "version unchanged; update with the original package manager"
+        );
+    }
     Ok(Reply::Harness {
-        installed,
-        latest,
-        automatic,
+        installed: Some(installed),
+        latest: Some(version),
+        automatic: tokio::fs::try_exists(&flag).await?,
     })
 }
 

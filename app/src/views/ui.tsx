@@ -1,65 +1,30 @@
 // Building blocks every screen shares.
 
+import { writeText } from "../lib/clipboard";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { captureDrag } from "../lib/drag";
+import { menuLayer } from "../state/back";
 
 import { pieces } from "../lib/find";
 import type { Cli, SessionState } from "../proto";
 import { t } from "../strings";
 
-export const ICONS = {
-  plus: "M3.5 10H16.5M10 3.5V7M10 13V16.5",
-  up: "M4 9L10 3 16 9M10 4V16.5",
-  home: "M2 9.5 10 3 18 9.5M4.5 9.5V17H8V12H12V17H15.5V9.5",
-  context: "M2.5 6 10 2.5 17.5 6 10 9.5ZM3 10.5 10 14 17 10.5M3 14.5 10 18 17 14.5",
-  history: "M2.5 4.5V9H7M3 8a7 7 0 1 1 .8 6M10 6.5V10L13 12",
-  minus: "M3.5 10H16.5",
-  sliders: "M2 6H5M13 6H18M8 4H11V8H8ZM2 14H8M16 14H18M11 12H14V16H11Z",
-  send: "M3 9 10 2 17 9M10 3V13M10 16V17",
-  stop: "M4.5 4.5H15.5V15.5H4.5Z",
-  back: "M13 3.5 6.5 10 13 16.5",
-  down: "M3.5 7 10 13.5 16.5 7",
-  chevron: "M7 3.5 13.5 10 7 16.5",
-  edit: "M3 17 4 12 13.5 2.5 17.5 6.5 8 16ZM11 5 15 9M12 17H17",
-  grip: "M6 4H7M13 4H14M6 10H7M13 10H14M6 16H7M13 16H14",
-  trash: "M2.5 5.5H17.5M8 2.5H12M5 8 6 17H14L15 8M10 9V13",
-  close: "M4.5 4.5 15.5 15.5M15.5 4.5 4.5 15.5",
-  check: "M3 10 8 15 17 5",
-  refresh: "M17 4V9H12M17 8A7 7 0 0 0 4 6M3 16V11H8M3 12A7 7 0 0 0 16 14",
-  terminal: "M2 3.5H18V16.5H2ZM5.5 7.5 8.5 10 5.5 12.5M11 12.5H14.5",
-  paste: "M5 5H3.5V17.5H16.5V5H15M7.5 2.5H12.5V6H7.5ZM7 10H13M7 13.5H10",
-  columns: "M2 3H18V17H2ZM10 3V17M5 7H7M13 7H15",
-  rows: "M2 3H18V17H2ZM2 10H18M5 6.5H8M5 13.5H8",
-  file: "M4 2.5H11L16 7.5V17.5H4ZM11 3V8H16M7.5 13H12.5",
-  download: "M10 2V12M5 8 10 13 15 8M3 14V17H17V14",
-  sidebar: "M2 3H18V17H2ZM8 3V17M5 7V8M5 11V12",
-  layout: "M2 3H18V17H2ZM10 3V17M10 10H18",
-  panel: "M2 3H18V17H2ZM12 3V17M15 7V8M15 11V12",
-  bolt: "M11 2 4 11H9L8 18 16 8H11Z",
-  branch: "M5.5 6V14M14.5 6V7Q14.5 10 10 10T5.5 13M4 3H7V6H4ZM13 3H16V6H13ZM4 14H7V17H4Z",
-  fork: "M10 17V12L4.5 7V3M10 12 15.5 7V3M3 3H6M14 3H17",
-  rewind: "M7 3 2.5 7.5 7 12M3 7.5H13A4.5 4.5 0 1 1 13 16.5H9",
-  more: "M3 10H4M9.5 10H10.5M16 10H17",
-  copy: "M7.5 7.5H17V17H7.5ZM3 12.5V3H12.5",
-  folder: "M2 4H8L10 6H18V16.5H2ZM2 9H9",
-  pin: "M6 3H14M7 3V8L3.5 12H16.5L13 8V3M10 12V17.5",
-  archive: "M2.5 3H17.5V7H2.5ZM4 8V17H16V8M8 11H12",
-  search: "M14 8.5A5.5 5.5 0 1 1 3 8.5 5.5 5.5 0 1 1 14 8.5ZM13 13 17.5 17.5",
-  clip: "M7 10 13 4A3 3 0 0 1 17 8L9 16A4.25 4.25 0 0 1 3 10L10 3M13.5 7.5 8 13",
-  globe: "M18 10A8 8 0 1 1 2 10 8 8 0 1 1 18 10ZM2 10H18M10 2Q3 10 10 18Q17 10 10 2",
-  shuttle: "M2 10 8 5H12L18 10 12 15H8ZM8 10H12",
-} as const;
+import { ICONS, type Glyph, type IconName } from "../lib/icons";
+export type { IconName };
 
-export type IconName = keyof typeof ICONS;
-
-export function Icon(props: { name: IconName }): JSX.Element {
+export function Drawing(props: { shape: Glyph; class?: string }): JSX.Element {
   return (
-    <svg class="icon" viewBox="0 0 20 20" aria-hidden="true">
-      <path d={ICONS[props.name]} />
+    <svg class={props.class} viewBox="0 0 20 20" aria-hidden="true">
+      <path class={props.shape.solid ? "strand" : undefined} d={props.shape.line} />
+      <path class="band" d={props.shape.band} />
     </svg>
   );
+}
+
+export function Icon(props: { name: IconName }): JSX.Element {
+  return <Drawing class={`icon icon-${props.name}`} shape={ICONS[props.name]} />;
 }
 
 export function Weave(): JSX.Element {
@@ -97,28 +62,33 @@ export function IconButton(props: {
   icon: IconName;
   label: string;
   mark?: string;
+  caption?: string;
+  showClose?: boolean;
   disabled?: boolean;
   /** Whether what the button shows is on screen now. */
   on?: boolean;
   onClick: () => void;
 }): JSX.Element {
   const label = () => (props.mark ? `${props.label} · ${props.mark}` : props.label);
+  const closing = () => props.on && props.showClose;
   return (
     <button
       type="button"
       class={{ "icon-btn": true, marked: !!props.mark, on: !!props.on }}
-      title={label()}
+      title={closing() ? `${t.common.close} · ${label()}` : label()}
       aria-label={label()}
       disabled={props.disabled}
       aria-pressed={props.on === undefined ? undefined : props.on ? "true" : "false"}
       onClick={() => props.onClick()}
     >
       <Icon name={props.icon} />
+      <Show when={props.caption}><span>{props.caption}</span></Show>
+      <Show when={closing()}><Icon name="close" /></Show>
     </button>
   );
 }
 
-export function CopyMessage(props: { text: () => string; compact?: boolean; write?: () => Promise<void> }): JSX.Element {
+export function CopyMessage(props: { text: () => string; label?: string; compact?: boolean; write?: () => Promise<void> }): JSX.Element {
   const [copied, setCopied] = createSignal(false);
   const [manual, setManual] = createSignal(false);
   let timer: number | undefined;
@@ -126,7 +96,7 @@ export function CopyMessage(props: { text: () => string; compact?: boolean; writ
   const copy = async () => {
     try {
       if (props.write) await props.write();
-      else await navigator.clipboard.writeText(props.text());
+      else await writeText(props.text());
       setManual(false);
       setCopied(true);
       window.clearTimeout(timer);
@@ -136,7 +106,7 @@ export function CopyMessage(props: { text: () => string; compact?: boolean; writ
       setManual(true);
     }
   };
-  const label = () => copied() ? t.join.copied : t.item.copy;
+  const label = () => copied() ? t.join.copied : props.label ?? t.item.copy;
   return (
     <>
       <Show when={props.compact} fallback={<Button onClick={copy}>{label()}</Button>}>
@@ -154,6 +124,7 @@ export function CopyMessage(props: { text: () => string; compact?: boolean; writ
 /** One thing a menu offers. */
 export interface MenuItem {
   label: string;
+  icon?: IconName;
   danger?: boolean;
   disabled?: boolean;
   onSelect: () => void;
@@ -162,18 +133,49 @@ export interface MenuItem {
 /** The open list of a menu, hung from `within`: a press outside of that or
  *  Escape shuts it, and so does choosing. */
 export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; onClose: () => void }): JSX.Element {
+  let list!: HTMLUListElement;
+  const choices = () => Array.from(list.querySelectorAll<HTMLButtonElement>("button:enabled"));
+  const dismiss = () => {
+    props.within().querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')?.focus({ preventScroll: true });
+    props.onClose();
+  };
   onSettled(() => {
-    const onPointer = (event: PointerEvent) => !props.within().contains(event.target as Node) && props.onClose();
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && props.onClose();
-    window.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey);
+    const root = props.within();
+    const parent = root.closest(".side-list, .chat, .dialog-body")?.getBoundingClientRect();
+    const { top, bottom } = root.getBoundingClientRect();
+    const below = (parent?.bottom ?? innerHeight) - bottom;
+    const above = top - (parent?.top ?? 0);
+    if (below < list.offsetHeight + 8 && above > below) list.classList.add("above");
+    list.style.maxHeight = Math.max(56, Math.max(above, below) - 10) + "px";
+    choices()[0]?.focus({ preventScroll: true });
+    const remove = menuLayer(dismiss);
+    const outside = (event: Event) => {
+      if (!root.contains(event.target as Node)) props.onClose();
+    };
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("focusin", outside);
     return () => {
-      window.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
+      remove();
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("focusin", outside);
     };
   });
+  const key = (event: KeyboardEvent) => {
+    const all = choices();
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    switch (event.key) {
+      case "Home": all[0]?.focus(); break;
+      case "End": all.at(-1)?.focus(); break;
+      case "ArrowDown": all[(at + 1) % all.length]?.focus(); break;
+      case "ArrowUp": all.at(at - 1)?.focus(); break;
+      case "Escape": dismiss(); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
   return (
-    <ul class="menu-list" role="menu">
+    <ul class="menu-list" role="menu" ref={list} onKeyDown={key}>
       <For each={props.items}>
         {(item) => (
           <li>
@@ -183,10 +185,11 @@ export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; 
               class={{ danger: !!item.danger }}
               disabled={item.disabled}
               onClick={() => {
-                props.onClose();
+                dismiss();
                 item.onSelect();
               }}
             >
+              <Show when={item.icon}>{(name) => <Icon name={name()} />}</Show>
               {item.label}
             </button>
           </li>
@@ -197,7 +200,7 @@ export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; 
 }
 
 /** What else can be done with something, behind one button. */
-export function Menu(props: { icon?: IconName; label: string; items: MenuItem[] }): JSX.Element {
+export function Menu(props: { icon?: IconName; caption?: string; label: string; items: MenuItem[] }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   let root!: HTMLSpanElement;
   return (
@@ -212,6 +215,7 @@ export function Menu(props: { icon?: IconName; label: string; items: MenuItem[] 
         onClick={() => setOpen((was) => !was)}
       >
         <Icon name={props.icon ?? "more"} />
+        <Show when={props.caption}><span>{props.caption}</span></Show>
       </button>
       <Show when={open()}>
         <MenuList items={props.items} within={() => root} onClose={() => setOpen(false)} />
@@ -235,27 +239,42 @@ export function Field(props: { label: string; hint?: string; children: JSX.Eleme
 
 /** One choice out of a few, shown side by side. */
 export function Segmented<T extends string>(props: {
+  label: string;
   value: T;
   options: { value: T; label: string }[];
   onChange: (value: T) => void;
   disabled?: boolean;
 }): JSX.Element {
+  let group!: HTMLDivElement;
+  const move = (event: KeyboardEvent, at: number) => {
+    if (props.disabled || event.defaultPrevented || event.isComposing ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const last = props.options.length - 1;
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft": case "ArrowUp": next = at ? at - 1 : last; break;
+      case "ArrowRight": case "ArrowDown": next = at === last ? 0 : at + 1; break;
+      case "Home": next = 0; break;
+      case "End": next = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    group.querySelectorAll("button")[next].focus();
+    if (next !== at) props.onChange(props.options[next].value);
+  };
   return (
-    <div class="segmented" role="radiogroup">
-      <For each={props.options}>
-        {(option) => (
-          <button
-            type="button"
-            role="radio"
-            aria-label={option.label}
-            aria-checked={props.value === option.value ? "true" : "false"}
-            class={{ on: props.value === option.value }}
-            disabled={props.disabled}
-            onClick={() => props.onChange(option.value)}
-          >
-            {option.label}
-          </button>
-        )}
+    <div class="segmented" role="radiogroup" aria-label={props.label} ref={group}>
+      <For each={props.options} keyed={(option) => option.value}>
+        {(option, at) => {
+          const selected = () => props.value === option().value;
+          return (
+            <button type="button" role="radio" aria-label={option().label} aria-checked={selected() ? "true" : "false"}
+              tabindex={selected() ? 0 : -1} class={{ on: selected() }} disabled={props.disabled}
+              onKeyDown={(event) => move(event, at())} onClick={() => props.onChange(option().value)}>
+              {option().label}
+            </button>
+          );
+        }}
       </For>
     </div>
   );
@@ -314,7 +333,7 @@ export function DragLine(props: {
       onPointerMove={(event) => move(event, false)}
       onPointerUp={(event) => move(event, true)}
       onLostPointerCapture={finish}
-      onDblClick={props.onReset}
+      onDblClick={() => props.onReset()}
     />
   );
 }
@@ -334,10 +353,11 @@ export function Dialog(props: {
     const top = () => scrim === [...document.querySelectorAll(".scrim")].at(-1);
     if (top() && !scrim.contains(document.activeElement)) dialog.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.defaultPrevented || !["Tab", "Escape"].includes(event.key) || !top()) return;
       if (event.key === "Escape") return props.onClose();
       const targets = [...scrim.querySelectorAll<HTMLElement>(
-        'button, input, textarea, a[href], [tabindex], [contenteditable="true"]',
+        'button, input, textarea, a[href], details > summary, [tabindex], [contenteditable="true"]',
       )].filter((node) => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
       const first = targets[0];
       const last = targets.at(-1);
@@ -423,13 +443,32 @@ export function Marked(props: { text: string; needle: string }): JSX.Element {
   );
 }
 
-export function StateMark(props: { state: SessionState; unread?: boolean }): JSX.Element {
+export function StateMark(props: { state: SessionState; unread?: boolean; finished?: boolean; background?: boolean }): JSX.Element {
+  const idle = () => props.state === "idle";
+  const woven = () => props.state === "running" || idle();
+  const background = () => props.background && idle();
+  const label = () => {
+    const state = background() ? t.item.activity.background : t.state[props.state];
+    return props.unread ? (idle() && !background() ? t.side.unread : state + " · " + t.side.unread) : state;
+  };
   return (
-    <span
-      class={{ "state-mark": true, unread: !!props.unread && props.state === "idle" }}
-      data-state={props.state}
-      title={t.state[props.state]}
-    />
+    <span class={{ "session-mark": true, unread: !!props.unread, empty: idle() && !background() && !props.unread && !props.finished }}
+      data-state={background() ? "running" : props.state} role="img" aria-label={label()} title={label()}>
+      <Show when={woven()} fallback={
+        <Drawing class="session-notice" shape={props.state === "needs_input" ? ICONS.question : ICONS.warning} />
+      }>
+        <svg viewBox="0 0 18 18" aria-hidden="true">
+          <path class="warp" d="M2 0h4v18H2zM7 0h4v18H7zM12 0h4v18h-4z" />
+          <g class="weft">
+            <path d="M0 2h18v4H0z" />
+            <path d="M0 7h18v4H0z" />
+            <path d="M0 12h18v4H0z" />
+          </g>
+          <path class="warp" d="M7 1h4v6H7zM2 6h4v6H2zM12 6h4v6h-4zM7 11h4v6H7z" />
+          <path class="needle" fill-rule="evenodd" d="M-5 0 -2-2H2L5 0 2 2H-2ZM-2-.7h4V.7H-2Z" />
+        </svg>
+      </Show>
+    </span>
   );
 }
 

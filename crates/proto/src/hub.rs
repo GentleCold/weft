@@ -8,51 +8,84 @@ use ts_rs::TS;
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SpaceIndex {
     pub machine_id: String,
+    /// Install a single thread into the named existing project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_only: Option<bool>,
     pub projects: Vec<Project>,
-    pub bots: Vec<Bot>,
+    pub presets: Vec<Preset>,
     pub sessions: Vec<Session>,
     pub order: Vec<String>,
-    #[ts(type = "Record<string, number>")]
-    pub trash: std::collections::BTreeMap<String, u64>,
 }
 
 use crate::{
-    Bot, BotInput, Cli, Effort, Machine, Project, ProjectInput, Provider, ProviderView, Session,
-    SessionState,
+    Cli, Effort, Machine, Preset, PresetInput, Project, ProjectInput, Session, SessionState,
 };
+
+/// The thread the user saw. Restoring it invalidates earlier requests
+/// even when it still has the same project, preset and native run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadRevision {
+    pub id: String,
+    pub run_id: String,
+    #[ts(type = "number")]
+    pub archive_seen: u64,
+}
+
+/// The Hub checks the endpoints. Only the two daemons see the random
+/// prompt id and the exact selection that produced this scope digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadLink {
+    pub from: String,
+    pub to: String,
+    pub source: ThreadRevision,
+    pub target: ThreadRevision,
+    pub scope: String,
+}
+
+/// The source writer can narrow or activate an existing client selection.
+/// It has no authority to create a link, change its scope or reopen it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkAction {
+    Retain,
+    Activate,
+    Receipts,
+    Retire,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
+    LinkThreads {
+        request_id: String,
+        links: Vec<ThreadLink>,
+    },
     ImportProject {
         request_id: String,
+        source: String,
         space: Box<SpaceIndex>,
+        /// Preflight without a receipt. The destination signs the installed index.
+        receipt: Option<String>,
     },
     RestoreSpace {
         request_id: String,
+        /// Reuse the existing installation only if its run bindings still match.
+        index_only: bool,
         space: Box<SpaceIndex>,
+        /// Null runs preflight. Only a signed installation can be registered.
+        receipt: Option<String>,
         /// A revoked machine whose complete index the user chose to move.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         replaces: Option<String>,
     },
-    BackupHub {
-        request_id: String,
-    },
-    UpdateHub {
-        request_id: String,
-        version: String,
-    },
     Hello {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        version: Option<String>,
         protocol: u32,
         token: String,
-    },
-    /// The first frame of a device that is not paired yet, in place of
-    /// `Hello`: `code` is the secret a pairing code carries. Answered with
-    /// `Paired` or `Rejected`; the connection closes after either.
-    Pair {
-        protocol: u32,
-        code: String,
     },
     /// Asks for a pairing code that lets one more device join. Answered
     /// with `PairingCode` carrying the same `request_id`.
@@ -60,36 +93,29 @@ pub enum ClientToHub {
         request_id: String,
     },
     SaveProject {
-        #[serde(default)]
-        #[ts(optional)]
-        request_id: Option<String>,
+        request_id: String,
         project: ProjectInput,
+    },
+    OrderMachines {
+        ids: Vec<String>,
     },
     OrderProjects {
         machine_id: String,
         ids: Vec<String>,
     },
-    Recycle {
+    /// Removing an unused directory or preset never deletes a thread.
+    RemoveConfig {
         id: String,
-    },
-    Restore {
-        id: String,
-    },
-    /// All listed trash timestamps and the exact set of affected sessions
-    /// must still match when the confirmation reaches the hub.
-    EmptyTrash {
         request_id: String,
-        #[ts(type = "Record<string, number>")]
-        entries: std::collections::BTreeMap<String, u64>,
-        sessions: Vec<String>,
     },
-    Purge {
+    DeleteArchived {
         id: String,
-        #[ts(type = "number")]
-        deleted_at: u64,
+        stamp: String,
+        request_id: String,
     },
-    SaveBot {
-        bot: BotInput,
+    SavePreset {
+        request_id: String,
+        preset: PresetInput,
     },
     /// Answered with `SessionCreated` carrying the same `request_id`. The
     /// session works in its project's directory. `worktree` names a branch:
@@ -99,66 +125,87 @@ pub enum ClientToHub {
     CreateSession {
         project_id: String,
         request_id: String,
-        bot_id: String,
+        preset_id: String,
+        model: Option<String>,
         worktree: Option<String>,
+        reuse: Option<ThreadRevision>,
     },
-    /// Makes a new session of the same bot, in the same directory, that
+    /// Move a thread at a turn boundary. Reuse names a thread on the
+    /// destination project whose checkout should be shared.
+    ContinueSession {
+        request_id: String,
+        #[serde(flatten)]
+        thread: ThreadRevision,
+        project_id: String,
+        preset_id: String,
+        model: Option<String>,
+        worktree: Option<String>,
+        reuse: Option<ThreadRevision>,
+    },
+    /// Makes a new session of the same preset, in the same directory, that
     /// begins with a copy of session `id` as it stands. The two go their
     /// own ways from there. Answered with `SessionCreated` carrying the
     /// same `request_id`.
     ForkSession {
         /// Index and sequence of a completed response. Fork at the end of its turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        through: Option<(u32, u32)>,
+        #[ts(optional, type = "[number, number]")]
+        through: Option<(u32, u64)>,
         request_id: String,
-        id: String,
+        #[serde(flatten)]
+        thread: ThreadRevision,
     },
-    /// Makes a new session of bot `bot_id` that goes on with `cli_session`,
-    /// a conversation the bot's CLI keeps on the machine by itself (see
-    /// `MachineQuery::CliSessions`), under `title`. Answered with
+    /// Makes a new session of preset `preset_id` that goes on with `cli_session`,
+    /// a conversation the preset's CLI keeps on the machine by itself (see
+    /// `MachineQuery::CliSessions`). Answered with
     /// `SessionCreated` carrying the same `request_id`.
     ImportSession {
         request_id: String,
-        bot_id: String,
+        preset_id: String,
         project_id: String,
         cli_session: String,
-        title: String,
     },
     RenameSession {
-        id: String,
+        #[serde(flatten)]
+        thread: ThreadRevision,
         title: String,
     },
-    /// Pins or archives a session, or takes that back. `None` leaves the
-    /// mark as it is.
-    SetSession {
-        id: String,
-        pinned: Option<bool>,
-        archived: Option<bool>,
+    PinSession {
+        #[serde(flatten)]
+        thread: ThreadRevision,
+        pinned: bool,
+    },
+    /// Restore only the revision the client saw in the archive.
+    ArchiveSession {
+        request_id: String,
+        #[serde(flatten)]
+        thread: ThreadRevision,
+        restore: Option<String>,
     },
     RenameMachine {
         id: String,
         name: String,
     },
     ConfirmAccess {
-        id: String,
+        #[serde(flatten)]
+        thread: ThreadRevision,
     },
     TuneSession {
-        id: String,
-        model: Option<String>,
+        #[serde(flatten)]
+        thread: ThreadRevision,
         effort: Option<Effort>,
     },
-    MarkRead {
-        id: String,
-    },
-    /// `api_key: None` keeps the stored key.
-    SetProvider {
-        base_url: String,
-        api_key: Option<String>,
-    },
-    /// Answered with `Models` carrying the same `request_id`.
-    ListModels {
+    SetContextLimit {
         request_id: String,
+        #[serde(flatten)]
+        thread: ThreadRevision,
+        previous: Option<u32>,
+        limit: Option<u32>,
+    },
+    MarkRead {
+        #[serde(flatten)]
+        thread: ThreadRevision,
+        notice: Option<String>,
     },
     /// Has the model requests of machine `id`'s agents leave through the
     /// machine `via`, which reaches the provider where `id` cannot; `None`
@@ -173,16 +220,6 @@ pub enum ClientToHub {
     /// device that falls silent counts as left.
     Presence {
         present: bool,
-    },
-    /// Sets the address the hub posts a notice to when the user is at no
-    /// device. Empty turns the push off.
-    SetPush {
-        url: String,
-    },
-    /// Posts a test notice to the push address. Answered with `PushTested`
-    /// carrying the same `request_id`.
-    TestPush {
-        request_id: String,
     },
     /// Answered with `Pong`. Lets a client notice a dead connection.
     Ping,
@@ -200,6 +237,13 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    /// More recent windows on the same device have all the live slots.
+    Suspended,
+    /// Device id to client release, for the lifetime of the connection.
+    ConnectedClients {
+        #[ts(type = "Record<string, string>")]
+        versions: std::collections::BTreeMap<String, String>,
+    },
     DeviceApprovals {
         trusted: bool,
         generation: u32,
@@ -212,50 +256,33 @@ pub enum HubToClient {
         request_id: String,
         error: Option<String>,
     },
-    TrashEmptied {
-        request_id: String,
-        error: Option<String>,
-    },
-    ProjectSaved {
-        request_id: String,
-        error: Option<String>,
-    },
-    HubBackup {
-        request_id: String,
-        path: Option<String>,
-        error: Option<String>,
-    },
-    HubUpdating {
+    ConfigSaved {
         request_id: String,
         error: Option<String>,
     },
     Welcome {
         version: String,
+        /// Stable across DNS changes, distinct after provisioning another Hub.
+        hub_id: String,
+        device_id: String,
     },
-    /// Sent instead of `Welcome` or `Paired`; the connection closes after
-    /// it. `release` is the newest release the hub knows of, or the one it
-    /// runs: an app the hub is too new for learns of it nowhere else. A hub
-    /// from before 0.1.5 sends none.
+    /// A refused client can still be directed to the current release.
     Rejected {
         reason: String,
         release: Option<Release>,
-    },
-    /// The answer to `Pair`: the token to say `Hello` with from now on.
-    Paired {
-        token: String,
     },
     /// Full state, sent once after `Welcome`. Changes follow as they happen.
     Snapshot {
         machines: Vec<Machine>,
         projects: Vec<Project>,
-        bots: Vec<Bot>,
+        presets: Vec<Preset>,
         sessions: Vec<Session>,
-        provider: ProviderView,
-        /// The push address; empty when there is none.
-        push: String,
     },
     MachineChanged {
         machine: Machine,
+    },
+    MachinesOrdered {
+        ids: Vec<String>,
     },
     ProjectChanged {
         project: Project,
@@ -263,10 +290,10 @@ pub enum HubToClient {
     ProjectDeleted {
         id: String,
     },
-    BotChanged {
-        bot: Bot,
+    PresetChanged {
+        preset: Preset,
     },
-    BotDeleted {
+    PresetDeleted {
         id: String,
     },
     SessionChanged {
@@ -275,29 +302,15 @@ pub enum HubToClient {
     SessionDeleted {
         id: String,
     },
-    ProviderChanged {
-        provider: ProviderView,
-    },
-    PushChanged {
-        push: String,
-    },
     /// The newest release of Weft, sent after the snapshot once the hub
     /// knows it, and again when a newer one is out. A client holds its
     /// `version` against its own, the hub's and the machines'.
     Release(Release),
-    /// A session wants a look: its turn ended or failed, or it waits for an
-    /// answer, and no device has read it since. Sent to the devices the user
-    /// is at, or to all of them when the user is at none. `pushed` says the
-    /// notice also went to the push address.
+    /// State only. The selected client decides whether to include a local preview.
     Notify {
         session_id: String,
         title: String,
-        text: String,
-        pushed: bool,
-    },
-    PushTested {
-        request_id: String,
-        error: Option<String>,
+        state: SessionState,
     },
     /// A code that pairs one more device, once, within `seconds`. `qr` is
     /// the same code as a QR code: one string per row, `1` for a dark
@@ -315,11 +328,6 @@ pub enum HubToClient {
         session_id: Option<String>,
         error: Option<String>,
     },
-    Models {
-        request_id: String,
-        models: Vec<String>,
-        error: Option<String>,
-    },
     Error {
         text: String,
     },
@@ -329,93 +337,118 @@ pub enum HubToClient {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToHub {
+    UpdateLinks {
+        action: LinkAction,
+        scopes: Vec<String>,
+    },
+    RegisterThread {
+        registration: crate::Registration,
+    },
     Hello {
         protocol: u32,
         token: String,
         machine_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        room: Option<String>,
-        #[serde(default)]
-        dedicated: bool,
+        room: String,
         name: String,
         os: String,
         clis: Vec<Cli>,
+        workspace: String,
         version: String,
-        #[serde(default)]
-        model_lookup: bool,
-        #[serde(default)]
-        persistent: bool,
-        #[serde(default)]
-        ensure_directory: bool,
-        #[serde(default)]
-        project_history: bool,
-        #[serde(default)]
-        fork_at: bool,
     },
     /// Published only after the relay accepts the listening socket.
-    RelayReady { listening: bool },
-    Models {
-        request_id: String,
-        models: Option<Vec<String>>,
+    RelayReady {
+        listening: bool,
     },
     SessionStatus {
         id: String,
         state: SessionState,
-        title: Option<String>,
+        background: bool,
+        /// Current request version, independent of whether execution pauses.
+        #[ts(type = "number | null")]
+        question_seq: Option<u64>,
+        /// Absent when reconnecting without an open session on this daemon.
+        #[ts(type = "number | null")]
+        through: Option<u64>,
     },
-    /// The answer to `MakeWorktree`: the directory the session should work
-    /// in, or why there is none.
+    /// This socket's session writer is parked until ArchiveSettled.
+    ArchiveReady {
+        request_id: String,
+        idle: bool,
+    },
+    RunPrepared {
+        request_id: String,
+        cwd: Option<String>,
+    },
+    /// The machine is updating and did not start this operation.
+    Updating {
+        request_id: String,
+    },
+    /// The checkout path on success. Diagnostics stay on the machine.
     WorktreeMade {
         request_id: String,
         cwd: Option<String>,
-        error: Option<String>,
     },
-    /// The answer to `CopySession` and to `ImportSession`: `error` says why
-    /// there is no copy.
+    /// The result of a copy or import.
     SessionCopied {
         request_id: String,
-        error: Option<String>,
+        ok: bool,
     },
 }
 
 /// A session as the daemon needs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SessionSpec {
+    /// Only a user-supplied name, to resolve live local references.
+    #[serde(default)]
+    pub title: String,
     #[serde(default)]
     pub needs_access: bool,
+    pub archived: bool,
     #[serde(default)]
-    pub recycled: bool,
+    #[ts(type = "number")]
+    pub archive_revision: u64,
     pub id: String,
-    pub bot_id: String,
-    pub cwd: String,
-    /// See `Session::model` and `Session::effort`.
+    pub preset_id: String,
+    pub run_id: String,
+    pub project_id: String,
+    pub root: String,
     pub model: Option<String>,
+    pub cwd: String,
     pub effort: Option<Effort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context_limit: Option<u32>,
     /// See `Session::worktree`. The machine removes the worktree when the
     /// session is deleted and nothing uncommitted is left in it.
     pub worktree: Option<String>,
 }
 
 /// The machine another one's model requests leave through.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Exit {
     pub machine_id: String,
-    /// What the machine is called, for a message about it.
-    pub name: String,
+    pub endpoint: crate::Endpoint,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToDaemon {
+    ThreadRoutes {
+        /// A presence change replaces all routes. Other frames update
+        /// only the listed links and revoke the named scopes.
+        full: bool,
+        revoked: Vec<String>,
+        links: Vec<ThreadLink>,
+        endpoints: std::collections::BTreeMap<String, crate::Endpoint>,
+        active: Vec<String>,
+    },
     Access {
         isolated: bool,
+        /// Online, non-isolated counterparts for client-mediated project copies.
+        peers: Vec<String>,
         clients: Vec<String>,
         callers: Vec<String>,
-        exit: Option<crate::Endpoint>,
-    },
-    ListModels {
-        request_id: String,
+        exit: Option<Exit>,
     },
     Welcome {
         version: String,
@@ -426,15 +459,32 @@ pub enum HubToDaemon {
     /// Everything this machine should know, sent after `Welcome` and again on
     /// every change. It replaces the previous one.
     Config {
-        #[ts(type = "number")]
-        generation: u64,
+        /// Run changes durably reserved on the Hub, including across reconnects.
+        preparing: Vec<String>,
         purged: Vec<String>,
-        bots: Vec<Bot>,
+        presets: Vec<Preset>,
+        /// Include roots with independent CLI history and no Weft session.
+        projects: Vec<crate::ProjectLocation>,
         sessions: Vec<SessionSpec>,
-        provider: Option<Provider>,
-        /// The machine this one's model requests leave through; see
-        /// `Machine::via`.
-        via: Option<Exit>,
+        /// Launch with the local forwarding address. Only Access chooses its destination.
+        via: bool,
+    },
+    /// Check idle state on the session writer, not just the last Hub report.
+    PrepareArchive {
+        request_id: String,
+        id: String,
+    },
+    /// Release only after any committed configuration has been sent.
+    ArchiveSettled {
+        request_id: String,
+    },
+    /// Freeze the previous execution context while preparing the next.
+    PrepareRun {
+        request_id: String,
+        id: String,
+        run_id: String,
+        next: SessionSpec,
+        checkout: bool,
     },
     /// Check out `branch` in a new worktree of the repository `cwd` is in.
     /// Answered with `WorktreeMade` carrying the same `request_id`.
@@ -442,7 +492,6 @@ pub enum HubToDaemon {
         request_id: String,
         cwd: String,
         branch: String,
-        automatic: bool,
     },
     /// Store a copy of session `source` as it stands under the id `target`,
     /// which the hub lists once the copy exists. Answered with
@@ -450,19 +499,19 @@ pub enum HubToDaemon {
     CopySession {
         /// Index and sequence of a completed response. Fork at the end of its turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        through: Option<(u32, u32)>,
+        #[ts(optional, type = "[number, number]")]
+        through: Option<(u32, u64)>,
         request_id: String,
         source: String,
         target: String,
     },
-    /// Store what the CLI of bot `bot_id` keeps of its own conversation
+    /// Store what the CLI of preset `preset_id` keeps of its own conversation
     /// `cli_session`, begun in `cwd`, as the session `target`, which the
     /// hub lists once it is stored. Answered with `SessionCopied` carrying
     /// the same `request_id`.
     ImportSession {
         request_id: String,
-        bot_id: String,
+        preset_id: String,
         cwd: String,
         cli_session: String,
         target: String,

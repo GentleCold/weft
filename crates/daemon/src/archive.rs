@@ -1,12 +1,11 @@
 //! A portable logical snapshot. The receiver never executes SQL, follows
 //! file paths or restores device credentials supplied by the sender.
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use crate::{
-    agent::history,
     profiles::{Contents, Restoration},
     session::Config,
     store::{self, Meta, Points},
@@ -22,16 +21,46 @@ const LIMIT: u64 = 8 << 30;
 const RECORD: u64 = 128 << 20;
 
 #[derive(Serialize, Deserialize)]
+struct Scope {
+    env: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+enum Missing {
+    Rewind,
+    Continuation,
+}
+
+#[derive(Serialize, Deserialize)]
 enum Record {
     Start {
-        version: u8,
+        space: Option<String>,
+        // A single copy already contains rewritten thread and project references.
+        // Keep the mapping with the bytes so another preview cannot claim them.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        copy: Option<HistoryLink>,
         profiles: Contents,
+        layout: Layout,
     },
     Session {
         id: String,
+        cli: Cli,
+        home: Option<String>,
+        scope: Option<Scope>,
+        folder: usize,
+        missing: Option<Missing>,
         meta: Box<Meta>,
         items: Vec<Item>,
         points: Points,
+        upload_ids: BTreeMap<u64, Vec<String>>,
+    },
+    Thread(thread::Entry),
+    Review {
+        folder: usize,
+        branch: String,
+        target: String,
+        head: String,
+        at: i64,
     },
     Upload {
         name: String,
@@ -39,10 +68,10 @@ enum Record {
     },
     Native {
         cli: Cli,
-        #[serde(default)]
         home: Option<String>,
         path: String,
         bytes: u64,
+        started: bool,
     },
     Project {
         bytes: u64,
@@ -106,41 +135,89 @@ fn attachments(
     Ok(())
 }
 
+// A round trip can bring two local copies of one original CLI upload into
+// a session. Keep both local IDs (offline messages refer to them), but let
+// the native prompt resolve to either only if their content is identical.
+#[derive(Default)]
+struct UploadAliases(HashSet<(String, String)>);
+
+impl UploadAliases {
+    fn collect(&mut self, items: &[Item], references: &BTreeMap<u64, Vec<String>>) -> Result<()> {
+        let mut resolved = HashMap::new();
+        let mut count = 0;
+        for item in items {
+            let ItemBody::User { attachments, .. } = &item.body else {
+                continue;
+            };
+            if attachments.is_empty() {
+                continue;
+            }
+            count += 1;
+            let ids = references
+                .get(&item.ord)
+                .context("missing upload references")?;
+            ensure!(ids.len() == attachments.len(), "invalid upload references");
+            for (old, file) in ids.iter().zip(attachments) {
+                ensure!(
+                    old.len() == 32 && old.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid upload identifier"
+                );
+                let previous = *resolved.entry(old).or_insert(&file.path);
+                if *previous != file.path {
+                    let name = |path: &str| {
+                        Path::new(path)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .map(str::to_owned)
+                            .context("missing upload name")
+                    };
+                    self.0.insert((name(previous)?, name(&file.path)?));
+                }
+            }
+        }
+        ensure!(references.len() == count, "unexpected upload references");
+        Ok(())
+    }
+
+    fn verify(self, root: &Path, name: impl Fn(&str) -> PathBuf) -> Result<()> {
+        let mut known = HashMap::new();
+        let mut digest = |key: String| -> Result<[u8; 32]> {
+            if let Some(hash) = known.get(&key) {
+                return Ok(*hash);
+            }
+            let mut file = crate::workspace::open_regular(root, &name(&key))?;
+            let bytes = file.metadata()?.len();
+            ensure!(bytes <= weft_proto::UPLOAD_LIMIT, "attachment changed");
+            let hash = crate::transfer::file_digest(&mut file, bytes)?;
+            known.insert(key, hash);
+            Ok(hash)
+        };
+        for (a, b) in self.0 {
+            ensure!(digest(a)? == digest(b)?, "conflicting upload contents");
+        }
+        Ok(())
+    }
+}
+
 // Never use a source machine's absolute CLI override as a destination.
-// Group bots sharing an override and keep separate homes separate.
+// Group presets sharing an override and keep separate homes separate.
 fn home_id(key: &str, path: &str) -> String {
     use sha2::{Digest, Sha256};
     weft_common::relay::hex(&Sha256::digest(format!("{key}\0{path}")))
 }
 
-fn home_key(cli: Cli) -> Option<&'static str> {
-    match cli {
-        Cli::Claude => Some("CLAUDE_CONFIG_DIR"),
-        Cli::Codex => Some("CODEX_HOME"),
-        Cli::Agy => None,
-    }
-}
-
-fn native_root(cli: Cli, env: &std::collections::BTreeMap<String, String>) -> Result<PathBuf> {
+fn native_root(cli: Cli, cwd: &Path, env: &BTreeMap<String, String>) -> Result<PathBuf> {
     let home = dirs::home_dir().context("no home")?;
     let dir = |key: &str, default: &str| {
-        env.get(key)
-            .cloned()
-            .or_else(|| std::env::var(key).ok())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(default))
+        crate::agent::env_dir(cwd, env, key).unwrap_or_else(|| home.join(default))
     };
-    let root = match cli {
+    Ok(match cli {
         Cli::Claude => dir("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
         Cli::Codex => dir("CODEX_HOME", ".codex").join("sessions"),
         Cli::Agy => home.join(".gemini/antigravity-cli/conversations"),
-    };
-    ensure!(
-        root.is_absolute(),
-        "native history requires an absolute config directory"
-    );
-    Ok(root)
+    })
 }
+
 fn native_id(cli: Cli, name: &str) -> Option<&str> {
     let id = match cli {
         Cli::Claude => name.strip_suffix(".jsonl")?,
@@ -190,14 +267,19 @@ fn copy_exact(input: &mut impl Read, out: &mut impl Write, bytes: u64) -> Result
     Ok(())
 }
 
+pub(crate) fn thread_only(selection: Option<&[HistoryLink]>) -> bool {
+    matches!(selection, Some([link]) if link.thread_only == Some(true) && link.worktree.is_none())
+}
+
 fn mapping(selection: Option<&[HistoryLink]>) -> Result<HashMap<&str, &HistoryLink>> {
     let mut links = HashMap::new();
     if let Some(rows) = selection {
-        ensure!(!rows.is_empty(), "no sessions selected");
         let mut targets = HashSet::new();
         for link in rows {
             ensure!(
-                link.target.len() == 32
+                (link.thread_only.is_none() || thread_only(selection))
+                    && link.source != link.target
+                    && link.target.len() == 32
                     && link.target.bytes().all(|b| b.is_ascii_hexdigit())
                     && targets.insert(&link.target)
                     && links.insert(link.source.as_str(), link).is_none(),
@@ -208,30 +290,59 @@ fn mapping(selection: Option<&[HistoryLink]>) -> Result<HashMap<&str, &HistoryLi
     Ok(links)
 }
 
-fn history_root(config: &Config, bot_id: &str, cli: Cli) -> Result<(PathBuf, Option<String>)> {
-    let bot = config
-        .bots
-        .get(bot_id)
-        .filter(|bot| bot.cli == cli)
-        .context("choose a matching bot")?;
-    let env = match &bot.env_id {
-        Some(id) => config.profiles.env(id).map_err(anyhow::Error::msg)?,
-        None => bot.env.clone(),
-    };
-    Ok((
-        native_root(cli, &env)?,
-        home_key(cli).and_then(|key| env.get(key).map(|path| home_id(key, path))),
-    ))
+fn history_root(
+    config: &Config,
+    preset_id: &str,
+    cli: Cli,
+    cwd: &Path,
+) -> Result<(PathBuf, Option<String>)> {
+    let preset = config
+        .presets
+        .get(preset_id)
+        .filter(|preset| preset.cli == cli)
+        .context("choose a matching preset")?;
+    environment_root(config, preset.env_id.as_deref(), cli, cwd)
 }
+
+fn environment_root(
+    config: &Config,
+    env_id: Option<&str>,
+    cli: Cli,
+    cwd: &Path,
+) -> Result<(PathBuf, Option<String>)> {
+    let env = config
+        .profiles
+        .env_at(env_id, cwd)
+        .map_err(anyhow::Error::msg)?;
+    let root = native_root(cli, cwd, &env)?;
+    let custom = crate::agent::home_key(cli).and_then(|key| {
+        let dir = crate::agent::env_dir(cwd, &env, key)?;
+        Some(home_id(key, &dir.to_string_lossy()))
+    });
+    Ok((root, custom))
+}
+
+mod install;
+mod layout;
+mod links;
+pub(crate) use layout::Layout;
+mod receipt;
+pub(crate) use receipt::installed;
+pub use receipt::{committed, matches, proof, release, Inventory};
+mod native;
+mod runs;
+mod thread;
 
 pub fn pack(
     config: &Config,
     file: &mut File,
     selection: Option<&[HistoryLink]>,
-    roots: Option<&[String]>,
-) -> Result<(Stats, HashSet<String>, u32)> {
+    roots: &[String],
+    space: Option<String>,
+) -> Result<(Stats, Inventory, u32)> {
     let mut omitted = 0u32;
     let mut links = mapping(selection)?;
+    let copies = links.clone();
     let data = &config.data_dir;
     let mut stats = Stats {
         files: 0,
@@ -242,222 +353,230 @@ pub fn pack(
         inner: GzEncoder::new(file, Compression::fast()),
         remaining: LIMIT,
     };
-    write(
-        &mut out,
-        Record::Start {
-            version: if selection.is_some() {
-                2
-            } else if roots.is_some() {
-                3
-            } else {
-                1
-            },
-            profiles: if selection.is_some() {
-                Contents::default()
-            } else {
-                config.profiles.archive(config)?
-            },
-        },
-    )?;
-    let mut uploads = BTreeSet::new();
-    let mut histories =
-        HashMap::<(Cli, PathBuf, Option<String>), HashMap<String, history::Range>>::new();
+    let mut uploads = BTreeMap::new();
+    let mut aliases = UploadAliases::default();
+    let mut histories = runs::Groups::default();
     let mut conn =
         Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let tx = conn.transaction()?;
-    // A never-used session can exist only in the Hub. Require every row
-    // that existed in this read snapshot, even if deleted during packing.
-    let mut persisted = HashSet::new();
-    if selection.is_none() {
-        let mut stmt = tx.prepare("SELECT id FROM sessions")?;
-        for id in stmt.query_map([], |row| row.get::<_, String>(0))? {
-            let id = id?;
-            if config.sessions.contains_key(&id) {
-                persisted.insert(id);
-            }
-        }
-    }
+    let source = layout::Source::scan(&tx, config, roots, selection)?;
+    let inputs = source
+        .paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let before = directories(&inputs)?;
+    let exclusions = crate::transfer::exclusions::configured(config, &inputs)?;
+    write(
+        &mut out,
+        Record::Start {
+            space,
+            copy: match selection {
+                Some([link]) => Some(link.clone()),
+                _ => None,
+            },
+            layout: source.layout.clone(),
+            profiles: if selection.is_some() {
+                Contents::default()
+            } else {
+                config.profiles.backup(config)?
+            },
+        },
+    )?;
+    // Include empty threads too. They may switch runs before recovery.
+    let index = if selection.is_none() {
+        config.sessions.keys().cloned().collect()
+    } else {
+        HashSet::new()
+    };
+    let owned: HashSet<String> = tx
+        .prepare("SELECT cli_session FROM started")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     for (id, spec) in &config.sessions {
         let selected = links.remove(id.as_str());
         if selection.is_some() && selected.is_none() {
             continue;
         }
-        let bot = config.bots.get(&spec.bot_id).context("missing bot")?;
+        let preset = config
+            .presets
+            .get(&spec.preset_id)
+            .context("missing preset")?;
         if let Some(link) = selected {
             ensure!(
-                !spec.recycled && link.cli == bot.cli,
+                (!thread_only(selection) || !spec.archived)
+                    && link.cli == preset.cli
+                    && (thread_only(selection) || link.worktree == spec.worktree)
+                    && link.run_id == spec.run_id
+                    && roots.first() == Some(&spec.root),
                 "source session changed"
             );
         }
-        let (mut meta, mut items, points) = store::load_session(&tx, id)?;
-        for (ord, item) in items.iter().enumerate() {
+        let (mut meta, mut items, mut points) =
+            store::load_session(&tx, id).with_context(|| format!("cannot read session {id}"))?;
+        ensure!(
+            meta.creation.is_none(),
+            "wait for thread registration to finish"
+        );
+        meta.timeline.ready_wake = None;
+        meta.timeline.inherited = None;
+        meta.timeline.wake_paths.clear();
+        for (ord, item) in items.iter_mut().enumerate() {
             ensure!(item.ord == ord as u64, "invalid item order");
+            ensure!(
+                !matches!(item.body, ItemBody::User { active: true, .. }),
+                "Wait for the active turn in session {id} to finish."
+            );
+            crate::session::detach_copy(item);
             meta.seq = meta.seq.max(item.seq);
         }
-        let (root, home) = history_root(config, &spec.bot_id, bot.cli)?;
-        let ids = histories
-            .entry((bot.cli, root, home.filter(|_| selection.is_none())))
-            .or_default();
-        if let Some(session) = &meta.cli_session {
-            let range = ids.entry(session.clone()).or_default();
-            // A pending rewind must never export the discarded suffix.
-            if selection.is_none() || bot.cli == Cli::Agy {
-                range.full = true;
-            } else if meta.origin.is_none() {
-                range.marks.extend(meta.mark.iter().cloned());
+        if let Some(side) = &mut meta.side {
+            if side.answer.is_none() && side.problem.is_empty() {
+                side.problem = "The snapshot was taken before the answer arrived.".into();
             }
         }
-        for point in meta.origin.iter().chain(points.values().flatten()) {
-            let range = ids.entry(point.session.clone()).or_default();
-            if selection.is_none() {
-                range.full = true;
-            } else if let Some(mark) = &point.at {
-                range.marks.insert(mark.clone());
-            }
-        }
+        let cwd = crate::workspace::expand_home(&spec.cwd);
+        let (root, home) = history_root(config, &spec.preset_id, preset.cli, &cwd)?;
+        let scope = if home.is_some() && selection.is_none() {
+            Some(Scope {
+                env: preset.env_id.clone(),
+            })
+        } else {
+            None
+        };
+        let missing = histories.collect(
+            config,
+            (preset.cli, root, home.clone()),
+            &mut meta,
+            &mut points,
+            &items,
+            (&owned, &mut stats),
+        )?;
         attachments(&mut meta, &mut items, |file| {
-            let path = Path::new(&file.path);
+            let source = crate::uploads::stored_name(&data.join("uploads"), Path::new(&file.path))
+                .context("invalid upload path")?;
+            let name =
+                crate::uploads::archive_name(source, &file.name).map_err(anyhow::Error::msg)?;
+            let (original, size) = uploads
+                .entry(name.clone())
+                .or_insert_with(|| (source.to_owned(), file.size));
+            ensure!(source == original, "duplicate upload identifier");
             ensure!(
-                path.parent() == Some(&data.join("uploads")),
-                "invalid upload path"
+                file.size == *size && *size <= weft_proto::UPLOAD_LIMIT,
+                "invalid attachment size"
             );
-            file.path = path
-                .file_name()
-                .context("missing upload name")?
-                .to_string_lossy()
-                .into_owned();
-            uploads.insert(file.path.clone());
+            file.path = name;
             Ok(())
         })?;
+        // A later transfer must still resolve references in the original CLI prompt.
+        let mut upload_ids = BTreeMap::new();
+        for item in &items {
+            if let ItemBody::User { attachments, .. } = &item.body {
+                if !attachments.is_empty() {
+                    let ids = attachments
+                        .iter()
+                        .map(|file| file.path[..32].to_owned())
+                        .collect();
+                    upload_ids.insert(item.ord, ids);
+                }
+            }
+        }
+        if !upload_ids.is_empty() {
+            let mut refs = tx.prepare_cached(
+                "SELECT ord, upload_ids FROM items WHERE session=?1 AND upload_ids IS NOT NULL",
+            )?;
+            let mut rows = refs.query([id])?;
+            while let Some(row) = rows.next()? {
+                upload_ids.insert(
+                    row.get::<_, i64>(0)? as u64,
+                    serde_json::from_str(&row.get::<_, String>(1)?)?,
+                );
+            }
+        }
+        aliases.collect(&items, &upload_ids)?;
+        if selected.is_some() {
+            thread::retarget(&copies, &mut meta, &mut items);
+        }
         write(
             &mut out,
             Record::Session {
                 id: id.clone(),
+                cli: preset.cli,
+                home,
+                scope,
+                folder: source.layout.at(&spec.cwd)?,
+                missing,
                 meta: Box::new(meta),
                 items,
                 points,
+                upload_ids,
             },
         )?;
+        thread::pack(&tx, &mut out, spec, &copies)?;
     }
     ensure!(links.is_empty(), "source session disappeared");
+    {
+        let mut query =
+            tx.prepare("SELECT branch,target,head,at FROM review_points WHERE directory=?1")?;
+        for (folder, path) in source.paths.iter().enumerate() {
+            let mut rows = query.query([path.to_str().context("invalid project directory")?])?;
+            while let Some(row) = rows.next()? {
+                write(
+                    &mut out,
+                    Record::Review {
+                        folder,
+                        branch: row.get(0)?,
+                        target: row.get(1)?,
+                        head: row.get(2)?,
+                        at: row.get(3)?,
+                    },
+                )?;
+            }
+        }
+    }
+    let history = receipt::History::capture(&tx, index)?;
     tx.commit()?;
-    for name in uploads {
-        let path = data.join("uploads").join(&name);
-        ensure!(
-            path.symlink_metadata()?.is_file(),
-            "expected a regular upload"
-        );
-        let mut input = File::open(&path)?;
+    let folder = data.join("uploads");
+    aliases.verify(&folder, |name| PathBuf::from(&uploads[name].0))?;
+    let mut inventory = receipt::Files::default();
+    for (name, (source, expected)) in uploads {
+        let mut input = crate::workspace::open_regular(&folder, Path::new(&source))?;
         let bytes = input.metadata()?.len();
+        ensure!(
+            bytes == expected && crate::workspace::single_link(&input)?,
+            "attachment changed; check the original upload"
+        );
         write(&mut out, Record::Upload { name, bytes })?;
-        copy_exact(&mut input, &mut out, bytes)?;
+        copy_exact(
+            &mut inventory.record(source, bytes, &mut input),
+            &mut out,
+            bytes,
+        )?;
         stats.files += 1;
     }
-    for ((cli, root, home), mut ids) in histories {
-        if ids.is_empty() {
-            continue;
-        }
-        let mut paths = HashMap::new();
-        if root.is_dir() {
-            for entry in walkdir::WalkDir::new(&root)
-                .max_depth(5)
-                .follow_root_links(false)
-            {
-                let entry = entry?;
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let Some(path) = entry.path().strip_prefix(&root)?.to_str() else {
-                    continue;
-                };
-                let path = path.replace('\\', "/");
-                if let Some(id) = history_id(cli, &path) {
-                    paths.insert(id.to_owned(), path);
-                }
-            }
-        }
-        // Emit dependent rollouts first so a receiver can verify the
-        // ancestor references before accepting additional native files.
-        let mut order = Vec::new();
-        let mut seen = HashSet::new();
-        for start in ids.keys().cloned().collect::<Vec<_>>() {
-            let mut id = start;
-            let mut chain = Vec::new();
-            while seen.insert(id.clone()) {
-                let Some(path) = paths.get(&id) else { break };
-                chain.push(id.clone());
-                if cli != Cli::Codex {
-                    break;
-                }
-                let Some((parent, end)) = history::base(&mut File::open(root.join(path))?)? else {
-                    break;
-                };
-                let range = ids.entry(parent.clone()).or_default();
-                range.prefix = range.prefix.max(end);
-                id = parent;
-            }
-            order.extend(chain.into_iter().rev());
-        }
-        for id in order.into_iter().rev() {
-            let path = &paths[&id];
-            let source = root.join(path);
-            ensure!(source.symlink_metadata()?.is_file(), "history file changed");
-            let temp;
-            let mut input = if cli == Cli::Agy {
-                temp = tempfile::tempdir_in(data)?;
-                let dest = temp.path().join("history.db");
-                Connection::open_with_flags(&source, OpenFlags::SQLITE_OPEN_READ_ONLY)?
-                    .execute("VACUUM INTO ?1", [dest.to_string_lossy().as_ref()])?;
-                File::open(dest)?
-            } else {
-                File::open(source)?
-            };
-            let bytes = if cli == Cli::Claude && !ids[&id].full {
-                let mut branch = tempfile::tempfile_in(data)?;
-                if !history::claude_branch(&mut input, &mut branch, &ids[&id].marks)? {
-                    continue;
-                }
-                input = branch;
-                input.metadata()?.len()
-            } else if let Some(bytes) = ids[&id].bytes(&mut input)? {
-                bytes
-            } else {
-                continue;
-            };
-            ids.remove(&id);
-            write(
-                &mut out,
-                Record::Native {
-                    cli,
-                    home: home.clone(),
-                    path: path.clone(),
-                    bytes,
-                },
-            )?;
-            copy_exact(&mut input, &mut out, bytes)?;
-            stats.files += 1;
-        }
-        stats.skipped += ids.len() as u32;
+    let mut repositories = Vec::new();
+    for (index, root) in source.paths.iter().enumerate() {
+        let mut temp = tempfile::tempfile_in(data)?;
+        let linked = source.layout.folders[index]
+            .as_ref()
+            .map(|tree| repositories[tree.parent]);
+        let project = snapshot::pack(root, data, &mut temp, &exclusions, linked)?;
+        repositories.push(project.git);
+        stats.files += project.files;
+        stats.git |= project.git;
+        omitted = omitted.saturating_add(project.skipped);
+        let bytes = temp.stream_position()?;
+        temp.rewind()?;
+        write(&mut out, Record::Project { bytes })?;
+        copy_exact(&mut temp, &mut out, bytes)?;
     }
-    if let Some(roots) = roots {
-        ensure!(roots.len() <= 1024, "too many projects");
-        for path in roots {
-            let root = crate::workspace::expand_home(path)
-                .canonicalize()
-                .with_context(|| format!("project unavailable: {path}"))?;
-            let mut temp = tempfile::tempfile_in(data)?;
-            let project = snapshot::pack(&root, data, &mut temp)?;
-            stats.files += project.files;
-            omitted = omitted.saturating_add(project.skipped);
-            let bytes = temp.stream_position()?;
-            temp.rewind()?;
-            write(&mut out, Record::Project { bytes })?;
-            copy_exact(&mut temp, &mut out, bytes)?;
-        }
+    ensure!(before == directories(&inputs)?, "project directory changed");
+    for ((_, _, home), group) in histories.groups {
+        group.emit(home, data, &mut out, &owned, &mut stats)?;
     }
     write(&mut out, Record::End)?;
     out.inner.finish()?;
-    Ok((stats, persisted, omitted))
+    Ok((stats, inventory.finish(history), omitted))
 }
 
 fn safe_name(name: &str) -> bool {
@@ -614,7 +733,10 @@ pub fn rollback(stage: &Path) -> Result<()> {
 // before creating anything below them, and unwind only our own empty folders.
 fn ensure_dir(dir: &Path, created: &mut Created) -> Result<()> {
     match dir.symlink_metadata() {
-        Ok(meta) => ensure!(meta.is_dir(), "expected a directory, not a link"),
+        Ok(meta) => ensure!(
+            meta.is_dir() && !crate::workspace::linked(&meta),
+            "expected a directory, not a link"
+        ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir(dir)?;
             created.record(&dir.canonicalize()?, &dir.symlink_metadata()?, false)?;
@@ -630,7 +752,6 @@ fn output_file(
     input: &mut impl Read,
     bytes: u64,
     created: &mut Created,
-    prefix: bool,
 ) -> Result<()> {
     let mut parts = relative.split('/').peekable();
     let mut target = root.to_owned();
@@ -652,26 +773,10 @@ fn output_file(
         .canonicalize()?;
     let target = parent.join(target.file_name().context("invalid destination")?);
     ensure!(bytes <= LIMIT, "invalid archive file size");
-    if target.try_exists()? {
-        let meta = target.symlink_metadata()?;
-        ensure!(meta.is_file(), "invalid existing file");
-        let conflict = "existing file differs; choose a clean profile";
-        ensure!(
-            meta.len() == bytes || prefix && meta.len() > bytes,
-            conflict
-        );
-        let mut existing = File::open(target)?;
-        let (mut a, mut b) = ([0; 16384], [0; 16384]);
-        let mut left = bytes;
-        while left > 0 {
-            let n = left.min(a.len() as u64) as usize;
-            input.read_exact(&mut a[..n])?;
-            existing.read_exact(&mut b[..n])?;
-            ensure!(a[..n] == b[..n], conflict);
-            left -= n as u64;
-        }
-        return Ok(());
-    }
+    ensure!(
+        !target.try_exists()?,
+        "a file already exists at the destination"
+    );
     let mut out = tempfile::NamedTempFile::new_in(&parent)?;
     created.record(out.path(), &out.as_file().metadata()?, false)?;
     out.disable_cleanup(true);
@@ -682,66 +787,147 @@ fn output_file(
     Ok(())
 }
 
-// A restore's transaction is the authority for crash recovery. Neither a
-// repeat export of the same bytes nor pruning may erase its pending ID.
-pub fn remember(
-    conn: &Connection,
-    digest: &str,
-    sessions: &HashSet<String>,
-    restoration: Option<&str>,
-) -> Result<()> {
-    conn.execute(
-        "INSERT OR REPLACE INTO archive_receipts (digest, required, restoration)
-         VALUES (?1, ?2, coalesce(?3, (SELECT restoration FROM archive_receipts WHERE digest=?1)))",
-        rusqlite::params![digest, serde_json::to_string(sessions)?, restoration],
-    )?;
-    prune(conn)
+/// A receipt binds the exact directories, not just their names. A directory
+/// moved aside and replaced between installation and registration must fail.
+pub fn directories(roots: &[String]) -> Result<Vec<(PathBuf, FileId)>> {
+    roots.iter().map(|path| directory(path)).collect()
 }
 
-fn prune(conn: &Connection) -> Result<()> {
-    conn.execute(
-        "DELETE FROM archive_receipts WHERE restoration IS NULL AND rowid NOT IN
-        (SELECT rowid FROM archive_receipts WHERE restoration IS NULL ORDER BY rowid DESC LIMIT 5)",
-        [],
-    )?;
+pub(crate) fn directory(path: &str) -> Result<(PathBuf, FileId)> {
+    let path = crate::workspace::expand_home(path).canonicalize()?;
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_dir() && !crate::workspace::linked(&meta),
+        "missing project directory"
+    );
+    Ok((path, FileId::read(&meta)?))
+}
+
+// Resolve each preset in the checkout where its CLI will run. The same
+// relative CLI override can name different homes on two branches.
+// Installation and its proof must use
+// the same homes even when an environment is edited during a long transfer.
+pub(crate) fn project_homes(
+    config: &Config,
+    layout: &Layout,
+    paths: &[PathBuf],
+    links: &[HistoryLink],
+    replacements: Option<&BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, PathBuf>> {
+    let mut homes = BTreeMap::new();
+    for link in links {
+        let preset = replacements
+            .and_then(|presets| presets.get(&link.preset_id))
+            .unwrap_or(&link.preset_id);
+        ensure!(
+            config
+                .presets
+                .get(preset)
+                .is_some_and(|preset| preset.cli == link.cli),
+            "choose a matching preset"
+        );
+        let cwd = &paths[layout.for_project(link)?];
+        let (root, _) = history_root(config, preset, link.cli, cwd)?;
+        let root = installation_path(&root)?;
+        let private = root.parent().context("invalid CLI home")?;
+        ensure!(
+            paths.iter().all(|path| !path.starts_with(private)),
+            "choose a separate CLI home"
+        );
+        if link.thread_only == Some(true) {
+            separate_home(&root, cwd)?;
+        }
+        homes.insert(link.target.clone(), root);
+    }
+    Ok(homes)
+}
+
+fn separate_home(home: &Path, project: &Path) -> Result<()> {
+    let resolved = crate::transfer::exclusions::resolve_home(home)?;
+    ensure!(
+        !home.starts_with(project)
+            && !resolved.starts_with(project)
+            && !project.starts_with(resolved),
+        "choose a CLI home outside the existing project"
+    );
     Ok(())
 }
 
-pub fn matches(data: &Path, digest: &str) -> Result<bool> {
-    let db = Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut stmt = db.prepare(
-        "SELECT 1 FROM archive_receipts r WHERE digest=?1 AND required IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM json_each(r.required) j
-            WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id=j.value)
-        )",
-    )?;
-    Ok(stmt.exists([digest])?)
+// Resolve a trusted preset's sibling override against the final directory
+// even before that directory exists. Never collapse a link followed by "..".
+fn installation_path(path: &Path) -> Result<PathBuf> {
+    ensure!(path.is_absolute(), "choose an absolute project path");
+    let mut target = PathBuf::new();
+    for part in path.components() {
+        if part == std::path::Component::ParentDir {
+            match target.symlink_metadata() {
+                Ok(meta) => ensure!(meta.is_dir(), "invalid CLI home parent"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+            }
+            ensure!(target.pop(), "invalid CLI home");
+        } else {
+            target.push(part);
+        }
+    }
+    Ok(target)
 }
 
-pub fn committed(data: &Path, restoration: &str) -> Result<bool> {
-    let db = Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut stmt = db.prepare("SELECT 1 FROM archive_receipts WHERE restoration=?1")?;
-    Ok(stmt.exists([restoration])?)
+// Keep project-local CLI homes in the private installation directory
+// until the project is published. Receipts refer to their final paths.
+fn staged_home(path: &Path, root: &Path, staged: &Path) -> Result<PathBuf> {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return Ok(path.to_owned());
+    };
+    ensure!(
+        relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "invalid relative config directory"
+    );
+    Ok(staged.join(relative))
 }
 
-pub fn release(data: &Path, restoration: &str) -> Result<()> {
-    let db =
-        Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    db.execute(
-        "DELETE FROM archive_receipts WHERE restoration=?1 AND required IS NULL",
-        [restoration],
-    )?;
-    db.execute(
-        "UPDATE archive_receipts SET restoration=NULL WHERE restoration=?1",
-        [restoration],
-    )?;
-    prune(&db)
+pub(crate) struct ProjectReceipt<'a> {
+    pub links: &'a [HistoryLink],
+    pub homes: &'a BTreeMap<String, PathBuf>,
+    pub location: &'a Path,
+    pub db: &'a Connection,
 }
 
-pub fn restore_digest(digest: &str, root: &Path) -> Result<String> {
+pub fn receipt(
+    digest: &str,
+    directories: &[(PathBuf, FileId)],
+    project: Option<ProjectReceipt<'_>>,
+) -> Result<String> {
     use sha2::{Digest, Sha256};
+    let mut identities = BTreeMap::new();
+    let binding = if let Some(project) = project {
+        let root = &directories.first().context("missing project directory")?.0;
+        // After installation, unresolved continuations and marks have been
+        // cleared. These same durable references select the directories on
+        // retries. An unrelated login may create a previously absent home.
+        let mut native = project.db.prepare_cached(
+            "SELECT 1 FROM sessions WHERE id=?1 AND (cli_session IS NOT NULL OR origin != 'null'
+             OR EXISTS (SELECT 1 FROM items WHERE session=?1 AND point != 'null'))",
+        )?;
+        for link in project.links {
+            let path = &project.homes[&link.target];
+            if identities.contains_key(path) || !native.exists([&link.target])? {
+                continue;
+            }
+            let meta = staged_home(path, root, project.location)?
+                .symlink_metadata()
+                .context("Project transfer unconfirmed. Restore the original CLI history directory and preset settings.")?;
+            ensure!(meta.is_dir(), "expected a CLI history directory");
+            identities.insert(path, FileId::read(&meta)?);
+        }
+        Some((project.links, project.homes, identities))
+    } else {
+        None
+    };
     Ok(weft_common::relay::hex(&Sha256::digest(
-        serde_json::to_vec(&(digest, root))?,
+        serde_json::to_vec(&(digest, directories, binding))?,
     )))
 }
 
@@ -750,41 +936,23 @@ pub fn restore(
     file: &mut File,
     digest: &str,
     selection: Option<&[HistoryLink]>,
-    root: Option<&Path>,
-    install: impl FnOnce() -> Result<()>,
+    index: Option<&str>,
+    root: &Path,
+    authorize: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     ensure!(
-        selection.is_some() || config.bots.is_empty() && config.sessions.is_empty(),
+        selection.is_some()
+            || config.presets.values().all(|p| p.automatic) && config.sessions.is_empty(),
         "restore requires an empty machine"
     );
-    // A failed restore rolls back files it created. No other restore may
-    // reuse those files until this one has committed or rolled back.
-    static RESTORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = RESTORE
-        .lock()
-        .map_err(|_| anyhow::anyhow!("restore interrupted"))?;
-    config
-        .profiles
-        .restore(&config.data_dir, selection.is_some(), root, |journal| {
-            unpack(config, file, digest, journal, selection, root, install)
-        })
-}
-
-fn write_history(
-    cli: Cli,
-    root: &Path,
-    path: &str,
-    input: &mut impl Read,
-    bytes: u64,
-    created: &mut Created,
-    prefix: bool,
-) -> Result<()> {
-    let parent = root.parent().context("invalid config root")?;
-    if cli == Cli::Agy {
-        ensure_dir(parent.parent().context("invalid history root")?, created)?;
-    }
-    ensure_dir(parent, created)?;
-    output_file(root, path, input, bytes, created, prefix)
+    authorize()?;
+    config.profiles.restore(
+        &config.data_dir,
+        selection.is_some(),
+        root,
+        thread_only(selection),
+        |journal| unpack(config, file, digest, journal, selection, index, authorize),
+    )
 }
 
 fn unpack(
@@ -793,31 +961,55 @@ fn unpack(
     digest: &str,
     journal: &Restoration,
     selection: Option<&[HistoryLink]>,
-    root: Option<&Path>,
-    install: impl FnOnce() -> Result<()>,
+    index: Option<&str>,
+    authorize: &dyn Fn() -> Result<()>,
 ) -> Result<Option<Contents>> {
     let mut links = mapping(selection)?;
-    let mut unbounded = HashSet::new();
-    let mut destinations = HashMap::<(Cli, String), BTreeSet<PathBuf>>::new();
+    let mut histories = install::Histories::new(&config.data_dir)?;
     let mut input = GzDecoder::new(file).take(LIMIT + 1);
     let Record::Start {
-        version,
+        space,
+        copy,
+        layout,
         mut profiles,
     } = read(&mut input)?
     else {
-        anyhow::bail!("invalid archive version")
+        anyhow::bail!("invalid archive header")
     };
-    ensure!(
-        version
-            == if selection.is_some() {
-                2
-            } else if root.is_some() {
-                3
-            } else {
-                1
-            },
-        "incorrect archive type"
-    );
+    let project = selection.is_some();
+    let existing = thread_only(selection);
+    if existing || copy.is_some() {
+        ensure!(
+            selection == Some(copy.as_slice()),
+            "destination project changed"
+        );
+    }
+    let paths = layout.paths(&journal.root, project)?;
+    ensure!(!existing || paths.len() == 1, "unexpected worktree");
+    let stage = if existing {
+        &journal.root
+    } else {
+        &journal.projects
+    };
+    let stages = layout.paths(stage, project)?;
+    let destinations = project_homes(config, &layout, &paths, selection.unwrap_or_default(), None)?;
+    let original = if existing {
+        Some(FileId::read(&journal.root.symlink_metadata()?)?)
+    } else {
+        None
+    };
+    let inputs = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let exclusions = crate::transfer::exclusions::configured(config, &inputs)?;
+    let mut backup = match (space, index) {
+        (Some(raw), Some(hash)) if !project => {
+            Some(crate::transfer::manifest::Backup::parse(&raw, hash)?)
+        }
+        (None, None) if project => None,
+        _ => anyhow::bail!("incorrect archive type"),
+    };
     let created = &mut Created {
         stage: &journal.stage,
         next: 0,
@@ -830,169 +1022,279 @@ fn unpack(
     store::schema(&staged)?;
     let tx = staged.transaction()?;
     let homes = config.data_dir.join("restored-homes");
-    let mut overrides = HashSet::new();
+    profiles.normalize();
+    if let Some(backup) = &backup {
+        backup.validate_profiles(&profiles)?;
+    }
+    profiles.relocated.clear();
+    let relative = std::mem::take(&mut profiles.relative);
     for env in profiles.environments.values_mut() {
         for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
             if let Some(value) = env.get_mut(key) {
                 let id = home_id(key, value);
-                *value = homes.join(&id).to_string_lossy().into_owned();
-                overrides.insert((key, id));
+                let path = homes.join(&id).to_string_lossy().into_owned();
+                if relative.contains(value) {
+                    profiles.relative.insert(path.clone());
+                }
+                *value = path;
             }
         }
     }
     let uploads = config.data_dir.join("uploads");
     let mut files = HashMap::new();
+    let mut aliases = UploadAliases::default();
+    let mut inventory = receipt::Files::default();
     let mut sessions = HashSet::new();
-    let mut histories = HashSet::new();
+    let mut current = None;
+    let mut redirect = links::Links::new(&layout, &paths, links.clone());
     loop {
         match read(&mut input)? {
             Record::Session {
                 id,
+                cli,
+                home,
+                scope,
+                folder,
+                missing,
                 mut meta,
                 mut items,
                 points,
+                mut upload_ids,
             } => {
+                let cwd = paths.get(folder).context("unknown project folder")?;
+                if let Some(id) = &home {
+                    ensure!(
+                        id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "invalid CLI home"
+                    );
+                }
                 ensure!(
-                    id.len() == 32
-                        && id.bytes().all(|b| b.is_ascii_hexdigit())
-                        && sessions.insert(id.clone()),
+                    scope.is_some() == (home.is_some() && !project),
+                    "invalid home scope"
+                );
+                let mut env_id = scope.as_ref().and_then(|s| s.env.clone());
+                if let (Some(scope), Some(id)) = (scope, home.as_ref()) {
+                    let key = crate::agent::home_key(cli).context("invalid home scope")?;
+                    ensure!(
+                        scope
+                            .env
+                            .as_ref()
+                            .is_none_or(|id| profiles.environments.contains_key(id)),
+                        "invalid CLI home"
+                    );
+                    let path = homes.join(id);
+                    profiles
+                        .relocated
+                        .entry(scope.env.unwrap_or_default())
+                        .or_default()
+                        .entry(cwd.clone())
+                        .or_default()
+                        .insert(key.to_owned(), path.to_string_lossy().into_owned());
+                }
+                ensure!(
+                    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
                     "invalid session id"
                 );
-                let native = meta.cli_session.iter().chain(
-                    meta.origin
-                        .iter()
-                        .chain(points.values().flatten())
-                        .map(|point| &point.session),
-                );
+                let destination;
                 let id = if selection.is_some() {
                     let link = links
                         .remove(id.as_str())
                         .context("unexpected project session")?;
                     ensure!(
-                        !config.sessions.contains_key(&link.target),
-                        "session already exists"
+                        cli == link.cli
+                            && !config.sessions.contains_key(&link.target)
+                            && folder == layout.for_project(link)?,
+                        "session changed or already exists"
                     );
-                    let (root, _) = history_root(config, &link.bot_id, link.cli)?;
-                    for session in native {
-                        destinations
-                            .entry((link.cli, session.clone()))
-                            .or_default()
-                            .insert(root.clone());
-                    }
-                    // Continue from a native fork in the destination directory.
-                    // An existing history is never rewound or appended to.
-                    if link.cli != Cli::Agy {
-                        if let Some(session) = meta.cli_session.take() {
-                            meta.origin.get_or_insert_with(|| crate::agent::Origin {
-                                session,
-                                at: meta.mark.clone(),
-                            });
-                        }
-                    }
-                    if let Some(origin) = &meta.origin {
-                        if origin.at.is_none() {
-                            unbounded.insert((link.cli, origin.session.clone()));
-                        }
-                    }
+                    env_id.clone_from(&config.presets[&link.preset_id].env_id);
+                    destination = staged_home(&destinations[&link.target], &journal.root, stage)?;
                     link.target.clone()
                 } else {
-                    histories.extend(native.cloned());
+                    let (expected, directory) = backup
+                        .as_mut()
+                        .and_then(|backup| backup.sessions.remove(&id))
+                        .context("unexpected backup session")?;
+                    ensure!(
+                        expected == cli && layout.at(&directory)? == folder,
+                        "unexpected backup CLI or directory"
+                    );
+                    let mut env = BTreeMap::new();
+                    if let Some(id) = &home {
+                        let key =
+                            crate::agent::home_key(cli).context("unexpected history scope")?;
+                        ensure_dir(&homes, created)?;
+                        env.insert(
+                            key.to_owned(),
+                            homes.join(id).to_string_lossy().into_owned(),
+                        );
+                    }
+                    destination = staged_home(
+                        &installation_path(&native_root(cli, cwd, &env)?)?,
+                        &journal.root,
+                        &journal.projects,
+                    )?;
                     id
                 };
+                ensure!(sessions.insert(id.clone()), "duplicate session");
+                layout.relocate_thread(&mut meta, &paths)?;
+                if let Some(loss) = missing {
+                    histories.missing.insert(id.clone(), loss);
+                }
+                runs::Install {
+                    histories: &mut histories,
+                    homes: &homes,
+                    created,
+                    project,
+                    digest,
+                }
+                .thread(
+                    &id,
+                    (cli, home, &destination, env_id),
+                    &mut meta,
+                    &points,
+                    items.len(),
+                )?;
+                redirect.reset();
                 attachments(&mut meta, &mut items, |file| {
-                    ensure!(safe_name(&file.path), "invalid upload name");
-                    // A project copy owns independent uploads so an old
-                    // project's concurrent deletion cannot unlink them.
-                    let name = files.entry(file.path.clone()).or_insert_with(|| {
-                        if selection.is_some() {
-                            let suffix = file
-                                .path
-                                .split_once('-')
-                                .map_or(file.path.as_str(), |(_, name)| name);
-                            format!("{}-{suffix}", weft_common::new_id())
+                    let stable = crate::uploads::archive_name(&file.path, &file.name)
+                        .map_err(anyhow::Error::msg)?;
+                    let (name, size) = files.entry(file.path.clone()).or_insert_with(|| {
+                        let name = if project {
+                            crate::uploads::storage_name(&file.name)
                         } else {
-                            file.path.clone()
-                        }
+                            stable.clone()
+                        };
+                        (name, file.size)
                     });
+                    ensure!(
+                        file.size == *size && *size <= weft_proto::UPLOAD_LIMIT,
+                        "invalid attachment size"
+                    );
                     file.path = uploads.join(name.as_str()).to_string_lossy().into_owned();
+                    redirect.upload(&stable, &file.path);
                     Ok(())
                 })?;
+                redirect.transcript(&mut meta, &mut items);
+                aliases.collect(&items, &upload_ids)?;
                 for (ord, item) in items.iter().enumerate() {
                     ensure!(
                         item.ord == ord as u64 && item.seq <= meta.seq,
                         "invalid item"
                     );
                     store::put_item(&tx, &id, item)?;
+                    if let ItemBody::User { attachments, .. } = &item.body {
+                        if !attachments.is_empty() {
+                            let ids = upload_ids
+                                .remove(&item.ord)
+                                .context("missing upload references")?;
+                            tx.execute(
+                                "UPDATE items SET upload_ids=?3 WHERE session=?1 AND ord=?2",
+                                rusqlite::params![id, ord as i64, serde_json::to_string(&ids)?],
+                            )?;
+                        }
+                    }
                 }
+                ensure!(upload_ids.is_empty(), "unexpected upload references");
                 for (ord, point) in points {
                     store::put_point(&tx, &id, ord, &point)?;
                 }
+                ensure!(
+                    meta.wakes.len() <= crate::agenda::MAX_WAKES,
+                    "too many scheduled wakes"
+                );
+                for entry in &mut meta.queue {
+                    entry.revision = weft_common::new_id();
+                    entry.notify = None;
+                    entry.delivery = Some(weft_proto::SendStatus::Review);
+                }
+                for wake in &meta.wakes {
+                    crate::agenda::check_text(&wake.text)?;
+                }
+                crate::agenda::disarm(&mut meta);
+                meta.timeline.inherited = None;
                 store::put_meta(&tx, &id, &meta)?;
+                current = Some(id);
+            }
+            Record::Review {
+                folder,
+                branch,
+                target,
+                head,
+                at,
+            } => {
+                ensure!(!existing, "unexpected review checkpoint");
+                let path = paths
+                    .get(folder)
+                    .and_then(|p| p.to_str())
+                    .context("invalid review location")?;
+                crate::workspace::check_revision(&head).map_err(anyhow::Error::msg)?;
+                ensure!(
+                    at >= 0
+                        && !branch.is_empty()
+                        && branch.len() <= 1024
+                        && target.len() <= 1024
+                        && (target.starts_with("refs/heads/")
+                            || target.starts_with("refs/remotes/")),
+                    "invalid review checkpoint"
+                );
+                tx.execute(
+                    "INSERT INTO review_points VALUES(?1,?2,?3,?4,?5)",
+                    rusqlite::params![path, branch, target, head, at],
+                )?;
+            }
+            Record::Thread(mut entry) => {
+                match &mut entry {
+                    thread::Entry::Aside(note) => {
+                        note.cwd = layout.relocate(&note.cwd, &paths);
+                        redirect.side(note);
+                    }
+                    thread::Entry::Revision(row) => redirect.revision(&mut row.edit)?,
+                    thread::Entry::Withdrawn(_) => {}
+                }
+                let id = current.as_deref().context("missing thread")?;
+                entry.install(&tx, id)?;
             }
             Record::Upload { name, bytes } => {
-                let name = files.remove(&name).context("unexpected upload")?;
-                ensure!(bytes <= weft_proto::UPLOAD_LIMIT, "unexpected upload");
-                output_file(&uploads, &name, &mut input, bytes, created, false)?;
+                let (name, expected) = files.remove(&name).context("unexpected upload")?;
+                ensure!(bytes == expected, "attachment size mismatch");
+                let mut measured = inventory.record(name.clone(), bytes, &mut input);
+                output_file(&uploads, &name, &mut measured, bytes, created)?;
             }
             Record::Native {
                 cli,
                 home,
                 path,
                 bytes,
+                started,
             } => {
-                let native = history_id(cli, &path).context("invalid CLI history")?;
-                if selection.is_some() {
-                    use std::io::{Seek, SeekFrom};
-                    ensure!(home.is_none(), "invalid history scope");
-                    let roots = destinations
-                        .remove(&(cli, native.to_owned()))
-                        .context("unexpected CLI history")?;
-                    let mut temp = tempfile::tempfile_in(&config.data_dir)?;
-                    copy_exact(&mut input, &mut temp, bytes)?;
-                    if cli == Cli::Codex {
-                        if let Some((parent, _)) = history::base(&mut temp)? {
-                            destinations
-                                .entry((cli, parent))
-                                .or_default()
-                                .extend(roots.iter().cloned());
-                        }
-                    }
-                    // Only a fork with a fixed endpoint may use a matching
-                    // prefix of a longer, existing record. Never change it.
-                    let prefix = cli != Cli::Agy && !unbounded.contains(&(cli, native.to_string()));
-                    for root in roots {
-                        temp.seek(SeekFrom::Start(0))?;
-                        write_history(cli, &root, &path, &mut temp, bytes, created, prefix)?;
-                    }
-                    continue;
-                }
-                ensure!(histories.contains(native), "unexpected CLI history");
-                let mut env = std::collections::BTreeMap::new();
-                if let Some(id) = home {
-                    let key = home_key(cli).context("unexpected history scope")?;
-                    ensure!(overrides.contains(&(key, id.clone())), "unknown CLI home");
-                    ensure_dir(&homes, created)?;
-                    env.insert(
-                        key.to_owned(),
-                        homes.join(id).to_string_lossy().into_owned(),
-                    );
-                }
-                let root = native_root(cli, &env)?;
-                write_history(cli, &root, &path, &mut input, bytes, created, false)?;
-                if cli == Cli::Codex {
-                    if let Some((parent, _)) = history::base(&mut File::open(root.join(&path))?)? {
-                        histories.insert(parent);
-                    }
-                }
+                histories.stage(cli, home, path, &mut input, bytes, started)?;
             }
             Record::Project { bytes } => {
-                let dir = journal.projects.as_ref().context("unexpected project")?;
-                ensure!(count < 1024 && bytes <= LIMIT, "invalid project snapshot");
+                ensure!(
+                    !existing && count < paths.len() && bytes <= LIMIT,
+                    "invalid project snapshot"
+                );
                 let mut temp = tempfile::tempfile_in(&config.data_dir)?;
                 copy_exact(&mut input, &mut temp, bytes)?;
                 temp.rewind()?;
+                let tree = layout.folders[count]
+                    .as_ref()
+                    .map(|tree| stages[tree.parent].as_path());
+                let staged = &stages[count];
+                if tree.is_some() {
+                    fs::create_dir_all(staged.parent().context("checkout parent")?)?;
+                }
+                if staged != &journal.projects {
+                    fs::create_dir(staged)?;
+                }
+                snapshot::extract(
+                    &mut temp,
+                    staged,
+                    &exclusions.project(&paths[count])?,
+                    tree,
+                    &paths[count],
+                )?;
                 count += 1;
-                snapshot::stage(&mut temp, &dir.join(format!("project-{count}")))?()?;
             }
             Record::End => break,
             _ => anyhow::bail!("unexpected archive record"),
@@ -1002,6 +1304,40 @@ fn unpack(
         input.read(&mut [0])? == 0 && input.limit() > 0 && files.is_empty(),
         "damaged or incomplete snapshot"
     );
+    aliases.verify(&uploads, |name| name.into())?;
+    ensure!(links.is_empty(), "missing project sessions");
+    ensure!(existing || count == paths.len(), "missing project files");
+    if let Some(backup) = backup {
+        ensure!(
+            backup.sessions.is_empty() && backup.complete(&layout),
+            "incomplete backup"
+        );
+    }
+    let root = &journal.root;
+    histories.install(&tx, &journal.projects, existing.then_some(root), created)?;
+    let stage_id = FileId::read(&stage.symlink_metadata()?)?;
+    ensure!(
+        original.as_ref().is_none_or(|id| *id == stage_id),
+        "destination project changed"
+    );
+    let mut directories = vec![(root.clone(), stage_id)];
+    for (staged, path) in stages.iter().zip(&paths) {
+        if path != root {
+            directories.push((path.clone(), FileId::read(&staged.symlink_metadata()?)?));
+        }
+    }
+    let origin = receipt(digest, &directories[..1], None)?;
+    let installed = receipt(
+        digest,
+        &directories,
+        selection.map(|links| ProjectReceipt {
+            links,
+            homes: &destinations,
+            location: stage,
+            db: &tx,
+        }),
+    )?;
+    let history = receipt::History::capture(&tx, sessions)?;
     tx.commit()?;
     drop(staged);
     let mut conn = Connection::open(config.data_dir.join("daemon.db"))?;
@@ -1011,7 +1347,6 @@ fn unpack(
     )?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if selection.is_some() {
-        ensure!(links.is_empty(), "incomplete project snapshot");
         ensure!(
             !tx.prepare(
                 "SELECT 1 FROM incoming.sessions s WHERE
@@ -1027,42 +1362,58 @@ fn unpack(
                 .exists([])?,
             "existing sessions on this machine"
         );
+        if !config.purged.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO main.awaiting_index
+                 SELECT id FROM incoming.sessions WHERE id IN (SELECT value FROM json_each(?1))",
+                [serde_json::to_string(&config.purged)?],
+            )?;
+        }
     }
-    // Old installations may have added columns in a different order.
+    tx.execute(
+        "INSERT OR IGNORE INTO main.started (cli_session) SELECT cli_session FROM incoming.started",
+        [],
+    )?;
+    // Name the copied columns explicitly on both connections.
     for (table, columns) in [
-        ("sessions", "id,cli_session,title,seq,usage_in,usage_out,queue,draft,side,mark,origin,usage_cached,default_model,draft_files,draft_origin"),
-        ("items", "session,ord,seq,id,body,point,at,parent"),
+        ("sessions", "id,cli_session,title,seq,usage_in,usage_out,queue,side,mark,origin,usage_cached,default_model,checkpoint,timeline,wakes"),
+        ("drafts", "id,draft,draft_files,draft_origin"),
+        ("items", "session,ord,seq,id,body,point,at,parent,upload_ids"),
+        ("review_points", "directory,branch,target,head,at"),
+        ("withdrawn", "session,id"),
+        ("asides", "session,series,number,exchange"),
+        ("notes", "session,version,at,title,projects,body"),
+        ("note_edits", "session,version,at,start,removed,inserted,source"),
     ] {
         tx.execute_batch(&format!("INSERT INTO main.{table} ({columns}) SELECT {columns} FROM incoming.{table}"))?;
     }
-    if selection.is_some() {
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS project_receipts(digest TEXT PRIMARY KEY)")?;
-        tx.execute("INSERT INTO project_receipts VALUES (?1)", [digest])?;
-        // This temporary receipt distinguishes a commit from a failed retry
-        // of a project whose digest was already present.
-        tx.execute(
-            "INSERT INTO archive_receipts (digest, restoration) VALUES (?1, ?1)",
-            [&journal.id],
-        )?;
-        install()?;
-        tx.commit()?;
-        return Ok(None);
-    }
-    let receipt = root.map(|root| restore_digest(digest, root)).transpose()?;
-    remember(
-        &tx,
-        receipt.as_deref().unwrap_or(digest),
-        &sessions,
-        Some(&journal.id),
+    tx.execute(
+        "INSERT INTO archive_receipts (digest, required, restoration, origin, layout) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            installed,
+            serde_json::to_string(&inventory.finish(history))?,
+            journal.id, origin, serde_json::to_string(&layout)?
+        ],
     )?;
-    journal.write_profiles(&config.data_dir, &profiles)?;
-    if let (Some(dir), Some(root)) = (&journal.projects, root) {
+    if !project {
+        journal.write_profiles(&config.data_dir, &profiles)?;
+    }
+    // Isolation or device revocation while unpacking cancels publication.
+    // The journal rolls back the staged histories and uploads as usual.
+    if let Some(identity) = original {
+        ensure!(
+            root.canonicalize()? == *root && FileId::read(&root.symlink_metadata()?)? == identity,
+            "destination project changed"
+        );
+    } else {
         snapshot::publish(
-            dir,
+            &journal.projects,
             root,
             root.parent().context("missing destination parent")?,
+            authorize,
         )?;
     }
+    authorize()?;
     tx.commit()?;
-    Ok(Some(profiles))
+    Ok((!project).then_some(profiles))
 }

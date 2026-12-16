@@ -30,11 +30,13 @@ function table(sheet: Sheet, page: number) {
 export async function spreadsheet(bytes: Uint8Array<ArrayBuffer>, suffix: string, signal: AbortSignal): Promise<Reader> {
   signal.throwIfAborted();
   const worker = new Worker(new URL("./sheetWorker.ts", import.meta.url), { type: "module" });
-  const timeout = AbortSignal.timeout(15_000);
-  const cancel = AbortSignal.any([signal, timeout]);
+  let timer = 0;
+  let cancel: (() => void) | undefined;
   try {
     const data = await new Promise<Sheet[]>((resolve, reject) => {
-      cancel.addEventListener("abort", () => reject(cancel.reason), { once: true });
+      timer = window.setTimeout(() => reject(new Error("spreadsheet timeout")), 15_000);
+      cancel = () => reject(signal.reason);
+      signal.addEventListener("abort", cancel, { once: true });
       worker.onerror = () => reject(new Error());
       worker.onmessage = (event) => resolve(event.data);
       worker.postMessage({ bytes, suffix }, [bytes.buffer]);
@@ -45,6 +47,8 @@ export async function spreadsheet(bytes: Uint8Array<ArrayBuffer>, suffix: string
       render: async (page, sheet) => table(data[sheet], page),
     };
   } finally {
+    window.clearTimeout(timer);
+    if (cancel) signal.removeEventListener("abort", cancel);
     worker.terminate();
   }
 }

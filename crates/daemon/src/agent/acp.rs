@@ -1,8 +1,9 @@
 //! agy, driven through the Agent Client Protocol (`agy acp`): JSON-RPC over
 //! stdio with `session/update` notifications.
 
-use super::local::{stamp, Conversation, Kept, LISTED};
-use std::collections::{HashMap, HashSet};
+use super::input::{self, Form};
+use super::local::{stamp, Continuation, Conversation, Kept, LISTED};
+use std::collections::HashMap;
 use weft_proto::CliSession;
 
 use serde_json::{json, Value};
@@ -14,9 +15,16 @@ use weft_proto::{
 
 use super::rpc::{error_text, Incoming, Rpc};
 use super::{
-    clip_output, diff, nonce, pictures, plan_steps, pretty, prose, start, with_files, AgentCmd,
-    AgentEvent, Events, History, Launch,
+    diff, nonce, pictures, plan_steps, pretty, prose, start, with_files, AgentCmd, AgentEvent,
+    Events, History, Launch, Origin, Outcome,
 };
+
+#[derive(Hash, PartialEq, Eq)]
+struct Prose {
+    thought: bool,
+    message: Option<String>,
+    parent: Option<String>,
+}
 
 struct Adapter {
     rpc: Rpc,
@@ -26,11 +34,15 @@ struct Adapter {
     pictures: bool,
     /// Id of the `session/prompt` request in flight.
     prompting: Option<u64>,
-    /// The prose item chunks are being appended to, and whether it is a
-    /// thought. ACP chunks carry no item id, so a new item starts whenever
-    /// the kind changes or a tool call comes between.
-    open: Option<(String, bool)>,
-    compactions: HashSet<String>,
+    cancelling: bool,
+    configuration: Option<Value>,
+    open: HashMap<Prose, String>,
+    forms: HashMap<String, (Value, Form)>,
+    last_message: Option<String>,
+    context: super::context::Pending,
+    cursor: Option<String>,
+    checkpoints: super::history::Checkpoints,
+    compactions: HashMap<(Option<String>, String), String>,
     /// Open permission requests: item id to request id.
     pending: HashMap<String, Value>,
     /// Makes item ids unique across restarts of the CLI.
@@ -71,7 +83,8 @@ async fn connect(launch: &Launch, interactive: bool) -> anyhow::Result<(Rpc, boo
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
-                    "session": { "compaction": {} },
+                    "session": { "compaction": {}, "cursors": {} },
+                    "elicitation": if interactive { json!({"form": {}, "url": {}}) } else { Value::Null },
                 },
                 "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION },
             }),
@@ -94,13 +107,12 @@ pub async fn run(
             (id, rpc.call("session/resume", params).await?)
         }
         History::Copy(origin) => {
-            let opened = fork(&mut rpc, &launch, &origin.session).await?;
+            let opened = fork(&mut rpc, &launch, &origin).await?;
             let id = opened["sessionId"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("missing fork id"))?;
             (id.to_string(), opened)
         }
-        History::Back(_) => anyhow::bail!("Antigravity cannot go back in a conversation"),
         History::Empty => {
             let opened = rpc
                 .call(
@@ -116,18 +128,8 @@ pub async fn run(
         }
     };
     let _ = events.send(AgentEvent::CliSession(session.clone()));
-    if let Some(model) = opened["models"]["currentModelId"].as_str() {
-        if let Some(chosen) = &launch.model {
-            if chosen != model {
-                rpc.call(
-                    "session/set_model",
-                    json!({"sessionId": session, "modelId": chosen}),
-                )
-                .await?;
-            }
-        } else {
-            let _ = events.send(AgentEvent::Model(model.to_string()));
-        }
+    if let Some(model) = select_model(&mut rpc, &launch, &session, &opened).await? {
+        let _ = events.send(AgentEvent::Model(model));
     }
 
     let mut adapter = Adapter {
@@ -136,18 +138,34 @@ pub async fn run(
         session,
         pictures: takes_pictures,
         prompting: None,
-        open: None,
-        compactions: HashSet::new(),
+        cancelling: false,
+        configuration: None,
+        open: HashMap::new(),
+        forms: HashMap::new(),
+        last_message: None,
+        context: Default::default(),
+        cursor: None,
+        checkpoints: Default::default(),
+        compactions: HashMap::new(),
         pending: HashMap::new(),
         nonce: nonce(),
         items: 0,
     };
+    let mut instructions = Some(launch.briefing());
     loop {
         tokio::select! {
-            incoming = adapter.rpc.next() => adapter.handle(incoming?).await?,
+            incoming = async { adapter.events.ready().await; adapter.rpc.next().await } => adapter.handle(incoming?).await?,
             cmd = cmds.recv() => match cmd {
                 None => return Ok(()),
-                Some(AgentCmd::Prompt { text, attachments }) => {
+                Some(AgentCmd::Steer { id, .. }) => adapter.emit(AgentEvent::Steered {
+                    id, result: super::SteerResult::Refused,
+                }),
+                Some(AgentCmd::Prompt { text, attachments, proposal }) => {
+                    if let Some(updated) = adapter.configuration.take() {
+                        if let Some(model) = select_model(&mut adapter.rpc, &launch, &adapter.session, &updated).await? {
+                            adapter.emit(AgentEvent::Model(model));
+                        }
+                    }
                     let shown = match adapter.pictures {
                         true => pictures(&attachments).await,
                         false => Vec::new(),
@@ -158,25 +176,102 @@ pub async fn run(
                         .iter()
                         .map(|picture| json!({ "type": "image", "mimeType": picture.mime, "data": picture.data }))
                         .collect();
+                    // ACP only recognizes a slash command when it is the
+                    // sole block. Save the briefing for a normal prompt.
+                    let command = attachments.is_empty() && super::slash::parse(&text).is_some();
+                    if !command {
+                        for brief in instructions.take().into_iter().chain(proposal) {
+                            prompt.push(json!({ "type": "text", "text": brief }));
+                        }
+                    }
+                    let text = if command { text.trim() } else { &text };
                     prompt.push(json!({ "type": "text", "text": text }));
                     let params = json!({ "sessionId": adapter.session, "prompt": prompt });
+                    adapter.cancelling = false;
+                    adapter.last_message = None;
+                    adapter.context = Default::default();
+                    adapter.cursor = None;
                     adapter.prompting = Some(adapter.rpc.request("session/prompt", params).await?);
                 }
-                Some(AgentCmd::Interrupt) => {
+                Some(AgentCmd::StopTask { .. } | AgentCmd::Goal { .. }) => {}
+                Some(AgentCmd::Interrupt(_)) if adapter.prompting.is_none() || adapter.cancelling => {}
+                Some(AgentCmd::Interrupt(_)) => {
                     let params = json!({ "sessionId": adapter.session });
+                    adapter.cancelling = true;
                     adapter.rpc.notify("session/cancel", params).await?;
+                    for (_, request) in adapter.pending.drain() {
+                        adapter.rpc.respond(request, cancelled()).await?;
+                    }
+                    for (_, (request, _)) in adapter.forms.drain() {
+                        adapter.rpc.respond(request, json!({"action": "cancel"})).await?;
+                    }
                 }
                 Some(AgentCmd::Permission { item_id, option_id }) => {
                     if let Some(request) = adapter.pending.remove(&item_id) {
-                        adapter.emit(AgentEvent::chosen(&item_id, &option_id));
                         let outcome = json!({ "outcome": { "outcome": "selected", "optionId": option_id } });
                         adapter.rpc.respond(request, outcome).await?;
+                        adapter.emit(AgentEvent::chosen(&item_id, &option_id));
+                    } else {
+                        adapter.emit(AgentEvent::withdrawn(&item_id));
                     }
                 }
-                // The protocol has no questions, so there is nothing to answer.
-                Some(AgentCmd::Answer { .. }) => {}
+                Some(AgentCmd::Answer { item_id, answers }) => {
+                    if let Some((request, form)) = adapter.forms.get(&item_id) {
+                        if let Some(result) = form.reply(&answers) {
+                            adapter.rpc.respond(request.clone(), result).await?;
+                            adapter.forms.remove(&item_id);
+                            adapter.emit(AgentEvent::answered(&item_id, answers));
+                        } else {
+                            adapter.emit(AgentEvent::rejected(&item_id, input::INVALID));
+                        }
+                    } else {
+                        adapter.emit(AgentEvent::withdrawn(&item_id));
+                    }
+                }
             }
         }
+    }
+}
+
+fn cancelled() -> Value {
+    json!({"outcome": {"outcome": "cancelled"}})
+}
+
+async fn checkpoint(id: &str, cache: &mut super::history::Checkpoints) -> Option<String> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let path = dirs::home_dir()?
+        .join(".gemini/antigravity-cli/conversations")
+        .join(format!("{id}.db"));
+    let mut state = std::mem::take(cache);
+    let (state, digest) = tokio::task::spawn_blocking(move || {
+        let digest = state.read(&path);
+        (state, digest)
+    })
+    .await
+    .ok()?;
+    *cache = state;
+    digest
+}
+
+fn prompt_outcome(result: Result<Value, Value>) -> Outcome {
+    let response = match result {
+        Ok(response) => response,
+        Err(error) => return Outcome::Failed(error_text(&error)),
+    };
+    match response["stopReason"].as_str() {
+        Some("end_turn") => Outcome::Completed,
+        Some("cancelled") => Outcome::Interrupted,
+        Some("max_tokens" | "max_turn_requests") => {
+            Outcome::Limited("Antigravity reached its limit.".into())
+        }
+        Some("refusal") => Outcome::Blocked("Antigravity declined the request.".into()),
+        _ => Outcome::Failed("Antigravity did not confirm completion.".into()),
     }
 }
 
@@ -202,15 +297,46 @@ impl Adapter {
         match incoming {
             Incoming::Response { id, result } => {
                 if self.prompting == Some(id) {
+                    self.context.finish(&self.events);
                     self.prompting = None;
-                    self.close_prose();
+                    self.cancelling = false;
+                    for (_, id) in self.open.drain() {
+                        let _ = self.events.send(AgentEvent::finished(id));
+                    }
+                    self.pending.clear();
+                    self.forms.clear();
+                    let outcome = prompt_outcome(result);
+                    let mark = self.cursor.take();
+                    self.emit(AgentEvent::Mark(mark));
+                    if let Some(checkpoint) = checkpoint(&self.session, &mut self.checkpoints).await
+                    {
+                        self.emit(AgentEvent::Checkpoint(checkpoint));
+                    }
                     self.emit(AgentEvent::TurnEnd {
-                        error: result.err().map(|e| error_text(&e)),
+                        outcome,
+                        continuing: Default::default(),
                     });
                 }
             }
             Incoming::Request { id, method, params } => match method.as_str() {
+                "session/request_permission" if self.cancelling || self.prompting.is_none() => {
+                    self.rpc.respond(id, cancelled()).await?;
+                }
+                "elicitation/create" if self.cancelling || self.prompting.is_none() => {
+                    self.rpc.respond(id, json!({"action": "cancel"})).await?;
+                }
                 "session/request_permission" => self.permission(id, &params),
+                "elicitation/create" => {
+                    self.close_prose(parent(&params));
+                    let item = format!("{}-ask-{id}", self.nonce);
+                    if let Some((form, body)) = Form::read(&params, &item, &self.events) {
+                        self.forms.insert(item.clone(), (id, form));
+                        self.place(item, body, parent(&params));
+                    } else {
+                        self.rpc.respond(id, input::decline()).await?;
+                        self.emit(AgentEvent::InputError(input::UNSUPPORTED.into()));
+                    }
+                }
                 _ => self.rpc.refuse(id, &method).await?,
             },
             Incoming::Notification { method, params } => {
@@ -224,93 +350,85 @@ impl Adapter {
 
     fn update(&mut self, update: &Value) {
         if let Some((id, status)) = compaction(update) {
-            if self.compactions.insert(id.to_owned()) {
-                self.close_prose();
-            } else if status == ToolStatus::Running {
-                return;
+            let parent = parent(update);
+            let key = (parent.map(str::to_owned), id.to_owned());
+            let id = if let Some(id) = self.compactions.get(&key) {
+                if status == ToolStatus::Running {
+                    return;
+                }
+                id.clone()
+            } else {
+                self.close_prose(parent);
+                let id = format!("compact-{}", weft_common::new_id());
+                self.compactions.insert(key, id.clone());
+                id
+            };
+            if parent.is_none() {
+                self.context.finish(&self.events);
             }
-            self.emit(AgentEvent::Upsert {
-                id: format!("compact-{}-{id}", self.nonce),
-                body: ItemBody::compaction(status),
-            });
+            self.place(id, ItemBody::compaction(status), parent);
             return;
         }
         match update["sessionUpdate"].as_str().unwrap_or("") {
-            "agent_message_chunk" => {
-                self.prose(update["content"]["text"].as_str().unwrap_or(""), false)
+            "agent_message_chunk" | "agent_thought_chunk" => self.prose(update),
+            "available_commands_update" => {
+                let commands = super::slash::acp(&update["availableCommands"]);
+                self.emit(AgentEvent::Commands(commands));
             }
-            "agent_thought_chunk" => {
-                self.prose(update["content"]["text"].as_str().unwrap_or(""), true)
+            "config_option_update" => {
+                if let Some((_, model)) = configuration_model(update) {
+                    self.emit(AgentEvent::Model(model.to_owned()));
+                    self.configuration = Some(update.clone());
+                }
+            }
+            "cursor_update" => {
+                track_cursor(update, self.last_message.as_deref(), &mut self.cursor);
             }
             "tool_call" => {
-                self.close_prose();
-                let (output, diffs) = tool_content(&update["content"]);
-                let id = self.tool_id(update);
-                let body = ItemBody::Tool {
-                    agent_path: None,
-                    tool: tool_kind(update["kind"].as_str()),
-                    title: update["title"].as_str().unwrap_or("tool").to_string(),
-                    detail: detail(&update["rawInput"]),
-                    output,
-                    status: tool_status(update["status"].as_str()),
-                    diffs,
-                };
-                let parent = update["parentToolCallId"]
-                    .as_str()
-                    .or_else(|| update["_meta"]["parentToolCallId"].as_str());
-                if let Some(parent) = parent {
-                    self.emit(AgentEvent::Inside {
-                        parent: format!("{}-{parent}", self.nonce),
-                        id,
-                        body,
-                    });
-                } else {
-                    self.emit(AgentEvent::Upsert { id, body });
+                if parent(update).is_none() {
+                    self.context.finish(&self.events);
                 }
+                self.close_prose(parent(update));
+                let id = self.tool_id(update);
+                let body = tool(update);
+                self.place(id, body, parent(update));
             }
             "tool_call_update" => {
                 let update = update.clone();
                 self.emit(AgentEvent::Update {
                     id: self.tool_id(&update),
-                    apply: Box::new(move |body| {
-                        let ItemBody::Tool {
-                            title,
-                            detail: shown,
-                            output,
-                            status,
-                            diffs,
-                            ..
-                        } = body
-                        else {
-                            return;
-                        };
-                        if let Some(new) = update["title"].as_str() {
-                            *title = new.to_string();
-                        }
-                        if !update["rawInput"].is_null() {
-                            *shown = detail(&update["rawInput"]);
-                        }
-                        if update["status"].is_string() {
-                            *status = tool_status(update["status"].as_str());
-                        }
-                        if update["content"].is_array() {
-                            (*output, *diffs) = tool_content(&update["content"]);
-                        }
-                    }),
+                    apply: Box::new(move |body| update_tool(body, &update)),
                 });
             }
             "plan" => {
                 let steps = plan_steps(&update["entries"], "content");
-                self.emit(AgentEvent::Upsert {
-                    id: format!("{}-plan", self.nonce),
-                    body: ItemBody::Plan { steps },
-                });
+                let parent = parent(update);
+                let id = format!(
+                    "{}-plan-{}-{}",
+                    self.nonce,
+                    self.prompting.unwrap_or(0),
+                    parent.unwrap_or_default()
+                );
+                self.place(id, ItemBody::Plan { steps }, parent);
             }
-            "usage_update" => self.emit(AgentEvent::Usage(Usage {
-                input: update["used"].as_u64().unwrap_or(0),
-                cached: 0,
-                output: 0,
-            })),
+            "usage_update" if self.prompting.is_some() && parent(update).is_none() => {
+                let Some(used) = super::context::tokens(&update["used"]) else {
+                    return;
+                };
+                self.emit(AgentEvent::Usage(Usage {
+                    input: used.into(),
+                    cached: 0,
+                    output: 0,
+                }));
+                self.context.record(
+                    &self.events,
+                    weft_proto::ContextUsage {
+                        used,
+                        window: super::context::window(&update["size"]),
+                        input_only: false,
+                    },
+                );
+            }
             "session_info_update" => {
                 if let Some(title) = update["title"].as_str() {
                     self.emit(AgentEvent::Title(title.to_string()));
@@ -321,43 +439,70 @@ impl Adapter {
     }
 
     /// Appends a chunk of agent text or thought, starting an item if needed.
-    fn prose(&mut self, text: &str, thought: bool) {
-        if text.is_empty() {
+    fn prose(&mut self, update: &Value) {
+        let Some(text) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) else {
             return;
+        };
+        let thought = update["sessionUpdate"] == "agent_thought_chunk";
+        let message = update["messageId"].as_str();
+        let parent = parent(update);
+        let key = Prose {
+            thought,
+            message: message.map(str::to_owned),
+            parent: parent.map(str::to_owned),
+        };
+        // Unidentified chunks form one contiguous block per parent.
+        // A later anonymous answer must not jump ahead of an intervening thought.
+        if message.is_none() && !self.open.contains_key(&key) {
+            self.close_prose(parent);
         }
-        if self.open.as_ref().map(|(_, is_thought)| *is_thought) != Some(thought) {
-            self.close_prose();
+        let id = if let Some(id) = self.open.get(&key) {
+            id.clone()
+        } else {
             self.items += 1;
-            let id = format!("{}-{}", self.nonce, self.items);
-            self.emit(AgentEvent::Upsert {
-                id: id.clone(),
-                body: prose(thought),
-            });
-            self.open = Some((id, thought));
-        }
-        if let Some((id, _)) = &self.open {
-            self.emit(AgentEvent::Append {
-                id: id.clone(),
-                text: text.to_string(),
-            });
-        }
+            let id = format!("{}-text-{}", self.nonce, self.items);
+            if !thought && parent.is_none() {
+                self.last_message = message.map(str::to_owned);
+                self.cursor = None;
+            }
+            self.place(id.clone(), prose(thought), parent);
+            if !thought && parent.is_none() {
+                self.context.reply(&self.events, id.clone());
+            }
+            self.open.insert(key, id.clone());
+            id
+        };
+        self.emit(AgentEvent::Append {
+            id,
+            text: text.to_owned(),
+        });
     }
 
-    fn close_prose(&mut self) {
-        if let Some((id, _)) = self.open.take() {
-            self.emit(AgentEvent::finished(id));
-        }
+    fn place(&self, id: String, body: ItemBody, parent: Option<&str>) {
+        let parent = parent.map(|key| format!("{}-{key}", self.nonce));
+        self.emit(AgentEvent::placed(id, body, parent.as_deref()));
+    }
+
+    fn close_prose(&mut self, parent: Option<&str>) {
+        self.open.retain(|key, id| {
+            if key.parent.as_deref() != parent {
+                return true;
+            }
+            let _ = self.events.send(AgentEvent::finished(id.clone()));
+            false
+        });
     }
 
     /// The agent asks the user to pick one of its options.
     fn permission(&mut self, request: Value, params: &Value) {
-        self.close_prose();
+        self.close_prose(parent(&params["toolCall"]));
         let id = format!("{}-perm-{request}", self.nonce);
         let options: Vec<PermissionOption> = params["options"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|option| PermissionOption {
+                grant: None,
                 id: option["optionId"].as_str().unwrap_or("").to_string(),
                 label: option["name"].as_str().unwrap_or("").to_string(),
                 style: match option["kind"].as_str() {
@@ -369,9 +514,10 @@ impl Adapter {
             .collect();
         let call = &params["toolCall"];
         self.pending.insert(id.clone(), request);
-        self.emit(AgentEvent::Upsert {
+        self.place(
             id,
-            body: ItemBody::Permission {
+            ItemBody::Permission {
+                proposal: None,
                 title: call["title"]
                     .as_str()
                     .unwrap_or("Permission needed")
@@ -380,7 +526,8 @@ impl Adapter {
                 options,
                 chosen: None,
             },
-        });
+            parent(call),
+        );
     }
 
     fn tool_id(&self, update: &Value) -> String {
@@ -396,8 +543,12 @@ impl Adapter {
     }
 }
 
-async fn fork(rpc: &mut Rpc, launch: &Launch, id: &str) -> anyhow::Result<Value> {
-    let params = json!({"sessionId": id, "cwd": launch.cwd, "mcpServers": []});
+async fn fork(rpc: &mut Rpc, launch: &Launch, origin: &Origin) -> anyhow::Result<Value> {
+    let id = &origin.session;
+    let mut params = json!({"sessionId": id, "cwd": launch.cwd, "mcpServers": []});
+    if let Some(cursor) = &origin.at {
+        params["cursorId"] = json!(cursor);
+    }
     let opened = rpc.call("session/fork", params).await?;
     anyhow::ensure!(
         opened["sessionId"].as_str().is_some_and(|new| new != id),
@@ -406,19 +557,15 @@ async fn fork(rpc: &mut Rpc, launch: &Launch, id: &str) -> anyhow::Result<Value>
     Ok(opened)
 }
 
-pub async fn sessions(
-    launch: &Launch,
-    skip: &HashSet<String>,
-    text: &str,
-) -> anyhow::Result<(Vec<CliSession>, bool)> {
+pub async fn sessions(launch: &Launch, text: &str) -> anyhow::Result<(Vec<CliSession>, bool)> {
     let (mut rpc, _) = connect(launch, false).await?;
-    let mut sessions = Vec::new();
     let needle = text.to_lowercase();
+    let mut sessions = Vec::new();
     let mut cursor = Value::Null;
     loop {
         let page = rpc.call("session/list", json!({"cursor": cursor})).await?;
         for entry in page["sessions"].as_array().into_iter().flatten() {
-            let Some(id) = entry["sessionId"].as_str().filter(|id| !skip.contains(*id)) else {
+            let Some(id) = entry["sessionId"].as_str() else {
                 continue;
             };
             let title = entry["title"].as_str().unwrap_or(id);
@@ -447,6 +594,23 @@ pub async fn sessions(
 
 pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
     let (mut rpc, _) = connect(launch, false).await?;
+    // ACP may not expose a cursor. Capture an independent copy before
+    // replay, even if the original and the project share a directory.
+    let copy = fork(
+        &mut rpc,
+        launch,
+        &Origin {
+            session: id.to_owned(),
+            at: None,
+        },
+    )
+    .await?;
+    let id = copy["sessionId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing Antigravity copy id"))?
+        .to_owned();
+    let before = checkpoint(&id, &mut Default::default()).await;
     let wanted = rpc
         .request(
             "session/load",
@@ -455,6 +619,11 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
         .await?;
     let mut items: Vec<Kept> = Vec::new();
     let mut compactions = HashMap::new();
+    let mut calls: HashMap<String, usize> = HashMap::new();
+    let mut last_message = None;
+    let mut cursor = None;
+    let mut chunks = HashMap::new();
+    let mut plans: HashMap<Option<usize>, usize> = HashMap::new();
     loop {
         match rpc.next().await? {
             Incoming::Response { id, result } if id == wanted => {
@@ -465,11 +634,17 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                 if method == "session/update" && params["sessionId"] == id =>
             {
                 let update = &params["update"];
+                let parent = parent(update).and_then(|id| calls.get(id).copied());
                 if let Some((id, status)) = compaction(update) {
-                    let at = *compactions.entry(id.to_owned()).or_insert_with(|| {
-                        items.push(Kept::new(0, ItemBody::compaction(ToolStatus::Failed), None));
-                        items.len() - 1
-                    });
+                    let at = *compactions
+                        .entry((parent, id.to_owned()))
+                        .or_insert_with(|| {
+                            let mut item =
+                                Kept::new(0, ItemBody::compaction(ToolStatus::Failed), None);
+                            item.parent = parent;
+                            items.push(item);
+                            items.len() - 1
+                        });
                     if status != ToolStatus::Running {
                         items[at].body = ItemBody::compaction(status);
                     }
@@ -479,39 +654,186 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                let body = match update["sessionUpdate"].as_str() {
-                    Some("user_message_chunk") => ItemBody::User {
-                        text,
-                        attachments: Vec::new(),
-                        stats: None,
-                    },
-                    Some("agent_message_chunk") => ItemBody::Agent { text, done: true },
-                    Some("agent_thought_chunk") => ItemBody::Thought { text, done: true },
-                    Some("tool_call") => {
-                        let (output, diffs) = tool_content(&update["content"]);
-                        ItemBody::Tool {
-                            agent_path: None,
-                            tool: tool_kind(update["kind"].as_str()),
-                            title: update["title"].as_str().unwrap_or("tool").to_owned(),
-                            detail: detail(&update["rawInput"]),
-                            output,
-                            diffs,
-                            status: ToolStatus::Done,
+                let kind = update["sessionUpdate"].as_str();
+                let message = update["messageId"].as_str();
+                let mut point = None;
+                if let Some(key) = message.filter(|_| {
+                    matches!(
+                        kind,
+                        Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk")
+                    )
+                }) {
+                    let boundary = (key.to_owned(), kind.unwrap_or_default().to_owned(), parent);
+                    if let Some(&at) = chunks.get(&boundary) {
+                        if let Some(Kept {
+                            body:
+                                ItemBody::Agent { text: held, .. }
+                                | ItemBody::Thought { text: held, .. }
+                                | ItemBody::User { text: held, .. },
+                            ..
+                        }) = items.get_mut(at)
+                        {
+                            held.push_str(&text);
+                            continue;
                         }
+                    }
+                    chunks.insert(boundary, items.len());
+                }
+                let body = match kind {
+                    Some("user_message_chunk") => {
+                        if parent.is_none() {
+                            plans.clear();
+                            point = cursor.take().map(|at| {
+                                Some(Origin {
+                                    session: id.to_owned(),
+                                    at: Some(at),
+                                })
+                            });
+                            last_message = None;
+                        }
+                        ItemBody::User {
+                            text,
+                            attachments: Vec::new(),
+                            route: None,
+                            references: None,
+                            reply_to: None,
+                            active: false,
+                            stats: None,
+                        }
+                    }
+                    Some("agent_message_chunk") => {
+                        if parent.is_none() {
+                            last_message = message.map(str::to_owned);
+                            cursor = None;
+                        }
+                        ItemBody::Agent { text, done: true }
+                    }
+                    Some("agent_thought_chunk") => ItemBody::Thought { text, done: true },
+                    Some("plan") => {
+                        let body = ItemBody::Plan {
+                            steps: plan_steps(&update["entries"], "content"),
+                        };
+                        if let Some(&at) = plans.get(&parent) {
+                            items[at].body = body;
+                            continue;
+                        }
+                        plans.insert(parent, items.len());
+                        body
+                    }
+                    Some("tool_call") => {
+                        if let Some(key) = update["toolCallId"].as_str() {
+                            calls.insert(key.to_owned(), items.len());
+                        }
+                        tool(update)
+                    }
+                    Some("tool_call_update") => {
+                        if let Some(at) =
+                            update["toolCallId"].as_str().and_then(|key| calls.get(key))
+                        {
+                            update_tool(&mut items[*at].body, update);
+                        }
+                        continue;
+                    }
+                    Some("cursor_update") => {
+                        track_cursor(update, last_message.as_deref(), &mut cursor);
+                        continue;
                     }
                     _ => continue,
                 };
-                items.push(Kept::new(0, body, None));
+                let mut item = Kept::new(0, body, point);
+                item.parent = parent;
+                items.push(item);
             }
             Incoming::Request { id, method, .. } => rpc.refuse(id, &method).await?,
             _ => {}
         }
     }
+    for item in &mut items {
+        if let ItemBody::Tool { status, .. } = &mut item.body {
+            if *status == ToolStatus::Running {
+                *status = ToolStatus::Done;
+            }
+        }
+    }
+    let after = checkpoint(&id, &mut Default::default()).await;
+    let continuation = match (before, after) {
+        (Some(before), Some(checkpoint)) => {
+            anyhow::ensure!(
+                before == checkpoint,
+                "Antigravity history changed during import. Try again."
+            );
+            Continuation::Owned {
+                session: id,
+                mark: cursor,
+                checkpoint,
+            }
+        }
+        _ => {
+            for item in &mut items {
+                item.point = None;
+            }
+            Continuation::Transcript
+        }
+    };
     Ok(Conversation {
         items,
-        end: None,
-        cwd: Default::default(),
+        continuation,
     })
+}
+
+fn configuration_model(snapshot: &Value) -> Option<(&str, &str)> {
+    let option = snapshot["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|option| {
+            option["type"] == "select" && (option["category"] == "model" || option["id"] == "model")
+        })?;
+    Some((option["id"].as_str()?, option["currentValue"].as_str()?))
+}
+
+async fn select_model(
+    rpc: &mut Rpc,
+    launch: &Launch,
+    session: &str,
+    opened: &Value,
+) -> anyhow::Result<Option<String>> {
+    let config = configuration_model(opened);
+    let current = config
+        .map(|(_, value)| value)
+        .or_else(|| opened["models"]["currentModelId"].as_str());
+    let Some(chosen) = &launch.model else {
+        return Ok(current.map(str::to_owned));
+    };
+    if current != Some(chosen) {
+        if let Some((id, _)) = config {
+            let updated = rpc
+                .call(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId":session, "configId":id, "value":chosen,
+                    }),
+                )
+                .await?;
+            anyhow::ensure!(
+                configuration_model(&updated) == Some((id, chosen.as_str())),
+                "Antigravity did not confirm the selected model."
+            );
+        } else if current.is_some() {
+            rpc.call(
+                "session/set_model",
+                json!({"sessionId": session, "modelId": chosen}),
+            )
+            .await?;
+        } else {
+            // A custom gateway advertises only the requested model via
+            // AGY_LLM_GATEWAY_MODELS. Account sessions have no such fallback.
+            anyhow::ensure!(
+                launch.provider.is_some() && !launch.native_auth,
+                "Antigravity cannot select this model. Choose the CLI default or update agy."
+            );
+        }
+    }
+    Ok(Some(chosen.clone()))
 }
 
 pub async fn side(
@@ -521,7 +843,7 @@ pub async fn side(
 ) -> anyhow::Result<String> {
     let (mut rpc, _) = connect(launch, false).await?;
     let opened = match from {
-        Some(from) => fork(&mut rpc, launch, &from.session).await?,
+        Some(from) => fork(&mut rpc, launch, from).await?,
         None => {
             rpc.call("session/new", json!({"cwd": launch.cwd, "mcpServers": []}))
                 .await?
@@ -530,6 +852,7 @@ pub async fn side(
     let session = opened["sessionId"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing session id"))?;
+    select_model(&mut rpc, launch, session, &opened).await?;
     let question = format!("Answer in text only, without running tools or editing files.\n{text}");
     let wanted = rpc
         .request(
@@ -541,12 +864,20 @@ pub async fn side(
     loop {
         match rpc.next().await? {
             Incoming::Response { id, result } if id == wanted => {
-                result.map_err(|err| anyhow::anyhow!(error_text(&err)))?;
-                return Ok(answer);
+                return match prompt_outcome(result) {
+                    Outcome::Completed => Ok(answer),
+                    Outcome::Interrupted | Outcome::Paused => {
+                        anyhow::bail!("Antigravity cancelled the question.")
+                    }
+                    Outcome::Failed(text) | Outcome::Blocked(text) | Outcome::Limited(text) => {
+                        anyhow::bail!(text)
+                    }
+                };
             }
             Incoming::Notification { params, .. }
                 if params["sessionId"] == session
-                    && params["update"]["sessionUpdate"] == "agent_message_chunk" =>
+                    && params["update"]["sessionUpdate"] == "agent_message_chunk"
+                    && parent(&params["update"]).is_none() =>
             {
                 answer.push_str(
                     params["update"]["content"]["text"]
@@ -556,6 +887,99 @@ pub async fn side(
             }
             Incoming::Request { id, method, .. } => rpc.refuse(id, &method).await?,
             _ => {}
+        }
+    }
+}
+
+fn parent(update: &Value) -> Option<&str> {
+    update["parentToolCallId"]
+        .as_str()
+        .or_else(|| update["_meta"]["parentToolCallId"].as_str())
+}
+
+// A message id alone is not a checkpoint. Only fork at the exact position
+// the agent identified and authorized for the last reply.
+fn track_cursor(update: &Value, message: Option<&str>, cursor: &mut Option<String>) {
+    let Some(id) = update["cursorId"].as_str() else {
+        return;
+    };
+    if cursor.as_deref() == Some(id)
+        && update.get("capabilities").is_some()
+        && !update["capabilities"]["fork"].is_object()
+    {
+        *cursor = None;
+    }
+    let anchor = &update["anchor"];
+    if update["capabilities"]["fork"].is_object()
+        && anchor["position"] == "after"
+        && anchor["type"] == "agent_message"
+        && message.is_some_and(|m| anchor["messageId"] == m)
+    {
+        *cursor = Some(id.to_owned());
+    }
+}
+
+fn skill(update: &Value, previous: Option<ToolKind>) -> Option<String> {
+    let raw = &update["rawInput"];
+    let name = update["kind"].as_str().unwrap_or(match previous {
+        Some(ToolKind::Read) => "read",
+        Some(ToolKind::Skill) => "skill",
+        _ => "",
+    });
+    if name == "skill" {
+        return raw["skill"]
+            .as_str()
+            .or_else(|| raw["name"].as_str())
+            .map(str::to_owned);
+    }
+    if name != "read" {
+        return None;
+    }
+    [&raw["path"], &raw["file_path"], &raw["AbsolutePath"]]
+        .iter()
+        .filter_map(|v| v.as_str())
+        .find_map(super::skill_file)
+        .or_else(|| {
+            update["locations"]
+                .as_array()?
+                .iter()
+                .find_map(|loc| super::skill_file(loc["path"].as_str()?))
+        })
+}
+
+fn tool(update: &Value) -> ItemBody {
+    let name = update["kind"].as_str();
+    super::step(
+        tool_kind(name),
+        name.unwrap_or_default(),
+        skill(update, None),
+        tool_status(update["status"].as_str()),
+        tool_content(&update["content"]),
+    )
+}
+
+fn update_tool(body: &mut ItemBody, update: &Value) {
+    let ItemBody::Tool {
+        tool,
+        label,
+        status,
+        diffs,
+        ..
+    } = body
+    else {
+        return;
+    };
+    if let Some(name) = skill(update, Some(*tool)) {
+        *tool = ToolKind::Skill;
+        *label = super::clip(&name, 100);
+    }
+    if update["status"].is_string() {
+        *status = tool_status(update["status"].as_str());
+    }
+    if update["content"].is_array() {
+        let changes = tool_content(&update["content"]);
+        if !changes.is_empty() {
+            *diffs = changes;
         }
     }
 }
@@ -592,27 +1016,18 @@ fn detail(input: &Value) -> String {
     }
 }
 
-/// Splits ACP tool content into output text and diffs.
-fn tool_content(content: &Value) -> (String, Vec<FileDiff>) {
-    let mut output = String::new();
-    let mut diffs = Vec::new();
-    for part in content.as_array().into_iter().flatten() {
-        match part["type"].as_str() {
-            Some("content") => {
-                if let Some(text) = part["content"]["text"].as_str() {
-                    if !output.is_empty() {
-                        output.push('\n');
-                    }
-                    output.push_str(text);
-                }
-            }
-            Some("diff") => diffs.push(diff(
+fn tool_content(content: &Value) -> Vec<FileDiff> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "diff")
+        .map(|part| {
+            diff(
                 part["path"].as_str().unwrap_or(""),
                 part["oldText"].as_str().unwrap_or(""),
                 part["newText"].as_str().unwrap_or(""),
-            )),
-            _ => {}
-        }
-    }
-    (clip_output(&output), diffs)
+            )
+        })
+        .collect()
 }

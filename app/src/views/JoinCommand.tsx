@@ -3,6 +3,7 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { writeText } from "../lib/clipboard";
 import { control } from "../lib/cloud";
 import { bareRelay } from "../lib/tunnel";
 import { approvals, hub } from "../state/hub";
@@ -15,7 +16,6 @@ export function JoinCommand(): JSX.Element {
   const [busy, setBusy] = createSignal(false);
   const [problem, setProblem] = createSignal("");
   const [invitation, setInvitation] = createSignal("");
-  const [dedicated, setDedicated] = createSignal(false);
   let expiry: number | undefined;
   let reset: number | undefined;
   let closed = false;
@@ -32,10 +32,10 @@ export function JoinCommand(): JSX.Element {
     window.clearTimeout(reset);
   });
   const command = (token: string) =>
-    `weftd${dedicated() ? " --dedicated" : ""} --relay ${bareRelay(hub.pairing?.relay ?? "")} --invite ${token}`;
+    `weftd --relay ${bareRelay(hub.pairing?.relay ?? "")} --invite ${token}`;
   const copy = async () => {
     const pairing = hub.pairing;
-    if (!pairing?.privateKey || busy()) return;
+    if (!pairing || busy()) return;
     const mine = generation;
     setBusy(true);
     setProblem("");
@@ -50,7 +50,7 @@ export function JoinCommand(): JSX.Element {
       setInvitation(result.code);
       expiry = window.setTimeout(() => { setInvitation(""); setBare(false); }, 600000);
       try {
-        await navigator.clipboard.writeText(command(result.code));
+        await writeText(command(result.code));
         if (closed || generation !== mine) return;
         setCopied(true);
         reset = window.setTimeout(() => setCopied(false), 2000);
@@ -65,12 +65,6 @@ export function JoinCommand(): JSX.Element {
   };
   return (
     <>
-      <label>
-        <input type="checkbox" checked={dedicated()} disabled={busy()}
-          onChange={(event) => { setDedicated(event.currentTarget.checked); setCopied(false); }} />
-        {t.join.dedicated}
-      </label>
-      {dedicated() && <p class="muted">{t.join.dedicatedHint}</p>}
       <pre class="command">{command(bare() ? invitation() : "••••")}</pre>
       <div class="form-foot">
         <Button disabled={busy()} onClick={copy}>{copied() ? t.join.copied : t.join.copy}</Button>

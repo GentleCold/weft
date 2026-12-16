@@ -17,42 +17,61 @@ pub enum Payload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToExit {
-    /// The first frame. It is no client's hello, so a daemon that knows no
-    /// exits turns the caller away.
+    /// A provider route uses a separate handshake from a session.
     #[serde(rename = "exit_hello")]
-    Hello { protocol: u32, token: String },
-    /// Sends one request to the provider: `path` is what follows the
-    /// provider's address, with the query. Answered with `Head`, then the
-    /// body in `Chunk`s, then `End`, all carrying the same `id`.
+    Hello {
+        protocol: u32,
+        token: String,
+    },
+    /// Authorizes a single dispatch. Never replay this message. The path
+    /// follows the approved provider root and includes the query.
     Fetch {
         id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        target: Option<String>,
+        target: String,
         method: String,
         path: String,
-        headers: Vec<(String, String)>,
-        body: Payload,
+        headers: Vec<(String, Payload)>,
+        /// Exactly this many upload bytes, or None for a streamed body
+        /// terminated by Finish. Zero completes the request here.
+        length: Option<u64>,
     },
-    /// Gives up the request `id`: whoever made it no longer waits.
-    Cancel { id: String },
+    Upload {
+        id: String,
+        data: Payload,
+    },
+    Finish {
+        id: String,
+    },
+    /// The local HTTP reader consumed another batch of answer chunks.
+    Received {
+        id: String,
+    },
+    /// The caller has received End or cancelled the request. Until then
+    /// the exit keeps the request active, including a slow tunnel's tail.
+    Release {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExitToDaemon {
     Welcome {
-        #[serde(default)]
-        profiles: bool,
         version: String,
     },
     Rejected {
         reason: String,
     },
-    /// The provider answered: its status and headers.
+    /// The provider's HTTP writer consumed another batch of upload chunks.
+    Uploaded {
+        id: String,
+    },
+    /// The provider can answer before the upload finishes. Stop sending
+    /// request bytes and drain the answer through End.
     Head {
         id: String,
         status: u16,
-        headers: Vec<(String, String)>,
+        headers: Vec<(String, Payload)>,
     },
     /// The next part of the answer's body.
     Chunk {
@@ -63,6 +82,20 @@ pub enum ExitToDaemon {
     /// none.
     End {
         id: String,
-        error: Option<String>,
+        error: Option<ProviderError>,
     },
+}
+
+/// Transport errors can contain credentials or URLs. Only a category
+/// crosses the tunnel or appears in an agent's error message.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderError {
+    Busy,
+    Chained,
+    Unapproved,
+    Invalid,
+    Unreachable,
+    Interrupted,
+    Timeout,
 }

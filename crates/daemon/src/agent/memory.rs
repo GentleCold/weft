@@ -16,25 +16,19 @@ const DEPTH: usize = 3;
 
 pub async fn list(launch: &Launch) -> Result<Reply, String> {
     let mode = settings::mode(launch).await;
-    let notes = !mode.as_ref().is_some_and(hides_notes);
+    let notes = mode.as_ref().is_some_and(|mode| !hides_notes(mode));
     let launch = launch.clone();
     tokio::task::spawn_blocking(move || Reply::Memory {
         files: files(&launch, notes),
         mode,
-        briefing: match launch.cli {
-            Cli::Codex | Cli::Claude => Some(super::BRIEFING.to_string()),
-            Cli::Agy => None,
-        },
+        briefing: Some(launch.briefing()),
     })
     .await
     .map_err(|_| "the list was not finished".to_string())
 }
 
 fn hides_notes(mode: &MemoryMode) -> bool {
-    matches!(
-        mode,
-        MemoryMode::Disabled | MemoryMode::WriteOnly | MemoryMode::ReadDisabled
-    )
+    !matches!(mode, MemoryMode::Enabled | MemoryMode::ReadOnly)
 }
 
 /// Blocking.

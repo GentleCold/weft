@@ -5,32 +5,137 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{Attachment, Cli, FileDiff, Item, SessionState, Usage};
+use crate::{Attachment, Cli, Effort, Item, SessionState, Usage};
+
+/// The Hub's archive revision visible when a session change was sent.
+pub type ArchiveRevision = u64;
 
 /// Only the client and the two daemons see the cross-machine mapping.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct HistoryLink {
     pub source: String,
     pub target: String,
-    pub bot_id: String,
+    /// Bind to an existing root. No project files or Git state may follow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_only: Option<bool>,
+    pub project_id: String,
+    pub run_id: String,
+    pub worktree: Option<String>,
+    pub preset_id: String,
     pub cli: Cli,
 }
 
-/// A prompt sent while a turn was running. It starts the next turn.
+/// Capture the sender's intent before compression, upload and reconnects.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "mode", content = "turn", rename_all = "snake_case")]
+pub enum PromptIntent {
+    /// Last turn seen while idle. State-changing CLI controls must not
+    /// replay against a goal started later on another device.
+    After(String),
+    Queue(String),
+    Steer(String),
+    Interrupt(String),
+}
+
+/// An explicit choice. A prompt received when idle starts immediately.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    #[default]
+    Queue,
+    Steer,
+    Interrupt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SendStatus {
+    Sending,
+    Queued,
+    Steering,
+    Steered,
+    Started,
+    Interrupted,
+    Withdrawn,
+    Unconfirmed,
+    Review,
+    Failed,
+}
+
+/// The source thread is absent for a message from the user's own composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MessageRoute {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub wake_at: Option<u64>,
+    pub source: Option<String>,
+    pub mode: SendMode,
+}
+
+/// Small mutable part of a queue entry. Changes of delivery state must
+/// not send a multi-megabyte prompt or its attachment list again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct QueueSlot {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mode: Option<SendMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery: Option<SendStatus>,
+}
+
+/// A prompt sent while a turn was running. Until acknowledged it belongs
+/// to the queue, including during a native steer request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Queued {
     pub id: String,
+    /// A machine-issued revision for the immutable text, attachments and
+    /// authorization. Delivery state and order have their own small delta.
+    #[serde(default)]
+    pub revision: String,
+    /// Client-approved recipients, bound to their execution locations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notify: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub route: Option<MessageRoute>,
+    /// A torn-down native request cannot be replayed automatically.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery: Option<SendStatus>,
+    /// The sender's selection, preserved while this prompt waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<Effort>,
     pub text: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// Only public, top-level follow-ups may wait for a later turn. Removing
+    /// this entry leaves the original question unanswered on every device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply: Option<QueuedReply>,
 }
 
-/// A side question about a session and what came of it. The CLI answers it
-/// from a copy of the conversation so far, without tools; the session's
-/// items never show it and its turns do not wait for it. A session has one
-/// at a time, the same on every device, until it is dismissed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct QueuedReply {
+    pub question: String,
+    pub answers: Vec<String>,
+}
+
+/// One exchange in a read-only discussion beside the main thread.
+/// Only the latest exchange is live. Earlier pages load on demand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SideNote {
+    pub series: String,
+    pub number: u32,
+    #[ts(type = "number")]
+    pub at: u64,
+    pub cwd: String,
+    pub source: Option<String>,
     pub question: String,
     /// Markdown. `None` while the CLI is answering, or when it failed.
     pub answer: Option<String>,
@@ -44,15 +149,58 @@ pub struct SideNote {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    Wakes,
+    SideHistory {
+        series: String,
+        before: u32,
+        after: u32,
+    },
+    Article {
+        project: String,
+        version: u32,
+        #[ts(optional)]
+        publish: Option<crate::Article>,
+    },
+    Note {
+        #[ts(optional)]
+        version: Option<u32>,
+    },
+    NoteDelta {
+        version: u32,
+    },
+    ReadThread {
+        read: crate::ReadThread,
+    },
+    RunHistory,
+    Authorization {
+        id: String,
+    },
+    Patch {
+        patch: u32,
+        id: String,
+        #[ts(type = "number")]
+        ord: u64,
+        #[ts(type = "number")]
+        seq: u64,
+    },
     ReadFile {
         path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        known: Option<String>,
     },
     ListDir {
         path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        known: Option<String>,
     },
     NetChanges,
-    /// Paths absent from both the current index and HEAD.
-    Untracked {
+    /// Paths ignored by Git or outside the working directory shown by the Git panel.
+    OutsideGit {
+        /// An earlier run's exclusive end. A client cannot invent a directory.
+        #[ts(optional, type = "number")]
+        end: Option<u64>,
         paths: Vec<String>,
     },
     /// Branches and recent commits of the working directory.
@@ -76,16 +224,34 @@ pub enum Query {
         path: String,
         name: String,
         commit: Option<String>,
+        /// For a working-tree patch, require the file revision shown in the diff.
+        #[ts(optional)]
+        revision: Option<String>,
         line: u32,
         column: u32,
+        /// A definition jump never waits for a workspace reference scan.
+        references: bool,
     },
-    /// The uncommitted changes to one file.
+    /// One file in a commit, or the working copy against HEAD.
     GitDiff {
         path: String,
+        commit: Option<String>,
+        #[ts(optional)]
+        base: Option<String>,
+    },
+    /// Pin the endpoints of a branch comparison before opening any patch.
+    ReviewBranch {
+        target: String,
+        incremental: bool,
+    },
+    CompleteReview {
+        range: ReviewRange,
     },
     /// What one commit changed.
     GitShow {
         commit: String,
+        #[ts(optional)]
+        base: Option<String>,
     },
     /// The skills and plugins the session's CLI would load.
     Extensions,
@@ -99,14 +265,6 @@ pub enum Query {
         id: String,
         enabled: bool,
     },
-    /// Hands the daemon a file for a message that is about to be sent:
-    /// `data` is its content in base64, at most `UPLOAD_LIMIT` bytes of it.
-    /// Answered with `Stored`. The session does not change until a `Prompt`
-    /// names the file; one that no message names is dropped after a day.
-    Put {
-        name: String,
-        data: String,
-    },
     /// Looks for `text` in the files of the working directory, their names
     /// and their lines, whatever its case. Answered with `Lines`.
     Search {
@@ -115,9 +273,9 @@ pub enum Query {
     ModelDefault,
 }
 
-/// The references selecting the provider and native history for this bot.
+/// The references selecting the provider and native history for this preset.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct TransferBot {
+pub struct TransferPreset {
     pub id: String,
     pub cli: Cli,
     pub env_id: Option<String>,
@@ -127,28 +285,22 @@ pub struct TransferBot {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum Transfer {
+    /// The exact source index. Session, preset and directory mappings are
+    /// checked against the daemon before taking the snapshot.
+    PrepareArchive {
+        space: String,
+    },
     Prepare {
-        path: String,
-        /// Distinct project roots and worktrees in a full client backup.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        roots: Option<Vec<String>>,
-        /// Session, owning bot and working directory at the client's snapshot.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        expected: Option<Vec<(String, String, String)>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        bots: Option<Vec<TransferBot>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        group: Option<String>,
+        /// The source project root.
+        roots: Vec<String>,
+        /// Session, preset and working directory at the client's snapshot.
+        expected: Vec<(String, String, String)>,
+        presets: Vec<TransferPreset>,
     },
     Receive {
+        /// The source index for a machine restore. Projects have a separate preflight.
+        space: Option<String>,
         path: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        group: Option<String>,
         #[ts(type = "number")]
         bytes: u64,
         digest: String,
@@ -166,23 +318,25 @@ pub enum Transfer {
     },
     Finish {
         id: String,
-        /// A history import publishes both verified streams together.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        project: Option<String>,
     },
-    /// Verify a completed two-stream transfer before repeating registration.
+    /// Check that the destination still holds the installed project and sessions.
     CheckProject {
-        path: String,
-        files: String,
-        history: String,
-    },
-    /// Confirm this machine has the matching database before retrying a Hub restore.
-    CheckArchive {
+        id: String,
+        space: String,
         digest: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        path: Option<String>,
+        /// A replacement must use the same CLI and installed history directory.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "Record<string, string>")]
+        presets: Option<std::collections::BTreeMap<String, String>>,
+    },
+    /// Check the receipt against every restored directory, in snapshot order.
+    CheckArchive {
+        /// The source signs its own proof. Installed copies use the destination receipt.
+        proof: Option<String>,
+        digest: String,
+        space: String,
+        root: Option<String>,
+        replaces: Option<String>,
     },
     Cancel {
         id: String,
@@ -220,6 +374,8 @@ pub enum ProfileAction {
         id: String,
     },
     SaveEnv {
+        /// Existing immutable environment, if the user is editing a preset.
+        base: Option<String>,
         env: std::collections::BTreeMap<String, String>,
     },
 }
@@ -230,13 +386,26 @@ pub enum ProfileAction {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
+    Notes,
+    /// Successive local midnights on the viewing device, in Unix milliseconds.
+    /// Each pair bounds one day, including short and long daylight-saving days.
+    Usage {
+        #[ts(type = "number[]")]
+        boundaries: Vec<u64>,
+    },
     /// Automatically generated titles may contain the user's first words.
     /// They travel only over the client-to-machine connection.
     Titles {
         ids: Vec<String>,
     },
+    /// The first screen on a newly paired client. No subscription or read receipt.
+    Previews {
+        threads: Vec<crate::ThreadRevision>,
+    },
     /// Compressed machine data, carried only inside a client tunnel.
     Archive {
+        /// Digest of the original portable index, including its source machine.
+        index: String,
         action: Transfer,
     },
     /// Prepare a new project's directory before registering it with the hub.
@@ -251,13 +420,13 @@ pub enum MachineQuery {
         revision: Option<String>,
         text: Option<String>,
     },
-    ProjectHistory {
-        action: Transfer,
-        /// Sent with prepare and finish only.
-        sessions: Vec<HistoryLink>,
-    },
     ProjectTransfer {
+        /// Identity at the opposite end, fixed for the transfer and receipt.
+        peer: String,
+        index: String,
         action: Transfer,
+        /// The selected mapping at preparation, installation and verification.
+        sessions: Vec<HistoryLink>,
     },
     Harness {
         cli: Cli,
@@ -278,11 +447,11 @@ pub enum MachineQuery {
     Search {
         text: String,
     },
-    /// The conversations the CLI of bot `bot_id` keeps on the machine for
+    /// The conversations the CLI of preset `preset_id` keeps on the machine for
     /// the directory `cwd` that are not sessions of Weft, newest first.
     /// Answered with `Reply::CliSessions`.
     CliSessions {
-        bot_id: String,
+        preset_id: String,
         cwd: String,
         text: String,
     },
@@ -291,7 +460,35 @@ pub enum MachineQuery {
     /// of the hub. Answered with `Reply::Excerpt`.
     Excerpt {
         session_id: String,
+        needs_input: bool,
     },
+}
+
+/// Dated turns in retained history, grouped by start day and the CLI of
+/// that run. Each measurement has its own coverage. No thread identifiers,
+/// prompt text, model names or paths leave the machine.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UsageDay {
+    #[ts(type = "number")]
+    pub start: u64,
+    pub cli: Cli,
+    pub turns: u32,
+    pub timed: u32,
+    #[ts(type = "number")]
+    pub elapsed_ms: u64,
+    pub outputs: u32,
+    #[ts(type = "number")]
+    pub output: u64,
+    /// Sum of last-context snapshots for computing a mean over `contexts`.
+    /// This is never a token spend.
+    pub contexts: u32,
+    #[ts(type = "number")]
+    pub context: u64,
+    /// Only snapshots with a cache reading contribute to this denominator.
+    #[ts(type = "number")]
+    pub cache_base: u64,
+    #[ts(type = "number")]
+    pub cached: u64,
 }
 
 /// A conversation a CLI keeps on its machine by itself, begun in a terminal
@@ -325,6 +522,10 @@ pub struct MessageHit {
     pub item_id: String,
     /// Whether the user wrote it; an agent did otherwise.
     pub user: bool,
+    /// Present when a different thread supplied this input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<String>,
     /// When the message began, as `Item::at`.
     #[ts(type = "number")]
     pub at: u64,
@@ -354,9 +555,33 @@ pub struct DirEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct NetChange {
     pub path: String,
+    /// An inexpensive invalidation hint for a working-copy review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision: Option<String>,
     pub untracked: bool,
     pub added: Option<u32>,
     pub removed: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReviewPoint {
+    pub target: String,
+    pub head: String,
+    #[ts(type = "number")]
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReviewRange {
+    pub directory: String,
+    pub branch: String,
+    pub target: String,
+    pub head: String,
+    pub base: String,
+    pub previous: Option<ReviewPoint>,
+    pub incremental: bool,
+    pub commits: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -393,6 +618,11 @@ pub struct Extension {
     /// Where it comes from: `user`, `project`, or the plugin that brings it.
     pub source: String,
     pub enabled: bool,
+    /// A shared skill can also be disabled by this CLI's own preferences.
+    /// The id enables it there, independently of the global installation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub disabled_by_cli: Option<String>,
     /// Whether `SetExtension` works for it.
     pub switchable: bool,
     /// The file that says what it is, for `ReadFile`: a skill's `SKILL.md`,
@@ -443,8 +673,66 @@ pub struct MemoryFile {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    Usage {
+        days: Vec<UsageDay>,
+        /// First retained turn on this machine, even outside the requested range.
+        #[ts(type = "number | null")]
+        earliest: Option<u64>,
+        /// Some turns could not be assigned to a harness.
+        partial: bool,
+    },
+    Wakes {
+        entries: Vec<crate::Wake>,
+    },
+    SideHistory {
+        exchanges: Vec<SideNote>,
+    },
+    Notes {
+        notes: Vec<crate::NoteHead>,
+    },
+    Note {
+        note: crate::Note,
+    },
+    NoteDelta {
+        version: u32,
+        before: String,
+        after: String,
+        removed: String,
+        inserted: String,
+    },
+    ArticlePreview {
+        folder: String,
+        categories: Vec<crate::Category>,
+        images: Vec<String>,
+        digest: String,
+    },
+    ArticleSaved {
+        path: String,
+    },
+    NoteSaved {
+        version: u32,
+    },
+    FilesChanged {
+        revision: String,
+    },
+    Passages {
+        messages: Vec<crate::Passage>,
+    },
+    RunHistory {
+        run_id: String,
+        runs: Vec<RunLocation>,
+    },
+    Authorization {
+        url: String,
+    },
+    Patch {
+        patch: String,
+    },
     Titles {
         titles: std::collections::BTreeMap<String, String>,
+    },
+    Previews {
+        items: std::collections::BTreeMap<String, Vec<Item>>,
     },
     DirectoryReady {
         path: String,
@@ -465,36 +753,51 @@ pub enum Reply {
         revision: String,
         text: String,
     },
-    Untracked {
+    OutsideGit {
         paths: Vec<String>,
     },
     ProjectSnapshot {
         id: String,
+        proof: Option<String>,
         #[ts(type = "number")]
         bytes: u64,
         digest: String,
         files: u32,
         skipped: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        omitted: Option<u32>,
+        omitted: u32,
         git: bool,
     },
     Receiving {
         id: String,
+        /// Exact destination index to check with the Hub before streaming files.
+        space: Option<Box<crate::SpaceIndex>>,
     },
     ProjectChunk {
         data: String,
     },
     Transferred,
+    ProjectStatus {
+        receipt: Option<String>,
+        /// The exact index signed when a destination preset was replaced.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        space: Option<Box<crate::SpaceIndex>>,
+    },
+    ArchiveStatus {
+        space: Box<crate::SpaceIndex>,
+        receipt: String,
+    },
 
     Harness {
-        installed: String,
+        /// A preference change never waits for version detection.
+        installed: Option<String>,
         latest: Option<String>,
         automatic: bool,
     },
     Updating,
-    QueueEdited {
+    Submitted,
+    AnswerQueued,
+    QueueRecalled {
         saved: bool,
     },
     File {
@@ -503,20 +806,32 @@ pub enum Reply {
         mime: String,
         #[ts(type = "number")]
         size: u64,
-        /// Base64. `None` when the file is larger than the daemon sends.
+        /// Base64. Omitted on a digest match, or above the file limit.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        digest: Option<String>,
         data: Option<String>,
     },
     Dir {
         path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        digest: Option<String>,
         entries: Vec<DirEntry>,
+        truncated: bool,
     },
     NetChanges {
         head: Option<String>,
         files: Option<Vec<NetChange>>,
         truncated: bool,
     },
+    Comparison {
+        range: ReviewRange,
+    },
+    ReviewSaved,
     Git {
         branch: String,
+        review: Option<ReviewPoint>,
         branches: Vec<String>,
         more: bool,
         commits: Vec<GitCommit>,
@@ -530,11 +845,19 @@ pub enum Reply {
         more: bool,
         semantic: bool,
     },
-    Diff {
+    Commit {
         message: String,
+        files: Vec<NetChange>,
+        truncated: bool,
+    },
+    Diff {
         parent: Option<String>,
+        /// Present only for a working file that stayed stable while Git read it.
+        revision: Option<String>,
         root: String,
-        diffs: Vec<FileDiff>,
+        patch: String,
+        deleted: bool,
+        truncated: bool,
     },
     Extensions {
         extensions: Vec<Extension>,
@@ -585,9 +908,103 @@ pub enum Reply {
     },
 }
 
+/// A permission option id or one answer per question. An empty array
+/// dismisses the question group.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum UserResponse {
+    Permission(String),
+    Answers(Vec<String>),
+}
+
+/// A piece of one attachment. The receiver is scoped to a client socket.
+/// A new file starts at zero and replaces any abandoned partial upload.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UploadPart {
+    pub id: String,
+    pub name: String,
+    pub offset: u32,
+    pub size: u32,
+    pub data: String,
+}
+
+/// A native CLI login, optionally in the selected preset's configuration home.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CliLogin {
+    pub cli: Cli,
+    pub preset_id: Option<String>,
+}
+
+/// An off-screen conversation has no need for history. A pending
+/// prompt alone does not need the text of the shared draft either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Background {
+    Receipts,
+    Draft,
+}
+
+/// Removed entries in the thread file list. Each address is the ordinal and
+/// version of a finished reply, then the link index or -(diagram index + 1).
+/// No path in a message can authorize a deletion from disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FileSelection {
+    pub revision: String,
+    #[ts(type = "[number, number, number][]")]
+    pub slots: std::collections::BTreeSet<(u32, u64, i32)>,
+}
+
+/// Versions held by the client or confirmed by a local fork at creation.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ForkPrefix {
+    pub source: String,
+    #[ts(type = "number")]
+    pub through: u64,
+    #[ts(type = "number")]
+    pub len: u64,
+}
+
+/// Private to one retained view on one machine. These hints may only
+/// suppress bytes the subscriber already holds, never acknowledge a send.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct Retained {
+    pub queue: Vec<String>,
+    pub side: Option<String>,
+    pub files: Option<String>,
+    #[ts(optional)]
+    pub fork: Option<ForkPrefix>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToDaemon {
+    Schedule {
+        request_id: String,
+        session_id: String,
+        /// Last Hub archive revision visible when this change was sent.
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
+        run_id: String,
+        change: crate::Schedule,
+    },
+    ChangeFiles {
+        request_id: String,
+        session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
+        selection: FileSelection,
+        restore: bool,
+    },
+    EditNote {
+        request_id: String,
+        session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
+        change: crate::NoteEdit,
+    },
     Hello {
         protocol: u32,
         token: String,
@@ -596,23 +1013,74 @@ pub enum ClientToDaemon {
     /// (0 for none). Answered with `Opened`.
     Open {
         session_id: String,
-        #[serde(default)]
-        progressive: bool,
+        /// Unique on this connection, including across close and reopen.
+        stream: u32,
         #[ts(type = "number")]
         after: u64,
+        /// When the conversation is off screen, follow only draft and receipts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        background: Option<Background>,
+        /// Check durable acceptance before reconciling the shared draft.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pending: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        retained: Option<Retained>,
     },
+    /// One credit per consumed block, including blocks of cancelled requests.
+    ChunkAck,
+    /// Acknowledge one complete live frame, including a discarded one.
+    UpdateAck,
     Close {
         session_id: String,
     },
+    /// Separate bounded uploads for interactive replies and bulk text.
+    /// Offset zero starts over within the selected lane.
+    /// The final part carries the compression flag for the whole command.
+    CommandPart {
+        request_id: String,
+        interactive: bool,
+        offset: u32,
+        data: String,
+        last: bool,
+        compressed: bool,
+    },
+    /// Answered with Transferred for each part, Stored for the final part.
+    Upload {
+        request_id: String,
+        session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
+        part: UploadPart,
+    },
+    /// Drop a read whose client is no longer waiting for the result.
+    CancelRequest {
+        request_id: String,
+    },
     /// Starts a turn, or joins the queue when one is running. The
-    /// attachments are what `Query::Put` was answered with. With a `key`,
+    /// attachments are what `Upload` was answered with. With a `key`,
     /// the message or the queued prompt it becomes has the key as its id,
     /// which tells the client it arrived, and a prompt whose key the
     /// session already holds is not taken twice: a client that never
     /// learnt of the arrival sends it again.
     Prompt {
         session_id: String,
+        /// A delayed message must not launch on a different checkout.
+        run_id: String,
+        /// Last Hub archive revision visible when the prompt was sent.
+        #[serde(default)]
+        #[ts(type = "number")]
+        archive_seen: ArchiveRevision,
         text: String,
+        /// Notification targets and run ids explicitly confirmed on this client.
+        #[ts(optional)]
+        notify: Option<std::collections::BTreeMap<String, String>>,
+        /// The session level shown on the sending device.
+        #[ts(optional)]
+        effort: Option<Effort>,
         #[serde(default)]
         attachments: Vec<Attachment>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -620,70 +1088,110 @@ pub enum ClientToDaemon {
         key: Option<String>,
         #[serde(default)]
         #[ts(optional)]
-        interrupt_turn: Option<String>,
+        during: Option<PromptIntent>,
+        /// Revisions of the shared draft visible to the sender (including
+        /// a local edit awaiting its acknowledgement).
+        #[serde(default)]
+        #[ts(optional)]
+        draft: Option<Vec<String>>,
     },
     Interrupt {
         session_id: String,
         #[serde(default)]
-        #[ts(optional)]
-        turn: Option<String>,
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
+        turn: String,
         #[serde(default)]
         #[ts(optional)]
         next: Option<String>,
     },
-    Permission {
+    StopTask {
         session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
         item_id: String,
-        option_id: String,
+        task: String,
     },
-    /// Answers the question item `item_id`: one answer per question. An
-    /// empty list dismisses the questions.
-    Answer {
+    /// Confirm delivery to the originating CLI, or report why it failed.
+    Respond {
         session_id: String,
+        request_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
         item_id: String,
-        answers: Vec<String>,
+        response: UserResponse,
+        /// A late public answer respects the outcome of the observed turn.
+        #[ts(optional)]
+        during: Option<PromptIntent>,
+        #[ts(optional)]
+        effort: Option<Effort>,
     },
     /// Takes a prompt out of the queue.
     Unqueue {
         session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
         id: String,
     },
     SendNext {
         session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
         id: String,
         now: bool,
         turn: Option<String>,
     },
-    EditQueued {
+    /// Move an immutable queue entry into the shared draft at this revision.
+    RecallQueued {
         request_id: String,
         session_id: String,
-        previous: Queued,
-        /// If set, move this entry into the shared draft at this exact revision.
         #[serde(default)]
-        #[ts(optional)]
-        recall: Option<String>,
-        text: String,
-        attachments: Vec<Attachment>,
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
+        id: String,
+        base: String,
     },
     /// What is typed in the session's message box and not sent yet. The
     /// daemon keeps it and passes it on, so another device can go on with
     /// it. `origin` names the device that typed it.
     Draft {
         session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
         text: String,
         attachments: Vec<Attachment>,
         origin: String,
         base: String,
     },
-    /// Asks a side question; see `SideNote`. It replaces the one the session
-    /// shows.
+    /// Append against the exact exchange this device last saw.
     Side {
+        base: Option<String>,
+        request_id: String,
         session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
         text: String,
     },
-    /// Takes the side question and its answer away.
+    StopSide {
+        session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
+        revision: String,
+    },
+    /// Clear this side conversation only on an explicit request.
     DismissSide {
         session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
+        revision: String,
     },
     /// Goes back to before the user's message `item_id`: that message and
     /// everything after it leave the session and the CLI's conversation,
@@ -692,12 +1200,18 @@ pub enum ClientToDaemon {
     /// middle of a turn; the refusal comes as an `Error`.
     Rewind {
         session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
         item_id: String,
     },
     /// Answered with `Response` carrying the same `request_id`.
     Request {
         request_id: String,
         session_id: String,
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        archive_seen: ArchiveRevision,
         query: Query,
     },
     /// Answered with `Response` carrying the same `request_id`.
@@ -712,7 +1226,8 @@ pub enum ClientToDaemon {
     /// high, when none runs under it; without `start`, a terminal that is
     /// not there is answered with `TermExit`.
     TermOpen {
-        login: Option<Cli>,
+        stream: u32,
+        login: Option<CliLogin>,
         cwd: String,
         term_id: String,
         start: bool,
@@ -724,6 +1239,7 @@ pub enum ClientToDaemon {
     /// What was typed into a terminal, as the bytes its shell reads.
     TermInput {
         term_id: String,
+        stream: u32,
         data: String,
     },
     /// The size of the terminal on the device that is in use. A terminal
@@ -732,6 +1248,11 @@ pub enum ClientToDaemon {
         term_id: String,
         cols: u16,
         rows: u16,
+    },
+    /// A terminal block has been consumed by the screen, including a replay.
+    TermAck {
+        term_id: String,
+        stream: u32,
     },
     /// Stops following a terminal. Its shell runs on.
     TermClose {
@@ -745,35 +1266,102 @@ pub enum ClientToDaemon {
     Ping,
 }
 
+/// The last replay write must reach the emulator before it accepts input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TermPhase {
+    Replaying,
+    CaughtUp,
+    Live,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToClient {
+    /// First page replaces this machine's index. Later pages update
+    /// individual threads. A null entry removes a thread's last wake.
+    WakeIndex {
+        reset: bool,
+        entries: std::collections::BTreeMap<String, Option<crate::NextWake>>,
+    },
+    NotesChanged,
     Welcome {
         version: String,
     },
     Rejected {
         reason: String,
     },
+    /// Large frames share a bounded window. A stream number identifies a
+    /// subscription and a request id identifies a query. Each block contains
+    /// base64 of an independently deflated slice of the UTF-8 frame.
+    Chunk {
+        lane: Lane,
+        data: String,
+        last: bool,
+    },
+    /// Live frames have a separate window so a large file cannot hold up
+    /// typing, question cards or terminal input.
+    Update {
+        stream: u32,
+        message: Box<DaemonToClient>,
+    },
+    /// The latest controls always travel independently of the transcript.
+    /// These rows do not advance its cursor.
+    Attention {
+        stream: u32,
+        run_id: String,
+        #[ts(type = "number")]
+        history_end: u64,
+        session_id: String,
+        state: SessionState,
+        usage: Usage,
+        default_model: Option<String>,
+        active_model: Option<String>,
+        turn: Option<String>,
+        /// Minimum visible version before a completion is read.
+        #[ts(type = "number")]
+        through: u64,
+        #[ts(type = "number | null")]
+        blocking: Option<u64>,
+    },
+    /// A separate, flow-controlled lane for the bodies of native forms.
+    /// A usage or model change does not repeat any of these bytes.
+    Controls {
+        stream: u32,
+        session_id: String,
+        run_id: String,
+        #[ts(type = "number[]")]
+        order: Vec<u64>,
+        items: Vec<Item>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        commands: Option<Vec<crate::Choice>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        hidden_files: Option<FileSelection>,
+    },
+    /// Sent before any pages, on the same ordered stream. The final
+    /// snapshot includes every replacement made by the copy itself.
+    Inherited {
+        stream: u32,
+        session_id: String,
+        prefix: ForkPrefix,
+    },
     Preview {
+        stream: u32,
         session_id: String,
         items: Vec<Item>,
     },
     History {
+        stream: u32,
         session_id: String,
         items: Vec<Item>,
     },
-    /// The items the client is missing, in `ord` order. Live updates follow.
+    /// The end of this version-ordered snapshot. Live updates follow.
     Opened {
+        stream: u32,
         session_id: String,
         items: Vec<Item>,
-        state: SessionState,
-        usage: Usage,
-        default_model: Option<String>,
-        queue: Vec<Queued>,
-        draft: String,
-        draft_files: Vec<Attachment>,
-        draft_origin: String,
-        side: Option<SideNote>,
         /// How many items the session has. A client that holds more drops
         /// the rest: the session was rewound while it was away.
         #[ts(type = "number")]
@@ -788,7 +1376,19 @@ pub enum DaemonToClient {
     /// The session's side question changed: asked, answered or dismissed.
     Side {
         session_id: String,
+        revision: String,
         side: Option<SideNote>,
+    },
+    /// Durable receipts, including prompts removed from the queue.
+    Delivered {
+        session_id: String,
+        /// Present for a snapshot, even when none of the requested keys matched.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        stream: Option<u32>,
+        keys: Vec<String>,
+        /// Retire these outbox entries without expecting a transcript row.
+        withdrawn: Vec<String>,
     },
     /// The unsent text of the message box changed on the device `origin`,
     /// which ignores this echo of its own typing.
@@ -798,19 +1398,20 @@ pub enum DaemonToClient {
         attachments: Vec<Attachment>,
         origin: String,
     },
-    /// The prompts waiting for the running turn to end, in order.
+    /// Only prompt revisions not retained on the client carry their contents.
     Queue {
         session_id: String,
-        queue: Vec<Queued>,
+        order: Vec<QueueSlot>,
+        added: Vec<Queued>,
     },
     Response {
         request_id: String,
         reply: Reply,
     },
-    /// Insert the item, or replace the one with the same id.
+    /// Insert or replace items in increasing position and version order.
     Upsert {
         session_id: String,
-        item: Item,
+        items: Vec<Item>,
     },
     /// Append `text` to an item's streaming field: `text` of `Agent` and
     /// `Thought`, `output` of `Tool`.
@@ -821,17 +1422,12 @@ pub enum DaemonToClient {
         seq: u64,
         text: String,
     },
-    State {
-        session_id: String,
-        state: SessionState,
-        usage: Usage,
-        default_model: Option<String>,
-    },
     Error {
-        /// True when the subscription failed. A failed command may
-        /// arrive in between two pages of the same successful open.
-        #[serde(default)]
-        opening: bool,
+        /// Only a subscription failure closes a stream. A failed command
+        /// may arrive in between two pages of the same successful open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        stream: Option<u32>,
         session_id: Option<String>,
         text: String,
         /// The key of the prompt that could not be taken, when that is
@@ -851,7 +1447,15 @@ pub enum DaemonToClient {
         term_id: String,
         #[ts(type = "number")]
         offset: u64,
+        /// Never answer terminal queries from a replayed screen.
+        phase: TermPhase,
         data: String,
+    },
+    /// This screen lost input. Ignore the rest of that stream, including
+    /// any Enter already in flight, until the client reopens the screen.
+    TermInputRejected {
+        term_id: String,
+        stream: u32,
     },
     /// The terminal is over: its shell ended with `code`, where the system
     /// tells one, or it could not be started, which `error` explains.
@@ -862,4 +1466,30 @@ pub enum DaemonToClient {
         error: Option<String>,
     },
     Pong,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum Lane {
+    Stream(u32),
+    Draft { draft: u32 },
+    Side { side: u32 },
+    Queue { queue: u32 },
+    Controls { controls: u32 },
+    Status { status: u32 },
+    Request(String),
+}
+
+/// A prefix of the thread belongs to the directory used at the time.
+/// The daemon alone keeps native conversation ids and checkpoints.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RunLocation {
+    /// Exclusive position of the first item in the following run.
+    #[ts(type = "number")]
+    pub end: u64,
+    pub cli: Cli,
+    pub model: Option<String>,
+    pub root: String,
+    pub cwd: String,
+    pub worktree: Option<String>,
 }

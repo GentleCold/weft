@@ -1,15 +1,24 @@
+import { dropNote, localNote } from "./noteDraft";
+import { closeThreadPanel, forgetPanel, hasPanelDraft } from "./thread";
 // What is on screen: the sessions side by side, the part a narrow window
 // shows, what the viewer has open, and the open dialog.
 
-import { createSignal } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
 
+import { t } from "../strings";
 import type { SymbolPosition } from "../lib/symbols";
-import type { Bot, Cli, FileDiff, Project, Query } from "../proto";
+import type {
+  Cli, CliLogin, ContextUsage, ExtensionKind, FileDiff, Preset, Project, Reply, ReviewRange, Session,
+} from "../proto";
+import { hasUnfinishedAnswers } from "./answers";
+import { projectOf, sessionFile } from "./hub";
 import { profileKey } from "./pairing";
 import { present } from "./presence";
 
 /** A narrow window shows one part at a time. */
-export const [pane, setPane] = createSignal<"list" | "chat" | "panel">("list");
+const [destination, setPane] = createSignal<"list" | "chat" | "panel">("list");
+export { setPane };
+export const pane = () => destination() === "panel" && !hasPanel() ? (selected() ? "chat" : "list") : destination();
 
 const narrowWindow = window.matchMedia("(max-width: 760px)");
 const [narrowNow, setNarrow] = createSignal(narrowWindow.matches);
@@ -19,10 +28,23 @@ narrowWindow.addEventListener("change", () => setNarrow(narrowWindow.matches));
 
 const [width, setWidth] = createSignal(window.innerWidth);
 const [height, setHeight] = createSignal(window.innerHeight);
-window.addEventListener("resize", () => {
-  setWidth(window.innerWidth);
-  setHeight(window.innerHeight);
-});
+const [visibleHeight, setHeightLimit] = createSignal<number>();
+const [typing, setTyping] = createSignal(false);
+export { visibleHeight, typing };
+export function setViewport(pixels: number, writing: boolean) {
+  setHeightLimit(pixels);
+  setTyping(writing);
+}
+
+// Fit the grid inside the safe area, including landscape camera cutouts.
+export function measureWorkplace(root: HTMLElement) {
+  const observer = new ResizeObserver(([entry]) => {
+    setWidth(entry.contentRect.width);
+    setHeight(entry.contentRect.height);
+  });
+  observer.observe(root);
+  return () => observer.disconnect();
+}
 
 function preference(key: string) {
   const [value, setValue] = createSignal(localStorage.getItem(key) === "true");
@@ -32,35 +54,38 @@ function preference(key: string) {
   }] as const;
 }
 
-export const [stacked, stackPanes] = preference(profileKey("weft.rows"));
 const [bottom, setBottom] = preference(profileKey("weft.bottom"));
 
-/** The sessions on screen side by side, left to right, and the one the user
- *  is in. A pane without a session waits for one to be picked; there is at
+export type PaneMode = "columns" | "rows";
+
+/** The open sessions, in order, and the one the user is in. A pane without a session waits for one to be picked; there is at
  *  most one such pane, and a session shows in at most one. `widths` has one
  *  number per pane: the panes share the room in that proportion. */
 interface Layout {
+  mode: PaneMode;
   panes: (string | null)[];
   focus: number;
   widths: number[];
 }
 
+const MAX_PANES = 6;
 const PANES_KEY = profileKey("weft.panes");
 
 function keptLayout(): Layout {
   try {
     const kept = JSON.parse(localStorage.getItem(PANES_KEY) ?? "") as Layout;
-    const panes = [...new Set(kept.panes)].filter((shown) => shown === null || typeof shown === "string");
+    const mode = kept.mode === "rows" ? "rows" : "columns";
+    const panes = [...new Set(kept.panes)].filter((id) => id === null || typeof id === "string").slice(0, MAX_PANES);
     const focus = Math.min(Math.max(0, Math.trunc(kept.focus) || 0), panes.length - 1);
     const sized =
       Array.isArray(kept.widths) &&
       kept.widths.length === panes.length &&
       kept.widths.every((width) => Number.isFinite(width) && width > 0);
-    if (panes.length > 0) return { panes, focus, widths: sized ? kept.widths : panes.map(() => 1) };
+    if (panes.length > 0) return { mode, panes, focus, widths: sized ? kept.widths : panes.map(() => 1) };
   } catch {
     // Nothing kept, or not in this form.
   }
-  return { panes: [null], focus: 0, widths: [1] };
+  return { mode: "columns", panes: [null], focus: 0, widths: [1] };
 }
 
 /** The layout as it is; the signal follows it. */
@@ -69,9 +94,17 @@ const [layout, setLayout] = createSignal(arranged);
 
 /** `keep` is false while a width is being dragged: only where it ends is kept. */
 function arrange(next: Layout, keep = true): void {
+  if (arranged.panes[arranged.focus] !== next.panes[next.focus]) paneVisit++;
   arranged = next;
   setLayout(next);
   if (keep) localStorage.setItem(PANES_KEY, JSON.stringify(next));
+}
+
+let paneVisit = 0;
+/** Navigation completing later can only replace the pane that requested it. */
+export function fromPane() {
+  const origin = paneVisit;
+  return () => paneVisit === origin;
 }
 
 /** The session of the pane the user is in. */
@@ -79,58 +112,107 @@ export const selected = (): string | null => layout().panes[layout().focus] ?? n
 
 /** How many panes there are, on screen or not. */
 export const paneCount = (): number => layout().panes.length;
+export const allPanes = () => layout().panes;
+export const paneMode = () => layout().mode;
+export const rows = () => paneMode() === "rows";
+const [expanded, setExpanded] = createSignal(false);
+export const focusedViewer = () => expanded() && !!viewing() && !narrow();
+export function expandViewer(value: boolean) {
+  setExpanded(value);
+}
 
-// The width of the list in workbench.css, and the least a pane, the panel
-// and the viewer are of use at.
+export const PANE_MIN = 380;
+export const PANE_HEIGHT = 288;
+const PANEL_MIN = 296;
+const DOCK_MIN = 446;
+const DOCK_HEIGHT = 238;
+const RAIL = 52;
+const SEAM = 8;
+const PAIR_WIDTH = 2 * (PANE_MIN + SEAM);
+const areaHeight = () => Math.min(height(), visibleHeight() ?? Infinity) - (typing() ? 0 : 48);
+const hasPanel = () => !!panel() && !!selected();
+
+// A file needs more room than a transcript. Fold the session list first,
+// and remember a deliberate override until the reader returns to chat.
 const [collapsed, collapse] = preference(profileKey("weft.sidebar"));
-export const sidebarHidden = () => collapsed() && !narrow();
-export const toggleSidebar = () => collapse(!collapsed());
-const listWidth = () => sidebarHidden() ? 0 : 332;
+const [revealList, reveal] = createSignal(false);
+const LIST_KEY = profileKey("weft.listWidth");
+const [sidebarWidth, setSidebarWidth] = createSignal(Number(localStorage.getItem(LIST_KEY)) || 288);
+const clampWidth = (value: number) => Math.max(246, Math.min(value, 480, width() - PANE_MIN));
+function preferRail(reader: boolean) {
+  const available = width() - clampWidth(sidebarWidth()) - (hasPanel() ? PANEL_MIN : 0);
+  if (reader) return available < 1090;
+  return paneMode() === "columns" && paneCount() > 1 && available < PAIR_WIDTH;
+}
+function compact(reader: boolean) {
+  return collapsed() || (reader && expanded()) || (!revealList() && preferRail(reader));
+}
+export const sidebarHidden = () => !narrow() && compact(!!viewing());
+const reduced = () => width() >= 980 ? RAIL : 0;
+export const rail = () => sidebarHidden() && reduced() > 0;
+/** Content box available to a focused reader, after the rail, frame and tab strip. */
+export function readerSpace(withPanel = false) {
+  if (narrow()) return { width: width(), height: height() - 52 };
+  const frame = SEAM + 2;
+  return {
+    width: width() - reduced() - frame - (withPanel ? sideWidths().panel : 0),
+    height: areaHeight() - frame - 50,
+  };
+}
+export const listWidth = () => sidebarHidden() ? reduced() : clampWidth(sidebarWidth());
+export const toggleSidebar = () => {
+  const show = sidebarHidden();
+  if (focusedViewer()) expandViewer(false);
+  const temporary = preferRail(!!viewing());
+  reveal(show && temporary);
+  if (show || !temporary) collapse(!show);
+};
+
+export function sizeSidebar(pixels: number, keep: boolean) {
+  const size = clampWidth(pixels || 288);
+  setSidebarWidth(size);
+  if (keep) localStorage.setItem(LIST_KEY, String(size));
+}
 const [panelWidth, setPanelWidth] = createSignal(Number(localStorage.getItem(profileKey("weft.panelWidth"))) || 0);
 export function sizePanel(pixels: number, keep: boolean) {
   const size = pixels ? Math.max(PANEL_MIN, Math.min(pixels, width() - listWidth() - PANE_MIN)) : 0;
   setPanelWidth(size);
   if (keep) localStorage.setItem(profileKey("weft.panelWidth"), String(size));
 }
-const PANEL_MIN = 300;
-const DOCK_MIN = 420;
-export const PANE_MIN = 380;
-
-export const PANE_HEIGHT = 288;
-const DOCK_HEIGHT = 230;
-
-const fitsRight = (withPanel: boolean) => width() - listWidth() - (withPanel ? PANEL_MIN : 0) >= PANE_MIN + DOCK_MIN;
-const fitsBelow = () => height() >= PANE_HEIGHT + DOCK_HEIGHT;
-const below = (withPanel: boolean) => !narrow() && fitsBelow() && (bottom() || !fitsRight(withPanel));
-export const dockBelow = () => below(panel() !== null);
-export const canMoveDock = () => !narrow() && fitsBelow() && fitsRight(panel() !== null);
+function overlay(reader: boolean) {
+  const rest = width() - (compact(reader) ? reduced() : clampWidth(sidebarWidth()));
+  if (reader && expanded()) return rest < PANEL_MIN + DOCK_MIN;
+  return rest < PANEL_MIN + (reader && !fitsBelow() ? PANE_MIN + DOCK_MIN : PANE_MIN);
+}
+export const panelOver = () => !narrow() && hasPanel() && overlay(!!viewing());
+const fitsRight = (withPanel: boolean) =>
+  width() - listWidth() - (withPanel && !panelOver() ? PANEL_MIN : 0) >= PANE_MIN + DOCK_MIN;
+const fitsBelow = () => areaHeight() >= PANE_HEIGHT + DOCK_HEIGHT;
+const below = (withPanel: boolean) => !narrow() && !focusedViewer() && fitsBelow() && (bottom() || !fitsRight(withPanel));
+export const dockBelow = () => below(hasPanel());
+export const canMoveDock = () => !narrow() && !focusedViewer() && fitsBelow() && fitsRight(hasPanel());
 export const moveDock = () => setBottom(!dockBelow());
 
 function beside(withPanel: boolean) {
   const rest = width() - listWidth();
-  const wanted = withPanel ? Math.min(Math.max(PANEL_MIN, panelWidth() || 0.26 * width()), Math.max(0, rest - 300)) : 0;
-  const visible = !!viewing() && !narrow();
+  const wanted = withPanel && !panelOver()
+    ? Math.min(Math.max(PANEL_MIN, panelWidth() || Math.min(354, 0.205 * width())), rest - (focusedViewer() ? DOCK_MIN : PANE_MIN))
+    : 0;
+  const visible = !!viewing() && !narrow() && !focusedViewer();
   const across = visible && !below(withPanel) && fitsRight(withPanel);
   const panel = across ? Math.min(wanted, rest - PANE_MIN - DOCK_MIN) : wanted;
   const dock = across ? Math.max(DOCK_MIN, Math.min(dockShare() * (rest - panel), rest - panel - PANE_MIN)) : 0;
   const lower = visible && below(withPanel)
-    ? Math.max(DOCK_HEIGHT, Math.min(lowerShare() * height(), height() - PANE_HEIGHT)) : 0;
+    ? Math.max(DOCK_HEIGHT, Math.min(lowerShare() * areaHeight(), areaHeight() - PANE_HEIGHT)) : 0;
   return { panel, dock, lower };
 }
 
-function room(withPanel: boolean, vertical = stacked()): number {
+function room(withPanel: boolean, mode = paneMode()): number {
   if (narrow()) return 1;
   const taken = beside(withPanel);
-  const fit = vertical ? (height() - taken.lower) / PANE_HEIGHT : (width() - listWidth() - taken.panel - taken.dock) / PANE_MIN;
+  const fit = mode === "rows" ? (areaHeight() - taken.lower) / (PANE_HEIGHT + SEAM) :
+    (width() - listWidth() - taken.panel - taken.dock) / (PANE_MIN + SEAM);
   return Math.max(1, Math.floor(fit));
-}
-
-/** Where the panes on screen start and end among all of them: as many as
- *  there is room for, the one the user is in among them. */
-function onScreen(focus = layout().focus): [number, number] {
-  const fit = room(panel() !== null);
-  const first = Math.max(0, focus - fit + 1);
-  return [first, first + fit];
 }
 
 /** The panes on screen. The rest come back when the window has room again. */
@@ -147,7 +229,7 @@ export function shares(): number[] {
  *  right: the left one takes `part` of the room the two have. The other
  *  panes stay as wide as they are. `keep` once the line is let go. */
 export function resize(at: number, part: number, keep: boolean): void {
-  const left = onScreen(arranged.focus)[0] + at;
+  const left = onScreen()[0] + at;
   const widths = [...arranged.widths];
   const both = widths[left] + widths[left + 1];
   widths[left] = both * part;
@@ -160,11 +242,14 @@ export function evenPanes(): void {
   arrange({ ...arranged, widths: arranged.panes.map(() => 1) });
 }
 
-/** Whether the window has room for one more pane, with the panel shut. */
-export const canSplit = (vertical = stacked()): boolean => layout().panes.length < room(false, vertical);
+export const canArrange = (mode: PaneMode) => mode === "rows"
+  ? areaHeight() >= 2 * (PANE_HEIGHT + SEAM) : width() - reduced() >= PAIR_WIDTH;
+export const canAddPane = () => !narrow() && !allPanes().includes(null) && paneCount() < MAX_PANES &&
+  (canArrange("columns") || canArrange("rows"));
 
 /** Shows a session: in the pane it already has, or else in the one the user is in. */
 export function select(sessionId: string): void {
+  revealPane();
   const { panes, focus } = arranged;
   const at = panes.indexOf(sessionId);
   const taken = panes.map((had, index) => (index === focus ? sessionId : had));
@@ -172,27 +257,37 @@ export function select(sessionId: string): void {
   setPane("chat");
 }
 
-/** Opens a pane to the right of the one that shows `beside`, for `sessionId`
- *  or to wait for a session to be picked, and puts the user in it. The new
- *  pane is as wide as the others are on average. Without
- *  room for one more pane the session takes the pane the user is in. The
- *  panel shuts when it would push the new pane off the screen. */
-export function split(beside: string | null, sessionId: string | null = null, vertical = stacked()): void {
-  const { panes, widths } = arranged;
-  const has = panes.indexOf(sessionId);
-  if (has >= 0) arrange({ ...arranged, focus: has });
-  else if (canSplit(vertical)) {
-    stackPanes(vertical);
-    const at = panes.indexOf(beside) + 1 || panes.length;
-    const mean = widths.reduce((sum, width) => sum + width, 0) / widths.length;
-    arrange({
-      panes: [...panes.slice(0, at), sessionId, ...panes.slice(at)],
-      focus: at,
-      widths: [...widths.slice(0, at), mean, ...widths.slice(at)],
-    });
-  } else if (sessionId) return select(sessionId);
-  if (panel() && arranged.panes.length > room(true, vertical)) showPanel(null);
+/** Keep the viewer and tools open when there is room for the chosen layout. */
+export function arrangePanes(mode: PaneMode) {
+  if (mode !== arranged.mode) arrange({ ...arranged, mode });
+  if (viewing() && (!docked() || room(false, mode) < 2)) hideViewer();
+  if (panel() && (panelOver() || room(true, mode) < 2)) showPanel(null);
+  reveal(false);
   setPane("chat");
+}
+
+/** Insert after the current pane. Keep a single empty slot, and never open
+ *  a second copy of a session. Fall back to the axis that fits. */
+export function split(beside: string | null, sessionId: string | null = null, mode = arranged.mode): void {
+  const { panes, widths } = arranged;
+  if (panes.includes(sessionId)) return showPane(sessionId);
+  if (!canAddPane()) {
+    if (sessionId) {
+      if (panes.includes(null)) focusPane(null);
+      select(sessionId);
+    }
+    return;
+  }
+  const at = panes.indexOf(beside) + 1 || panes.length;
+  if (!canArrange(mode)) mode = mode === "columns" ? "rows" : "columns";
+  const mean = widths.reduce((sum, width) => sum + width, 0) / widths.length;
+  arrange({
+    mode,
+    panes: [...panes.slice(0, at), sessionId, ...panes.slice(at)],
+    focus: at,
+    widths: [...widths.slice(0, at), mean, ...widths.slice(at)],
+  });
+  arrangePanes(mode);
 }
 
 /** Shuts the pane that shows `sessionId`. The last pane stays, empty. */
@@ -200,10 +295,28 @@ export function closePane(sessionId: string | null): void {
   const { panes, focus, widths } = arranged;
   const at = panes.indexOf(sessionId);
   if (at < 0) return;
-  if (panes.length === 1) return arrange({ panes: [null], focus: 0, widths: [1] });
+  if (panes.length === 2 && !viewing()) reveal(false);
+  if (panes.length === 1) {
+    if (narrow()) setPane("list");
+    return arrange({ mode: arranged.mode, panes: [null], focus: 0, widths: [1] });
+  }
   const left = focus > at || focus === panes.length - 1;
   const rest = <Kind,>(all: Kind[]) => all.filter((_, index) => index !== at);
-  arrange({ panes: rest(panes), focus: left ? focus - 1 : focus, widths: rest(widths) });
+  const next = { mode: arranged.mode, panes: rest(panes), focus: left ? focus - 1 : focus, widths: rest(widths) };
+  if (narrow() && !next.panes[next.focus]) setPane("list");
+  arrange(next);
+}
+
+/** Explicit navigation must also uncover the selected pane. */
+function revealPane() {
+  if (panelOver() || (narrow() && panel())) showPanel(null);
+  if (viewing() && !docked()) hideViewer();
+}
+
+export function showPane(sessionId: string | null) {
+  revealPane();
+  focusPane(sessionId);
+  setPane("chat");
 }
 
 /** Puts the user in the pane that shows `sessionId`. */
@@ -212,21 +325,47 @@ export function focusPane(sessionId: string | null): void {
   if (at >= 0 && at !== arranged.focus) arrange({ ...arranged, focus: at });
 }
 
+/** Moving a pane also moves its share of the available space. */
+export function movePane(from: number, to: number): void {
+  const { panes, widths, focus } = arranged;
+  if (from === to || Math.min(from, to) < 0 || Math.max(from, to) >= panes.length) return;
+  const moved = <T,>(source: T[]) => {
+    const result = source.slice();
+    result.splice(to, 0, ...result.splice(from, 1));
+    return result;
+  };
+  const next = moved(panes);
+  arrange({ mode: arranged.mode, panes: next, focus: next.indexOf(panes[focus]), widths: moved(widths) });
+}
+
 const PANEL_KEY = profileKey("weft.panel");
 
 const savedPanel = localStorage.getItem(PANEL_KEY);
-export const PANEL_TABS = ["tree", "git", "files", "extensions", "memory"] as const;
-export type PanelTab = (typeof PANEL_TABS)[number];
+export const PANEL_GROUPS = {
+  tree: ["tree", "files"],
+  git: ["git"],
+  memory: ["memory", "extensions"],
+} as const;
+export type PanelGroup = keyof typeof PANEL_GROUPS;
+export type PanelTab = (typeof PANEL_GROUPS)[PanelGroup][number];
+export const groupOf = (tab: PanelTab): PanelGroup => tab === "files" ? "tree" : tab === "extensions" ? "memory" : tab;
+const lastTab = new Map<PanelGroup, PanelTab>();
+export const panelTarget = (group: PanelGroup) => lastTab.get(group) ?? group;
 
 /** The tab of the side panel about the session the user is in, or null while it is shut. */
 export const [panel, setPanelTab] = createSignal<PanelTab | null>(
-  savedPanel === "changes" ? "git" : PANEL_TABS.find((tab) => tab === savedPanel) ?? null,
+  Object.values(PANEL_GROUPS).flat().find((tab) => tab === savedPanel) ?? null,
 );
 
-export function showPanel(tab: PanelTab | null): void {
+export const [extensionKind, setExtensionKind] = createSignal<ExtensionKind>();
+
+export function showPanel(tab: PanelTab | null, kind?: ExtensionKind): void {
+  setExtensionKind(kind);
   setPanelTab(tab);
-  if (tab) localStorage.setItem(PANEL_KEY, tab);
-  else localStorage.removeItem(PANEL_KEY);
+  if (tab) {
+    lastTab.set(groupOf(tab), tab);
+    localStorage.setItem(PANEL_KEY, tab);
+  } else localStorage.removeItem(PANEL_KEY);
   setPane(tab ? "panel" : "chat");
 }
 
@@ -237,126 +376,401 @@ export function showPanel(tab: PanelTab | null): void {
 export type Viewing =
   | { kind: "file"; sessionId: string; path: string; name?: string; line?: number; commit?: string; symbol?: SymbolPosition; siblings?: Picture[] }
   | { kind: "diff"; sessionId: string; title: string; diffs: FileDiff[] }
-  | { kind: "git"; sessionId: string; title: string; query: Query }
-  | { kind: "terminal"; machineId: string; cwd: string; termId: string; start: boolean; login?: Cli };
+  | { kind: "git"; sessionId: string; title: string; commit?: string; path?: string; range?: ReviewRange }
+  | { kind: "terminal"; machineId: string; cwd: string; termId: string; start: boolean; login?: CliLogin };
 
-/** The viewer keeps this many open; the one opened first makes room. */
+// A Git tab follows the patch being read. Keep the caller's starting
+// location intact so Back still restores the right file.
+type GitTab = Extract<Viewing, { kind: "git" }>;
+type PatchPath = () => string | undefined;
+type Patch = { path: PatchPath; follow: (read: PatchPath) => () => void };
+const patches = new WeakMap<GitTab, Patch>();
+export function currentPatch(tab: GitTab): Patch {
+  const existing = patches.get(tab);
+  if (existing) return existing;
+  const initial = () => tab.path;
+  const [read, setRead] = createSignal<PatchPath>(() => initial);
+  const patch: Patch = {
+    path: () => read()(),
+    follow(source) {
+      setRead(() => source);
+      return () => setRead((current) => current === source ? initial : current);
+    },
+  };
+  patches.set(tab, patch);
+  return patch;
+}
+
+/** Old read-only tabs make room for new ones. Terminals and unsent
+ * comments stay open until the user closes them. */
 const MOST_OPEN = 24;
+const drafts = new WeakSet<Viewing>();
+const [draftVersion, updateDrafts] = createSignal(0);
+export function protectReview(tab: Viewing, pending: boolean) {
+  if (drafts.has(tab) === pending) return;
+  if (pending) drafts.add(tab);
+  else drafts.delete(tab);
+  queueMicrotask(() => updateDrafts((version) => version + 1));
+}
+export function hasReview(tab: Viewing) {
+  draftVersion();
+  return drafts.has(tab);
+}
+
+export async function dismissReview(tab: Viewing, close: () => void) {
+  if (!drafts.has(tab) || await confirm(t.review.discardOne, t.review.discard)) close();
+}
+
+export async function dismissViews() {
+  const count = open.filter((tab) => drafts.has(tab)).length;
+  if (!count || await confirm(t.review.discardAll(count), t.review.discard)) closeViews();
+}
 
 /** What the viewer has open, in the order it was opened, and the one that
  *  shows. As they are; the signals follow them. */
 let open: Viewing[] = [];
+const preserve = (tab: Viewing) => tab.kind === "terminal" || drafts.has(tab);
+// A configuration may contain secrets. Its unsaved text and revision
+// stay in this window, including while switching sections or machines.
+type HarnessConfig = Extract<Reply, { kind: "harness_config" }>;
+export function configBuffer() {
+  return { file: createSignal<HarnessConfig>(), saving: createSignal(false), problem: createSignal("") };
+}
+interface ConfigDraft {
+  machine: string;
+  name: string;
+  cli: Cli;
+  buffer: ReturnType<typeof configBuffer>;
+  text: string;
+}
+export const configDrafts = new Map<string, ConfigDraft>();
+export const [configKeys, setConfigKeys] = createSignal<string[]>([]);
+export function keepConfig(id: string, draft?: ConfigDraft) {
+  const size = configDrafts.size;
+  if (draft) configDrafts.set(id, draft);
+  else configDrafts.delete(id);
+  if (size !== configDrafts.size) setConfigKeys([...configDrafts.keys()]);
+}
+export const hasUnfinishedWork = (reload = false) =>
+  !!configDrafts.size || open.some(preserve) || hasPanelDraft() || hasUnfinishedAnswers(undefined, reload);
 let current: Viewing | null = null;
+let lastViewer: Viewing | null = null;
+let shells: Extract<Viewing, { kind: "terminal" }>[] = [];
+export const lastShell = (machine: string) => shells.find((tab) => tab.machineId === machine);
 const [openedNow, setOpened] = createSignal<Viewing[]>([]);
 const [viewingNow, setViewingNow] = createSignal<Viewing | null>(null);
 
 export const opened = openedNow;
 /** What the viewer shows, or null while nothing is open. */
 export const viewing = viewingNow;
+// Explicitly reselecting a terminal also gives its shell the keyboard.
+const [terminalFocus, focusTerminal] = createSignal<{ id: string }>();
+export { terminalFocus };
 
-function show(list: Viewing[], shown: Viewing | null): void {
+// A lookup belongs to this visit, even if the same tab is opened again
+// while a language server is still answering.
+let visit = 0;
+let wantsFocus = false;
+// A slow file, symbol lookup or terminal font must not take the keyboard
+// back after the user has started doing something else.
+function movedOn(event: Event) {
+  // Placing focus on an overlay while its terminal loads is part of opening it.
+  if (event.type === "focusin" && event.target instanceof HTMLElement && event.target.classList.contains("dock")) return;
+  wantsFocus = false;
+  visit++;
+}
+for (const event of ["focusin", "pointerdown", "keydown"]) window.addEventListener(event, movedOn, true);
+export function mayFocusViewer() {
+  return wantsFocus && !!current && !untrack(modal);
+}
+
+export function currentVisit() {
+  const id = visit;
+  return () => id === visit;
+}
+
+function show(list: Viewing[], shown: Viewing | null, focus = true): void {
+  wantsFocus = focus && !!shown && (shown !== current || list === open);
+  if (wantsFocus && shown?.kind === "terminal") focusTerminal({ id: shown.termId });
+  if (shown !== current) {
+    visit++;
+    request(undefined);
+  }
+  shells = shells.filter((one) => one !== shown && list.includes(one));
+  if (shown?.kind === "terminal") shells.unshift(shown);
   open = list;
+  if (!list.length) setFileGroup(undefined);
   current = shown;
+  if (shown) {
+    lastViewer = shown;
+    // The desktop drawer sits above the viewer. A phone keeps the file
+    // tree underneath so Back returns to the same directory and scroll.
+    if (!narrow() && hasPanel() && (overlay(true) || (shown.kind === "git" && panel() === "git"))) showPanel(null);
+  } else {
+    reveal(false);
+    expandViewer(false);
+    if (!lastViewer || !list.includes(lastViewer)) lastViewer = list.at(-1) ?? null;
+  }
   setOpened(list);
   setViewingNow(shown);
 }
 
+/** Keeping tabs mounted preserves scroll, selections, reviews and terminal buffers. */
+export const hideViewer = () => show(open, null);
+export function restoreViewer() {
+  if (lastViewer) show(open, lastViewer);
+}
+
+export type WorkMode = "chat" | "compare" | "review";
+export const canCompare = () => fitsBelow() || width() - reduced() >= PANE_MIN + DOCK_MIN;
+export const workMode = (): WorkMode => !viewing() ? "chat" : docked() ? "compare" : "review";
+export function changeMode(mode: WorkMode) {
+  if (mode === "chat") return hideViewer();
+  if (!current) restoreViewer();
+  if (mode === "compare") {
+    reveal(false);
+    if (hasPanel() && !fitsBelow() && width() - reduced() < PANE_MIN + DOCK_MIN + PANEL_MIN) showPanel(null);
+  }
+  expandViewer(mode === "review");
+}
+
 export function revealSession(id: string): void {
-  if (!docked()) show(open, null);
+  // A notification opens the conversation even when a narrow pane was
+  // displaying a note, a side question or a wake editor. Keep their drafts.
+  closeThreadPanel(id);
   setZoomed(null);
   select(id);
 }
 
 function same(a: Viewing, b: Viewing): boolean {
-  if (a.kind === "file") return b.kind === "file" && a.sessionId === b.sessionId && a.path === b.path && a.commit === b.commit;
-  if (a.kind === "diff") return b.kind === "diff" && a.sessionId === b.sessionId && a.title === b.title;
+  if (a.kind === "file") return b.kind === "file" && a.sessionId === b.sessionId && a.commit === b.commit &&
+    (a.path === b.path || !a.commit && sessionFile(a.sessionId, a.path) === sessionFile(b.sessionId, b.path));
+  if (a.kind === "diff") return b.kind === "diff" && a.sessionId === b.sessionId && a.title === b.title &&
+    a.diffs.length === b.diffs.length && a.diffs.every((left, i) => {
+      const right = b.diffs[i];
+      const x = left.source, y = right.source;
+      return left.path === right.path && left.patch === right.patch &&
+        (x === y || !!x && !!y && x.id === y.id && x.seq === y.seq && x.ord === y.ord && x.index === y.index);
+    });
   if (a.kind === "terminal") return b.kind === "terminal" && a.machineId === b.machineId && a.termId === b.termId;
-  return b.kind === "git" && a.sessionId === b.sessionId && JSON.stringify(a.query) === JSON.stringify(b.query);
+  return b.kind === "git" && a.sessionId === b.sessionId && a.commit === b.commit &&
+    a.range?.directory === b.range?.directory && a.range?.branch === b.range?.branch &&
+    a.range?.base === b.range?.base && a.range?.target === b.range?.target &&
+    a.range?.incremental === b.range?.incremental && a.range?.previous?.at === b.range?.previous?.at;
 }
 
-/** Shows something in the viewer. What is open already shows where it was
- *  left, unless it is asked for anew: a file at a line, diffs that changed. */
+type Destination = Extract<Viewing, { kind: "file" | "git" }>;
+const [requested, request] = createSignal<{ tab: Viewing; destination: Destination }>();
+
+// A symbol is a one-shot command, never tab state or history.
+function position<T extends Viewing>(next: T): T {
+  return next.kind === "file" && next.symbol ? { ...next, symbol: undefined } : next;
+}
+
+const handled = new WeakSet<object>();
+
+export function takeSymbol(target: Destination) {
+  const command = requested();
+  if (!command || command.destination !== target || target.kind !== "file" || !target.symbol || handled.has(command)) return;
+  handled.add(command);
+  return target.symbol;
+}
+
+const [fileGroup, setFileGroup] = createSignal<{ count: number }>();
+export { fileGroup };
+const displayed = new WeakSet<Viewing>();
+export function markDisplayed(tabs: Viewing[]) {
+  for (const tab of tabs) displayed.add(tab);
+  return () => { for (const tab of tabs) displayed.delete(tab); };
+}
+
+/** Bring the chosen readers together in one update. Reuse open tabs so
+ *  an existing comment, in-file search or terminal survives the change. */
+export function viewTogether(sessionId: string, files: { path: string; name?: string }[]) {
+  if (files.length < 2 || files.length > 4) return;
+  const group: Viewing[] = [];
+  for (const { path, name } of files) {
+    const tab: Viewing = { kind: "file", sessionId, path, name };
+    if (!group.some((one) => same(one, tab))) group.push(open.find((one) => same(one, tab)) ?? tab);
+  }
+  const rest = open.filter((one) => !group.includes(one));
+  show([...roomFor(rest, group.length), ...group], group[group.length - 1]);
+  setFileGroup({ count: group.length });
+}
+
+function roomFor(tabs: Viewing[], count: number) {
+  let extra = tabs.length + count - MOST_OPEN;
+  if (extra <= 0) return tabs;
+  return tabs.filter((one) => {
+    if (!extra || preserve(one) || one === current || displayed.has(one)) return true;
+    extra--;
+    return false;
+  });
+}
+
+/** A new position inside an open file keeps its source, search and selection. */
 export function view(next: Viewing): void {
   const had = open.find((one) => same(one, next));
-  if (!had) return show([...open.slice(open.length < MOST_OPEN ? 0 : 1), next], next);
-  const changed = "diffs" in next && "diffs" in had && next.diffs !== had.diffs;
-  const anew = next.kind === "file" && had.kind === "file"
-    ? next.line !== undefined || next.siblings !== had.siblings
-    : changed || (next.kind === "git" && next.query.kind === "git_diff");
-  if (anew) show(open.map((one) => (one === had ? next : one)), next);
-  else show(open, had);
+  const replace = next.kind === "file" && had?.kind === "file" && !drafts.has(had) &&
+    next.siblings && next.siblings !== had.siblings;
+  const tab = !had || replace ? position(next) : had;
+  if (!had) {
+    show([...roomFor(open, 1), tab], tab);
+  } else show(replace ? open.map((one) => one === had ? tab : one) : open, tab);
+  if (next.kind === "file" && next.line !== undefined || next.kind === "git" && next.path) {
+    visit++;
+    request({ tab, destination: next });
+  }
 }
 
-// Keep a bounded jump history, separate from the tab order.
-const jumps: Viewing[] = [];
-export function jumpTo(next: Viewing, from: Viewing) {
-  if (jumps.length >= 32) jumps.shift();
-  jumps.push(from);
+type Step = { from: Destination; to: Destination };
+const past: Step[] = [];
+const future: Step[] = [];
+const [historySize, setHistorySize] = createSignal({ back: 0, forward: 0 });
+export { historySize, requested };
+const changed = () => setHistorySize({ back: past.length, forward: future.length });
+
+export function jumpTo(next: Destination, from: Destination) {
+  if (past.length >= 32) past.shift();
+  future.length = 0;
+  past.push({ from: position(from), to: position(next) });
+  changed();
   view(next);
 }
 
 export function jumpBack() {
-  const previous = jumps.pop();
-  if (previous) view(previous);
+  const step = past.pop();
+  if (!step) return;
+  future.push(step);
+  changed();
+  view(step.from);
+}
+
+export function jumpForward() {
+  const step = future.pop();
+  if (!step) return;
+  past.push(step);
+  changed();
+  view(step.to);
+}
+
+/** Replace a finished shell in the same tab, giving it a new session identity. */
+export function replaceView(old: Viewing, next: Viewing): void {
+  if (open.includes(old)) show(open.map((entry) => entry === old ? next : entry), next);
 }
 
 /** Shows one of what the viewer has open. */
 export function showView(one: Viewing): void {
-  show(open, one);
+  if (open.includes(one)) show(open, one);
+}
+
+/** Clicking inside a visible reader changes the toolbar's target without
+ *  moving focus away from a selection, comment, form field or terminal. */
+export function focusView(one: Viewing): void {
+  if (current && one !== current && open.includes(one)) show(open, one, false);
+}
+
+export function moveView(one: Viewing, to: number): void {
+  const from = open.indexOf(one);
+  if (from < 0 || to < 0 || to >= open.length || to === from) return;
+  open = open.slice();
+  open.splice(from, 1);
+  open.splice(to, 0, one);
+  setOpened(open);
 }
 
 /** Shuts one of what the viewer has open; its neighbour shows instead. */
 export function closeView(one: Viewing): void {
   const at = open.indexOf(one);
   if (at < 0) return;
+  if (requested()?.tab === one) request(undefined);
   const rest = open.filter((each) => each !== one);
   show(rest, current === one ? (rest[Math.min(at, rest.length - 1)] ?? null) : current);
 }
 
 /** Shuts the viewer. */
 export function closeViews(): void {
-  jumps.length = 0;
+  past.length = future.length = 0;
+  request(undefined);
+  changed();
   show([], null);
 }
 
+export function hasSessionWork(id: string) {
+  return !!localNote(id) || hasPanelDraft(id) || hasUnfinishedAnswers(id) ||
+    open.some((tab) => "sessionId" in tab && tab.sessionId === id && drafts.has(tab));
+}
+
 export function closeSessionViews(sessionId: string): void {
-  for (let i = jumps.length - 1; i >= 0; i--) {
-    const target = jumps[i];
-    if ("sessionId" in target && target.sessionId === sessionId) jumps.splice(i, 1);
+  forgetPanel(sessionId);
+  dropNote(sessionId, true);
+  for (const list of [past, future]) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].from.sessionId === sessionId || list[i].to.sessionId === sessionId) list.splice(i, 1);
+    }
   }
+  if (requested()?.destination.sessionId === sessionId) request(undefined);
+  changed();
   const current = zoomed();
-  if (current?.kind === "image" && current.sessionId === sessionId) setZoomed(null);
-  for (const entry of open) if ("sessionId" in entry && entry.sessionId === sessionId) closeView(entry);
+  if (current?.sessionId === sessionId) setZoomed(null);
+  if (floating()?.sessionId === sessionId) setFloating(null);
+  for (const entry of open) {
+    if ("sessionId" in entry && entry.sessionId === sessionId) closeView(entry);
+  }
 }
 
 const DOCK_KEY = profileKey("weft.dock");
 const LOWER_KEY = profileKey("weft.lower");
-const [lowerShare, setLowerShare] = createSignal(Number(localStorage.getItem(LOWER_KEY)) || 0.4);
+const [lowerShare, setLowerShare] = createSignal(Number(localStorage.getItem(LOWER_KEY)) || 0.52);
 
 /** The part of the room between the list and the panel the viewer takes. */
-const [dockShare, setDockShare] = createSignal(Number(localStorage.getItem(DOCK_KEY)) || 0.5);
+const [dockShare, setDockShare] = createSignal(Number(localStorage.getItem(DOCK_KEY)) || 0.59);
 
-/** Gives the viewer `part` of that room; `keep` once the line is let go. */
-export function resizeDock(part: number, keep: boolean): void {
-  const share = Math.min(Math.max(part, 0.1), 0.9);
+// Keep the visible group anchored when focus moves within it. Scroll the
+// group just enough when the user explicitly chooses an off-screen pane.
+const onScreen = createMemo<[number, number]>((previous) => {
+  const { focus, panes } = layout();
+  const fit = room(hasPanel());
+  const first = Math.max(0, focus - fit + 1, Math.min(previous?.[0] ?? 0, focus, panes.length - fit));
+  return [first, first + fit];
+});
+
+/** Measure from the grid edge, including the gutters between panes. */
+export function resizeDock(distance: number | null, keep: boolean): void {
   const lower = dockBelow();
+  const panel = lower ? 0 : sideWidths().panel;
+  const available = lower ? areaHeight() : width() - listWidth() - panel;
+  const part = distance === null ? 0.5 : (distance - panel) / available;
+  const share = Math.min(Math.max(part, 0.1), 0.9);
   (lower ? setLowerShare : setDockShare)(share);
   if (keep) localStorage.setItem(lower ? LOWER_KEY : DOCK_KEY, String(share));
 }
 
 /** Whether the viewer stands beside the panes; else it lies over them. */
-export const docked = (): boolean => !narrow() && (dockBelow() || fitsRight(panel() !== null));
+export const docked = (): boolean => !narrow() && !focusedViewer() && (dockBelow() || fitsRight(hasPanel()));
 
 /** The widths of the viewer and the panel beside the panes, in px. */
-export const sideWidths = () => beside(panel() !== null);
+export const sideWidths = () => beside(hasPanel());
 
-export type Picture = { path: string; label: string };
+export type Picture = { path: string; label: string; name?: string };
 export type Slide = Picture | { url: string; label: string };
+export type Drawing = {
+  kind: "drawing"; svg: string; source: string; sessionId: string; position?: { x: number; y: number };
+};
+// One movable diagram can stay in view as the reader follows a different
+// thread. Its markup is never placed in local storage.
+export const [floating, setFloating] = createSignal<Drawing | null>(null);
 export type Zoomed =
   | { kind: "image"; sessionId: string; slides: Slide[]; index: number }
-  | { kind: "drawing"; svg: string };
+  | Drawing;
 
 export const [zoomed, setZoomed] = createSignal<Zoomed | null>(null);
+
+export function showDiagram(sessionId: string, source: string, svg: string, pin: boolean) {
+  const drawing: Drawing = { kind: "drawing", sessionId, source, svg };
+  if (pin) setFloating(drawing);
+  else setZoomed(drawing);
+}
 
 const FOLDED_KEY = profileKey("weft.folded");
 
@@ -370,13 +784,13 @@ function keptFolded(): string[] {
   return [];
 }
 
-/** The projects whose bots the list on this device hides. */
+/** The machines and directories collapsed in this device's list. */
 let foldedNow = keptFolded();
 const [folded, setFolded] = createSignal(foldedNow);
 
 export const isFolded = (projectId: string): boolean => folded().includes(projectId);
 
-/** Hides a project's bots in the list, or shows them again. */
+/** Toggles one branch of the sidebar. */
 export function fold(projectId: string): void {
   foldedNow = foldedNow.includes(projectId)
     ? foldedNow.filter((id) => id !== projectId)
@@ -386,16 +800,24 @@ export function fold(projectId: string): void {
 }
 
 export type Dialog =
-  | { kind: "settings" }
-  | { kind: "trash" }
-  | { kind: "project"; project: Project | null; machineId?: string }
-  | { kind: "bot"; bot: Bot | null; machineId: string; cli?: Cli }
-  | { kind: "session"; project: Project; bot?: Bot }
-  | { kind: "local"; bot: Bot; project: Project }
+  | { kind: "settings"; machineId?: string }
+  | { kind: "recovery" }
+  | { kind: "usage" }
+  | { kind: "context"; thread: Session; reading?: ContextUsage }
+  | { kind: "project"; project: Project | null; machineId?: string; copyId?: string }
+  | { kind: "session"; project: Project; preset?: Preset; thread?: Session; model?: string }
+  | { kind: "local"; preset: Preset; project: Project }
   | { kind: "search" }
   | null;
 
 export const [dialog, setDialog] = createSignal<Dialog>(null);
+
+/** Snapshot the run id when the dialog opens. A second device may move
+ *  the thread before this one submits its changes. */
+export function switchRun(thread: Session, model?: string) {
+  const project = projectOf(thread);
+  if (project) setDialog({ kind: "session", project, model, thread: { ...thread } });
+}
 
 /** A message the user asked to be taken to. The pane of its session
  *  scrolls to it, marks it for a moment and clears this. */
@@ -428,7 +850,14 @@ export function confirm(text: string, action: string): Promise<boolean> {
   });
 }
 
+// Use the same visibility rules for focus, keyboard shortcuts and read receipts.
+export const writing = () => typing() && !narrow();
+export const panelLayer = createMemo(() => !writing() && panelOver());
+export const viewerLayer = createMemo(() => !writing() && !!viewing() && !docked());
+export const modal = () => !!(asking() || zoomed() || dialog());
+
 /** Whether the user is looking at this session right now. */
 export function looking(sessionId: string): boolean {
-  return present() && shown().includes(sessionId) && (!narrow() || pane() === "chat");
+  return present() && !modal() && !panelLayer() && !viewerLayer() && (!narrow() || pane() === "chat") &&
+    shown().includes(sessionId);
 }

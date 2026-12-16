@@ -1,27 +1,30 @@
 // How each kind of session item looks.
 
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { fileChanges, type FileChange } from "../lib/changes";
+import { lowerBound } from "../lib/list";
 import { sourceHtml } from "../lib/source";
-import { briefOf, type Run } from "../lib/steps";
-import type { Attachment, ItemBody } from "../proto";
-import { answer, answerQuestion, type Body, type ViewItem } from "../state/sessions";
-import { view } from "../state/ui";
-import { clockTime } from "../lib/format";
+import { briefOf, firstStep, needsReply, type ChildPage, type Run, STEP_PAGE, type StepPage } from "../lib/steps";
+import type { Attachment, ItemBody, MessageRoute } from "../proto";
+import { sessionOf } from "../state/hub";
+import { label, linkedThread, mentionable, references, visit } from "../state/references";
+import { locations } from "../state/runs";
+import { content, itemPosition, reachable, respond, stopTask, type Body, type ViewItem } from "../state/sessions";
+import { reading } from "../state/reading";
+import { clockTime, spanText } from "../lib/format";
 import { t } from "../strings";
 import { Permission, Questions } from "./asking";
 import { SentFile, SentFiles } from "./attachments";
-import { ChangeList } from "./changes";
-import { Delta, Diff } from "./Diff";
+import { UserMark } from "./avatar";
+import { Dispatch, PeerLink } from "./Delivery";
 import { Markdown } from "./Markdown";
 import { copySent } from "../state/attachments";
 import { messageCopy } from "../state/outbox";
-import { BusyDots, CopyMessage, Icon } from "./ui";
+import { BusyDots, CopyMessage, Icon, IconButton } from "./ui";
 
 const TOOL_MARK = {
-  execute: "terminal", edit: "edit", read: "file", search: "search", fetch: "globe", other: "shuttle",
+  skill: "extension", execute: "terminal", edit: "edit", read: "file", search: "search", fetch: "globe", other: "shuttle",
 } as const;
 
 /** One item. `folded` says the item is a step of a run that reads as one
@@ -33,24 +36,39 @@ export function ItemView(props: {
   item: ViewItem;
   sessionId: string;
   folded?: "in" | "away";
-  inside?: (id: string) => ViewItem[] | undefined;
+  inside?: (id: string) => ChildPage<ViewItem> | undefined;
   onRewind?: () => void;
 }): JSX.Element {
+  const live = () => {
+    const view = content.views[props.sessionId];
+    return !sessionOf(props.sessionId)?.archived && !!view?.controlsReady && reachable(props.sessionId) && !!view.attention?.some((row) => row.id === props.item.id);
+  };
+  const sending = () => content.views[props.sessionId]?.submitting.includes(props.item.id) ?? false;
   /** The body when it is of `kind`, for a `Match` to narrow on. */
   const as = <K extends ItemBody["kind"]>(kind: K) =>
     props.item.body.kind === kind ? (props.item.body as Body<K>) : undefined;
   return (
     <div
       class={{ item: true, fresh: props.item.fresh, nested: !!props.folded }}
+      data-ord={props.item.ord}
       data-kind={props.item.body.kind}
       data-id={props.item.id}
       hidden={props.folded === "away"}
     >
+      <Show when={!props.folded && needsReply(props.item) && props.item.parent}>
+        {(parent) => <RequestSource sessionId={props.sessionId} parent={parent()} />}
+      </Show>
       <Switch>
+        <Match when={as("dispatch")}>
+          {(body) => <Dispatch sessionId={props.sessionId} id={props.item.id} at={props.item.at} body={body()} />}
+        </Match>
         <Match when={as("user")}>
           {(body) => (
             <UserMessage
+              id={props.item.id}
+              route={body().route}
               text={body().text}
+              references={body().references}
               attachments={body().attachments}
               sessionId={props.sessionId}
               at={props.item.at}
@@ -59,12 +77,13 @@ export function ItemView(props: {
           )}
         </Match>
         <Match when={as("agent")}>
-          {(body) => <Markdown text={body().text} final={body().done} sessionId={props.sessionId} />}
+          {(body) => <Markdown text={body().text} final={body().done} sessionId={props.sessionId}
+            base={locations(props.sessionId).base(props.item.ord)} />}
         </Match>
-        <Match when={as("thought")}>{(body) => <Thought body={body()} />}</Match>
+        <Match when={as("thought")}>{(body) => <Thought sessionId={props.sessionId} id={props.item.id} body={body()} />}</Match>
         <Match when={as("tool")}>
           {(body) => (
-            <Tool sessionId={props.sessionId} body={body()} made={props.inside?.(props.item.id)}>
+            <Tool item={props.item} sessionId={props.sessionId} body={body()} made={props.inside?.(props.item.id)}>
               {(made) => <ItemView item={made} sessionId={props.sessionId} folded="in" inside={props.inside} />}
             </Tool>
           )}
@@ -72,15 +91,20 @@ export function ItemView(props: {
         <Match when={as("plan")}>{(body) => <Plan body={body()} />}</Match>
         <Match when={as("permission")}>
           {(body) => (
-            <Permission body={body()} onChoose={(optionId) => answer(props.sessionId, props.item.id, optionId)} />
+            <Permission body={body()} pending={sending() || !live()}
+              onChoose={(optionId) => void respond(props.sessionId, props.item.id, optionId)} />
           )}
         </Match>
         <Match when={as("question")}>
           {(body) => (
-            <Questions body={body()} onAnswer={(answers) => answerQuestion(props.sessionId, props.item.id, answers)} />
+            <Questions body={body()} pending={sending()} ready={live()} child={!!props.item.parent}
+              sessionId={props.sessionId} id={props.item.id}
+              queued={content.views[props.sessionId]?.attention?.some((item) => item.id === props.item.id)
+                ? undefined : content.views[props.sessionId]?.queue.find((q) => q.reply?.question === props.item.id)?.reply}
+              onAnswer={(answers) => void respond(props.sessionId, props.item.id, answers)} />
           )}
         </Match>
-        <Match when={as("compaction") ?? oldCompaction(as("notice"))}>
+        <Match when={as("compaction")}>
           {(body) => <Compaction body={body()} />}
         </Match>
         <Match when={as("notice")}>
@@ -105,21 +129,31 @@ export function ItemView(props: {
   );
 }
 
-function oldCompaction(notice?: Body<"notice">): Body<"compaction"> | undefined {
-  if (notice?.level !== "info") return;
-  const match = /^Context compacted(?:: (\d+) → (\d+) tokens)?$/.exec(notice.text);
-  if (!match) return;
-  return {
-    kind: "compaction", status: "done", automatic: null,
-    before: Number(match[1]) || null, after: Number(match[2]) || null,
+function RequestSource(props: { sessionId: string; parent: string }) {
+  const label = () => {
+    const view = content.views[props.sessionId];
+    // An attention frame can precede history. Subscribe to history until
+    // the parent is present, then observe only that step.
+    const at = itemPosition(props.sessionId, props.parent);
+    if (at === undefined) {
+      void view?.rev;
+      return "";
+    }
+    const body = view?.items[at]?.body;
+    return body?.kind === "tool" ? body.label || body.agent?.path : "";
   };
+  return <div class="request-source">
+    <Icon name="branch" /><strong>{t.item.subagent}</strong>
+    <bdi title={label()}>{label()}</bdi><code title={props.parent}>{props.parent.slice(-8)}</code>
+  </div>;
 }
 
 function Compaction(props: { body: Body<"compaction"> }) {
   const labels = t.item.compaction;
   const label = () => {
     const { status, automatic } = props.body;
-    if (status !== "done") return labels[status];
+    if (status === "inactive") return labels.inactive;
+    if (status !== "done") return status === "failed" ? labels.failed : labels.running;
     return automatic == null ? labels.done : automatic ? labels.auto : labels.manual;
   };
   const counts = () => {
@@ -145,51 +179,46 @@ function Compaction(props: { body: Body<"compaction"> }) {
  *  it goes back to before it. The time and the button show under the
  *  pointer, or once a finger has tapped the message. */
 function UserMessage(props: {
+  id: string;
+  route?: MessageRoute;
   text: string;
+  references?: string[];
   attachments: Attachment[];
   sessionId: string;
   at: number;
   onRewind?: () => void;
 }): JSX.Element {
-  const [tapped, setTapped] = createSignal(false);
-  // Whether a finger pressed last. The tap counts once its click arrives:
-  // what it shows moves the message, and must not come under the same tap.
-  let finger = false;
   return (
     <>
-      <span class="user-copy"><CopyMessage compact text={() => messageCopy(props)}
-        write={() => copySent(props.sessionId, props)} /></span>
-      <Show when={props.onRewind}>
-        <button
-          type="button"
-          class={{ "item-act": true, on: tapped() }}
-          title={t.chat.rewindHere}
-          aria-label={t.chat.rewindHere}
-          onClick={() => props.onRewind?.()}
-        >
-          <Icon name="rewind" />
-        </button>
-      </Show>
-      <Show when={props.at}>
-        {(at) => (
-          <time class={{ "item-time": true, on: tapped() }} title={t.chat.sentAt(new Date(at()).toLocaleString())}>
-            {clockTime(at())}
-          </time>
-        )}
-      </Show>
-      <div
-        class="user"
-        onPointerUp={(event) => (finger = event.pointerType !== "mouse")}
-        onClick={() => finger && setTapped((was) => !was)}
-      >
-        <UserText sessionId={props.sessionId} text={props.text} attachments={props.attachments} />
+      <div class={{ user: true, incoming: !!props.route?.source || !!props.route?.wake_at }}>
+        <Show when={props.route?.wake_at}>
+          {(at) => <span class="wake-origin"><Icon name="wake" />{t.wake.due(clockTime(at()))}</span>}
+        </Show>
+        <Show when={props.route?.source}>
+          {(peer) => <PeerLink sessionId={props.sessionId} peer={peer()} message={props.id} />}
+        </Show>
+        <UserText sessionId={props.sessionId} text={props.text} attachments={props.attachments} links={props.references} />
       </div>
-      <UserMark />
+      <Show when={!props.route?.source && !props.route?.wake_at}><UserMark /></Show>
+      <div class="user-foot">
+        <Show when={!props.route?.wake_at && props.route}>
+          {(route) => <span class="message-route">{route().mode === "steer" ? t.thread.status.steered
+            : route().mode === "interrupt" ? t.thread.status.interrupted
+            : route().source ? t.thread.status.started : t.thread.mode.queue}</span>}
+        </Show>
+        <Show when={props.at}>
+          {(at) => <time title={t.chat.sentAt(new Date(at()).toLocaleString())}>{clockTime(at())}</time>}
+        </Show>
+        <CopyMessage compact text={() => messageCopy(props)} write={() => copySent(props.sessionId, props)} />
+        <Show when={props.onRewind}>
+          <IconButton icon="rewind" label={t.chat.rewindHere} onClick={() => props.onRewind?.()} />
+        </Show>
+      </div>
     </>
   );
 }
 
-function UserText(props: { sessionId: string; text: string; attachments: Attachment[] }): JSX.Element {
+function UserText(props: { sessionId: string; text: string; attachments: Attachment[]; links?: string[] }): JSX.Element {
   const parts = createMemo(() => {
     const missing = props.attachments.filter((file) => !file.marker || !props.text.includes(file.marker));
     const pieces: (string | Attachment)[] = [];
@@ -212,76 +241,98 @@ function UserText(props: { sessionId: string; text: string; attachments: Attachm
   return <>
     <Show when={parts().missing.length}><SentFiles sessionId={props.sessionId} attachments={parts().missing} /></Show>
     <For each={parts().pieces}>{(part) => typeof part === "string"
-      ? <span class="sent-source" innerHTML={sourceHtml(part)} />
+      ? <SentText id={props.sessionId} text={part} links={props.links} />
       : <SentFile sessionId={props.sessionId} sent={part} />}</For>
   </>;
 }
 
-/** Stands for the user beside what they said, as a bot's avatar does for
- *  the bot: a star with four points, on the highlight no bot's tile has. */
-function UserMark(): JSX.Element {
-  return (
-    <svg class="avatar user-mark" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">
-      <path class="avatar-paper" d="M24 4Q28 20 44 24Q28 28 24 44Q20 28 4 24Q20 20 24 4z" />
-    </svg>
-  );
+function SentText(props: { id: string; text: string; links?: string[] }) {
+  const parts = createMemo(() => {
+    const refs = props.links?.length ? references(props.text).filter((r) => props.links!.includes(r.marker.slice(2, -1))) : [];
+    const pieces: (string | typeof refs[number])[] = [];
+    let from = 0;
+    for (const ref of refs) {
+      const at = ref.at;
+      if (at > from) pieces.push(props.text.slice(from, at));
+      pieces.push(ref);
+      from = at + ref.marker.length;
+    }
+    if (from < props.text.length) pieces.push(props.text.slice(from));
+    return pieces;
+  });
+  return <For each={parts()}>{(part) => typeof part === "string"
+    ? <span class="sent-source" innerHTML={sourceHtml(part)} />
+    : <button class={{ "sent-reference": true, archived: !mentionable(props.id, part.thread) }}
+        disabled={!linkedThread(props.id, part.thread)}
+        title={linkedThread(props.id, part.thread)?.archived ? t.side.readOnly : part.marker}
+        onClick={() => visit(props.id, part)}>{label(props.id, part)}</button>}
+  </For>;
 }
 
 /** The one line a run of steps reads as: what kinds of tools ran, and how
  *  many of them failed. A click shows the steps. */
-export function StepsHead(props: { run: Run; open: boolean; onToggle: () => void }): JSX.Element {
+export function StepsHead(props: { run: Run; first: number; onPage: (page: StepPage) => void }): JSX.Element {
+  const total = () => props.run.positions.length;
+  const open = () => props.first >= 0;
   const summary = () => props.run.tools.map(([kind, count]) => `${t.item.tools[kind]} ${count}`).join(" · ");
   return (
-    <button
-      type="button"
-      class={{ "steps-head": true, open: props.open }}
-      aria-expanded={props.open ? "true" : "false"}
-      onClick={() => props.onToggle()}
-    >
-      <Icon name="chevron" />
-      <span>{summary() || t.item.thought}</span>
-      <Show when={props.run.failed > 0}>
-        <span class="minus">{t.item.failed(props.run.failed)}</span>
-      </Show>
-    </button>
+    <>
+      <button type="button" class={{ "steps-head": true, open: open() }} data-run={props.run.id}
+        aria-expanded={open() ? "true" : "false"} onClick={() => props.onPage(open() ? "closed" : "latest")}>
+        <Icon name="chevron" />
+        <span>{summary() || t.item.thought}</span>
+        <Show when={props.run.failed > 0}>
+          <span class="minus">{t.item.failed(props.run.failed)}</span>
+        </Show>
+      </button>
+      <StepPager total={total()} first={props.first} onPage={props.onPage} />
+    </>
   );
 }
 
-/** What a finished turn changed, under its last item. One file is one line. */
-export function TurnChanges(props: { sessionId: string; changes: FileChange[] }): JSX.Element {
-  const added = () => props.changes.reduce((sum, change) => sum + change.added, 0);
-  const removed = () => props.changes.reduce((sum, change) => sum + change.removed, 0);
+function StepPager(props: { total: number; first: number; onPage: (page: StepPage) => void }) {
+  const end = () => Math.min(props.first + STEP_PAGE, props.total);
   return (
-    <section class="turn-changes">
-      <header>
-        <span>{t.item.turnChanges(props.changes.length)}</span>
-        <Show when={props.changes.length > 1}><Delta added={added()} removed={removed()} /></Show>
-      </header>
-      <ChangeList sessionId={props.sessionId} changes={props.changes} />
-    </section>
+    <Show when={props.first >= 0 && props.total > STEP_PAGE}>
+      <div class="steps-page">
+        <IconButton icon="back" label={t.item.earlierSteps} disabled={!props.first}
+          onClick={() => props.onPage(Math.max(0, props.first - STEP_PAGE))} />
+        <span class="mono">{props.first + 1}–{end()} / {props.total}</span>
+        <IconButton icon="forward" label={t.item.laterSteps} disabled={end() >= props.total}
+          onClick={() => props.onPage(end() + STEP_PAGE < props.total ? end() : "latest")} />
+        <Show when={end() < props.total}>
+          <button class="link" type="button" onClick={() => props.onPage("latest")}>{t.item.newestSteps}</button>
+        </Show>
+      </div>
+    </Show>
   );
 }
 
 /** A block that shows one line until it is opened. `mark` stands at the
  *  front of that line in place of the arrow. */
 function Fold(props: {
+  sessionId: string;
+  id: string;
   head: JSX.Element;
   children: JSX.Element;
   class?: string;
   mark?: JSX.Element;
+  flat?: boolean;
   /** Told as the block opens, with its one line as it stands closed. */
   onOpen?: (head: HTMLElement) => void;
 }): JSX.Element {
-  const [open, setOpen] = createSignal(false);
+  const saved = untrack(() => reading(props.sessionId));
+  const open = () => !props.flat && !!saved.fold(props.id)?.open;
   return (
     <div class={[props.class, { fold: true, open: open() }]}>
+      <Show when={!props.flat} fallback={<div class="fold-head">{props.mark}{props.head}</div>}>
       <button
         type="button"
         class="fold-head"
         aria-expanded={open() ? "true" : "false"}
         onClick={(event) => {
           if (!open()) props.onOpen?.(event.currentTarget);
-          setOpen((was) => !was);
+          saved.show(props.id, !open());
         }}
       >
         <Show when={props.mark} fallback={<Icon name="chevron" />}>
@@ -289,6 +340,7 @@ function Fold(props: {
         </Show>
         {props.head}
       </button>
+      </Show>
       <Show when={open()}>
         <div class="fold-body">{props.children}</div>
       </Show>
@@ -298,10 +350,10 @@ function Fold(props: {
 
 /** A thought. Closed, it reads as its own first line: that says more than
  *  the word "thought" does. */
-function Thought(props: { body: Body<"thought"> }): JSX.Element {
+function Thought(props: { sessionId: string; id: string; body: Body<"thought"> }): JSX.Element {
   const brief = () => (props.body.done ? props.body.text.trim().split("\n", 1)[0] : "");
   return (
-    <Fold
+    <Fold sessionId={props.sessionId} id={props.id}
       class="thought"
       head={
         <>
@@ -319,48 +371,82 @@ function Thought(props: { body: Body<"thought"> }): JSX.Element {
   );
 }
 
+/** Mounted only inside an open step, including one that finished while open. */
+function ChildSteps(props: { sessionId: string; id: string; items: ChildPage<ViewItem>; render?: (item: ViewItem) => JSX.Element }) {
+  // Opening a sub-agent is an explicit request to read these steps.
+  // Hold this range while the call continues to produce more.
+  const saved = untrack(() => reading(props.sessionId));
+  const length = () => props.items.positions.length;
+  const anchor = (page: StepPage) => {
+    const first = firstStep(length(), page);
+    const ord = props.items.positions[first];
+    return ord === undefined ? undefined : { id: props.items.item(ord).id, offset: 0 };
+  };
+  const initial = untrack(() => anchor("latest"));
+  // Keep a search hit on screen as earlier child steps finish.
+  const first = createMemo(() => {
+    const at = saved.fold(props.id)?.anchor ?? initial;
+    const ord = at && itemPosition(props.sessionId, at.id);
+    const index = at && ord !== undefined ? Math.max(0, lowerBound(props.items.positions, ord) - at.offset) : "latest";
+    return firstStep(length(), index);
+  });
+  const choose = (next: StepPage) => saved.show(props.id, true, anchor(next));
+  return <div class="tool-made">
+    <StepPager total={length()} first={first()} onPage={choose} />
+    <For each={props.items.positions.slice(first(), first() + STEP_PAGE).map(props.items.item)}>
+      {(item) => props.render?.(item)}
+    </For>
+  </div>;
+}
+
 /** A tool call: the colour says what kind. Only a call that still runs or
  *  that failed carries a mark at the end; done is the ordinary case. A call
  *  that started a sub-agent holds what the sub-agent said and did, `made`,
  *  each shown by `children`; while it runs, its line says what the
  *  sub-agent is at. */
 function Tool(props: {
+  item: ViewItem;
   sessionId: string;
   body: Body<"tool">;
-  made?: ViewItem[];
+  made?: ChildPage<ViewItem>;
   children?: (made: ViewItem) => JSX.Element;
 }): JSX.Element {
   const doing = () => {
-    const last = props.made?.at(-1);
-    return last && props.body.status === "running" ? briefOf(last) : "";
+    if (props.body.status !== "running" && props.body.status !== "background") return "";
+    const page = props.made;
+    if (!page?.positions.length) return "";
+    const last = page.item(page.positions[page.positions.length - 1]);
+    return last.body.kind === "tool" && last.body.diffs.length ? t.item.tools[last.body.tool] : briefOf(last);
   };
-  const changes = createMemo(() => fileChanges(props.body.diffs));
+  const label = () => props.body.diffs.length && !props.body.agent ? "" : props.body.label;
   // A line too long for its row shows in full once the step is open.
   const [clipped, setClipped] = createSignal(false);
   const measure = (head: HTMLElement) => {
     const title = head.querySelector<HTMLElement>(".tool-title");
     setClipped(!!title && title.scrollWidth > title.clientWidth);
   };
-  const input = () => {
-    const { detail, title } = props.body;
-    return detail && detail !== title ? detail : clipped() ? title : "";
-  };
   return (
     <>
-    <Fold
-      class={props.body.agent_path ? "tool subagent" : "tool"}
+    <Fold sessionId={props.sessionId} id={props.item.id}
+      class={props.body.agent ? "tool subagent" : "tool"}
+      flat={!props.made && !props.body.agent}
       onOpen={measure}
-      mark={<span class="tool-kind" data-tool={props.body.tool}><Icon name={props.body.agent_path ? "branch" : TOOL_MARK[props.body.tool]} /></span>}
+      mark={<span class="tool-kind" data-tool={props.body.tool}><Icon name={props.body.agent ? "branch" : TOOL_MARK[props.body.tool]} /></span>}
       head={
         <>
-          <Show when={props.body.agent_path}><strong>{t.item.subagent}</strong></Show>
-          <code class="tool-title">
-            {props.body.tool === "edit" && (changes().length || !props.body.title) ? t.item.tools.edit : props.body.title}
-          </code>
-          <Show when={props.body.agent_path}><small>{t.item.activity[props.body.status]}</small></Show>
+          <Show when={props.body.agent}><strong>{t.item.subagent}</strong></Show>
+          <Show when={props.body.tool === "skill"}><strong>{t.item.tools.skill}</strong></Show>
+          <code class="tool-title" title={label()}>{label() || t.item.tools[props.body.tool]}</code>
+          <Show when={props.body.agent}>{(agent) => <small>
+            {t.item.activity[props.body.status]}
+            <Show when={agent().finished_at && agent().finished_at! > props.item.at}>
+              {" · "}{spanText(agent().finished_at! - props.item.at)}
+            </Show>
+          </small>}</Show>
           <Show when={doing()}>{(what) => <span class="tool-doing">{what()}</span>}</Show>
-          <Show when={props.body.status !== "done"}>
-            <span class="tool-status" data-status={props.body.status}>
+          <Show when={props.body.status !== "done" && props.body.status !== "inactive"}>
+            <span class="tool-status" data-status={props.body.status} role="img"
+              aria-label={props.body.status === "failed" ? t.item.toolFailed : t.item.activity[props.body.status]}>
               <Show when={props.body.status === "failed"} fallback={<BusyDots />}>
                 <Icon name="close" />
               </Show>
@@ -369,21 +455,21 @@ function Tool(props: {
         </>
       }
     >
-      <Show when={input()}>{(text) => <pre class="code tool-input">{text()}</pre>}</Show>
-      <For each={props.body.diffs}>
-        {(diff) => <Diff diff={diff} onOpen={() => view({ kind: "diff", sessionId: props.sessionId, title: diff.path, diffs: [diff] })} />}
-      </For>
+      <Show when={clipped()}><pre class="code tool-input">{label()}</pre></Show>
+      <Show when={props.body.agent}>{(agent) => <div class="activity-detail">
+        <Show when={agent().description}><p>{agent().description}</p></Show>
+        <Show when={agent().path && agent().path !== props.body.label}><code>{agent().path}</code></Show>
+        <Show when={agent().model}><span>{agent().model}</span></Show>
+        <Show when={agent().operations.length}><code>{agent().operations.join(" · ")}</code></Show>
+      </div>}</Show>
       <Show when={props.made}>
-        <div class="tool-made">
-          <For each={props.made}>{(made) => props.children?.(made)}</For>
-        </div>
-      </Show>
-      <Show when={props.body.output && !props.body.agent_path}>
-        <pre class="code output">{props.body.output}</pre>
+        {(made) => <ChildSteps sessionId={props.sessionId} id={props.item.id} items={made()} render={props.children} />}
       </Show>
     </Fold>
-    <Show when={changes().length && props.body.status !== "failed"}>
-      <div class="step-changes"><ChangeList sessionId={props.sessionId} changes={changes()} /></div>
+    <Show when={props.body.status === "background" && props.body.task}>
+      {(task) => <button class="task-stop" type="button" onClick={() => stopTask(props.sessionId, props.item.id, task())}>
+        <Icon name="stop" />{t.item.stopTask}
+      </button>}
     </Show>
     </>
   );

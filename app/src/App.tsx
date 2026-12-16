@@ -4,14 +4,15 @@ import type { JSX } from "@solidjs/web";
 import { followNotifications } from "./lib/notify";
 import { dragHints } from "./lib/drag";
 import { followKeyboard } from "./lib/device";
-import { hub } from "./state/hub";
-import { asking, dialog, revealSession } from "./state/ui";
+import { hub, leaving } from "./state/hub";
+import { replacing } from "./state/pairing";
+import { asking, dialog, revealSession, setViewport } from "./state/ui";
 import { DeviceApproval } from "./views/DeviceApproval";
-import { Pair } from "./views/Pair";
+import { Connecting, Leaving, Pair } from "./views/Pair";
 import { Workbench } from "./views/Workbench";
 
 export function App(): JSX.Element {
-  onSettled(followKeyboard);
+  onSettled(() => followKeyboard(setViewport));
   onSettled(dragHints);
   const [notice, setNotice] = createSignal<string | null>(null);
   followNotifications(setNotice);
@@ -26,9 +27,13 @@ export function App(): JSX.Element {
     setNotice(null);
   });
   return (
-    <Show when={hub.pairing && hub.status !== "rejected"} fallback={<Pair />}>
-      <Workbench />
-      <DeviceApproval />
+    <Show when={leaving() === undefined} fallback={<Leaving />}>
+      <Show when={hub.pairing && hub.status !== "rejected"} fallback={<Pair />}>
+        <Show when={hub.status !== "online" && !hub.loaded ? replacing() : undefined} keyed
+          fallback={<><Workbench /><DeviceApproval /></>}>
+          {(previous) => <Connecting previous={previous} />}
+        </Show>
+      </Show>
     </Show>
   );
 }

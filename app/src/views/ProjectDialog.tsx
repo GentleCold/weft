@@ -5,9 +5,10 @@ import type { JSX } from "@solidjs/web";
 
 import { reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
+import { projectName } from "../lib/names";
 import { baseName } from "../lib/paths";
 import type { DirEntry, Project } from "../proto";
-import { deleteProject, hub, saveProject, targetOfMachine } from "../state/hub";
+import { removeConfig, hub, saveProject, targetOfMachine } from "../state/hub";
 import { ask } from "../state/sessions";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
@@ -22,7 +23,9 @@ function lastPart(path: string): number {
   return Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
 }
 
-export function ProjectDialog(props: { project: Project | null; machineId?: string; onClose: () => void }): JSX.Element {
+export function ProjectDialog(props: {
+  project: Project | null; machineId?: string; copyId?: string; onClose: () => void;
+}): JSX.Element {
   // The form starts from the project as it is now, or from the first
   // machine that is online, and does not follow later changes.
   const start = untrack(() => {
@@ -37,11 +40,47 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
     };
   });
   const editing = start.id !== null;
-  const [moving, setMoving] = createSignal(false);
+  const copying = untrack(() => !!props.copyId);
+  const isolated = () => byId(hub.machines, start.machineId)?.endpoint?.isolated;
+  const destinations = () => isolated() ? [] :
+    hub.machines.filter((entry) => entry.online && entry.endpoint && !entry.endpoint.isolated && entry.id !== start.machineId);
+  const firstTarget = () => destinations()[0]?.id ?? "";
+  const newPath = () => {
+    const name = baseName(start.cwd);
+    return copying && /^(?:~|[A-Za-z]:|[\\/]+)$/.test(name) ? "~/" : `~/${name}`;
+  };
+  const [moving, setMoving] = createSignal(copying);
 
+  const [general, setGeneral] = createSignal(false);
   const [name, setName] = createSignal(start.name);
-  const [machineId, setMachineId] = createSignal(start.machineId);
-  const [cwd, setCwd] = createSignal(start.cwd);
+  const [machineId, setMachineId] = createSignal(copying ? untrack(firstTarget) : start.machineId);
+  const [cwd, setCwd] = createSignal(copying ? newPath() : start.cwd);
+  const projects = createMemo(() => copying ? hub.projects.filter((p) => p.machine_id === machineId()) : []);
+  const preferred = (machine: string) => {
+    const list = hub.projects.filter((p) => p.machine_id === machine);
+    const named = list.filter((p) => p.name === start.name);
+    if (!list.length) return machine ? "new" : "";
+    return named.length === 1 ? named[0].id : list.find((p) => p.general)?.id ?? "";
+  };
+  // A newly registered project must not change the target under an open preview.
+  const [targetId, setChoice] = createSignal(copying ? untrack(() => preferred(machineId())) : "new");
+  const fresh = () => !copying || targetId() === "new";
+  const existing = () => fresh() ? undefined : byId(projects(), targetId()) ?? null;
+  const projectHint = () => {
+    if (fresh()) return t.project.plusFolder;
+    if (existing()) return t.project.atRoot;
+    return targetId() ? t.project.targetChanged : undefined;
+  };
+  const destinationsByMachine = new Map<string, { project: string; cwd: string }>();
+  const chooseMachine = (id: string) => {
+    if (copying) {
+      destinationsByMachine.set(machineId(), { project: targetId(), cwd: cwd() });
+      const previous = destinationsByMachine.get(id);
+      setChoice(previous?.project ?? preferred(id));
+      setCwd(previous?.cwd ?? newPath());
+    }
+    setMachineId(id);
+  };
   // The directory whose entries are held, on which machine, and why there
   // are none when the machine could not list it.
   const [listed, setListed] = createSignal<{ key: string; entries: DirEntry[]; problem: string } | null>(null);
@@ -50,15 +89,17 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
   const parent = () => cwd().slice(0, lastPart(cwd()));
   // The machine lists the directory that holds what is being typed.
   createEffect(
-    () => ((editing && !moving()) || !parent() ? "" : `${machineId()}\n${parent()}`),
+    () => ((editing && !moving()) || !fresh() || !machine()?.online || !parent() ? "" : `${machineId()}\n${parent()}`),
     (key) => {
       if (!key) return;
       const [machine, path] = key.split("\n");
       const target = untrack(() => targetOfMachine(machine));
       if (!target) return;
-      ask(target, { kind: "list_dir", path }, "dir")
-        .then((reply) => setListed({ key, entries: reply.entries, problem: "" }))
-        .catch((error) => setListed({ key, entries: [], problem: reasonOf(error) }));
+      const request = new AbortController();
+      ask(target, { kind: "list_dir", path }, "dir", request.signal)
+        .then((reply) => { if (!request.signal.aborted) setListed({ key, entries: reply.entries, problem: "" }); })
+        .catch((error) => { if (!request.signal.aborted) setListed({ key, entries: [], problem: reasonOf(error) }); });
+      return () => request.abort();
     },
   );
   const current = () => {
@@ -80,17 +121,15 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
   const [saving, setSaving] = createSignal(false);
   const disabled = () => saving() || !machineId() || !cwd().trim() || hub.status !== "online" ||
     (!editing && !machine()?.online);
-  const destinations = () => byId(hub.machines, start.machineId)?.endpoint?.isolated ? [] :
-    hub.machines.filter((entry) => entry.online && !entry.endpoint?.isolated && entry.id !== start.machineId);
   const enter = () => {
-    setMachineId(destinations()[0]?.id ?? "");
-    setCwd(`~/${baseName(start.cwd)}`);
+    setMachineId(firstTarget());
+    setCwd(newPath());
     setMoving(true);
   };
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
     if (disabled()) return;
-    const project = { id: start.id, name: name().trim(), machine_id: machineId(), cwd: cwd().trim() };
+    const project = { make_general: general(), id: start.id, name: name().trim(), machine_id: machineId(), cwd: cwd().trim() };
     const pairing = hub.pairing;
     setProblem("");
     setSaving(true);
@@ -99,13 +138,8 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
       if (!editing) {
         const target = targetOfMachine(project.machine_id);
         if (!target) throw new Error(t.link.machineOffline);
-        if (machine()?.ensure_directory) {
-          const reply = await ask(target, { kind: "ensure_directory", path: project.cwd }, "directory_ready");
-          project.cwd = reply.path;
-        } else {
-          await ask(target, { kind: "list_dir", path: project.cwd }, "dir")
-            .catch(() => { throw new Error(t.project.legacyDirectory); });
-        }
+        const reply = await ask(target, { kind: "ensure_directory", path: project.cwd }, "directory_ready");
+        project.cwd = reply.path;
         ready = true;
       }
       if (pairing !== hub.pairing) throw new Error(t.link.hubOffline);
@@ -123,22 +157,37 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
   };
   const remove = async () => {
     if (!start.id || !(await confirm(t.project.deleteConfirm, t.project.delete))) return;
-    deleteProject(start.id);
-    props.onClose();
+    setSaving(true);
+    if (await removeConfig(start.id)) props.onClose();
+    else setSaving(false);
   };
 
   return (
-    <Dialog title={moving() ? t.project.migrate : editing ? t.project.edit : t.project.create} onClose={props.onClose}>
+    <Dialog title={copying ? t.project.copyThread : moving() ? t.project.migrate : editing ? t.project.edit : t.project.create}
+      onClose={props.onClose}>
       <Show when={moving()}>
-        <TransferForm project={props.project!} onClose={props.onClose} machineId={machineId()} cwd={cwd()} name={name()}>
+        <TransferForm project={props.project!} onClose={props.onClose} machineId={machineId()} copyId={props.copyId}
+          existing={existing()} cwd={cwd()} name={name()}>
           <Field label={t.project.destination}>
             <Select value={machineId()} options={destinations().map((entry) => ({
               value: entry.id, label: entry.name, note: entry.os,
-            }))} onChange={setMachineId} placeholder={t.project.otherMachine} />
+            }))} onChange={chooseMachine}
+              placeholder={isolated() ? t.project.isolated : t.project.otherMachine} />
           </Field>
-          <Field label={t.project.newDirectory} hint={current()?.problem || t.project.newHint}>
-            <Combo value={cwd()} choices={choices()} onInput={setCwd} filter={false} descend mono required />
-          </Field>
+          <Show when={copying && machineId()}>
+            <Field label={t.project.targetProject} hint={projectHint()}>
+              <Select value={targetId()} options={[
+                ...projects().map((p) => ({ value: p.id, label: projectName(p), note: p.cwd })),
+                { value: "new", label: t.project.withFolder, icon: "folder" },
+              ]} onChange={setChoice} placeholder={t.project.targetProject} />
+              <Show when={existing()}>{(project) => <code>{project().cwd}</code>}</Show>
+            </Field>
+          </Show>
+          <Show when={fresh()}>
+            <Field label={t.project.newDirectory} hint={current()?.problem || t.project.newHint}>
+              <Combo value={cwd()} choices={choices()} onInput={setCwd} filter={false} descend mono required />
+            </Field>
+          </Show>
         </TransferForm>
       </Show>
       <Show when={!moving()}>
@@ -168,13 +217,18 @@ export function ProjectDialog(props: { project: Project | null; machineId?: stri
               onInput={(event) => setName(event.currentTarget.value)}
             />
           </Field>
+          <label class="project-default">
+            <input type="checkbox" disabled={saving() || props.project?.general}
+              checked={props.project?.general || general()} onChange={(e) => setGeneral(e.currentTarget.checked)} />
+            {t.project.useGeneral}
+          </label>
           <Show when={problem()}><p class="problem" role="alert">{problem()}</p></Show>
           <Show when={editing && destinations().length > 0}>
             <Button disabled={saving()} onClick={enter}>{t.project.migrate}</Button>
           </Show>
           <footer class="form-foot">
-            <Show when={editing}>
-              <Button kind="danger" onClick={remove}>
+            <Show when={editing && !props.project?.general && !hub.sessions.some((s) => s.project_id === start.id)}>
+              <Button kind="danger" disabled={saving()} onClick={remove}>
                 {t.project.delete}
               </Button>
             </Show>

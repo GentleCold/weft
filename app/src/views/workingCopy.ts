@@ -4,7 +4,7 @@ import type { Load } from "../lib/load";
 import { content, reachable } from "../state/sessions";
 
 export function useWorkingCopy(
-  sessionId: string, load: Load<unknown>, options: { active?: () => boolean; history?: boolean; key?: () => string } = {},
+  sessionId: string, load: Load<unknown>, options: { active?: () => boolean; history?: boolean; key?: () => string | number } = {},
 ): void {
   const active = options.active ?? (() => true);
   let timer: number | undefined;
@@ -26,10 +26,18 @@ export function useWorkingCopy(
     };
   });
   createEffect(load.busy, (busy) => {
-    if (!busy && pending) refresh();
+    if (!busy && pending) {
+      pending = false;
+      const next = window.setTimeout(refresh, 0);
+      return () => window.clearTimeout(next);
+    }
   });
   createEffect(() => active() && [reachable(sessionId), content.views[sessionId]?.state, options.key?.()], (state) => {
     if (state) refresh();
+    else {
+      pending = false;
+      load.cancel();
+    }
   });
   if (options.history) return;
   createEffect(() => {

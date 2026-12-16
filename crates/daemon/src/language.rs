@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{ensure, Context};
 use reqwest::Url;
@@ -66,6 +67,7 @@ pub async fn lookup(
     text: &str,
     line: u32,
     column: u32,
+    references: bool,
 ) -> anyhow::Result<Reply> {
     let key = match language {
         "typescriptreact" | "typescript" | "javascript" => "TYPESCRIPT",
@@ -119,9 +121,21 @@ pub async fn lookup(
     let base = Url::from_directory_path(root)
         .ok()
         .context("invalid root")?;
-    server.send(json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{
-        "processId":null,"rootUri":base.as_str(),"capabilities":{"general":{"positionEncodings":["utf-16"]}}
-    }})).await?;
+    // A read-only navigation request never needs a Rust build or macros.
+    let options = (key == "RUST").then(|| {
+        json!({
+            "cargo": { "buildScripts": { "enable": false } },
+            "procMacro": { "enable": false }, "checkOnSave": false
+        })
+    });
+    server
+        .send(
+            json!({"jsonrpc":"2.0","method":"initialize","id":1,"params":{
+                "processId":null,"rootUri":base.as_str(),"initializationOptions":options,
+                "capabilities":{"general":{"positionEncodings":["utf-16"]}}
+            }}),
+        )
+        .await?;
     ensure!(server.response(1).await?["capabilities"].is_object());
     server
         .send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
@@ -135,27 +149,57 @@ pub async fn lookup(
         .await?;
     let mut params =
         json!({"textDocument":{"uri":uri.as_str()},"position":{"line":line,"character":column}});
-    server
-        .send(json!({"jsonrpc":"2.0","method":"textDocument/definition","id":2,"params":params}))
-        .await?;
-    let found = server.response(2).await?;
+    // rust-analyzer accepts requests before the workspace model is
+    // ready. Retry empty locations briefly, never a successful lookup.
+    let mut delays = [60, 120, 240, 480].into_iter();
+    let mut id = 2;
+    let found = loop {
+        server
+            .send(
+                json!({"jsonrpc":"2.0","method":"textDocument/definition","id":id,"params":params}),
+            )
+            .await?;
+        let result = server.response(id).await?;
+        id += 1;
+        if key != "RUST" || result.is_object() || result.as_array().is_some_and(|v| !v.is_empty()) {
+            break result;
+        }
+        let Some(ms) = delays.next() else {
+            break result;
+        };
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    };
     let mut more = false;
     let definitions = hits(root, &found, &mut more).await;
     ensure!(!definitions.is_empty());
-    params["context"] = json!({"includeDeclaration":false});
-    server
-        .send(json!({"jsonrpc":"2.0","method":"textDocument/references","id":3,"params":params}))
-        .await?;
-    let found = server.response(3).await?;
-    let references = hits(root, &found, &mut more).await;
-    server
-        .send(json!({"jsonrpc":"2.0","method":"shutdown","id":4,"params":null}))
-        .await?;
-    server.response(4).await?;
-    server
-        .send(json!({"jsonrpc":"2.0","method":"exit","params":null}))
-        .await?;
-    let _ = tokio::time::timeout(std::time::Duration::from_millis(120), child.wait()).await;
+    let references = if references {
+        params["context"] = json!({"includeDeclaration":false});
+        server
+            .send(
+                json!({"jsonrpc":"2.0","method":"textDocument/references","id":id,"params":params}),
+            )
+            .await?;
+        let found = server.response(id).await?;
+        id += 1;
+        hits(root, &found, &mut more).await
+    } else {
+        Vec::new()
+    };
+    // An unresponsive shutdown cannot invalidate a successful result.
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+            server
+                .send(json!({"jsonrpc":"2.0","method":"shutdown","id":id,"params":null}))
+                .await?;
+            server.response(id).await?;
+            server
+                .send(json!({"jsonrpc":"2.0","method":"exit","params":null}))
+                .await?;
+            child.wait().await?;
+            anyhow::Ok(())
+        })
+        .await;
+    });
     Ok(Reply::Navigation {
         definitions,
         references,

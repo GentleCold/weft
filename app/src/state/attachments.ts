@@ -1,12 +1,15 @@
-import { createStore } from "solid-js";
+import { writeText } from "../lib/clipboard";
+import { createStore, untrack } from "solid-js";
 
-import { toBase64 } from "../lib/bytes";
+import type { Editor } from "../lib/editor";
 import { reasonOf } from "../lib/format";
 import { UPLOAD_LIMIT, type Attachment } from "../proto";
 import { t } from "../strings";
+import { uploadId } from "../lib/paths";
+import { loadUpload, type UploadRef } from "./edits";
 import { keepFile } from "./files";
 import { targetOf } from "./hub";
-import { query, resumeDraft } from "./sessions";
+import { draftMachine, resumeDraft, upload } from "./sessions";
 
 export interface Pending {
   key: number;
@@ -19,7 +22,12 @@ export interface Pending {
   attachment: Attachment | null;
   /** Why the machine does not have it. Empty while the file is on its way or there. */
   problem: string;
+  progress?: number;
+  uploaded?: number;
   missingName?: string;
+  source?: Attachment;
+  stored?: UploadRef;
+  loading?: Promise<File | undefined>;
 }
 
 const [pending, setPending] = createStore<Record<string, Pending[]>>({});
@@ -27,8 +35,9 @@ const NONE: Pending[] = [];
 let count = Date.now();
 
 const CLIP_TYPE = "application/x-weft-attachments";
-type CopyPart = string | { file: File | null; attachment: Attachment | null };
-let clip: { id: string; machine: string; parts: CopyPart[] } | undefined;
+type FilePart = Pick<Pending, "file" | "attachment" | "missingName" | "loading" | "stored">;
+type CopyPart = string | FilePart;
+let clip: { id: string; machine: string; parts: CopyPart[]; linewise: boolean } | undefined;
 
 function markerFor(name: string, key: number): string {
   return `【${(name || "file").replace(/[\r\n【】]/g, " ")} · ${key}】`;
@@ -51,7 +60,7 @@ export function inlineMessage(message: Message): Message {
 /** Use the same private clipboard format as Ctrl+C. The system clipboard
  * contains only a random lookup key and the public text, never file paths. */
 export async function copySent(sessionId: string, message: Message) {
-  if (!message.attachments.length) return navigator.clipboard.writeText(message.text);
+  if (!message.attachments.length) return writeText(message.text);
   const { text, attachments } = inlineMessage(message);
   let copied = false;
   const copy = (event: ClipboardEvent) => {
@@ -71,23 +80,60 @@ export async function copySent(sessionId: string, message: Message) {
   if (!copied) throw new Error("clipboard unavailable");
 }
 
+function inlinePart(sessionId: string, marker: string, part: FilePart, key = ++count): Pending {
+  const { attachment, file, loading, missingName } = part;
+  const url = file?.type.startsWith("image/") ? URL.createObjectURL(file) : null;
+  return { key, marker, sessionId, file, url, attachment: attachment && { ...attachment, marker }, loading, missingName,
+    problem: file || attachment || loading ? "" : t.attach.reselect };
+}
+
 export function fileClipboard(scope: string, sessionId: string, saved: () => Attachment[]) {
+  const owner = () => draftMachine(sessionId) ?? targetOf(sessionId)?.machineId;
+  const sources = () => {
+    const parts = new Map<string, FilePart>();
+    for (const attachment of saved()) {
+      if (attachment.marker) parts.set(attachment.marker, { file: null, attachment });
+    }
+    for (const { marker, attachment, file, missingName, loading, stored } of pendingOf(scope)) {
+      parts.set(marker, { file, attachment, missingName, loading, stored });
+    }
+    return parts;
+  };
+  // Begin the read before a cut can remove the encrypted upload from its
+  // draft. Undo and paste can outlive both the marker and the original slot.
+  const capture = (part: FilePart) => {
+    if (part.stored && !part.loading) part.loading = loadUpload(scope, part.stored).catch(() => undefined);
+    return part;
+  };
   return {
-    copy(data: DataTransfer, text: string): boolean {
-      const machine = targetOf(sessionId)?.machineId;
+    // Keep only deleted files in the editor's undo stack. The normal upload
+    // is cancelled immediately. Undo starts a fresh one if necessary.
+    removed(before: string, after: string) {
+      const lost = untrack(() => [...sources()].filter(([marker]) => before.includes(marker) && !after.includes(marker)));
+      if (!lost.length) return;
+      for (const [, part] of lost) capture(part);
+      const machine = untrack(owner);
+      return (text: string) => {
+        const same = !!machine && owner() === machine;
+        const active = new Set(pendingOf(scope).map((part) => part.marker));
+        const added: Pending[] = [];
+        for (const [marker, part] of lost) {
+          if (active.has(marker) || !text.includes(marker)) continue;
+          if (same) added.push(inlinePart(sessionId, marker, part));
+          else added.push({ key: ++count, marker, sessionId, file: null, attachment: null, url: null,
+            missingName: part.attachment?.name ?? part.file?.name ?? part.missingName, problem: t.attach.reselect });
+        }
+        if (added.length) enqueue(scope, added);
+      };
+    },
+    copy(data: DataTransfer, text: string, linewise = false): boolean {
+      const machine = owner();
       if (!machine) return false;
-      const sources = new Map<string, Exclude<CopyPart, string>>();
-      for (const attachment of saved()) {
-        if (attachment.marker) sources.set(attachment.marker, { file: null, attachment });
-      }
-      for (const { marker, attachment, file } of pendingOf(scope)) {
-        if (file || attachment) sources.set(marker, { file, attachment });
-      }
       const parts: CopyPart[] = [];
       let start = 0;
       // Match the actual markers, including attachments from older queued messages.
       const spans = [];
-      for (const [marker, source] of sources) {
+      for (const [marker, source] of sources()) {
         if (!marker) continue;
         for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + marker.length)) {
           spans.push({ at, end: at + marker.length, source });
@@ -97,31 +143,30 @@ export function fileClipboard(scope: string, sessionId: string, saved: () => Att
       spans.sort((left, right) => left.at - right.at || right.end - left.end);
       for (const { at, end, source } of spans) {
         if (at < start) continue;
-        parts.push(text.slice(start, at), source);
+        parts.push(text.slice(start, at), capture(source));
         start = end;
       }
       parts.push(text.slice(start));
       const id = crypto.randomUUID();
       data.setData("text/plain", parts.map((part) => typeof part === "string" ? part :
-        `【${part.attachment?.name ?? part.file?.name ?? "file"}】`).join(""));
+        `【${part.attachment?.name ?? part.file?.name ?? part.missingName ?? "file"}】`).join(""));
       data.setData(CLIP_TYPE, id);
-      clip = { id, machine, parts };
+      clip = { id, machine, parts, linewise };
       return true;
     },
-    paste(data: DataTransfer): string | undefined {
-      if (!clip || data.getData(CLIP_TYPE) !== clip.id || targetOf(sessionId)?.machineId !== clip.machine) return;
+    paste(data: DataTransfer) {
+      if (!clip || data.getData(CLIP_TYPE) !== clip.id || owner() !== clip.machine) return;
       const added: Pending[] = [];
       const text = clip.parts.map((part) => {
         if (typeof part === "string") return part;
         const { file, attachment } = part;
         const key = ++count;
-        const marker = markerFor(attachment?.name ?? file!.name, key);
-        const url = file?.type.startsWith("image/") ? URL.createObjectURL(file) : null;
-        added.push({ key, marker, sessionId, file, url, attachment: attachment && { ...attachment, marker }, problem: "" });
+        const marker = markerFor(attachment?.name ?? file?.name ?? part.missingName ?? "file", key);
+        added.push(inlinePart(sessionId, marker, part, key));
         return marker;
       }).join("");
       enqueue(scope, added);
-      return text;
+      return { text, linewise: clip.linewise };
     },
   };
 }
@@ -129,10 +174,17 @@ export function fileClipboard(scope: string, sessionId: string, saved: () => Att
 /** The files chosen for the next message of a session, in the order chosen. */
 export const pendingOf = (sessionId: string): Pending[] => pending[sessionId] ?? NONE;
 
-const inserters = new Map<string, (text: string) => void>();
+const inserters = new Map<string, { insert: Editor["insert"]; ready: (prose: boolean) => boolean }>();
 
-export function bindFiles(id: string, insert: (text: string) => void): () => void {
-  inserters.set(id, insert);
+export function insertText(id: string, text: string, at?: "end"): boolean {
+  const editor = inserters.get(id);
+  if (!editor?.ready(true)) return false;
+  editor.insert(text, at);
+  return true;
+}
+
+export function bindFiles(id: string, insert: Editor["insert"], ready: (prose: boolean) => boolean): () => void {
+  inserters.set(id, { insert, ready });
   return () => inserters.delete(id);
 }
 
@@ -145,7 +197,8 @@ export function orderedFiles(id: string, text: string, saved: Attachment[]): Att
   const local = filesIn(id, text);
   if (local.some((entry) => !entry.attachment)) return null;
   const files = new Map(saved.map((file) => [file.marker, file]));
-  for (const entry of local) if (!files.has(entry.marker)) files.set(entry.marker, entry.attachment!);
+  for (const entry of local) files.set(entry.marker, entry.attachment!);
+  for (const [marker] of text.matchAll(/【[^【】\r\n]+ · \d{13}】/g)) if (!files.has(marker)) return null;
   return [...files.values()].filter((file) => file.marker && text.includes(file.marker))
     .sort((left, right) => text.indexOf(left.marker!) - text.indexOf(right.marker!));
 }
@@ -158,24 +211,87 @@ export function moveDraft(id: string, text: string | null, saved: Attachment[]):
   const kept = filesIn(id, text);
   drop(id, (held) => !text.includes(held.marker));
   const moving = kept.map((held) => ({
-    ...held, key: ++count, attachment: null, problem: "", missingName: held.file?.name ?? held.attachment?.name,
+    ...held, key: ++count, source: held.attachment ?? held.source, attachment: null, problem: "", missingName: held.file?.name ?? held.attachment?.name ?? held.missingName,
   }));
   for (const file of saved) {
     const marker = file.marker;
     if (marker && text.includes(marker) && !kept.some((held) => held.marker === marker)) {
       moving.push({ marker, sessionId: id, key: ++count, file: null, url: null, attachment: null,
-        problem: "", missingName: file.name });
+        problem: "", source: file, missingName: file.name });
     }
   }
   setPending((draft) => { draft[id] = moving; });
 }
 
+// A failed outbox reservation returns uncommitted bytes to the composer.
+// Its preview URL was retired when the original edit left the box.
+export function restoreLocal(id: string, files: Attachment[], local: Map<string, File>) {
+  if (!local.size) return;
+  const parts: Pending[] = [];
+  for (const attachment of files) {
+    const marker = attachment.marker;
+    const file = marker && local.get(marker);
+    if (marker && file) parts.push(inlinePart(id, marker, { file, attachment }));
+  }
+  enqueue(id, parts);
+}
+
+export function restoreWaiting(id: string, waiting: UploadRef[]) {
+  if (!waiting.length) return;
+  setPending((draft) => {
+    draft[id] = waiting.map((stored) => ({
+      key: ++count, marker: stored.marker, sessionId: id, file: null, url: null, attachment: null,
+      stored, missingName: stored.name, problem: "",
+    }));
+  });
+}
+
+// Limit decrypted files in memory per machine. A slow upload must not
+// block draft restoration on an unrelated machine.
+async function resumeUpload(id: string, key: number, ref: UploadRef) {
+  if (!pendingOf(id).some((item) => item.key === key && item.stored)) return;
+  const file = await loadUpload(id, ref).catch(() => undefined);
+  await restoreFile(id, key, file);
+}
+
+async function restoreFile(id: string, key: number, file?: File) {
+  const part = pendingOf(id).find((item) => item.key === key);
+  if (!part) return;
+  if (!file) return change(id, key, (item) => { delete item.loading; item.problem = t.attach.reselect; });
+  const url = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
+  change(id, key, (item) => {
+    item.file = file;
+    item.url = url;
+    delete item.missingName;
+    delete item.stored;
+    delete item.loading;
+  });
+  if (id === part.sessionId) window.setTimeout(() => resumeDraft(id), 0);
+  await hand(id, part.sessionId, key, file);
+}
+
+const resuming = new Map<string, Promise<void>>();
 export function reconcileDraftFiles(id: string, remote: Attachment[]): void {
-  const markers = new Set(remote.map((entry) => entry.marker));
-  drop(id, (held) => !!held.missingName && markers.has(held.marker));
+  const files = new Map(remote.map((file) => [file.marker, file]));
+  const matches = (held: Pending) => {
+    const file = files.get(held.marker);
+    const saved = held.stored ?? held.source;
+    const id = held.stored?.upload ?? uploadId(held.source?.path);
+    return !!file && !held.file && !!held.missingName && !!id && id === uploadId(file.path) &&
+      saved?.size === file.size && saved.name === file.name;
+  };
+  drop(id, matches);
   for (const held of pendingOf(id)) {
-    if (!held.missingName || markers.has(held.marker)) continue;
-    if (held.file) {
+    if (!held.missingName || matches(held)) continue;
+    if (held.stored) {
+      const { stored, key } = held;
+      const machine = targetOf(id)?.machineId ?? id;
+      const previous = resuming.get(machine) ?? Promise.resolve();
+      const next = previous.then(() => resumeUpload(id, key, stored))
+        .catch(() => change(id, key, (file) => { file.problem = t.attach.reselect; }))
+        .finally(() => { if (resuming.get(machine) === next) resuming.delete(machine); });
+      resuming.set(machine, next);
+    } else if (held.file) {
       change(id, held.key, (file) => { delete file.missingName; });
       void hand(id, id, held.key, held.file);
     } else {
@@ -185,26 +301,25 @@ export function reconcileDraftFiles(id: string, remote: Attachment[]): void {
 }
 
 /** Adds files to the next message of a session and hands them to its machine. */
-export function attach(id: string, files: Iterable<File> | null | undefined, sessionId = id): void {
+export function attach(id: string, files: Iterable<File> | null | undefined, sessionId = id): boolean {
+  const editor = inserters.get(id);
+  if (!editor?.ready(false)) return false;
   const added = Array.from(files ?? [], (file) => {
     const url = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
     const key = ++count;
     return { key, sessionId, marker: markerFor(file.name, key), file, url, attachment: null, problem: "" };
   });
-  if (!added.length) return;
-  const insert = inserters.get(id);
-  if (!insert) {
-    for (const item of added) if (item.url) URL.revokeObjectURL(item.url);
-    return;
-  }
+  if (!added.length) return false;
   enqueue(id, added);
-  insert(added.map((item) => item.marker).join(""));
+  editor.insert(added.map((item) => item.marker).join(""));
+  return true;
 }
 
 function enqueue(id: string, added: Pending[]): void {
   setPending((draft) => { (draft[id] ??= []).push(...added); });
-  for (const { key, sessionId, file, attachment } of added) {
-    if (file && !attachment) void hand(id, sessionId, key, file);
+  for (const { key, sessionId, file, attachment, loading } of added) {
+    if (loading) void loading.then((data) => restoreFile(id, key, data));
+    else if (file && !attachment) void hand(id, sessionId, key, file);
   }
 }
 
@@ -214,6 +329,17 @@ export function retry(sessionId: string, key: number): void {
   if (!held?.problem || !held.file) return;
   change(sessionId, key, (one) => (one.problem = ""));
   void hand(sessionId, held.sessionId, key, held.file);
+}
+
+/** A file lives only as long as its marker. The upload checks its key
+ * between blocks, so removing the marker also cancels the transfer. */
+export function keepReferenced(id: string, text: string, accepted?: Set<string | null>): void {
+  drop(id, (item) => accepted ? accepted.has(item.marker) : !text.includes(item.marker));
+}
+
+export function clearAttachments(): void {
+  clip = undefined;
+  for (const id of Object.keys(pending)) dropPending(id);
 }
 
 /** Forgets the files chosen for a session that no longer exists. */
@@ -228,6 +354,7 @@ function drop(sessionId: string, gone: (held: Pending) => boolean): void {
   for (const one of leaving) if (one.url) URL.revokeObjectURL(one.url);
   setPending((draft) => {
     const held = draft[sessionId];
+    if (!held) return;
     for (let at = held.length - 1; at >= 0; at--) if (keys.has(held[at].key)) held.splice(at, 1);
     if (held.length === 0) delete draft[sessionId];
   });
@@ -243,12 +370,19 @@ function change(sessionId: string, key: number, apply: (held: Pending) => void):
 async function hand(id: string, sessionId: string, key: number, file: File): Promise<void> {
   try {
     if (file.size > UPLOAD_LIMIT) throw new Error(t.attach.tooLarge(UPLOAD_LIMIT >> 20));
-    const data = toBase64(new Uint8Array(await file.arrayBuffer()));
-    const { attachment } = await query(sessionId, { kind: "put", name: file.name || "file", data }, "stored");
-    if (!pendingOf(id).some((item) => item.key === key)) return;
+    const active = () => pendingOf(id).some((item) => item.key === key);
+    let last = 0;
+    const attachment = await upload(sessionId, file, active, (bytes) => {
+      const progress = Math.floor(bytes * 100 / file.size);
+      if (progress > last && progress < 100) change(id, key, (held) => { held.progress = last = progress; });
+    });
+    if (!active()) return;
     // The message that shows it need not fetch back what this device sent.
     keepFile(sessionId, attachment.path, attachment.mime, file);
-    change(id, key, (held) => (held.attachment = { ...attachment, marker: held.marker }));
+    change(id, key, (held) => {
+      held.attachment = { ...attachment, marker: held.marker };
+      held.uploaded = Date.now();
+    });
     if (id === sessionId) window.setTimeout(() => resumeDraft(id), 0);
   } catch (error) {
     const reason = reasonOf(error);

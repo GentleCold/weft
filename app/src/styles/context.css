@@ -1,0 +1,67 @@
+/* Alternating light crossings over the warp. The fill clips the same
+   repeat as the unfilled cloth, including fractional crossings. */
+.context-weave {
+  --warp: repeating-linear-gradient(90deg, transparent 0 2px, #29223c24 2px 3px);
+  --weft: repeating-conic-gradient(#ffffff5c 0 25%, transparent 0 50%) 0 0 / 6px 6px;
+  display: block;
+  width: 48px;
+  height: 9px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--weft), var(--warp), var(--stone);
+}
+.context-weave.unknown { opacity: .55; }
+.context-weave > span {
+  display: block;
+  height: 100%;
+  background: var(--weft), var(--warp), var(--indigo);
+}
+.reply-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 5px;
+  min-height: 28px;
+  margin-inline-start: 6px;
+  background: none;
+  color: var(--muted);
+  border: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.reply-context + .foot-facts { max-width: calc(100% - 8px); }
+.reply-context.full, .context-reading.full strong:last-child { color: var(--link); }
+:is(.reply-context, .context-reading).full .context-weave > span { background-color: var(--thread); }
+@media (hover: hover) {
+  .reply-context:hover { background: var(--tint); color: var(--ink); }
+}
+@media (pointer: coarse) {
+  .reply-context { min-height: 34px; }
+}
+@container (max-width: 370px) {
+  .reply-context { gap: 4px; padding-inline: 3px; margin-inline-start: 3px; }
+  .reply-context .context-weave { width: 33px; }
+}
+.context-settings .context-reading {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.context-reading > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+.context-reading strong { color: var(--ink); font-size: 14px; }
+.context-reading .context-weave { width: 100%; height: 12px; margin: 4px 0; }
+.context-settings input { font-variant-numeric: tabular-nums; }
+.context-settings input:focus-visible { border-color: var(--indigo); }
+.context-settings input[aria-invalid="true"]:not(:focus) { border-color: var(--red-t); }
+@media (forced-colors: active) {
+  .context-weave { outline: 1px solid; }
+  .context-weave > span { forced-color-adjust: none; background: Highlight; }
+}

@@ -1,10 +1,11 @@
 // Choosing from a list that opens at a field: a select, and a field to type
 // in that suggests what could be typed.
 
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { touch } from "../lib/device";
+import { menuLayer } from "../state/back";
 import { Icon, type IconName } from "./ui";
 
 /** One thing to choose. `note` says more about it, in small type; `brief`
@@ -28,17 +29,20 @@ export interface Find {
 /** Where the list goes: under `anchor` and as wide, or above it when there
  *  is more room there. A list wider than its anchor grows toward the middle
  *  of the window, so it stays on screen. */
-function place(anchor: HTMLElement): Record<string, string> {
+function place(anchor: HTMLElement, width?: number): Record<string, string> {
   const box = anchor.getBoundingClientRect();
   const viewport = window.visualViewport;
   const top = viewport?.offsetTop ?? 0;
   const below = top + (viewport?.height ?? window.innerHeight) - box.bottom - 12;
   const above = box.top - top - 12;
   const up = below < 180 && above > below;
-  const fromRight = box.left + box.width / 2 > window.innerWidth / 2;
+  const start = viewport?.offsetLeft ?? 0;
+  const space = viewport?.width ?? window.innerWidth;
+  const size = width ?? box.width;
+  const ideal = box.left + box.width / 2 > start + space / 2 ? box.right - size : box.left;
+  const left = Math.max(start + 6, Math.min(ideal, start + space - size - 8));
   return {
-    left: fromRight ? "auto" : `${box.left}px`,
-    right: fromRight ? `${window.innerWidth - box.right}px` : "auto",
+    left: left + "px",
     width: `${box.width}px`,
     // Under a finger the rows are taller: seven and a half of them, the half saying that there are more.
     "max-height": `${Math.max(80, Math.min(touch ? 324 : 288, up ? above : below))}px`,
@@ -56,7 +60,12 @@ function place(anchor: HTMLElement): Record<string, string> {
  *  takes the keyboard. */
 export function Choices<T extends string>(props: {
   anchor: HTMLElement;
+  input?: HTMLElement;
+  label?: string;
   choices: Choice<T>[];
+  caption?: string;
+  back?: { label: string; place: string; onClick: () => void };
+  empty?: string;
   active: number;
   current?: T;
   mono?: boolean;
@@ -64,26 +73,34 @@ export function Choices<T extends string>(props: {
   onPick: (choice: Choice<T>) => void;
 }): JSX.Element {
   const [where, setWhere] = createSignal(place(props.anchor));
+  const listId = createUniqueId();
   let list!: HTMLUListElement;
   let finder: HTMLInputElement | undefined;
   onSettled(() => {
+    const input = finder ?? props.input;
+    input?.setAttribute("aria-controls", listId);
     // On a touch screen the keyboard stays down until the field is tapped.
     if (!touch) finder?.focus();
+    const popup = list.parentElement!;
     let frame = 0;
     const move = (event?: Event) => {
       if (event?.target === list || frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        setWhere(place(props.anchor));
+        setWhere(place(props.anchor, popup.offsetWidth));
       });
     };
     const resize = new ResizeObserver(() => move());
     resize.observe(props.anchor);
+    resize.observe(popup);
+    move();
     window.visualViewport?.addEventListener("resize", move);
     window.visualViewport?.addEventListener("scroll", move);
     window.addEventListener("resize", move);
     window.addEventListener("scroll", move, true);
     return () => {
+      input?.removeAttribute("aria-activedescendant");
+      input?.removeAttribute("aria-controls");
       cancelAnimationFrame(frame);
       resize.disconnect();
       window.visualViewport?.removeEventListener("resize", move);
@@ -94,9 +111,12 @@ export function Choices<T extends string>(props: {
   });
   // The choice the keyboard is at stays in view.
   createEffect(
-    () => props.active,
-    (at) => {
+    () => [props.active, props.choices[props.active]?.value] as const,
+    ([at]) => {
       const row = list.children[at] as HTMLElement | undefined;
+      const input = finder ?? props.input;
+      if (row) input?.setAttribute("aria-activedescendant", row.id);
+      else input?.removeAttribute("aria-activedescendant");
       if (!row) return;
       if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
       else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)
@@ -119,27 +139,38 @@ export function Choices<T extends string>(props: {
           />
         )}
       </Show>
-      <ul role="listbox" ref={list}>
-        <For each={props.choices}>
+      <Show when={props.back}>{(back) =>
+        <button type="button" class="choice-back" aria-label={back().label} title={back().place}
+          onPointerDown={(event) => event.preventDefault()} onClick={() => back().onClick()}>
+          <Icon name="back" /><span><bdi>{back().place}</bdi></span>
+        </button>
+      }</Show>
+      <Show when={props.caption && !props.empty}><span class="choice-caption">{props.caption}</span></Show>
+      <Show when={props.empty}><span class="choice-caption" role="status">{props.empty}</span></Show>
+      <ul role="listbox" id={listId} aria-label={props.label} ref={list}>
+        <For each={props.choices} keyed={(item) => item.value}>
           {(choice, at) => (
             <li
+              id={listId + "-" + at()}
               role="option"
-              aria-selected={choice.value === props.current ? "true" : "false"}
-              class={{ active: at() === props.active, current: choice.value === props.current }}
+              title={choice().note}
+              aria-selected={(props.current === undefined ? at() === props.active : choice().value === props.current)
+                ? "true" : "false"}
+              class={{ active: at() === props.active, current: choice().value === props.current }}
               // The field keeps the keyboard while a choice is clicked.
               onPointerDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 // Inside a label a click would go on to the field and open it again.
                 event.preventDefault();
-                props.onPick(choice);
+                props.onPick(choice());
               }}
             >
-              <Show when={choice.icon}>{(name) => <Icon name={name()} />}</Show>
-              <span class="choice-label">{choice.label}</span>
-              <Show when={choice.note}>
-                <span class="choice-note">{choice.note}</span>
+              <Show when={choice().icon}>{(name) => <Icon name={name()} />}</Show>
+              <span class="choice-label">{choice().label}</span>
+              <Show when={choice().note}>
+                <span class="choice-note">{choice().note}</span>
               </Show>
-              <Show when={choice.value === props.current}>
+              <Show when={choice().value === props.current}>
                 <Icon name="check" />
               </Show>
             </li>
@@ -156,7 +187,11 @@ function shutOutside(open: () => boolean, root: () => HTMLElement, shut: () => v
     if (!shown) return;
     const onPointer = (event: PointerEvent) => !root().contains(event.target as Node) && shut();
     window.addEventListener("pointerdown", onPointer, true);
-    return () => window.removeEventListener("pointerdown", onPointer, true);
+    const remove = menuLayer(shut);
+    return () => {
+      remove();
+      window.removeEventListener("pointerdown", onPointer, true);
+    };
   });
 }
 
@@ -176,7 +211,7 @@ export function Select<T extends string>(props: {
   placeholder?: string;
   mono?: boolean;
   find?: string;
-  custom?: (value: string) => Choice<T>;
+  custom?: (value: string) => Choice<T> | undefined;
   onOpen?: () => void;
   lead?: string;
 }): JSX.Element {
@@ -189,11 +224,15 @@ export function Select<T extends string>(props: {
   const listed = createMemo(() => {
     const words = sought().trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length === 0) return props.options;
-    const matches = props.options.filter((option) => words.every((word) => option.label.toLowerCase().includes(word)));
+    const matches = props.options.filter((option) => {
+      const title = (option.label + " " + (option.note ?? "")).toLowerCase();
+      return words.every((word) => title.includes(word));
+    });
     const value = sought().trim();
     if (!props.custom) return matches;
     const exact = matches.find((option) => option.value === value);
-    return [exact ?? props.custom(value), ...matches.filter((option) => option !== exact)];
+    const first = exact ?? props.custom(value);
+    return first ? [first, ...matches.filter((option) => option !== exact)] : matches;
   });
   const show = () => {
     props.onOpen?.();
@@ -263,6 +302,7 @@ export function Select<T extends string>(props: {
       <Show when={open()}>
         <Choices
           anchor={props.small ? root : field}
+          label={props.label}
           choices={listed()}
           active={active()}
           current={props.value}
@@ -311,6 +351,7 @@ export function Combo(props: {
     return found.length === 1 && found[0].value === props.value ? [] : found;
   });
   const open = () => focused() && !shut() && matches().length > 0;
+  createEffect(open, (shown) => shown ? menuLayer(() => setShut(true)) : undefined);
   const type = (value: string) => {
     setShut(false);
     setEdited(true);
@@ -373,6 +414,7 @@ export function Combo(props: {
       <Show when={open()}>
         <Choices
           anchor={field}
+          input={field}
           choices={matches()}
           active={active()}
           current={props.value}

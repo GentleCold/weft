@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use weft_proto::Cli;
 
-use super::rpc::{error_text, Incoming};
+use super::rpc::Incoming;
 use super::{claude, codex, Launch, Origin};
 
 /// A side answer is short; a CLI that takes longer than this is stuck.
@@ -56,7 +56,7 @@ async fn from_claude(launch: &Launch, from: Option<&Origin>, text: &str) -> anyh
     if let Some(origin) = from {
         args.extend(claude::copy_args(origin));
     }
-    let (mut child, _settings) = claude::spawn(launch, args)?;
+    let mut child = claude::spawn(launch, args)?;
     // Print mode reads a piped stdin to its end before it starts.
     drop(child.stdin.take());
     let output = child.wait_with_output().await?;
@@ -89,40 +89,45 @@ async fn from_codex(launch: &Launch, from: Option<&Origin>, text: &str) -> anyho
         }
         None => rpc.call("thread/start", params).await?,
     };
-    let thread = opened["thread"]["id"].clone();
+    let thread = opened["thread"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("missing thread id"))?;
     let input = json!([{ "type": "text", "text": text }]);
-    rpc.request(
-        "turn/start",
-        json!({ "threadId": thread, "input": input, "effort": launch.effort }),
-    )
-    .await?;
+    let started = rpc
+        .call(
+            "turn/start",
+            json!({ "threadId": thread, "input": input, "effort": launch.effort }),
+        )
+        .await?;
+    let turn = started["turn"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("missing turn id"))?;
     let mut answer = String::new();
     loop {
         match rpc.next().await? {
-            Incoming::Notification { method, params } => match method.as_str() {
-                "item/completed" if params["item"]["type"] == "agentMessage" => {
-                    answer = params["item"]["text"].as_str().unwrap_or("").to_string();
-                }
-                "turn/completed" => {
-                    let turn = &params["turn"];
-                    if turn["status"] == "failed" {
-                        anyhow::bail!(
-                            "{}",
-                            turn["error"]["message"]
-                                .as_str()
-                                .unwrap_or("the turn failed")
-                        );
+            Incoming::Notification { method, params } if params["threadId"] == thread => {
+                match method.as_str() {
+                    "item/completed"
+                        if params["turnId"] == turn && params["item"]["type"] == "agentMessage" =>
+                    {
+                        answer = params["item"]["text"].as_str().unwrap_or("").to_string();
                     }
-                    return Ok(answer);
-                }
-                _ => {}
-            },
-            Incoming::Request { id, method, .. } => rpc.refuse(id, &method).await?,
-            Incoming::Response { result, .. } => {
-                if let Err(error) = result {
-                    anyhow::bail!("{}", error_text(&error));
+                    "turn/completed" if params["turn"]["id"] == turn => {
+                        anyhow::ensure!(
+                            params["turn"]["status"] == "completed",
+                            "{}",
+                            params["turn"]["error"]["message"]
+                                .as_str()
+                                .unwrap_or("Codex did not complete the question.")
+                        );
+                        anyhow::ensure!(!answer.trim().is_empty(), "Codex gave no answer.");
+                        return Ok(answer);
+                    }
+                    _ => {}
                 }
             }
+            Incoming::Request { id, method, .. } => rpc.refuse(id, &method).await?,
+            _ => {}
         }
     }
 }

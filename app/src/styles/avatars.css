@@ -1,28 +1,15 @@
-/* Avatars: a pattern on a tile. */
-
-.avatar {
+.project-mark, .avatar {
   display: block;
-  background: var(--tile);
-  border: 2px solid var(--ink);
   flex: none;
 }
-.bot-head > .avatar,
+.avatar {
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 22%;
+  overflow: hidden;
+}
 .chat-head > .avatar {
   margin-right: 8px;
 }
-.avatar-paper,
-.avatar-tone,
-.avatar-tile {
-  stroke: var(--ink);
-  stroke-width: 2.6;
-  stroke-linejoin: round;
-}
-.avatar-paper {
-  fill: var(--paper);
-}
-.avatar-tone {
-  fill: var(--tone);
-}
-.avatar-tile {
-  fill: var(--tile);
+.user-mark {
+  margin-left: 8px;
 }

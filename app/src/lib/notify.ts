@@ -11,22 +11,41 @@ export interface Note {
   body: string;
 }
 
+const previewKey = "weft.notice-preview";
+export const noticePreviews = () => localStorage.getItem(previewKey) === "1";
+export const showNoticePreviews = (enabled: boolean) => localStorage.setItem(previewKey, enabled ? "1" : "0");
+
 const plugin = () => import("@tauri-apps/plugin-notification");
 /** The notifications a browser still shows, by tag. */
 const shown = new Map<string, Notification>();
+// iOS returns the numeric identifier on a tap, but omits the extra
+// fields. Keep the exact association for the lifetime of a live notice.
+const tags = new Map<number, string>();
+const ids = new Map<string, number>();
 let open: (session: string) => void;
 let listening: Promise<unknown> | undefined;
 
 export function followNotifications(select: (session: string) => void): void {
   open = select;
   if (!inTauri) return;
-  listening = plugin().then(({ onAction }) => onAction(({ notification }) => {
-    const session = notification?.extra?.session;
+  listening ??= plugin().then(({ onAction }) => onAction(({ notification }) => {
+    if (!notification) return;
+    const session = notification.extra?.session ?? tags.get(notification.id);
     if (typeof session === "string") open(session);
-  })).catch(() => {});
+  })).catch(() => { listening = undefined; });
 }
 
 const notificationId = (tag: string) => parseInt(tag.slice(0, 8), 16) & 0x7fffffff;
+
+function register(tag: string) {
+  const existing = ids.get(tag);
+  if (existing !== undefined) return existing;
+  let id = notificationId(tag);
+  while (tags.has(id)) id = (id + 1) & 0x7fffffff;
+  ids.set(tag, id);
+  tags.set(id, tag);
+  return id;
+}
 
 /** Whether this device may show notifications. With `ask`, the system asks
  *  the user first if it has not yet. */
@@ -45,14 +64,15 @@ export async function allowed(ask: boolean): Promise<boolean> {
 }
 
 /** Shows a notification if the device allows it. */
-export async function notify(note: Note): Promise<void> {
-  if (!(await allowed(false))) return;
+export async function notify(note: Note, current: () => boolean): Promise<void> {
+  if (!(await allowed(false)) || !current()) return;
   try {
     if (inTauri) {
       await listening;
       const { sendNotification } = await plugin();
+      if (!current()) return;
       return sendNotification({
-        id: notificationId(note.tag), title: note.title, body: note.body, autoCancel: true,
+        id: register(note.tag), title: note.title, body: note.body, autoCancel: true,
         extra: { session: note.tag },
       });
     }
@@ -73,7 +93,13 @@ export async function notify(note: Note): Promise<void> {
  *  do that. */
 export function dismiss(tag: string): void {
   if (inTauri) {
-    void plugin().then(({ removeActive }) => removeActive([{ id: notificationId(tag) }])).catch(() => {});
+    const id = ids.get(tag) ?? notificationId(tag);
+    if (tags.has(id) && tags.get(id) !== tag) return;
+    ids.delete(tag);
+    tags.delete(id);
+    void plugin().then(({ removeActive }) => {
+      if (!tags.has(id)) return removeActive([{ id }]);
+    }).catch(() => {});
     return;
   }
   shown.get(tag)?.close();

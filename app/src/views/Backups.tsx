@@ -1,16 +1,17 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { copies, localArchive, NeedKey, recoveryKey, type Copy } from "../lib/archives";
-import { inTauri, phone } from "../lib/device";
+import { copies, exportArchive, localArchive, NeedKey, recoveryKey, retainedCopies, type Copy } from "../lib/archives";
+import { android, inTauri, phone } from "../lib/device";
 import { reasonOf } from "../lib/format";
-import { backup, inspect, revokedMachines } from "../state/backup";
+import { backup, CheckInstallation, inspect, revokedMachines } from "../state/backup";
+import { saveOnDevice, savingFile } from "../state/download";
 import { emptyMachines, hub } from "../state/hub";
-import { forgetTransfer, pendingTransfers, recoverTransfer } from "../state/migration";
+import { forgetTransfer, pendingTransfers, recoverTransfer, TransferAbsent } from "../state/projectTransfer";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
-import { Button, Field, Segmented } from "./ui";
+import { Button, Field, Icon, Segmented } from "./ui";
 
 const labels = t.backup;
 type Preview = Awaited<ReturnType<typeof inspect>>;
@@ -21,8 +22,15 @@ export function Backups(): JSX.Element {
   const [recovery, setRecovery] = createSignal("");
   const [secret, setSecret] = createSignal("");
   const [list, setList] = createSignal<Copy[]>([]);
-  const [local, setLocal] = createSignal("");
-  const [selected, setSelected] = createSignal<File>();
+  // A local copy and an imported file must never be active together.
+  // Inspect, export and key display always address the same source.
+  const [chosen, choose] = createSignal<string | File>();
+  const active = () => chosen() ?? list()[0]?.name;
+  const imported = () => {
+    const source = active();
+    return typeof source === "string" ? undefined : source;
+  };
+  const sourceFile = (source: string | File) => typeof source === "string" ? localArchive(source) : source;
   const [preview, setPreview] = createSignal<Preview>();
   const [from, setFrom] = createSignal("");
   const [root, setRoot] = createSignal("");
@@ -50,53 +58,45 @@ export function Backups(): JSX.Element {
   const refresh = async () => {
     const items = await copies();
     setList(items);
-    setLocal(items[0]?.name ?? "");
+    if (items.length > retainedCopies) setError(labels.retention);
   };
   onSettled(() => { void refresh().catch((e) => setError(reasonOf(e))); });
   const reveal = async () => {
     if (secret()) return setSecret("");
-    const name = local();
-    const opened = selected();
-    if (!await confirm(labels.keyWarning, labels.revealKey)) return;
+    const source = active();
+    if (!source || !await confirm(labels.keyWarning, labels.revealKey)) return;
     try {
-      const key = await recoveryKey(opened ?? await localArchive(name));
-      if (local() === name && mode() === "restore" && selected() === opened) setSecret(key);
+      const key = await recoveryKey(await sourceFile(source));
+      if (active() === source && mode() === "restore") setSecret(key);
     } catch {
       setError(labels.unavailable);
     }
   };
   const download = async () => {
+    const source = active();
+    if (busy() || savingFile() || typeof source !== "string") return;
+    setBusy(true);
+    setError("");
+    setStatus("");
     try {
-      const name = local();
-      if (inTauri && !phone) {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("archive_reveal", { name });
-        return;
-      }
-      const source = await localArchive(name);
-      const parts: ArrayBuffer[] = [];
-      if (!(source instanceof Blob)) {
-        for (let offset = 0; offset < source.size; offset += 1 << 20) {
-          parts.push(await source.read(offset, Math.min(source.size, offset + (1 << 20))));
-        }
-      }
-      const blob = new File(source instanceof Blob ? [source] : parts, name, { type: "application/octet-stream" });
-      if (phone && navigator.canShare?.({ files: [blob] })) {
-        await navigator.share({ files: [blob] });
-        return;
-      }
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = name;
-      a.click();
-      window.setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      if (inTauri && phone) {
+        await saveOnDevice((progress) => {
+          progress(100);
+          return exportArchive(source);
+        });
+      } else await exportArchive(source);
     } catch (error) {
+      setStatus("");
       setError(reasonOf(error));
+    } finally {
+      setBusy(false);
     }
   };
   const choices = () => emptyMachines().map(({ id, name }) => ({ value: id, label: name }));
-  const unavailable = () => busy() || (preview() ? !entry() || !choices().some((c) => c.value === to()) :
-    (needed() && !recovery()) || (mode() === "restore" && !selected() && !local()));
+  const sources = () => hub.machines.filter((machine) => machine.endpoint);
+  const ready = () => hub.status === "online" && sources().length > 0 && sources().every((machine) => machine.online);
+  const unavailable = () => busy() || (mode() === "save" && !ready()) || (preview() ? !entry() || !choices().some((c) => c.value === to()) :
+    (needed() && !recovery()) || (mode() === "restore" && !active()));
   const report = (name: string, fraction: number) => setProgress({ name, fraction });
   const run = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -121,7 +121,7 @@ export function Backups(): JSX.Element {
         setStatus(labels.saved + (result.omitted ? " · " + labels.omitted(result.omitted) : "") + (result.skipped ? " · " + labels.skipped(result.skipped) : ""));
         await refresh();
       } else if (!opened) {
-        const file = selected() ?? await localArchive(local());
+        const file = await sourceFile(active()!);
         const result = await inspect(file, recovery()).catch((error) => {
           if (error instanceof NeedKey) {
             setNeeded(true);
@@ -143,6 +143,7 @@ export function Backups(): JSX.Element {
         setStatus(labels.restored);
       }
     } catch (error) {
+      if (error instanceof CheckInstallation) setIndexOnly(true);
       setError(reasonOf(error));
     } finally {
       setProgress(undefined);
@@ -150,32 +151,61 @@ export function Backups(): JSX.Element {
     }
   };
   return <form class="form backups" onSubmit={run}>
-    <h3>{labels.title}</h3>
-    <p class="muted">{labels.hint}</p>
-    <Show when={mode() === "save" && revokedMachines().length}>
-      <p class="muted">{labels.excluded(revokedMachines().map((m) => m.name).join(" · "))}</p>
+    <div class="settings-heading">
+      <h3>{labels.title}</h3>
+      <small class="muted">{labels.localCount(list().length, retainedCopies)}</small>
+    </div>
+    <Segmented label={labels.title} value={mode()} disabled={busy()}
+      onChange={(value) => { reset(); choose(undefined); setMode(value); }}
+      options={[{ value: "save", label: labels.create }, { value: "restore", label: labels.restore }]} />
+    <Show when={mode() === "save"}>
+      <div class="backup-sources">
+        <strong>{labels.sources}</strong>
+        <For each={sources()} keyed={(machine) => machine.id}>{(machine) =>
+          <span class={{ "machine-status": true, online: machine().online }}>
+            {machine().name}<Show when={!machine().online}> · {t.settings.offline}</Show>
+          </span>
+        }</For>
+      </div>
+      <Show when={!ready()}><p class="problem">{sources().length ? labels.wait : t.settings.noMachines}</p></Show>
+      <Show when={revokedMachines().length}>
+        <p class="muted">{labels.excluded(revokedMachines().map((m) => m.name).join(" · "))}</p>
+      </Show>
+      <ul class="backup-contents">
+        <For each={labels.contents}>{([icon, title, body]) =>
+          <li><Icon name={icon} /><span><strong>{title}</strong><span class="muted">{body}</span></span></li>
+        }</For>
+      </ul>
+      <p class="muted">{labels.excludeHint} {labels.hint}</p>
     </Show>
-    <Segmented value={mode()} disabled={busy()} onChange={(value) => { reset(); setSelected(undefined); setMode(value); }}
-      options={[{ value: "save", label: labels.make }, { value: "restore", label: labels.restore }]} />
     <Show when={mode() === "restore"}>
-      <Show when={list().length}>
-        <Field label={labels.local}>
-          <Select value={local()} disabled={busy()} onChange={(value) => { reset(); setSelected(undefined); setLocal(value); }}
-            options={list().map((item) => ({ value: item.name, label: item.name }))} />
-        </Field>
-        <div class="form-foot">
-          <Button disabled={busy()} onClick={download}>{inTauri && !phone ? labels.reveal : labels.export}</Button>
-        </div>
+      <p class="muted">{labels.restoreHint}</p>
+      <Show when={imported()} fallback={
+        <Show when={list().length}>
+          <Field label={labels.local}>
+            <Select value={active() as string} disabled={busy()} onChange={(value) => { reset(); choose(value); }}
+              options={list().map((item) => ({ value: item.name, label: item.name }))} />
+          </Field>
+          <div class="form-foot">
+            <Button disabled={busy() || savingFile()} onClick={download}>{inTauri && !phone ? labels.reveal : labels.export}</Button>
+          </div>
+        </Show>
+      }>
+        {(file) => <div class="backup-import">
+          <code>{file().name}</code>
+          <Button disabled={busy()} onClick={() => { reset(); choose(undefined); }}>
+            {list().length ? labels.useLocal : labels.clearFile}
+          </Button>
+        </div>}
       </Show>
       <Field label={labels.import}>
-        <input type="file" accept=".weft" disabled={busy()} onChange={(event) => {
+        <input type="file" accept={android ? undefined : ".weft"} disabled={busy()} onChange={(event) => {
           const file = event.currentTarget.files?.[0];
-          if (file) { reset(); setSelected(file); }
+          if (file) { reset(); choose(file); }
           event.currentTarget.value = "";
         }} />
       </Field>
-      <Show when={selected()}>{(file) => <code>{file().name}</code>}</Show>
-      <Show when={!needed() && (selected() || local())}>
+      <Show when={!needed() && active()}>
         <Button disabled={busy()} onClick={reveal}>{secret() ? labels.hideKey : labels.revealKey}</Button>
       </Show>
       <Show when={secret()}>{(key) => <Field label={labels.key} hint={labels.keyWarning}>
@@ -191,7 +221,7 @@ export function Backups(): JSX.Element {
     <Show when={preview()}>{(opened) => <>
       <Field label={labels.from}>
         <Select disabled={busy()} value={from()} onChange={(id) => { setFrom(id); setRoot(""); }} options={opened().entries.map(({ name, space }) =>
-          ({ value: space.machine_id, label: name, note: labels.summary(space.projects.length, space.bots.length, space.sessions.length) }))} />
+          ({ value: space.machine_id, label: name, note: labels.summary(space.projects.length, space.presets.length, space.sessions.length) }))} />
       </Field>
       <Show when={entry()?.skipped}>{(count) => <p class="muted">{labels.skipped(count())}</p>}</Show>
       <Field label={labels.to}>
@@ -231,6 +261,10 @@ export function PendingTransfers(): JSX.Element {
   onSettled(() => {
     void pendingTransfers().then(setRows).catch((error) => setError(reasonOf(error)));
   });
+  const [targets, setTargets] = createSignal<Record<string, string>>({});
+  const missing = (entry: Entry) => "links" in entry ? Array.from(new Map(entry.links
+    .filter((link) => !hub.presets.some((preset) => preset.id === link.preset_id))
+    .map((link) => [link.preset_id, link])).values()) : [];
   const settle = async (entry: Entry, discard: boolean) => {
     if (busy()) return;
     setBusy(true);
@@ -239,9 +273,13 @@ export function PendingTransfers(): JSX.Element {
       if (discard) {
         if (!await confirm(t.project.forgetWarning, t.project.forget)) return;
         forgetTransfer(entry);
-      } else await recoverTransfer(entry);
+      } else if ("space" in entry) {
+        const changes = missing(entry).map(({ preset_id }) => [preset_id, targets()[entry.receiver + preset_id]]);
+        await recoverTransfer(entry, changes.length ? Object.fromEntries(changes) : undefined);
+      }
       setRows((list) => list.filter((row) => row !== entry));
     } catch (error) {
+      if (error instanceof TransferAbsent) setRows((list) => list.filter((row) => row !== entry));
       setError(reasonOf(error));
     } finally {
       setBusy(false);
@@ -251,11 +289,34 @@ export function PendingTransfers(): JSX.Element {
     <Show when={rows().length}><strong>{t.project.pending}</strong></Show>
     <For each={rows()}>{(entry) => (
       <div class="form">
-        <span>{hub.machines.find((m) => m.id === entry.space.machine_id)?.name} · {entry.space.projects[0].name}</span>
-        <code>{entry.space.projects[0].cwd}</code>
+        <Show when={"space" in entry && entry.space}
+          fallback={"unreadable" in entry && <span class="problem">
+            {entry.location ? t.project.incompleteReceipt : t.project.unreadableReceipt}
+            {" "}<code>{entry.location || entry.unreadable.slice(-6)}</code>
+          </span>}>
+          {(space) => <>
+            <span>{hub.machines.find((m) => m.id === space().machine_id)?.name} · {space().projects[0].name}</span>
+            <Show when={space().thread_only}>
+              <span>{space().sessions[0].title || t.side.untitled} · {space().sessions[0].id.slice(-6)}</span>
+            </Show>
+            <code>{space().projects[0].cwd}</code>
+            <For each={missing(entry)} keyed={(link) => link.preset_id}>{(link) => {
+              const key = () => ("receiver" in entry ? entry.receiver : "") + link().preset_id;
+              const choices = () => hub.presets.filter((preset) => preset.machine_id === space().machine_id && preset.cli === link().cli);
+              return <Field label={t.project.remap(t.cli[link().cli], link().preset_id.slice(-6))} hint={t.project.sameHome}>
+                <Select value={targets()[key()] ?? ""} placeholder={choices().length ? t.session.preset : t.project.newPreset}
+                  options={choices().map((b) => ({ label: b.name, value: b.id, note: b.model ?? t.chat.cliModel }))}
+                  onChange={(value) => setTargets((old) => ({ ...old, [key()]: value }))} />
+              </Field>;
+            }}</For>
+          </>}
+        </Show>
         <div class="form-foot">
           <Button disabled={busy()} onClick={() => void settle(entry, true)}>{t.project.forget}</Button>
-          <Button disabled={busy()} onClick={() => void settle(entry, false)}>{t.project.register}</Button>
+          <Show when={"space" in entry}>
+            <Button disabled={busy() || "receiver" in entry && missing(entry).some((link) =>
+              !targets()[entry.receiver + link.preset_id])} onClick={() => void settle(entry, false)}>{t.project.register}</Button>
+          </Show>
         </div>
       </div>
     )}</For>

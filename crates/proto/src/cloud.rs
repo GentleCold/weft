@@ -19,6 +19,9 @@ pub struct DeviceInfo {
     pub added: u64,
     pub current: bool,
     pub trusted: bool,
+    /// Approved, but not yet activated by the new device. Only the owner sees these.
+    #[ts(type = "number | null")]
+    pub pending_until: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -34,7 +37,13 @@ pub struct DeviceApproval {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CloudRequest {
+    /// A paired device checks a new hostname before disclosing a token.
+    VerifyDomain {
+        protocol: u32,
+        nonce: String,
+    },
     Enroll {
+        protocol: u32,
         code: String,
         /// SHA-256 of the secret held only on the requesting device.
         proof: String,
@@ -44,35 +53,48 @@ pub enum CloudRequest {
         name: String,
     },
     Verify {
+        protocol: u32,
         challenge: String,
         verifier: String,
     },
-    ResumeDevice {
+    /// A machine has stored its credential and may start the service later.
+    ConfirmMachine {
+        protocol: u32,
         token: String,
+        machine_id: String,
     },
     Devices {
+        protocol: u32,
         token: String,
     },
     InviteMachine {
+        protocol: u32,
         token: String,
     },
     Leave {
+        protocol: u32,
         token: String,
     },
     Decide {
+        protocol: u32,
         token: String,
         challenge: String,
         allow: bool,
+        #[serde(default)]
+        isolated: bool,
     },
     TransferTrust {
+        protocol: u32,
         token: String,
         id: String,
     },
     Revoke {
+        protocol: u32,
         token: String,
         id: String,
     },
     Isolate {
+        protocol: u32,
         token: String,
         id: String,
         isolated: bool,
@@ -82,12 +104,29 @@ pub enum CloudRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CloudReply {
-    Challenge { challenge: String },
-    Enrolled { token: String, id: String },
-    Registered { id: String, role: DeviceRole },
-    Devices { devices: Vec<DeviceInfo> },
-    Invitation { code: String },
-    Rejected { reason: String },
+    DomainProof {
+        proof: String,
+    },
+    Challenge {
+        protocol: u32,
+        challenge: String,
+    },
+    Enrolled {
+        protocol: u32,
+        token: String,
+        id: String,
+    },
+    Devices {
+        devices: Vec<DeviceInfo>,
+    },
+    Confirmed,
+    Left,
+    Invitation {
+        code: String,
+    },
+    Rejected {
+        reason: String,
+    },
 }
 
 /// The socket owns the challenge. The signed body is the original JSON
@@ -98,23 +137,10 @@ pub enum HubHandshake {
     Identify,
     Nonce {
         nonce: String,
-        /// Only a registry with unsigned devices requests an X25519 binding.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        upgrade_key: Option<String>,
     },
     Signed {
         signing_key: String,
         signature: String,
         body: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        binding: Option<DeviceBinding>,
     },
-}
-
-#[derive(Debug, Serialize, Deserialize, TS)]
-pub struct DeviceBinding {
-    pub relay_hash: String,
-    pub mac: String,
 }

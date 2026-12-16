@@ -1,0 +1,145 @@
+//! CLI homes and login files are machine-local. A checkout may still
+//! contain them after the preset, setting or worktree that used them is gone.
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use anyhow::{ensure, Result};
+
+use crate::{profiles::LOGIN_FILES, session::Config, workspace::expand_home};
+
+const FILE: &str = "private-paths.enc";
+
+pub(crate) struct Paths(HashSet<PathBuf>);
+
+pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) -> Result<Paths> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("private paths unavailable"))?;
+    let mut saved: HashSet<PathBuf> = crate::sealed::read(data, FILE)?.unwrap_or_default();
+    let before = saved.len();
+    for path in paths {
+        let path = std::path::absolute(path)?;
+        saved.insert(resolve_home(&path)?);
+        saved.insert(path);
+    }
+    if saved.len() != before {
+        crate::sealed::write(data, FILE, &saved)?;
+    }
+    Ok(Paths(saved.iter().map(|p| folded(p)).collect()))
+}
+
+fn overrides() -> impl Iterator<Item = &'static str> {
+    ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+        .into_iter()
+        .chain(LOGIN_FILES)
+}
+
+// Presets are not tied to directories. Even a project without a Weft session
+// may already contain independent CLI conversations under a relative home.
+pub(crate) fn configured(config: &Config, roots: &[String]) -> Result<Paths> {
+    let profiles = config.profiles.snapshot();
+    let active: HashSet<_> = config
+        .presets
+        .values()
+        .filter_map(|preset| preset.env_id.as_ref())
+        .collect();
+    let mut values: HashSet<PathBuf> = overrides()
+        .filter_map(std::env::var_os)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    for (id, env) in &profiles.environments {
+        for (key, value) in env {
+            if value.is_empty() || !overrides().any(|k| k.eq_ignore_ascii_case(key)) {
+                continue;
+            }
+            if value.starts_with("~/") {
+                values.insert(expand_home(value));
+            }
+            if Path::new(value).is_absolute()
+                || active.contains(id)
+                || LOGIN_FILES.iter().any(|k| k.eq_ignore_ascii_case(key))
+            {
+                values.insert(PathBuf::from(value));
+            }
+        }
+    }
+    for env in profiles.relocated.values().flat_map(|dirs| dirs.values()) {
+        values.extend(env.values().map(PathBuf::from));
+    }
+    let (mut paths, relative): (HashSet<_>, HashSet<_>) =
+        values.into_iter().partition(|p| p.is_absolute());
+    if !relative.is_empty() {
+        let places: HashSet<_> = config
+            .projects
+            .iter()
+            .map(|p| &p.cwd)
+            .chain(roots)
+            .chain(config.sessions.values().map(|s| &s.cwd))
+            .collect();
+        for cwd in places {
+            let base = expand_home(cwd);
+            paths.extend(relative.iter().map(|path| base.join(path)));
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
+        paths.extend([".codex", ".claude", ".gemini", ".antigravity"].map(|name| home.join(name)));
+    }
+    remember(&config.data_dir, paths)
+}
+
+impl Paths {
+    pub(crate) fn project(&self, root: &Path) -> Result<HashSet<PathBuf>> {
+        let base = folded(&resolve_home(root)?);
+        let mut paths = HashSet::new();
+        for path in &self.0 {
+            ensure!(
+                !base.starts_with(path),
+                "choose a project outside the CLI home"
+            );
+            if let Ok(relative) = path.strip_prefix(&base) {
+                paths.insert(relative.to_owned());
+                // Managed worktrees can already be gone from Git's list.
+                if let Ok(rest) = relative.strip_prefix(".weft/worktrees") {
+                    let inside = rest.components().skip(1).collect::<PathBuf>();
+                    if !inside.as_os_str().is_empty() {
+                        paths.insert(inside);
+                    }
+                }
+            }
+        }
+        Ok(paths)
+    }
+}
+
+// A home can have disappeared from disk but still exist in Git. Resolve
+// symlinks in the existing prefix and retain the missing suffix.
+pub(crate) fn resolve_home(path: &Path) -> Result<PathBuf> {
+    for prefix in path.ancestors() {
+        match prefix.canonicalize() {
+            Ok(mut resolved) => {
+                for part in path.strip_prefix(prefix)?.components() {
+                    if part == std::path::Component::ParentDir {
+                        resolved.pop();
+                    } else {
+                        resolved.push(part);
+                    }
+                }
+                return Ok(resolved);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(path.to_owned())
+}
+
+fn folded(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}

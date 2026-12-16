@@ -1,22 +1,20 @@
-// What a bot's CLI keeps on its machine by itself: the conversations begun
-// in the project's directory from a terminal or by another program. One
-// that is picked becomes a session of the bot that begins with a copy of
-// it; the CLI's own conversation stays as it is.
+// Native conversations are independent from the thread index. Import
+// always creates a separate continuation and leaves the source intact.
 
-import { createEffect, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { clockTime, reasonOf } from "../lib/format";
 import { walk } from "../lib/walk";
-import type { Bot, CliSession, Project } from "../proto";
+import type { Preset, CliSession, Project } from "../proto";
 import { importSession, targetOfMachine } from "../state/hub";
 import { ask } from "../state/sessions";
-import { select } from "../state/ui";
+import { fromPane, select } from "../state/ui";
 import { t } from "../strings";
 import { Dialog, Icon, Marked } from "./ui";
 
-export function CliSessions(props: { bot: Bot; project: Project; onClose: () => void }): JSX.Element {
-  const bot = untrack(() => props.bot);
+export function CliSessions(props: { preset: Preset; project: Project; onClose: () => void }): JSX.Element {
+  const preset = untrack(() => props.preset);
   const [listed, setListed] = createSignal<{ sessions: CliSession[]; more: boolean } | null>(null);
   const [problem, setProblem] = createSignal("");
   const [text, setText] = createSignal("");
@@ -27,6 +25,8 @@ export function CliSessions(props: { bot: Bot; project: Project; onClose: () => 
 
   onSettled(() => field.focus());
   let revision = 0;
+  let closed = false;
+  onCleanup(() => { closed = true; revision++; });
   createEffect(() => text().trim(), (needle) => {
     const current = ++revision;
     const project = untrack(() => props.project);
@@ -35,7 +35,7 @@ export function CliSessions(props: { bot: Bot; project: Project; onClose: () => 
     setProblem("");
     setListed(null);
     const timer = window.setTimeout(() => {
-      ask(target, { kind: "cli_sessions", bot_id: bot.id, cwd: project.cwd, text: needle }, "cli_sessions")
+      ask(target, { kind: "cli_sessions", preset_id: preset.id, cwd: project.cwd, text: needle }, "cli_sessions")
         .then((reply) => { if (revision === current) setListed(reply); })
         .catch((error) => {
           if (revision === current) setProblem(reasonOf(error) === "offline" ? t.local.offline : reasonOf(error));
@@ -43,13 +43,26 @@ export function CliSessions(props: { bot: Bot; project: Project; onClose: () => 
     }, needle ? 250 : 0);
     return () => window.clearTimeout(timer);
   });
-  const shown = () => listed()?.sessions ?? [];
+  const folders = createMemo(() => {
+    const grouped = new Map<string, CliSession[]>();
+    for (const session of listed()?.sessions ?? []) {
+      const cwd = session.cwd;
+      const group = grouped.get(cwd);
+      if (group) group.push(session);
+      else grouped.set(cwd, [session]);
+    }
+    const entries = [...grouped.entries()];
+    return entries.sort(([a], [b]) => Number(b === props.project.cwd) - Number(a === props.project.cwd));
+  });
   const open = async (session: CliSession) => {
     if (untrack(opening)) return;
     setOpening(session.id);
     setProblem("");
+    const current = fromPane();
     try {
-      select(await importSession(bot.id, props.project.id, session.id, session.title));
+      const id = await importSession(preset.id, props.project.id, session.id);
+      if (closed) return;
+      if (current()) select(id);
       props.onClose();
     } catch (error) {
       setProblem(t.local.failed(reasonOf(error)));
@@ -58,7 +71,7 @@ export function CliSessions(props: { bot: Bot; project: Project; onClose: () => 
   };
 
   return (
-    <Dialog title={t.local.title(t.cli[bot.cli])} onClose={props.onClose}>
+    <Dialog title={t.local.title(t.cli[preset.cli])} onClose={props.onClose}>
       <div class="search" onKeyDown={(event) => walk(event, field, rows)}>
         <label class="search-field">
           <Icon name="search" />
@@ -86,22 +99,28 @@ export function CliSessions(props: { bot: Bot; project: Project; onClose: () => 
               <p class="hint">{t.local.none}</p>
             </Match>
           </Switch>
-          <For each={shown()}>
-            {(session) => (
-              <button
-                type="button"
-                class={{ "found-row": true, opening: opening() === session.id }}
-                title={session.title}
-                onClick={() => open(session)}
-              >
-                <span class="found-text">
-                  <Marked text={session.title} needle={text().trim()} />
-                  <code class="cli-location" title={session.cwd}>{session.cwd}</code>
-                </span>
-                <time class="muted">{opening() === session.id ? t.local.opening : clockTime(session.at)}</time>
-              </button>
-            )}
-          </For>
+          <For each={folders()}>{([directory, sessions]) => (
+            <section class="native-folder">
+              <h4 title={directory}>
+                <Icon name="folder" />
+                <code><Marked text={directory || t.local.unknown} needle={text().trim()} /></code>
+                <span>{sessions.length}</span>
+              </h4>
+              <For each={sessions}>{(session) => (
+                <button
+                  type="button"
+                  class={{ "found-row": true, opening: opening() === session.id }}
+                  title={session.title}
+                  onClick={() => open(session)}
+                >
+                  <span class="found-text">
+                    <Marked text={session.title} needle={text().trim()} />
+                  </span>
+                  <time class="muted">{opening() === session.id ? t.local.opening : clockTime(session.at)}</time>
+                </button>
+              )}</For>
+            </section>
+          )}</For>
           <Show when={listed()?.more && text().trim() === ""}>
             <p class="hint">{t.local.more}</p>
           </Show>

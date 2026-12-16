@@ -4,20 +4,75 @@
 //! ever named goes after a day.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine;
-use weft_proto::{Attachment, Reply, UPLOAD_LIMIT};
+use anyhow::{ensure, Context};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use tempfile::NamedTempFile;
+use weft_proto::{Attachment, Reply, UploadPart, UPLOAD_LIMIT};
 
 use crate::workspace;
 
+const PART: &str = ".weft-part-";
+
+pub(crate) fn directory(dir: &Path) -> bool {
+    dir.symlink_metadata()
+        .is_ok_and(|meta| meta.is_dir() && !workspace::linked(&meta))
+}
+
+fn managed(name: &str) -> bool {
+    let Some(id) = name.get(..32) else {
+        return false;
+    };
+    let suffix = &name[32..];
+    id.bytes().all(|c| c.is_ascii_hexdigit())
+        && (suffix.is_empty()
+            || suffix
+                .strip_prefix('-')
+                .is_some_and(|file| !file.is_empty())
+            || suffix.strip_prefix('.').is_some_and(|ext| {
+                (1..=16).contains(&ext.len()) && ext.bytes().all(|c| c.is_ascii_alphanumeric())
+            }))
+}
+
+// The same installation may be opened through another directory name.
+// Treat unresolved aliases conservatively during cleanup, but accept only
+// a verified directory for incoming paths and archive reads.
+pub(crate) fn stored_name<'a>(dir: &Path, path: &'a Path) -> Option<&'a str> {
+    let name = path.file_name()?.to_str()?;
+    let parent = path.parent()?;
+    if !path.is_absolute() || !managed(name) || !directory(dir) {
+        return None;
+    }
+    (parent == dir || parent.canonicalize().ok()? == dir.canonicalize().ok()?).then_some(name)
+}
+
+pub(crate) struct References(HashSet<String>);
+
+impl References {
+    pub fn new(paths: HashSet<String>) -> Self {
+        Self(
+            paths
+                .into_iter()
+                .filter_map(|path| Self::id(Path::new(&path)))
+                .collect(),
+        )
+    }
+
+    fn id(path: &Path) -> Option<String> {
+        Some(path.file_name()?.to_str()?.get(..32)?.to_ascii_lowercase())
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        Self::id(path).is_some_and(|id| self.0.contains(&id))
+    }
+}
+
 /// How long a file waits for the message that names it.
 const UNSENT_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
-/// The longest name a kept file is given, in characters.
-const NAME_MAX: usize = 80;
-
 #[derive(Clone)]
 pub struct Uploads {
     dir: Arc<PathBuf>,
@@ -28,52 +83,28 @@ impl Uploads {
         Self { dir: Arc::new(dir) }
     }
 
-    /// Keeps a file a client sent, `data` being its content in base64, and
-    /// says where it lies.
-    pub async fn put(&self, name: &str, data: &str) -> Result<Reply, String> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|_| "the file did not arrive whole".to_string())?;
-        if bytes.len() as u64 > UPLOAD_LIMIT {
-            return Err(format!(
-                "the file is larger than {} MiB",
-                UPLOAD_LIMIT >> 20
-            ));
+    pub fn receiver(&self) -> Receiver {
+        Receiver {
+            dir: self.dir.clone(),
+            partial: None,
         }
-        // Shown under the name it came with, kept under one that is safe.
-        let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-        let kept = format!("{}-{}", weft_common::new_id(), safe_name(name));
-        let path = self.dir.join(kept);
-        let mime = picture(&bytes)
-            .or_else(|| workspace::mime_of(&path))
-            .unwrap_or(if std::str::from_utf8(&bytes).is_ok() {
-                "text/plain"
-            } else {
-                "application/octet-stream"
-            });
-        let size = bytes.len() as u64;
-        let failed = |error: std::io::Error| format!("cannot keep the file: {error}");
-        tokio::fs::create_dir_all(&*self.dir)
-            .await
-            .map_err(failed)?;
-        tokio::fs::write(&path, bytes).await.map_err(failed)?;
-        Ok(Reply::Stored {
-            attachment: Attachment {
-                marker: None,
-                name: name.to_string(),
-                mime: mime.to_string(),
-                size,
-                path: path.to_string_lossy().into_owned(),
-            },
-        })
     }
 
     /// Checks that every one of `attachments` is a file kept here, so a
     /// message cannot name any other file of the machine as its own.
-    pub async fn check(&self, attachments: &[Attachment]) -> Result<(), String> {
+    /// Called on the store's writer thread, in order with session deletion.
+    pub fn check(&self, attachments: &[Attachment]) -> Result<(), String> {
         for attachment in attachments {
             let path = Path::new(&attachment.path);
-            let kept = self.holds(path) && tokio::fs::try_exists(path).await.unwrap_or(false);
+            let kept = attachment.size <= weft_proto::UPLOAD_LIMIT
+                && stored_name(&self.dir, path).is_some_and(|name| {
+                    workspace::open_regular(&self.dir, Path::new(name)).is_ok_and(|file| {
+                        workspace::single_link(&file).unwrap_or(false)
+                            && file
+                                .metadata()
+                                .is_ok_and(|meta| meta.len() == attachment.size)
+                    })
+                });
             if !kept {
                 return Err(format!(
                     "{} is no longer on the machine; attach it again",
@@ -88,55 +119,172 @@ impl Uploads {
     pub fn remove<'a>(&self, paths: impl IntoIterator<Item = &'a String>) {
         for path in paths {
             let path = Path::new(path);
-            if self.holds(path) {
-                let _ = std::fs::remove_file(path);
+            if let Some(name) = stored_name(&self.dir, path) {
+                let _ = std::fs::remove_file(self.dir.join(name));
             }
         }
     }
 
     /// Removes the files that waited too long for a message: every kept
     /// file that is not among `named` and is older than a day. Blocking.
-    pub fn sweep(&self, named: &HashSet<String>) {
+    pub fn sweep(&self, named: References) {
+        if !directory(&self.dir) {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(&*self.dir) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let waited = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|at| at.elapsed().ok());
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let partial = name.strip_prefix(PART).is_some_and(|suffix| {
+                suffix.len() == 12 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+            });
+            if !partial && (!managed(name) || named.contains(&path)) {
+                continue;
+            }
+            let Ok(meta) = path.symlink_metadata() else {
+                continue;
+            };
+            let waited = meta.modified().ok().and_then(|at| at.elapsed().ok());
             let stale = waited.is_some_and(|waited| waited > UNSENT_KEPT);
-            if stale && !named.contains(path.to_string_lossy().as_ref()) {
+            if stale && meta.is_file() && !workspace::linked(&meta) {
                 let _ = std::fs::remove_file(path);
             }
         }
     }
+}
 
-    fn holds(&self, path: &Path) -> bool {
-        path.parent() == Some(self.dir.as_path())
+/// A connection can leave at most one partial file. It has no public path
+/// and its temporary name is never accepted as a message attachment.
+pub struct Receiver {
+    dir: Arc<PathBuf>,
+    partial: Option<Partial>,
+}
+
+struct Partial {
+    session: String,
+    id: String,
+    size: u32,
+    written: u32,
+    name: String,
+    mime: &'static str,
+    file: NamedTempFile,
+}
+
+impl Receiver {
+    pub fn write(&mut self, session: String, part: UploadPart) -> anyhow::Result<Reply> {
+        let UploadPart {
+            id,
+            name,
+            size,
+            offset,
+            data,
+        } = part;
+        ensure!(
+            size as u64 <= UPLOAD_LIMIT && data.len() <= 96 << 10,
+            "file or part too large"
+        );
+        ensure!(
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid upload id"
+        );
+        let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+        ensure!(
+            !name.is_empty() && name.len() <= 1024,
+            "invalid upload name"
+        );
+        let bytes = STANDARD.decode(data)?;
+        ensure!(
+            offset <= size
+                && bytes.len() <= (size - offset) as usize
+                && (!bytes.is_empty() || size == 0),
+            "unexpected upload length"
+        );
+        let mut upload = if offset == 0 {
+            self.partial = None;
+            std::fs::create_dir_all(&*self.dir)?;
+            ensure!(directory(&self.dir), "invalid uploads directory");
+            let mime = picture(&bytes)
+                .or_else(|| workspace::mime_of(Path::new(name)))
+                .unwrap_or(if std::str::from_utf8(&bytes).is_ok() {
+                    "text/plain"
+                } else {
+                    "application/octet-stream"
+                });
+            Partial {
+                session,
+                id,
+                name: name.to_owned(),
+                mime,
+                size,
+                written: 0,
+                file: tempfile::Builder::new()
+                    .prefix(PART)
+                    .rand_bytes(12)
+                    .tempfile_in(&*self.dir)?,
+            }
+        } else {
+            let upload = self.partial.take().context("upload interrupted")?;
+            ensure!(
+                upload.session == session
+                    && upload.id == id
+                    && upload.written == offset
+                    && upload.size == size
+                    && upload.name == name,
+                "unexpected upload part"
+            );
+            upload
+        };
+        upload.file.write_all(&bytes)?;
+        upload.written += bytes.len() as u32;
+        if upload.written < size {
+            self.partial = Some(upload);
+            return Ok(Reply::Transferred);
+        }
+        ensure!(directory(&self.dir), "invalid uploads directory");
+        let path = self.dir.join(storage_name(name));
+        upload.file.persist_noclobber(&path)?;
+        Ok(Reply::Stored {
+            attachment: Attachment {
+                marker: None,
+                name: upload.name,
+                mime: upload.mime.into(),
+                size: size.into(),
+                path: path.to_string_lossy().into_owned(),
+            },
+        })
     }
 }
 
-/// The name a file is kept under: the one it came with, without anything a
-/// file system or a shell could trip over.
-fn safe_name(name: &str) -> String {
-    let kept: String = name
-        .chars()
-        .map(|c| match c {
-            c if c.is_alphanumeric() => c,
-            '.' | '-' | '_' => c,
-            _ => '_',
-        })
-        .collect();
-    // The end of a name says what the file is.
-    let skip = kept.chars().count().saturating_sub(NAME_MAX);
-    let kept: String = kept.chars().skip(skip).collect();
-    match kept.trim_start_matches('.') {
-        "" => "file".to_string(),
-        name => name.to_string(),
+/// Keep the display name in the message. A short extension lets file readers
+/// recognize the format, regardless of the source file system's naming rules.
+pub(crate) fn storage_name(name: &str) -> String {
+    with_extension(weft_common::new_id(), name)
+}
+
+/// A full restore must keep the upload identity used in offline prompts.
+/// Never copy client-chosen basenames into the destination directory.
+pub(crate) fn archive_name(source: &str, name: &str) -> Result<String, &'static str> {
+    let id = source
+        .get(..32)
+        .filter(|s| s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or("invalid upload identifier")?;
+    Ok(with_extension(id.to_ascii_lowercase(), name))
+}
+
+fn with_extension(mut id: String, name: &str) -> String {
+    if let Some((_, extension)) = name.rsplit_once('.') {
+        if (1..=16).contains(&extension.len())
+            && extension.bytes().all(|c| c.is_ascii_alphanumeric())
+        {
+            id.push('.');
+            id.push_str(extension);
+        }
     }
+    id
 }
 
 /// The type of a picture an agent CLI takes as one, told by how it begins:
@@ -148,5 +296,49 @@ fn picture(bytes: &[u8]) -> Option<&'static str> {
         [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
         _ => None,
+    }
+}
+
+/// The old path contains this opaque upload id. Never reuse the old
+/// absolute path, or splice new paths into native histories.
+#[derive(Default)]
+pub(crate) struct Locations {
+    pub(crate) note: Option<String>,
+    _manifest: Option<NamedTempFile>,
+}
+
+impl Locations {
+    pub(crate) fn new(
+        paths: std::collections::BTreeMap<String, String>,
+        data: &Path,
+    ) -> anyhow::Result<Self> {
+        if paths.is_empty() {
+            return Ok(Self::default());
+        }
+        let mapping = serde_json::to_string(&paths)?;
+        let mut manifest = None;
+        let source = if mapping.len() <= 8192 {
+            mapping
+        } else {
+            let mut file = NamedTempFile::new_in(data)?;
+            std::io::Write::write_all(&mut file, mapping.as_bytes())?;
+            let path = serde_json::to_string(file.path())?;
+            manifest = Some(file);
+            format!("see the JSON file at {path}")
+        };
+        let note = format!("\n\nWeft: Earlier attachments moved. Use these local paths by original upload ID (first 32 filename characters): {source}");
+        Ok(Self {
+            note: Some(note),
+            _manifest: manifest,
+        })
+    }
+
+    pub(crate) fn explain(&mut self, mut text: String) -> String {
+        if !text.trim_start().starts_with('/') {
+            if let Some(note) = self.note.take() {
+                text.push_str(&note);
+            }
+        }
+        text
     }
 }

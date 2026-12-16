@@ -1,19 +1,18 @@
 //! The conversations a CLI keeps on this machine by itself, begun in a
 //! terminal or by another program: which there are for a directory, and
 //! one of them as session items. Claude Code writes each as a file of JSON
-//! lines; Codex is asked through its app-server (`codex.rs`). Antigravity's
-//! are not read.
+//! lines; Codex is asked through its app-server (`codex.rs`). Antigravity replays ACP updates.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use serde::Deserialize;
 use serde_json::Value;
 use weft_proto::{Cli, CliSession, ItemBody, NoticeLevel, ToolStatus};
 
 use super::{acp, claude, clip, codex, questions, Launch, Origin};
+use crate::workspace::open_regular;
 
 /// How many conversations are listed, the newest.
 pub const LISTED: usize = 100;
@@ -28,6 +27,7 @@ pub struct Kept {
     /// When it began, in milliseconds since the Unix epoch; 0 when the CLI
     /// did not say.
     pub at: u64,
+    pub parent: Option<usize>,
     pub body: ItemBody,
     /// For a message of the user, where the conversation stood before it,
     /// when that can be told: what going back to the message starts from.
@@ -36,40 +36,91 @@ pub struct Kept {
 
 impl Kept {
     pub(super) fn new(at: u64, body: ItemBody, point: Option<Option<Origin>>) -> Self {
-        Self { at, body, point }
+        Self {
+            at,
+            parent: None,
+            body,
+            point,
+        }
     }
 }
 
-/// A conversation as a CLI kept it.
+/// Importing never gives the session a mutable reference to the original.
 pub struct Conversation {
-    pub cwd: PathBuf,
     pub items: Vec<Kept>,
-    /// Where it ends, by the CLI's name for that (see `Origin::at`).
-    pub end: Option<String>,
+    pub continuation: Continuation,
 }
 
-/// The conversations the launch's CLI keeps for the launch's directory,
-/// the newest first, without those in `skip`; and whether there are older
+pub enum Continuation {
+    /// The CLI can fork at this precise point when the user next writes.
+    Bounded {
+        session: String,
+        at: String,
+    },
+    /// A verified independent database, already copied by the CLI.
+    Owned {
+        session: String,
+        mark: Option<String>,
+        checkpoint: String,
+    },
+    Transcript,
+}
+
+/// The conversations the launch's CLI keeps on this machine,
+/// the newest first, and whether there are older
 /// ones than are listed.
-pub async fn list(
-    launch: &Launch,
-    skip: HashSet<String>,
-    text: String,
-) -> Result<(Vec<CliSession>, bool), String> {
+pub async fn list(launch: &Launch, text: String) -> Result<(Vec<CliSession>, bool), String> {
     match launch.cli {
         Cli::Claude => {
             let dir = claude::config_dir(launch).join("projects");
-            tokio::task::spawn_blocking(move || claude_list(&dir, &skip, &text.to_lowercase()))
+            tokio::task::spawn_blocking(move || claude_list(&dir, &text.to_lowercase()))
                 .await
                 .map_err(|_| "the list was not finished".to_string())
         }
-        Cli::Codex => codex::threads(launch, &skip, &text)
+        Cli::Codex => codex::threads(launch, &text)
             .await
             .map_err(|error| format!("{error:#}")),
-        Cli::Agy => acp::sessions(launch, &skip, &text)
+        Cli::Agy => acp::sessions(launch, &text)
             .await
             .map_err(|error| format!("{error:#}")),
     }
+}
+
+fn claude_path(root: &Path, id: &str) -> Result<PathBuf, String> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("there is no such conversation".into());
+    }
+    let mut matches = project_dirs(root)
+        .map(|dir| dir.join(format!("{id}.jsonl")))
+        .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()));
+    let path = matches.next().ok_or("conversation not found")?;
+    if matches.next().is_some() {
+        return Err("ambiguous Claude conversation".into());
+    }
+    Ok(path.strip_prefix(root).unwrap().to_owned())
+}
+
+pub(super) async fn verify_claude(launch: &Launch, session: &str, at: &str) -> Result<(), String> {
+    let root = claude::config_dir(launch).join("projects");
+    let (session, at) = (session.to_owned(), at.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let file =
+            open_regular(&root, &claude_path(&root, &session)?).map_err(|e| e.to_string())?;
+        if super::history::ClaudeLog::read(file, false)
+            .map_err(|e| e.to_string())?
+            .has(&at)
+        {
+            Ok(())
+        } else {
+            Err("Claude Code no longer has this checkpoint.".into())
+        }
+    })
+    .await
+    .map_err(|_| "Could not read the Claude conversation.")?
 }
 
 /// The conversation `id` of the launch's CLI, as session items.
@@ -84,12 +135,9 @@ pub async fn read(launch: &Launch, id: &str) -> Result<Conversation, String> {
             let root = claude::config_dir(launch).join("projects");
             let id = id.to_string();
             tokio::task::spawn_blocking(move || {
-                let path = project_dirs(&root)
-                    .map(|dir| dir.join(format!("{id}.jsonl")))
-                    .find(|path| path.is_file())
-                    .ok_or("conversation not found")?;
-                let (_, cwd) = claude_title(&path).ok_or("no conversation found")?;
-                claude_read(&path, &id, Path::new(&cwd))
+                let path = claude_path(&root, &id)?;
+                let file = open_regular(&root, &path).map_err(|e| e.to_string())?;
+                claude_read(file, &id)
             })
             .await
             .map_err(|_| "the conversation was not read to its end".to_string())?
@@ -122,18 +170,18 @@ fn project_dirs(root: &Path) -> impl Iterator<Item = PathBuf> {
         .map(|entry| entry.path())
 }
 
-fn claude_list(dir: &Path, skip: &HashSet<String>, text: &str) -> (Vec<CliSession>, bool) {
+fn claude_list(dir: &Path, text: &str) -> (Vec<CliSession>, bool) {
     let mut files: Vec<(u64, String, PathBuf)> = project_dirs(dir)
         .flat_map(|path| std::fs::read_dir(path).into_iter().flatten().flatten())
         .filter_map(|entry| {
             let path = entry.path();
             let id = path.file_stem()?.to_str()?.to_string();
-            if path.extension()? != "jsonl" || skip.contains(&id) {
+            if path.extension()? != "jsonl" || !entry.file_type().ok()?.is_file() {
                 return None;
             }
             let changed = entry.metadata().ok()?.modified().ok()?;
             let at = changed.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
-            Some((at, id, path))
+            Some((at, id, path.strip_prefix(dir).ok()?.to_owned()))
         })
         .collect();
     files.sort_by_key(|file| std::cmp::Reverse(file.0));
@@ -143,7 +191,7 @@ fn claude_list(dir: &Path, skip: &HashSet<String>, text: &str) -> (Vec<CliSessio
             return (sessions, true);
         }
         // A file without a message of the user is no conversation yet.
-        if let Some((title, cwd)) = claude_title(&path) {
+        if let Some((title, cwd)) = claude_title(dir, &path) {
             if !text.is_empty() && !format!("{title} {cwd}").to_lowercase().contains(text) {
                 continue;
             }
@@ -154,12 +202,10 @@ fn claude_list(dir: &Path, skip: &HashSet<String>, text: &str) -> (Vec<CliSessio
 }
 
 /// What the user said first in the conversation kept at `path`.
-fn claude_title(path: &Path) -> Option<(String, String)> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut read = 0;
-    for line in BufReader::new(file).lines() {
+fn claude_title(root: &Path, path: &Path) -> Option<(String, String)> {
+    let file = open_regular(root, path).ok()?;
+    for line in BufReader::new(file.take(HEAD_LIMIT)).lines() {
         let line = line.ok()?;
-        read += line.len() as u64;
         // Most lines are something else, and some of those are long.
         if line.contains(r#""type":"user""#) {
             let Ok(entry) = serde_json::from_str::<Value>(&line) else {
@@ -174,71 +220,35 @@ fn claude_title(path: &Path) -> Option<(String, String)> {
                 }
             }
         }
-        if read > HEAD_LIMIT {
-            break;
-        }
     }
     None
 }
 
-/// What every line of Claude Code's files that belongs to the conversation
-/// begins with.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Head {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    uuid: Option<String>,
-    parent_uuid: Option<String>,
-    #[serde(default)]
-    is_sidechain: bool,
-}
-
-struct Line {
-    /// The line before it in its conversation. A file holds a tree: going
-    /// back to an earlier message starts another branch.
-    parent: Option<String>,
-    /// The whole line, where it may become an item.
-    entry: Option<Value>,
-}
-
-/// Reads the conversation kept at `path` as it stands at its end: the
-/// branch its last line is on. Blocking.
-fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, String> {
-    let file = std::fs::File::open(path).map_err(|_| "there is no such conversation")?;
-    let mut lines: Vec<Line> = Vec::new();
-    let mut by_uuid: HashMap<String, usize> = HashMap::new();
-    for line in BufReader::new(file).lines() {
-        let line = line.map_err(|error| format!("cannot read the conversation: {error}"))?;
-        let Ok(head) = serde_json::from_str::<Head>(&line) else {
-            continue;
-        };
-        // What a sub-agent did stays inside its tool card.
-        let (Some(uuid), false) = (head.uuid, head.is_sidechain) else {
-            continue;
-        };
-        let shown = matches!(head.kind.as_deref(), Some("user" | "assistant" | "system"));
-        by_uuid.insert(uuid, lines.len());
-        lines.push(Line {
-            parent: head.parent_uuid,
-            entry: shown.then(|| serde_json::from_str(&line).ok()).flatten(),
-        });
-    }
-    let on_branch = branch(&lines, &by_uuid);
-    let parent_on_branch = |line: &Line| {
-        let parent = line.parent.as_ref().and_then(|uuid| by_uuid.get(uuid));
-        parent.is_some_and(|at| on_branch.contains(at))
-    };
+/// Import only the current branch and its resolved tool results.
+fn claude_read(file: std::fs::File, session: &str) -> Result<Conversation, String> {
+    let mut lines = Vec::new();
+    let log = super::history::ClaudeLog::import(file, |row| lines.push(row))
+        .map_err(|error| format!("cannot read the conversation: {error}"))?;
+    let on_branch = log.visible(&lines);
+    let cwd = Path::new(
+        lines
+            .iter()
+            .zip(&on_branch)
+            .filter(|(_, keep)| **keep)
+            .find_map(|(row, _)| row["cwd"].as_str())
+            .unwrap_or_default(),
+    );
 
     let mut items: Vec<Kept> = Vec::new();
     // The items of the tool calls and questions, by Claude's ids for them.
     let mut calls: HashMap<String, usize> = HashMap::new();
-    // The last message of the agent, which a copy can be cut after. Where
-    // the context was compacted the count begins anew.
-    let mut last: Option<String> = None;
-    let mut compacted = false;
-    for (at, line) in lines.iter().enumerate() {
-        let Some(entry) = &line.entry else { continue };
+    // Each assistant boundary can begin at most one rewind. A second
+    // prompt with no intervening answer has no separate native checkpoint.
+    let mut before: Option<Option<String>> = Some(None);
+    for (entry, visible) in lines.iter().zip(on_branch) {
+        if !visible {
+            continue;
+        }
         let when = entry["timestamp"].as_str().map_or(0, stamp);
         let blocks = entry["message"]["content"].as_array();
         let results = blocks
@@ -246,50 +256,70 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
             .flatten()
             .filter(|block| block["type"] == "tool_result");
         match entry["type"].as_str().unwrap_or("") {
-            // The results of calls made side by side hang off their calls,
-            // not off one another.
-            "user" if on_branch.contains(&at) || parent_on_branch(line) => {
+            "user" => {
                 for block in results {
                     let id = block["tool_use_id"].as_str().unwrap_or("");
                     let Some(&held) = calls.get(id) else { continue };
                     let result = &entry["toolUseResult"];
                     match &mut items[held].body {
-                        ItemBody::Question { questions, answers } => {
-                            let given = |asked: &weft_proto::Question| {
-                                result["answers"][asked.text.as_str()].as_str()
-                            };
+                        ItemBody::Question {
+                            questions, answers, ..
+                        } => {
+                            // Claude keys all answers by question text, including
+                            // repeated keys whose privacy flags disagree.
+                            let private: HashSet<_> = questions
+                                .iter()
+                                .filter(|q| q.secret)
+                                .map(|q| q.text.clone())
+                                .chain(
+                                    super::questions(result)
+                                        .into_iter()
+                                        .filter(|q| q.secret)
+                                        .map(|q| q.text),
+                                )
+                                .collect();
+                            let all = super::secret(result) || private.contains("");
+                            for q in questions.iter_mut() {
+                                q.secret |= all || private.contains(&q.text);
+                            }
                             let given: Option<Vec<String>> = questions
                                 .iter()
-                                .map(|asked| given(asked).map(str::to_string))
+                                .map(|q| {
+                                    result["answers"][&q.text]
+                                        .as_str()
+                                        .map(|s| if q.secret { "••••" } else { s }.to_owned())
+                                })
                                 .collect();
                             *answers = Some(given.unwrap_or_default());
                         }
                         body => claude::Outcome::of(block, result, cwd).settle(body),
                     }
                 }
-                if !on_branch.contains(&at) {
-                    continue;
-                }
                 if let Some(text) = said(entry) {
-                    let point = match (&last, compacted) {
-                        (Some(uuid), _) => Some(Some(Origin {
-                            session: session.to_string(),
-                            at: Some(uuid.clone()),
-                        })),
-                        (None, false) => Some(None),
-                        (None, true) => None,
-                    };
+                    let point = before.take().map(|at| {
+                        at.map(|uuid| Origin {
+                            session: session.to_owned(),
+                            at: Some(uuid),
+                        })
+                    });
                     let attachments = Vec::new();
                     let body = ItemBody::User {
                         text,
                         attachments,
+                        route: None,
+                        references: None,
+                        reply_to: None,
+                        active: false,
                         stats: None,
                     };
                     items.push(Kept::new(when, body, point));
                 }
             }
-            "assistant" if on_branch.contains(&at) => {
-                last = entry["uuid"].as_str().map(str::to_string);
+            "assistant" => {
+                before = entry["uuid"]
+                    .as_str()
+                    .filter(|id| log.has(id))
+                    .map(|id| Some(id.to_owned()));
                 let failed = entry["isApiErrorMessage"] == true;
                 for block in blocks.into_iter().flatten() {
                     let text = block["text"].as_str().unwrap_or("").to_string();
@@ -310,6 +340,8 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
                         },
                         "tool_use" => {
                             claude::tool_body(block, cwd).unwrap_or_else(|| ItemBody::Question {
+                                delivery: Default::default(),
+                                prompt: String::new(),
                                 questions: questions(&block["input"]),
                                 answers: None,
                             })
@@ -324,13 +356,13 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
                     items.push(Kept::new(when, body, None));
                 }
             }
-            "system" if on_branch.contains(&at) && entry["subtype"] == "compact_boundary" => {
+            "system" if entry["subtype"] == "compact_boundary" => {
                 items.push(Kept::new(
                     when,
                     claude::boundary(&entry["compactMetadata"]),
                     None,
                 ));
-                (last, compacted) = (None, true);
+                before = None;
             }
             _ => {}
         }
@@ -345,35 +377,16 @@ fn claude_read(path: &Path, session: &str, cwd: &Path) -> Result<Conversation, S
             _ => {}
         }
     }
+    let end = before
+        .flatten()
+        .ok_or("Wait for a Claude reply before importing.")?;
     Ok(Conversation {
-        cwd: cwd.to_owned(),
         items,
-        end: last,
+        continuation: Continuation::Bounded {
+            session: session.to_owned(),
+            at: end,
+        },
     })
-}
-
-/// The lines of the branch the last line is on. Where the context was
-/// compacted the branch begins anew; what was said until then is the
-/// branch of the line before.
-fn branch(lines: &[Line], by_uuid: &HashMap<String, usize>) -> HashSet<usize> {
-    let mut on_branch = HashSet::new();
-    let mut next = lines.len().checked_sub(1);
-    while let Some(at) = next {
-        if !on_branch.insert(at) {
-            break;
-        }
-        let parent = lines[at].parent.as_ref().and_then(|uuid| by_uuid.get(uuid));
-        let compacted = lines[at]
-            .entry
-            .as_ref()
-            .is_some_and(|entry| entry["subtype"] == "compact_boundary");
-        next = match parent {
-            Some(&parent) => Some(parent),
-            None if compacted => at.checked_sub(1),
-            None => None,
-        };
-    }
-    on_branch
 }
 
 /// What the user said in a line of Claude Code's files, if the line is a
@@ -398,6 +411,8 @@ fn said(entry: &Value) -> Option<String> {
             let pictured = blocks.iter().any(|block| block["type"] == "image");
             if text.is_empty() && pictured {
                 "[picture]".to_string()
+            } else if text.is_empty() && blocks.iter().any(|block| block["type"] == "document") {
+                "[attachment]".to_string()
             } else {
                 text
             }

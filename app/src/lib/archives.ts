@@ -3,15 +3,16 @@
 import { open, seal } from "./credentials";
 import { fromBase64, toBase64, utf8 } from "./bytes";
 import { inTauri } from "./device";
+import { sendChunk } from "./documentSave";
 
-const magic = utf8.encode("WEFTARC2");
-const context = "weft archive key v2";
+const magic = utf8.encode("WEFTARC3");
+const context = "weft archive key v3";
 // Device envelope: 12-byte nonce, base64 of a 256-bit key, 16-byte tag.
 const header = magic.length + 12 + 44 + 16;
 const tag = 16;
 const indexLimit = 16 << 20;
 export const chunkSize = 1 << 20;
-const count = 5;
+export const retainedCopies = 5;
 
 function cipher(aad: Uint8Array<ArrayBuffer>, at: number, index = false) {
   const iv = new Uint8Array(12);
@@ -55,6 +56,9 @@ export async function writer() {
       size.setUint32(0, data.byteLength);
       await output.write(data);
       await output.write(size.buffer);
+      // A long transfer can outlive the device key. Check the envelope
+      // before publishing this copy and retiring a known good one.
+      await recover(prefix);
       return output.finish();
     },
   };
@@ -70,7 +74,7 @@ export class NeedKey extends Error {}
 
 async function recover(prefix: Uint8Array<ArrayBuffer>) {
   const raw = await open(context, toBase64(prefix.subarray(magic.length)));
-  return "WK2-" + raw;
+  return "WK3-" + raw;
 }
 
 async function envelope(file: Source) {
@@ -92,7 +96,7 @@ export async function reader(file: Source, recovery = "") {
   const end = file.size - 4 - size;
   if (size > indexLimit || end < header) throw new Error("invalid index");
   if (!recovery) recovery = await recover(prefix).catch(() => { throw new NeedKey(); });
-  if (!recovery.startsWith("WK2-")) throw new Error("invalid recovery key");
+  if (!recovery.startsWith("WK3-")) throw new Error("invalid recovery key");
   const key = await importKey(fromBase64(recovery.slice(4)));
   const plain = await crypto.subtle.decrypt(cipher(prefix, end, true), key, await read(file, end, file.size - 4));
   return {
@@ -113,7 +117,7 @@ export interface Copy {
 
 async function browserCopies(change?: { name: string; file: Blob }) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("weft.archives", 1);
+    const request = indexedDB.open("weft.archives.v3", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("copies");
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -125,9 +129,9 @@ async function browserCopies(change?: { name: string; file: Blob }) {
       if (change) store.add(change, change.name);
       const request = store.getAll();
       request.onsuccess = () => {
-        if (change) for (const entry of request.result.slice(0, -count)) store.delete(entry.name);
+        if (change) for (const entry of request.result.slice(0, -retainedCopies)) store.delete(entry.name);
       };
-      tx.oncomplete = () => resolve(request.result.slice(-count).reverse());
+      tx.oncomplete = () => resolve(request.result.slice(-retainedCopies).reverse());
       tx.onabort = () => reject(tx.error);
     });
   } finally {
@@ -163,7 +167,7 @@ async function destination() {
     async write(bytes: ArrayBuffer) {
       for (let at = 0; at < bytes.byteLength; at += chunkSize + tag) {
         const part = bytes.byteLength <= chunkSize + tag ? bytes : bytes.slice(at, at + chunkSize + tag);
-        await invoke("archive_append", part, { headers: { "x-weft-id": id, "x-weft-offset": String(offset) } });
+        await sendChunk("archive_append", id, offset, part);
         offset += part.byteLength;
       }
     },
@@ -172,12 +176,27 @@ async function destination() {
   };
 }
 
-export async function localArchive(name: string): Promise<Source> {
-  if (!inTauri) {
-    const found = (await browserCopies()).find((entry) => entry.name === name);
-    if (!found) throw new Error("archive not found");
-    return found.file;
+async function browserArchive(name: string) {
+  const found = (await browserCopies()).find((entry) => entry.name === name);
+  if (!found) throw new Error("archive not found");
+  return found.file;
+}
+
+// Native platforms hand a file to the OS. Never build a second copy in the WebView.
+export async function exportArchive(name: string) {
+  if (inTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<boolean | null>("archive_reveal", { name });
   }
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(await browserArchive(name));
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
+export async function localArchive(name: string): Promise<Source> {
+  if (!inTauri) return browserArchive(name);
   const { invoke } = await import("@tauri-apps/api/core");
   const size = await invoke<number>("archive_size", { name });
   return {
@@ -187,9 +206,9 @@ export async function localArchive(name: string): Promise<Source> {
       const data = new Uint8Array(end - start);
       for (let offset = start; offset < end;) {
         const length = Math.min(chunkSize + tag, end - offset);
-        const part = await invoke<ArrayBuffer>("archive_read", { name, offset, length });
+        const part = new Uint8Array(await invoke<ArrayBuffer | number[]>("archive_read", { name, offset, length }));
         if (part.byteLength !== length) throw new Error("incomplete archive");
-        data.set(new Uint8Array(part), offset - start);
+        data.set(part, offset - start);
         offset += length;
       }
       return data.buffer;

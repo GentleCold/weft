@@ -51,6 +51,7 @@ export function delayText(ms: number): string {
 
 /** How long a turn ran: 12 000 → "12 秒", 133 000 → "2 分 13 秒", then hours and minutes. */
 export function spanText(ms: number): string {
+  if (ms > 0 && ms < 1000) return t.usage.milliseconds(Math.round(ms));
   const seconds = Math.round(ms / 1000);
   if (seconds < 60) return t.time.spanSeconds(seconds);
   if (seconds < 3600) return t.time.spanMinutes(Math.floor(seconds / 60), seconds % 60);

@@ -20,6 +20,8 @@ export async function appVersion(): Promise<string> {
   }
 }
 
+export const clientVersion = appVersion();
+
 /** True when `version` is a later release than `than`. False when either
  *  is not MAJOR.MINOR.PATCH. */
 export function newer(version: string, than: string): boolean {
@@ -30,25 +32,22 @@ export function newer(version: string, than: string): boolean {
   return at >= 0 && a[at] > b[at];
 }
 
-/** Downloads the newest release of the desktop app, installs it and starts
+/** Downloads the displayed release of the desktop app, installs it and starts
  *  the app again. `onShare` hears how much has been downloaded, from 0 to
  *  1. Resolves with false when the release has nothing for this platform;
  *  rejects with what went wrong. */
-export async function install(onShare: (share: number) => void): Promise<boolean> {
-  const { check } = await import("@tauri-apps/plugin-updater");
-  const update = await check();
-  if (!update) return false;
-  let size = 0;
-  let got = 0;
-  await update.downloadAndInstall((event) => {
-    if (event.event === "Started") size = event.data.contentLength ?? 0;
-    if (event.event === "Progress") {
-      got += event.data.chunkLength;
-      if (size > 0) onShare(Math.min(1, got / size));
-    }
-  });
-  // On Windows the installer has ended the app by now and starts it again.
-  const { relaunch } = await import("@tauri-apps/plugin-process");
-  await relaunch();
-  return true;
+export async function install(version: string, onShare: (share: number) => void, beforeRestart: () => void): Promise<boolean> {
+  const { invoke, Channel } = await import("@tauri-apps/api/core");
+  const progress = new Channel<number>();
+  progress.onmessage = onShare;
+  if (!await invoke<boolean>("download_update", { version, progress })) return false;
+  beforeRestart();
+  // No new edits between the last check and the native installer taking over.
+  document.body.inert = true;
+  try {
+    await invoke("install_update", { version });
+    return true;
+  } finally {
+    document.body.inert = false;
+  }
 }

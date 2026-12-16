@@ -1,39 +1,40 @@
-/* Tokens, base elements and the shared controls. Light only.
- *
- * The look: a white ground, near-black ink for text and 2 px outlines, square
- * corners, pale OKLCH fills. A hard offset shadow marks only what can be
- * pressed; content blocks are outlined, never shadowed. Motion runs only
- * under prefers-reduced-motion: no-preference. */
-
+/* Porcelain reading surfaces on a warm canvas. Dark indigo anchors the
+   controls. A terracotta thread marks the active path through the cards. */
 :root {
-  --ink: oklch(21.8% 0 89.88);
-  --muted: oklch(50% 0.004 70);
-  --paper: oklch(100% 0 0);
-  --tint: oklch(97% 0.001 106.42);
-  --soft: oklch(62% 0.003 48.72 / 0.4);
-  /* The bars across the top, so they read apart from what scrolls under them. */
-  --bar: oklch(97.6% 0.013 72);
-  --scrim: oklch(21.8% 0 89.88 / 0.32);
-  /* The primary: what is current or selected; its tint is every hover. */
-  --hl: oklch(88.1% 0.058 46.93);
-  --hl-soft: oklch(94% 0.028 48.4);
-  --link: oklch(51% 0.12 38.85);
-  --red: oklch(81.4% 0.089 25.14);
-  --red-soft: oklch(90.6% 0.042 25.23);
-  --red-t: oklch(50.2% 0.12 29.82);
-  --yellow: oklch(94.4% 0.082 95.57);
-  --yellow-soft: oklch(97.1% 0.043 95.49);
-  --sky: oklch(82.3% 0.089 231.68);
-  --pink: oklch(86.7% 0.079 344.26);
-  --green: oklch(85.2% 0.085 146.77);
-  --green-soft: oklch(92.7% 0.042 147.38);
-  --green-t: oklch(50.2% 0.12 146.29);
-  --teal: oklch(91% 0.067 191.39);
-  --violet: oklch(82.1% 0.08 290.97);
-  --orange: oklch(85.9% 0.11 69.87);
-  --stone: oklch(92.3% 0.003 48.72);
-
-  --line: 2px solid var(--ink);
+  --ink: #22232a;
+  --muted: #696971;
+  --paper: #fff;
+  --canvas: #f2f1ed;
+  --tint: #f7f7f5;
+  --bar: #fbfaf8;
+  --soft: #30293c1c;
+  --edge: #34303e2b;
+  --scrim: #191a2b47;
+  --link: #a44425;
+  --thread: #c65d39;
+  --indigo: #414b76;
+  --hl: #f6d4be;
+  --hl-soft: #fceee5;
+  --red: #f5b3ac;
+  --red-soft: #fcebe8;
+  --red-t: #a63030;
+  --yellow: #f6e4a5;
+  --yellow-soft: #fff8dd;
+  --sky: #c7e4f6;
+  --pink: #f5cedf;
+  --green: #bce4c7;
+  --green-soft: #e6f4eb;
+  --green-t: #28704c;
+  --teal: #c0eae5;
+  --violet: #d5d0f7;
+  --orange: #fad6ac;
+  --stone: #efeeea;
+  --line: 1px solid var(--edge);
+  --corner: 8px;
+  --card: 15px;
+  --surface: 0 1px 2px #30213609, 0 4px 14px #30213605;
+  --raised: 0 1px 3px #3021360b, 0 6px 20px #3021360c;
+  --popup: 0 2px 5px #25232d0a, 0 12px 42px #25232d1c;
   --sans: "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system,
     "Segoe UI", sans-serif;
   /* The first is bundled with the app, so code looks the same on every device. */
@@ -102,20 +103,39 @@ textarea {
   color: inherit;
 }
 button {
-  cursor: pointer;
+  cursor: var(--cursor-link, pointer);
+  border-radius: var(--corner);
+  -webkit-tap-highlight-color: transparent;
+}
+button.link {
+  padding: 3px 5px;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font-weight: 600;
+  text-underline-offset: .2em;
+}
+button.link[aria-expanded="true"] { background: var(--hl-soft); }
+@media (hover: hover) {
+  button.link:enabled:hover { text-decoration: underline; }
+}
+@media (pointer: coarse) {
+  button.link { min-height: 36px; }
 }
 button:disabled,
-input:disabled {
-  cursor: default;
+input:disabled,
+textarea:disabled {
+  cursor: var(--cursor-blocked, not-allowed);
   opacity: 0.45;
 }
 :focus-visible {
-  outline: 2.5px solid var(--ink);
+  outline: 2px solid var(--indigo);
   outline-offset: 2px;
 }
 /* A field to type in shows the caret; it gets no frame on top of its border. */
 input:focus-visible,
 textarea:focus-visible {
+  caret-color: var(--link);
   outline: 0;
 }
 input,
@@ -124,7 +144,7 @@ textarea {
   width: 100%;
   padding: 7px 10px;
   border: var(--line);
-  border-radius: 0;
+  border-radius: var(--corner);
   background: var(--paper);
 }
 textarea {
@@ -150,68 +170,90 @@ textarea {
 .grow {
   flex: 1;
 }
-/* A drawing of lines: as heavy at every size it is shown at, its ends and
-   corners square. The marks of files are drawn to the same rule. */
-.icon {
+/* Outlines and the bands threaded through them share one optical scale. */
+.icon, .file-icon > svg, .session-notice {
+  display: block;
   width: 20px;
   height: 20px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.7px;
-  stroke-linecap: square;
+  stroke-width: 1.72;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   flex: none;
 }
-.icon > path,
-.file-icon path {
-  vector-effect: non-scaling-stroke;
+:is(.icon, .file-icon > svg, .session-notice) > .band {
+  stroke: none;
+  fill: var(--thread-color, currentColor);
+}
+:is(.icon, .file-icon > svg, .session-notice) > .strand {
+  stroke: none;
+  fill: currentColor;
+  fill-rule: evenodd;
+}
+.strand + .band { fill-rule: evenodd; }
+.icon { color: var(--indigo); --thread-color: var(--thread); }
+.icon-machine, .icon-client, .icon-network, .icon-usage, .icon-conversation,
+.icon-branch, .icon-tiles, .icon-download { --thread-color: #23817b; }
+.icon-context, .icon-note, .icon-wake, .icon-extension, .icon-tabs, .icon-archive { --thread-color: #8865ad; }
+.icon-folder, .icon-openFolder { --thread-color: #bd7431; }
+.icon-warning, .icon-trash, .icon-stop, .icon-quote, .icon-plus, .icon-minus, .icon-up, .icon-back, .icon-down,
+.icon-chevron, .icon-forward, .icon-close, .icon-more, .icon-grip, .icon-check, .icon-bolt {
+  color: inherit;
+  --thread-color: currentColor;
+}
+:is(.icon-folder, .icon-machine, .icon-wake, .icon-tabs, .icon-note, .icon-side, .icon-archive,
+  .icon-sidebar, .icon-conversation, .icon-terminal, .icon-copy) > path:first-child:not(.strand) {
+  fill: color-mix(in srgb, var(--thread-color) 11%, transparent);
+}
+:is(.btn-primary, .btn-danger, .send, .danger, .problem) .icon { color: inherit; --thread-color: currentColor; }
+@media (hover: hover) and (forced-colors: none) {
+  :where(.icon-btn, .workspace-tools button):hover:where(:not(:disabled)) > .icon { --thread-color: var(--link); }
+}
+.icon-btn.on > .icon, .workspace-tools button.on > .icon { color: var(--link); --thread-color: var(--thread); }
+@media (forced-colors: active) {
+  .icon, .icon-btn.on > .icon, .workspace-tools button.on > .icon { color: inherit; --thread-color: currentColor; }
 }
 
 /* ------------------------------------------------------------ buttons */
 .btn {
-  --lift: 2px;
-  padding: 6px 16px;
+  padding: 7px 15px;
   border: var(--line);
   background: var(--paper);
   color: var(--ink);
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
-  box-shadow: var(--lift) var(--lift) 0 var(--ink);
+  box-shadow: var(--surface);
 }
-@media (hover: hover) {
-  .btn:not(:disabled):hover {
-    transform: translate(-1px, -1px);
-    box-shadow: calc(var(--lift) + 1px) calc(var(--lift) + 1px) 0 var(--ink);
-  }
+.btn-primary, .btn[data-style="allow"] {
+  border-color: transparent;
+  background: var(--ink);
+  color: var(--paper);
 }
-.btn:not(:disabled):active {
-  transform: translate(1px, 1px);
-  box-shadow: none;
-}
-.btn-primary,
-.btn[data-style="allow"] {
-  background: var(--hl);
-}
-.btn-danger,
-.btn[data-style="deny"] {
+.btn-danger, .btn[data-style="deny"] {
+  color: var(--red-t);
+  border-color: transparent;
   background: var(--red-soft);
 }
-.btn:disabled { box-shadow: none; }
 .btn-plain, .form-foot:has(.btn-primary) .btn-danger {
-  border-color: var(--soft);
+  color: var(--muted);
+  border-color: transparent;
+  background: transparent;
   box-shadow: none;
-  background: var(--paper);
 }
-.form-foot:has(.btn-primary) .btn-danger { color: var(--red-t); border-color: transparent; }
-.form-foot > .btn-plain { border-color: transparent; }
+.form-foot:has(.btn-primary) .btn-danger { color: var(--red-t); }
+.btn:disabled, .btn:active { box-shadow: none; }
 @media (hover: hover) {
-  .btn-plain:not(:disabled):hover, .form-foot:has(.btn-primary) .btn-danger:not(:disabled):hover {
-    transform: none;
-    box-shadow: none;
-    border-color: var(--soft);
-    background: var(--tint);
+  .btn:not(:disabled):hover { background: var(--tint); color: var(--ink); }
+  .btn-primary:not(:disabled):hover, .btn[data-style="allow"]:not(:disabled):hover {
+    background: var(--indigo);
+    color: var(--paper);
   }
-  .form-foot:has(.btn-primary) .btn-danger:not(:disabled):hover { background: var(--red-soft); }
+  .btn-danger:not(:disabled):hover, .btn[data-style="deny"]:not(:disabled):hover {
+    background: var(--red-t);
+    color: var(--paper);
+  }
 }
 .icon-btn {
   display: inline-grid;
@@ -219,7 +261,7 @@ textarea {
   width: 34px;
   height: 34px;
   padding: 0;
-  border: 2px solid transparent;
+  border: 1px solid transparent;
   background: none;
   flex: none;
 }
@@ -230,8 +272,8 @@ textarea {
   }
 }
 .icon-btn.on {
-  border-color: var(--ink);
-  background: var(--hl);
+  color: var(--link);
+  background: var(--hl-soft);
 }
 /* Something behind the button is new. */
 .icon-btn.marked {
@@ -244,8 +286,9 @@ textarea {
   right: 3px;
   width: 9px;
   height: 9px;
-  border: 1.5px solid var(--ink);
-  background: var(--green);
+  border-radius: 50%;
+  border: 1.5px solid var(--paper);
+  background: var(--thread);
 }
 
 /* ------------------------------------------------------------ menus */
@@ -261,14 +304,20 @@ textarea {
   z-index: 8;
   min-width: 150px;
   margin: 0;
-  padding: 4px 0;
+  padding: 4px;
   border: var(--line);
   background: var(--paper);
-  box-shadow: 4px 4px 0 var(--ink);
+  box-shadow: var(--popup);
+  border-radius: 12px;
   list-style: none;
 }
+.menu-list.above { top: auto; bottom: calc(100% + 4px); }
+.menu-list { overflow-y: auto; overscroll-behavior: contain; }
+.menu-list button:focus-visible { outline-offset: -2px; background: var(--hl-soft); }
 .menu-list button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
   padding: 6px 14px;
   border: 0;
@@ -282,6 +331,7 @@ textarea {
     background: var(--hl-soft);
   }
 }
+.menu-list button .icon { width: 16px; height: 16px; color: inherit; }
 .menu-list button:disabled {
   color: var(--muted);
 }
@@ -347,17 +397,17 @@ textarea {
   gap: 4px;
   width: auto;
   padding: 1px 4px 1px 6px;
-  border: 2px solid transparent;
+  border: 1px solid transparent;
   background: none;
   font-size: 13px;
 }
 .select.small.open > .select-field {
-  border-color: var(--ink);
+  border-color: transparent;
   background: var(--hl-soft);
 }
 @media (hover: hover) {
   .select.small > .select-field:not(:disabled):hover {
-    border-color: var(--ink);
+    border-color: transparent;
     background: var(--hl-soft);
   }
 }
@@ -367,14 +417,15 @@ textarea {
   display: flex;
   border: var(--line);
   background: var(--paper);
-  box-shadow: 4px 4px 0 var(--ink);
+  box-shadow: var(--popup);
+  border-radius: 12px;
   font-size: 14px;
 }
 .choices > ul {
   flex: 1;
   min-height: 0;
   margin: 0;
-  padding: 4px 0;
+  padding: 4px;
   list-style: none;
   overflow-y: auto;
 }
@@ -402,10 +453,24 @@ textarea {
   align-items: center;
   gap: 8px;
   padding: 5px 10px;
-  cursor: pointer;
+  cursor: var(--cursor-link, pointer);
+  border-radius: var(--corner);
+  -webkit-tap-highlight-color: transparent;
 }
 .choices li.active {
   background: var(--hl-soft);
+}
+@media (forced-colors: active) {
+  .choices li.active { outline: 2px solid Highlight; outline-offset: -2px; }
+  .file-tab.selected, .rail-panes button.current, .segmented button.on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .file-tab.selected button:focus-visible, .rail-panes button.current:focus-visible, .segmented button.on:focus-visible {
+    outline: 2px dashed ButtonText;
+    outline-offset: -4px;
+    text-decoration: underline;
+  }
 }
 @media (hover: hover) {
   .choices li:hover {
@@ -424,10 +489,11 @@ textarea {
 .chip {
   display: inline-block;
   padding: 0 6px;
-  border: 1.5px solid var(--ink);
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: var(--stone);
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 17px;
   white-space: nowrap;
 }
@@ -463,27 +529,33 @@ textarea {
   background: var(--paper);
   flex: none;
 }
-.state-mark[data-state="running"] {
-  position: relative;
-  border: none;
-  background: linear-gradient(var(--link), var(--link)) center / 2px 100% no-repeat;
+.session-mark {
+  --warp: #427787;
+  --weft: #e89b67;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--ink);
 }
-.state-mark[data-state="running"]::before,
-.state-mark[data-state="running"]::after {
-  content: "";
-  position: absolute;
-  width: 2px;
-  height: 7px;
-  background: var(--link);
+.session-mark svg { width: 18px; height: 18px; overflow: visible; }
+.session-mark .warp { fill: var(--warp); }
+.session-mark .weft { fill: var(--weft); }
+.session-mark .needle { fill: var(--ink); transform: translate(14px, 14px); }
+.session-mark[data-state="idle"] {
+  --warp: #7d898a;
+  --weft: #c4cbc9;
 }
-.state-mark[data-state="running"]::before { top: 0; left: 0; }
-.state-mark[data-state="running"]::after { bottom: 0; right: 0; }
-.state-mark[data-state="needs_input"] {
-  background: var(--yellow);
-}
-.state-mark[data-state="error"] {
-  background: var(--red);
-}
+.session-mark[data-state="idle"] svg { width: 14px; height: 14px; }
+.session-mark[data-state="idle"] .needle { display: none; }
+.session-mark[data-state="idle"].unread { --warp: #494d9a; --weft: #e28a67; }
+.session-mark.unread svg { width: 18px; height: 18px; }
+.session-mark.empty { visibility: hidden; }
+.session-notice { fill: var(--yellow); }
+.session-mark[data-state="error"] .session-notice { color: var(--red-t); fill: var(--red-soft); }
+.session-mark.unread .session-notice { fill: #ffcf58; }
+.session-mark.unread[data-state="error"] .session-notice { fill: #ffa69b; }
 .state-mark.unread {
   width: 9px;
   height: 9px;
@@ -606,15 +678,18 @@ textarea {
 }
 .segmented {
   display: flex;
-  border: var(--line);
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--tint);
+  gap: 2px;
 }
 .segmented button {
   flex: 1;
   padding: 6px 8px;
   border: 0;
-  border-right: var(--line);
-  background: var(--paper);
-  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  font-weight: 550;
 }
 .harness-config { display: grid; gap: 6px; flex: 1 1 100%; min-width: 0; padding: 10px; background: var(--tint); }
 .harness-config > code { font: 12px/1.6 var(--mono); overflow-wrap: anywhere; }
@@ -629,25 +704,15 @@ textarea {
   background: var(--paper);
   box-shadow: 0 -20px var(--paper);
 }
-.dialog-body > .segmented button {
-  border: 0;
-  border-bottom: 2px solid var(--soft);
-  padding: 10px 3px;
-  font-size: 14px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.dialog-body > .segmented button.on { background: var(--paper); color: var(--ink); border-color: var(--ink); }
-.segmented button:last-child {
-  border-right: 0;
-}
+.dialog-body > .segmented button { font-size: 14px; white-space: nowrap; }
 .segmented button.on {
-  background: var(--hl);
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--surface);
 }
+.dialog-body > .segmented button.on { background: var(--hl-soft); box-shadow: none; color: var(--link); }
 @media (hover: hover) {
-  .segmented button:not(.on):not(:disabled):hover {
-    background: var(--hl-soft);
-  }
+  .segmented button:not(.on):not(:disabled):hover { background: var(--soft); }
 }
 
 .manual-copy {
@@ -672,6 +737,8 @@ textarea {
   background: var(--scrim);
 }
 .dialog {
+  border-radius: 18px;
+  box-shadow: var(--popup);
   display: flex;
   flex-direction: column;
   width: min(540px, 100%);
@@ -683,6 +750,7 @@ textarea {
   width: min(420px, 100%);
 }
 .dialog-head {
+  border-radius: 17px 17px 0 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -699,6 +767,7 @@ textarea {
   white-space: nowrap;
 }
 .dialog-body {
+  border-radius: 0 0 17px 17px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -739,8 +808,9 @@ textarea {
 @media (prefers-reduced-motion: no-preference) {
   .btn {
     transition:
-      transform 0.1s ease,
-      box-shadow 0.1s ease;
+      background-color 140ms ease,
+      color 140ms ease,
+      box-shadow 120ms ease;
   }
   .dialog {
     animation: rise 0.16s ease-out;
@@ -757,18 +827,13 @@ textarea {
   .segmented button,
   .menu-list button,
   .choices li {
+  border-radius: 7px;
     transition:
       background-color 0.1s ease,
       border-color 0.1s ease;
   }
   .scrim {
     animation: fade 0.16s ease-out;
-  }
-  .state-mark[data-state="running"]::before { animation: weave-line 1.4s ease-in-out infinite; }
-  .state-mark[data-state="running"]::after { animation: weave-line 1.4s ease-in-out -.7s infinite; }
-  @keyframes weave-line {
-    0%, 100% { transform: translateY(-1px); }
-    50% { transform: translateY(2px); }
   }
   .busy-dots i {
     animation: pulse 1.2s ease-in-out infinite;

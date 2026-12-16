@@ -4,11 +4,11 @@ import type { Effort } from "./Effort";
 /**
  * A session as the daemon needs it.
  */
-export type SessionSpec = { needs_access: boolean, recycled: boolean, id: string, bot_id: string, cwd: string,
+export type SessionSpec = {
 /**
- * See `Session::model` and `Session::effort`.
+ * Only a user-supplied name, to resolve live local references.
  */
-model: string | null, effort: Effort | null,
+title: string, needs_access: boolean, archived: boolean, archive_revision: number, id: string, preset_id: string, run_id: string, project_id: string, root: string, model: string | null, cwd: string, effort: Effort | null, context_limit?: number,
 /**
  * See `Session::worktree`. The machine removes the worktree when the
  * session is deleted and nothing uncommitted is left in it.

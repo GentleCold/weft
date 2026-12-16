@@ -1,7 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the app window may do: talk to the hub and daemons, open links, and show notifications.",
+  "description": "What the app window may do: talk to the hub and daemons, open links, show notifications and copy or paste text on request.",
   "windows": ["main"],
-  "permissions": ["core:default", "websocket:default", "opener:default", "notification:default"]
+  "permissions": ["core:default", "websocket:default", "opener:default", "notification:default",
+    "clipboard-manager:allow-read-text", "clipboard-manager:allow-write-text"]
 }

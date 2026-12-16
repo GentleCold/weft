@@ -4,6 +4,24 @@
   border: var(--line);
   background: var(--paper);
 }
+.request-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: var(--line);
+  border-bottom: 0;
+  background: color-mix(in oklch, var(--sky) 24%, var(--paper));
+  font-size: 12px;
+}
+.request-source bdi {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.request-source .icon { width: 14px; height: 14px; }
 .ask-question + .ask-question {
   border-top: var(--line);
 }
@@ -49,6 +67,7 @@
 .ask-row.on {
   background: var(--hl);
 }
+.ask-row.on .ask-label > .muted { color: var(--indigo); }
 @media (hover: hover) {
   button.ask-row.on:hover {
     background: var(--hl);
@@ -60,7 +79,7 @@
   width: 16px;
   height: 16px;
   margin-top: 4px;
-  border: var(--line);
+  border: 1px solid var(--muted);
   background: var(--paper);
   flex: none;
 }
@@ -75,9 +94,8 @@
 }
 .ask-row.on .ask-mark:not(.multi)::after {
   content: "";
-  width: 6px;
-  height: 6px;
-  background: var(--ink);
+  /* A border keeps the selection visible when forced colors replace fills. */
+  border: 3px solid currentColor;
 }
 .ask-label {
   display: flex;
@@ -129,3 +147,45 @@
 .answers .muted {
   font-size: inherit;
 }
+
+.ask-anchor, .task-stop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 10px;
+  background: var(--yellow-soft);
+  border: 1px solid var(--soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ask-anchor {
+  width: 100%;
+  margin-bottom: 6px;
+  border-left: 4px solid var(--orange);
+  text-align: left;
+}
+.task-stop {
+  margin: 4px 0 0 20px;
+  background: var(--paper);
+  color: var(--red-t);
+}
+.ask-anchor .icon, .task-stop .icon { width: 16px; height: 16px; }
+.ask-prompt, .ask-help { padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-help { background: var(--hl-soft); font-size: 13px; }
+.ask-label > .muted { white-space: pre-wrap; }
+.ask-foot .btn { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+@media (hover: hover) {
+  .ask-anchor:hover { background: var(--yellow); }
+  .task-stop:hover { background: var(--red-soft); }
+}
+.proposal-reply {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: var(--cursor-link, pointer);
+  padding-block: 6px 2px;
+  margin-top: 4px;
+  border-top: 1px solid var(--soft);
+}
+.proposal-reply input { flex: none; margin: 2px 0 0; width: 17px; height: 17px; accent-color: var(--link); }

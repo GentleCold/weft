@@ -9,6 +9,10 @@ export type MessageHit = { session_id: string, item_id: string,
  */
 user: boolean,
 /**
+ * Present when a different thread supplied this input.
+ */
+source?: string,
+/**
  * When the message began, as `Item::at`.
  */
 at: number,

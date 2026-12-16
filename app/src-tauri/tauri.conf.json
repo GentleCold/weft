@@ -21,12 +21,13 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "plugins": {
     "updater": {
+      "requireSignedVersion": true,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGQjk3NDgxNTUwMUQyMEQKUldRTjBnRlZnWFM1ejBGTWF2Z3hiQ0RuQ0Q5ejNYV2pGTndrOG9jK3hGamxuOXdnZTBVeDFBQnoK",
       "endpoints": ["https://github.com/GentleCold/weft/releases/latest/download/latest.json"]
     }
@@ -34,11 +35,16 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "iOS": {
+      "minimumSystemVersion": "16.4"
+    },
     "macOS": {
       "signingIdentity": "-"
     },
     "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper" },
       "nsis": {
+        "uninstallerIcon": "icons/uninstall.ico",
         "installerIcon": "icons/icon.ico",
         "installerHooks": "windows/hooks.nsh"
       }

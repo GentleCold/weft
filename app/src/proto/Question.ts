@@ -6,6 +6,11 @@ import type { Choice } from "./Choice";
  */
 export type Question = {
 /**
+ * Only the origin is public. A pending authorization URL is fetched
+ * separately, on demand, and never becomes part of session history.
+ */
+site?: string,
+/**
  * A word or two naming what the question is about.
  */
 header: string, text: string,
@@ -16,4 +21,9 @@ options: Array<Choice>,
 /**
  * Whether several options may be picked.
  */
-multi: boolean, };
+multi: boolean, secret: boolean, optional: boolean,
+/**
+ * Only the listed choices are valid. Multi-choice submissions
+ * preserve the selected labels as a JSON array, including commas.
+ */
+restricted: boolean, };

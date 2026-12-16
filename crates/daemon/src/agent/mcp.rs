@@ -86,6 +86,7 @@ fn listed(
             description: place(server),
             source: source.to_string(),
             enabled: server["disabled"] != true && server["enabled"] != false && !off(name),
+            disabled_by_cli: None,
             switchable,
             path: String::new(),
         })

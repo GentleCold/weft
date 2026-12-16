@@ -1,7 +1,5 @@
-//! What the hub keeps and every side names: machines, projects, bots,
+//! What the hub keeps and every side names: machines, projects, presets,
 //! sessions and the model provider.
-
-use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -71,23 +69,11 @@ pub struct Machine {
     pub clis: Vec<Cli>,
     pub version: String,
     pub online: bool,
-    /// This daemon can decode and apply Codex persistent effort.
-    #[serde(default)]
-    pub persistent: bool,
-    #[serde(default)]
-    pub ensure_directory: bool,
-    #[serde(default)]
-    pub project_history: bool,
-    #[serde(default)]
-    pub fork_at: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub endpoint: Option<Endpoint>,
     #[serde(default)]
     pub project_order: Vec<String>,
-    #[serde(default)]
-    #[ts(type = "Record<string, number>")]
-    pub trash: BTreeMap<String, u64>,
     #[serde(default)]
     pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,
@@ -101,13 +87,14 @@ pub struct Endpoint {
     pub room: String,
     pub public_key: String,
     pub isolated: bool,
-    #[serde(default)]
-    pub dedicated: bool,
 }
 
 /// A project: a directory on a machine.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Project {
+    /// The workspace's starting directory. Projects beside it stay in place.
+    #[serde(default)]
+    pub general: bool,
     pub id: String,
     pub name: String,
     pub machine_id: String,
@@ -122,6 +109,9 @@ pub struct Project {
 /// sessions live in.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProjectInput {
+    /// Make this directory the starting point without moving existing threads.
+    #[serde(default)]
+    pub make_general: bool,
     pub id: Option<String>,
     pub name: String,
     pub machine_id: String,
@@ -155,17 +145,18 @@ impl Effort {
     }
 }
 
-/// A bot: a CLI profile on a machine.
+/// Authentication and launch defaults for a harness on one machine.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct Bot {
+pub struct Preset {
+    /// A machine can run its installed CLIs without a configuration step.
+    #[serde(default)]
+    pub automatic: bool,
     pub id: String,
     pub name: String,
     pub machine_id: String,
     #[serde(default)]
     pub native_auth: bool,
-    /// An explicit model, or the CLI default. Keep null in persisted bots
-    /// to distinguish them from records predating bot model selection.
-    #[serde(default)]
+    /// An explicit model, or the CLI default.
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -174,51 +165,24 @@ pub struct Bot {
     #[ts(optional)]
     pub env_id: Option<String>,
     pub cli: Cli,
-    pub env: BTreeMap<String, String>,
     /// Only seeds new sessions. Each existing session has its own effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_effort: Option<Effort>,
-    /// Which of the app's `AVATARS` pictures stands for this bot.
-    pub avatar: u8,
     #[ts(type = "number")]
     pub created_at: u64,
 }
 
-// Older protocol 5 clients omit the model. Modern clients send null for the CLI default.
-mod explicit_model {
-    use serde::{Deserialize, Serialize};
-
-    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
-        value: D,
-    ) -> Result<Option<Option<String>>, D::Error> {
-        Option::<String>::deserialize(value).map(Some)
-    }
-
-    pub(super) fn serialize<S: serde::Serializer>(
-        model: &Option<Option<String>>,
-        writer: S,
-    ) -> Result<S::Ok, S::Error> {
-        model.serialize(writer)
-    }
-}
-
-/// What a client sends to create or edit a bot. `id: None` creates one.
+/// What a client sends to create or edit a preset. `id: None` creates one.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct BotInput {
+pub struct PresetInput {
     pub id: Option<String>,
     pub name: String,
     pub machine_id: String,
     #[serde(default)]
     pub native_auth: bool,
-    /// Omitted by legacy clients, null for the CLI default.
-    #[serde(
-        default,
-        with = "explicit_model",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[ts(type = "string | null")]
-    pub model: Option<Option<String>>,
+    /// Null selects the CLI default.
+    pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub provider_id: Option<String>,
@@ -226,20 +190,23 @@ pub struct BotInput {
     #[ts(optional)]
     pub env_id: Option<String>,
     pub cli: Cli,
-    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Session {
+    /// The thread's pattern stays the same across runs and project transfers.
+    pub avatar: u8,
     #[serde(default)]
     pub needs_access: bool,
     #[serde(default)]
     pub project_id: String,
     pub id: String,
-    pub bot_id: String,
-    /// The directory the session works in, on its project's machine. Set when
-    /// the session is created and never changed: the CLI keeps its own
-    /// session by directory.
+    pub preset_id: String,
+    /// The model for this thread. Null uses the selected CLI's default.
+    pub model: Option<String>,
+    /// A compare-and-set token for changes to the execution context.
+    pub run_id: String,
+    /// Directory of the current native run. Older links retain their own base.
     pub cwd: String,
     /// The branch of the git worktree that was made for this session, when
     /// one was. `cwd` is then inside that worktree.
@@ -253,18 +220,40 @@ pub struct Session {
     pub named: bool,
     #[serde(default)]
     pub pinned: bool,
-    /// Put away: listed apart from the rest until it is taken back.
-    #[serde(default)]
-    pub archived: bool,
-    /// The bot's model mirrored for older clients.
-    #[serde(default)]
-    pub model: Option<String>,
+    /// A fresh stamp for each stay in the archive. Only this exact
+    /// revision may be restored or permanently removed.
+    pub archived: Option<String>,
+    /// Remains on the thread after restore to fence older pending work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub archive_revision: Option<u64>,
     /// The effort of this session's next turns.
     #[serde(default)]
     pub effort: Option<Effort>,
+    /// A user threshold in tokens. Absence follows the CLI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context_limit: Option<u32>,
     pub state: SessionState,
+    /// A child is still using the session after its foreground turn ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub background: Option<bool>,
     /// Set when a turn ends or needs input; cleared when any device reads it.
     pub unread: bool,
+    /// Identifies this notification, even for two turns in one second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notice: Option<String>,
+    /// Version of the actionable question, including an asynchronous one
+    /// while the agent continues running. Its contents stay on the machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub question_seq: Option<u64>,
+    /// A completion notice may beat the corresponding encrypted history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub notice_seq: Option<u64>,
     #[ts(type = "number")]
     pub created_at: u64,
     #[ts(type = "number")]
@@ -285,13 +274,4 @@ impl Provider {
         let trimmed = self.base_url.trim().trim_end_matches('/');
         trimmed.strip_suffix("/v1").unwrap_or(trimmed)
     }
-}
-
-/// The provider as clients see it. The key never leaves the hub and daemons.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct ProviderView {
-    #[serde(default)]
-    pub local_profiles: bool,
-    pub base_url: String,
-    pub key_set: bool,
 }

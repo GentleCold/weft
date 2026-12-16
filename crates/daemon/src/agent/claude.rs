@@ -7,16 +7,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use tempfile::NamedTempFile;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use weft_proto::{Attachment, FileDiff, ItemBody, OptionStyle, ToolKind, ToolStatus, Usage};
 
+use super::input::{self, Form};
+use super::Outcome as Turn;
 use super::{
     clip_output, diff, first_line, option, pictures, pipes, plan_steps, pretty, prose, questions,
-    shown_path, start, with_files, write_line, AgentCmd, AgentEvent, Events, History, Launch,
-    Origin, BRIEFING,
+    shown_path, start, with_files, write_line, AgentCmd, AgentEvent, Events, History, Interrupt,
+    Launch, Origin,
 };
 
 /// Tools that are shown as something other than a tool card: the todo list
@@ -29,62 +30,49 @@ struct Pending {
     suggestions: Value,
 }
 
-/// A text or thinking block of the message being streamed.
-struct Block {
-    id: String,
-    /// The item, until its first text arrives. Prose is shown from then on,
-    /// so a block that stays empty leaves nothing behind.
-    unshown: Option<ItemBody>,
-}
+mod stream;
 
 struct Adapter {
     stdin: ChildStdin,
     events: Events,
     cwd: PathBuf,
-    /// The prose blocks of the message being streamed, by index.
-    blocks: HashMap<u64, Block>,
+    streams: HashMap<String, stream::Channel>,
     pending: HashMap<String, Pending>,
+    forms: HashMap<String, Form>,
+    /// Native task id to the tool that launched it. Kept across turns.
+    tasks: HashMap<String, String>,
+    background: HashSet<String>,
     usage: Usage,
-    compacting: Option<String>,
-    boundaries: HashSet<String>,
-    interrupting: bool,
+    boundaries: HashSet<(Option<String>, String)>,
+    active: bool,
+    interrupting: Option<(String, Interrupt)>,
     requests: u64,
+    menu: super::slash::Menu,
+    local_output: Option<String>,
 }
 
-pub(super) fn spawn(
-    launch: &Launch,
-    mut args: Vec<String>,
-) -> anyhow::Result<(Child, Option<NamedTempFile>)> {
-    if launch.native_auth {
-        args.extend(["--settings".to_string(), json!({"env": {
-            "ANTHROPIC_BASE_URL":"", "ANTHROPIC_API_KEY":"", "ANTHROPIC_AUTH_TOKEN":"",
-            "CLAUDE_CODE_USE_BEDROCK":"0", "CLAUDE_CODE_USE_VERTEX":"0", "CLAUDE_CODE_USE_FOUNDRY":"0"
-        }}).to_string()]);
+pub(super) fn spawn(launch: &Launch, args: Vec<String>) -> anyhow::Result<Child> {
+    // Host-managed providers take precedence over Claude's user and
+    // project settings. Keep credentials out of argv and temporary files.
+    let mut env = Vec::new();
+    if launch.native_auth || launch.provider.is_some() {
+        for key in [
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+        ] {
+            env.push((key.to_string(), "0".to_string()));
+        }
+        env.push(("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST".into(), "1".into()));
     }
-    let Some(provider) = &launch.provider else {
-        return Ok((start(launch, &args, &[])?, None));
-    };
-    let env = [
-        (
-            "ANTHROPIC_BASE_URL".to_string(),
-            provider.root().to_string(),
-        ),
-        ("ANTHROPIC_AUTH_TOKEN".to_string(), provider.api_key.clone()),
-        ("ANTHROPIC_API_KEY".to_string(), String::new()),
-        ("CLAUDE_CODE_USE_BEDROCK".to_string(), "0".to_string()),
-        ("CLAUDE_CODE_USE_VERTEX".to_string(), "0".to_string()),
-        ("CLAUDE_CODE_USE_FOUNDRY".to_string(), "0".to_string()),
-    ];
-    let settings = tempfile::Builder::new()
-        .suffix(".json")
-        .tempfile_in(&launch.data_dir)?;
-    let values: HashMap<_, _> = env.iter().map(|(name, value)| (name, value)).collect();
-    serde_json::to_writer(settings.as_file(), &json!({"env": values}))?;
-    args.extend([
-        "--settings".to_string(),
-        settings.path().to_string_lossy().into_owned(),
-    ]);
-    Ok((start(launch, &args, &env)?, Some(settings)))
+    if let Some(provider) = &launch.provider {
+        env.extend([
+            ("ANTHROPIC_BASE_URL".into(), provider.root().to_owned()),
+            ("ANTHROPIC_AUTH_TOKEN".into(), provider.api_key.clone()),
+            ("ANTHROPIC_API_KEY".into(), String::new()),
+        ]);
+    }
+    start(launch, &args, &env)
 }
 
 /// Claude Code's own directory.
@@ -116,26 +104,53 @@ fn printed(text: &str) -> String {
         .join("\n")
 }
 
-/// The arguments that start Claude Code on a conversation as it stood at
-/// `origin`. What came after stays in Claude's file, on a branch nothing
-/// goes on with.
-fn back_args(origin: &Origin) -> Vec<String> {
+/// A separate branch keeps every other reader's checkpoint usable.
+pub fn copy_args(origin: &Origin) -> Vec<String> {
     let mut args = vec!["--resume".to_string(), origin.session.clone()];
     if let Some(at) = &origin.at {
         args.extend(["--resume-session-at".to_string(), at.clone()]);
     }
-    args
-}
-
-/// The arguments that start Claude Code on a copy of a conversation.
-pub fn copy_args(origin: &Origin) -> Vec<String> {
-    let mut args = back_args(origin);
     args.push("--fork-session".to_string());
     args
 }
 
+// An environment override wins over Claude's own settings. Keep existing
+// per-model choices and fall back to a warning if a layer cannot be read.
+async fn compact_earlier(launch: &mut Launch, limit: u32) {
+    const KEY: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+    let current = launch
+        .env
+        .get(KEY)
+        .cloned()
+        .or_else(|| std::env::var(KEY).ok());
+    if current.is_some_and(|v| !v.parse::<u32>().is_ok_and(|n| n > limit)) {
+        return;
+    }
+    let layers = [
+        config_dir(launch).join("settings.json"),
+        launch.cwd.join(".claude/settings.json"),
+        launch.cwd.join(".claude/settings.local.json"),
+    ];
+    let safe = tokio::task::spawn_blocking(move || {
+        layers
+            .iter()
+            .all(|path| match crate::harness_config::read_settings(path) {
+                Ok(None) => true,
+                Ok(Some(text)) => serde_json::from_str::<Value>(&text).is_ok_and(|v| {
+                    v.is_object()
+                        && v.get("autoCompactWindow").is_none()
+                        && v["env"].get(KEY).is_none()
+                }),
+                Err(_) => false,
+            })
+    });
+    if safe.await.unwrap_or(false) {
+        launch.env.insert(KEY.into(), limit.to_string());
+    }
+}
+
 pub async fn run(
-    launch: Launch,
+    mut launch: Launch,
     history: History,
     mut cmds: mpsc::UnboundedReceiver<AgentCmd>,
     events: Events,
@@ -152,9 +167,13 @@ pub async fn run(
         "--permission-prompt-tool",
         "stdio",
         "--append-system-prompt",
-        BRIEFING,
+        &launch.briefing(),
         "--permission-mode",
-        "bypassPermissions",
+        if launch.plan {
+            "plan"
+        } else {
+            "bypassPermissions"
+        },
     ]
     .map(str::to_string)
     .to_vec();
@@ -167,31 +186,38 @@ pub async fn run(
     match history {
         History::Empty => {}
         History::Resume(id) => args.extend(["--resume".to_string(), id]),
-        History::Back(origin) => args.extend(back_args(&origin)),
         History::Copy(origin) => args.extend(copy_args(&origin)),
     }
-    let (mut child, _settings) = spawn(&launch, args)?;
+    if let Some(limit) = launch.compact_at {
+        compact_earlier(&mut launch, limit).await;
+    }
+    let mut child = spawn(&launch, args)?;
     let (stdin, stdout) = pipes(&mut child)?;
     let mut lines = BufReader::new(stdout).lines();
     let mut adapter = Adapter {
         stdin,
         events,
         cwd: launch.cwd.clone(),
-        blocks: HashMap::new(),
+        streams: HashMap::new(),
         pending: HashMap::new(),
+        forms: HashMap::new(),
+        tasks: HashMap::new(),
+        background: HashSet::new(),
         usage: Usage::default(),
-        compacting: None,
         boundaries: HashSet::new(),
-        interrupting: false,
+        active: false,
+        interrupting: None,
         requests: 0,
+        menu: Default::default(),
+        local_output: None,
     };
     adapter
-        .control(json!({ "subtype": "initialize", "hooks": null }))
+        .control(json!({ "subtype": "initialize", "forwardSubagentText":true, "perTaskStopAffordance":true }))
         .await?;
 
     loop {
         tokio::select! {
-            line = lines.next_line() => {
+            line = async { adapter.events.ready().await; lines.next_line().await } => {
                 let Some(line) = line? else {
                     anyhow::bail!("claude exited");
                 };
@@ -202,19 +228,39 @@ pub async fn run(
             cmd = cmds.recv() => match cmd {
                 // The session is gone; dropping the child kills the process.
                 None => return Ok(()),
-                Some(AgentCmd::Prompt { text, attachments }) => {
-                    adapter.interrupting = false;
-                    adapter.usage.output = 0;
+                Some(AgentCmd::Steer { id, .. }) => adapter.emit(AgentEvent::Steered {
+                    id, result: super::SteerResult::Refused,
+                }),
+                Some(AgentCmd::Prompt { text, attachments, proposal }) => {
+                    adapter.active = true;
+                    adapter.interrupting = None;
+                    adapter.usage = Usage::default();
+                    adapter.local_output = None;
+                    // A stream-json /plan is a terminal-only command.
+                    // We launched with the CLI's plan permission mode.
+                    let text = if launch.plan {
+                        let (_, task) = super::slash::parse(&text).ok_or_else(|| anyhow::anyhow!("Missing plan task."))?;
+                        format!("Plan this task:\n{task}")
+                    } else { text };
                     adapter.write(json!({
                         "type": "user",
-                        "message": { "role": "user", "content": content(&text, &attachments).await },
+                        "message": { "role": "user", "content": content(&text, &attachments, proposal).await },
                         "parent_tool_use_id": null,
                         "session_id": "",
                     })).await?;
                 }
-                Some(AgentCmd::Interrupt) => {
-                    adapter.interrupting = true;
-                    adapter.control(json!({ "subtype": "interrupt" })).await?;
+                Some(AgentCmd::Goal { .. }) => {}
+                Some(AgentCmd::StopTask { item_id, task }) => {
+                    if adapter.background.contains(&task) && adapter.tasks.get(&task) == Some(&item_id) {
+                        adapter.control(json!({ "subtype": "stop_task", "task_id": task })).await?;
+                    }
+                }
+                Some(AgentCmd::Interrupt(intent)) => {
+                    if !adapter.active {
+                        continue;
+                    }
+                    let id = adapter.control(json!({ "subtype": "interrupt" })).await?;
+                    adapter.interrupting = Some((id, intent));
                 }
                 Some(AgentCmd::Permission { item_id, option_id }) => {
                     adapter.answer(&item_id, &option_id).await?;
@@ -250,12 +296,13 @@ pub(super) fn boundary(metadata: &Value) -> ItemBody {
 
 impl Adapter {
     async fn handle(&mut self, message: Value) -> anyhow::Result<()> {
-        if let Some(parent) = message["parent_tool_use_id"].as_str() {
-            self.inside(parent, &message);
-            return Ok(());
-        }
+        let parent = message["parent_tool_use_id"].as_str();
         match message["type"].as_str().unwrap_or("") {
             "system" if message["subtype"] == "init" => {
+                if message["slash_commands"].is_array() {
+                    let commands = self.menu.init(&message);
+                    self.emit(AgentEvent::Commands(commands));
+                }
                 if let Some(model) = message["model"].as_str() {
                     self.emit(AgentEvent::Model(model.to_string()));
                 }
@@ -263,55 +310,90 @@ impl Adapter {
                     self.emit(AgentEvent::CliSession(id.to_string()));
                 }
             }
+            "system"
+                if message["subtype"] == "commands_changed" && message["commands"].is_array() =>
+            {
+                self.commands(&message["commands"]);
+            }
+            "system" if message["subtype"] == "local_command_output" => {
+                if let Some(text) = message["content"].as_str() {
+                    let id = message["uuid"]
+                        .as_str()
+                        .map_or_else(weft_common::new_id, str::to_owned);
+                    self.local_output(id, text);
+                }
+            }
+            "system"
+                if message["subtype"] == "model_refusal_fallback"
+                    && message["scope"] != "local" =>
+            {
+                let field = if message["direction"] == "revert" {
+                    "original_model"
+                } else {
+                    "fallback_model"
+                };
+                if let Some(model) = message[field].as_str() {
+                    self.emit(AgentEvent::Model(model.to_owned()));
+                }
+            }
             "system" if message["subtype"] == "status" && message["status"] == "compacting" => {
-                if self.compacting.is_none() {
+                let channel = self
+                    .streams
+                    .entry(parent.unwrap_or_default().to_owned())
+                    .or_default();
+                if channel.compacting.is_none() {
                     let id = compaction_id();
-                    self.compacting = Some(id.clone());
-                    self.emit(AgentEvent::Upsert {
+                    channel.compacting = Some(id.clone());
+                    self.emit(AgentEvent::placed(
                         id,
-                        body: ItemBody::compaction(ToolStatus::Running),
-                    });
+                        ItemBody::compaction(ToolStatus::Running),
+                        parent,
+                    ));
                 }
             }
             "system" if message["subtype"] == "compact_boundary" => {
                 if let Some(uuid) = message["uuid"].as_str().filter(|uuid| !uuid.is_empty()) {
-                    if !self.boundaries.insert(uuid.to_owned()) {
+                    if !self
+                        .boundaries
+                        .insert((parent.map(str::to_owned), uuid.to_owned()))
+                    {
                         return Ok(());
                     }
                 }
-                self.emit(AgentEvent::Mark(None));
-                let id = self.compacting.take().unwrap_or_else(compaction_id);
-                self.emit(AgentEvent::Upsert {
+                if parent.is_none() {
+                    self.emit(AgentEvent::Mark(None));
+                }
+                let id = self
+                    .streams
+                    .get_mut(parent.unwrap_or_default())
+                    .and_then(|channel| channel.compacting.take())
+                    .unwrap_or_else(compaction_id);
+                self.emit(AgentEvent::placed(
                     id,
-                    body: boundary(&message["compact_metadata"]),
-                });
+                    boundary(&message["compact_metadata"]),
+                    parent,
+                ));
             }
-            "stream_event" => self.stream(&message),
+            "system"
+                if matches!(
+                    message["subtype"].as_str(),
+                    Some(
+                        "task_started"
+                            | "task_updated"
+                            | "task_progress"
+                            | "task_notification"
+                            | "background_tasks_changed"
+                    )
+                ) =>
+            {
+                self.task(&message)
+            }
+            "stream_event" => self.stream(parent, &message),
             "assistant" => {
-                if let Some(uuid) = message["uuid"].as_str() {
+                if let Some(uuid) = message["uuid"].as_str().filter(|_| parent.is_none()) {
                     self.emit(AgentEvent::Mark(Some(uuid.to_string())));
                 }
-                // What a slash command printed comes as a whole message that
-                // no model wrote, so it was never streamed.
-                let local = message["message"]["model"] == "<synthetic>";
-                for (index, block) in message["message"]["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                {
-                    if block["type"] == "tool_use" {
-                        self.tool_use(block);
-                    } else if local && block["type"] == "text" {
-                        self.emit(AgentEvent::Upsert {
-                            id: format!("local-{}-{index}", message["uuid"].as_str().unwrap_or("")),
-                            body: ItemBody::Agent {
-                                text: printed(block["text"].as_str().unwrap_or("")),
-                                done: true,
-                            },
-                        });
-                    }
-                }
+                self.assistant(parent, &message);
             }
             "user" => {
                 for block in message["message"]["content"]
@@ -320,182 +402,247 @@ impl Adapter {
                     .flatten()
                 {
                     if block["type"] == "tool_result" {
+                        if let Some(channel) = parent.and_then(|id| self.streams.get_mut(id)) {
+                            if let Some(id) = block["tool_use_id"].as_str() {
+                                channel.pending.remove(id);
+                            }
+                        }
                         self.tool_result(block, &message["tool_use_result"]);
                     }
                 }
             }
-            "control_request" => self.control_request(&message),
-            "control_cancel_request" => {
-                if let Some(id) = message["request_id"].as_str() {
-                    self.pending.remove(id);
-                    // The request was a permission prompt or a question.
-                    self.emit(AgentEvent::chosen(id, "cancelled"));
-                    self.emit(AgentEvent::answered(id, Vec::new()));
+            "control_request" => self.control_request(&message).await?,
+            "control_response" => {
+                let reply = &message["response"];
+                if reply["subtype"] == "error" {
+                    if self
+                        .interrupting
+                        .as_ref()
+                        .is_some_and(|(id, _)| reply["request_id"] == *id)
+                    {
+                        if let Some((_, Interrupt::Insert(id))) = self.interrupting.take() {
+                            self.emit(AgentEvent::InsertRefused { id });
+                            return Ok(());
+                        }
+                    }
+                    let error = reply["error"]
+                        .as_str()
+                        .unwrap_or("Claude declined the request.");
+                    self.emit(AgentEvent::InputError(clip_output(error)));
+                } else {
+                    if reply["response"]["commands"].is_array() {
+                        self.commands(&reply["response"]["commands"]);
+                    }
+                    for key in [
+                        "pending_permission_requests",
+                        "pending_user_dialog_requests",
+                    ] {
+                        for pending in reply["response"][key].as_array().into_iter().flatten() {
+                            self.control_request(pending).await?;
+                        }
+                    }
                 }
             }
-            "result" => {
-                let failed = message["is_error"].as_bool().unwrap_or(false) && !self.interrupting;
-                let error = failed.then(|| {
-                    message["result"]
-                        .as_str()
-                        .map(str::to_string)
-                        .or_else(|| message["errors"].as_array().map(|e| pretty(&json!(e))))
-                        .unwrap_or_else(|| {
-                            message["subtype"].as_str().unwrap_or("failed").to_string()
-                        })
+            "control_cancel_request" => {
+                if let Some(id) = message["request_id"].as_str() {
+                    if self.pending.remove(id).is_some() || self.forms.remove(id).is_some() {
+                        self.emit(AgentEvent::withdrawn(id));
+                    }
+                }
+            }
+            "result" if parent.is_none() => {
+                self.active = false;
+                if let Some(main) = self.streams.get("") {
+                    main.contexts(&self.events, &message["modelUsage"]);
+                }
+                let subtype = message["subtype"].as_str().unwrap_or_default();
+                let errors = message["errors"].as_array();
+                let interrupted = self.interrupting.take().is_some()
+                    && errors.is_none_or(|list| list.is_empty())
+                    && matches!(
+                        message["result"].as_str(),
+                        None | Some(
+                            "" | "Interrupted by user" | "Request aborted" | "Request was aborted."
+                        )
+                    );
+                let outcome = if subtype.starts_with("error_max_") {
+                    Turn::Limited(subtype.to_owned())
+                } else if message["is_error"] == true && !interrupted {
+                    Turn::Failed(
+                        message["result"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| errors.map(|e| pretty(&json!(e))))
+                            .unwrap_or_else(|| subtype.to_owned()),
+                    )
+                } else if interrupted {
+                    Turn::Interrupted
+                } else {
+                    Turn::Completed
+                };
+                let live: HashSet<_> = self
+                    .background
+                    .iter()
+                    .filter_map(|task| self.tasks.get(task))
+                    .collect();
+                self.streams.retain(|parent, _| live.contains(parent));
+                let continuing: HashSet<_> = self
+                    .streams
+                    .values()
+                    .flat_map(stream::Channel::unfinished)
+                    .collect();
+                self.pending.retain(|id, _| continuing.contains(id));
+                self.forms.retain(|id, _| continuing.contains(id));
+                self.emit(AgentEvent::TurnEnd {
+                    outcome,
+                    continuing,
                 });
-                self.compacting = None;
-                self.interrupting = false;
-                self.emit(AgentEvent::TurnEnd { error });
             }
             _ => {}
         }
         Ok(())
     }
 
-    /// A message from inside the sub-agent call `parent`: what the
-    /// sub-agent says and does is shown inside that call. These come whole,
-    /// never streamed. What the sub-agent was told is the call's input, and
-    /// its last words the call's result.
-    fn inside(&mut self, parent: &str, message: &Value) {
-        let blocks = message["message"]["content"].as_array();
-        let blocks = blocks.into_iter().flatten();
-        match message["type"].as_str().unwrap_or("") {
-            "assistant" => {
-                let uuid = message["uuid"].as_str().unwrap_or("");
-                for (index, block) in blocks.enumerate() {
-                    let text = |key: &str| block[key].as_str().unwrap_or("").to_string();
-                    let (id, done) = (format!("{uuid}-{index}"), true);
-                    let (id, body) = match block["type"].as_str().unwrap_or("") {
-                        "text" => (
-                            id,
-                            ItemBody::Agent {
-                                text: text("text"),
-                                done,
-                            },
-                        ),
-                        "thinking" => {
-                            let text = text("thinking");
-                            (id, ItemBody::Thought { text, done })
+    fn commands(&mut self, list: &Value) {
+        if let Some(commands) = self.menu.replace(list) {
+            self.emit(AgentEvent::Commands(commands));
+        }
+    }
+
+    // The SDK can echo a local result as a synthetic assistant message.
+    fn local_output(&mut self, id: String, text: &str) {
+        let text = text.trim_end();
+        if text.is_empty() || self.local_output.as_deref() == Some(text) {
+            return;
+        }
+        self.local_output = Some(text.to_owned());
+        self.emit(AgentEvent::Upsert {
+            id,
+            body: ItemBody::Agent {
+                text: printed(text),
+                done: true,
+            },
+        });
+    }
+
+    /// Progress belongs to the launch card even when it outlives its parent turn.
+    fn task(&mut self, message: &Value) {
+        if message["subtype"] == "background_tasks_changed" {
+            let live: HashSet<String> = message["tasks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|task| task["task_id"].as_str().map(str::to_owned))
+                .collect();
+            let lost: Vec<_> = self.background.difference(&live).cloned().collect();
+            for key in lost {
+                // A level snapshot can drop a paused task without a notification.
+                // Retain its tool mapping for a later resume or final report.
+                if let Some(id) = self.tasks.get(&key).cloned() {
+                    self.close_channel(&id);
+                    self.progress(id, None, Some(ToolStatus::Inactive), "");
+                }
+            }
+            for key in live.difference(&self.background) {
+                if let Some(id) = self.tasks.get(key) {
+                    self.progress(id.clone(), Some(key), Some(ToolStatus::Background), "");
+                }
+            }
+            self.background = live;
+            return;
+        }
+        let Some(key) = message["task_id"].as_str() else {
+            return;
+        };
+        if let Some(tool) = message["tool_use_id"].as_str() {
+            self.tasks.insert(key.to_owned(), tool.to_owned());
+        }
+        let Some(id) = self.tasks.get(key).cloned() else {
+            return;
+        };
+        let patch = &message["patch"];
+        let state = message["status"]
+            .as_str()
+            .or_else(|| patch["status"].as_str());
+        let terminal = matches!(state, Some("completed" | "failed" | "stopped" | "killed"));
+        if message["is_backgrounded"] == true || patch["is_backgrounded"] == true {
+            self.background.insert(key.to_owned());
+        }
+        let status = if terminal {
+            self.background.remove(key);
+            self.close_channel(&id);
+            if message["subtype"] == "task_notification" {
+                self.tasks.remove(key);
+            }
+            if state == Some("completed") {
+                Some(ToolStatus::Done)
+            } else {
+                Some(ToolStatus::Failed)
+            }
+        } else if self.background.contains(key) {
+            Some(ToolStatus::Background)
+        } else if message["subtype"] == "task_started" || state == Some("running") {
+            Some(ToolStatus::Running)
+        } else {
+            // A description patch is not a task resumption.
+            None
+        };
+        let text = message["description"]
+            .as_str()
+            .or_else(|| patch["description"].as_str())
+            .unwrap_or_default();
+        self.progress(
+            id,
+            (status == Some(ToolStatus::Background)).then_some(key),
+            status,
+            text,
+        );
+    }
+
+    fn close_channel(&mut self, parent: &str) {
+        let Some(channel) = self.streams.remove(parent) else {
+            return;
+        };
+        let open: Vec<_> = channel.unfinished().collect();
+        for id in &open {
+            self.pending.remove(id);
+            self.forms.remove(id);
+        }
+        if !open.is_empty() {
+            self.emit(AgentEvent::CloseItems(open));
+        }
+    }
+
+    fn progress(&self, id: String, key: Option<&str>, next: Option<ToolStatus>, text: &str) {
+        let key = key.map(str::to_owned);
+        let description = super::clip(text, 512);
+        if next.is_none() && description.is_empty() {
+            return;
+        }
+        self.emit(AgentEvent::Update {
+            id,
+            apply: Box::new(move |body| {
+                if let ItemBody::Tool {
+                    status,
+                    task,
+                    agent,
+                    ..
+                } = body
+                {
+                    if let Some(next) = next {
+                        *status = next;
+                        *task = key;
+                    }
+                    if let Some(card) = agent {
+                        if !description.is_empty() && card.description.is_empty() {
+                            card.description = description;
                         }
-                        "tool_use" => match tool_body(block, &self.cwd) {
-                            Some(body) => {
-                                (block["id"].as_str().unwrap_or("tool").to_string(), body)
-                            }
-                            // A question is shown when Claude asks for the answer.
-                            None => continue,
-                        },
-                        _ => continue,
-                    };
-                    let said = matches!(&body, ItemBody::Agent { text, .. } | ItemBody::Thought { text, .. }
-                        if text.trim().is_empty());
-                    if !said {
-                        let parent = parent.to_string();
-                        self.emit(AgentEvent::Inside { parent, id, body });
+                        card.finished_at = matches!(*status, ToolStatus::Done | ToolStatus::Failed)
+                            .then(weft_proto::now_ms);
                     }
                 }
-            }
-            "user" => {
-                for block in blocks.filter(|block| block["type"] == "tool_result") {
-                    self.tool_result(block, &message["tool_use_result"]);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Partial-message events: they carry the text as it is generated.
-    fn stream(&mut self, message: &Value) {
-        let event = &message["event"];
-        let index = event["index"].as_u64().unwrap_or(0);
-        match event["type"].as_str().unwrap_or("") {
-            "message_start" => {
-                self.blocks.clear();
-                let usage = &event["message"]["usage"];
-                self.usage.input = [
-                    "input_tokens",
-                    "cache_read_input_tokens",
-                    "cache_creation_input_tokens",
-                ]
-                .iter()
-                .map(|key| usage[key].as_u64().unwrap_or(0))
-                .sum();
-                self.usage.cached = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
-            }
-            "content_block_start" => {
-                let block = &event["content_block"];
-                let message_id = message["api_message_id"].as_str().unwrap_or("message");
-                let id = format!("{message_id}-{index}");
-                match block["type"].as_str().unwrap_or("") {
-                    kind @ ("text" | "thinking") => {
-                        let unshown = Some(prose(kind == "thinking"));
-                        self.blocks.insert(index, Block { id, unshown });
-                    }
-                    // Shown at once, so a long input does not look like a stall.
-                    // The input follows in the complete message.
-                    "tool_use" if !uncarded(&block["name"]) => self.emit(AgentEvent::Upsert {
-                        id: block["id"].as_str().unwrap_or("tool").to_string(),
-                        body: ItemBody::Tool {
-                            agent_path: None,
-                            tool: tool_kind(block["name"].as_str().unwrap_or("")),
-                            title: block["name"].as_str().unwrap_or("tool").to_string(),
-                            detail: String::new(),
-                            output: String::new(),
-                            status: ToolStatus::Running,
-                            diffs: Vec::new(),
-                        },
-                    }),
-                    _ => {}
-                }
-            }
-            "content_block_delta" => {
-                let delta = &event["delta"];
-                let text = match delta["type"].as_str().unwrap_or("") {
-                    "text_delta" => delta["text"].as_str(),
-                    "thinking_delta" => delta["thinking"].as_str(),
-                    _ => None,
-                };
-                let (Some(text), Some(block)) = (text, self.blocks.get_mut(&index)) else {
-                    return;
-                };
-                if text.is_empty() {
-                    return;
-                }
-                let id = block.id.clone();
-                if let Some(body) = block.unshown.take() {
-                    self.emit(AgentEvent::Upsert {
-                        id: id.clone(),
-                        body,
-                    });
-                }
-                self.emit(AgentEvent::Append {
-                    id,
-                    text: text.to_string(),
-                });
-            }
-            "content_block_stop" => {
-                let Some(block) = self.blocks.remove(&index) else {
-                    return;
-                };
-                if block.unshown.is_none() {
-                    self.emit(AgentEvent::finished(block.id));
-                }
-            }
-            "message_delta" => {
-                self.usage.output += event["usage"]["output_tokens"].as_u64().unwrap_or(0);
-                self.emit(AgentEvent::Usage(self.usage));
-            }
-            _ => {}
-        }
-    }
-
-    /// A complete tool call: the input is known now.
-    fn tool_use(&mut self, block: &Value) {
-        let id = block["id"].as_str().unwrap_or("tool").to_string();
-        // A question is shown when Claude asks for the answer, below.
-        if let Some(body) = tool_body(block, &self.cwd) {
-            self.emit(AgentEvent::Upsert { id, body });
-        }
+            }),
+        });
     }
 
     /// A tool finished; `result` is Claude's structured account of what it
@@ -504,6 +651,32 @@ impl Adapter {
         let Some(id) = block["tool_use_id"].as_str() else {
             return;
         };
+        if matches!(
+            result["status"].as_str(),
+            Some("async_launched" | "remote_launched")
+        ) {
+            if let Some(key) = result["taskId"]
+                .as_str()
+                .or_else(|| result["agentId"].as_str())
+            {
+                self.tasks.insert(key.to_owned(), id.to_owned());
+                self.background.insert(key.to_owned());
+                self.progress(
+                    id.to_owned(),
+                    Some(key),
+                    Some(ToolStatus::Background),
+                    result["description"].as_str().unwrap_or_default(),
+                );
+                return;
+            }
+        }
+        if self
+            .tasks
+            .iter()
+            .any(|(task, tool)| tool == id && self.background.contains(task))
+        {
+            return;
+        }
         let outcome = Outcome::of(block, result, &self.cwd);
         self.emit(AgentEvent::Update {
             id: id.to_string(),
@@ -511,18 +684,81 @@ impl Adapter {
         });
     }
 
+    fn request_item(&mut self, message: &Value, id: &str, body: ItemBody) {
+        let parent = message["parent_tool_use_id"].as_str().or_else(|| {
+            let key = message["request"]["agent_id"].as_str()?;
+            self.tasks.get(key).map(String::as_str)
+        });
+        if let Some(parent) = parent {
+            self.streams
+                .entry(parent.into())
+                .or_default()
+                .pending
+                .insert(id.to_owned());
+        }
+        self.emit(AgentEvent::placed(id.into(), body, parent));
+    }
+
     /// Claude asks whether it may run a tool.
-    fn control_request(&mut self, message: &Value) {
+    async fn control_request(&mut self, message: &Value) -> anyhow::Result<()> {
         let request = &message["request"];
         let Some(id) = message["request_id"].as_str() else {
-            return;
+            return Ok(());
         };
-        if request["subtype"] != "can_use_tool" {
-            return;
+        if self.pending.contains_key(id) || self.forms.contains_key(id) {
+            return Ok(());
+        }
+        match request["subtype"].as_str() {
+            Some("elicitation") => {
+                if let Some((form, body)) = Form::read(request, id, &self.events) {
+                    self.forms.insert(id.to_owned(), form);
+                    self.request_item(message, id, body);
+                    return Ok(());
+                }
+                self.emit(AgentEvent::InputError(input::UNSUPPORTED.into()));
+                return self.respond(id, input::decline()).await;
+            }
+            Some("request_user_dialog") => {
+                // Dialog payloads are opaque per kind. The SDK requires a
+                // cancelled result for a kind the client cannot render.
+                self.emit(AgentEvent::InputError(
+                    "Claude requested a dialog this client cannot display. Check the CLI.".into(),
+                ));
+                return self.respond(id, json!({"behavior":"cancelled"})).await;
+            }
+            Some("can_use_tool") => (),
+            _ => {
+                return self
+                    .write(json!({"type":"control_response","response":{
+                "subtype":"error","request_id":id,"error":"Unsupported Claude request"}}))
+                    .await
+            }
         }
         let name = request["tool_name"].as_str().unwrap_or("tool");
         let suggestions = request["permission_suggestions"].clone();
-        let suggested = suggestions.as_array().is_some_and(|s| !s.is_empty());
+        // Only offer a persistent grant when the entire rule set, including
+        // where each rule will be saved, can be reviewed in this card.
+        let grant = suggestions
+            .as_array()
+            .filter(|rules| {
+                request["suppress_always_allow_rule"] != true
+                    && request["auto_mode_unchecked"] != true
+                    && !rules.is_empty()
+                    && rules.iter().all(|rule| {
+                        matches!(
+                            rule["destination"].as_str(),
+                            Some(
+                                "userSettings"
+                                    | "projectSettings"
+                                    | "localSettings"
+                                    | "session"
+                                    | "cliArg"
+                            )
+                        )
+                    })
+            })
+            .map(|_| super::pretty(&suggestions))
+            .filter(|text| text.len() <= 16 * 1024);
         self.pending.insert(
             id.to_string(),
             Pending {
@@ -532,13 +768,30 @@ impl Adapter {
         );
         if name == "AskUserQuestion" {
             let questions = questions(&request["input"]);
-            return self.emit(AgentEvent::Upsert {
-                id: id.to_string(),
-                body: ItemBody::Question {
+            let mut keys = HashSet::new();
+            if questions.is_empty()
+                || questions
+                    .iter()
+                    .any(|q| q.text.is_empty() || !keys.insert(&q.text))
+            {
+                self.emit(AgentEvent::InputError(input::UNSUPPORTED.into()));
+                return self.reply(id, Vec::new()).await;
+            }
+            self.request_item(
+                message,
+                id,
+                ItemBody::Question {
                     questions,
+                    prompt: String::new(),
+                    delivery: if request["non_blocking"] == true {
+                        weft_proto::Delivery::Concurrent
+                    } else {
+                        weft_proto::Delivery::Blocking
+                    },
                     answers: None,
                 },
-            });
+            );
+            return Ok(());
         }
         let (title, detail) = match name {
             // The plan itself is already on screen.
@@ -549,23 +802,29 @@ impl Adapter {
             }
         };
         let mut options = vec![option(OptionStyle::Allow)];
-        if suggested {
-            options.push(option(OptionStyle::AllowAlways));
+        if grant.is_some() {
+            let mut always = option(OptionStyle::AllowAlways);
+            always.grant = grant;
+            options.push(always);
         }
         options.push(option(OptionStyle::Deny));
-        self.emit(AgentEvent::Upsert {
-            id: id.to_string(),
-            body: ItemBody::Permission {
+        self.request_item(
+            message,
+            id,
+            ItemBody::Permission {
+                proposal: None,
                 title: format!("{name}{title}"),
                 detail,
                 options,
                 chosen: None,
             },
-        });
+        );
+        Ok(())
     }
 
     async fn answer(&mut self, request_id: &str, option_id: &str) -> anyhow::Result<()> {
         let Some(pending) = self.pending.remove(request_id) else {
+            self.emit(AgentEvent::withdrawn(request_id));
             return Ok(());
         };
         let response = match option_id {
@@ -577,33 +836,41 @@ impl Adapter {
             }),
             _ => json!({ "behavior": "deny", "message": "The user denied this request." }),
         };
+        self.respond(request_id, response).await?;
         self.emit(AgentEvent::chosen(request_id, option_id));
-        self.respond(request_id, response).await
+        Ok(())
     }
 
     /// Hands Claude the answers to an `AskUserQuestion`, keyed by question.
     async fn reply(&mut self, request_id: &str, answers: Vec<String>) -> anyhow::Result<()> {
+        if let Some(form) = self.forms.get(request_id) {
+            let Some(response) = form.reply(&answers) else {
+                self.emit(AgentEvent::rejected(request_id, input::INVALID));
+                return Ok(());
+            };
+            self.respond(request_id, response).await?;
+            self.forms.remove(request_id);
+            self.emit(AgentEvent::answered(request_id, answers));
+            return Ok(());
+        }
         let Some(mut pending) = self.pending.remove(request_id) else {
+            self.emit(AgentEvent::withdrawn(request_id));
             return Ok(());
         };
         let response = if answers.is_empty() {
             json!({ "behavior": "deny", "message": "The user dismissed the questions." })
         } else {
-            let by_question: serde_json::Map<String, Value> = pending.input["questions"]
-                .as_array()
+            let by_question = questions(&pending.input)
                 .into_iter()
-                .flatten()
                 .zip(&answers)
-                .map(|(question, answer)| {
-                    let text = question["question"].as_str().unwrap_or("").to_string();
-                    (text, json!(answer))
-                })
+                .map(|(question, answer)| (question.text, json!(answer)))
                 .collect();
             pending.input["answers"] = Value::Object(by_question);
             json!({ "behavior": "allow", "updatedInput": pending.input })
         };
+        self.respond(request_id, response).await?;
         self.emit(AgentEvent::answered(request_id, answers));
-        self.respond(request_id, response).await
+        Ok(())
     }
 
     async fn respond(&mut self, request_id: &str, response: Value) -> anyhow::Result<()> {
@@ -614,13 +881,14 @@ impl Adapter {
         .await
     }
 
-    async fn control(&mut self, request: Value) -> anyhow::Result<()> {
+    async fn control(&mut self, request: Value) -> anyhow::Result<String> {
         self.requests += 1;
         let request_id = format!("weft-{}", self.requests);
         self.write(
             json!({ "type": "control_request", "request_id": request_id, "request": request }),
         )
-        .await
+        .await?;
+        Ok(request_id)
     }
 
     async fn write(&mut self, message: Value) -> anyhow::Result<()> {
@@ -634,9 +902,14 @@ impl Adapter {
 
 /// What a prompt's message holds: its text, or, with attachments, the
 /// pictures and then a text that says where every file lies.
-async fn content(text: &str, attachments: &[Attachment]) -> Value {
+async fn content(text: &str, attachments: &[Attachment], proposal: Option<String>) -> Value {
     if attachments.is_empty() {
-        return json!(text);
+        if super::slash::parse(text).is_some() {
+            return json!(text.trim());
+        }
+        if proposal.is_none() {
+            return json!(text);
+        }
     }
     let shown = pictures(attachments).await;
     let is_shown = |file: &Attachment| shown.iter().any(|picture| picture.path == file.path);
@@ -649,6 +922,9 @@ async fn content(text: &str, attachments: &[Attachment]) -> Value {
             json!({ "type": "image", "source": source })
         })
         .collect();
+    if let Some(label) = proposal {
+        blocks.push(json!({"type":"text", "text":label}));
+    }
     blocks.push(json!({ "type": "text", "text": text }));
     json!(blocks)
 }
@@ -672,22 +948,44 @@ pub(super) fn tool_body(block: &Value, cwd: &Path) -> Option<ItemBody> {
         "AskUserQuestion" => return None,
         _ => {}
     }
-    let (title, detail, diffs) = describe(name, input, cwd);
-    Some(ItemBody::Tool {
-        agent_path: None,
-        tool: tool_kind(name),
-        title,
-        detail,
-        output: String::new(),
-        status: ToolStatus::Running,
-        diffs,
-    })
+    let kind = tool_kind(name);
+    let diffs = if kind == ToolKind::Edit {
+        describe(name, input, cwd).2
+    } else {
+        Vec::new()
+    };
+    let skill = match name {
+        "Skill" => input["skill"].as_str().map(str::to_owned),
+        "Read" => input["file_path"].as_str().and_then(super::skill_file),
+        _ => None,
+    };
+    let mut body = super::step(kind, name, skill, ToolStatus::Running, diffs);
+    if matches!(name, "Agent" | "Task") {
+        if let ItemBody::Tool { label, agent, .. } = &mut body {
+            let field = |key: &str| input[key].as_str().unwrap_or_default();
+            let path = field("subagent_type");
+            *label = super::clip(
+                if field("name").is_empty() {
+                    path
+                } else {
+                    field("name")
+                },
+                80,
+            );
+            *agent = Some(Box::new(weft_proto::AgentActivity {
+                path: super::clip(path, 100),
+                description: super::clip(field("description"), 512),
+                model: super::clip(field("model"), 80),
+                ..Default::default()
+            }));
+        }
+    }
+    Some(body)
 }
 
 /// How a tool call ended, from its `tool_result` block and Claude's
 /// structured account of what the tool did.
 pub(super) struct Outcome {
-    text: String,
     failed: bool,
     /// For an edit: the patch with the file's real line numbers, which
     /// replaces the one guessed from the call.
@@ -696,17 +994,7 @@ pub(super) struct Outcome {
 
 impl Outcome {
     pub(super) fn of(block: &Value, result: &Value, cwd: &Path) -> Self {
-        let text = match &block["content"] {
-            Value::String(text) => text.clone(),
-            Value::Array(parts) => parts
-                .iter()
-                .filter_map(|part| part["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        };
         Self {
-            text: clip_output(&text),
             failed: block["is_error"].as_bool().unwrap_or(false),
             applied: applied_patch(result, cwd),
         }
@@ -715,7 +1003,7 @@ impl Outcome {
     /// Closes the tool item the call is shown as.
     pub(super) fn settle(self, body: &mut ItemBody) {
         let ItemBody::Tool {
-            output,
+            agent,
             status,
             diffs,
             ..
@@ -726,7 +1014,9 @@ impl Outcome {
         if let Some(applied) = self.applied {
             *diffs = vec![applied];
         }
-        *output = self.text;
+        if let Some(card) = agent {
+            card.finished_at = Some(weft_proto::now_ms());
+        }
         *status = if self.failed {
             ToolStatus::Failed
         } else {
@@ -758,6 +1048,7 @@ fn applied_patch(result: &Value, cwd: &Path) -> Option<FileDiff> {
         }
     }
     (!patch.is_empty()).then(|| FileDiff {
+        source: None,
         path: shown_path(result["filePath"].as_str().unwrap_or(""), cwd),
         patch,
     })

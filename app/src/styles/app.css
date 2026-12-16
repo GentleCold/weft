@@ -1,10 +1,13 @@
 /* The screens, a file each. Their order here is their order in the cascade:
    narrow windows, touch screens and motion come last and overrule the rest. */
 
+@import "./cursors.css";
 @import "./pairing.css";
+@import "./switcher.css";
 @import "./workbench.css";
 @import "./sidebar.css";
 @import "./chat.css";
+@import "./thread.css";
 @import "./items.css";
 @import "./prose.css";
 @import "./steps.css";
@@ -16,6 +19,8 @@
 @import "./viewer.css";
 @import "./zoom.css";
 @import "./search.css";
+@import "./settings.css";
+@import "./usage.css";
 @import "./narrow.css";
 @import "./touch.css";
 @import "./motion.css";
