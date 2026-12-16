@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Runs on a clean Linux runner, separately from Gradle and the Rust build.
+set -euo pipefail
+umask 077
+tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+keystore="$RUNNER_TEMP/weft.jks"
+trap 'rm -f "$keystore"' EXIT
+if [[ "$TRIAL" == true ]]; then
+  export KEYSTORE_PASSWORD=trial-build
+  keytool -genkeypair -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD -alias weft \
+    -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Weft trial"
+else
+  base64 -d <<<"$KEYSTORE_BASE64" > "$keystore"
+fi
+unset KEYSTORE_BASE64
+apk="assets/Weft-$TAG-android-arm64.apk"
+"$tools/zipalign" -P 16 -f 4 assets/unsigned.apk "$RUNNER_TEMP/aligned.apk"
+"$tools/apksigner" sign --v4-signing-enabled false --ks "$keystore" --ks-pass env:KEYSTORE_PASSWORD --out "$apk" "$RUNNER_TEMP/aligned.apk"
+unset KEYSTORE_PASSWORD
+rm assets/unsigned.apk
+"$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/certs.txt"
+if [[ "$TRIAL" != true ]]; then
+  # Upgrades must be installable over the app signed by the original certificate.
+  grep -Fxq 'Signer #1 certificate SHA-256 digest: b0859ccf6fdcb075f6d9142c0e59a2d36470428418e8c408e359f2431311f9ff' "$RUNNER_TEMP/certs.txt"
+fi
+IFS=. read -r major minor patch <<< "$RELEASE_VERSION"
+code=$((major * 1000000 + minor * 1000 + patch))
+"$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk.txt"
+grep -F "name='app.weft.client' versionCode='$code' versionName='$RELEASE_VERSION'" "$RUNNER_TEMP/apk.txt"
+grep -Fq android.permission.CAMERA "$RUNNER_TEMP/apk.txt"
+"$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
+grep -Eq 'android:allowBackup.*0x0$' "$RUNNER_TEMP/manifest.txt"
+grep -Fq 'android:dataExtractionRules' "$RUNNER_TEMP/manifest.txt"
+grep -Eq 'android:fullBackupContent.*0x0$' "$RUNNER_TEMP/manifest.txt"
+grep -Fxq "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk.txt"
+"$tools/aapt" dump xmltree "$apk" res/xml/weft_data_rules.xml > "$RUNNER_TEMP/rules.txt"
+for section in cloud-backup device-transfer; do
+  grep -Fq "E: $section " "$RUNNER_TEMP/rules.txt"
+done
+for domain in root file database sharedpref external device_root device_file device_database device_sharedpref; do
+  [[ $(grep -Fc "domain=\"$domain\"" "$RUNNER_TEMP/rules.txt") == 2 ]]
+done
+[[ $(grep -Fc 'path="."' "$RUNNER_TEMP/rules.txt") == 18 ]]
