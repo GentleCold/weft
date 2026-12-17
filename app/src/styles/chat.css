@@ -284,6 +284,31 @@
   margin: 0 auto;
   padding: 8px 28px 18px;
 }
+.history-edge, .history-locating {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 12px;
+  margin: 0 auto;
+  color: var(--link);
+  border-radius: 20px;
+  font-size: 13px;
+}
+.history-edge .icon { width: 15px; height: 15px; }
+@media (hover: hover) {
+  .history-edge:hover { background: var(--soft); }
+}
+.history-locating {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--paper);
+  border: var(--line);
+  pointer-events: none;
+}
 .chat-foot {
   position: relative;
   width: 100%;
@@ -311,38 +336,45 @@
   .chat-foot .queue { max-height: max(42px, 19cqh); }
   .chat-foot .side-note { max-height: max(80px, 24cqh); overflow-y: auto; }
 }
-/* Under the turn that ended last: what can be done with it, what it ran on. */
-.turn-foot {
+/* Let complete values wrap as the pane narrows, including dates from earlier years. */
+.turn-foot.reply-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
-  margin: 10px 0 0 -6px;
+  margin: 3px 0 0 -6px;
   color: var(--muted);
   font-size: 12.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
 }
-.reply-actions time { font-variant-numeric: tabular-nums; margin-inline-start: 6px; }
-/* What the turn cost: a few figures, on a second line where one is too
-   short for them. */
-.foot-facts {
+.reply-time, .foot-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 14px;
+  gap: 2px 10px;
   min-width: 0;
-  margin-left: 8px;
+  margin-inline-start: 6px;
   white-space: nowrap;
 }
-.turn-foot.reply-actions {
-  margin-top: 3px;
-  color: var(--muted);
-  flex-wrap: wrap;
-  line-height: 1.5;
-}
-.reply-actions .foot-facts { font-variant-numeric: tabular-nums; }
-@container (max-width: 610px) {
-  .reply-actions .foot-facts { flex: 1 0 95%; gap: 2px 10px; }
-}
+.reply-time { column-gap: 6px; }
+.reply-time time + time { border-inline-start: 1px solid var(--stone); padding-inline-start: 6px; }
 .reply-actions .icon-btn { width: 28px; height: 28px; }
 .reply-actions .icon { width: 16px; height: 16px; }
+.reply-actions .icon-btn[aria-busy="true"] { cursor: progress; background: var(--tint); }
+@media (pointer: coarse) {
+  .reply-actions .icon-btn { min-width: 36px; min-height: 36px; }
+  .reply-actions .reply-context { min-height: 36px; }
+}
+.fork-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--link);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.fork-status:not(:empty) { margin-bottom: 6px; }
+.fork-status .weave { width: 16px; height: 16px; }
 .latest {
   position: absolute;
   bottom: 12px;
@@ -612,12 +644,13 @@
 }
 .wait-next { color: var(--link); }
 .send.stop { background: var(--red-soft); color: var(--red-t); }
+.send.stop[aria-busy="true"] { cursor: progress; }
 .send.enqueue, .send.immediate { display: flex; gap: 5px; width: auto; padding-inline: 9px; font-size: 13px; font-weight: 600; }
 .send.enqueue .icon, .send.immediate .icon { width: 16px; height: 16px; }
 .send:not(:disabled):active { opacity: .82; }
 @media (hover: hover) {
   .wait-next:not(:disabled):hover { background: var(--hl-soft); }
-  .insert-next:not(:disabled):hover, .send.stop:hover { background: var(--red-t); color: var(--paper); }
+  .insert-next:not(:disabled):hover, .send.stop:not([aria-busy]):hover { background: var(--red-t); color: var(--paper); }
   .send:not(.stop):not(:disabled):hover { background: var(--indigo); }
 }
 @container (max-width: 360px) {
@@ -927,3 +960,31 @@
   background: var(--sky);
   padding: 3px 5px;
 }
+
+.paged-message { container-type: inline-size; min-width: 0; }
+.paged-message .document-controls { flex-wrap: wrap; padding-inline: 0; }
+.paged-message .document-controls small { display: block; text-align: end; white-space: nowrap; }
+.paged-message .document-controls .link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: auto;
+  width: auto;
+  min-height: 40px;
+  padding-inline: 5px;
+  font: 600 13px var(--sans);
+}
+.paged-message .link .icon { width: 16px; height: 16px; }
+.paged-message.expanded .link .icon { transform: rotate(180deg); }
+.paged-message .document-controls [role="status"] { width: 34px; text-align: center; }
+.paged-message .document-controls :focus-visible { outline: 2px solid var(--indigo); outline-offset: -2px; }
+.paged-message pre {
+  max-height: min(25dvh, 11em);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 0.94em/1.65 var(--mono);
+  margin-block: 8px;
+}
+.paged-message.expanded pre, .paged-message > .problem { height: min(48dvh, 33rem); max-height: none; }
+.paged-message > .problem { margin-block: 8px; padding: 0; }

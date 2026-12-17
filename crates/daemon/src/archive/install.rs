@@ -334,6 +334,7 @@ fn warn(tx: &Transaction, session: &str, loss: Missing) -> Result<()> {
         tx,
         session,
         &Item {
+            source_bytes: None,
             id: weft_common::new_id(),
             at: weft_proto::now_ms(),
             seq: seq.try_into()?,

@@ -88,6 +88,13 @@ pub(super) fn start(db: &mut Connection, path: &Path) -> Result<Arc<Semaphore>> 
     Ok(gate)
 }
 
+// Walk the covering index in cursor order, skipping stored previews.
+const PAGE: &str = "SELECT h.session,h.ord,h.id,h.seq,f.at,f.elapsed,f.context,f.cached,f.output
+    FROM item_outline h INDEXED BY session_rows LEFT JOIN usage_source f USING(session,ord)
+    WHERE (h.session,h.ord) > (?1,?2)
+      AND h.parent IS NULL AND (h.kind IS NULL OR h.kind='user')
+    ORDER BY h.session,h.ord LIMIT ?3";
+
 // Read each page and extract the small numeric projection in a WAL snapshot
 // before taking a write lock. If a turn changed or vanished in between,
 // the live triggers already own the newer result. The cursor and its page
@@ -95,26 +102,16 @@ pub(super) fn start(db: &mut Connection, path: &Path) -> Result<Arc<Semaphore>> 
 fn backfill(path: &Path) -> Result<()> {
     let mut db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(30))?;
-    db.execute_batch(
-        "CREATE TEMP TABLE page AS
-         SELECT h.session,h.ord,h.id,h.seq,f.at,f.elapsed,f.context,f.cached,f.output
-         FROM item_outline h LEFT JOIN usage_source f USING(session,ord) LIMIT 0;",
-    )?;
+    db.execute(&format!("CREATE TEMP TABLE page AS {PAGE}"), ("", -1, 0))?;
+    let insert = format!("INSERT INTO page {PAGE}");
     loop {
         let cursor: (String, i64) =
             db.query_row("SELECT session,ord FROM usage_cursor", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         db.execute("DELETE FROM page", [])?;
-        db.prepare_cached(
-            "INSERT INTO page
-             SELECT h.session,h.ord,h.id,h.seq,f.at,f.elapsed,f.context,f.cached,f.output
-             FROM item_outline h LEFT JOIN usage_source f USING(session,ord)
-             WHERE (h.session,h.ord) > (?1,?2)
-               AND h.parent IS NULL AND (h.kind IS NULL OR h.kind='user')
-             ORDER BY h.session,h.ord LIMIT 256;",
-        )?
-        .execute(cursor)?;
+        db.prepare_cached(&insert)?
+            .execute((cursor.0, cursor.1, 256))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !tx.prepare("SELECT 1 FROM page")?.exists([])? {
             tx.execute("DELETE FROM usage_cursor", [])?;
@@ -124,7 +121,7 @@ fn backfill(path: &Path) -> Result<()> {
         tx.execute_batch(
             "INSERT OR IGNORE INTO usage_turns
              SELECT p.session,p.ord,p.at,p.elapsed,p.context,p.cached,p.output
-             FROM page p CROSS JOIN item_outline h USING(session,ord)
+             FROM page p CROSS JOIN item_outline h INDEXED BY session_rows USING(session,ord)
              WHERE p.at IS NOT NULL AND h.id=p.id AND h.seq=p.seq;
              UPDATE usage_cursor SET (session,ord) =
                  (SELECT session,ord FROM page ORDER BY session DESC,ord DESC LIMIT 1);",
@@ -182,7 +179,8 @@ fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Rep
     // Include archived threads. Only the current enrollment's catalog may
     // contribute, even if a restore or purge has left other rows on disk.
     let mut first = db.prepare(
-        "SELECT session,at FROM usage_turns t WHERE at>0 AND NOT EXISTS (
+        "SELECT session,at FROM usage_turns t
+         WHERE at>0 AND session NOT IN (SELECT target FROM pending_history) AND NOT EXISTS (
             SELECT 1 FROM usage_turns f WHERE f.session=t.session AND f.at=-1 AND f.ord>t.ord
          ) ORDER BY at",
     )?;
@@ -203,7 +201,7 @@ fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Rep
     let mut previous = None;
     let mut turns = db.prepare(
         "SELECT session,ord,at,elapsed,context,cached,output FROM usage_turns t
-         WHERE at>0 AND at>=?1 AND at<?2 AND NOT EXISTS (
+         WHERE at>0 AND at>=?1 AND at<?2 AND session NOT IN (SELECT target FROM pending_history) AND NOT EXISTS (
             SELECT 1 FROM usage_turns f WHERE f.session=t.session AND f.at=-1 AND f.ord>t.ord
          ) ORDER BY at,ord",
     )?;
@@ -294,4 +292,36 @@ fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Rep
         earliest,
         partial,
     })
+}
+
+#[tokio::test]
+async fn backfill_seeks_across_pages_using_the_covering_index() -> Result<()> {
+    let dir = tempfile::tempdir_in(".")?;
+    let path = dir.path().join("usage.db");
+    let mut db = weft_common::open_database(&path)?;
+    super::schema(&db)?;
+    super::outline::start(&mut db, &path)?;
+    db.execute_batch(
+        r#"WITH RECURSIVE slots(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM slots WHERE n<256)
+           INSERT INTO items(session,ord,id,seq,at,body)
+               SELECT 't',n,'m'||n,n+1,n+1,'{"kind":"user","text":"test"}' FROM slots;"#,
+    )?;
+    let gate = start(&mut db, &path)?;
+    let _permit = tokio::time::timeout(std::time::Duration::from_secs(5), gate.acquire()).await??;
+    assert!(!db.prepare("SELECT 1 FROM usage_cursor")?.exists([])?);
+    let turns: i32 = db.query_row("SELECT count(*) FROM usage_turns", [], |row| row.get(0))?;
+    assert_eq!(turns, 257);
+
+    let plan = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {PAGE}"))?
+        .query_map(("", -1, 256), |row| row.get::<_, String>(3))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .join("\n");
+    assert!(
+        plan.contains("SEARCH h USING COVERING INDEX session_rows"),
+        "{plan}"
+    );
+    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+
+    Ok(())
 }

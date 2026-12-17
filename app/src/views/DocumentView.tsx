@@ -4,6 +4,7 @@ import type { JSX } from "@solidjs/web";
 import { openDocument, type Reader } from "../lib/documents";
 import { t } from "../strings";
 import { IconButton } from "./ui";
+import { PageControls } from "./PageControls";
 import "../styles/documents.css";
 
 export function DocumentView(props: { blob: Blob; suffix: string; active: boolean }): JSX.Element {
@@ -78,16 +79,7 @@ export function DocumentView(props: { blob: Blob; suffix: string; active: boolea
       <small>{props.suffix === "html" || props.suffix === "htm" ? t.viewer.staticHtml :
         props.suffix === "pptx" || props.suffix === "docx" ? t.viewer.office : t.viewer.readOnly}</small>
       <Show when={count() > 1}>
-        <IconButton icon="back" label={t.viewer.previous} disabled={!page()} onClick={() => step(page() - 1)} />
-        <input aria-label={t.viewer.page} type="text" inputmode="numeric" value={String(page() + 1)}
-          onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-          onBlur={(e) => {
-            const value = Number(e.currentTarget.value) - 1;
-            if (Number.isInteger(value) && value >= 0 && value < count()) step(value);
-            else e.currentTarget.value = String(page() + 1);
-          }} />
-        <span>/ {count()}</span>
-        <IconButton icon="chevron" label={t.viewer.next} disabled={page() + 1 >= count()} onClick={() => step(page() + 1)} />
+        <PageControls page={page()} count={count()} step={step} />
       </Show>
       <Show when={resize()}>
         <IconButton icon="minus" label={t.zoom.smaller} disabled={scale() <= .5} onClick={() => setScale(scale() - .25)} />

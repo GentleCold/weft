@@ -4,9 +4,10 @@
 // end (`noise.ts`), so the relay reads none of it.
 // `crates/common/src/relay.rs` is the other end and says how frames look.
 
-import { fromBase64, toBase64, utf8 } from "./bytes";
+import { UPLOAD_HEADER, UPLOAD_PART } from "../proto";
+import { utf8 } from "./bytes";
 import { type Lock, startHandshake, tunnelKey } from "./noise";
-import { openSocket, type Socket, type SocketEvents } from "./socket";
+import { openSocket, type Socket, type SocketEvents, type Transport } from "./socket";
 
 /** A machine as the relay knows it. */
 export interface Meeting {
@@ -26,6 +27,7 @@ const LAST = 0;
 const MORE = 1;
 const PING = 2;
 const PONG = 3;
+const BLOCK = 4;
 /** How much of a text frame goes into one message; one holds 65535 bytes at most. */
 const PIECE = 60_000;
 /** The other end gets this long to take the tunnel and shake hands. */
@@ -42,8 +44,8 @@ export function bareRelay(url: string): string {
 /** Resolve only after the peer proves possession of the tunnel key. */
 export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Socket> {
   return new Promise((resolve, reject) => {
-    const handshake = startHandshake(tunnelKey(meeting.secret), `weft relay 1\n${meeting.room}/${meeting.node}`);
-    let socket: Socket | undefined;
+    const handshake = startHandshake(tunnelKey(meeting.secret), meeting.room, meeting.node);
+    let socket: Transport | undefined;
     let locks: { send: Lock; receive: Lock } | undefined;
     let said = false;
     let failed = false;
@@ -58,42 +60,65 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
       if (locks) events.onClose();
       else reject(new Error("cannot connect through the relay"));
     };
-    const timer = window.setTimeout(fail, HANDSHAKE_LIMIT);
+    let timer: number | undefined;
     const seal = (flag: number, piece: Uint8Array) => {
       const plain = new Uint8Array(piece.length + 1);
       plain[0] = flag;
       plain.set(piece, 1);
-      socket!.send(toBase64(locks!.send.seal(plain)));
+      socket!.send(locks!.send.seal(plain));
     };
     const tunnel: Socket = {
-      send: (text) => {
+      drain: () => socket?.drain?.(),
+      send: (text, block) => {
+        if (failed) return;
         const bytes = utf8.encode(text);
+        if (block) {
+          if (bytes.length > UPLOAD_HEADER || block.length > UPLOAD_PART) throw new RangeError("upload too large");
+          const plain = new Uint8Array(bytes.length + block.length + 2);
+          plain[0] = BLOCK;
+          plain.set(bytes, 1);
+          plain[bytes.length + 1] = 10;
+          plain.set(block, bytes.length + 2);
+          socket!.send(locks!.send.seal(plain));
+          return;
+        }
         for (let at = 0; at === 0 || at < bytes.length; at += PIECE) {
           seal(at + PIECE < bytes.length ? MORE : LAST, bytes.subarray(at, at + PIECE));
+          if (failed) break;
         }
       },
       close: () => socket?.close(),
     };
-    const receive = (text: string) => {
+    const receive = (packet: Uint8Array) => {
+      if (!said || packet.length < 17 || packet.length > 65_535) return fail();
       if (!locks) {
-        // The relay says `ready` once the other end has taken the tunnel.
-        if (!said) {
-          if (text !== "ready") return fail();
-          said = true;
-          return socket!.send(toBase64(handshake.first));
-        }
-        locks = handshake.finish(fromBase64(text));
+        locks = handshake.finish(packet);
         window.clearTimeout(timer);
         return resolve(tunnel);
       }
-      const plain = locks.receive.open(fromBase64(text));
+      const plain = locks.receive.open(packet);
       const [flag, piece] = [plain[0], plain.subarray(1)];
-      if (flag === PING) return seal(PONG, new Uint8Array());
-      if (flag !== LAST && flag !== MORE) return;
-      if (flag === LAST && !pieces.length) return events.onText(new TextDecoder().decode(piece));
+      if (flag === PING || flag === PONG) {
+        if (piece.length) return fail();
+        if (flag === PING) seal(PONG, new Uint8Array());
+        return;
+      }
+      if (flag === BLOCK) {
+        const split = piece.indexOf(10);
+        if (pieces.length || split <= 0 || split > 1024 || split + 1 >= piece.length) return fail();
+        const header = new TextDecoder("utf-8", { fatal: true }).decode(piece.subarray(0, split));
+        return events.onText(header, piece.subarray(split + 1));
+      }
+      // Each MORE contributes a full piece. A stream of tiny fragments
+      // cannot allocate an unbounded number of views before the byte cap.
+      if (flag === MORE) {
+        if (piece.length !== PIECE || held + PIECE >= FRAME_MAX) return fail();
+      } else if (flag === LAST && piece.length <= PIECE && held + piece.length <= FRAME_MAX) {
+        if (!held) return events.onText(new TextDecoder().decode(piece));
+        if (!piece.length) return fail();
+      } else return fail();
       pieces.push(piece);
       held += piece.length;
-      if (held > FRAME_MAX) return fail();
       if (flag === MORE) return events.onProgress?.();
       const whole = new Uint8Array(held);
       pieces.reduce((at, piece) => (whole.set(piece, at), at + piece.length), 0);
@@ -101,9 +126,17 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
       events.onText(new TextDecoder().decode(whole));
     };
     openSocket(`${meeting.url}/${meeting.room}/connect/${meeting.node}`, {
+      signal: events.signal,
       onText: (text) => {
+        // The channel may drain a greeting in the same task as open,
+        // before the promise continuation below installs the socket.
+        if (said || text !== "ready") return fail();
+        said = true;
+        socket?.send(handshake.first);
+      },
+      onBinary: (packet) => {
         try {
-          receive(text);
+          receive(packet);
         } catch {
           // A frame that does not open: the secrets differ, or the tunnel is broken.
           fail();
@@ -111,8 +144,10 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
       },
       onClose: fail,
     }, meeting.relayKey).then((opened) => {
-      if (failed) opened.close();
-      else socket = opened;
+      if (failed) return opened.close();
+      socket = opened;
+      timer = window.setTimeout(fail, HANDSHAKE_LIMIT);
+      if (said) opened.send(handshake.first);
     }, fail);
   });
 }

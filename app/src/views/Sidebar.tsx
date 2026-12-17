@@ -610,45 +610,50 @@ function SessionRow(props: { session: Session; depth: number }): JSX.Element {
           <span class="row-elbow" title={forkTitle(props.session.forked_from ?? "")} />
         </Show>
         <ThreadMark session={props.session} />
-        <span class="row-title">
-          {props.session.title || t.side.untitled}
+        <span class="row-body">
+          <span class="row-title" title={props.session.title || t.side.untitled}>
+            {props.session.title || t.side.untitled}
+          </span>
           <small>
-            <Show when={!content.views[props.session.id]?.deliveryError}
-              fallback={<span class="problem" role="status">{t.chat.retryDelivery}</span>}>
-              <Show when={props.session.pinned && byId(hub.projects, props.session.project_id)}>
-                {(project) => <>{projectName(project())} · </>}
+            <span class="row-source">
+              <Show when={!content.views[props.session.id]?.deliveryError}
+                fallback={<span class="problem" role="status">{t.chat.retryDelivery}</span>}>
+                <Show when={props.session.pinned && byId(hub.projects, props.session.project_id)}>
+                  {(project) => <>{projectName(project())} · </>}
+                </Show>
+                <Show when={byId(hub.presets, props.session.preset_id)}>
+                  {(preset) => <>
+                    <Show when={content.wakes[preset().machine_id]?.[props.session.id]}>
+                      {(wake) => <span class="row-wake"
+                        title={wake().at ? t.wake.next(clockTime(wake().at!)) : t.wake.paused}>
+                        <Icon name="wake" />{wake().at ? clockTime(wake().at!) : t.wake.paused}
+                      </span>}
+                    </Show>
+                    {presetName(preset())}
+                  </>}
+                </Show>
               </Show>
-              <Show when={byId(hub.presets, props.session.preset_id)}>
-                {(preset) => <>
-                  <Show when={content.wakes[preset().machine_id]?.[props.session.id]}>
-                    {(wake) => <span class="row-wake" title={wake().at ? t.wake.next(clockTime(wake().at!)) : t.wake.paused}>
-                      <Icon name="wake" />{wake().at ? clockTime(wake().at!) : t.wake.paused}
-                    </span>}
-                  </Show>
-                  {presetName(preset())}
-                </>}
-              </Show>
+            </span>
+            {/* A fork whose source is gone has nothing to hang from: a mark says what it is. */}
+            <Show when={props.depth === 0 && props.session.forked_from}>
+              {(source) => (
+                <span class="row-branch" title={forkTitle(source())}>
+                  <Icon name="fork" />
+                </span>
+              )}
+            </Show>
+            <Show when={props.session.worktree}>
+              {(branch) => (
+                <span class="row-branch" title={t.side.worktree(branch())}>
+                  <Icon name="branch" />
+                </span>
+              )}
+            </Show>
+            <Show when={slot()} fallback={<span class="row-time">{relativeTime(props.session.updated_at)}</span>}>
+              {(number) => <span class="pane-number mono" aria-label={t.side.paneNumber(number())}>{number()}</span>}
             </Show>
           </small>
         </span>
-        {/* A fork whose source is gone has nothing to hang from: a mark says what it is. */}
-        <Show when={props.depth === 0 && props.session.forked_from}>
-          {(source) => (
-            <span class="row-branch" title={forkTitle(source())}>
-              <Icon name="fork" />
-            </span>
-          )}
-        </Show>
-        <Show when={props.session.worktree}>
-          {(branch) => (
-            <span class="row-branch" title={t.side.worktree(branch())}>
-              <Icon name="branch" />
-            </span>
-          )}
-        </Show>
-        <Show when={slot()} fallback={<span class="row-time">{relativeTime(props.session.updated_at)}</span>}>
-          {(number) => <span class="pane-number mono" aria-label={t.side.paneNumber(number())}>{number()}</span>}
-        </Show>
       </button>
       <button class="row-menu" type="button" aria-label={t.side.actions(props.session.title || t.side.untitled)}
         aria-haspopup="menu" aria-expanded={menu() ? "true" : "false"} onClick={() => setMenu(!menu())}>

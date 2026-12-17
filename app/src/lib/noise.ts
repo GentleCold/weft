@@ -12,17 +12,17 @@ import { utf8 } from "./bytes";
 
 const NAME = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
 
-/** One direction of a tunnel after the handshake. Messages go through in
- *  the order they were made. */
+/** One direction after the handshake. JSON pieces and complete binary
+ *  blocks share one ordered sequence of authenticated packets. */
 export interface Lock {
-  seal(plain: Uint8Array): Uint8Array;
+  seal(plain: Uint8Array): Uint8Array<ArrayBuffer>;
   /** Throws when the message is not the next one the other end sealed. */
   open(sealed: Uint8Array): Uint8Array;
 }
 
 export interface Handshake {
   /** What the caller says first. */
-  first: Uint8Array;
+  first: Uint8Array<ArrayBuffer>;
   /** Reads the answer. Throws when the other end holds another secret. */
   finish(answer: Uint8Array): { send: Lock; receive: Lock };
 }
@@ -32,9 +32,8 @@ export function tunnelKey(secret: string): Uint8Array {
   return sha256(utf8.encode(`weft relay psk\n${secret}`));
 }
 
-/** `prologue` is what both ends say the tunnel is for; an end that says
- *  otherwise does not get through. */
-export function startHandshake(psk: Uint8Array, prologue: string): Handshake {
+/** Both peers bind the handshake to the binary transport, room and node. */
+export function startHandshake(psk: Uint8Array, room: string, node: string): Handshake {
   // The names follow the Noise specification: `h` is the hash of all that
   // was said, `ck` the chaining key, `k` the key of the moment.
   let h: Uint8Array = sha256(utf8.encode(NAME));
@@ -42,7 +41,7 @@ export function startHandshake(psk: Uint8Array, prologue: string): Handshake {
   let k: Uint8Array;
   const mixHash = (data: Uint8Array) => (h = sha256(join(h, data)));
   const mixKey = (material: Uint8Array) => ([ck, k] = hkdf(ck, material));
-  mixHash(utf8.encode(prologue));
+  mixHash(utf8.encode(`weft relay 2\n${room}/${node}`));
 
   // -> psk, e
   const [chained, hashed, key] = hkdf(ck, psk);
@@ -58,6 +57,7 @@ export function startHandshake(psk: Uint8Array, prologue: string): Handshake {
   return {
     first: join(mine.publicKey, proof),
     finish(answer) {
+      if (answer.length !== 48) throw new Error("Invalid Noise handshake");
       // <- e, ee
       const theirs = answer.subarray(0, 32);
       mixHash(theirs);
@@ -95,7 +95,7 @@ function hkdf(chaining: Uint8Array, material: Uint8Array): [Uint8Array, Uint8Arr
   return [one, two, three];
 }
 
-function join(a: Uint8Array, b: Uint8Array): Uint8Array {
+function join(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(a.length + b.length);
   out.set(a);
   out.set(b, a.length);

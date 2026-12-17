@@ -10,24 +10,42 @@
 //! here takes them along.
 
 mod aside;
+mod checkpoint;
+mod cuts;
 mod drafts;
+mod forks;
 mod history;
+mod maintenance;
+mod outline;
 mod receipts;
+mod recovery;
+mod related;
+mod resident;
+mod search;
+mod text;
+mod trimming;
+mod upload_refs;
 mod usage;
+mod writer;
 
+pub use forks::Target;
 pub use history::History;
+pub(crate) use maintenance::pending_history;
+pub use resident::Resident;
+pub(crate) use text::{long_excerpt, Streams};
+pub(crate) use upload_refs::attachments;
+use writer::{write_loop, Write};
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use tokio::sync::oneshot;
-use weft_proto::{Attachment, Item, ItemBody, MessageHit, Queued, SideNote, Usage};
+use weft_proto::{Attachment, Item, ItemBody, Queued, SideNote, Usage};
 
 use crate::agent::Origin;
-use crate::search::{Needle, MESSAGE_HITS};
-use crate::uploads::{References, Uploads};
+use crate::uploads::Uploads;
 
 /// What the daemon remembers about a session besides its items.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -72,10 +90,8 @@ pub type Points = BTreeMap<u64, Option<Origin>>;
 
 pub struct Loaded {
     pub meta: Meta,
-    pub items: Vec<Item>,
-    pub points: Points,
-    pub parked: HashSet<usize>,
-    pub withdrawn: HashSet<String>,
+    pub through: u64,
+    pub items: Resident,
     pub receipts: Vec<(usize, weft_proto::SendStatus)>,
 }
 
@@ -106,55 +122,7 @@ pub struct Commit {
     pub started: Option<String>,
 }
 
-enum Write {
-    Reserve {
-        session: String,
-        end: u64,
-        done: oneshot::Sender<Result<(), String>>,
-    },
-    Review {
-        range: weft_proto::ReviewRange,
-        done: oneshot::Sender<Result<(), String>>,
-    },
-    Note {
-        session: String,
-        change: weft_proto::NoteEdit,
-        done: oneshot::Sender<Result<(), String>>,
-    },
-    Save {
-        session: String,
-        items: Vec<Item>,
-        commit: Option<Commit>,
-        done: oneshot::Sender<Result<(), String>>,
-    },
-    Commit {
-        session: String,
-        meta: Meta,
-        change: Change,
-        done: oneshot::Sender<Result<(), String>>,
-    },
-    Listed(Vec<String>),
-    Delete {
-        session: String,
-        enrollment: Arc<str>,
-        done: oneshot::Sender<Result<(), String>>,
-    },
-    Copy {
-        source: String,
-        target: String,
-        end: u64,
-        changes: Vec<Item>,
-        meta: Meta,
-        done: oneshot::Sender<Result<(), String>>,
-    },
-    Import {
-        target: String,
-        items: Vec<Item>,
-        points: Points,
-        meta: Meta,
-        done: oneshot::Sender<Result<(), String>>,
-    },
-}
+type Ack = oneshot::Sender<Result<(), String>>;
 
 #[derive(Clone)]
 pub struct Store {
@@ -164,43 +132,101 @@ pub struct Store {
     pub agenda: tokio::sync::broadcast::Sender<Option<String>>,
     writes: mpsc::Sender<Write>,
     usage: Arc<tokio::sync::Semaphore>,
+    text_pages: Arc<tokio::sync::Mutex<VecDeque<text::Window>>>,
+    // Only for single ID seeks. Never hold a snapshot between events.
+    positions: Arc<tokio::sync::Mutex<Connection>>,
+    panels: outline::Panels,
     /// Where the database is, for a reader that takes its time.
     path: Arc<PathBuf>,
 }
+
+// Carry the connection's query permit through Node into blocking reads.
+// Aborting the request drops its future but cannot stop a running closure.
+tokio::task_local! {
+    pub(crate) static QUERY_PERMIT: Arc<tokio::sync::OwnedSemaphorePermit>;
+}
+
+pub(crate) struct Read(Arc<oneshot::Sender<()>>);
+
+impl Read {
+    pub(crate) fn check(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.0.is_closed(), "read cancelled");
+        Ok(())
+    }
+
+    fn interrupt_on_cancel(&self, conn: &mut Connection) -> anyhow::Result<()> {
+        let request = self.0.clone();
+        conn.progress_handler(1000, Some(move || request.is_closed()))?;
+        Ok(())
+    }
+}
+
+pub(crate) async fn blocking_read<T: Send + 'static>(
+    job: impl FnOnce(&Read) -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let permit = QUERY_PERMIT.try_with(Arc::clone).ok();
+    let (request, _receiver) = oneshot::channel();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let request = Read(Arc::new(request));
+        request.check()?;
+        job(&request)
+    })
+    .await?
+}
+
+// Without the partial index SQLite can walk every item in ordinal order
+// to check upload_ids before the first prompt of a resumed run.
+const MOVED_FILES: &str = "SELECT upload_ids, json_extract(body, '$.attachments')
+    FROM items INDEXED BY moved_files WHERE session=?1 AND upload_ids IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM pending_history WHERE target=?1) ORDER BY ord";
 
 impl Store {
     /// Opens the database at `path`. Files in `uploads` that have waited
     /// too long for a message are removed on the way.
     pub fn open(path: &Path, uploads: Uploads, room: &str) -> anyhow::Result<Self> {
         let mut conn = weft_common::open_database(path)?;
+        // Startup recovery has no foreground clients. Let SQLite's default
+        // auto-checkpoint keep even a multi-gigabyte rollback bounded.
         schema(&conn)?;
+        outline::install(&mut conn)?;
+        forks::recover(&mut conn)?;
+        trimming::recover(&mut conn)?;
+        let pacer = checkpoint::start(&mut conn, path)?;
         crate::agenda::bind(&mut conn, room)?;
-        heads(&mut conn)?;
+        let panels = outline::resume(&conn, path)?;
         let usage = usage::start(&mut conn, path)?;
+        forks::exclude_inherited_usage(&conn)?;
         // An import publishes in a short transaction on another connection.
         // Give it time to commit, but report a stuck writer to the session.
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
-        match attachments(&conn, None) {
-            Ok(paths) => uploads.sweep(References::new(paths)),
-            Err(error) => tracing::warn!("skipping upload cleanup: {error}"),
+        if let Err(error) = upload_refs::sweep(&conn, &uploads) {
+            tracing::warn!("skipping upload cleanup: {error}");
         }
         let (writes, queue) = mpsc::channel();
+        let database = path.to_owned();
         std::thread::Builder::new()
             .name("weftd-store".to_string())
-            .spawn(move || write_loop(conn, queue, uploads))?;
+            .spawn(move || write_loop(conn, queue, uploads, &database, pacer))?;
         Ok(Self {
             enrollment: room.into(),
             notes: tokio::sync::watch::channel(()).0,
             agenda: tokio::sync::broadcast::channel(128).0,
             writes,
             usage,
+            text_pages: Arc::default(),
+            positions: Arc::new(tokio::sync::Mutex::new(Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?)),
+            panels,
             path: Arc::new(path.to_path_buf()),
         })
     }
 
     fn write(
         &self,
-        make: impl FnOnce(oneshot::Sender<Result<(), String>>) -> Write,
+        make: impl FnOnce(Ack) -> Write,
     ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let (done, result) = oneshot::channel();
         let _ = self.writes.send(make(done));
@@ -284,7 +310,9 @@ impl Store {
     /// Record that acknowledgement in order, even if cleanup skips a snapshot.
     pub fn listed(&self, sessions: Vec<String>) {
         if !sessions.is_empty() {
-            let _ = self.writes.send(Write::Listed(sessions));
+            let _ = self
+                .writes
+                .send(Write::Listed(self.enrollment.clone(), sessions));
         }
     }
 
@@ -297,8 +325,30 @@ impl Store {
         self.write(move |done| Write::Delete {
             session,
             enrollment,
+            rejected: None,
             done,
         })
+    }
+
+    /// A late refusal cannot purge a listed, restored or reused thread.
+    pub fn reject_copy(&self, session: String, request_id: String) {
+        let _ = self.writes.send(Write::Delete {
+            session,
+            enrollment: self.enrollment.clone(),
+            rejected: Some(request_id),
+            done: oneshot::channel().0,
+        });
+    }
+
+    pub async fn unlisted(&self) -> anyhow::Result<Vec<(String, String)>> {
+        let enrollment = self.enrollment.clone();
+        self.read(move |db| {
+            let mut query =
+                db.prepare("SELECT target,request FROM unlisted_copies WHERE enrollment=?1")?;
+            let rows = query.query_map([&*enrollment], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
     }
 
     /// Stores a new session `target` with the items `source` has on disk
@@ -307,39 +357,40 @@ impl Store {
     pub fn copy(
         &self,
         source: &str,
-        target: String,
+        target: Target,
         end: u64,
         changes: Vec<Item>,
         meta: Meta,
         done: oneshot::Sender<Result<(), String>>,
     ) {
-        let _ = self.writes.send(Write::Copy {
-            source: source.to_string(),
+        let _ = self.writes.send(Write::Copy(forks::Request {
+            source: forks::Source::Thread(source.to_owned()),
             target,
             end,
             changes,
             meta,
             done,
-        });
+        }));
     }
 
     /// Stores a new session `target` made of `items`, with `points` for
     /// its messages and `meta`. `done` hears how it went once it is on disk.
     pub fn import(
         &self,
-        target: String,
+        target: Target,
         items: Vec<Item>,
         points: Points,
         meta: Meta,
         done: oneshot::Sender<Result<(), String>>,
     ) {
-        let _ = self.writes.send(Write::Import {
+        let _ = self.writes.send(Write::Copy(forks::Request {
+            source: forks::Source::Native(points),
             target,
-            items,
-            points,
+            end: 0,
+            changes: items,
             meta,
             done,
-        });
+        }));
     }
 
     /// One indexed lookup per CLI launch. Keep native histories byte-exact,
@@ -351,10 +402,7 @@ impl Store {
     ) -> anyhow::Result<crate::uploads::Locations> {
         let id = id.to_owned();
         self.read(move |db| {
-            let mut stmt = db.prepare(
-                "SELECT upload_ids, json_extract(body, '$.attachments')
-                 FROM items WHERE session=?1 AND upload_ids IS NOT NULL ORDER BY ord",
-            )?;
+            let mut stmt = db.prepare(MOVED_FILES)?;
             let mut paths = BTreeMap::new();
             let mut rows = stmt.query([id])?;
             while let Some(row) = rows.next()? {
@@ -436,48 +484,56 @@ impl Store {
         &self,
         job: impl FnOnce(Connection) -> anyhow::Result<T> + Send + 'static,
     ) -> anyhow::Result<T> {
+        self.read_with_cancel(move |conn, _| job(conn)).await
+    }
+
+    async fn read_with_cancel<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(Connection, &Read) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || {
+        blocking_read(move |request| {
             let conn = Connection::open_with_flags(&*path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             conn.execute_batch("BEGIN")?;
-            job(conn)
+            job(conn, request)
         })
-        .await?
+        .await
     }
 
     /// A killed daemon can leave active turns even in archived threads.
     /// Only open rows need their payload read before making a snapshot.
     pub async fn unfinished(&self, ids: Vec<String>) -> anyhow::Result<Vec<String>> {
         self.read(move |db| {
-            let mut stmt = db.prepare(
-                "SELECT DISTINCT h.session FROM item_outline h CROSS JOIN items i USING(session,ord)
-                 WHERE h.session IN (SELECT value FROM json_each(?1)) AND h.kind IS NULL
+            let mut stmt = db.prepare(&format!(
+                "SELECT DISTINCT h.session FROM item_outline h INDEXED BY recovery_items CROSS JOIN items i USING(session,ord)
+                 WHERE h.session IN (SELECT value FROM json_each(?1)) AND {}
+                 AND h.session NOT IN (SELECT target FROM pending_history)
                  AND json_extract(i.body,'$.kind')='user' AND json_extract(i.body,'$.active')",
-            )?;
+                outline::RECOVER
+            ))?;
             let rows = stmt.query_map([serde_json::to_string(&ids)?], |row| row.get(0))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
     }
 
-    /// Drop inactive payloads row by row, without ever materializing the
-    /// complete transcript. Archive exports use the unabridged reader below.
+    /// Restore a bounded tail plus the rows needed to resume work.
     pub async fn load(&self, session: &str) -> anyhow::Result<Loaded> {
+        // Subscription tasks are independent of the file/request windows.
+        // Charge even a cancelled cold load until its blocking work returns.
+        static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+        let permit = READERS.acquire().await?;
         let session = session.to_string();
-        self.read(move |conn| {
-            let mut parked = HashSet::new();
-            let (meta, items, points) = read_session(&conn, &session, Some(&mut parked))?;
-            let withdrawn = conn
-                .prepare("SELECT id FROM withdrawn WHERE session=?1")?
-                .query_map([&session], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
+        self.read_with_cancel(move |mut conn, request| {
+            let _permit = permit;
+            request.interrupt_on_cancel(&mut conn)?;
+            let meta = read_meta(&conn, &session)?;
+            let (items, through) = resident::load(&conn, &session, &meta)?;
             Ok(Loaded {
                 receipts: receipts::reconcile(&conn, &session, &items)?,
+                through,
                 meta,
                 items,
-                points,
-                parked,
-                withdrawn,
             })
         })
         .await
@@ -493,7 +549,8 @@ impl Store {
         let session = session.to_string();
         self.read(move |conn| {
             Ok(conn.query_row(
-                "SELECT body FROM items WHERE session=?1 AND ord=?2 AND id=?3 AND seq=?4",
+                "SELECT body FROM items WHERE session=?1 AND ord=?2 AND id=?3 AND seq=?4
+                 AND NOT EXISTS (SELECT 1 FROM pending_history WHERE target=?1)",
                 params![session, ord as i64, id, seq as i64],
                 |row| json_field(row, 0),
             )?)
@@ -506,6 +563,7 @@ impl Store {
         self.read(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT body FROM items WHERE session=?1 AND parent IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM pending_history WHERE target=?1)
                  AND (body LIKE '{\"kind\":\"user\"%' OR body LIKE '{\"kind\":\"agent\"%'
                    OR body LIKE '{\"kind\":\"notice\"%') ORDER BY ord DESC LIMIT 64",
             )?;
@@ -524,54 +582,6 @@ impl Store {
                 return Ok(crate::agent::excerpt(text));
             }
             Ok(String::new())
-        })
-        .await
-    }
-
-    /// The newest messages of the user and of the agents that hold
-    /// `needle`, and whether there are more than are returned. SQLite
-    /// passes over every message on disk: on a connection of its own, so
-    /// sessions are written and opened meanwhile.
-    pub async fn search(&self, needle: Needle) -> anyhow::Result<(Vec<MessageHit>, bool)> {
-        self.read(move |conn| {
-            // Newest first, so the reading stops once there are enough.
-            let mut stmt = conn.prepare(
-                "SELECT session, id, body, at FROM items
-                 WHERE parent IS NULL
-                   AND (body LIKE '{\"kind\":\"user\"%' OR body LIKE '{\"kind\":\"agent\"%')
-                   AND body LIKE ?1 ESCAPE '!'
-                 ORDER BY at DESC",
-            )?;
-            let mut rows = stmt.query([needle.like()])?;
-            let mut hits = Vec::new();
-            while let Some(row) = rows.next()? {
-                let body: String = row.get(2)?;
-                let (user, source, text) = match serde_json::from_str(&body) {
-                    Ok(ItemBody::User { text, route, .. }) => {
-                        let author = route
-                            .as_ref()
-                            .is_none_or(|r| r.source.is_none() && r.wake_at.is_none());
-                        (author, route.and_then(|r| r.source), text)
-                    }
-                    Ok(ItemBody::Agent { text, .. }) => (false, None, text),
-                    _ => continue,
-                };
-                let Some(excerpt) = needle.excerpt(&text) else {
-                    continue;
-                };
-                if hits.len() == MESSAGE_HITS {
-                    return Ok((hits, true));
-                }
-                hits.push(MessageHit {
-                    session_id: row.get(0)?,
-                    item_id: row.get(1)?,
-                    user,
-                    source,
-                    at: row.get::<_, i64>(3)? as u64,
-                    excerpt,
-                });
-            }
-            Ok((hits, false))
         })
         .await
     }
@@ -633,6 +643,17 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
                  PRIMARY KEY (session, ord)
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS item_versions ON items (session, seq);
+             CREATE TABLE IF NOT EXISTS pending_history (
+                 target TEXT PRIMARY KEY, token TEXT NOT NULL, source TEXT, boundary INTEGER,
+                 operation TEXT NOT NULL DEFAULT 'fork' CHECK(operation IN ('fork','import','rewind','purge'))
+             ) WITHOUT ROWID;
+             CREATE TRIGGER IF NOT EXISTS reserve_fork_target BEFORE INSERT ON sessions
+             WHEN EXISTS(SELECT 1 FROM pending_history WHERE target=new.id) BEGIN
+                 SELECT raise(ABORT,'thread history update in progress');
+             END;
+             CREATE TABLE IF NOT EXISTS unlisted_copies (
+                 target TEXT PRIMARY KEY, request TEXT NOT NULL, enrollment TEXT NOT NULL
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS awaiting_index (
                  id TEXT PRIMARY KEY
              ) WITHOUT ROWID;
@@ -679,6 +700,7 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
     add_column(conn, "sessions", "usage_cached INTEGER NOT NULL DEFAULT 0")?;
     add_column(conn, "items", "at INTEGER NOT NULL DEFAULT 0")?;
     add_column(conn, "items", "parent TEXT")?;
+    forks::preserve_changes(conn)?;
     Ok(())
 }
 
@@ -715,397 +737,15 @@ fn review_of(
         .optional()?)
 }
 
-/// Applies queued writes, everything that is waiting in one transaction.
-fn write_loop(mut conn: Connection, queue: mpsc::Receiver<Write>, uploads: Uploads) {
-    let mut streaming = false;
-    while let Ok(first) = queue.recv() {
-        let mut batch = vec![first];
-        batch.extend(queue.try_iter().take(4096));
-        // A single committed action makes the entire transaction durable.
-        let transient = batch
-            .iter()
-            .all(|write| matches!(write, Write::Save { commit: None, .. }));
-        // Who hears how the batch went.
-        let mut waiting = Vec::new();
-        // Attached files of deleted sessions that no other session names.
-        let mut orphans = HashSet::new();
-        let result = (|| -> anyhow::Result<()> {
-            if transient != streaming {
-                conn.pragma_update(
-                    None,
-                    "synchronous",
-                    if transient { "NORMAL" } else { "FULL" },
-                )?;
-                streaming = transient;
-            }
-            let mut tx =
-                conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            for write in batch {
-                match write {
-                    Write::Review { range, done } => {
-                        let directory = &range.directory;
-                        let latest = review_of(&tx, directory, &range.branch)?;
-                        if latest != range.previous {
-                            if latest
-                                .is_some_and(|p| p.target == range.target && p.head == range.head)
-                            {
-                                waiting.push(done);
-                            } else {
-                                let _ = done.send(Err("review_changed".into()));
-                            }
-                            continue;
-                        }
-                        tx.execute(
-                            "INSERT OR REPLACE INTO review_points(directory,branch,target,head,at) VALUES(?1,?2,?3,?4,?5)",
-                            params![directory, range.branch, range.target, range.head, weft_proto::now_ms() as i64],
-                        )?;
-                        waiting.push(done);
-                    }
-                    Write::Note {
-                        session,
-                        change,
-                        done,
-                    } => {
-                        // A stale note version must not roll back a live turn.
-                        let save = tx.savepoint()?;
-                        if let Err(error) =
-                            crate::notebook::edit(&save, &session, &change, weft_proto::now_ms())
-                        {
-                            let _ = done.send(Err(error.to_string()));
-                            continue;
-                        }
-                        save.commit()?;
-                        waiting.push(done);
-                    }
-                    Write::Reserve { session, end, done } => {
-                        waiting.push(done);
-                        tx.prepare_cached(
-                            "INSERT INTO sessions(id,seq) VALUES(?1,?2)
-                             ON CONFLICT(id) DO UPDATE SET seq=max(sessions.seq,excluded.seq)",
-                        )?
-                        .execute(params![session, end as i64])?;
-                    }
-                    Write::Save {
-                        session,
-                        items,
-                        commit,
-                        done,
-                    } => {
-                        waiting.push(done);
-                        for item in &items {
-                            put_item(&tx, &session, item)?;
-                        }
-                        let Some(Commit {
-                            meta,
-                            consumed,
-                            started,
-                        }) = commit
-                        else {
-                            continue;
-                        };
-                        if let Some(meta) = meta {
-                            put_meta(&tx, &session, &meta)?;
-                        }
-                        if let Some(id) = consumed {
-                            drafts::consume(&tx, &session, &id)?;
-                        }
-                        if let Some(id) = started {
-                            tx.execute(
-                                "INSERT OR IGNORE INTO started (cli_session) VALUES (?1)",
-                                [id],
-                            )?;
-                        }
-                    }
-                    Write::Commit {
-                        session,
-                        meta,
-                        change,
-                        done,
-                    } => {
-                        // A draft or paste can reuse the last copy of another
-                        // session's file. Reject stale references independently
-                        // of unrelated writers sharing this transaction.
-                        let files: &[Attachment] = match &change {
-                            Change::Draft => &meta.draft_files,
-                            Change::Enqueue => {
-                                meta.queue.last().map_or(&[][..], |q| &q.attachments)
-                            }
-                            Change::Start { item, .. } => match &item.body {
-                                ItemBody::User { attachments, .. } => attachments,
-                                _ => &[],
-                            },
-                            Change::Meta
-                            | Change::Side(_)
-                            | Change::Schedule(_)
-                            | Change::Withdraw(_)
-                            | Change::Cut { .. } => &[],
-                        };
-                        if let Err(reason) = uploads.check(files) {
-                            let _ = done.send(Err(reason));
-                            continue;
-                        }
-                        // A missed acknowledgment must never recreate a plan
-                        // that another device has edited, cancelled or run.
-                        if let Change::Schedule(key) = &change {
-                            if tx.execute(
-                                "INSERT OR IGNORE INTO wake_receipts VALUES (?1,?2)",
-                                params![session, key],
-                            )? == 0
-                            {
-                                let _ =
-                                    done.send(Err("This wake changed. Refresh the list.".into()));
-                                continue;
-                            }
-                        }
-                        waiting.push(done);
-                        if matches!(change, Change::Draft) {
-                            tx.prepare_cached("INSERT OR IGNORE INTO sessions(id) VALUES (?1)")?
-                                .execute([&session])?;
-                            drafts::save(&tx, &session, &meta)?;
-                            continue;
-                        }
-                        put_meta(&tx, &session, &meta)?;
-                        match change {
-                            Change::Meta
-                            | Change::Draft
-                            | Change::Enqueue
-                            | Change::Schedule(_) => (),
-                            Change::Side(previous) => {
-                                if let Some(note) = previous {
-                                    save_aside(&tx, &session, &note)?;
-                                } else {
-                                    tx.execute("DELETE FROM asides WHERE session=?1", [&session])?;
-                                }
-                            }
-                            Change::Withdraw(id) => {
-                                tx.execute(
-                                    "INSERT OR IGNORE INTO withdrawn VALUES (?1, ?2)",
-                                    params![session, id],
-                                )?;
-                            }
-                            Change::Start {
-                                item,
-                                point,
-                                answered,
-                            } => {
-                                if let Some(question) = answered {
-                                    put_item(&tx, &session, &question)?;
-                                }
-                                put_item(&tx, &session, &item)?;
-                                if let Some(point) = point {
-                                    put_point(&tx, &session, item.ord, &point)?;
-                                }
-                            }
-                            Change::Cut { len, reopened } => {
-                                for item in reopened {
-                                    put_item(&tx, &session, &item)?;
-                                }
-                                // Removing visible history cannot make an accepted
-                                // peer delivery eligible for a second execution.
-                                tx.execute(
-                                    "INSERT OR IGNORE INTO withdrawn (session, id)
-                                     SELECT session, id FROM items WHERE session=?1
-                                     AND ord>=?2 AND id GLOB 'peer-*'",
-                                    params![session, len as i64],
-                                )?;
-                                tx.execute(
-                                    "DELETE FROM items WHERE session = ?1 AND ord >= ?2",
-                                    params![session, len as i64],
-                                )?;
-                            }
-                        }
-                    }
-                    Write::Listed(ids) => {
-                        tx.execute(
-                            "DELETE FROM awaiting_index WHERE id IN (SELECT value FROM json_each(?1))",
-                            [serde_json::to_string(&ids)?],
-                        )?;
-                    }
-                    Write::Delete {
-                        session,
-                        enrollment,
-                        done,
-                    } => {
-                        // A stale purge must not race a machine restore that just
-                        // installed these same ids on an otherwise empty machine.
-                        if tx
-                            .prepare_cached("SELECT 1 FROM awaiting_index WHERE id=?1")?
-                            .exists([&session])?
-                        {
-                            let _ = done.send(Err("waiting for the restored index".into()));
-                            continue;
-                        }
-                        if tx
-                            .prepare_cached(
-                                "SELECT 1 FROM sessions WHERE id=?1 AND creation IS NOT NULL
-                              AND json_extract(creation,'$.enrollment') IS NOT ?2",
-                            )?
-                            .exists(params![session, &*enrollment])?
-                        {
-                            let _ = done.send(Err(
-                                "pending thread belongs to a different enrollment".into(),
-                            ));
-                            continue;
-                        }
-                        // The source can be closed, recycled, or stop before it
-                        // hears about rejection. Keep its receipt with the purge.
-                        tx.execute(
-                            "INSERT OR IGNORE INTO rejected_threads
-                            SELECT source,id FROM (
-                              SELECT id,json_extract(creation,'$.registration.source') AS source
-                              FROM sessions WHERE id=?1 AND creation IS NOT NULL
-                            ) WHERE source IN (SELECT id FROM sessions)",
-                            [&session],
-                        )?;
-                        tx.execute("DELETE FROM rejected_threads WHERE source=?1", [&session])?;
-                        waiting.push(done);
-                        crate::notebook::remove(&tx, &session)?;
-                        tx.execute("DELETE FROM asides WHERE session=?1", [&session])?;
-                        orphans.extend(attachments(&tx, Some(&session))?);
-                        tx.execute("DELETE FROM items WHERE session = ?1", [&session])?;
-                        tx.execute("DELETE FROM withdrawn WHERE session = ?1", [&session])?;
-                        tx.execute("DELETE FROM wake_receipts WHERE session = ?1", [&session])?;
-                        tx.execute("DELETE FROM sessions WHERE id = ?1", [&session])?;
-                    }
-                    Write::Copy {
-                        source,
-                        target,
-                        end,
-                        changes,
-                        meta,
-                        done,
-                    } => {
-                        if tx
-                            .prepare_cached("SELECT 1 FROM sessions WHERE id=?1")?
-                            .exists([&target])?
-                        {
-                            let _ = done.send(Err("This thread already exists.".into()));
-                            continue;
-                        }
-                        waiting.push(done);
-                        tx.execute(
-                            "INSERT INTO items (session, ord, seq, id, body, point, at, parent, upload_ids)
-                             SELECT ?1, ord, seq, id,
-                                    CASE WHEN body LIKE '{\"kind\":\"user\"%' AND instr(body,',\"references\":[')>0
-                                      THEN json_remove(body,'$.references')
-                                    WHEN body LIKE '{\"kind\":\"tool\"%' AND instr(body,',\"detail\":')>0
-                                      THEN json_remove(body,'$.detail','$.output','$.agent_path','$.title','$.deferred_bytes')
-                                    ELSE body END,
-                                    point, at, parent, upload_ids
-                             FROM items WHERE session = ?2 AND ord < ?3",
-                            rusqlite::params![&target, &source, end as i64],
-                        )?;
-                        for item in changes {
-                            put_item(&tx, &target, &item)?;
-                        }
-                        put_meta(&tx, &target, &meta)?;
-                    }
-                    Write::Import {
-                        target,
-                        items,
-                        points,
-                        meta,
-                        done,
-                    } => {
-                        if let Some(id) = &meta.cli_session {
-                            // Only a newly forked, verified ACP database is
-                            // ever claimed. The terminal original stays free.
-                            let inserted = tx.execute(
-                                "INSERT OR IGNORE INTO started (cli_session)
-                                 SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE cli_session=?1)",
-                                [id],
-                            )?;
-                            if inserted == 0 {
-                                let _ = done.send(Err(
-                                    "The CLI did not create an independent copy.".into(),
-                                ));
-                                continue;
-                            }
-                        }
-                        waiting.push(done);
-                        for item in &items {
-                            put_item(&tx, &target, item)?;
-                        }
-                        for (ord, point) in &points {
-                            put_point(&tx, &target, *ord, point)?;
-                        }
-                        put_meta(&tx, &target, &meta)?;
-                    }
-                }
-            }
-            if !orphans.is_empty() {
-                // A later writer in the batch may have kept the file.
-                let held = References::new(attachments(&tx, None)?);
-                orphans.retain(|path| !held.contains(Path::new(path)));
-            }
-            tx.commit()?;
-            Ok(())
-        })();
-        match &result {
-            Ok(()) => uploads.remove(&orphans),
-            Err(err) => tracing::error!("database write failed: {err:#}"),
-        }
-        for done in waiting {
-            let outcome = result.as_ref().map(|_| ());
-            let _ = done.send(outcome.map_err(|err| format!("{err:#}")));
-        }
-    }
-}
-
-/// The paths of the files attached to the messages and the queued prompts
-/// of `session`, or of every session.
-pub(crate) fn attachments(
-    conn: &Connection,
-    session: Option<&str>,
-) -> anyhow::Result<HashSet<String>> {
-    // Rows without an attachment are told apart before they are parsed.
-    const HOLDS: &str = r#"LIKE '%"attachments":[{%'"#;
-    let rows = |sql: String| -> anyhow::Result<Vec<String>> {
-        let mut stmt = conn.prepare(&sql)?;
-        let text = |row: &rusqlite::Row| row.get::<_, String>(0);
-        let rows: Result<Vec<String>, _> = match session {
-            Some(session) => stmt.query_map([session], text)?.collect(),
-            None => stmt.query_map([], text)?.collect(),
-        };
-        Ok(rows?)
-    };
-    let of = |column: &str| match session {
-        Some(_) => format!("{column} = ?1 AND"),
-        None => String::new(),
-    };
-    let mut paths = HashSet::new();
-    let items = format!(
-        "SELECT i.body FROM item_outline h CROSS JOIN items i USING(session,ord)
-         WHERE {} h.kind IS NULL AND i.body {HOLDS}",
-        of("h.session")
-    );
-    for body in rows(items)? {
-        if let ItemBody::User { attachments, .. } = serde_json::from_str(&body)? {
-            paths.extend(attachments.into_iter().map(|attachment| attachment.path));
-        }
-    }
-    for draft in rows(format!(
-        "SELECT draft_files FROM drafts WHERE {} draft_files != '[]'",
-        of("id")
-    ))? {
-        let files: Vec<Attachment> = serde_json::from_str(&draft)?;
-        paths.extend(files.into_iter().map(|file| file.path));
-    }
-    let queues = format!(
-        "SELECT queue FROM sessions WHERE {} queue {HOLDS}",
-        of("id")
-    );
-    for queue in rows(queues)? {
-        let queue: Vec<Queued> = serde_json::from_str(&queue)?;
-        let held = queue.into_iter().flat_map(|queued| queued.attachments);
-        paths.extend(held.map(|attachment| attachment.path));
-    }
-    Ok(paths)
-}
-
 /// The statements below run for every item an agent makes, so SQLite
 /// compiles each of them once and keeps it.
 pub(crate) fn put_item(tx: &Transaction, session: &str, item: &Item) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        item.source_bytes.is_none(),
+        "cannot store a message excerpt"
+    );
+    let body = serde_json::to_string(&item.body)?;
+    outline::prepare_prose(tx, session, item, body.len())?;
     let written = tx.prepare_cached(
         "INSERT INTO items (session, ord, seq, id, body, at, parent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (session, ord) DO UPDATE SET seq = excluded.seq, body = excluded.body
@@ -1116,7 +756,7 @@ pub(crate) fn put_item(tx: &Transaction, session: &str, item: &Item) -> anyhow::
         item.ord as i64,
         item.seq as i64,
         item.id,
-        serde_json::to_string(&item.body)?,
+        body,
         item.at as i64,
         item.parent
     ])?;
@@ -1204,68 +844,6 @@ pub(crate) fn json_field<T: serde::de::DeserializeOwned>(
     })
 }
 
-// A narrow projection lets a cold open skip payload pages. An expression
-// index on a WITHOUT ROWID table still looks up every primary record in
-// SQLite. Maintain this outline in the same transaction, including copies,
-// imports and cuts. Pending operations and replies need the original body.
-const HEAD: &str = "CASE WHEN json_valid(body) THEN CASE json_extract(body,'$.kind')
-    WHEN 'agent' THEN CASE WHEN json_extract(body,'$.done') THEN 'agent' END
-    WHEN 'thought' THEN CASE WHEN json_extract(body,'$.done') THEN 'thought' END
-    WHEN 'tool' THEN CASE WHEN json_extract(body,'$.status') IN ('done','failed','inactive') THEN 'tool' END
-    WHEN 'user' THEN CASE WHEN NOT coalesce(json_extract(body,'$.active'),0)
-        AND json_extract(body,'$.reply_to') IS NULL AND json_extract(body,'$.route') IS NULL
-        AND coalesce(json_array_length(body,'$.attachments'),0)=0
-        AND coalesce(json_array_length(body,'$.references'),0)=0
-        THEN 'user' END
-    END END";
-
-// NULL skips a row. An empty string points at a bounded original. Only
-// unusually large replies need a stored excerpt, never a shortened prompt.
-const PREVIEW: &str = "CASE WHEN parent IS NULL AND json_valid(body) THEN CASE
-    WHEN json_extract(body,'$.kind') IN ('agent','notice') THEN
-        CASE WHEN octet_length(body) <= 65536 THEN ''
-             ELSE json_set(body, '$.text', substr(json_extract(body,'$.text'),1,1400) || '…') END
-    WHEN octet_length(body) <= 7168 AND json_extract(body,'$.kind') IN ('user','dispatch') THEN ''
-    END END";
-
-fn heads(conn: &mut Connection) -> anyhow::Result<()> {
-    if conn.table_exists(None, "item_outline")? {
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    tx.execute_batch(&format!(
-        "CREATE TABLE item_outline (
-            session TEXT NOT NULL, ord INTEGER NOT NULL, id TEXT NOT NULL,
-            seq INTEGER NOT NULL, at INTEGER NOT NULL, parent TEXT, point TEXT,
-            kind TEXT, preview TEXT, PRIMARY KEY(session,ord)
-         ) WITHOUT ROWID;
-         INSERT INTO item_outline SELECT session,ord,id,seq,at,parent,point,{HEAD},{PREVIEW} FROM items;
-         CREATE INDEX recent_messages ON item_outline(session,ord) WHERE preview IS NOT NULL;
-         CREATE TRIGGER outline_delete AFTER DELETE ON items BEGIN
-            DELETE FROM item_outline WHERE session=old.session AND ord=old.ord;
-         END;
-         CREATE TRIGGER outline_point AFTER UPDATE OF point ON items BEGIN
-            UPDATE item_outline SET point=new.point WHERE session=new.session AND ord=new.ord;
-         END;"
-    ))?;
-    let kind = HEAD.replace("body", "new.body");
-    let preview = PREVIEW
-        .replace("body", "new.body")
-        .replace("parent", "new.parent");
-    for (op, event) in [("insert", "INSERT"), ("update", "UPDATE OF seq,body")] {
-        tx.execute_batch(&format!(
-            "CREATE TRIGGER outline_{op} AFTER {event} ON items BEGIN
-                 INSERT INTO item_outline VALUES
-                    (new.session,new.ord,new.id,new.seq,new.at,new.parent,new.point,{kind},{preview})
-                 ON CONFLICT(session,ord) DO UPDATE SET seq=new.seq, point=new.point,
-                    kind=excluded.kind, preview=excluded.preview;
-             END;"
-        ))?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 // These stand-ins are private to Session. History streams use the
 // original rows. Any later mutation first restores the exact version.
 fn head(kind: &str) -> ItemBody {
@@ -1294,18 +872,42 @@ fn head(kind: &str) -> ItemBody {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load_session(
     conn: &Connection,
     session: &str,
 ) -> anyhow::Result<(Meta, Vec<Item>, Points)> {
-    read_session(conn, session, None)
+    let meta = read_meta(conn, session)?;
+    let mut items = Vec::new();
+    let mut points = Points::new();
+    let mut stmt = conn.prepare(
+        "SELECT id,ord,seq,body,point,at,parent FROM items WHERE session=?1 ORDER BY ord",
+    )?;
+    let mut rows = stmt.query([session])?;
+    while let Some(r) = rows.next()? {
+        let ord = r.get::<_, i64>(1)? as u64;
+        anyhow::ensure!(ord == items.len() as u64, "gap in session history");
+        if let Some(point) = r.get::<_, Option<String>>(4)? {
+            points.insert(ord, serde_json::from_str(&point)?);
+        }
+        items.push(Item {
+            source_bytes: None,
+            id: r.get(0)?,
+            ord,
+            seq: r.get::<_, i64>(2)? as u64,
+            body: json_field(r, 3)?,
+            at: r.get::<_, i64>(5)? as u64,
+            parent: r.get(6)?,
+        });
+    }
+    Ok((meta, items, points))
 }
 
-fn read_session(
-    conn: &Connection,
-    session: &str,
-    mut parked: Option<&mut HashSet<usize>>,
-) -> anyhow::Result<(Meta, Vec<Item>, Points)> {
+pub(crate) fn read_meta(conn: &Connection, session: &str) -> anyhow::Result<Meta> {
+    anyhow::ensure!(
+        !pending_history(conn, session)?,
+        "Thread history is being updated."
+    );
     let meta = conn
         .query_row(
             "SELECT cli_session,title,seq,usage_in,usage_out,queue,coalesce(draft,''),side,mark,origin,
@@ -1345,57 +947,86 @@ fn read_session(
             rusqlite::Error::QueryReturnedNoRows => Ok(Meta::default()),
             other => Err(other),
         })?;
-    let sql = if parked.is_some() {
-        "SELECT id,ord,seq,kind,point,at,parent FROM item_outline WHERE session=?1 ORDER BY ord"
-    } else {
-        "SELECT id,ord,seq,body,point,at,parent FROM items WHERE session=?1 ORDER BY ord"
+    Ok(meta)
+}
+
+#[cfg(test)]
+fn test_session(
+    store: &Store,
+    dir: &tempfile::TempDir,
+) -> (
+    crate::session::Task,
+    tokio::sync::watch::Sender<Arc<crate::session::Config>>,
+) {
+    use crate::session::{self, Config, Shared};
+    use tokio::sync::{mpsc, watch};
+
+    let spec = serde_json::from_value(serde_json::json!({
+        "id":"s", "preset_id":"p", "run_id":"r", "project_id":"project",
+        "root":".", "cwd":".", "archived":false, "archive_revision":1
+    }))
+    .unwrap();
+    let (hub, config) = watch::channel(Arc::new(Config {
+        archive_serial: 1,
+        sessions: [("s".into(), spec)].into(),
+        ..Default::default()
+    }));
+    let shared = Shared {
+        node: Default::default(),
+        store: store.clone(),
+        uploads: Uploads::new(dir.path().join("uploads")),
+        config,
+        status: mpsc::unbounded_channel().0,
     };
-    let mut full = conn.prepare("SELECT body FROM items WHERE session=?1 AND ord=?2")?;
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map([&session], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)? as u64,
-            row.get::<_, i64>(2)? as u64,
-            row.get::<_, Option<String>>(3)?,
-            row.get::<_, Option<String>>(4)?,
-            row.get::<_, i64>(5)? as u64,
-            row.get::<_, Option<String>>(6)?,
-        ))
-    })?;
-    let (mut items, mut points) = (Vec::new(), Points::new());
-    for row in rows {
-        let (id, ord, seq, body, point, at, parent) = row?;
-        anyhow::ensure!(
-            ord == items.len() as u64,
-            "gap in session history at {}",
-            items.len()
-        );
-        if let Some(point) = point {
-            points.insert(ord, serde_json::from_str(&point)?);
-        }
-        let body = match (parked.as_deref_mut(), body) {
-            (Some(parked), Some(kind)) => {
-                parked.insert(items.len());
-                head(&kind)
-            }
-            (_, Some(body)) => serde_json::from_str(&body)?,
-            (_, None) => full.query_row(params![session, ord as i64], |row| json_field(row, 0))?,
-        };
-        let mut item = Item {
-            id,
-            ord,
-            seq,
-            at,
-            parent,
-            body,
-        };
-        if let Some(parked) = parked.as_deref_mut() {
-            if crate::session::park(&mut item) {
-                parked.insert(items.len());
-            }
-        }
-        items.push(item);
+    let task = session::spawn("s".into(), shared, Arc::default());
+    (task, hub)
+}
+
+#[test]
+fn moved_files_skips_ordinary_history() -> anyhow::Result<()> {
+    let db = Connection::open_in_memory()?;
+    schema(&db)?;
+    // A primary-key range scan counts as a search, even if it visits
+    // the entire session. Compare actual work instead of elapsed time.
+    let steps = || -> rusqlite::Result<i32> {
+        let mut query = db.prepare(MOVED_FILES)?;
+        assert!(!query.exists(["t"])?);
+        Ok(query.get_status(rusqlite::StatementStatus::VmStep))
+    };
+    let empty = steps()?;
+    db.execute_batch(
+        r#"WITH RECURSIVE slots(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM slots WHERE n<511)
+           INSERT INTO items(session,ord,id,seq,body)
+               SELECT 't', n, 'm'||n, n+1, '{"kind":"agent","text":"test","done":true}' FROM slots;"#,
+    )?;
+    assert_eq!(steps()?, empty);
+    Ok(())
+}
+
+#[test]
+fn moved_files_keeps_session_and_message_order() -> anyhow::Result<()> {
+    let db = Connection::open_in_memory()?;
+    schema(&db)?;
+    for (session, ord, name) in [
+        ("t", 2, "last"),
+        ("other", 1, "unrelated"),
+        ("t", 0, "first"),
+    ] {
+        db.execute(
+            "INSERT INTO items(session,ord,id,seq,upload_ids,body)
+             VALUES(?1,?2,?3,?2+1,json_array(?3),json_object('kind','user','attachments',
+                json_array(json_object('name',?3,'path','/'||?3,'size',1,'mime','text/plain'))))",
+            (session, ord, name),
+        )?;
     }
-    Ok((meta, items, points))
+    let mut query = db.prepare(MOVED_FILES)?;
+    let mut rows = query.query(["t"])?;
+    for name in ["first", "last"] {
+        let row = rows.next()?.unwrap();
+        assert_eq!(json_field::<Vec<String>>(row, 0)?, [name]);
+        let files: Vec<Attachment> = json_field(row, 1)?;
+        assert_eq!(files[0].path, format!("/{name}"));
+    }
+    assert!(rows.next()?.is_none());
+    Ok(())
 }

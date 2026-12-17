@@ -3,24 +3,37 @@
 use super::*;
 
 impl Session {
+    /// A retry can refer to a turn well before the resident window. The
+    /// withdrawal record remains authoritative even after a rewind.
+    pub(super) async fn delivered(&mut self, key: &str) -> Result<Option<Receipt>, String> {
+        let (stored, withdrawn) = self
+            .shared
+            .store
+            .receipts(self.id.clone(), vec![key.into()])
+            .await
+            .map_err(|_| "Could not verify message delivery.")?;
+        if !withdrawn.is_empty() {
+            Ok(Some(Receipt::Withdrawn))
+        } else if !stored.is_empty() || self.meta.queue.iter().any(|q| q.id == key) {
+            Ok(Some(Receipt::Stored))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(super) async fn accept_prompt(
         &mut self,
         run_id: String,
         message: Prompt,
         reply: PromptReply,
     ) {
-        let key = &message.key;
-        if key.as_ref().is_some_and(|id| self.withdrawn.contains(id)) {
-            let _ = reply.send(Ok(Receipt::Withdrawn));
-            return;
-        }
         // A receipt belongs to its original message even if another
         // device changed the run while this one was disconnected.
-        if key.as_ref().is_some_and(|id| {
-            self.index.contains_key(id) || self.meta.queue.iter().any(|q| q.id == *id)
-        }) {
-            let _ = reply.send(Ok(Receipt::Stored));
-            return;
+        if let Some(key) = &message.key {
+            if let Some(result) = self.delivered(key).await.transpose() {
+                let _ = reply.send(result);
+                return;
+            }
         }
         // A reconnect may deliver a pre-archive outbox entry
         // after the same thread has already been restored.
@@ -67,14 +80,18 @@ impl Session {
     }
 
     pub(super) fn broadcast_draft(&self) {
+        self.publish_draft(None);
+    }
+
+    fn publish_draft(&self, author: Option<DraftAuthor>) {
         if let Some(tx) = &self.drafts {
-            tx.send_replace(Arc::new(self.draft()));
+            tx.send_replace(Arc::new(self.draft(author)));
         }
     }
 
-    pub(super) fn draft(&self) -> DaemonToClient {
-        DaemonToClient::Draft {
-            session_id: self.id.clone(),
+    pub(super) fn draft(&self, author: Option<DraftAuthor>) -> Draft {
+        Draft {
+            author,
             text: self.meta.draft.clone(),
             attachments: self.meta.draft_files.clone(),
             origin: self.meta.draft_origin.clone(),
@@ -167,7 +184,7 @@ impl Session {
             }
             Some(
                 PromptIntent::Queue(turn) | PromptIntent::Steer(turn) | PromptIntent::After(turn),
-            ) if !self.index.contains_key(turn) => {
+            ) if !self.locate(turn).await? => {
                 return Err(
                     "The conversation changed. Check the message before sending again.".into(),
                 );
@@ -370,7 +387,6 @@ impl Session {
                 }
             }
             self.steering.forget(&id);
-            self.withdrawn.insert(id);
         }
         self.meta = next;
         self.queue_changed();
@@ -444,6 +460,7 @@ impl Session {
         attachments: Vec<Attachment>,
         origin: String,
         base: String,
+        author: Option<DraftAuthor>,
     ) -> Result<(), String> {
         if !origin.is_empty() && origin != self.meta.draft_origin && base == self.meta.draft_origin
         {
@@ -460,8 +477,10 @@ impl Session {
             self.meta.draft = next.draft;
             self.meta.draft_files = next.draft_files;
             self.meta.draft_origin = next.draft_origin;
+            self.publish_draft(author);
+        } else {
+            self.broadcast_draft();
         }
-        self.broadcast_draft();
         Ok(())
     }
 
@@ -531,5 +550,33 @@ impl Session {
             next.queue[..=at].rotate_right(1);
             self.update_queue(next).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_writing_subscription_can_reuse_a_draft_after_commit() {
+        let reader = DraftAuthor::default();
+        let text = "held".repeat(10000);
+        let mut draft = Draft {
+            author: Some(reader.clone()),
+            text: text.clone(),
+            attachments: vec![],
+            origin: "revision".into(),
+        };
+        let delivered = |message| match message {
+            DaemonToClient::Draft { text, .. } => text,
+            _ => panic!("unexpected message"),
+        };
+        assert!(delivered(draft.for_reader("s", &reader)).is_none());
+        assert_eq!(
+            delivered(draft.for_reader("s", &DraftAuthor::default())).as_ref(),
+            Some(&text)
+        );
+        draft.author = None;
+        assert_eq!(delivered(draft.for_reader("s", &reader)), Some(text));
     }
 }

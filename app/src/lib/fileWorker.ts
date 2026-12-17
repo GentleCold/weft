@@ -10,6 +10,7 @@ self.onmessage = ({ data }: MessageEvent<{ text: string; last: boolean; id: stri
   parts.push(data.text);
   if (!data.last) return;
   const frame: DaemonToClient = JSON.parse(parts.join(""));
+  parts.length = 0;
   if (frame.type !== "response" || frame.request_id !== data.id) throw new Error("invalid file response");
   if (frame.reply.kind !== "file" || frame.reply.data === null) return self.postMessage(frame.reply);
   const reply: FileReply = frame.reply;

@@ -5,14 +5,9 @@ import type { FileDiff, FileSelection, Item, RunLocation } from "../proto";
 import { utf8 } from "./bytes";
 import { diffCounts } from "./diff";
 import { filePath, isImagePath, placeOf } from "./paths";
-import { handovers } from "./markdown";
+import { handovers } from "./markdownSource";
 
-/** Completed edits have a single home below the conversation. Keep live
- * activity, failures and the calls that own nested work in the transcript. */
-export function visibleStep({ body }: Item): boolean {
-  return body.kind !== "tool" || body.tool !== "edit" || !body.diffs.length || !!body.agent ||
-    body.status !== "done" && body.status !== "inactive";
-}
+export { visibleStep } from "./steps";
 
 /** One file and every edit made to it, oldest first. */
 export interface FileChange {
@@ -100,6 +95,7 @@ const lineLabel = /^#?L\d+(?:C\d+)?(?:[-–]L?\d+(?:C\d+)?)?$/i;
 export function sharedFiles(items: readonly Item[], gallery = false,
   base?: (ord: number) => string | undefined | null) {
   const figures = new Map<string, SharedDiagram>();
+  const originals: { id: string; at: number; size: number }[] = [];
   const seen = new Map<string, SharedFile>();
   const names = new Map<string, string>();
   for (const item of items) {
@@ -113,6 +109,11 @@ export function sharedFiles(items: readonly Item[], gallery = false,
       }
     }
     if (item.body.kind !== "agent" || !gallery && !item.body.done) continue;
+    // A clipped fence can turn quoted examples into apparent file links.
+    if (item.source_bytes) {
+      if (!gallery) originals.push({ id: item.id, at: item.at, size: item.source_bytes });
+      continue;
+    }
     let row = indexed.get(item);
     if (row?.seq !== item.seq) {
       row = { seq: item.seq, ...handovers(item.body.text) };
@@ -144,5 +145,6 @@ export function sharedFiles(items: readonly Item[], gallery = false,
     }
   }
   const files = [...seen.values()];
-  return { files: gallery ? files : files.reverse(), drawings: [...figures.values()].reverse() };
+  return { files: gallery ? files : files.reverse(), drawings: [...figures.values()].reverse(),
+    originals: originals.reverse() };
 }

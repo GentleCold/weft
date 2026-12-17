@@ -401,10 +401,7 @@ impl Session {
         path: &Identity,
         resume: Option<&str>,
     ) -> Result<(), String> {
-        if self.index.contains_key(&entry.id)
-            || self.withdrawn.contains(&entry.id)
-            || self.meta.queue.iter().any(|q| q.id == entry.id)
-        {
+        if self.delivered(&entry.id).await?.is_some() {
             return Err("This occurrence has already been delivered.".into());
         }
         let idle = !self.in_turn() && self.blocking.is_empty() && self.meta.queue.is_empty();

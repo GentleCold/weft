@@ -1,6 +1,5 @@
 //! The Weft app shell: a window around the web client in `app/src`. The
-//! client's sockets live here, in the WebSocket plugin, so they do not
-//! depend on what each platform's WebView allows; links open in the system
+//! client's sockets live here, independent of the WebView. Links open in the system
 //! browser, a session that wants a look raises a system notification, and
 //! the desktop app replaces itself with a new release and starts again.
 
@@ -10,6 +9,7 @@ mod chunk;
 mod document;
 #[cfg(any(windows, target_os = "macos"))]
 mod input;
+mod socket;
 #[cfg(desktop)]
 mod tray;
 #[cfg(desktop)]
@@ -17,8 +17,13 @@ mod update;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            socket::socket_run,
+            socket::socket_write,
+            socket::socket_close,
+            socket::socket_drained,
             #[cfg(any(windows, target_os = "macos"))]
             input::input_source,
             #[cfg(mobile)]
@@ -41,7 +46,6 @@ pub fn run() {
             update::install_update
         ])
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_websocket::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -97,6 +101,7 @@ fn profile(app: &tauri::App) -> tauri::Result<std::path::PathBuf> {
 }
 
 fn release() {
+    socket::release();
     archives::release();
     #[cfg(mobile)]
     document::release();

@@ -13,7 +13,7 @@ expected: Array<[string, string, string]>, presets: Array<TransferPreset>, } | {
 /**
  * The source index for a machine restore. Projects have a separate preflight.
  */
-space: string | null, path: string, bytes: number, digest: string, } | { "step": "read", id: string, offset: number, } | { "step": "write", id: string, offset: number, data: string, } | { "step": "finish", id: string, } | { "step": "check_project", id: string, space: string, digest: string,
+space: string | null, path: string, bytes: number, digest: string, } | { "step": "read", id: string, offset: number, } | { "step": "write", id: string, offset: number, } | { "step": "finish", id: string, } | { "step": "check_project", id: string, space: string, digest: string,
 /**
  * A replacement must use the same CLI and installed history directory.
  */

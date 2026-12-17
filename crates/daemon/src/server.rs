@@ -24,7 +24,7 @@ use weft_common::VERSION;
 use weft_proto::{Background, ClientToDaemon, DaemonToClient, DaemonToExit, Lane};
 
 use crate::node::Node;
-use crate::session::{Cmd, Receipt};
+use crate::session::{Cmd, DraftAuthor, Receipt};
 use crate::terminal;
 use crate::via::door::{self, Door};
 use crate::via::exit;
@@ -126,9 +126,9 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     let reader = async {
         // One forwarding task per session this client has open, and one per
         // terminal it follows.
-        let mut open: HashMap<String, Subscription> = HashMap::new();
+        let mut open: HashMap<String, (Subscription, DraftAuthor)> = HashMap::new();
         let mut followed: HashMap<String, Screen> = HashMap::new();
-        let mut command_bytes = [Vec::new(), Vec::new()];
+        let mut command_bytes = [const { Vec::new() }; 3];
         let mut notes = server.node.note_changes();
         let mut shells = server.node.terminals.changed.subscribe();
         shells.mark_changed();
@@ -154,17 +154,18 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
             if !permissions.borrow().allows(&token, false) {
                 break;
             }
-            let text = match incoming {
-                Message::Text(text) => text,
+            let message = match incoming {
+                Message::Text(text) => commands::decode(text.as_bytes(), false),
+                Message::Binary(block) => commands::decode(&block, true),
                 Message::Close(_) => break,
                 _ => continue,
             };
             let node = &server.node;
             let mut paste = None;
-            let command_frame = match serde_json::from_str::<ClientToDaemon>(&text) {
+            let command_frame = match message {
                 Ok(ClientToDaemon::CommandPart {
                     request_id,
-                    interactive,
+                    lane,
                     offset,
                     data,
                     last,
@@ -173,16 +174,9 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                     if request_id.is_empty() || request_id.len() > 128 {
                         break;
                     }
-                    let buffer = &mut command_bytes[usize::from(interactive)];
-                    match commands::append(
-                        buffer,
-                        interactive,
-                        offset as usize,
-                        &data,
-                        last,
-                        compressed,
-                    )
-                    .await
+                    let buffer = &mut command_bytes[lane as usize];
+                    match commands::append(buffer, lane, offset as usize, &data, last, compressed)
+                        .await
                     {
                         Ok(Some(input @ ClientToDaemon::TermInput { .. })) => {
                             paste = Some(request_id);
@@ -249,16 +243,17 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                     retained,
                     stream,
                 }) => {
+                    let author = DraftAuthor::default();
                     let task = tokio::spawn(forward(
                         node.clone(),
                         session_id.clone(),
                         (stream, after),
-                        pending.unwrap_or_default(),
+                        (pending.unwrap_or_default(), author.clone()),
                         background,
                         retained.unwrap_or_default(),
                         out.clone(),
                     ));
-                    open.insert(session_id, Subscription(task));
+                    open.insert(session_id, (Subscription(task), author));
                     None
                 }
                 Ok(ClientToDaemon::Close { session_id }) => {
@@ -295,7 +290,13 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                             reply,
                         },
                     );
-                    completion(out.clone(), session_id, key, result, |receipt| receipt);
+                    completion(
+                        out.clone(),
+                        session_id,
+                        key.map(Submission::Prompt),
+                        result,
+                        |receipt| receipt,
+                    );
                     None
                 }
                 Ok(ClientToDaemon::Interrupt {
@@ -333,7 +334,7 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                     | ClientToDaemon::Upload { .. }
                     | ClientToDaemon::CancelRequest { .. }),
                 ) => {
-                    requests.handle(message, text.len()).await;
+                    requests.handle(message).await;
                     None
                 }
                 Ok(ClientToDaemon::TermOpen {
@@ -569,14 +570,21 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                         &session_id,
                         archive_seen,
                         Cmd::Draft {
+                            author: open.get(&session_id).map(|(_, author)| author.clone()),
                             text,
                             attachments,
-                            origin,
+                            origin: origin.clone(),
                             base,
                             reply,
                         },
                     );
-                    completion(out.clone(), session_id, None, result, |()| Receipt::Stored);
+                    completion(
+                        out.clone(),
+                        session_id,
+                        Some(Submission::Draft(origin)),
+                        result,
+                        |()| Receipt::Stored,
+                    );
                     None
                 }
                 Ok(ClientToDaemon::Unqueue {
@@ -688,13 +696,13 @@ async fn forward(
     node: Arc<Node>,
     session_id: String,
     (stream, after): (u32, u64),
-    pending: Vec<String>,
+    (pending, author): (Vec<String>, DraftAuthor),
     background: Option<Background>,
     retained: weft_proto::Retained,
     out: Window,
 ) {
     let result = tokio::select! {
-        result = follow_edits(&node, &session_id, pending, stream, &out, background != Some(Background::Receipts)) => result,
+        result = follow_edits(&node, &session_id, pending, stream, &out, background != Some(Background::Receipts), author) => result,
         result = subscribe(&node, &session_id, after, stream, &out, retained), if background.is_none() => result,
     };
     let Err(text) = result else {
@@ -775,19 +783,41 @@ fn submission(
     });
 }
 
+enum Submission {
+    Prompt(String),
+    Draft(String),
+}
+
 /// Enqueue commands in wire order. Only a receipt waits for disk, never
 /// the socket that must keep draining acknowledgements and heartbeats.
 fn completion<T: Send + 'static>(
     out: Window,
     session_id: String,
-    key: Option<String>,
+    submission: Option<Submission>,
     result: oneshot::Receiver<Result<T, String>>,
     receipt: fn(T) -> Receipt,
 ) {
     tokio::spawn(async move {
-        let message = match result.await.unwrap_or_else(|_| {
+        let outcome = result.await.unwrap_or_else(|_| {
             Err("Session unavailable. Reopen it and check the latest messages.".into())
-        }) {
+        });
+        let key = match submission {
+            Some(Submission::Prompt(key)) => Some(key),
+            Some(Submission::Draft(origin)) => {
+                if let Err(text) = outcome {
+                    let _ = out
+                        .send(&DaemonToClient::DraftRejected {
+                            session_id,
+                            origin,
+                            text,
+                        })
+                        .await;
+                }
+                return;
+            }
+            None => None,
+        };
+        let message = match outcome {
             Ok(value) => {
                 let Some(key) = key else { return };
                 let (keys, withdrawn) = match receipt(value) {

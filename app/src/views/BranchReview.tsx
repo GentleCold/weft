@@ -5,7 +5,8 @@ import { branchLabel, clockTime } from "../lib/format";
 import { revisionLabel } from "../lib/source";
 import type { Reply, ReviewRange } from "../proto";
 import { explorer } from "../state/explorer";
-import { query, readAll } from "../state/sessions";
+import { query, readTail } from "../state/sessions";
+import { related } from "../state/related";
 import { confirm, hideViewer, seek, view } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
@@ -87,7 +88,10 @@ export function RangeBar(props: { id: string; range: ReviewRange; count: number;
   };
   // Comments are ordinary messages. Keep the transcript as their sole
   // durable copy so a rewind or fork also updates this index.
-  const comments = createMemo(() => show() ? readAll(props.id, (items) => {
+  const earlier = related(props.id, "comments", show);
+  const comments = createMemo(() => {
+    if (!show()) return [];
+    const items = earlier.items().concat(readTail(props.id, (items) => items));
     const found = [];
     const prefix = revisionLabel(range.head, range) + " · ";
     // Guidance can carry a review comment without starting a new turn.
@@ -99,7 +103,7 @@ export function RangeBar(props: { id: string; range: ReviewRange; count: number;
       if (at > 0) found.push({ id: item.id, path: lines[at].split(prefix)[0], text: lines[0] });
     }
     return found;
-  }) : []);
+  });
   return <>
     <div class="range-bar">
       <span title={range.base + " → " + range.head}>
@@ -114,7 +118,14 @@ export function RangeBar(props: { id: string; range: ReviewRange; count: number;
     </div>
     <Show when={show()}>
       <div class="review-comments">
-        <For each={comments()} keyed={(one) => one.id} fallback={<p class="muted">{t.git.noComments}</p>}>{(one) =>
+        <Show when={earlier.pending()}><BusyDots /></Show>
+        <Show when={earlier.failed() || earlier.more()}>
+          <button onClick={earlier.retry}>{earlier.failed() ? t.attach.retry : t.chat.moreRecords}</button>
+        </Show>
+        <Show when={!comments().length && !earlier.pending() && !earlier.failed() && !earlier.more()}>
+          <p class="muted">{t.git.noComments}</p>
+        </Show>
+        <For each={comments()} keyed={(one) => one.id}>{(one) =>
           <button onClick={() => { hideViewer(); seek(props.id, one().id); }}>
             <code>{one().path}</code><span>{one().text}</span>
           </button>}

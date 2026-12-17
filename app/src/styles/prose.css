@@ -5,6 +5,15 @@
 .md > * + * {
   margin-top: 0.75em;
 }
+/* Keep the whole answer selectable, but defer wrapping distant passages. */
+.md.passage {
+  --estimate: 36lh;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--estimate);
+}
+.md.passage.reserved { block-size: var(--estimate); }
+.md.passage:has(> [data-continued], > .raw-prose) { margin-top: 0; }
+.raw-prose { white-space: pre-wrap; }
 /* Headings step down in size; the space above one says a part begins. */
 .md h1,
 .md h2,

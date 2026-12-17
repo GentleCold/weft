@@ -3,6 +3,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 import { slotKey, type FileSlot } from "../lib/changes";
+import { clockTime, compactBytes } from "../lib/format";
 import { baseName } from "../lib/paths";
 import type { FileSelection } from "../proto";
 import { menuLayer } from "../state/back";
@@ -10,8 +11,9 @@ import { fileOf } from "../state/files";
 import { sessionOf } from "../state/hub";
 import { pinnedPictures, showPicture, temporaryPins } from "../state/pictures";
 import { filesFrom } from "../state/runs";
+import { related } from "../state/related";
 import { changeFiles, content, DaemonError, reachable, restoreFileList, synchronized } from "../state/sessions";
-import { view, viewTogether, type Picture } from "../state/ui";
+import { panelOver, seek, showPanel, view, viewTogether, type Picture } from "../state/ui";
 import { t } from "../strings";
 import { DiagramCard } from "./DiagramCard";
 import { FileIcon } from "./fileicon";
@@ -29,7 +31,8 @@ function useSelection(id: string) {
 
   // Deduplicate before filtering. Removing a later mention must not
   // uncover an older thumbnail, and sharing it again should bring it back.
-  const shared = createMemo(() => filesFrom(id));
+  const earlier = related(id, "files");
+  const shared = createMemo(() => filesFrom(id, false, earlier.items()));
   const hidden = createMemo(() => {
     const saved = current();
     const entries = saved?.slots;
@@ -104,7 +107,7 @@ function useSelection(id: string) {
   const last = () => available() && !pending() && undo()?.revision === current()?.revision ? undo() : undefined;
   return { files, drawings, active, cancel, available, select, selected, pressed, toggle, all, apply, picked, pending, last,
     problem: () => choice()?.changed ? t.panel.fileListChanged : problem(),
-    count: () => slots().length };
+    earlier, originals: () => shared().originals, count: () => slots().length };
 }
 
 export function SharedFiles(props: { sessionId: string }) {
@@ -118,6 +121,7 @@ export function SharedFiles(props: { sessionId: string }) {
   const images = (): (Picture & { slot?: FileSlot })[] => filtered() ? pins() : pictures();
   const documents = createMemo(() => filtered() ? [] : list.files().filter((file) => !file.image));
   const empty = () => !list.count() && !pins().length;
+  const originals = () => !filtered() && !list.active() ? list.originals() : [];
   const group = createMemo(() => {
     const n = list.picked().length;
     if (n < 2 || n > 4) return;
@@ -170,7 +174,17 @@ export function SharedFiles(props: { sessionId: string }) {
       }</Show>
       <Show when={list.problem()}><p role="alert" class="file-tip problem">{list.problem()}</p></Show>
     </div>
-    <Show when={!empty()} fallback={<p class="hint">{t.panel.noFiles}</p>}>
+    <Show when={list.earlier.pending()}><p class="hint" role="status"><BusyDots />{t.chat.loading}</p></Show>
+    <Show when={list.earlier.failed() || list.earlier.more()}>
+      <button type="button" class="thread-earlier" onClick={list.earlier.retry}>
+        {list.earlier.failed() ? t.attach.retry : t.chat.moreRecords}
+      </button>
+    </Show>
+    <Show when={empty() && !originals().length && !list.earlier.pending() &&
+        !list.earlier.failed() && !list.earlier.more()}>
+      <p class="hint">{t.panel.noFiles}</p>
+    </Show>
+    <Show when={!empty()}>
       <div class="shared">
         <For each={images()} keyed={(file) => file.path}>
           {(file) => {
@@ -216,6 +230,23 @@ export function SharedFiles(props: { sessionId: string }) {
             </li>;
           }}
         </For>
+      </ul>
+    </Show>
+    <Show when={originals().length}>
+      <h3 class="panel-title">{t.panel.largeReplies}</h3>
+      <ul class="rows shared-documents">
+        <For each={originals()} keyed={(entry) => entry.id}>{(entry) =>
+          <li>
+            <button type="button" class="row-line" onClick={() => {
+              if (panelOver()) showPanel(null);
+              seek(id, entry().id);
+            }}>
+              <Icon name="context" />
+              <span class="row-name">{clockTime(entry().at)} · {compactBytes(entry().size)}</span>
+              <span class="muted row-note">{t.item.readOriginal}</span>
+            </button>
+          </li>
+        }</For>
       </ul>
     </Show>
   </>;

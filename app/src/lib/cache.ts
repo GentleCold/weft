@@ -9,11 +9,11 @@ import { PROTOCOL_VERSION, type Item } from "../proto";
 import { hex } from "./bytes";
 import { deviceAddress } from "./credentials";
 import { cacheCipher, batches, type Cipher, type Sealed } from "./cacheCipher";
-import { History, itemSize } from "./history";
+import { itemSize } from "./history";
 import { leavePending, profileKey } from "../state/pairing";
 
 const NAME = profileKey("weft");
-const VERSION = 8;
+const VERSION = 9;
 const OUTGOING = "outgoing";
 const EDITS = "edits";
 /** One record: the hub's lists. */
@@ -23,16 +23,15 @@ const SESSIONS = "sessions";
 /** Contiguous pages keyed by session and first position. One edit
  * rewrites at most one page, even in a very long conversation. */
 const ITEMS = "items";
-// Incomplete version prefixes live apart from the readable transcript.
-const REPLAYS = "replays";
 const ASSETS = "assets";
 const SIZES = "sizes";
 const REVIEWS = "reviews";
 const LIFETIMES = "lifetimes";
 const generations = new Map<string, Lifetime>();
-const DISPOSABLE = [LISTS, SESSIONS, ITEMS, REPLAYS, ASSETS, SIZES];
+const DISPOSABLE = [LISTS, SESSIONS, ITEMS, ASSETS, SIZES];
 let epoch = 0;
 const PAGE_SIZE = 64;
+const MAX_ROWS = 12_000;
 // A large row is stored at [id, ord, 1], immediately after its page key
 // in index order. Its version in the page binds the two records together.
 type Page = (Item | number)[];
@@ -43,15 +42,22 @@ const BYTES_KEPT = 768 << 20;
 const ASSET_LIMIT = 1024 ** 3;
 let sweep: number | undefined;
 
-/** How far a session is kept. */
-interface Kept {
+interface Snapshot {
+  /** Highest confirmed version, even if the newest edit is no longer in the suffix. */
+  seq: number;
+  /** Absolute bounds [start, len). */
+  start: number;
+  /** Changes to rows before start invalidate the corresponding panels. */
+  earlier?: number;
+  len: number;
+  bytes: number;
+}
+
+interface Kept extends Snapshot {
   protocol: number;
   owner: string;
   id: string;
-  /** The highest item version among the kept items. */
-  seq: number;
-  len: number;
-  bytes: number;
+  pages: Sealed;
   /** When it was last written, in ms. */
   at: number;
 }
@@ -65,19 +71,25 @@ function database(): Promise<IDBDatabase> {
   if (opening) return opening;
   const pending = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(NAME, VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = ({ oldVersion }) => {
       const made = request.result;
       if (!made.objectStoreNames.contains(OUTGOING)) made.createObjectStore(OUTGOING, { keyPath: "key" });
       if (!made.objectStoreNames.contains(EDITS)) made.createObjectStore(EDITS);
       if (!made.objectStoreNames.contains(REVIEWS)) made.createObjectStore(REVIEWS);
       if (!made.objectStoreNames.contains(LIFETIMES)) made.createObjectStore(LIFETIMES, { keyPath: "id" });
-      // Rebuild disposable stores when changing formats. Outbox and draft
-      // transactions and their encrypted attachments must survive upgrades.
+      if (made.objectStoreNames.contains("replays")) made.deleteObjectStore("replays");
       for (const name of DISPOSABLE) {
-        if (made.objectStoreNames.contains(name)) made.deleteObjectStore(name);
-        const store = made.createObjectStore(name, name === SESSIONS ? { keyPath: "id" } : undefined);
-        if (name === SIZES) store.createIndex("session", "sessions", { multiEntry: true });
+        if (!made.objectStoreNames.contains(name)) {
+          made.createObjectStore(name, name === SESSIONS ? { keyPath: "id" } : undefined);
+        }
       }
+      const tx = request.transaction!;
+      // Schema 1 (through 0.1.8) cached the catalog and transcript in plaintext.
+      if (oldVersion === 1) {
+        for (const name of [LISTS, SESSIONS, ITEMS]) tx.objectStore(name).clear();
+      }
+      const sizes = tx.objectStore(SIZES);
+      if (!sizes.indexNames.contains("session")) sizes.createIndex("session", "sessions", { multiEntry: true });
     };
     request.onsuccess = () => {
       setCacheBlocked(false);
@@ -157,10 +169,11 @@ export async function catalogCache(purged: Set<string>, live?: Set<string>) {
   for (const id of purged) generations.set(id, { id, generation: -1 });
   try {
     const db = await database();
-    const stores = [LIFETIMES, SESSIONS, ITEMS, REPLAYS, ASSETS, SIZES, REVIEWS];
+    const stores = [LIFETIMES, SESSIONS, ITEMS, ASSETS, SIZES, REVIEWS];
     const tx = db.transaction(purged.size ? stores : [LIFETIMES], "readwrite");
     const guard = tx.objectStore(LIFETIMES);
-    const one = (live?.size ?? 0) + purged.size === 1 ? (purged.size ? purged : live)?.values().next().value : undefined;
+    const one = (live?.size ?? 0) + purged.size === 1
+      ? (purged.size ? purged : live)?.values().next().value : undefined;
     const rows = await settled<Lifetime[]>(guard.getAll(one));
     const remove = new Map(Array.from(purged, (id) => [id, -1]));
     for (const row of rows) {
@@ -180,7 +193,6 @@ export async function catalogCache(purged: Set<string>, live?: Set<string>) {
       guard.put({ id, generation });
       tx.objectStore(SESSIONS).delete(id);
       tx.objectStore(ITEMS).delete(itemsFrom(id, -1));
-      dropReplay(tx.objectStore(REPLAYS), id);
       tx.objectStore(REVIEWS).delete(IDBKeyRange.bound([id], [id, []]));
       const sizes = tx.objectStore(SIZES);
       const refs = sizes.index("session").getAll(id);
@@ -322,13 +334,23 @@ export async function writeLists(lists: unknown): Promise<void> {
   }
 }
 
+// A single complete wire message can occupy 64 MiB (two bytes per
+// character in the estimate). Restore large suffixes only on a deliberate visit.
+function restorable({ start, len, seq, bytes, earlier = 0 }: Snapshot) {
+  return Number.isSafeInteger(start) && Number.isSafeInteger(len) && start >= 0 &&
+    (start < len || start === 0 && len === 0) && len - start <= MAX_ROWS &&
+    Number.isSafeInteger(seq) && seq >= 0 &&
+    Number.isSafeInteger(earlier) && earlier >= 0 && earlier <= seq &&
+    Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 130 << 20;
+}
+
 /** Only previously opened conversations can resume their background subscriptions. */
 export async function recentSessions(): Promise<Kept[]> {
   try {
     const db = await database();
     const all = await settled<Kept[]>(db.transaction(SESSIONS).objectStore(SESSIONS).getAll());
-    return all.filter(({ protocol, seq, len, bytes }) =>
-      protocol === PROTOCOL_VERSION && seq && len && len <= 12000 && bytes <= 12 << 20).sort((a, b) => b.at - a.at);
+    return all.filter((row) => row.protocol === PROTOCOL_VERSION && row.seq && row.len > row.start &&
+      row.bytes <= 4 << 20 && restorable(row)).sort((a, b) => b.at - a.at);
   } catch {
     return [];
   }
@@ -341,45 +363,29 @@ function pruneSoon() {
   }, 750);
 }
 
-interface Replay extends Kept {
-  base: number;
-  preview?: Sealed;
-}
-
-function dropReplay(store: IDBObjectStore, id: string) {
-  store.delete(id);
-  store.delete(itemsFrom(id, 0));
-}
-
-// The machine rejected this cursor. Forget only that snapshot and its
-// incomplete suffix. Fence off old encryption jobs in every window without
-// invalidating file downloads, review comments or unsent work.
+// Fence off writes to the rejected snapshot in every window. File downloads,
+// review comments and unsent work have independent lifetimes.
 export async function rejectHistory(
-  id: string, owner: string, seq: number, len: number, through: number, cached?: number,
+  id: string, owner: string, seq: number, len: number, cached?: number, start = 0,
 ) {
   const generation = lifetime(id);
-  if (generation < 0 || !through || retiring) return;
+  if (generation < 0 || !seq || retiring) return;
   const history = historyRevision(id);
   try {
     const db = await database();
-    const tx = db.transaction([LIFETIMES, SESSIONS, ITEMS, REPLAYS], "readwrite");
+    const tx = db.transaction([LIFETIMES, SESSIONS, ITEMS], "readwrite");
     const sessions = tx.objectStore(SESSIONS);
-    const replays = tx.objectStore(REPLAYS);
-    const [row, kept, replay] = await Promise.all([
+    const [row, kept] = await Promise.all([
       fence(tx, id), settled<Kept | undefined>(sessions.get(id)),
-      settled<Replay | undefined>(replays.get(id)),
     ]);
     followHistory(row);
     if (generation !== (row?.generation ?? 0) || history !== (row?.history ?? 0)) return;
-    if (kept && (kept.owner !== owner || kept.protocol !== PROTOCOL_VERSION ||
+    if (kept && (kept.owner !== owner || kept.protocol !== PROTOCOL_VERSION || kept.start !== start ||
       !(kept.seq === seq && kept.len === len || kept.seq === cached && kept.seq < seq))) return;
-    if (replay && (replay.owner !== owner || replay.protocol !== PROTOCOL_VERSION ||
-      replay.base !== (kept?.seq ?? 0) || replay.seq > through)) return;
     const next = { id, generation, history: history + 1 };
     tx.objectStore(LIFETIMES).put(next);
     sessions.delete(id);
     tx.objectStore(ITEMS).delete(itemsFrom(id, -1));
-    dropReplay(replays, id);
     await finished(tx);
     if (generation === lifetime(id) && history === historyRevision(id)) generations.set(id, next);
   } catch {
@@ -395,67 +401,38 @@ interface Block {
 
 const codec = (owner: string, id: string) => cacheCipher(NAME, PROTOCOL_VERSION, owner, id);
 
-// Encrypt outside IndexedDB transactions. Re-check the exact prefix before
-// committing; a second window may have finished, evicted or rewound it.
-export async function saveReplay(id: string, owner: string, base: number, history: History, preview?: Item[]) {
-  const expected = lifetime(id);
-  const revision = historyRevision(id);
-  if (expected < 0 || history.through <= base || history.bytes > BYTES_KEPT) return;
-  const generation = epoch;
-  let tx: IDBTransaction | undefined;
-  try {
-    const [db, cipher] = await Promise.all([database(), codec(owner, id)]);
-    const previous = await settled<Replay | undefined>(db.transaction(REPLAYS).objectStore(REPLAYS).get(id));
-    const prior = previous?.owner === owner && previous.protocol === PROTOCOL_VERSION && previous.base === base
-      ? previous : undefined;
-    if (prior && prior.seq >= history.through) return;
-    const through = history.through;
-    const rows = history.since(prior?.seq ?? base);
-    let bytes = prior?.bytes ?? 0;
-    let len = prior?.len ?? 0;
-    const groups: { slot: number; items: Item[] }[] = [];
-    for (let i = 0; i < rows.length;) {
-      const start = i;
-      const before = bytes;
-      while (i < rows.length && bytes - before < 512 << 10 && i - start < 256) bytes += itemSize(rows[i++]);
-      groups.push({ slot: len, items: rows.slice(start, i) });
-      len += i - start;
-    }
-    const blocks = await batches(groups, async ({ slot, items }) => ({
-      slot, data: await cipher.write("replay:" + base + ":" + slot, items),
-    }));
-    const shown = preview ? await cipher.write("preview:" + base, preview) : prior?.preview;
-    if (generation !== epoch || retiring) return;
-    tx = db.transaction([SESSIONS, REPLAYS, LIFETIMES], "readwrite");
-    const store = tx.objectStore(REPLAYS);
-    const [allowed, kept, current] = await Promise.all([
-      writable(tx, id, expected, revision),
-      settled<Kept | undefined>(tx.objectStore(SESSIONS).get(id)), settled<Replay | undefined>(store.get(id)),
-    ]);
-    if (!allowed) return;
-    if (base && (kept?.owner !== owner || kept.seq !== base || kept.protocol !== PROTOCOL_VERSION)) return;
-    if (kept?.owner === owner && kept.protocol === PROTOCOL_VERSION && kept.seq > base) return;
-    if (!sameVersion(previous, current) || previous?.base !== current?.base) return;
-    if (!prior && current) dropReplay(store, id);
-    for (const block of blocks) store.put(block, [id, block.slot]);
-    store.put({ protocol: PROTOCOL_VERSION, id, owner, base, seq: through, len, bytes, at: Date.now(),
-      preview: shown } satisfies Replay, id);
-    await finished(tx);
-    pruneSoon();
-  } catch {
-    try { tx?.abort(); } catch { /* already aborted */ }
-  }
+const snapshotKey = (start: number, key: string | number) => start + ":" + key;
+const tailKey = (start: number, seq: number, len: number) => snapshotKey(start, "tail:" + seq + ":" + len);
+
+// Seal the ordered page IVs with the cursor. An older page at the same slot
+// can decrypt successfully but must never stand in for a newer edit.
+const pageId = (data: Sealed) => data instanceof Uint8Array ? hex(data.subarray(0, 12)) : "";
+const pageKey = ({ start, len, seq, earlier, bytes }: Snapshot) =>
+  "pages:" + JSON.stringify([start, len, seq, earlier, bytes]);
+
+// A single large reply can fill the entire suffix, leaving its prompt
+// off screen. Seal the observed turn with the same cursor as its pages.
+export interface ObservedTurn { turn: string | null; busy: boolean }
+interface PageIndex { ids: string[]; observed?: ObservedTurn }
+
+async function pageIndex(cipher: Cipher, kept: Kept) {
+  const index = await cipher.read<PageIndex>(pageKey(kept), kept.pages).catch(() => undefined);
+  if (Array.isArray(index?.ids) && index.ids.length === Math.ceil((kept.len - kept.start) / PAGE_SIZE)) return index;
 }
 
 function sameVersion(a?: Kept, b?: Kept): boolean {
-  return a?.seq === b?.seq && a?.len === b?.len && a?.owner === b?.owner && a?.at === b?.at;
+  if (!a || !b) return a === b;
+  return a.protocol === b.protocol && a.owner === b.owner && a.at === b.at && pageKey(a) === pageKey(b) &&
+    pageId(a.pages) === pageId(b.pages);
 }
 
 export interface Restored {
   seq: number;
+  /** items[i].ord is start + i. */
+  start: number;
   items: Item[];
-  replay?: History;
-  preview?: Item[];
+  earlier?: number;
+  observed?: ObservedTurn;
 }
 
 interface Reader {
@@ -542,134 +519,153 @@ async function decodeSession(
   try {
     const [db, cipher] = await Promise.all([database(), codec(owner, sessionId)]);
     if (!live()) return;
-    const transaction = db.transaction([LIFETIMES, SESSIONS, ITEMS, REPLAYS]);
-    const store = transaction.objectStore(REPLAYS);
+    const transaction = db.transaction([LIFETIMES, SESSIONS, ITEMS]);
     const items = transaction.objectStore(ITEMS);
-    const [row, kept, saved, tail] = await Promise.all([
+    const [row, kept, tail] = await Promise.all([
       fence(transaction, sessionId),
       settled<Kept | undefined>(transaction.objectStore(SESSIONS).get(sessionId)),
-      settled<Replay | undefined>(store.get(sessionId)),
       settled<Sealed | undefined>(items.get([sessionId, -1])),
     ]);
-    const found = kept?.owner === owner && kept.protocol === PROTOCOL_VERSION ? kept : undefined;
-    const seq = found?.seq ?? 0;
-    const prefix = saved?.owner === owner && saved.protocol === PROTOCOL_VERSION && saved.base === seq ? saved : undefined;
-    if (!live(row) || (!found && !prefix)) return;
-    // A tab may already be in the warm set. Let it yield before reading
-    // blocks, including a replay that has no readable base yet.
-    reserve((found?.bytes ?? 0) + (prefix?.bytes ?? 0));
+    if (!live(row) || kept?.owner !== owner || kept.protocol !== PROTOCOL_VERSION || !restorable(kept)) return;
+    const { seq, start, len, earlier } = kept;
+    reserve(kept.bytes);
     if (!live()) return;
-    if (tail && found) {
-      void cipher.read<Item[]>("tail:" + seq + ":" + found.len, tail).then(preview).catch(() => {});
+    if (tail) {
+      void cipher.read<Item[]>(tailKey(start, seq, len), tail).then(preview).catch(() => {});
     }
+    // A replacement removes every previous page. Detect stray records with
+    // one extra block beyond the pages and at most one detached row per item.
     const range = itemsFrom(sessionId, 0);
-    const [records, pages] = await Promise.all([
-      found ? settled<Block[]>(items.getAll(range)) : [],
-      prefix ? settled<Block[]>(store.getAll(range)) : [],
+    const retained = len - start;
+    const maxBlocks = Math.ceil(retained / PAGE_SIZE) + retained;
+    const [records, index] = await Promise.all([
+      settled<Block[]>(items.getAll(range, maxBlocks + 1)), pageIndex(cipher, kept),
     ]);
+    if (!live() || !index || records.length > maxBlocks) return;
+    const { ids, observed } = index;
     const list: Page = [];
-    if (!live()) return;
     const decoded = await batches(records, ({ slot, large, data }) =>
-      cipher.read<Item | Page>(large ? "row:" + slot : slot, data), live);
-    for (const record of decoded) {
-      if (Array.isArray(record)) list.push(...record);
-      else if (list[record.ord] === record.seq) list[record.ord] = record;
-      else return;
+      cipher.read<Item | Page>(snapshotKey(start, large ? "row:" + slot : slot), data), live);
+    for (const [i, record] of decoded.entries()) {
+      const { slot, data } = records[i];
+      if (Array.isArray(record)) {
+        if (slot !== start + list.length || record.length !== Math.min(PAGE_SIZE, len - slot) ||
+            pageId(data) !== ids[list.length / PAGE_SIZE]) return;
+        list.push(...record);
+      } else {
+        const index = slot - start;
+        if (index < 0 || index >= list.length || record.ord !== slot || list[index] !== record.seq) return;
+        list[index] = record;
+      }
     }
     // An absent page or detached row invalidates the cursor too.
-    if ((found?.len ?? 0) !== list.length ||
+    if (retained !== list.length ||
         !list.every((item, index): item is Item =>
-          typeof item !== "number" && item.ord === index && item.seq <= (found?.seq ?? 0))) return;
-    const result: Restored = { seq, items: list };
-    if (prefix) {
-      const history = new History();
-      let count = 0;
-      for (const page of await batches(pages, ({ slot, data }) =>
-        cipher.read<Item[]>("replay:" + seq + ":" + slot, data), live)) {
-        history.stage(page);
-        count += page.length;
-      }
-      if (count === prefix.len && history.through === prefix.seq) {
-        result.replay = history;
-        if (prefix.preview) result.preview = await cipher.read("preview:" + seq, prefix.preview);
-      }
-    }
-    if (live()) return result;
+          typeof item !== "number" && item.ord === start + index && item.seq <= seq)) return;
+    if (live()) return { seq, start, items: list, earlier, observed };
   } catch {
     return undefined;
   }
 }
 
-/** Keeps a session level with what is shown: `changed` are the items that
- *  are new or different, `len` is how many the session has, and `seq` the
- *  version all of them reach. One transaction, so a kept session is never
- *  half of one state and half of another. */
 export type CacheWrite = "saved" | "missing" | "newer" | "failed";
 
-const pageAt = (ord: number) => ord - ord % PAGE_SIZE;
-
-async function preparePage(cipher: Cipher, slot: number, size: number, edits: Item[], old?: Block) {
-  const rows = old ? await cipher.read<Page>(slot, old.data) : [];
+async function preparePage(
+  cipher: Cipher, start: number, slot: number, size: number, edits: Map<number, Item>, old?: Block,
+) {
+  const key = snapshotKey(start, slot);
+  const rows = old ? await cipher.read<Page>(key, old.data).catch(() => undefined) : [];
+  if (!rows) return;
   const detached: Item[] = [];
   const removed: number[] = [];
-  for (const item of edits) {
-    const index = item.ord - slot;
-    if (itemSize(item) > INLINE_BYTES) {
+  for (let i = 0; i < size; i++) {
+    const item = edits.get(slot + i);
+    if (!item) {
+      const row = rows[i];
+      if (typeof row !== "number" && row?.ord !== slot + i) return;
+    } else if (itemSize(item) > INLINE_BYTES) {
       detached.push(item);
-      rows[index] = item.seq;
+      rows[i] = item.seq;
     } else {
-      if (typeof rows[index] === "number") removed.push(item.ord);
-      rows[index] = item;
+      if (typeof rows[i] === "number") removed.push(item.ord);
+      rows[i] = item;
     }
   }
   rows.length = size;
-  for (let i = 0; i < size; i++) {
-    const row = rows[i];
-    if (typeof row !== "number" && row?.ord !== slot + i) return;
-  }
-  return { block: { slot, data: await cipher.write(slot, rows) }, detached, removed };
+  return { block: { slot, data: await cipher.write(key, rows) }, detached, removed };
 }
 
+/** Commit [start, len) and its confirmed cursor together. Changes use absolute
+ * ordinals and either cover the suffix or edit a base with the same start. */
 export async function writeSession(
   sessionId: string, owner: string, seq: number, len: number, bytes: number, changed: Item[], base: number,
-  preview?: Item[],
+  preview?: Item[], start = 0, earlier?: number, observed?: ObservedTurn,
 ): Promise<CacheWrite> {
   const expected = lifetime(sessionId);
-  if (expected < 0 || bytes > BYTES_KEPT) return "failed";
+  const snapshot = { start, len, seq, earlier, bytes };
+  if (expected < 0 || !restorable(snapshot)) return "failed";
   const revision = historyRevision(sessionId);
-  const full = changed.length === len;
+  const full = changed.length === len - start;
+  const pageAt = (ord: number) => ord - (ord - start) % PAGE_SIZE;
   const generation = epoch;
   for (let attempt = 0; attempt < 2; attempt++) {
     let tx: IDBTransaction | undefined;
     try {
       const [db, cipher] = await Promise.all([database(), codec(owner, sessionId)]);
       const before = db.transaction([SESSIONS, ITEMS]);
-      const kept = await settled<Kept | undefined>(before.objectStore(SESSIONS).get(sessionId));
-      const same = kept?.owner === owner && kept.protocol === PROTOCOL_VERSION;
-      if (same && (kept.seq > seq || (kept.seq === seq && kept.len < len))) return "newer";
-      if (!full && (!same || kept.seq !== base)) return "missing";
-      const pages = new Map<number, Item[]>();
-      for (const item of changed) {
-        const first = pageAt(item.ord);
-        const page = pages.get(first);
-        if (page) page.push(item);
-        else pages.set(first, [item]);
-      }
-      if (kept && len < kept.len && len % PAGE_SIZE && !pages.has(pageAt(len))) pages.set(pageAt(len), []);
       const source = before.objectStore(ITEMS);
+      const kept = await settled<Kept | undefined>(before.objectStore(SESSIONS).get(sessionId));
+      const same = kept?.owner === owner && kept.protocol === PROTOCOL_VERSION && restorable(kept);
+      if (same && (kept.seq > seq || (kept.seq === seq && kept.len < len))) {
+        if (await pageIndex(cipher, kept)) return "newer";
+        if (!full) return "missing";
+      }
+      let previousEnd = start;
+      if (!full) {
+        if (!same || kept.seq !== base || kept.start !== start) return "missing";
+        previousEnd = kept.len;
+      }
+      const pages = new Map<number, Map<number, Item>>();
+      let added = 0;
+      for (const item of changed) {
+        if (!Number.isSafeInteger(item.ord) || item.ord < start || item.ord >= len ||
+            !Number.isSafeInteger(item.seq) || item.seq < 0 || item.seq > seq) return "failed";
+        const first = pageAt(item.ord);
+        let page = pages.get(first);
+        if (!page) pages.set(first, page = new Map());
+        if (page.has(item.ord)) return "failed";
+        page.set(item.ord, item);
+        if (item.ord >= previousEnd) added++;
+      }
+      // A delta can skip unchanged pages but never a whole page of new rows.
+      if (added < len - previousEnd) return "missing";
+      const last = pageAt(len);
+      if (len < previousEnd && last < len && !pages.has(last)) pages.set(last, new Map());
       const reads = await Promise.all([...pages].map(async ([slot, edits]) => ({
-        slot, edits, old: full || slot >= (kept?.len ?? 0) ? undefined :
+        slot, edits, old: slot >= previousEnd ? undefined :
           await settled<Block | undefined>(source.get([sessionId, slot])),
       })));
+      const ids = full ? [] : kept && (await pageIndex(cipher, kept))?.ids;
+      if (!ids) return "missing";
+      for (const { slot, old } of reads) {
+        if (slot < previousEnd && (!old || pageId(old.data) !== ids[(slot - start) / PAGE_SIZE])) return "missing";
+      }
       const ready = await batches(reads, ({ slot, edits, old }) =>
-        preparePage(cipher, slot, Math.min(PAGE_SIZE, len - slot), edits, old));
-      if (ready.some((page) => !page)) return "missing";
-      const detached = await batches(ready.flatMap((page) => page!.detached), async (item) => ({
-        slot: item.ord, large: true, data: await cipher.write("row:" + item.ord, item),
+        preparePage(cipher, start, slot, Math.min(PAGE_SIZE, len - slot), edits, old));
+      if (!ready.every((page) => page !== undefined)) return "missing";
+      const detached = await batches(ready.flatMap((page) => page.detached), async (item) => ({
+        slot: item.ord, large: true, data: await cipher.write(snapshotKey(start, "row:" + item.ord), item),
       }));
-      const tail = preview?.length ? await cipher.write("tail:" + seq + ":" + len, preview) : undefined;
+      ids.length = Math.ceil((len - start) / PAGE_SIZE);
+      for (const { block } of ready) ids[(block.slot - start) / PAGE_SIZE] = pageId(block.data);
+      const [sealed, tail] = await Promise.all([
+        cipher.write(pageKey(snapshot), { ids, observed } satisfies PageIndex),
+        preview?.length ? cipher.write(tailKey(start, seq, len), preview) : undefined,
+      ]);
+      // Encryption runs outside IndexedDB. Recheck the lifetime and the
+      // exact base before publishing the cursor and its pages together.
       if (generation !== epoch || retiring) return "failed";
-      tx = db.transaction([SESSIONS, ITEMS, REPLAYS, LIFETIMES], "readwrite");
+      tx = db.transaction([SESSIONS, ITEMS, LIFETIMES], "readwrite");
       const sessions = tx.objectStore(SESSIONS);
       const [allowed, current] = await Promise.all([
         writable(tx, sessionId, expected, revision), settled<Kept | undefined>(sessions.get(sessionId)),
@@ -683,16 +679,14 @@ export async function writeSession(
       items.delete(itemsFrom(sessionId, full ? -1 : len));
       if (tail) items.put(tail, [sessionId, -1]);
       else if (!full) items.delete([sessionId, -1]);
-      for (const page of ready) {
-        const { block, removed } = page!;
+      for (const { block, removed } of ready) {
         items.put(block, [sessionId, block.slot]);
         for (const ord of removed) items.delete([sessionId, ord, 1]);
       }
       for (const row of detached) items.put(row, [sessionId, row.slot, 1]);
-      sessions.put({ protocol: PROTOCOL_VERSION, id: sessionId, owner, seq, len, bytes, at: Date.now() } satisfies Kept);
-      const replays = tx.objectStore(REPLAYS);
-      const partial = await settled<Replay | undefined>(replays.get(sessionId));
-      if (partial && partial.base !== seq) dropReplay(replays, sessionId);
+      sessions.put({
+        protocol: PROTOCOL_VERSION, id: sessionId, owner, ...snapshot, pages: sealed, at: Date.now(),
+      } satisfies Kept);
       await finished(tx);
       pruneSoon();
       return "saved";
@@ -710,11 +704,10 @@ export async function writeSession(
 export async function pruneSessions(keep: (sessionId: string) => boolean, pressure = false): Promise<void> {
   try {
     const db = await database();
-    const transaction = db.transaction([SESSIONS, ITEMS, REPLAYS, ASSETS, SIZES], "readwrite");
+    const transaction = db.transaction([SESSIONS, ITEMS, ASSETS, SIZES], "readwrite");
     const sessions = transaction.objectStore(SESSIONS);
-    const store = transaction.objectStore(REPLAYS);
-    const [all, partial, assets] = await Promise.all([
-      settled<Kept[]>(sessions.getAll()), settled<Replay[]>(store.getAll(recordKeys())),
+    const [all, assets] = await Promise.all([
+      settled<Kept[]>(sessions.getAll()),
       settled<AssetSize[]>(transaction.objectStore(SIZES).getAll()),
     ]);
     let available = pressure ? 0 : ASSET_LIMIT;
@@ -728,32 +721,16 @@ export async function pruneSessions(keep: (sessionId: string) => boolean, pressu
         entries++;
       }
     }
-    // Count a readable base and its replay as one session. A full cache
-    // must still make room for a recently paused, large first download.
-    const groups = new Map<string, { snapshot?: Kept; replay?: Replay; at: number }>();
-    for (const snapshot of all) groups.set(snapshot.id, { snapshot, at: snapshot.at });
-    for (const replay of partial) {
-      const group = groups.get(replay.id);
-      const current = group?.snapshot;
-      if (pressure || replay.protocol !== PROTOCOL_VERSION || replay.base !== (current?.seq ?? 0) ||
-          (current && current.owner !== replay.owner)) dropReplay(store, replay.id);
-      else groups.set(replay.id, { snapshot: current, replay, at: Math.max(group?.at ?? 0, replay.at) });
-    }
-    const newest = Array.from(groups).sort(([, a], [, b]) => b.at - a.at);
-    const limit = pressure ? Math.floor(newest.length / 2) : SESSIONS_KEPT;
+    const limit = pressure ? Math.min(SESSIONS_KEPT, Math.floor(all.length / 2)) : SESSIONS_KEPT;
     let bytes = BYTES_KEPT;
     let count = 0;
-    for (const [id, { snapshot, replay }] of newest) {
-      const size = snapshot?.bytes ?? 0;
-      if (count < limit && keep(id) && size <= bytes) {
-        if (replay && size + replay.bytes > bytes) dropReplay(store, id);
-        else if (replay) bytes -= replay.bytes;
+    for (const { id, bytes: size } of all.sort((a, b) => b.at - a.at)) {
+      if (count < limit && keep(id) && Number.isSafeInteger(size) && size >= 0 && size <= bytes) {
         bytes -= size;
         count++;
       } else {
         sessions.delete(id);
         transaction.objectStore(ITEMS).delete(itemsFrom(id, -1));
-        if (replay) dropReplay(store, id);
       }
     }
     await finished(transaction);
@@ -892,15 +869,14 @@ export function asset<T>(session: string, owner: string, kind: string, path: str
 
 export async function cacheUsage() {
   const db = await database();
-  const tx = db.transaction([LISTS, SESSIONS, REPLAYS, SIZES]);
-  const [lists, kept, prefixes, files] = await Promise.all([
+  const tx = db.transaction([LISTS, SESSIONS, SIZES]);
+  const [lists, kept, files] = await Promise.all([
     settled<Sealed | undefined>(tx.objectStore(LISTS).get(0)),
     settled<Kept[]>(tx.objectStore(SESSIONS).getAll()),
-    settled<Replay[]>(tx.objectStore(REPLAYS).getAll(recordKeys())),
     settled<AssetSize[]>(tx.objectStore(SIZES).getAll()),
   ]);
   const sum = (rows: { bytes: number }[]) => rows.reduce((n, row) => n + row.bytes, 0);
-  return { history: (lists?.byteLength ?? 0) + sum(kept) + sum(prefixes), assets: sum(files) };
+  return { history: (lists?.byteLength ?? 0) + sum(kept), assets: sum(files) };
 }
 
 const invalidations = new Set<() => void>();

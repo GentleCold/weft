@@ -2,12 +2,23 @@
 // Keep only positions and explicit choices, never detached nodes or message bodies.
 import { createSignal } from "solid-js";
 import type { StepPage } from "../lib/steps";
+import type { HistoryCursor } from "../proto";
 
 interface ChildAnchor { id: string; offset: number }
-export interface Anchor { id: string; offset: number; run?: boolean; file?: string }
+export interface Anchor {
+  id: string;
+  offset: number;
+  run?: boolean;
+  file?: string;
+  page?: HistoryCursor;
+  passage?: { index: number; offset: number };
+}
 
 class Reading {
   anchor?: Anchor;
+  // Never keep the body of a paged message in the navigation history.
+  source?: { id: string; seq: number; page: number; top: number };
+  sourceEnd = createSignal<{ id: string; seq: number }>();
   steps = new Map<string, StepPage>();
   frozen?: { id: string; first: number };
   private folds = new Map<string, { open: boolean; anchor?: ChildAnchor }>();

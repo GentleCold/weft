@@ -53,7 +53,7 @@ impl Session {
             if item.parent.is_some() {
                 continue;
             }
-            let line = if self.parked.contains(&(item.ord as usize)) {
+            let line = if self.items.parked.contains(&(item.ord as usize)) {
                 match item.body {
                     ItemBody::Agent { .. } | ItemBody::User { .. } => known += 1,
                     ItemBody::Tool { .. } => {}

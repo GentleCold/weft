@@ -30,6 +30,7 @@ export function openControl(relay: string, privateKey: string, events: SocketEve
     };
     const timer = setTimeout(fail, 18000);
     openSocket(relay + "/weft/v1", {
+      signal: events.signal,
       onClose: fail,
       onText: (text) => {
         if (closed) return;

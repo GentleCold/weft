@@ -19,6 +19,8 @@ use weft_proto::{Attachment, Cli, HistoryLink, Item, ItemBody};
 
 const LIMIT: u64 = 8 << 30;
 const RECORD: u64 = 128 << 20;
+const RECORD_LIMIT: &str = "One archive record exceeds 128 MiB. Reduce the oversized message or \
+    metadata, or transfer the project without history.";
 
 #[derive(Serialize, Deserialize)]
 struct Scope {
@@ -50,9 +52,17 @@ enum Record {
         folder: usize,
         missing: Option<Missing>,
         meta: Box<Meta>,
+        // Omitted in ordinary v3 sessions. A streamed header is followed
+        // immediately by Rows records covering exactly this many items.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        length: Option<u64>,
         items: Vec<Item>,
         points: Points,
         upload_ids: BTreeMap<u64, Vec<String>>,
+    },
+    Rows {
+        id: String,
+        batch: transcript::Batch,
     },
     Thread(thread::Entry),
     Review {
@@ -96,8 +106,15 @@ impl<W: Write> Write for Limited<W> {
     }
 }
 fn write(out: &mut impl Write, record: Record) -> Result<()> {
-    let bytes = serde_json::to_vec(&record)?;
-    ensure!(bytes.len() as u64 <= RECORD, "session too large to archive");
+    let mut bytes = Vec::new();
+    serde_json::to_writer(
+        Limited {
+            inner: &mut bytes,
+            remaining: RECORD,
+        },
+        &record,
+    )
+    .context(RECORD_LIMIT)?;
     out.write_all(&(bytes.len() as u64).to_be_bytes())?;
     out.write_all(&bytes)?;
     Ok(())
@@ -106,7 +123,7 @@ fn read(input: &mut impl Read) -> Result<Record> {
     let mut size = [0u8; 8];
     input.read_exact(&mut size)?;
     let size = u64::from_be_bytes(size);
-    ensure!(size <= RECORD, "invalid record size");
+    ensure!(size <= RECORD, RECORD_LIMIT);
     let mut bytes = Vec::new();
     input.take(size).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 == size, "incomplete record");
@@ -115,7 +132,6 @@ fn read(input: &mut impl Read) -> Result<Record> {
 
 fn attachments(
     meta: &mut Meta,
-    items: &mut [Item],
     mut visit: impl FnMut(&mut Attachment) -> Result<()>,
 ) -> Result<()> {
     for file in meta
@@ -125,6 +141,13 @@ fn attachments(
     {
         visit(file)?;
     }
+    Ok(())
+}
+
+fn item_attachments(
+    items: &mut [Item],
+    mut visit: impl FnMut(&mut Attachment) -> Result<()>,
+) -> Result<()> {
     for item in items {
         if let ItemBody::User { attachments, .. } = &mut item.body {
             for file in attachments {
@@ -139,11 +162,45 @@ fn attachments(
 // a session. Keep both local IDs (offline messages refer to them), but let
 // the native prompt resolve to either only if their content is identical.
 #[derive(Default)]
-struct UploadAliases(HashSet<(String, String)>);
+struct UploadAliases {
+    resolved: HashMap<String, String>,
+    checks: HashSet<(String, String)>,
+}
 
 impl UploadAliases {
+    fn current(&mut self, stable: &str, path: &str) -> Result<()> {
+        let id = stable.get(..32).context("invalid upload identifier")?;
+        self.bind(id, path, true)
+    }
+
+    // Current filenames and original CLI IDs share one namespace per thread.
+    // Prefer the current path for direct links, even if its alias came first.
+    fn bind(&mut self, id: &str, path: &str, current: bool) -> Result<()> {
+        ensure!(
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid upload identifier"
+        );
+        let previous = self
+            .resolved
+            .entry(id.to_ascii_lowercase())
+            .or_insert_with(|| path.to_owned());
+        if previous != path {
+            let name = |path: &str| {
+                Path::new(path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned)
+                    .context("missing upload name")
+            };
+            self.checks.insert((name(previous)?, name(path)?));
+            if current {
+                path.clone_into(previous);
+            }
+        }
+        Ok(())
+    }
+
     fn collect(&mut self, items: &[Item], references: &BTreeMap<u64, Vec<String>>) -> Result<()> {
-        let mut resolved = HashMap::new();
         let mut count = 0;
         for item in items {
             let ItemBody::User { attachments, .. } = &item.body else {
@@ -158,21 +215,7 @@ impl UploadAliases {
                 .context("missing upload references")?;
             ensure!(ids.len() == attachments.len(), "invalid upload references");
             for (old, file) in ids.iter().zip(attachments) {
-                ensure!(
-                    old.len() == 32 && old.bytes().all(|b| b.is_ascii_hexdigit()),
-                    "invalid upload identifier"
-                );
-                let previous = *resolved.entry(old).or_insert(&file.path);
-                if *previous != file.path {
-                    let name = |path: &str| {
-                        Path::new(path)
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .map(str::to_owned)
-                            .context("missing upload name")
-                    };
-                    self.0.insert((name(previous)?, name(&file.path)?));
-                }
+                self.bind(old, &file.path, false)?;
             }
         }
         ensure!(references.len() == count, "unexpected upload references");
@@ -192,7 +235,7 @@ impl UploadAliases {
             known.insert(key, hash);
             Ok(hash)
         };
-        for (a, b) in self.0 {
+        for (a, b) in self.checks {
             ensure!(digest(a)? == digest(b)?, "conflicting upload contents");
         }
         Ok(())
@@ -332,6 +375,7 @@ pub use receipt::{committed, matches, proof, release, Inventory};
 mod native;
 mod runs;
 mod thread;
+mod transcript;
 
 pub fn pack(
     config: &Config,
@@ -412,8 +456,10 @@ pub fn pack(
                 "source session changed"
             );
         }
-        let (mut meta, mut items, mut points) =
-            store::load_session(&tx, id).with_context(|| format!("cannot read session {id}"))?;
+        let mut meta =
+            store::read_meta(&tx, id).with_context(|| format!("cannot read session {id}"))?;
+        let source_rows = transcript::Source::new(&tx, id, &mut meta)?;
+        let mut points = Points::new();
         ensure!(
             meta.creation.is_none(),
             "wait for thread registration to finish"
@@ -421,15 +467,6 @@ pub fn pack(
         meta.timeline.ready_wake = None;
         meta.timeline.inherited = None;
         meta.timeline.wake_paths.clear();
-        for (ord, item) in items.iter_mut().enumerate() {
-            ensure!(item.ord == ord as u64, "invalid item order");
-            ensure!(
-                !matches!(item.body, ItemBody::User { active: true, .. }),
-                "Wait for the active turn in session {id} to finish."
-            );
-            crate::session::detach_copy(item);
-            meta.seq = meta.seq.max(item.seq);
-        }
         if let Some(side) = &mut meta.side {
             if side.answer.is_none() && side.problem.is_empty() {
                 side.problem = "The snapshot was taken before the answer arrived.".into();
@@ -449,10 +486,10 @@ pub fn pack(
             (preset.cli, root, home.clone()),
             &mut meta,
             &mut points,
-            &items,
+            &source_rows,
             (&owned, &mut stats),
         )?;
-        attachments(&mut meta, &mut items, |file| {
+        let mut relocate = |file: &mut Attachment| -> Result<()> {
             let source = crate::uploads::stored_name(&data.join("uploads"), Path::new(&file.path))
                 .context("invalid upload path")?;
             let name =
@@ -467,49 +504,34 @@ pub fn pack(
             );
             file.path = name;
             Ok(())
+        };
+        aliases.resolved.clear();
+        attachments(&mut meta, |file| {
+            relocate(file)?;
+            aliases.current(&file.path, &file.path)
         })?;
-        // A later transfer must still resolve references in the original CLI prompt.
-        let mut upload_ids = BTreeMap::new();
-        for item in &items {
-            if let ItemBody::User { attachments, .. } = &item.body {
-                if !attachments.is_empty() {
-                    let ids = attachments
-                        .iter()
-                        .map(|file| file.path[..32].to_owned())
-                        .collect();
-                    upload_ids.insert(item.ord, ids);
-                }
-            }
-        }
-        if !upload_ids.is_empty() {
-            let mut refs = tx.prepare_cached(
-                "SELECT ord, upload_ids FROM items WHERE session=?1 AND upload_ids IS NOT NULL",
-            )?;
-            let mut rows = refs.query([id])?;
-            while let Some(row) = rows.next()? {
-                upload_ids.insert(
-                    row.get::<_, i64>(0)? as u64,
-                    serde_json::from_str(&row.get::<_, String>(1)?)?,
-                );
-            }
-        }
-        aliases.collect(&items, &upload_ids)?;
         if selected.is_some() {
-            thread::retarget(&copies, &mut meta, &mut items);
+            thread::retarget(&copies, &mut meta);
         }
-        write(
+        let folder = source.layout.at(&spec.cwd)?;
+        source_rows.pack(
             &mut out,
-            Record::Session {
+            points,
+            &copies,
+            &mut aliases,
+            relocate,
+            |length, batch| Record::Session {
                 id: id.clone(),
                 cli: preset.cli,
                 home,
                 scope,
-                folder: source.layout.at(&spec.cwd)?,
+                folder,
                 missing,
                 meta: Box::new(meta),
-                items,
-                points,
-                upload_ids,
+                length,
+                items: batch.items,
+                points: batch.points,
+                upload_ids: batch.upload_ids,
             },
         )?;
         thread::pack(&tx, &mut out, spec, &copies)?;
@@ -1057,9 +1079,10 @@ fn unpack(
                 folder,
                 missing,
                 mut meta,
-                mut items,
+                length,
+                items,
                 points,
-                mut upload_ids,
+                upload_ids,
             } => {
                 let cwd = paths.get(folder).context("unknown project folder")?;
                 if let Some(id) = &home {
@@ -1095,6 +1118,7 @@ fn unpack(
                     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
                     "invalid session id"
                 );
+                let source_id = id.clone();
                 let destination;
                 let id = if selection.is_some() {
                     let link = links
@@ -1140,6 +1164,42 @@ fn unpack(
                 if let Some(loss) = missing {
                     histories.missing.insert(id.clone(), loss);
                 }
+                let transcript = transcript::Restore {
+                    source: &source_id,
+                    id: &id,
+                    tx: &tx,
+                    length,
+                };
+                let batch = transcript::Batch {
+                    items,
+                    points,
+                    upload_ids,
+                };
+                let (length, points) = transcript.install(
+                    &mut input,
+                    batch,
+                    &mut meta,
+                    &mut aliases,
+                    &mut redirect,
+                    |file| {
+                        let stable = crate::uploads::archive_name(&file.path, &file.name)
+                            .map_err(anyhow::Error::msg)?;
+                        let (name, size) = files.entry(file.path.clone()).or_insert_with(|| {
+                            let name = if project {
+                                crate::uploads::storage_name(&file.name)
+                            } else {
+                                stable.clone()
+                            };
+                            (name, file.size)
+                        });
+                        ensure!(
+                            file.size == *size && *size <= weft_proto::UPLOAD_LIMIT,
+                            "invalid attachment size"
+                        );
+                        file.path = uploads.join(name.as_str()).to_string_lossy().into_owned();
+                        Ok(stable)
+                    },
+                )?;
                 runs::Install {
                     histories: &mut histories,
                     homes: &homes,
@@ -1152,52 +1212,8 @@ fn unpack(
                     (cli, home, &destination, env_id),
                     &mut meta,
                     &points,
-                    items.len(),
+                    length,
                 )?;
-                redirect.reset();
-                attachments(&mut meta, &mut items, |file| {
-                    let stable = crate::uploads::archive_name(&file.path, &file.name)
-                        .map_err(anyhow::Error::msg)?;
-                    let (name, size) = files.entry(file.path.clone()).or_insert_with(|| {
-                        let name = if project {
-                            crate::uploads::storage_name(&file.name)
-                        } else {
-                            stable.clone()
-                        };
-                        (name, file.size)
-                    });
-                    ensure!(
-                        file.size == *size && *size <= weft_proto::UPLOAD_LIMIT,
-                        "invalid attachment size"
-                    );
-                    file.path = uploads.join(name.as_str()).to_string_lossy().into_owned();
-                    redirect.upload(&stable, &file.path);
-                    Ok(())
-                })?;
-                redirect.transcript(&mut meta, &mut items);
-                aliases.collect(&items, &upload_ids)?;
-                for (ord, item) in items.iter().enumerate() {
-                    ensure!(
-                        item.ord == ord as u64 && item.seq <= meta.seq,
-                        "invalid item"
-                    );
-                    store::put_item(&tx, &id, item)?;
-                    if let ItemBody::User { attachments, .. } = &item.body {
-                        if !attachments.is_empty() {
-                            let ids = upload_ids
-                                .remove(&item.ord)
-                                .context("missing upload references")?;
-                            tx.execute(
-                                "UPDATE items SET upload_ids=?3 WHERE session=?1 AND ord=?2",
-                                rusqlite::params![id, ord as i64, serde_json::to_string(&ids)?],
-                            )?;
-                        }
-                    }
-                }
-                ensure!(upload_ids.is_empty(), "unexpected upload references");
-                for (ord, point) in points {
-                    store::put_point(&tx, &id, ord, &point)?;
-                }
                 ensure!(
                     meta.wakes.len() <= crate::agenda::MAX_WAKES,
                     "too many scheduled wakes"

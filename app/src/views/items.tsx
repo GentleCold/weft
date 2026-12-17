@@ -19,6 +19,7 @@ import { SentFile, SentFiles } from "./attachments";
 import { UserMark } from "./avatar";
 import { Dispatch, PeerLink } from "./Delivery";
 import { Markdown } from "./Markdown";
+import { PagedMessage } from "./PagedMessage";
 import { copySent } from "../state/attachments";
 import { messageCopy } from "../state/outbox";
 import { BusyDots, CopyMessage, Icon, IconButton } from "./ui";
@@ -55,10 +56,15 @@ export function ItemView(props: {
       data-id={props.item.id}
       hidden={props.folded === "away"}
     >
-      <Show when={!props.folded && needsReply(props.item) && props.item.parent}>
-        {(parent) => <RequestSource sessionId={props.sessionId} parent={parent()} />}
+      <Show when={!props.folded && props.item.parent}>
+        {(parent) => <ChildSource sessionId={props.sessionId} parent={parent()} request={needsReply(props.item)} />}
       </Show>
       <Switch>
+        <Match keyed when={!!props.item.source_bytes && {
+          id: props.item.id, seq: props.item.seq, ord: props.item.ord,
+        }}>
+          {(version) => <PagedMessage sessionId={props.sessionId} item={props.item} version={version} />}
+        </Match>
         <Match when={as("dispatch")}>
           {(body) => <Dispatch sessionId={props.sessionId} id={props.item.id} at={props.item.at} body={body()} />}
         </Match>
@@ -77,8 +83,12 @@ export function ItemView(props: {
           )}
         </Match>
         <Match when={as("agent")}>
-          {(body) => <Markdown text={body().text} final={body().done} sessionId={props.sessionId}
-            base={locations(props.sessionId).base(props.item.ord)} />}
+          {(body) => {
+            const anchor = untrack(() => reading(props.sessionId).anchor);
+            return <Markdown text={body().text} final={body().done} sessionId={props.sessionId}
+              passage={anchor && anchor.id === props.item.id ? anchor.passage?.index : undefined}
+              base={locations(props.sessionId).base(props.item.ord)} />;
+          }}
         </Match>
         <Match when={as("thought")}>{(body) => <Thought sessionId={props.sessionId} id={props.item.id} body={body()} />}</Match>
         <Match when={as("tool")}>
@@ -129,8 +139,9 @@ export function ItemView(props: {
   );
 }
 
-function RequestSource(props: { sessionId: string; parent: string }) {
+function ChildSource(props: { sessionId: string; parent: string; request: boolean }) {
   const label = () => {
+    if (!props.request) return "";
     const view = content.views[props.sessionId];
     // An attention frame can precede history. Subscribe to history until
     // the parent is present, then observe only that step.
@@ -139,7 +150,7 @@ function RequestSource(props: { sessionId: string; parent: string }) {
       void view?.rev;
       return "";
     }
-    const body = view?.items[at]?.body;
+    const body = view?.items[at - view.start]?.body;
     return body?.kind === "tool" ? body.label || body.agent?.path : "";
   };
   return <div class="request-source">
@@ -386,7 +397,7 @@ function ChildSteps(props: { sessionId: string; id: string; items: ChildPage<Vie
   // Keep a search hit on screen as earlier child steps finish.
   const first = createMemo(() => {
     const at = saved.fold(props.id)?.anchor ?? initial;
-    const ord = at && itemPosition(props.sessionId, at.id);
+    const ord = at && props.items.position(at.id);
     const index = at && ord !== undefined ? Math.max(0, lowerBound(props.items.positions, ord) - at.offset) : "latest";
     return firstStep(length(), index);
   });

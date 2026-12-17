@@ -2,7 +2,6 @@
 // JSON frames enter session state. The same lane is never used concurrently.
 
 import { inflateSync } from "fflate";
-import { fromBase64 } from "./bytes";
 import type { Attachment, DaemonToClient, Item, Lane, Queued, Reply } from "../proto";
 
 const LIMIT = 384 << 10;
@@ -28,15 +27,50 @@ interface Frame {
   parts: string[];
   decoder: TextDecoder;
   size: number;
+}
+
+interface FileJob {
+  done: (reply?: Reply) => void;
   worker?: Worker;
 }
 
 export class Frames {
   private partial = new Map<number | string, Frame>();
-  private files = new Map<string, (reply?: Reply) => void>();
+  private files = new Map<string, FileJob>();
+  private waiting = new Set<() => void>();
+  private downloads = 0;
+
+  // Match the daemon's two bulk slots, but hold each through worker decoding.
+  // Wait before registering a request so queued files have no data or timeout.
+  async download<T>(signal: AbortSignal | undefined, send: () => Promise<T>): Promise<T> {
+    signal?.throwIfAborted();
+    if (this.downloads < 2) this.downloads++;
+    else await new Promise<void>((resolve, reject) => {
+      const cancel = () => {
+        this.waiting.delete(start);
+        reject(signal?.reason);
+      };
+      const start = () => {
+        this.waiting.delete(start);
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      };
+      this.waiting.add(start);
+      signal?.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+      signal?.throwIfAborted();
+      return await send();
+    } finally {
+      // Transfer the slot directly so a new arrival cannot jump the queue.
+      const next = this.waiting.values().next().value;
+      if (next) next();
+      else this.downloads--;
+    }
+  }
 
   file(id: string, done: (reply?: Reply) => void) {
-    this.files.set(id, done);
+    this.files.set(id, { done });
   }
 
   private buffer?: Uint8Array;
@@ -54,16 +88,21 @@ export class Frames {
   }
 
   private clear(key: number | string): void {
-    const frame = this.partial.get(key);
-    frame?.worker?.terminate();
-    if (typeof key === "string") this.files.delete(key);
-    this.bytes -= frame?.size ?? 0;
+    if (typeof key === "string") {
+      this.files.get(key)?.worker?.terminate();
+      this.files.delete(key);
+    }
+    this.releaseAssembly(key);
+  }
+
+  private releaseAssembly(key: number | string): void {
+    this.bytes -= this.partial.get(key)?.size ?? 0;
     this.partial.delete(key);
   }
 
-  read({ lane, data, last }: Extract<DaemonToClient, { type: "chunk" }>): DaemonToClient | undefined {
-    if (data.length > 80 << 10) throw new Error("oversized block");
-    const bytes = inflateSync(fromBase64(data), { out: this.buffer ??= new Uint8Array(LIMIT + 1) });
+  read({ lane, last }: Extract<DaemonToClient, { type: "chunk" }>, data: Uint8Array): DaemonToClient | undefined {
+    if (data.length > 60 << 10) throw new Error("oversized block");
+    const bytes = inflateSync(data, { out: this.buffer ??= new Uint8Array(LIMIT + 1) });
     const key = laneKey(lane);
     const frame: Frame = this.partial.get(key) ?? {
       decoder: new TextDecoder("utf-8", { fatal: true }), parts: [], size: 0,
@@ -76,17 +115,19 @@ export class Frames {
     this.partial.set(key, frame);
     const text = frame.decoder.decode(bytes, { stream: !last });
     if (typeof key === "string" && frame.size > 512 << 10) {
-      const done = this.files.get(key);
-      if (done) {
-        if (!frame.worker) {
-          const worker = frame.worker = new Worker(new URL("./fileWorker.ts", import.meta.url), { type: "module" });
-          worker.onmessage = (event) => done(event.data);
-          worker.onerror = () => done();
+      const job = this.files.get(key);
+      if (job) {
+        if (!job.worker) {
+          const worker = job.worker = new Worker(new URL("./fileWorker.ts", import.meta.url), { type: "module" });
+          worker.onmessage = (event) => job.done(event.data);
+          worker.onerror = () => job.done();
           for (const part of frame.parts) worker.postMessage({ id: key, text: part, last: false });
           frame.parts.length = 0;
         }
-        // Completing, cancelling or expiring the request drops this lane.
-        frame.worker.postMessage({ id: key, text, last });
+        job.worker.postMessage({ id: key, text, last });
+        // The sender can reuse the assembly budget immediately. The request
+        // still owns the worker until it completes, expires or is cancelled.
+        if (last) this.releaseAssembly(key);
         return;
       }
     }
@@ -96,6 +137,19 @@ export class Frames {
       return JSON.parse(frame.parts.join(""));
     }
   }
+}
+
+/** Newest first. Successive panel results overlap while the index fills.
+ *  Use positions rather than text, since sending the same prompt twice is valid. */
+export function pastPrompts(items: readonly Item[], before = Infinity, limit = 10) {
+  const rows: { ord: number; body: Extract<Item["body"], { kind: "user" }> }[] = [];
+  for (let i = items.length - 1; i >= 0 && rows.length < limit; i--) {
+    const { body, ord, parent } = items[i];
+    if (ord < before && !parent && body.kind === "user" && !body.route?.source && !body.route?.wake_at) {
+      rows.push({ ord, body });
+    }
+  }
+  return rows;
 }
 
 /** Approximate retained size without serializing a whole session per edit. */
@@ -120,44 +174,20 @@ export function itemSize({ body }: Item): number {
   return 384 + 2 * chars;
 }
 
-// A tool near the start can have the most recent edit, so a partial snapshot
-// is a version prefix. It may be resumed but never shown as a transcript.
-export class History {
-  private items = new Map<number, Item>();
-  through = 0;
-  bytes = 0;
-
-  // Match the daemon's copy. Never share mutable rows between live
-  // stores or copy the parent's read grants. Large text stays immutable.
-  inherit(rows: readonly Item[], len: number): void {
-    for (let i = 0; i < len; i++) {
-      const { id, ord, seq, at, parent, body } = rows[i];
-      const item: Item = { id, ord, seq, at, parent, body };
-      if (body.kind === "user") {
-        const { text, references: _, ...fields } = body;
-        item.body = { ...structuredClone(fields), text };
-      } else item.body = "text" in body ? { ...body } : structuredClone(body);
-      this.bytes += itemSize(item);
-      this.items.set(ord, item);
-      this.through = Math.max(this.through, seq);
-    }
+// Copy only rows confirmed by the daemon. A fork never shares a mutable
+// body or the parent's grants. Detached questions and other edits win.
+export function forkItems(rows: readonly Item[], count: number, changes: Item[]): Item[] {
+  const replaced = new Set(changes.map((item) => item.ord));
+  const items = changes.slice();
+  for (let i = 0; i < count; i++) {
+    const { id, ord, seq, at, parent, body, source_bytes } = rows[i];
+    if (replaced.has(ord)) continue;
+    const item: Item = { id, ord, seq, at, parent, body, source_bytes };
+    if (body.kind === "user") {
+      const { text, references: _, ...fields } = body;
+      item.body = { ...structuredClone(fields), text };
+    } else item.body = "text" in body ? { ...body } : structuredClone(body);
+    items.push(item);
   }
-
-  stage(items: Item[]): void {
-    for (const item of items) {
-      const previous = this.items.get(item.ord);
-      this.bytes += itemSize(item) - (previous ? itemSize(previous) : 0);
-      this.items.set(item.ord, item);
-      this.through = Math.max(this.through, item.seq);
-    }
-  }
-
-  since(seq: number): Item[] {
-    return Array.from(this.items.values()).filter((item) => item.seq > seq).sort((a, b) => a.seq - b.seq);
-  }
-
-  finish(tail: Item[], len: number): Item[] {
-    this.stage(tail);
-    return Array.from(this.items.values()).filter((item) => item.ord < len).sort((a, b) => a.ord - b.ord);
-  }
+  return items;
 }

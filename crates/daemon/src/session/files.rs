@@ -15,18 +15,23 @@ impl Session {
         selection: FileSelection,
         restore: bool,
     ) -> Result<Reply, String> {
-        let current = &self.meta.timeline.hidden_files;
+        let current = self.meta.timeline.hidden_files.clone();
         if current.revision != selection.revision || selection.slots.is_empty() {
             return Err("The file list has changed.".into());
         }
         if selection.slots.len() > MAX_REMOVED {
             return Err("Too many file entries.".into());
         }
+        let mut missing = Vec::new();
         let mut slots = current.slots.clone();
         for entry @ (ord, seq, _) in selection.slots {
-            let valid = self.items.get(ord as usize).is_some_and(|item| {
-                item.seq == seq && matches!(item.body, ItemBody::Agent { done: true, .. })
-            });
+            let valid = self.items.get(ord as usize).map_or_else(
+                || {
+                    missing.push((ord, seq));
+                    true
+                },
+                |item| item.seq == seq && matches!(item.body, ItemBody::Agent { done: true, .. }),
+            );
             if !valid
                 || !(if restore {
                     slots.remove(&entry)
@@ -36,6 +41,18 @@ impl Session {
             {
                 return Err("The selected reply has changed.".into());
             }
+        }
+        if !missing.is_empty() {
+            if !self
+                .shared
+                .store
+                .completed(self.id.clone(), missing)
+                .await
+                .unwrap_or(false)
+            {
+                return Err("The selected reply has changed.".into());
+            }
+            self.writable()?;
         }
         if slots.len() > MAX_REMOVED {
             return Err("Too many file entries.".into());

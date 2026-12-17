@@ -66,14 +66,15 @@ fn side(note: &mut SideNote, copies: &Copies) {
     }
 }
 
-pub(super) fn retarget(copies: &Copies, meta: &mut store::Meta, items: &mut [Item]) {
+fn remap(copies: &Copies, id: &mut String) {
+    if let Some(link) = copies.get(id.as_str()) {
+        id.clone_from(&link.target);
+    }
+}
+
+pub(super) fn retarget(copies: &Copies, meta: &mut store::Meta) {
     // An unmapped sender remains external. Never convert an incoming
     // notification into an instruction from the local user.
-    let retarget = |id: &mut String| {
-        if let Some(link) = copies.get(id.as_str()) {
-            id.clone_from(&link.target);
-        }
-    };
     links(&mut meta.draft, copies);
     for wake in &mut meta.wakes {
         links(&mut wake.text, copies);
@@ -82,13 +83,16 @@ pub(super) fn retarget(copies: &Copies, meta: &mut store::Meta, items: &mut [Ite
         // A transfer cannot re-authorize a pending send on the new machine.
         queued.notify = None;
         if let Some(sender) = queued.route.as_mut().and_then(|r| r.source.as_mut()) {
-            retarget(sender);
+            remap(copies, sender);
         }
         links(&mut queued.text, copies);
     }
     if let Some(note) = &mut meta.side {
         side(note, copies);
     }
+}
+
+pub(super) fn retarget_items(copies: &Copies, items: &mut [Item]) {
     for item in items {
         match &mut item.body {
             ItemBody::Dispatch {
@@ -97,15 +101,15 @@ pub(super) fn retarget(copies: &Copies, meta: &mut store::Meta, items: &mut [Ite
                 text,
                 ..
             } => {
-                retarget(sender);
-                retarget(thread);
+                remap(copies, sender);
+                remap(copies, thread);
                 links(text, copies);
             }
             ItemBody::User {
                 route: Some(route), ..
             } => {
                 if let Some(sender) = &mut route.source {
-                    retarget(sender);
+                    remap(copies, sender);
                 }
             }
             _ => {}

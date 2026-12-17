@@ -6,6 +6,12 @@ impl Session {
     /// Persist a question's answer, its prompt and the dequeue in one transaction.
     pub(super) async fn start_turn(&mut self, entry: Queued, consume: bool) -> Result<(), String> {
         let run = self.run_id();
+        // A background stream can outlive its turn. Start commits directly
+        // and must not advance the history cursor past an earlier append.
+        if !self.flush_published().await {
+            return Err("Could not save this session.".into());
+        }
+        self.writable()?;
         // On a cold open only the prompt outline may be in memory.
         if let Some(at) = self.last_prompt.filter(|&at| {
             self.context_limit().is_some()
@@ -101,7 +107,7 @@ impl Session {
         let mut answered = None;
         if let Some(reply) = reply {
             let closed = "The original question is no longer open. Recall the message to edit it.";
-            let at = *self.index.get(&reply.question).ok_or(closed)?;
+            let at = *self.items.index.get(&reply.question).ok_or(closed)?;
             let mut question = self.items[at].clone();
             match &mut question.body {
                 ItemBody::Question {
@@ -162,6 +168,7 @@ impl Session {
             );
         }
         let item = Item {
+            source_bytes: None,
             id,
             seq: next.seq,
             ord: self.items.len() as u64,
@@ -234,7 +241,7 @@ impl Session {
             self.publish_question(*question);
         }
         if let Some(point) = point {
-            self.points.insert(item.ord, point);
+            self.items.points.insert(item.ord, point);
         }
         self.links = links;
         if let Some(sender) = &source {
@@ -249,7 +256,6 @@ impl Session {
         }
         self.committed = item.seq;
         self.last_prompt = Some(self.items.len());
-        self.index.insert(item.id.clone(), self.items.len());
         self.items.push(item.clone());
         if !accepted {
             // The prompt owns its receipt, but no command reached the CLI.

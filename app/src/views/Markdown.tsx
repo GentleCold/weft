@@ -6,7 +6,7 @@ import { createRenderEffect, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { openExternal } from "../lib/web";
-import { blockRenderer, drawDiagram, proseAction, type ImageState } from "../lib/markdown";
+import { drawDiagram, messageRenderer, proseAction, type ImageState } from "../lib/markdown";
 import { filePath, placeOf } from "../lib/paths";
 import { fileOf } from "../state/files";
 import { showPicture } from "../state/pictures";
@@ -40,8 +40,9 @@ function show(host: HTMLElement, shown: Shown[], blocks: string[]): void {
   for (const gone of shown.splice(blocks.length)) for (const node of gone.nodes) node.remove();
 }
 
-export function Markdown(props: { text: string; final: boolean; sessionId: string; base?: string | null }): JSX.Element {
-  const render = blockRenderer();
+export function Markdown(props: {
+  text: string; final: boolean; sessionId: string; base?: string | null; passage?: number;
+}): JSX.Element {
   const onClick = (event: MouseEvent) => {
     const action = proseAction(event);
     if (action?.kind === "copy") writeText(action.text).catch(() => {});
@@ -66,13 +67,20 @@ export function Markdown(props: { text: string; final: boolean; sessionId: strin
   const [visible, setVisible] = createSignal<Set<string>>();
   let previews: ReturnType<typeof watchPreviews> | undefined;
   onCleanup(() => previews?.clear());
+  const render = messageRenderer(() => props.text, {
+    get final() { return props.final; },
+    image: (path) => props.base === null ? { status: "loading" }
+      : imageState(props.sessionId, filePath(props.base, path), !!visible()?.has(path)),
+  }, props.passage);
   createRenderEffect(
-    () => render(props.text, {
-      final: props.final, image: (path) => props.base === null ? { status: "loading" }
-        : imageState(props.sessionId, filePath(props.base, path), !!visible()?.has(path)),
-    }),
-    (blocks) => {
+    render,
+    ({ blocks, busy }) => {
       show(host, shown, blocks);
+      if (busy) host.setAttribute("aria-busy", "true");
+      else if (host.hasAttribute("aria-busy")) {
+        host.removeAttribute("aria-busy");
+        queueMicrotask(() => host.dispatchEvent(new Event("prose-ready", { bubbles: true })));
+      }
       if (!previews && !blocks.some((html) => html.includes('class="shot') || html.includes('class="diagram-pending"'))) return;
       (previews ??= watchPreviews(host, setVisible)).update();
     },

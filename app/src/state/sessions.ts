@@ -9,15 +9,15 @@ import { createSignal, createStore, reconcile, snapshot, untrack } from "solid-j
 
 import {
   type CacheWrite, type Restored, acceptHistory, asset, onClearDownloads, readSession, recentSessions, rejectHistory,
-  saveReplay, writeSession,
+  type ObservedTurn, writeSession,
 } from "../lib/cache";
 import { needsReply, startsTurn, StepIndex } from "../lib/steps";
 import { lowerBound } from "../lib/list";
-import { Frames, History, itemSize, messageSize, queueSize, streamOf } from "../lib/history";
-import { createLink, type Link, type LinkStatus } from "../lib/link";
-import { Uplink } from "../lib/uplink";
+import { forkItems, itemSize, messageSize, queueSize, streamOf } from "../lib/history";
+import { createLink, type Link, type LinkStatus, type PreviewRequest } from "../lib/link";
 import { transmit, type TextCommand } from "../lib/commands";
-import { createRequests, type Requests } from "../lib/requests";
+import { commandLanes, MachineLink, Transfers } from "../lib/machineLink";
+import { prioritizeInput } from "../lib/uplink";
 import type { Meeting } from "../lib/tunnel";
 import { t } from "../strings";
 import { uploadId } from "../lib/paths";
@@ -39,7 +39,6 @@ import type {
   ClientToDaemon,
   DaemonToClient,
   FileSelection,
-  ForkPrefix,
   Item,
   ItemBody,
   MachineQuery,
@@ -67,7 +66,17 @@ export type ViewItem = Item & { fresh: boolean };
 /** The body of an item of kind `K`. */
 export type Body<K extends ItemBody["kind"]> = Extract<ItemBody, { kind: K }>;
 
-export interface SessionView {
+export interface Transcript {
+  items: ViewItem[];
+  turns: number[];
+  start: number;
+}
+
+export interface SessionView extends Transcript {
+  /** A rewind or a replaced tail invalidates outstanding reads of older pages. */
+  epoch: number;
+  /** Last change before start. A new reply in the live tail leaves this alone. */
+  earlier: number;
   runId?: string;
   historyEnd?: number;
   timeline?: { id: string; runs: RunLocation[] };
@@ -78,11 +87,8 @@ export interface SessionView {
   hiddenFiles?: FileSelection;
   blocking?: number | null;
   through?: number;
-  items: ViewItem[];
-  /** Positions of top-level prompts, independent of tool and token updates. */
-  turns: number[];
   /** Counts what was placed in the list or taken from it; text that streams
-   *  into an item does not count. See `readAll`. */
+   *  into an item does not count. See `readTail`. */
   rev: number;
   /** Native questions stay reachable even outside the rendered page. */
   unanswered: number[];
@@ -114,6 +120,8 @@ export interface SessionView {
   /** Cached content can be read while the open request is outstanding. */
   syncing: boolean;
   syncError?: string;
+  rewinding?: boolean;
+  stopping?: { next?: string };
   /** The daemon's last complaint about this session, shown until the next prompt. */
   error: string;
 }
@@ -145,26 +153,21 @@ export const [content, setContent] = createStore<ContentState>({
   notes: {}, wakes: {}, views: {}, daemons: {}, rejections: {}, delays: {}, terminals: {},
 });
 
-/** Reads a session's whole list of items, for something that is made from
- *  all of them. Inside a computation it is done again when the list's `rev`
- *  moves, and follows nothing else: a long session has thousands of items,
- *  and following each one costs more than reading them all again. */
-export function readAll<T>(sessionId: string, read: (items: readonly ViewItem[]) => T): T {
+/** Follow structural changes to the live tail without tracking every row.
+ *  A panel that needs earlier material uses related() alongside this. */
+export function readTail<T>(sessionId: string, read: (items: readonly ViewItem[]) => T): T {
   void content.views[sessionId]?.rev;
   return untrack(() => read(content.views[sessionId]?.items ?? []));
 }
 
-interface Daemon {
+interface Daemon extends MachineLink {
+  visit?: { at: number; interval: number };
+  preview?: PreviewRequest;
   linkThreads: Target["linkThreads"];
-  uplink: Uplink;
-  commands: ReturnType<typeof commandLanes>;
+  transfers: Transfers;
   /** Owned by this connection, not by the tab that started a prompt. */
   posting: Set<string>;
-  frames: Frames;
   streams: Set<number>;
-  link: Link<ClientToDaemon>;
-  requests: Requests<Reply>;
-  online: boolean;
   refused?: string;
 }
 
@@ -198,11 +201,14 @@ function archiveGuard<T extends ClientToDaemon>(message: T): T {
 }
 
 function sendCommand(daemon: Daemon, message: ClientToDaemon): boolean {
+  if (message.type === "interrupt" || message.type === "stop_task" || message.type === "stop_side" ||
+      message.type === "open" && !message.background) prioritizeInput();
   return daemon.link.send(archiveGuard(message));
 }
 
 function transmitCommand(daemon: Daemon, message: TextCommand, valid: () => boolean,
   commit?: () => Promise<boolean>): Promise<boolean> {
+  if (message.type !== "draft") prioritizeInput();
   return transmit(daemon, archiveGuard(message), valid, commit);
 }
 
@@ -220,6 +226,7 @@ const arrivals = new Set<() => void>();
 
 /** How long a question waits for a machine that is not connected yet. */
 const CONNECT_WAIT = 8000;
+const TRANSFER_TIMEOUT = 900_000;
 
 type ExtensionList = Extract<Reply, { kind: "extensions" }>;
 const EXTENSION_TTL = 5000;
@@ -227,12 +234,18 @@ type PreviewSource = "pairing" | "cache" | "live";
 
 /** What is known about a session besides what is shown. */
 interface Track {
+  start: number;
+  earlier: number;
   runId?: string;
   forkedFrom?: string;
   effort?: Session["effort"];
   extensions?: { until: number; reply: Promise<ExtensionList> };
   sidePending?: boolean;
-  requestsInFlight: number;
+  /** Synchronous guard while the view's deferred update is still pending. */
+  rewinding?: boolean;
+  stopTimer?: number;
+  /** Answer receipts belong to the connection, not to a history stream. */
+  submissions?: { count: number };
   memory?: Promise<Extract<Reply, { kind: "memory" }>>;
   refreshOnConnect?: boolean;
   /** Do not advance the cache cursor before the snapshot arrives, even if
@@ -240,7 +253,7 @@ interface Track {
   awaiting?: boolean;
   /** Keep the sender's last observation across a disconnect. Only live
    * control state can authorize an interrupt or submit a native reply. */
-  observed?: { turn: string | null; busy: boolean };
+  observed?: ObservedTurn;
   /** Last status stream on this connection. Forms require the current stream. */
   control?: number;
   forms?: Map<number, Item>;
@@ -249,10 +262,12 @@ interface Track {
   moreReceipts?: string[];
   remoteFiles?: Attachment[];
   uploads?: { items: Item[]; len: number };
+  resolvingUploads?: AbortController;
   /** Includes a pending open. Cleared on failure, disconnect or explicit close. */
   subscribed?: boolean;
-  /** Explicit visit waiting on disk or the machine handshake. */
+  /** Foreground visit waiting for the handshake, disk or pacing timer. */
   requested?: boolean;
+  visitTimer?: number;
   /** A closed pane with local work follows only receipts and the draft. */
   delivering?: Set<string>;
   deliveryDraft?: boolean;
@@ -263,9 +278,7 @@ interface Track {
   recovering?: boolean;
   reopened?: number;
   model?: { expires: number; result: Promise<string | null> };
-  history?: History;
-  preview?: { source: PreviewSource; rows: Item[] };
-  checkpoint?: number;
+  preview?: PreviewSource;
   /** Kept across unwatch so moving a session cannot reuse another machine’s cursor. */
   owner?: string;
   moving?: boolean;
@@ -276,6 +289,10 @@ interface Track {
   seq: number;
   /** Item id to position in the view. */
   ords: Map<string, number>;
+  /** Only evict a history page for an edit that actually touches it. */
+  reading?: ReadonlySet<string>;
+  /** Let a mounted reader keep its page when it leaves the live range. */
+  detach?: (view: SessionView, count: number) => void;
   steps: StepIndex;
   /** Streamed text not yet shown, by item position. */
   pending: Map<number, { text: string; seq: number }>;
@@ -290,7 +307,9 @@ interface Track {
   sharedDraft?: boolean;
   writing?: Promise<void>;
   posting?: Promise<void>;
-  sendingDraft?: string;
+  /** Retain the immutable text until this subscription hears the committed revision.
+   * Disk stores only the origin. After reconnect the daemon always sends the full draft. */
+  sendingDraft?: { origin: string; text?: string };
   reserving?: string[];
   draftSettled?: () => void;
   conflict?: { text: string; attachments: Attachment[]; moved?: boolean };
@@ -326,14 +345,12 @@ const DEVICE = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}
 let draftSequence = 0;
 let streamSequence = 0;
 
-const commandLanes = () => ({ bulk: new Uplink(), interactive: new Uplink() });
 const daemons = new Map<string, Daemon>();
 const tracks = new Map<string, Track>();
 // Reuse the foreground tunnel and its live stream. This never mounts a pane
 // or tells the Hub that the user read an off-screen message.
 const WARM_LIMIT = 20;
 const WARM_BYTES = 112 << 20;
-const WARM_OPENS = 2;
 const RECEIPT_LIMIT = 512;
 const warm = new Set<string>();
 const previews = new Map<string, { owner: string; rows?: Item[] }>();
@@ -344,8 +361,9 @@ function track(sessionId: string): Track {
   let held = tracks.get(sessionId);
   if (!held) {
     const made: Track = {
+      start: 0,
+      earlier: 0,
       seq: 0,
-      requestsInFlight: 0,
       awaiting: true,
       ords: new Map(),
       steps: new StepIndex(),
@@ -359,6 +377,9 @@ function track(sessionId: string): Track {
     tracks.set(sessionId, (held = made));
     setContent((draft) => {
       draft.views[sessionId] = {
+        start: 0,
+        earlier: 0,
+        epoch: 0,
         items: [],
         turns: [],
         rev: 0,
@@ -379,15 +400,46 @@ function track(sessionId: string): Track {
   return held;
 }
 
+function clearVisit(held: Track) {
+  window.clearTimeout(held.visitTimer);
+  held.visitTimer = undefined;
+}
+
+// One switch is immediate. After two short visits, wait just beyond
+// the last one. Only a readable preview can cover a full round trip.
+function paceVisit(id: string, held: Track, daemon: Daemon, rtt: number) {
+  const at = performance.now();
+  const previous = daemon.visit;
+  const interval = at - (previous?.at ?? -Infinity);
+  daemon.visit = { at, interval };
+  if (!previous || held.subscribed || held.blocked || held.observed?.busy || held.refreshOnConnect ||
+      held.submissions || held.posting || hasPending(id, held)) return;
+  const preview = held.preview === "pairing" ? previews.get(id)?.rows : undefined;
+  const limit = preview
+    ? Math.min(1200, Math.max(120, rtt * 1.25))
+    : Math.min(230, Math.max(120, rtt * 0.75));
+  if (interval >= limit || previous.interval >= limit) return;
+  if (preview?.some((item) => needsReply(item) || (item.body.kind === "user" && item.body.active) ||
+      (item.body.kind === "agent" && !item.body.done))) return;
+  held.visitTimer = window.setTimeout(() => {
+    held.visitTimer = undefined;
+    if (tracks.get(id) === held) syncSession(id);
+  }, Math.min(limit, Math.max(120, interval + 70)));
+}
+
 /** Subscribes to a session. Its view fills in and then follows the daemon. */
 export function watch(sessionId: string, target: Target | { machineId: string }, blocked: boolean,
-  route?: Pick<Session, "effort" | "run_id" | "forked_from">): void {
+  route?: Pick<Session, "effort" | "run_id" | "forked_from" | "state">): void {
   if ("valid" in target && target.valid && !target.valid()) return;
   const held = track(sessionId);
+  const entering = !held.machineId || held.closing;
+  const changed = route && held.runId && held.runId !== route.run_id;
+  const active = route?.state === "running" || route?.state === "needs_input";
+  if (blocked || changed || active) clearVisit(held);
   if (route) {
     held.effort = route.effort;
     held.forkedFrom = route.forked_from ?? undefined;
-    if (held.runId && held.runId !== route.run_id) {
+    if (changed) {
       invalidatePreview(sessionId);
       refreshContext(sessionId, true);
     }
@@ -403,6 +455,7 @@ export function watch(sessionId: string, target: Target | { machineId: string },
   if (held.owner !== target.machineId) {
     const before = held.editOwner ?? held.owner;
     if (before && before !== target.machineId) {
+      held.submissions = undefined;
       unsubscribe(sessionId, held);
       refreshContext(sessionId, true);
       resetHistory(sessionId, held);
@@ -451,18 +504,21 @@ export function watch(sessionId: string, target: Target | { machineId: string },
   if (blocked) invalidatePreview(sessionId);
   const page = previews.get(sessionId);
   if (page?.rows && page.owner === target.machineId) {
-    previews.delete(sessionId);
     showPreview(sessionId, held, page.rows, "pairing");
   }
   const granted = held.blocked && !blocked;
   held.blocked = blocked;
   held.closing = false;
   if (!held.subscribed && held.awaiting) {
-    held.requested = "meeting" in target && target.online && !blocked;
-    setContent((draft) => { draft.views[sessionId].syncing = !("meeting" in target) || target.online; });
+    const online = "meeting" in target && target.online;
+    held.requested = online;
+    setContent((draft) => { draft.views[sessionId].syncing = online; });
   }
   if (!("meeting" in target)) return;
   const daemon = daemonAt(target);
+  if (route && daemon && entering && !granted && !changed && !active) {
+    paceVisit(sessionId, held, daemon, content.delays[target.machineId] ?? 600);
+  }
   if (!daemon?.online) return;
   restoreContext(sessionId, held);
   if (granted && held.subscribed) {
@@ -512,6 +568,7 @@ export function resumePending(sessions: Session[], owner: (preset: string) => Ta
 // explicit confirmation in the composer, even on a files-only draft.
 function deliver(id: string, held: Track, target: Target) {
   const owner = target.machineId;
+  if (held.rewinding) return;
   if (held.delivering || held.blocked || held.moving || (held.editOwner ?? held.owner ?? owner) !== owner) return;
   if (!canDeliver(id, held, owner) || !daemonAt(target)) return;
   held.owner = held.machineId = owner;
@@ -572,6 +629,7 @@ function deliveryReady(id: string, held: Track) {
   held.failures = 0;
   setContent((draft) => { delete draft.views[id].deliveryError; });
   scheduleDelivery();
+  schedulePreload();
 }
 
 // Hub grants can reach the client before the daemon learns of a restored
@@ -617,16 +675,10 @@ function daemonAt(target: Target): Daemon | undefined {
   if (!target.online || (target.valid && !target.valid())) return;
   let daemon = daemons.get(target.machineId);
   if (!daemon) {
-    const frames = new Frames();
-    const made: Daemon = {
-      linkThreads: target.linkThreads,
-      frames, streams: new Set(), posting: new Set(), uplink: new Uplink(), commands: commandLanes(),
-      link: undefined!, online: false,
-      requests: createRequests<Reply>((id, expired) => {
-        frames.drop(id);
-        if (expired) made.link.send({ type: "cancel_request", request_id: id });
-      }),
-    };
+    const made: Daemon = Object.assign(new MachineLink(), {
+      linkThreads: target.linkThreads, transfers: new Transfers(target.meeting),
+      streams: new Set<number>(), posting: new Set<string>(),
+    });
     made.link = connect(target, made);
     daemons.set(target.machineId, (daemon = made));
   }
@@ -719,10 +771,11 @@ function arrived(): void {
   for (const look of [...arrivals]) look();
 }
 
-function reached(find: () => Daemon | undefined, signal?: AbortSignal): Promise<Daemon | undefined> {
+function reached(find: () => Daemon | undefined, signal?: AbortSignal, preview = false): Promise<Daemon | undefined> {
   signal?.throwIfAborted();
+  const ready = (daemon?: Daemon) => daemon?.online || preview && !!daemon?.preview;
   const current = find();
-  if (current?.online) return Promise.resolve(current);
+  if (ready(current)) return Promise.resolve(current);
   if (current?.refused) return Promise.reject(new Error(current.refused));
   return new Promise((resolve, reject) => {
     const finish = (daemon?: Daemon) => {
@@ -735,7 +788,7 @@ function reached(find: () => Daemon | undefined, signal?: AbortSignal): Promise<
     const cancel = () => finish();
     const look = () => {
       const daemon = find();
-      if (daemon?.online || daemon?.refused) finish(daemon);
+      if (ready(daemon) || daemon?.refused) finish(daemon);
     };
     const timeout = window.setTimeout(cancel, CONNECT_WAIT);
     arrivals.add(look);
@@ -754,12 +807,32 @@ export async function ask<K extends Reply["kind"]>(
 ): Promise<Extract<Reply, { kind: K }>> {
   const connection = daemonAt(target);
   if (!connection) throw new Error("offline");
-  const daemon = await reached(() => connection, signal);
-  if (!daemon) throw new Error("offline");
-  const slow = what.kind === "archive" || what.kind === "project_transfer" ||
-    what.kind === "update_server" || what.kind === "harness";
-  const reply = await daemon.requests.ask((request_id) => daemon.link.send({ type: "ask", request_id, query: what }),
-    slow ? 900_000 : 90_000, signal);
+  const preview = what.kind === "previews";
+  const daemon = await reached(() => connection, signal, preview);
+  // The primary can close in the same turn as welcome, before this continuation runs.
+  if (!daemon || target.valid?.() === false || (!daemon.online && !(preview && daemon.preview))) {
+    throw new Error("offline");
+  }
+  const transfer = what.kind === "archive" || what.kind === "project_transfer";
+  const slow = transfer || what.kind === "update_server" || what.kind === "harness";
+  // Once dispatched, these mutations must return their staging IDs for cleanup on close.
+  const staging = what.kind === "project_transfer" &&
+    (what.action.step === "prepare" || what.action.step === "receive");
+  const send = (channel: MachineLink) => channel.requests.ask((request_id) => {
+    if (transfer && target.valid?.() === false) return false;
+    if (what.kind === "previews" && daemon.preview) return daemon.preview(request_id, what.threads);
+    const request = { type: "ask", request_id, query: what } as const;
+    if (transfer && !["read", "write", "cancel"].includes(what.action.step)) {
+      // The escaped index can exceed the native socket's entire write budget.
+      const valid = () => channel.online && target.valid?.() !== false && !signal?.aborted;
+      void transmit(channel, request, valid).then((sent) => {
+        if (!sent) channel.requests.reject(request_id, "offline");
+      }, (error) => channel.requests.reject(request_id, error instanceof RangeError ? t.backup.largeIndex : "offline"));
+      return true;
+    }
+    return channel.link.send(request);
+  }, slow ? TRANSFER_TIMEOUT : 90_000, staging ? undefined : signal);
+  const reply = await (transfer ? daemon.transfers.run(send, signal) : send(daemon));
   return expected(reply, expect);
 }
 
@@ -774,24 +847,22 @@ function expected<K extends Reply["kind"]>(reply: Reply, expect: K): Extract<Rep
 }
 
 function warmSize(id: string, held: Track): number {
-  const transcript = Math.max(held.estimate ?? 0, held.bytes + (held.history?.bytes ?? 0));
+  const transcript = Math.max(held.estimate ?? 0, held.bytes);
   const view = untrack(() => content.views[id]);
   const draft = view ? messageSize(view.draft, view.draftFiles) : 0;
+  const sending = held.sendingDraft;
+  const replaced = sending?.text && sending.origin !== held.draftOrigin ? sending.text.length * 2 : 0;
   const conflict = held.conflict ? messageSize(held.conflict.text, held.conflict.attachments) : 0;
   const files = (view?.hiddenFiles?.slots.length ?? 0) * 64;
-  return transcript + draft + conflict + files + (held.queueBytes ?? 0) + (held.formBytes ?? 0) + (held.sideBytes ?? 0);
-}
-
-// A live subscription can also re-enter replay after broadcast lag.
-function catchingUp(held: Track): boolean {
-  return !!(held.awaiting || held.history);
+  return transcript + draft + replaced + conflict + files +
+    (held.queueBytes ?? 0) + (held.formBytes ?? 0) + (held.sideBytes ?? 0);
 }
 
 /** A cached prefix cannot establish whether a search target still exists. */
 export function synchronized(id: string): boolean {
   const current = content.views[id];
   const held = tracks.get(id);
-  return !!current?.loaded && !current.syncing && !current.syncError && !!held?.subscribed && !catchingUp(held);
+  return !!current?.loaded && !current.syncing && !current.syncError && !!held?.subscribed && !held.awaiting;
 }
 
 /** Only a version already committed to the visible list can satisfy a
@@ -804,40 +875,16 @@ export function receivedThrough(id: string, notice = 0): boolean {
   return !!held?.control && held.seq >= Math.max(view.through, notice);
 }
 
-// A tab can lose focus before even one round trip. Let small opens finish:
-// cancelling those would discard every answer while cycling through tabs.
-// Pause only paged history, at a cursor we can resume on the next idle slot.
-function pauseReplay(id: string, held: Track) {
-  if (!held.history || !held.machineId || !held.subscribed || !held.stream ||
-      held.posting || held.requestsInFlight || hasPending(id, held)) return;
-  send(id, { type: "close", session_id: id });
-  closeStream(held.machineId, held.stream);
-  endStream(id, held);
-}
-
 function keepWarm(id: string): void {
   warm.delete(id);
   warm.add(id);
   trimWarm();
 }
 
-// Finish explicit visits newest first. An open can still be waiting for
-// disk when another slot becomes available, so check capacity at send time.
-function resumeVisits(machine: string) {
-  if (document.hidden || !daemons.get(machine)?.online) return;
-  for (const id of Array.from(warm).reverse()) {
-    const held = tracks.get(id);
-    if (held?.machineId === machine && held.requested) syncSession(id);
-  }
-}
-
-function warmSlot(machine: string) {
-  let busy = 0;
-  for (const id of warm) {
-    const held = tracks.get(id);
-    if (held?.machineId === machine && held.subscribed && catchingUp(held) && ++busy >= WARM_OPENS) return false;
-  }
-  return true;
+// Reserve the machine from selection through the accepted snapshot.
+// A speculative disk read can finish after a new foreground visit starts.
+function blocksPreload(held: Track) {
+  return held.awaiting && (held.requested || held.subscribed);
 }
 
 function trimWarm(): void {
@@ -865,7 +912,7 @@ function canRestore(held: Track) {
 
 function showPreview(id: string, held: Track, rows: Item[], source: PreviewSource = "cache") {
   if (!canRestore(held) || !rows.length || (source !== "live" && held.preview)) return;
-  held.preview = { source, rows };
+  held.preview = source;
   setContent((draft) => {
     draft.views[id].preview = rows.map((item) => ({ ...item, fresh: false }));
   });
@@ -874,32 +921,56 @@ function showPreview(id: string, held: Track, rows: Item[], source: PreviewSourc
 function invalidatePreview(id: string) {
   previews.delete(id);
   const held = tracks.get(id);
-  if (held?.preview?.source !== "pairing") return;
+  if (held?.preview !== "pairing") return;
   held.preview = undefined;
   setContent((draft) => { delete draft.views[id].preview; });
+  if (held.visitTimer !== undefined) {
+    clearVisit(held);
+    syncSession(id);
+  }
 }
 
 function clearPreviews(machine?: string) {
   for (const [id, page] of previews) if (!machine || page.owner === machine) previews.delete(id);
   for (const [id, held] of tracks) {
-    if (held.preview?.source === "pairing" && (!machine || held.owner === machine)) invalidatePreview(id);
+    if (held.preview === "pairing" && (!machine || held.owner === machine)) invalidatePreview(id);
   }
 }
 
-/** One-use previews are independent of the cache and live subscription.
+/** Short previews are independent of the cache and live subscription.
  * A changed thread or a replaced connection invalidates even an in-flight read. */
-export async function previewRecent(target: Target, threads: ThreadRevision[]) {
+export async function previewRecent(target: Target, candidates: { thread: ThreadRevision; stamp: string }[],
+  restored: boolean) {
   const batch = { owner: target.machineId };
-  for (const { id } of threads) previews.set(id, batch);
-  const reply = await ask(target, { kind: "previews", threads }, "previews").catch(() => undefined);
-  for (const { id } of threads) {
-    if (previews.get(id) !== batch) continue;
+  const pending = (id: string) => previews.get(id) === batch && target.valid?.() !== false && !document.hidden;
+  const apply = (id: string, rows?: Item[]) => {
+    if (!pending(id)) return;
     previews.delete(id);
-    const rows = reply?.items[id];
-    if (!rows?.length || target.valid?.() === false || document.hidden) continue;
+    if (!rows?.length) return;
     const held = tracks.get(id);
-    if (!held) previews.set(id, { ...batch, rows });
-    else if (held.machineId === target.machineId && !held.blocked) showPreview(id, held, rows, "pairing");
+    if (held && (held.machineId !== target.machineId || held.blocked || !canRestore(held))) return;
+    previews.set(id, { ...batch, rows });
+    if (held) showPreview(id, held, rows, "pairing");
+  };
+  const entries = candidates.filter(({ thread }) => !tracks.get(thread.id)?.seq).map(({ thread, stamp }) => {
+    const { id, run_id, archive_seen } = thread;
+    previews.set(id, batch);
+    return { thread, cache: asset<Item[]>(id, batch.owner, "preview", JSON.stringify([run_id, archive_seen, stamp])) };
+  });
+  if (restored) {
+    await Promise.all(entries.map(async ({ thread, cache }) => {
+      const kept = await cache.read();
+      if (kept?.meta.length) apply(thread.id, kept.meta);
+    }));
+  }
+  const threads = entries.map(({ thread }) => thread).filter(({ id }) => pending(id));
+  if (!threads.length) return;
+  const reply = await ask(target, { kind: "previews", threads }, "previews").catch(() => undefined);
+  for (const { thread: { id }, cache } of entries) {
+    if (!pending(id)) continue;
+    const rows = reply?.items[id];
+    if (rows?.length) void cache.write(rows);
+    apply(id, rows);
   }
 }
 
@@ -922,7 +993,7 @@ function schedulePreload(): void {
     if (!locate || document.hidden) return;
     const busy = new Set<string>();
     for (const held of tracks.values()) {
-      if (held.machineId && catchingUp(held) && held.subscribed) busy.add(held.machineId);
+      if (held.machineId && blocksPreload(held)) busy.add(held.machineId);
     }
     for (const id of warm) {
       const held = tracks.get(id);
@@ -961,8 +1032,18 @@ export function unwatch(sessionId: string): void {
   const held = tracks.get(sessionId);
   if (!held?.machineId) return;
   held.closing = true;
+  const pending = hasPending(sessionId, held);
+  if (held.visitTimer !== undefined && pending) syncSession(sessionId);
+  clearVisit(held);
   sendDraft(sessionId, held);
-  if (!held.blocked && !document.hidden && (held.subscribed || held.requested)) keepWarm(sessionId);
+  // Unfinished cold opens can otherwise share the download window long
+  // after the reader has moved on. Keep complete views and pending edits.
+  if (!held.blocked && !document.hidden && (held.subscribed || held.requested) &&
+      (!held.awaiting || pending)) keepWarm(sessionId);
+  if (held.requested) {
+    held.requested = false;
+    schedulePreload();
+  }
   closeIfDone(sessionId, held);
 }
 
@@ -971,7 +1052,9 @@ function hasPending(sessionId: string, held: Track): boolean {
 }
 
 function closeIfDone(sessionId: string, held: Track): void {
-  if (held.writing || held.posting || held.requestsInFlight || warm.has(sessionId) || !held.closing || !held.machineId) return;
+  // Even an evicted pane needs its live stream to observe the cut.
+  if (held.rewinding) return;
+  if (held.writing || held.posting || warm.has(sessionId) || !held.closing || !held.machineId) return;
   const machine = held.machineId;
   const pending = hasPending(sessionId, held);
   const deliveries = held.delivering;
@@ -996,9 +1079,7 @@ function releaseView(id: string, held: Track): void {
     // an evicted view to wait for a busy disk.
     if (!held.saving) keep(id, held, true);
   }
-  checkpoint(id, held);
-  held.history = undefined;
-  if (hasPending(id, held)) {
+  if (hasPending(id, held) || held.submissions) {
     held.needsCache = true;
     held.restored = Promise.resolve();
     resetHistory(id, held);
@@ -1029,7 +1110,19 @@ export function closeStream(machineId: string, stream: number): void {
   daemon?.frames.drop(stream);
 }
 
+// A final part may have committed even when its receipt never arrived.
+// A new subscription gets full text, so only the origin is needed to
+// distinguish that edit from a competing write on another device.
+function releaseDraftText(held: Track) {
+  if (held.sendingDraft) held.sendingDraft = { origin: held.sendingDraft.origin };
+}
+
 function endStream(id: string, held: Track) {
+  releaseDraftText(held);
+  finishRewind(id, held);
+  finishStop(id, held);
+  held.resolvingUploads?.abort();
+  held.resolvingUploads = undefined;
   held.subscribed = false;
   held.awaiting = true;
   held.stream = held.remoteFiles = held.uploads = held.control = held.forms = undefined;
@@ -1038,7 +1131,8 @@ function endStream(id: string, held: Track) {
 }
 
 function unsubscribe(sessionId: string, held: Track): void {
-  const freed = held.subscribed && catchingUp(held) && held.machineId;
+  clearVisit(held);
+  if (blocksPreload(held)) schedulePreload();
   if (held.subscribed) send(sessionId, { type: "close", session_id: sessionId });
   if (held.stream && held.machineId) closeStream(held.machineId, held.stream);
   if (held.delivering) scheduleDelivery();
@@ -1052,7 +1146,6 @@ function unsubscribe(sessionId: string, held: Track): void {
   held.machineId = undefined;
   held.memory = undefined;
   held.extensions = undefined;
-  if (freed) resumeVisits(freed);
 }
 
 /** A closed pane must not keep a deleted or reassigned session live. */
@@ -1060,6 +1153,7 @@ export function suspendSession(id: string): void {
   warm.delete(id);
   const held = tracks.get(id);
   if (held) {
+    held.submissions = undefined;
     unsubscribe(id, held);
     releaseView(id, held);
   }
@@ -1087,6 +1181,7 @@ export function setDraft(sessionId: string, text: string, files?: Attachment[]):
   showDraft(sessionId, text, files || kept?.length !== saved?.length ? kept : undefined, false);
   if (held.unsentDraft === null) pendingEdit(sessionId, true);
   held.unsentDraft = text;
+  if (held.visitTimer !== undefined) syncSession(sessionId);
   held.draftOrigin = `${DEVICE}:${++draftSequence}`;
   persistDraft(sessionId, held);
   window.clearTimeout(held.draftTimer);
@@ -1115,6 +1210,7 @@ function submit<T>(id: string, held: Track, write: () => Promise<T>): Promise<T>
     if (held.closing) closeIfDone(id, held);
   });
   held.writing = done;
+  if (held.visitTimer !== undefined) syncSession(id);
   return result;
 }
 
@@ -1133,7 +1229,7 @@ export function selectEffort(id: string, effort: Session["effort"]) {
 function intent(sessionId: string, held: Track, mode: SendMode = "queue"): PromptIntent | undefined {
   const view = content.views[sessionId];
   const at = view?.turns.at(-1);
-  const cached = at === undefined ? undefined : view.items[at];
+  const cached = at === undefined ? undefined : view.items[at - view.start];
   const turn = held.observed ? held.observed.turn ?? undefined : cached?.id;
   const busy = held.observed?.busy ?? (cached?.body.kind === "user" && cached.body.active);
   return turn
@@ -1156,8 +1252,15 @@ export function prompt(
   const held = tracks.get(sessionId);
   const machineId = held?.owner;
   if (!held || !machineId || held.blocked || !fitsMessage(sessionId, text, attachments)) return false;
+  if (held.rewinding) {
+    showError(sessionId, t.chat.waitForRewind);
+    return false;
+  }
   showError(sessionId, "");
   const during = intent(sessionId, held, mode);
+  // A preview alone cannot tell which prompt survived a rewind. Keep the
+  // text locally for review if this device has never seen the boundary.
+  const review = !during && !held.control && (held.start > 0 || !!content.views[sessionId]?.preview?.length);
   const insert = mode === "interrupt";
   const online = () => tracks.get(sessionId) === held && held.machineId === machineId &&
     !held.blocked && (!held.awaiting || !!held.control) && !!daemons.get(machineId)?.online;
@@ -1169,7 +1272,7 @@ export function prompt(
   const runId = held.runId ?? content.views[sessionId]?.runId ?? sessionId;
   const archiveSeen = archiveThrough;
   const draft = consumeDraft && (sharedDraft || sendingDraft) && !consuming(sessionId, held)
-    ? [draftBase, sendingDraft].filter((id): id is string => id !== undefined) : undefined;
+    ? [draftBase, sendingDraft?.origin].filter((id): id is string => id !== undefined) : undefined;
   const local = new Map<string, File>();
   let uploaded = Date.now();
   if (consumeDraft && attachments.length) {
@@ -1195,6 +1298,7 @@ export function prompt(
     const immediate = insert || online();
     const entry = await hold({
       sessionId, runId, archiveSeen, text, attachments, machineId, during, draft, effort: effort ?? undefined, notify, remote,
+      review,
     }, !immediate, local, uploaded);
     if (draft && held.reserving === draft) held.reserving = undefined;
     if (!entry) {
@@ -1316,30 +1420,65 @@ function post(held: Track, key: string, machineId: string, confirmed = false, cu
   held.posting = sending;
 }
 
-// A tab switch can pause a paged replay. Keep its control subscription
-// alive until every question submission has a receipt, even after eviction.
+// Validate while the controls are live. Once submitted, the connection
+// can finish sending and match the receipt even if we evict the transcript.
 function textRequest(sessionId: string, daemon: Daemon, held: Track,
   make: (id: string) => Extract<TextCommand, { type: "respond" | "side" }>) {
-  held.requestsInFlight++;
+  if (!writable(daemon, held, sessionId)) return Promise.reject(new Error("offline"));
+  const machine = held.machineId!;
+  const active = held.submissions ??= { count: 0 };
+  active.count++;
   return daemon.requests.ask((id) => {
     const message = make(id);
-    void transmitCommand(daemon, message, () => writable(daemon, held, message.session_id))
+    void transmitCommand(daemon, message, () => daemon.online && daemons.get(machine) === daemon &&
+      tracks.get(sessionId) === held && held.submissions === active && !held.blocked && held.owner === machine)
       .catch(() => false).then((sent) => {
         if (!sent) daemon.requests.settle(id, { kind: "failed", text: t.chat.queueOffline });
       });
     return true;
   }, "queued").finally(() => {
-    held.requestsInFlight--;
-    if (held.closing && tracks.get(sessionId) === held) closeIfDone(sessionId, held);
+    if (--active.count || held.submissions !== active) return;
+    held.submissions = undefined;
+    if (held.closing && !held.machineId && !hasPending(sessionId, held)) releaseView(sessionId, held);
   });
 }
 
-/** Goes back to before the user's message `itemId`: that message and all
- *  after it leave the session, and the agent no longer knows of them. The
- *  daemon says so when it cannot. False when it cannot be reached right now. */
+export function rewindOccupied(id: string): boolean {
+  const held = tracks.get(id);
+  const view = content.views[id];
+  return !!(held?.unsentDraft || held?.conflict || held?.writing || view?.draft || view?.draftFiles.length ||
+    outgoingOf(id).length);
+}
+
+// The daemon restores the prompt on the independent draft stream. Let
+// receiveDraft reconcile it with anything typed since confirmation.
 export function rewind(sessionId: string, itemId: string): boolean {
-  showError(sessionId, "");
-  return send(sessionId, { type: "rewind", session_id: sessionId, item_id: itemId });
+  const held = tracks.get(sessionId);
+  if (!held || held.rewinding || held.blocked || held.closing || held.observed?.busy) return false;
+  if (rewindOccupied(sessionId)) {
+    showError(sessionId, t.chat.draftBusy);
+    return false;
+  }
+  if (!synchronized(sessionId) || !send(sessionId, { type: "rewind", session_id: sessionId, item_id: itemId })) {
+    showError(sessionId, t.chat.rewindOffline);
+    return false;
+  }
+  held.rewinding = true;
+  setContent((draft) => {
+    draft.views[sessionId].error = "";
+    draft.views[sessionId].rewinding = true;
+  });
+  return true;
+}
+
+function finishRewind(id: string, held: Track) {
+  if (!held.rewinding) return;
+  held.rewinding = false;
+  setContent((draft) => {
+    const view = draft.views[id];
+    view.rewinding = false;
+    if (view.error === t.chat.waitForRewind) view.error = "";
+  });
 }
 
 function currentTurn(sessionId: string): string | undefined {
@@ -1347,14 +1486,48 @@ function currentTurn(sessionId: string): string | undefined {
   return held?.control ? held.observed?.turn ?? undefined : undefined;
 }
 
+// The catalog can locate a sealed page offline. Only live attention
+// establishes runId for controls, attachments and directory resolution.
+export function historyRun(id: string) {
+  return content.views[id]?.runId ?? tracks.get(id)?.runId;
+}
+
+type LiveIndex = Pick<Track, "ords" | "steps" | "sizes" | "owner" | "seq" | "reading" | "detach">;
+
+export function liveIndex(id: string): LiveIndex | undefined {
+  return tracks.get(id);
+}
+
 export function itemPosition(sessionId: string, id: string): number | undefined {
   return tracks.get(sessionId)?.ords.get(id);
 }
 
+// Stop is tied to the turn that was on screen. A second click must
+// never replace an insertion already on the wire or reach the next turn.
 export function interrupt(sessionId: string, next?: string): void {
+  const held = tracks.get(sessionId);
+  if (!held || held.stopTimer !== undefined) return;
   const turn = currentTurn(sessionId);
-  const sent = turn && send(sessionId, { type: "interrupt", session_id: sessionId, turn, next });
-  showError(sessionId, sent ? "" : t.chat.stopOffline);
+  if (!turn || !held.observed?.busy || !send(sessionId, { type: "interrupt", session_id: sessionId, turn, next })) {
+    return showError(sessionId, t.chat.stopOffline);
+  }
+  // A slow link can outlast the daemon's four-second grace period.
+  // Give the user a way to retry, never send a second stop automatically.
+  held.stopTimer = window.setTimeout(() => {
+    finishStop(sessionId, held);
+    if (tracks.get(sessionId) === held && currentTurn(sessionId) === turn) showError(sessionId, t.chat.stopDelayed);
+  }, 12_000);
+  setContent((draft) => {
+    draft.views[sessionId].stopping = { next };
+    draft.views[sessionId].error = "";
+  });
+}
+
+function finishStop(id: string, held: Track) {
+  if (held.stopTimer === undefined) return;
+  window.clearTimeout(held.stopTimer);
+  held.stopTimer = undefined;
+  setContent((draft) => { if (draft.views[id]) delete draft.views[id].stopping; });
 }
 
 export function stopTask(sessionId: string, itemId: string, task: string): void {
@@ -1496,34 +1669,56 @@ export async function upload(sessionId: string, file: File, active: () => boolea
   const archive_seen = archiveThrough;
   const daemon = await reached(() => sessionDaemon(sessionId));
   const held = tracks.get(sessionId);
-  if (!daemon || held?.blocked || held?.moving || (held?.machineId && daemons.get(held.machineId) !== daemon)) {
+  if (!daemon?.online || !active() || held?.blocked || held?.moving || sessionDaemon(sessionId) !== daemon ||
+      (held?.machineId && daemons.get(held.machineId) !== daemon)) {
     throw new Error("offline");
   }
   const id = crypto.randomUUID().replaceAll("-", "");
   let stored: Attachment | undefined;
-  const uplink = daemon.uplink;
-  await uplink.send(file, async (offset, data, end) => {
-    if (daemon.uplink !== uplink || held?.blocked || held?.moving || !active() || !daemon.online || sessionDaemon(sessionId) !== daemon) throw new Error("offline");
-    const reply = await daemon.requests.ask((request_id) => sendCommand(daemon, {
-      type: "upload", request_id, session_id: sessionId, archive_seen, part: { id, name: file.name || "file", size: file.size, offset, data },
-    }));
-    if (end === file.size) stored = expected(reply, "stored").attachment;
-    else expected(reply, "transferred");
-    progress(end);
-  });
+  const sendFile = (channel: MachineLink) => {
+    const { files } = channel.commands;
+    return files.send(file, async (offset, data, end) => {
+      if (channel.commands.files !== files || held?.blocked || held?.moving || !active() || !channel.online ||
+          sessionDaemon(sessionId) !== daemon) throw new Error("offline");
+      const reply = await channel.requests.ask((request_id) => channel.link.send({
+        type: "upload", request_id, session_id: sessionId, archive_seen,
+        part: { id, name: file.name || "file", size: file.size, offset },
+      }, data));
+      if (end === file.size) stored = expected(reply, "stored").attachment;
+      else expected(reply, "transferred");
+      progress(end);
+    });
+  };
+  await (file.size >= 512 << 10 ? daemon.transfers.run(sendFile) : sendFile(daemon));
   if (!stored) throw new Error("upload interrupted");
   return stored;
 }
 
-export async function writeBlock(target: Target, block: Uint8Array, start: number,
-  write: (offset: number, data: string) => Promise<unknown>) {
-  const daemon = daemonAt(target);
-  if (!daemon) throw new Error("offline");
-  const uplink = daemon.uplink;
-  await uplink.send(block, async (offset, data) => {
-    if (daemon.uplink !== uplink || daemonAt(target) !== daemon) throw new Error("offline");
-    await write(start + offset, data);
-  });
+type TransferQuery = Extract<MachineQuery, { kind: "archive" | "project_transfer" }>;
+
+export async function writeBlock(target: Target, block: Uint8Array, start: number, id: string,
+  prepare: (action: Extract<TransferQuery["action"], { step: "write" }>) => TransferQuery, signal?: AbortSignal) {
+  // Wait only before starting a block. A lost acknowledgement must never replay a write.
+  const connection = daemonAt(target);
+  if (!connection) throw new Error("offline");
+  const daemon = await reached(() => connection, signal);
+  if (!daemon?.online || target.valid?.() === false) throw new Error("offline");
+  await daemon.transfers.run((channel) => channel.commands.files.send(block, async (offset, data) => {
+    if (!channel.online || daemonAt(target) !== daemon) throw new Error("offline");
+    const query = prepare({ step: "write", id, offset: start + offset });
+    // Cancelling a read can stop it. A submitted write still occupies a daemon
+    // slot, so wait for its receipt even after the caller leaves the queue.
+    let sent = false;
+    const reply = await channel.requests.ask((request_id) => {
+      sent = channel.link.send({ type: "ask", request_id, query }, data);
+      return sent;
+    }, TRANSFER_TIMEOUT).catch((error) => {
+      // A timeout leaves the slot uncertain. Retire only this transfer socket.
+      if (sent && channel.online) daemon.transfers.close();
+      throw error;
+    });
+    expected(reply, "transferred");
+  }, signal), signal);
 }
 
 /** Commit a versioned edit with the original archive fence, even when
@@ -1605,13 +1800,16 @@ export async function previewMessages(target: Target, id: string, search: string
 async function requestSession<K extends Reply["kind"]>(
   daemon: Daemon, sessionId: string, archive_seen: number, what: Query, expect: K, signal?: AbortSignal,
 ) {
-  const reply = await daemon.requests.ask((request_id) => {
+  const connection = daemon.commands;
+  const send = () => daemon.requests.ask((request_id) => {
+    if (!daemon.online || daemon.commands !== connection) return false;
     if (what.kind === "read_file") daemon.frames.file(request_id, (file) => {
       if (file) daemon.requests.settle(request_id, file);
       else daemon.requests.reject(request_id, t.viewer.readFailed);
     });
     return sendCommand(daemon, { type: "request", request_id, session_id: sessionId, archive_seen, query: what });
   }, undefined, signal);
+  const reply = await (what.kind === "read_file" ? daemon.frames.download(signal, send) : send());
   return expected(reply, expect);
 }
 
@@ -1657,9 +1855,8 @@ export function disconnectMachine(machineId: string): void {
   if (!daemon) return;
   daemons.delete(machineId);
   setContent((draft) => { delete draft.wakes[machineId]; });
-  daemon.online = false;
-  daemon.link.close();
-  daemon.requests.abandon();
+  daemon.close();
+  daemon.transfers.close();
   staleContext(machineId);
   for (const [id, held] of tracks) {
     if (held.closing && held.machineId === machineId) suspendSession(id);
@@ -1701,24 +1898,29 @@ export function closeAll(): void {
 function staleContext(machineId: string): void {
   const daemon = daemons.get(machineId);
   if (daemon) {
-    daemon.commands = commandLanes();
+    daemon.visit = undefined;
+    daemon.transfers.close();
+    daemon.commands = commandLanes(daemon);
     daemon.posting = new Set();
-    daemon.uplink = new Uplink();
     for (const stream of daemon.streams) closeStream(machineId, stream);
   }
   for (const [id, held] of tracks) {
     if (held.machineId !== machineId) continue;
+    clearVisit(held);
     if (held.subscribed && held.delivering) {
       window.clearTimeout(held.retryTimer);
       held.retryTimer = undefined;
       if (held.stream) deliveryProgress.delete(held.stream);
     }
+    const rewinding = held.rewinding;
     endStream(id, held);
+    held.requested = !!daemon && !held.closing;
     held.draftSettled?.();
     held.model = undefined;
     held.extensions = undefined;
     held.memory = undefined;
     held.refreshOnConnect = true;
+    if (rewinding && daemon && held.closing) closeIfDone(id, held);
   }
 }
 
@@ -1732,24 +1934,27 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
   const { machineId } = target;
   return createLink<DaemonToClient, ClientToDaemon>({
     meeting: target.meeting,
-    onMessage: (message) => {
-      if (daemons.get(machineId) !== daemon) return;
+    onTunnel: (preview) => {
+      daemon.preview = preview;
+      arrived();
+    },
+    onMessage: (message, block) => {
+      if (daemons.get(machineId) !== daemon || daemon.response(message, block)) return;
       if (message.type === "update") {
         daemon.link.send({ type: "update_ack" });
         if (!daemon.streams.has(message.stream)) return;
         message = message.message;
       } else if (message.type === "chunk") {
         const { lane } = message;
-        const active = typeof lane === "string" ? daemon.requests.progress(lane)
-          : daemon.streams.has(streamOf(lane));
+        if (typeof lane === "string") return;
+        const active = daemon.streams.has(streamOf(lane));
         if (typeof lane === "object" && "draft" in lane) deliveryProgress.get(lane.draft)?.();
-        const complete = active ? daemon.frames.read(message) : undefined;
+        const complete = active ? daemon.frames.read(message, block!) : undefined;
         daemon.link.send({ type: "chunk_ack" });
         if (!complete) return;
         message = complete;
       }
-      if (message.type === "response") daemon.requests.settle(message.request_id, message.reply);
-      else if (message.type === "wake_index") {
+      if (message.type === "wake_index") {
         const { reset, entries } = message;
         setContent((draft) => {
           const current = draft.wakes[machineId];
@@ -1773,6 +1978,7 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
       } else receive(machineId, message);
     },
     onStatus: (status, note) => {
+      daemon.preview = undefined;
       daemon.refused = status === "rejected" ? t.link.machineRejected(note.reason) : undefined;
       setContent((draft) => {
         draft.daemons[machineId] = status;
@@ -1792,7 +1998,6 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
         // Hiding the app can cancel preloading before the next idle slot.
         if (!warm.has(sessionId) || hasPending(sessionId, held)) syncSession(sessionId);
       }
-      queueMicrotask(() => resumeVisits(machineId));
       schedulePreload();
       beside?.online(machineId);
     },
@@ -1829,7 +2034,7 @@ function restoreEdit({ id, owner, text, files, waiting, origin, base, sending, s
   held.draftOrigin = origin;
   held.draftBase = conflict ? undefined : base;
   held.sharedDraft = shared;
-  held.sendingDraft = conflict ? undefined : sending;
+  held.sendingDraft = !conflict && sending ? { origin: sending } : undefined;
   held.unsentDraft = text;
   held.resumeFiles = waiting.length > 0;
   restoreWaiting(id, waiting);
@@ -1867,7 +2072,8 @@ function persistDraft(id: string, held: Track) {
   // Read the attachment list after the editor and Solid have applied the same edit.
   held.editTimer = window.setTimeout(() => {
     held.editTimer = undefined;
-    const { unsentDraft: text, draftOrigin: origin, draftBase: base, sendingDraft: sending, owner } = held;
+    const { unsentDraft: text, draftOrigin: origin, draftBase: base, owner } = held;
+    const sending = held.sendingDraft?.origin;
     if (!origin || !owner || text === null || tracks.get(id) !== held) return;
     const saved = new Map(content.views[id].draftFiles.filter((f) => f.marker && text.includes(f.marker))
       .map((file) => [file.marker, file]));
@@ -1906,15 +2112,26 @@ function sendDraft(sessionId: string, held: Track): void {
   if (!attachments || !fitsMessage(sessionId, text, attachments)) return;
   const daemon = daemons.get(held.machineId ?? "");
   if (!daemon || !writable(daemon, held, sessionId)) return;
-  held.sendingDraft = origin;
-  const valid = () => writable(daemon, held, sessionId) && held.sendingDraft === origin && held.draftOrigin === origin;
+  const snapshot = held.sendingDraft = { origin, text };
+  let superseded = false;
+  const valid = () => {
+    superseded = held.draftOrigin !== origin;
+    return !superseded && held.sendingDraft === snapshot && writable(daemon, held, sessionId);
+  };
   void transmitCommand(daemon, { type: "draft", session_id: sessionId, text, attachments, origin, base }, valid)
-    .catch(() => false).then((sent) => {
-      if (sent || held.sendingDraft !== origin) return;
+    .then((sent) => {
+      if (sent || held.sendingDraft !== snapshot) return;
       held.sendingDraft = undefined;
       if (!writable(daemon, held, sessionId)) return;
       if (held.draftOrigin !== origin) sendDraft(sessionId, held);
       else showError(sessionId, t.chat.queueOffline);
+      held.draftSettled?.();
+    }, () => {
+      if (held.sendingDraft !== snapshot) return;
+      // Only a cancelled partial upload is known not to have committed.
+      if (!superseded) return resync(sessionId, held, "draft");
+      held.sendingDraft = undefined;
+      sendDraft(sessionId, held);
       held.draftSettled?.();
     });
 }
@@ -1961,7 +2178,7 @@ function resumeFiles(id: string, held: Track, remote = content.views[id]?.draftF
 function receiveDraft(
   sessionId: string, held: Track, origin: string, text: string, attachments: Attachment[], opened = false,
 ): void {
-  const own = origin === held.sendingDraft;
+  const own = origin === held.sendingDraft?.origin;
   const empty = !text.trim() && !attachments.length;
   const unchanged = held.draftBase === undefined ? empty : held.draftBase === origin;
   if (!opened && unchanged && !own) return;
@@ -2047,7 +2264,7 @@ export function unsyncedText(): string {
  * their text and local attachment bytes are safely on this device. */
 export function readyToRestart(): boolean {
   for (const held of tracks.values()) {
-    if (held.writing || held.posting || held.requestsInFlight || held.editTimer !== undefined) return false;
+    if (held.writing || held.posting || held.submissions || held.rewinding || held.editTimer !== undefined) return false;
   }
   return editsSaved();
 }
@@ -2087,8 +2304,9 @@ export function syncSession(sessionId: string): void {
   const held = tracks.get(sessionId);
   const restored = held?.restored;
   if (!held || !restored || held.subscribed || held.delivering) return;
-  // Stop and live questions cannot wait indefinitely for disk. A late
-  // cache read may still advance this stream to a verified cursor.
+  if (!held.closing && held.machineId && daemons.has(held.machineId)) held.requested = true;
+  // Count time spent browsing toward the disk deadline. A late cache
+  // read may still advance this stream to a verified cursor.
   held.ready ??= new Promise<void>((resolve) => {
     const timeout = window.setTimeout(resolve, 600);
     void restored.then(() => {
@@ -2099,40 +2317,42 @@ export function syncSession(sessionId: string): void {
   void held.ready.then(() => {
     if (tracks.get(sessionId) !== held || !held.machineId || held.restored !== restored ||
         held.subscribed || held.delivering || !daemons.get(held.machineId)?.online) return;
-    if (!warm.has(sessionId)) {
-      for (const id of warm) {
-        const other = tracks.get(id);
-        if (other?.machineId === held.machineId) pauseReplay(id, other);
-      }
-    } else if (held.requested) {
-      if (!hasPending(sessionId, held) && !warmSlot(held.machineId)) return;
-    } else if (!hasPending(sessionId, held)) {
-      if (!held.seq && !held.history) {
+    if (held.visitTimer !== undefined) {
+      // A completed disk read can already display the thread. Keep the
+      // visit delay unless the user or agent is waiting for a live action.
+      if (!held.observed?.busy && !content.views[sessionId]?.unanswered.length && !hasPending(sessionId, held)) return;
+      clearVisit(held);
+    }
+    if (warm.has(sessionId) && !hasPending(sessionId, held)) {
+      const target = locate?.(sessionId, "prefetch");
+      if (!held.seq || held.blocked || !target?.online || target.machineId !== held.machineId ||
+          target.valid?.() === false) {
         schedulePreload();
         return suspendSession(sessionId);
       }
       for (const other of tracks.values()) {
-        if (other.machineId === held.machineId && catchingUp(other) && other.subscribed) return;
+        if (other.machineId === held.machineId && blocksPreload(other)) return;
       }
     }
-    const after = Math.max(held.seq, held.history?.through ?? 0);
-    if (!subscribe(sessionId, held, held.machineId, after)) {
+    if (!subscribe(sessionId, held, held.machineId, held.seq)) {
+      if (held.requested) schedulePreload();
+      held.requested = false;
       setContent((draft) => { draft.views[sessionId].syncing = false; });
     }
   });
 }
 
-// A local parent is a hint, never the new thread's own replay cursor.
-function parentOf(held: Track, machine: string): ForkPrefix | undefined {
+// A local parent is a hint. Only a confirmed overlap supplies rows.
+function parentOf(held: Track, machine: string) {
   const source = held.forkedFrom;
   if (!source || held.recovering || typeof structuredClone !== "function") return;
   const parent = tracks.get(source);
   if (!parent || parent === held || parent.owner !== machine || !parent.seq ||
       parent.pending.size || parent.recovering || !content.views[source]?.loaded) return;
-  return { source, through: parent.seq, len: parent.ords.size };
+  return { start: parent.start, fork: { source, through: parent.seq, len: parent.start + parent.ords.size } };
 }
 
-function subscribe(id: string, held: Track, machine: string, after: number, remaining?: string[]) {
+function subscribe(id: string, held: Track, machine: string, after: number, remaining?: string[], first = held.start) {
   const stream = openStream(machine);
   const keys = remaining ?? (held.delivering ? [...held.delivering]
     : receiptKeys(id, machine, content.views[id]?.confirmed));
@@ -2150,9 +2370,9 @@ function subscribe(id: string, held: Track, machine: string, after: number, rema
   }
   const side = held.owner === machine ? content.views[id]?.side?.revision ?? null : null;
   const files = held.owner === machine ? content.views[id]?.hiddenFiles?.revision ?? null : null;
-  const fork = !background && !after ? parentOf(held, machine) : undefined;
+  const base = !background && !after ? parentOf(held, machine) : undefined;
   const sent = send(id, { type: "open", session_id: id, stream, after, background,
-    retained: !background && (queue.length || side || files !== null || fork) ? { queue, side, files, fork } : undefined,
+    retained: background ? undefined : { queue, side, files, fork: base?.fork, start: base?.start ?? first },
     pending: pending.length ? pending : undefined });
   if (!sent) {
     closeStream(machine, stream);
@@ -2160,12 +2380,16 @@ function subscribe(id: string, held: Track, machine: string, after: number, rema
   }
   // Open replaces the old reader on this connection. Only close its
   // local lanes after the replacement has been sent.
-  if (held.stream) closeStream(machine, held.stream);
+  if (held.stream) {
+    closeStream(machine, held.stream);
+    releaseDraftText(held);
+  }
   held.stream = stream;
   const posting = daemons.get(machine)?.posting;
   held.checking = pending.length ? new Set(pending.filter((key) => !posting?.has(key))) : undefined;
   held.moreReceipts = keys.length > RECEIPT_LIMIT ? keys.slice(RECEIPT_LIMIT) : undefined;
   held.retained = retained;
+  held.resolvingUploads?.abort();
   held.remoteFiles = held.queued = held.uploads = held.forms = undefined;
   setContent((draft) => {
     const view = draft.views[id];
@@ -2184,20 +2408,16 @@ function subscribe(id: string, held: Track, machine: string, after: number, rema
 /** Fills a view that holds nothing yet with what the device kept. */
 function restore(sessionId: string, held: Track, kept: Restored): void {
   if (tracks.get(sessionId) !== held || !held.machineId || !canRestore(held)) return;
-  if (!fits(held, kept.items, kept.items.length)) return;
-  // A newer partial replay cannot be shown until its final page arrives.
-  // Keep it for reconnect, but let the reader see the complete local copy.
-  const after = kept.replay?.through ?? kept.seq;
-  const ahead = after > (held.history?.through ?? 0);
-  if (ahead && held.subscribed && held.stream) {
-    if (!subscribe(sessionId, held, held.machineId, after)) return;
-  }
-  if (ahead) {
-    held.history = kept.replay;
-    if (kept.preview) showPreview(sessionId, held, kept.preview);
-  }
+  const { start, seq } = kept;
+  if (!fits(held, kept.items, start + kept.items.length, start)) return;
+  // A slow disk read can arrive after an open. Retire that stream before
+  // showing the cached range so late traffic cannot overwrite the cursor.
+  if (seq && held.subscribed && held.stream && !subscribe(sessionId, held, held.machineId, seq, undefined, start)) return;
   // A rewind can leave a valid nonzero base with no remaining rows.
   held.seq = held.cached = kept.seq;
+  held.start = start;
+  held.observed ??= kept.observed;
+  held.earlier = start ? kept.earlier ?? held.seq : 0;
   if (!kept.items.length) return;
   place(sessionId, held, kept.items, false);
   held.unkept.clear();
@@ -2205,6 +2425,8 @@ function restore(sessionId: string, held: Track, kept: Restored): void {
   held.keepTimer = undefined;
   held.preview = undefined;
   setContent((draft) => {
+    draft.views[sessionId].start = start;
+    draft.views[sessionId].earlier = held.earlier;
     draft.views[sessionId].loaded = true;
     delete draft.views[sessionId].preview;
   });
@@ -2221,13 +2443,13 @@ let cacheBytes = 0;
 // Cache only a screenful, without copying large attachments, tool rows
 // or the full text of an oversized response. Keep user messages intact.
 function tailOf(id: string, held: Track): Item[] | undefined {
-  const len = held.ords.size;
-  if (held.bytes < 1 << 20 && len < 1000) return;
+  const len = held.start + held.ords.size;
+  if (held.bytes < 1 << 20 && held.ords.size < 1000) return;
   const rows: Item[] = [];
   const current = content.views[id]?.items;
   let left = 14 << 10;
-  for (let ord = len - 1; ord >= Math.max(0, len - 256) && rows.length < 6; ord--) {
-    const row = held.unkept.get(ord) ?? current?.[ord];
+  for (let ord = len - 1; ord >= Math.max(held.start, len - 256) && rows.length < 6; ord--) {
+    const row = held.unkept.get(ord) ?? current?.[ord - held.start];
     if (!row || row.parent) continue;
     const { body } = row;
     if (body.kind !== "user" && body.kind !== "agent" && body.kind !== "notice" && body.kind !== "dispatch") continue;
@@ -2236,7 +2458,7 @@ function tailOf(id: string, held: Track): Item[] | undefined {
       const { id, seq, at, parent } = row;
       item = { id, seq, ord, at, parent, body: { ...body, text: body.text.slice(0, 1800) + "…" } };
     } else {
-      if (held.sizes[ord] > left) break;
+      if (held.sizes[ord - held.start] > left) break;
       item = snapshot(row);
     }
     left -= itemSize(item);
@@ -2251,11 +2473,12 @@ function keep(sessionId: string, held: Track, evict = false): void {
   held.keepTimer = undefined;
   if (tracks.get(sessionId) !== held || !held.owner) return;
   if (held.pending.size || held.saving) return evict ? undefined : keepSoon(sessionId, held);
+  if (!held.awaiting) trimTail(sessionId, held);
   // A later write can advance the saved cursor only after this transaction
   // commits. While it runs, edits to the same rows enter a fresh set.
   const pending = held.unkept;
   let bytes = 0;
-  for (const ord of pending.keys()) bytes += held.sizes[ord] ?? 0;
+  for (const ord of pending.keys()) bytes += held.sizes[ord - held.start] ?? 0;
   if (cacheJobs >= 4 || (cacheJobs > 0 && cacheBytes + bytes > WARM_BYTES)) {
     if (!evict) keepSoon(sessionId, held);
     return;
@@ -2267,7 +2490,49 @@ function keep(sessionId: string, held: Track, evict = false): void {
   cacheJobs++;
   cacheBytes += bytes;
   void cacheFinished(sessionId, held.unkept, pending, bytes, held.seq,
-    writeSession(sessionId, held.owner, held.seq, held.ords.size, held.bytes, changed, held.cached ?? 0, preview));
+    writeSession(sessionId, held.owner, held.seq, held.start + held.ords.size, held.bytes, changed, held.cached ?? 0,
+      preview, held.start, held.earlier, held.observed));
+}
+
+// The live stream can outlast a single visit by days. Compact at the
+// cache boundary, well after a new message has been shown. Keep whole
+// turns where possible and always keep the most recent row intact.
+function trimTail(id: string, held: Track) {
+  if (held.ords.size <= 2048 && held.bytes <= 4 << 20) return;
+  // Reserve the newest row even if it alone is larger than the budget.
+  // Keep some context around it, but never drag in a second giant reply.
+  let cut = held.sizes.length - 1;
+  let bytes = 0;
+  while (cut > 0 && cut > held.sizes.length - 768 && bytes + held.sizes[cut - 1] <= 1 << 20) {
+    bytes += held.sizes[--cut];
+  }
+  if (!cut) return;
+  setContent((draft) => {
+    const view = draft.views[id];
+    const firstTurn = view.turns[lowerBound(view.turns, held.start + cut)];
+    if (firstTurn !== undefined) cut = firstTurn - held.start;
+    held.detach?.(view, cut);
+    held.start += cut;
+    held.earlier = held.seq;
+    held.bytes = 0;
+    held.sizes = [];
+    held.ords.clear();
+    held.steps = new StepIndex();
+    held.unkept = new Map();
+    held.cached = undefined;
+    view.start = held.start;
+    view.earlier = held.earlier;
+    view.items.splice(0, cut);
+    view.turns.splice(0, lowerBound(view.turns, held.start));
+    view.unanswered = view.unanswered.filter((ord) => ord >= held.start);
+    for (const item of view.items) {
+      changedRow(held, item);
+      measureItem(held, item);
+      held.steps.put(item, undefined, held.ords);
+      held.ords.set(item.id, item.ord);
+    }
+    view.rev++;
+  });
 }
 
 // Retain only the writes while the database is busy, never a Track or view.
@@ -2290,19 +2555,8 @@ async function cacheFinished(
     });
     keepSoon(id, held);
   } else for (const [ord, item] of pending) {
-    if (ord < held.ords.size && !dirty.has(ord)) dirty.set(ord, item);
+    if (ord < held.start + held.ords.size && !dirty.has(ord)) dirty.set(ord, item);
   }
-}
-
-// Persist only complete pages, separately from the readable transcript.
-// A fast replay finishes without writing a duplicate copy.
-function checkpoint(id: string, held: Track) {
-  if (held.checkpoint === undefined) return;
-  window.clearTimeout(held.checkpoint);
-  held.checkpoint = undefined;
-  if (tracks.get(id) !== held || !held.history || !held.owner) return;
-  const preview = !held.seq && held.preview?.source !== "pairing" ? held.preview?.rows : undefined;
-  void saveReplay(id, held.owner, held.seq, held.history, preview);
 }
 
 // Invalidate both scheduled writes and missing-base retries. The next
@@ -2311,9 +2565,8 @@ onClearDownloads(() => {
   clearPreviews();
   for (const [id, held] of tracks) {
     flush(id, held);
-    window.clearTimeout(held.checkpoint);
     window.clearTimeout(held.keepTimer);
-    held.checkpoint = held.keepTimer = held.cached = undefined;
+    held.keepTimer = held.cached = undefined;
     held.unkept = new Map();
     held.saving = false;
   }
@@ -2324,7 +2577,6 @@ function keepAll(): void {
   for (const [sessionId, held] of tracks) {
     flush(sessionId, held);
     if (held.keepTimer !== undefined) keep(sessionId, held);
-    checkpoint(sessionId, held);
   }
 }
 window.addEventListener("pagehide", keepAll);
@@ -2352,7 +2604,7 @@ function receive(machineId: string, message: DaemonToClient): void {
     const checked = current && message.stream !== undefined ? held.checking : undefined;
     if (current) {
       const accepted = new Set(message.keys);
-      const sent = catchingUp(held) ? outgoingOf(sessionId).filter((q) => q.machineId === machineId &&
+      const sent = held.awaiting ? outgoingOf(sessionId).filter((q) => q.machineId === machineId &&
         accepted.has(q.key) && !held.ords.has(q.key) && !held.queued?.has(q.key)) : [];
       if (sent.length || content.views[sessionId]?.confirmed) setContent((draft) => {
         const view = draft.views[sessionId];
@@ -2385,6 +2637,10 @@ function receive(machineId: string, message: DaemonToClient): void {
   switch (message.type) {
     case "append": {
       const ord = held.ords.get(message.item_id);
+      if (ord === undefined && held.start) {
+        changedEarlier(sessionId, held, message.seq, held.reading?.has(message.item_id));
+        break;
+      }
       if (ord === undefined) return resync(sessionId, held);
       held.seq = Math.max(held.seq, message.seq);
       held.pending.set(ord, { text: (held.pending.get(ord)?.text ?? "") + message.text, seq: message.seq });
@@ -2393,20 +2649,31 @@ function receive(machineId: string, message: DaemonToClient): void {
       break;
     }
     case "upsert": {
-      const { items } = message;
+      const items = held.start ? message.items.filter((item) => item.ord >= held.start) : message.items;
+      if (items.length < message.items.length) {
+        const through = message.items.reduce((max, item) => Math.max(max, item.seq), 0);
+        changedEarlier(sessionId, held, through, message.items.some((item) => held.reading?.has(item.id)));
+        if (!items.length) break;
+      }
       const last = items.at(-1);
-      if (!last || !fits(held, items, Math.max(held.ords.size, last.ord + 1))) return resync(sessionId, held);
+      if (!last || !fits(held, items, Math.max(held.start + held.ords.size, last.ord + 1))) return resync(sessionId, held);
       place(sessionId, held, items, true);
       break;
     }
     case "cut":
+      finishRewind(sessionId, held);
+      if (held.start && message.len <= held.start) return rejectCursor(sessionId, held, machineId);
       cut(sessionId, held, message.len);
       break;
     case "attention": {
       const first = held.control !== held.stream;
-      held.observed = { turn: message.turn, busy: message.state === "running" || message.state === "needs_input" };
+      const busy = message.state === "running" || message.state === "needs_input";
+      const changed = message.turn !== held.observed?.turn || !busy;
+      if (changed) finishStop(sessionId, held);
+      held.observed = { turn: message.turn, busy };
       if (first) {
         held.control = held.stream;
+        if (!held.awaiting && held.start) keepSoon(sessionId, held);
         drainWaiting(sessionId, held);
         if (held.remoteFiles) sendDraft(sessionId, held);
       }
@@ -2415,6 +2682,7 @@ function receive(machineId: string, message: DaemonToClient): void {
         view.runId = message.run_id;
         view.historyEnd = message.history_end;
         view.state = message.state;
+        if (changed && view.error === t.chat.stopDelayed) view.error = "";
         view.through = message.through;
         view.controlsReady = !!held.forms;
         view.blocking = message.blocking;
@@ -2450,50 +2718,43 @@ function receive(machineId: string, message: DaemonToClient): void {
       });
       break;
     }
-    case "inherited": {
-      const parent = parentOf(held, machineId);
-      const { source, through, len } = message.prefix;
-      if (!held.awaiting || held.seq || held.history || !parent || parent.source !== source ||
-          parent.through !== through || !Number.isSafeInteger(len) || len <= 0 || len > parent.len) {
-        return resync(sessionId, held);
-      }
-      const rows = snapshot(content.views[source].items);
-      if (rows.length < len) return resync(sessionId, held);
-      const history = new History();
-      history.inherit(rows, len);
-      if (history.through > through) return resync(sessionId, held);
-      held.history = history;
-      break;
-    }
     case "preview":
       showPreview(sessionId, held, message.items, "live");
       break;
-    case "history": {
-      if (!held.history) {
-        held.history = new History();
-        setContent((draft) => { draft.views[sessionId].syncing = true; });
-      }
-      held.history.stage(message.items);
-      if (warm.has(sessionId)) {
-        for (const other of tracks.values()) {
-          if (other.machineId === machineId && !other.closing && other.subscribed && catchingUp(other)) {
-            pauseReplay(sessionId, held);
-            break;
-          }
-        }
-      }
-      held.checkpoint ??= window.setTimeout(() => checkpoint(sessionId, held), 3000);
-      break;
-    }
     case "opened": {
+      previews.delete(sessionId);
       const initial = held.awaiting;
-      schedulePreload();
-      if (held.history) message.items = held.history.finish(message.items, message.len);
-      else message.items.sort((a, b) => a.ord - b.ord);
-      if (!fits(held, message.items, message.len)) return rejectCursor(sessionId, held, machineId);
-      held.history = undefined;
-      window.clearTimeout(held.checkpoint);
-      held.checkpoint = undefined;
+      const range = message.window;
+      let start = range.start;
+      if (message.inherited) {
+        const parent = parentOf(held, machineId);
+        const { source, through, len } = message.inherited;
+        if (!initial || held.seq || !parent || parent.fork.source !== source ||
+            parent.fork.through !== through || parent.start !== start ||
+            !Number.isSafeInteger(len) || len <= start || len > Math.min(parent.fork.len, message.len)) {
+          return resync(sessionId, held);
+        }
+        const rows = snapshot(content.views[source].items);
+        if (rows.length < len - start) return resync(sessionId, held);
+        message.items = forkItems(rows, len - start, message.items);
+      }
+      message.items.sort((a, b) => a.ord - b.ord);
+      // A lagging live reader can receive a delta against the boundary
+      // negotiated at open. The client may have trimmed its own tail since
+      // then. Edits below the new boundary still invalidate older pages.
+      if (!initial && start < held.start && held.start < message.len) {
+        start = held.start;
+        message.items = message.items.filter((item) => item.ord >= start);
+      }
+      if (!fits(held, message.items, message.len, start) ||
+        !Number.isSafeInteger(range.unchanged) || range.unchanged < 0 || range.unchanged > message.len ||
+        !Number.isSafeInteger(range.through) || range.through < held.seq ||
+        message.items.some((item) => item.seq > range.through)) return rejectCursor(sessionId, held, machineId);
+      // A lagging stream can replace its tail instead of delivering a cut.
+      if (initial || message.len < held.start + held.ords.size) finishRewind(sessionId, held);
+      const moved = start !== held.start;
+      const edited = range.unchanged < held.start;
+      if (moved) clearRows(sessionId, held, start, range.unchanged);
       if (initial) void acceptHistory(sessionId);
       // Even an empty live snapshot supersedes a slow disk read. A later
       // open for receipts must not make that restore eligible again.
@@ -2514,9 +2775,16 @@ function receive(machineId: string, message: DaemonToClient): void {
       // The session was rewound while this device was away.
       cut(sessionId, held, message.len);
       place(sessionId, held, message.items, false);
+      if (start && (moved || edited)) {
+        changedEarlier(sessionId, held, range.through, !moved && edited && !!held.reading);
+      }
+      held.seq = range.through;
+      // Start sealing a finished snapshot now. Only live edits need
+      // debouncing. A quick restart can then reopen at this exact cursor.
+      if (held.keepTimer !== undefined && initial) keep(sessionId, held);
       held.recovering = false;
       if (!initial) break;
-      resumeVisits(machineId);
+      schedulePreload();
       if (outgoingOf(sessionId).some((q) => q.machineId !== machineId)) {
         held.uploads = { items: message.items, len: message.len };
       }
@@ -2547,10 +2815,13 @@ function receive(machineId: string, message: DaemonToClient): void {
       break;
     }
     case "draft": {
+      const saved = held.sendingDraft;
+      const text = message.text ?? (saved?.origin === message.origin ? saved.text : undefined);
+      if (text === undefined) return resync(sessionId, held, "draft");
       const opening = !held.remoteFiles;
       held.remoteFiles = message.attachments;
       if (opening && held.delivering) deliveryReady(sessionId, held);
-      receiveDraft(sessionId, held, message.origin, message.text, message.attachments, opening);
+      receiveDraft(sessionId, held, message.origin, text, message.attachments, opening);
       if (opening) resumeFiles(sessionId, held, message.attachments);
       break;
     }
@@ -2567,7 +2838,19 @@ function receive(machineId: string, message: DaemonToClient): void {
       setQueue(sessionId, held, queue);
       break;
     }
+    case "draft_rejected": {
+      if (message.origin !== held.sendingDraft?.origin) return;
+      held.sendingDraft = undefined;
+      if (held.draftOrigin !== message.origin) sendDraft(sessionId, held);
+      else showError(sessionId, message.text);
+      break;
+    }
     case "error": {
+      // Stop and rewind failures carry no prompt key.
+      if (message.stream === undefined && !message.key) {
+        finishRewind(sessionId, held);
+        finishStop(sessionId, held);
+      }
       if (message.stream !== undefined && held.delivering) return retryDelivery(sessionId, held);
       if (message.stream !== undefined && message.text === "history_ahead") {
         return rejectCursor(sessionId, held, machineId);
@@ -2575,11 +2858,9 @@ function receive(machineId: string, message: DaemonToClient): void {
       if (message.stream !== undefined) {
         const retry = !held.awaiting && !held.closing && performance.now() >= (held.reopened ?? 0);
         schedulePreload();
-        held.history = undefined;
         closeStream(machineId, message.stream);
         endStream(sessionId, held);
         send(sessionId, { type: "close", session_id: sessionId });
-        resumeVisits(machineId);
         setContent((draft) => {
           const view = draft.views[sessionId];
           view.syncing = false;
@@ -2596,19 +2877,22 @@ function receive(machineId: string, message: DaemonToClient): void {
       if (message.key && outgoingOf(sessionId).some((q) => q.key === message.key && q.machineId === machineId)) {
         refused(message.key);
         sendDraft(sessionId, held);
-      } else held.sendingDraft = undefined;
+      }
       break;
     }
   }
   // Restored attachments can belong to any of the three independent
   // streams. Reconcile only once their snapshots refer to this machine.
   if (held.uploads && held.remoteFiles && held.queued) {
-    restoreUploads(machineId, { ...held.uploads, session_id: sessionId, draft_files: held.remoteFiles,
-      queue: held.queued.values() }, content.views[sessionId]);
+    const stream = held.stream;
+    void restoreUploads(machineId, { ...held.uploads, session_id: sessionId, draft_files: held.remoteFiles,
+      queue: held.queued.values() }, content.views[sessionId], (ids) => resolveUploads(sessionId, held, ids),
+      () => tracks.get(sessionId) === held && held.stream === stream && held.owner === machineId);
     held.uploads = undefined;
   }
   checkMoreReceipts(sessionId, held, machineId);
-  if (!held.sendingDraft && (message.type === "draft" || message.type === "opened" || message.type === "error")) {
+  if (!held.sendingDraft && (message.type === "draft" || message.type === "draft_rejected" ||
+      message.type === "opened" || message.type === "error")) {
     held.draftSettled?.();
   }
   if (held.closing) {
@@ -2617,10 +2901,30 @@ function receive(machineId: string, message: DaemonToClient): void {
   }
 }
 
-// Open replaces the thread's sole subscription. Let the initial snapshots
-// finish before checking another batch from the committed replay cursor.
+// The destination may have retained only the tail of this thread.
+async function resolveUploads(id: string, held: Track, ids: string[]) {
+  held.resolvingUploads?.abort();
+  const controller = held.resolvingUploads = new AbortController();
+  const files: Attachment[] = [];
+  try {
+    for (let i = 0; i < ids.length; i += 128) {
+      const reply = await query(id, { kind: "resolve_uploads", ids: ids.slice(i, i + 128) }, "uploads", controller.signal);
+      if (controller.signal.aborted) return;
+      files.push(...reply.files);
+    }
+  } catch {
+    if (controller.signal.aborted) return;
+    // A missing reference stays unsendable until a successful reconnect.
+  } finally {
+    if (held.resolvingUploads === controller) held.resolvingUploads = undefined;
+  }
+  return files;
+}
+
+// Open replaces the thread's sole subscription. Finish the initial
+// snapshots before checking another batch from the committed cursor.
 function checkMoreReceipts(id: string, held: Track, machine: string) {
-  if (!held.moreReceipts || held.checking || catchingUp(held) || held.control !== held.stream ||
+  if (!held.moreReceipts || held.checking || held.awaiting || held.control !== held.stream ||
       !held.forms || !held.remoteFiles || !held.queued) return;
   const posting = daemons.get(machine)?.posting;
   const pending = new Set(receiptKeys(id, machine));
@@ -2658,6 +2962,18 @@ function setQueue(sessionId: string, held: Track, queue: Queued[]): void {
 }
 
 // Only streamed text modifies a row in place.
+function changedEarlier(id: string, held: Track, seq: number, refresh = false) {
+  held.seq = Math.max(held.seq, seq);
+  if (seq <= held.earlier) return;
+  held.earlier = seq;
+  setContent((draft) => {
+    const view = draft.views[id];
+    view.earlier = seq;
+    if (refresh) view.epoch++;
+  });
+  keepSoon(id, held);
+}
+
 function changedRow(held: Track, row: ViewItem) {
   const { fresh: _, ...item } = snapshot(row);
   held.unkept.set(item.ord, item);
@@ -2665,18 +2981,22 @@ function changedRow(held: Track, row: ViewItem) {
 
 function measureItem(held: Track, item: Item): void {
   const size = itemSize(item);
-  held.bytes += size - (held.sizes[item.ord] ?? 0);
-  held.sizes[item.ord] = size;
+  const i = item.ord - held.start;
+  held.bytes += size - (held.sizes[i] ?? 0);
+  held.sizes[i] = size;
 }
 
 /** A rewind can replace the tail. Validate the whole page before applying
  *  even the first row, including on a retry after a damaged snapshot. */
-function fits(held: Track, items: Item[], len: number): boolean {
-  let next = Math.min(held.ords.size, len);
-  let last = -1;
+function fits(held: Track, items: Item[], len: number, start = held.start): boolean {
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(len) || len < start || start && len === start) {
+    return false;
+  }
+  let next = start === held.start ? Math.min(start + held.ords.size, len) : start;
+  let last = start - 1;
   const ids = new Set<string>();
   for (const item of items) {
-    const at = held.ords.get(item.id);
+    const at = start === held.start ? held.ords.get(item.id) : undefined;
     if (!Number.isSafeInteger(item.ord) || item.ord <= last || item.ord > next || item.ord >= len ||
         ids.has(item.id) || (at !== undefined && at < len && at !== item.ord)) return false;
     if (item.ord === next) next++;
@@ -2684,61 +3004,6 @@ function fits(held: Track, items: Item[], len: number): boolean {
     last = item.ord;
   }
   return next === len;
-}
-
-// Approximate a screen before mounting any Markdown. Let pageBoundary
-// round the result to a complete turn, even for a single oversized reply.
-export function pageBefore(id: string, end: number, limit: number) {
-  const sizes = tracks.get(id)?.sizes;
-  const first = Math.max(0, end - limit);
-  let bytes = 0;
-  for (let i = end - 1; i >= first; i--) {
-    bytes += sizes?.[i] ?? 0;
-    if (bytes >= 32 << 10) return Math.min(end - 1, i + 1);
-  }
-  return first;
-}
-
-export function pageBoundary(id: string, first: number, at: number, next?: number) {
-  void content.views[id]?.rev;
-  return tracks.get(id)?.steps.boundary(first, at, next) ?? next ?? first;
-}
-
-export function pageOf(id: string, from: number, to: number, first: number) {
-  const held = tracks.get(id);
-  return readAll(id, (items) => held ? held.steps.page(items, from, to, held.ords, first) :
-    { items: [], parts: new Map(), earlier: [] });
-}
-
-export function childPages(id: string, visible: ViewItem[]) {
-  return readAll(id, (items) => tracks.get(id)?.steps.inside(items, visible));
-}
-
-// A long turn can span several virtual pages. Only its final top-level
-// answer gets the totals, even while an earlier page is on screen.
-export function answerFacts(id: string, ord: number) {
-  const view = content.views[id];
-  if (!view) return;
-  const next = lowerBound(view.turns, ord + 1);
-  const end = view.turns[next] ?? view.items.length;
-  if (!next) return;
-  const prompt = view.items[view.turns[next - 1]]?.body;
-  if (prompt?.kind !== "user" || !prompt.stats) return;
-  const stats = tracks.get(id)?.steps.lastAnswer(end) === ord ? prompt.stats : undefined;
-  const context = prompt.stats.contexts?.[ord];
-  return stats || context ? { stats, context } : undefined;
-}
-
-export function answerStats(id: string, ord: number) {
-  return answerFacts(id, ord)?.stats;
-}
-
-export function answerPreview(id: string, ord: number): string {
-  const view = content.views[id];
-  if (!view) return "";
-  void view.rev;
-  const end = view.turns[lowerBound(view.turns, ord + 1)] ?? view.items.length;
-  return tracks.get(id)?.steps.preview(view.items, ord + 1, end) ?? "";
 }
 
 function record(sessionId: string, held: Track, item: Item) {
@@ -2758,7 +3023,8 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): v
   // Build long suffixes in plain memory, even when a cached prompt
   // or edits to older rows precede them. Publish each list in one write.
   const length = held.ords.size;
-  const first = !fresh && (!length || items.length >= 512) ? items.findIndex((item) => item.ord >= length) : -1;
+  const first = !fresh && (!length || items.length >= 512)
+    ? items.findIndex((item) => item.ord >= held.start + length) : -1;
   if (first >= 0 && (!length || items.length - first >= 512)) {
     if (first) place(sessionId, held, items.slice(0, first), false);
     const rows = new Array<ViewItem>(items.length - first);
@@ -2787,23 +3053,25 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): v
     const shown = draft.views[sessionId].items;
     draft.views[sessionId].rev++;
     for (const item of items) {
-      held.steps.put(item, shown[item.ord], held.ords);
+      const index = item.ord - held.start;
+      held.steps.put(item, shown[index], held.ords);
       const prompt = startsTurn(item);
-      if (prompt !== startsTurn(shown[item.ord])) {
+      if (prompt !== startsTurn(shown[index])) {
         const turns = draft.views[sessionId].turns;
         const at = lowerBound(turns, item.ord);
         if (prompt) turns.splice(at, 0, item.ord);
         else turns.splice(at, 1);
       }
-      if (item.ord < shown.length) {
-        const current = shown[item.ord];
+      if (index < shown.length) {
+        const current = shown[index];
         if (current.id !== item.id) {
           // Another item took this place after the session was rewound.
           held.ords.delete(current.id);
-          shown[item.ord] = { ...item, fresh };
+          shown[index] = { ...item, fresh };
         } else {
           current.seq = item.seq;
           current.parent = item.parent;
+          current.source_bytes = item.source_bytes;
           // Same kind: write only the fields that changed, so only what
           // shows them is redrawn.
           if (current.body.kind === item.body.kind) {
@@ -2822,10 +3090,10 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): v
         shown.push({ ...item, fresh });
       }
       const open = draft.views[sessionId].unanswered;
-      const index = open.indexOf(item.ord);
+      const question = open.indexOf(item.ord);
       if (needsReply(item)) {
-        if (index < 0) open.push(item.ord);
-      } else if (index >= 0) open.splice(index, 1);
+        if (question < 0) open.push(item.ord);
+      } else if (question >= 0) open.splice(question, 1);
       record(sessionId, held, item);
     }
     clearConfirmed(draft.views[sessionId], held);
@@ -2836,17 +3104,18 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): v
 /** Drops the items from position `len` on: the session went back to before them. */
 function cut(sessionId: string, held: Track, len: number): void {
   flush(sessionId, held);
-  if (held.ords.size <= len) return;
+  if (held.start + held.ords.size <= len) return;
   for (const [id, ord] of held.ords) if (ord >= len) {
     held.ords.delete(id);
     held.unkept.delete(ord);
   }
   held.steps.cut(len, held.ords);
-  for (const size of held.sizes.splice(len)) held.bytes -= size;
+  for (const size of held.sizes.splice(len - held.start)) held.bytes -= size;
   setContent((draft) => {
     const shown = draft.views[sessionId].items;
-    if (shown.length <= len) return;
-    shown.splice(len);
+    if (shown.length <= len - held.start) return;
+    draft.views[sessionId].epoch++;
+    shown.splice(len - held.start);
     const turns = draft.views[sessionId].turns;
     turns.splice(lowerBound(turns, len));
     draft.views[sessionId].unanswered = draft.views[sessionId].unanswered.filter((ord) => ord < len);
@@ -2856,13 +3125,13 @@ function cut(sessionId: string, held: Track, len: number): void {
 }
 
 function rejectCursor(id: string, held: Track, machine: string) {
-  const through = Math.max(held.seq, held.history?.through ?? 0);
-  void rejectHistory(id, machine, held.seq, held.ords.size, through, held.cached);
+  void rejectHistory(id, machine, held.seq, held.start + held.ords.size, held.cached, held.start);
   return resync(id, held);
 }
 
-/** The view and the daemon disagree: load the session again from the start. */
-function resync(sessionId: string, held: Track): void {
+/** A missing draft receipt does not invalidate the transcript cursor. */
+function resync(sessionId: string, held: Track, scope: "history" | "draft" = "history"): void {
+  if (held.delivering) return retryDelivery(sessionId, held);
   // One cold retry repairs a broken cache. Never loop on a bad snapshot.
   if (held.recovering && held.machineId) {
     held.recovering = false;
@@ -2872,19 +3141,20 @@ function resync(sessionId: string, held: Track): void {
   if (held.subscribed) send(sessionId, { type: "close", session_id: sessionId });
   if (held.stream && held.machineId) closeStream(held.machineId, held.stream);
   endStream(sessionId, held);
-  resetHistory(sessionId, held);
+  if (scope === "history") resetHistory(sessionId, held);
   syncSession(sessionId);
 }
 
-function resetHistory(sessionId: string, held: Track): void {
-  window.clearTimeout(held.checkpoint);
-  held.checkpoint = undefined;
-  held.estimate = undefined;
-  held.preview = undefined;
-  held.history = held.control = held.forms = held.observed = held.queued = held.retained = undefined;
-  held.queueBytes = held.formBytes = held.sideBytes = 0;
+// Moving the retained range never discards a draft or an active form.
+function clearRows(sessionId: string, held: Track, start: number, unchanged = 0): void {
+  const keepPages = start > held.start && unchanged >= held.start;
+  if (keepPages && held.detach && held.ords.size) {
+    held.detach(content.views[sessionId], Math.min(held.ords.size, Math.min(start, unchanged) - held.start));
+  }
   window.clearTimeout(held.keepTimer);
   held.keepTimer = undefined;
+  held.start = start;
+  held.earlier = 0;
   held.seq = 0;
   held.cached = undefined;
   held.ords.clear();
@@ -2895,9 +3165,27 @@ function resetHistory(sessionId: string, held: Track): void {
   held.bytes = 0;
   held.sizes.length = 0;
   setContent((draft) => {
+    if (!keepPages) draft.views[sessionId].epoch++;
+    draft.views[sessionId].start = start;
+    draft.views[sessionId].earlier = 0;
+    draft.views[sessionId].rev++;
     draft.views[sessionId].items = [];
     draft.views[sessionId].turns = [];
     draft.views[sessionId].unanswered = [];
+  });
+}
+
+function resetHistory(sessionId: string, held: Track): void {
+  finishStop(sessionId, held);
+  clearRows(sessionId, held, 0);
+  held.estimate = undefined;
+  held.preview = undefined;
+  held.control = held.forms = held.observed = held.queued = held.retained = undefined;
+  held.queueBytes = held.formBytes = held.sideBytes = 0;
+  setContent((draft) => {
+    delete draft.views[sessionId].timeline;
+    delete draft.views[sessionId].runId;
+    delete draft.views[sessionId].historyEnd;
     delete draft.views[sessionId].attention;
     delete draft.views[sessionId].controlsReady;
     delete draft.views[sessionId].hiddenFiles;
@@ -2905,7 +3193,6 @@ function resetHistory(sessionId: string, held: Track): void {
     delete draft.views[sessionId].through;
     draft.views[sessionId].loaded = false;
     delete draft.views[sessionId].preview;
-    draft.views[sessionId].rev++;
   });
 }
 
@@ -2920,12 +3207,19 @@ function flush(sessionId: string, held: Track): void {
   setContent((draft) => {
     const shown = draft.views[sessionId].items;
     for (const [ord, { text, seq }] of held.pending) {
-      const item = shown[ord];
+      const index = ord - held.start;
+      const item = shown[index];
       item.seq = seq;
+      if (item.source_bytes) {
+        // The initial excerpt is not the prefix at the append offset.
+        // Only a versioned full replacement can advance its visible text.
+        changedRow(held, item);
+        continue;
+      }
       const body = item.body;
       if (body?.kind === "agent" || body?.kind === "thought") body.text += text;
       held.bytes += text.length * 2;
-      held.sizes[ord] += text.length * 2;
+      held.sizes[index] += text.length * 2;
       changedRow(held, item);
     }
   });

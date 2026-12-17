@@ -3,7 +3,7 @@
 // speak the same envelope (welcome / rejected / pong), so one link serves both.
 // The pings also say how long the peer takes to answer.
 
-import { PROTOCOL_VERSION, type HubToClient, type Release } from "../proto";
+import { PROTOCOL_VERSION, type HubToClient, type Release, type ThreadRevision } from "../proto";
 import { openControl } from "./cloud";
 import type { Socket, SocketEvents } from "./socket";
 import { type Meeting, openTunnel } from "./tunnel";
@@ -22,20 +22,23 @@ export interface LinkNote {
   version?: string;
 }
 
+export type PreviewRequest = (request_id: string, threads: ThreadRevision[]) => boolean;
+
 export type LinkOptions<In> = (
   | { hub: { url: string; token: string; privateKey: string; version: string; membership?: Membership } }
-  | { meeting: Meeting }
+  | { meeting: Meeting; onTunnel?(preview: PreviewRequest): void }
 ) & {
   /** Every message except the envelope ones. */
-  onMessage(message: In): void;
+  onMessage(message: In, block?: Uint8Array): void;
   onStatus(status: LinkStatus, note: LinkNote): void;
   /** How long the peer took to answer a ping, in ms: there and back. */
   onDelay?(ms: number): void;
 }
 
 export interface Link<Out> {
+  drain(): Promise<void> | undefined;
   /** False when the link is not online; the message is dropped. */
-  send(message: Out): boolean;
+  send(message: Out, block?: Uint8Array): boolean;
   close(): void;
 }
 
@@ -49,6 +52,7 @@ const RETRY_MAX = 10_000;
 
 export function createLink<In extends { type: string }, Out>(options: LinkOptions<In>): Link<Out> {
   let socket: Socket | undefined;
+  let dialing: AbortController | undefined;
   let online = false;
   let suspended = false;
   let closed = false;
@@ -62,40 +66,51 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   let pinged = 0;
 
   const connect = async () => {
+    if (closed || suspended || dialing || socket) return;
+    dialing = new AbortController();
     const mine = ++generation;
     window.clearTimeout(retryTimer);
     window.clearTimeout(deadline);
     deadline = window.setTimeout(() => { if (mine === generation && !online) lost(); }, 25000);
-    options.onStatus("connecting", {});
     try {
       const events: SocketEvents = {
-        onText: (text) => mine === generation && receive(text),
+        signal: dialing.signal,
+        onText: (text, block) => mine === generation && receive(text, block),
         onProgress: () => { if (mine === generation) heard = Date.now(); },
         onClose: () => mine === generation && lost(),
       };
+      options.onStatus("connecting", {});
       const opened = await ("hub" in options
         ? openControl(options.hub.url, options.hub.privateKey, events)
         : openTunnel(options.meeting, events));
       if (mine !== generation) return opened.close();
+      dialing = undefined;
       socket = opened;
       heard = Date.now();
       const identity = "hub" in options ? { token: options.hub.token, version: options.hub.version }
         : { token: options.meeting.secret };
       socket.send(JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, ...identity }));
+      // Noise has authenticated this daemon. Pipeline only the read-only
+      // preview behind hello. No application data is accepted before welcome.
+      if ("meeting" in options) options.onTunnel?.((request_id, threads) => {
+        if (mine !== generation || socket !== opened) return false;
+        opened.send(JSON.stringify({ type: "ask", request_id, query: { kind: "previews", threads } }));
+        return true;
+      });
     } catch {
       if (mine === generation) lost();
     }
   };
 
-  const receive = (text: string) => {
+  const receive = (text: string, block?: Uint8Array) => {
     heard = Date.now();
     let message: Partial<Membership> & { type: string; reason?: string; release?: Release | null; version?: string };
     try {
       message = JSON.parse(text);
     } catch {
-      return;
+      return lost();
     }
-    if (!message || typeof message.type !== "string") return lost();
+    if (!message || typeof message.type !== "string" || (message.type === "chunk") !== !!block) return lost();
     if (!online && message.type !== "welcome" && message.type !== "rejected") {
       // Only the signed connection's own welcome can admit application frames.
       return lost();
@@ -119,7 +134,9 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
         online = true;
         retry = RETRY_MIN;
         // Measure the connection before subscriptions can queue history.
+        const current = generation;
         ping();
+        if (current !== generation) return;
         options.onStatus("online", { version: message.version, membership });
         break;
       }
@@ -144,21 +161,28 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
         pinged = 0;
         break;
       default:
-        options.onMessage(message as In);
+        options.onMessage(message as In, block);
     }
   };
 
-  /** Drops the connection, if any, and schedules the next attempt. */
-  const lost = () => {
+  const disconnect = () => {
     generation++;
     window.clearTimeout(deadline);
+    dialing?.abort();
+    dialing = undefined;
     socket?.close();
     socket = undefined;
     online = false;
     pinged = 0;
+  };
+
+  /** Drops the connection, if any, and schedules the next attempt. */
+  const lost = () => {
+    disconnect();
     if (closed) return;
     if (suspended) return options.onStatus("suspended", {});
     options.onStatus("offline", {});
+    if (closed) return;
     retryTimer = window.setTimeout(connect, retry);
     retry = Math.min(retry * 2, RETRY_MAX);
   };
@@ -195,12 +219,13 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
     }
     if (!online) {
       retry = RETRY_MIN;
-      if (!socket) connect();
+      connect();
       return;
     }
+    const current = generation;
     const asked = Date.now();
     ping();
-    window.setTimeout(() => online && heard < asked && lost(), WAKE_LIMIT);
+    window.setTimeout(() => current === generation && online && heard < asked && lost(), WAKE_LIMIT);
   };
   document.addEventListener("visibilitychange", wake);
   window.addEventListener("online", wake);
@@ -208,23 +233,23 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
   const close = () => {
     closed = true;
     release();
-    generation++;
+    disconnect();
     window.clearTimeout(retryTimer);
-    window.clearTimeout(deadline);
     window.clearInterval(keepalive);
     document.removeEventListener("visibilitychange", wake);
     window.removeEventListener("online", wake);
-    socket?.close();
-    socket = undefined;
-    online = false;
   };
 
   connect();
   return {
-    send: (message) => {
+    drain: () => socket?.drain?.(),
+    send: (message, block) => {
       if (!online || !socket) return false;
-      socket.send(JSON.stringify(message));
-      return true;
+      const current = socket;
+      current.send(JSON.stringify(message), block);
+      // A saturated native writer can synchronously close this socket.
+      // Never resurrect its subscription after onStatus cleared the stream.
+      return online && socket === current;
     },
     close,
   };

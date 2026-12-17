@@ -767,16 +767,17 @@ fn answer(db: &Connection, config: &Config, owner: &str, command: Command) -> Re
 
 /// Seek by ordinal, only decoding matching top-level messages. The default
 /// page and each excerpt are bounded even for a many-megabyte answer.
-pub fn passages(db: &Connection, id: &str, read: ReadThread) -> Result<Vec<Passage>> {
-    scan(db, id, read, None)
+fn passages(db: &Connection, id: &str, read: ReadThread) -> Result<Vec<Passage>> {
+    scan(db, id, read, || Ok(()))
 }
 
-fn scan(
+pub(crate) fn scan(
     db: &Connection,
     id: &str,
     read: ReadThread,
-    deadline: Option<std::time::Instant>,
+    check: impl Fn() -> Result<()>,
 ) -> Result<Vec<Passage>> {
+    ensure!(!crate::store::pending_history(db, id)?, "incomplete thread");
     let limit = read.limit.unwrap_or(8).clamp(1, 32) as usize;
     let offset = read.offset.unwrap_or(0) as usize;
     let needle = read
@@ -784,20 +785,26 @@ fn scan(
         .as_deref()
         .map(|v| Needle::new(v).context("empty search"))
         .transpose()?;
-    let mut stmt = db.prepare(
-        "SELECT id,ord,at,json_extract(body,'$.kind')='user' AND json_extract(body,'$.route.wake_at') IS NULL,json_extract(body,'$.text'),json_extract(body,'$.route.source')
-        FROM items WHERE session=?1 AND ord < ?2 AND parent IS NULL
-        AND (?3 IS NULL OR id=?3)
-        AND (body LIKE '{\"kind\":\"user\"%' OR body LIKE '{\"kind\":\"agent\"%')
-        ORDER BY ord DESC",
-    )?;
+    // A separate plan for exact references avoids scanning a long thread
+    // backwards. Filter known tool rows before touching their payloads.
+    let (index, filter) = if read.message.is_some() {
+        ("message_position", "h.id=?3")
+    } else {
+        ("session_rows", "?3 IS NULL")
+    };
+    let mut stmt = db.prepare(&format!(
+        "SELECT h.id,h.ord,h.at,json_extract(i.body,'$.kind')='user' AND json_extract(i.body,'$.route.wake_at') IS NULL,
+                json_extract(i.body,'$.text'),json_extract(i.body,'$.route.source')
+         FROM item_outline h INDEXED BY {index} CROSS JOIN items i USING(session,ord)
+         WHERE h.session=?1 AND h.ord < ?2 AND h.parent IS NULL AND {filter}
+           AND (h.kind IN ('user','agent') OR (h.kind IS NULL AND json_extract(i.body,'$.kind') IN ('user','agent')))
+         ORDER BY h.ord DESC"
+    ))?;
     let mut rows = stmt.query(params![id, read.before.unwrap_or(u32::MAX), read.message])?;
     let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        ensure!(
-            deadline.is_none_or(|at| std::time::Instant::now() < at),
-            "read deadline reached"
-        );
+    loop {
+        check()?;
+        let Some(row) = rows.next()? else { break };
         let raw = row.get::<_, String>(4)?;
         let (text, more) = if let Some(needle) = &needle {
             let Some(excerpt) = needle.excerpt(&raw) else {

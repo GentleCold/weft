@@ -19,36 +19,6 @@ impl Session {
         }
     }
 
-    /// Only a later prompt can take its answer out of an earlier turn.
-    /// Apply these changes in the same transaction as a fork or rewind.
-    fn reopened(&self, end: usize, seq: &mut u64) -> Vec<Item> {
-        let mut changes = Vec::new();
-        for item in &self.items[end..] {
-            let ItemBody::User {
-                reply_to: Some(id), ..
-            } = &item.body
-            else {
-                continue;
-            };
-            let Some(&at) = self.index.get(id).filter(|&&at| at < end) else {
-                continue;
-            };
-            let mut question = self.items[at].clone();
-            if let ItemBody::Question {
-                delivery: Delivery::FollowUp,
-                answers,
-                ..
-            } = &mut question.body
-            {
-                *answers = None;
-                *seq += 1;
-                question.seq = *seq;
-                changes.push(question);
-            }
-        }
-        changes
-    }
-
     /// Return the prompt to the empty draft and resume at the native
     /// checkpoint immediately before it. Preserve delivery receipts.
     pub(super) async fn rewind(&mut self, item_id: &str) -> Result<(), String> {
@@ -61,7 +31,12 @@ impl Session {
         if !self.meta.draft.is_empty() || !self.meta.draft_files.is_empty() {
             return Err("clear the draft before rewinding".to_string());
         }
-        let at = *self.index.get(item_id).ok_or("there is no such message")?;
+        self.resolve_item(item_id, true).await?;
+        let at = *self
+            .items
+            .index
+            .get(item_id)
+            .ok_or("there is no such message")?;
         // Restoring the prompt can change the context window used by launch.
         if matches!(self.items[at].body, ItemBody::User { .. }) {
             self.restore(at).await?;
@@ -88,25 +63,31 @@ impl Session {
         if !self.items[at].body.starts_turn() {
             return Err("Guidance belongs to its original turn.".into());
         }
-        let text = text.clone();
-        let attachments = attachments.clone();
-        if self
-            .meta
-            .queue
-            .iter()
-            .filter_map(|q| q.reply.as_ref())
-            .any(|reply| {
-                self.index
-                    .get(&reply.question)
-                    .is_some_and(|pos| *pos >= at)
-            })
-        {
-            return Err("Recall the queued answer before removing its question.".into());
+        let recall = "Recall the queued answer before removing its question.";
+        let mut missing = Vec::new();
+        for reply in self.meta.queue.iter().filter_map(|q| q.reply.as_ref()) {
+            match self.items.index.get(&reply.question) {
+                Some(&pos) if pos >= at => return Err(recall.into()),
+                None if self.items.sparse() => missing.push(reply.question.clone()),
+                _ => {}
+            }
+        }
+        if !missing.is_empty() {
+            let removed = self
+                .shared
+                .store
+                .removes_question(self.id.clone(), at, missing)
+                .await
+                .map_err(|_| "Could not check queued answers.")?;
+            self.writable()?;
+            if removed {
+                return Err(recall.into());
+            }
         }
         if self.meta.timeline.historical(at as u64) {
             return Err("fork an earlier run to continue from it".into());
         }
-        let Some(point) = self.points.get(&(at as u64)).cloned() else {
+        let Some(point) = self.items.points.get(&(at as u64)).cloned() else {
             return Err("the CLI has no checkpoint before this message".to_string());
         };
         if let Some(point) = &point {
@@ -120,6 +101,8 @@ impl Session {
                 return Err("The session settings changed. Try again.".into());
             }
         }
+        let text = text.clone();
+        let attachments = attachments.clone();
         self.flush();
         if !self.persist().await {
             return Err("Could not save this session.".into());
@@ -141,7 +124,18 @@ impl Session {
         next.draft = text;
         next.draft_origin = weft_common::new_id();
         check_draft(&next)?;
-        let reopened = self.reopened(at, &mut next.seq);
+        let cut = self
+            .shared
+            .store
+            .cut(self.id.clone(), at, true)
+            .await
+            .map_err(|_| "Could not restore earlier questions.")?;
+        let mut reopened = cut.reopen;
+        for question in &mut reopened {
+            next.seq += 1;
+            question.seq = next.seq;
+        }
+        self.writable()?;
         self.shared
             .store
             .commit(
@@ -152,37 +146,38 @@ impl Session {
                     reopened: reopened.clone(),
                 },
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                // A paged cut can have committed the draft and part of
+                // the suffix. Never write the old in-memory timeline back.
+                self.storage_failed = true;
+                tracing::error!(%error, "cannot finish restoring the draft");
+                "Check disk space and restart the daemon before reopening this thread."
+            })?;
         self.meta = next;
         self.agent = None;
         let mut retire = crate::reader::peer::Batch::default();
-        for item in &self.items[at..] {
-            if let ItemBody::User {
-                references: Some(refs),
-                ..
-            } = &item.body
-            {
-                retire.message(&self.shared.config.borrow(), &self.id, &item.id, refs);
-            }
+        for (id, refs) in cut.retire {
+            retire.message(&self.shared.config.borrow(), &self.id, &id, &refs);
         }
         retire.send(LinkAction::Retire);
-        self.withdrawn.extend(
-            self.items[at..]
-                .iter()
-                .filter(|item| item.id.starts_with("peer-"))
-                .map(|item| item.id.clone()),
-        );
-        self.items.truncate(at);
-        self.committed = self.items.iter().map(|i| i.seq).max().unwrap_or(0);
+        // Load the new tail only after the cut and its restored questions
+        // share one durable revision. No active native task can span a cut.
+        (self.items, self.committed) = self
+            .shared
+            .store
+            .reload_resident(self.id.clone())
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "cannot reload shortened session");
+                self.storage_failed = true;
+                "Reopen this thread to see the restored draft."
+            })?;
         self.last_prompt = last_prompt(&self.items);
-        self.parked.retain(|pos| *pos < at);
         self.questions.retain(|pos| *pos < at);
         self.unconfirmed.retain(|pos| *pos < at);
-        self.open.retain(|pos| *pos < at);
-        self.settle();
         self.blocking.retain(|pos| *pos < at);
-        self.index.retain(|_, held| *held < at);
-        self.points.retain(|ord, _| *ord < at as u64);
+        self.settle();
         self.send(DaemonToClient::Cut {
             session_id: self.id.clone(),
             len: at as u64,
@@ -197,36 +192,26 @@ impl Session {
 
     /// Resolve the visible prefix and its native checkpoint together. The
     /// CLI copies the conversation only when the fork gets its first prompt.
-    fn fork_point(&self, through: Option<(u32, u64)>) -> Result<(usize, Option<Origin>), String> {
+    async fn fork_point(
+        &mut self,
+        through: Option<(u32, u64)>,
+    ) -> Result<(usize, Option<Origin>), String> {
         if let Some((index, version)) = through {
-            let index = index as usize;
-            if !self.items.get(index).is_some_and(|i| {
-                i.seq == version
-                    && i.parent.is_none()
-                    && matches!(i.body, ItemBody::Agent { done: true, .. })
-            }) {
-                return Err("the reply changed".into());
-            }
-            if let Some(next) = self
-                .items
-                .iter()
-                .skip(index + 1)
-                .find(|i| i.parent.is_none() && i.body.starts_turn())
-            {
+            let next = self
+                .shared
+                .store
+                .next_turn(self.id.clone(), index, version)
+                .await
+                .map_err(|_| "the reply changed")?;
+            if let Some((end, point)) = next {
                 if self.meta.timeline.historical(index as u64) {
-                    // The target selects today's harness. Do not resume a native
-                    // conversation belonging to another directory or CLI.
-                    return Ok((next.ord as usize, None));
+                    // A historical run belongs to a different directory or CLI.
+                    return Ok((end, None));
                 }
-                // Only the next prompt's saved checkpoint bounds the native
-                // history. Never substitute the latest state for a lost point.
-                let point = self
-                    .points
-                    .get(&next.ord)
-                    .and_then(Option::as_ref)
-                    .filter(|point| point.at.is_some())
+                let point = point
+                    .filter(|p| p.at.is_some())
                     .ok_or("no historical checkpoint for this turn")?;
-                return Ok((next.ord as usize, Some(point.clone())));
+                return Ok((end, Some(point)));
             }
         }
         if self.in_turn() {
@@ -246,25 +231,37 @@ impl Session {
     /// Store the fork with a line under the copied items and its own title.
     pub(super) async fn copy_to(
         &mut self,
-        target: String,
+        target: crate::store::Target,
         through: Option<(u32, u64)>,
         reply: oneshot::Sender<Result<(), String>>,
     ) {
-        let (end, origin) = match self.fork_point(through) {
+        self.flush();
+        if !self.persist().await {
+            let _ = reply.send(Err("Could not save this session.".into()));
+            return;
+        }
+        let (end, origin) = match self.fork_point(through).await {
             Ok(point) => point,
             Err(problem) => {
                 let _ = reply.send(Err(problem));
                 return;
             }
         };
-        self.flush();
-        if !self.persist().await {
-            let _ = reply.send(Err("Could not save this session.".into()));
-            return;
-        }
-        let (changes, mut meta) = self.fork_prefix(end);
+        let (changes, mut meta) = match self.fork_prefix(end).await {
+            Ok(prefix) => prefix,
+            Err(problem) => {
+                let _ = reply.send(Err(problem));
+                return;
+            }
+        };
         meta.origin = origin;
-        if self.shared.config.borrow().sessions.contains_key(&target) {
+        if self
+            .shared
+            .config
+            .borrow()
+            .sessions
+            .contains_key(&target.id)
+        {
             let _ = reply.send(Err("This thread already exists.".into()));
             return;
         }
@@ -277,9 +274,19 @@ impl Session {
             .copy(&self.id, target, end as u64, changes, meta, reply);
     }
 
-    pub(super) fn fork_prefix(&self, end: usize) -> (Vec<Item>, Meta) {
+    pub(super) async fn fork_prefix(&mut self, end: usize) -> Result<(Vec<Item>, Meta), String> {
+        let cut = self
+            .shared
+            .store
+            .cut(self.id.clone(), end, false)
+            .await
+            .map_err(|_| "Could not read the fork checkpoint.")?;
         let mut seq = self.meta.seq;
-        let mut changes = self.reopened(end, &mut seq);
+        let mut changes = cut.reopen;
+        for question in &mut changes {
+            seq += 1;
+            question.seq = seq;
+        }
         if let Some(at) = self.last_prompt.filter(|&at| at < end && self.in_turn()) {
             let mut copy = self.items[at].clone();
             if let ItemBody::User { active, .. } = &mut copy.body {
@@ -300,11 +307,9 @@ impl Session {
         }
         seq += 1;
         // A fork that is forked before its first turn already ends in it.
-        let marked = self.items[..end].last().is_none_or(
-            |item| matches!(&item.body, ItemBody::Notice { text, .. } if text == "forked"),
-        );
-        let line = (!marked).then(|| Item {
-            id: format!("notice-{seq}"),
+        let line = (!cut.marked).then(|| Item {
+            source_bytes: None,
+            id: format!("notice-{}", weft_common::new_id()),
             ord: end as u64,
             seq,
             at: now_ms(),
@@ -340,6 +345,6 @@ impl Session {
             default_model: self.meta.default_model.clone(),
             ..Meta::default()
         };
-        (changes, meta)
+        Ok((changes, meta))
     }
 }

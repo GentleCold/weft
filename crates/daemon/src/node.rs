@@ -12,7 +12,7 @@ use weft_proto::{Item, MachineQuery, Preset, Query, Reply, SessionSpec, Transfer
 use crate::agent;
 use crate::search::{self, Needle};
 use crate::session::{self, Cmd, Config, Opened, Shared, Status};
-use crate::store::{Meta, Points, Store};
+use crate::store::{Meta, Points, Store, Target};
 use crate::terminal::Terminals;
 use crate::uploads::Uploads;
 use crate::workspace;
@@ -106,7 +106,7 @@ impl Node {
         let listed = next
             .sessions
             .keys()
-            .filter(|id| previous.reader.is_none() || previous.purged.contains(*id));
+            .filter(|id| !previous.sessions.contains_key(*id));
         self.shared.store.listed(listed.cloned().collect());
         drop(previous);
         self.config.send_replace(next);
@@ -328,10 +328,9 @@ impl Node {
     pub async fn copy(
         &self,
         source: &str,
-        target: &str,
+        target: Target,
         through: Option<(u32, u64)>,
     ) -> Result<(), String> {
-        let target = target.to_string();
         self.ask(source, |reply| Cmd::Copy {
             through,
             target: target.clone(),
@@ -392,10 +391,10 @@ impl Node {
         preset_id: &str,
         cwd: &str,
         cli_session: &str,
-        target: String,
+        target: Target,
         title: String,
     ) -> Result<(), String> {
-        if self.available(&target) {
+        if self.available(&target.id) {
             return Err("This thread already exists.".into());
         }
         let launch = session::preset_launch(&self.config.borrow(), preset_id, cwd)?;
@@ -411,6 +410,7 @@ impl Node {
                     points.insert(ord, point);
                 }
                 Item {
+                    source_bytes: None,
                     id: format!("kept-{ord}"),
                     ord,
                     seq: ord + 1,
@@ -454,6 +454,7 @@ impl Node {
             agent::Continuation::Transcript => {
                 let ord = items.len() as u64;
                 items.push(Item {
+                    source_bytes: None,
                     id: format!("notice-{ord}"),
                     ord,
                     seq: ord + 1,
@@ -468,7 +469,7 @@ impl Node {
         }
         meta.seq = items.len() as u64;
         let (done, stored) = oneshot::channel();
-        if self.available(&target) {
+        if self.available(&target.id) {
             return Err("This thread already exists.".into());
         }
         self.shared.store.import(target, items, points, meta, done);
@@ -516,9 +517,59 @@ impl Node {
             Ok(spec) => spec,
             Err(text) => return Reply::Failed { text: text.into() },
         };
+        if matches!(query, Query::History { .. } | Query::Related { .. }) {
+            let flush = self
+                .live
+                .lock()
+                .unwrap()
+                .get(id)
+                .and_then(|task| task.flush_history(config.issued(id)));
+            if let Some(done) = flush {
+                if !matches!(done.await, Ok(true)) {
+                    return Reply::Failed {
+                        text: "Could not synchronize recent messages.".into(),
+                    };
+                }
+            }
+        }
+        let reading = matches!(
+            query,
+            Query::Related { .. }
+                | Query::History { .. }
+                | Query::ReadThread { .. }
+                | Query::ResolveUploads { .. }
+                | Query::ForkPoint
+                | Query::TextPage { .. }
+        );
         let cwd = &workspace::expand_home(&spec.cwd);
         let result = match query {
             Query::Wakes => unreachable!(),
+            Query::TextPage {
+                id: item,
+                ord,
+                seq,
+                page,
+            } => self
+                .store()
+                .text_page(id.to_owned(), item, ord, seq, page)
+                .await
+                .map_err(|_| "Could not read this version of the message.".to_string()),
+            Query::ResolveUploads { ids } => self
+                .store()
+                .resolve_uploads(id.to_owned(), ids)
+                .await
+                .map(|files| Reply::Uploads { files })
+                .map_err(|_| "Could not locate restored uploads.".to_string()),
+            Query::Related { section, before } => self
+                .store()
+                .related(id.to_string(), section, before)
+                .await
+                .map_err(|_| "Could not read earlier messages.".to_string()),
+            Query::History { cursor } => self
+                .store()
+                .scrollback(id.to_string(), cursor)
+                .await
+                .map_err(|_| "Could not read the history page.".to_string()),
             Query::SideHistory {
                 series,
                 before,
@@ -567,16 +618,14 @@ impl Node {
                     .await
                     .map_err(|e| e.to_string())
             }
-            Query::ReadThread { read } => {
-                let id = id.to_owned();
-                self.shared
-                    .store
-                    .read(move |db| crate::reader::passages(&db, &id, read))
-                    .await
-                    .map(|messages| Reply::Passages { messages })
-                    .map_err(|e| e.to_string())
-            }
+            Query::ReadThread { read } => self
+                .store()
+                .passages(id.to_owned(), read)
+                .await
+                .map(|messages| Reply::Passages { messages })
+                .map_err(|_| "Could not read this thread.".to_string()),
             Query::RunHistory => self.ask(id, Cmd::RunHistory).await,
+            Query::ForkPoint => self.ask(id, Cmd::ForkPoint).await,
             Query::Authorization { id: item } => {
                 self.ask(id, |reply| Cmd::Authorization {
                     id: item.clone(),
@@ -685,6 +734,20 @@ impl Node {
                 }
             }
         };
+        if reading
+            && !self
+                .config
+                .borrow()
+                .readable_session(id)
+                .is_ok_and(|current| {
+                    current.run_id == spec.run_id
+                        && current.archive_revision == spec.archive_revision
+                })
+        {
+            return Reply::Failed {
+                text: "Thread changed. Reopen it and try again.".into(),
+            };
+        }
         result.unwrap_or_else(|text| Reply::Failed { text })
     }
 
@@ -857,24 +920,35 @@ impl Node {
                 }
             }
             MachineQuery::Previews { threads } => {
-                if threads.len() > 8 {
+                if threads.len() > 64 {
                     Err("too many previews".into())
                 } else {
+                    let permitted = |config: &Config, thread: &weft_proto::ThreadRevision| {
+                        config
+                            .available_session(&thread.id, true)
+                            .is_ok_and(|current| {
+                                current.run_id == thread.run_id
+                                    && current.archive_revision == thread.archive_seen
+                            })
+                    };
                     let config = self.config();
-                    let ids = threads
+                    let mut allowed: Vec<_> = threads
                         .into_iter()
-                        .filter_map(|thread| {
-                            let current = config.available_session(&thread.id, true).ok()?;
-                            (current.run_id == thread.run_id
-                                && current.archive_revision == thread.archive_seen)
-                                .then_some(thread.id)
-                        })
+                        .filter(|t| permitted(&config, t))
                         .collect();
+                    let ids = allowed.iter().map(|t| t.id.clone()).collect();
                     self.shared
                         .store
                         .previews(ids)
                         .await
-                        .map(|items| Reply::Previews { items })
+                        .map(|mut items| {
+                            let current = self.config();
+                            if !Arc::ptr_eq(&config, &current) {
+                                allowed.retain(|t| permitted(&current, t));
+                                items.retain(|id, _| allowed.iter().any(|t| &t.id == id));
+                            }
+                            Reply::Previews { items }
+                        })
                         .map_err(|_| "Could not read previews.".into())
                 }
             }

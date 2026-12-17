@@ -6,7 +6,7 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 
 import type { ReviewRange } from "../proto";
-import { escapeHtml } from "./format";
+import { escapeHtml } from "./html";
 
 /** The class a node of the Markdown tree is set with. */
 export const INLINE: Record<string, string> = {

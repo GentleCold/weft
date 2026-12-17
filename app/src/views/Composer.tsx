@@ -6,11 +6,13 @@ import { issue, runShortcut } from "../state/shortcuts";
 import { goalAction } from "../lib/commands";
 import { phone, touch } from "../lib/device";
 import { createEditor, type Editor } from "../lib/editor";
+import { pastPrompts } from "../lib/history";
 import { allowed } from "../lib/notify";
 import { EFFORTS, type Attachment, type Preset, type Cli, type Effort, type Extension, type Queued, type SendMode, type Session } from "../proto";
 import { attach, bindFiles, inlineMessage, type Message, fileClipboard, filesIn, orderedFiles, pendingOf, retry } from "../state/attachments";
 import { menuLayer } from "../state/back";
 import { targetOf, tuneSession } from "../state/hub";
+import { related } from "../state/related";
 import {
   askSide,
   content,
@@ -21,7 +23,7 @@ import {
   resend,
   sendNext,
   recallQueued,
-  readAll,
+  readTail,
   extensions,
   extensionVersion,
   setDraft,
@@ -155,6 +157,7 @@ export function Composer(props: {
   const cli = () => props.cli;
   const [history, showHistory] = createSignal<Message>();
   const text = () => history()?.text ?? content.views[sessionId]?.draft ?? "";
+  const stopping = () => !!content.views[sessionId]?.stopping;
   const savedFiles = () => history()?.attachments ?? content.views[sessionId]?.draftFiles ?? [];
   const waiting = () => filesIn(sessionId, text()).some((file) => !file.attachment);
   const blocked = () => props.session.needs_access || !!content.views[sessionId]?.conflict ||
@@ -246,9 +249,13 @@ export function Composer(props: {
   // messages, so even on reload there is no second unencrypted history.
   let recent: Message[] = [];
   let cursor = -1;
+  let before = 0;
+  const tail = createMemo(() => readTail(sessionId, pastPrompts));
+  const prompts = related(sessionId, "prompts", () => tail().length < 10);
   const leaveHistory = () => {
     recent = [];
     cursor = -1;
+    before = 0;
     showHistory(undefined);
   };
   // A conflict must show the actual local draft alongside the saved one.
@@ -260,12 +267,14 @@ export function Composer(props: {
     if (waiting() || blocked() || editing()) return false;
     if (cursor < 0) {
       if (delta < 0 || !empty || text() || savedFiles().length) return false;
-      readAll(sessionId, (items) => {
-        for (let at = items.length - 1; at >= 0 && recent.length < 10; at--) {
-          const { body, parent } = items[at];
-          if (!parent && body.kind === "user" && !body.route?.source && !body.route?.wake_at) recent.push(inlineMessage(body));
-        }
-      });
+      recent = tail().map(({ body }) => inlineMessage(body));
+      before = content.views[sessionId]?.start ?? 0;
+    }
+    if (cursor + delta >= recent.length && before && recent.length < 10) {
+      for (const { ord, body } of pastPrompts(prompts.items(), before, 10 - recent.length)) {
+        recent.push(inlineMessage(body));
+        before = ord;
+      }
     }
     if (cursor + delta < 0) leaveHistory();
     else if (recent[cursor + delta]) {
@@ -493,6 +502,7 @@ export function Composer(props: {
                     <span class="queue-warning">{t.chat.uncertain}</span>
                   </Show>
                   <Show when={sent().moved}><span class="queue-warning">{t.chat.moved}</span></Show>
+                  <Show when={sent().review}><span class="queue-warning">{t.chat.checkTurn}</span></Show>
                   <Show when={sent().missingUpload}><span class="queue-warning">{t.attach.resend}</span></Show>
                   <Show when={!props.session.needs_access && !sent().missingUpload}>
                     <IconButton icon="refresh" label={sent().during?.mode === "interrupt" ? t.chat.retryNormal : t.attach.retry}
@@ -552,7 +562,7 @@ export function Composer(props: {
               </Show>
               <Show when={!automatic() || guiding()}>
                 <button type="button" class="insert-next" title={t.chat.interruptAndSend}
-                  aria-label={t.chat.interruptAndSend} disabled={disabled()} onClick={() => send("interrupt")}>
+                  aria-label={t.chat.interruptAndSend} disabled={disabled() || stopping()} onClick={() => send("interrupt")}>
                   {tight() ? t.chat.insert : t.chat.interruptAndSend}
                 </button>
               </Show>
@@ -560,11 +570,13 @@ export function Composer(props: {
             <button
               type="button"
               class="send stop"
-              title={t.chat.stop}
-              aria-label={t.chat.stop}
+              title={stopping() ? t.chat.stopping : t.chat.stop}
+              aria-label={stopping() ? t.chat.stopping : t.chat.stop}
+              aria-busy={stopping() ? "true" : undefined}
+              aria-disabled={stopping() ? "true" : undefined}
               onClick={() => interrupt(sessionId)}
             >
-              <Icon name="stop" />
+              <Show when={stopping()} fallback={<Icon name="stop" />}><BusyDots /></Show>
             </button>
           </Show>
           <button
@@ -612,8 +624,11 @@ function QueueEntry(props: {
   const entry = () => props.queued;
   const id = () => props.session.id;
   const editing = () => props.editing === entry().id;
+  const stopping = () => content.views[id()]?.stopping;
+  const inserting = () => stopping()?.next === entry().id;
   const status = () => {
     if (editing()) return t.chat.recalling;
+    if (inserting()) return t.chat.waitingInsert;
     const delivery = entry().delivery;
     if (delivery) return t.thread.status[delivery];
     if (!props.busy) return t.chat.paused;
@@ -642,7 +657,7 @@ function QueueEntry(props: {
       <span class="queue-text">{messageCopy(entry())}</span>
     </div>
     <div class="queue-actions">
-      <Show when={entry().delivery !== "steering"} fallback={<BusyDots />}>
+      <Show when={entry().delivery !== "steering" && !inserting()} fallback={<BusyDots />}>
         <IconButton icon="edit" label={t.chat.editQueued} disabled={!!props.editing || !props.canEdit}
           onClick={() => void props.recall(entry())} />
         <Show when={!entry().delivery}>
@@ -653,7 +668,7 @@ function QueueEntry(props: {
               <IconButton icon="up" label={t.chat.sendNext} disabled={editing()} onClick={() => sendNext(id(), entry().id, false)} />
             </Show>
             <button type="button" class="insert-next" title={t.chat.interruptAndSend} aria-label={t.chat.interruptAndSend}
-              disabled={editing()} onClick={() => interrupt(id(), entry().id)}>{t.chat.insert}</button>
+              disabled={editing() || !!stopping()} onClick={() => interrupt(id(), entry().id)}>{t.chat.insert}</button>
           </Show>
         </Show>
         <IconButton icon="close" label={t.chat.unqueue} disabled={editing()} onClick={() => unqueue(id(), entry().id)} />

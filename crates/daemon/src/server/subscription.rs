@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use tokio::sync::watch;
-use weft_proto::{DaemonToClient, Lane};
+use weft_proto::{DaemonToClient, ForkPrefix, HistoryWindow, Lane};
 
 use super::window::{Window, PAGE};
 use crate::node::Node;
-use crate::session::{json_bytes, Attention, Opened};
+use crate::session::{Attention, DraftAuthor, Opened};
 
 // A draft never needs the transcript. Subscribe atomically with the
 // receipts snapshot so an intervening prompt cannot be missed.
@@ -19,6 +19,7 @@ pub(super) async fn follow_edits(
     stream: u32,
     out: &Window,
     follow_draft: bool,
+    author: DraftAuthor,
 ) -> Result<(), String> {
     use weft_proto::DaemonToClient as Msg;
     if keys.len() > 512 || keys.iter().any(|key| key.len() > 128) {
@@ -45,18 +46,22 @@ pub(super) async fn follow_edits(
     }
     let mut drafts = edits.drafts;
     drafts.mark_changed();
-    follow(out, lane, drafts).await
+    follow(out, lane, drafts, |snapshot| {
+        snapshot.for_reader(id, &author)
+    })
+    .await
 }
 
 // For drafts and side questions only the latest state matters.
-async fn follow(
+async fn follow<T>(
     out: &Window,
     lane: Lane,
-    mut updates: watch::Receiver<Arc<DaemonToClient>>,
+    mut updates: watch::Receiver<Arc<T>>,
+    encode: impl Fn(Arc<T>) -> DaemonToClient,
 ) -> Result<(), String> {
     while updates.changed().await.is_ok() {
         let message = updates.borrow_and_update().clone();
-        out.transfer(lane.clone(), Arc::unwrap_or_clone(message))
+        out.transfer(lane.clone(), encode(message))
             .await
             .map_err(|_| "Could not synchronize session state.".to_string())?;
     }
@@ -134,8 +139,8 @@ pub(super) async fn subscribe(
         result = status(id, stream, out, state.clone()) => result,
         result = controls(id, stream, out, state, retained.files) => result,
         result = queue(id, stream, out, prompts, retained.queue) => result,
-        result = follow(out, Lane::Side { side: stream }, side) => result,
-        result = transcript(node, id, after, stream, out, opened, retained.fork) => result,
+        result = follow(out, Lane::Side { side: stream }, side,Arc::unwrap_or_clone) => result,
+        result = transcript(node, id, after, stream, out, opened, (retained.fork, retained.start)) => result,
     }
 }
 
@@ -217,8 +222,24 @@ async fn controls(
     Err("Session closed.".into())
 }
 
-/// Pages form complete version prefixes. Catch up from the last version
-/// actually handed to the writer if the subscriber falls behind.
+// Reuse only a range that existed at the fork point. Any detached
+// questions or other edits made by the fork have a higher version.
+fn overlap(mut parent: ForkPrefix, base: &ForkPrefix, first: u64) -> Option<ForkPrefix> {
+    parent.len = parent.len.min(base.len);
+    (parent.source == base.source
+        && parent.through > 0
+        && parent.through <= base.through
+        && first < parent.len)
+        .then_some(parent)
+}
+
+fn history_error(err: anyhow::Error) -> String {
+    tracing::error!(%err, "cannot read session history");
+    "Could not read session history.".to_string()
+}
+
+/// The snapshot and its live receiver are acquired together. After
+/// falling behind, resume at the version actually handed to the writer.
 async fn transcript(
     node: &Node,
     id: &str,
@@ -226,133 +247,137 @@ async fn transcript(
     stream: u32,
     out: &Window,
     mut opened: Opened,
-    fork: Option<weft_proto::ForkPrefix>,
+    (fork, mut first): (Option<ForkPrefix>, u64),
 ) -> Result<(), String> {
     let send = async |message: DaemonToClient| {
         out.transfer(Lane::Stream(stream), message)
             .await
             .map_err(|_| "This session item exceeds the transfer limit.".to_string())
     };
-    let mut previewed = false;
-    if let (0, Some(base), Some(mut prefix)) = (after, &opened.inherited, fork) {
-        // An older view of the parent is useful too. Every edit since
-        // then has a higher version, including detached questions.
-        if prefix.source == base.source
-            && prefix.through > 0
-            && prefix.through <= base.through
-            && prefix.len > 0
-            && base.len > 0
-        {
-            prefix.len = prefix.len.min(base.len);
+    let mut inherited = None;
+    if after == 0 {
+        inherited = fork
+            .zip(opened.inherited.as_ref())
+            .and_then(|(parent, base)| overlap(parent, base, first));
+        if let Some(prefix) = &inherited {
             after = prefix.through;
             opened.history = opened.history.and_then(|cursor| cursor.skip_to(after));
-            let header = send(DaemonToClient::Inherited {
-                stream,
-                session_id: id.into(),
-                prefix,
-            });
-            if let Some(reader) = &opened.history {
-                // A subscriber can exhaust even the small-message window.
-                // Do not keep the WAL snapshot pinned while it is stalled.
-                tokio::pin!(header);
-                if let Ok(sent) = tokio::time::timeout_at(reader.expires, &mut header).await {
-                    sent?;
-                } else {
-                    drop(opened.history.take());
-                    header.await?;
-                    opened = node.open(id, after).await?;
+        } else {
+            first = 0;
+        }
+        if after == 0 {
+            if let Some(reader) = opened.history.take() {
+                let (reader, items) = reader
+                    .preview(opened.len, PAGE)
+                    .await
+                    .map_err(history_error)?;
+                opened.history = Some(reader);
+                if !items.is_empty() {
+                    let preview = send(DaemonToClient::Preview {
+                        stream,
+                        session_id: id.into(),
+                        items,
+                    });
+                    tokio::pin!(preview);
+                    let expires = opened.history.as_ref().unwrap().expires;
+                    if let Ok(sent) = tokio::time::timeout_at(expires, &mut preview).await {
+                        sent?;
+                    } else {
+                        // Never pin the WAL indefinitely behind an unresponsive receiver.
+                        drop(opened.history.take());
+                        preview.await?;
+                        opened = node.open(id, 0).await?;
+                    }
                 }
-            } else {
-                header.await?;
             }
         }
     }
     loop {
-        let snapshot = async {
-            let failure = |err: anyhow::Error| {
-                tracing::error!(%err, "cannot read session history");
-                "Could not read session history.".to_string()
-            };
-            let mut cursor = opened.history;
-            let mut page = Vec::new();
-            if !previewed && after == 0 {
-                previewed = true;
-                if let Some(reader) = cursor.take() {
-                    let (reader, items) =
-                        reader.preview(opened.len, PAGE).await.map_err(failure)?;
-                    if !items.is_empty() {
-                        let preview = send(DaemonToClient::Preview {
-                            stream,
-                            session_id: id.into(),
-                            items,
-                        });
-                        tokio::pin!(preview);
-                        if let Ok(sent) =
-                            tokio::time::timeout_at(reader.expires, &mut preview).await
-                        {
-                            sent?;
-                        } else {
-                            drop(reader);
-                            preview.await?;
-                            return Ok::<_, String>(());
-                        }
-                    }
-                    cursor = Some(reader);
-                }
-            }
-            while let Some(reader) = cursor {
-                let expires = reader.expires;
-                let (remaining, items) = reader.page(PAGE).await.map_err(failure)?;
-                after = items.last().unwrap().seq;
-                if remaining.is_none() && (items.len() > 1 || json_bytes(&items) <= PAGE) {
-                    page = items;
-                    break;
-                }
-                let message = DaemonToClient::History {
-                    session_id: id.into(),
-                    stream,
-                    items,
-                };
-                let sent = send(message);
-                tokio::pin!(sent);
-                // Release a pinned WAL even when the receiver stops
-                // acknowledging blocks. Resume at a complete page.
-                // The final page no longer owns a database reader. Even on
-                // a slow link finish this snapshot, then consume live deltas.
-                if remaining.is_none() {
-                    sent.await?;
-                    break;
-                }
-                match tokio::time::timeout_at(expires, &mut sent).await {
-                    Ok(result) => result?,
-                    Err(_) => {
-                        drop(remaining);
-                        sent.await?;
-                        return Ok::<_, String>(());
-                    }
-                }
-                cursor = remaining;
-            }
-            send(DaemonToClient::Opened {
-                stream,
-                session_id: id.into(),
-                items: page,
-                len: opened.len,
-            })
-            .await?;
-            let mut live = opened.live;
-            while let Ok(message) = live.recv().await {
-                let version = match &*message {
-                    DaemonToClient::Upsert { items, .. } => items.last().unwrap().seq,
-                    DaemonToClient::Append { seq, .. } => *seq,
-                    _ => after,
-                };
-                send(Arc::unwrap_or_clone(message)).await?;
-                after = after.max(version);
-            }
-            Ok(())
+        // A cut can remove every retained row without advancing a version.
+        if first > 0 && first >= opened.len {
+            opened = node.open(id, 0).await?;
+            first = 0;
+            inherited = None;
+        }
+        let (mut window, items) = match opened.history {
+            Some(reader) => reader
+                .recent(first, opened.len)
+                .await
+                .map_err(history_error)?,
+            None => (
+                HistoryWindow {
+                    start: first,
+                    through: after,
+                    unchanged: opened.len,
+                },
+                Vec::new(),
+            ),
         };
-        snapshot.await?;
+        if first != window.start || items.len() as u64 == opened.len - window.start {
+            inherited = None;
+        }
+        first = window.start;
+        after = after.max(window.through);
+        window.through = after;
+        send(DaemonToClient::Opened {
+            stream,
+            session_id: id.into(),
+            items,
+            window,
+            inherited: inherited.take(),
+            len: opened.len,
+        })
+        .await?;
+        let mut live = opened.live;
+        while let Ok(message) = live.recv().await {
+            let version = match &*message {
+                DaemonToClient::Upsert { items, .. } => items.last().unwrap().seq,
+                DaemonToClient::Append { seq, .. } => *seq,
+                _ => after,
+            };
+            send(Arc::unwrap_or_clone(message)).await?;
+            after = after.max(version);
+        }
         opened = node.open(id, after).await?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fork_requires_a_common_retained_range_and_a_safe_version() {
+        let base = ForkPrefix {
+            source: "a".into(),
+            len: 980,
+            through: 1400,
+        };
+        let parent = ForkPrefix {
+            source: "a".into(),
+            len: 1100,
+            through: 1399,
+        };
+        let shared = overlap(parent.clone(), &base, 960).unwrap();
+        assert_eq!((shared.len, shared.through), (980, 1399));
+        assert!(overlap(parent.clone(), &base, 980).is_none());
+        assert!(overlap(
+            ForkPrefix {
+                through: 1401,
+                ..parent.clone()
+            },
+            &base,
+            960
+        )
+        .is_none());
+        assert!(overlap(
+            ForkPrefix {
+                source: "b".into(),
+                ..parent
+            },
+            &base,
+            960
+        )
+        .is_none());
     }
 }

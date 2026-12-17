@@ -34,7 +34,9 @@ pub(super) fn schema(db: &Connection) -> anyhow::Result<()> {
                  SELECT json_group_array(json_set(value,'$.revision',
                      coalesce(nullif(value->>'$.revision',''),lower(hex(randomblob(16))))) ORDER BY key)
                  FROM json_each(sessions.queue)
-             ) WHERE queue!='[]';",
+             ) WHERE queue!='[]' AND CASE WHEN json_valid(queue)
+                 THEN json_type(queue)='array'
+                 AND NOT EXISTS (SELECT 1 FROM json_each(sessions.queue) WHERE type!='object') END;",
         )?;
     }
     tx.commit()?;

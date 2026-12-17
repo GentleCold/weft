@@ -268,6 +268,11 @@ pub enum ItemBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Item {
     pub id: String,
+    /// Serialized body bytes when this row carries only an excerpt.
+    /// The complete text remains in the owning thread at this version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_bytes: Option<u32>,
     /// Position in the session. Never changes.
     #[ts(type = "number")]
     pub ord: u64,

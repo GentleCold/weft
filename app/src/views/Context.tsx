@@ -53,7 +53,7 @@ function latest(thread: Session) {
   const view = content.views[thread.id];
   const at = view?.turns.at(view.state === "running" || view.state === "needs_input" ? -2 : -1);
   if (view?.runId !== thread.run_id || at === undefined || at < (view.historyEnd ?? 0)) return;
-  const body = view.items[at]?.body;
+  const body = view.items[at - view.start]?.body;
   const readings = body?.kind === "user" && body.stats?.contexts;
   if (readings) return readings[Object.keys(readings).at(-1) ?? ""];
 }

@@ -8,10 +8,12 @@
 import { createEffect, createMemo, createSignal, flush, untrack } from "solid-js";
 
 import { calm } from "../lib/device";
-import { needsReply, startsTurn, type Run } from "../lib/steps";
+import { needsReply, startsTurn } from "../lib/steps";
 import { lowerBound } from "../lib/list";
 import { reading, type Anchor } from "../state/reading";
-import { content, itemPosition, pageBefore, pageBoundary, pageOf, type ViewItem } from "../state/sessions";
+import type { HistoryCursor } from "../proto";
+import { content, itemPosition, synchronized, type ViewItem } from "../state/sessions";
+import { createTranscript } from "../state/transcript";
 
 /** Mount only the last few turns. Fill a short screen on the next frame. */
 const LAST_ITEMS = 10;
@@ -28,69 +30,35 @@ const AT_BOTTOM = 80;
 
 type Reveal = (ord: number, parents: ViewItem[]) => void;
 
-export interface Page {
-  /** The user's own messages in the session, where its turns begin. */
-  turns: () => number[];
-  item: (ord: number) => ViewItem;
-  /** Long turns keep earlier edits for the summary. */
-  shown: () => ViewItem[];
-  earlier: () => ViewItem[];
-  partial: () => boolean;
-  parts: () => ReadonlyMap<number, Run>;
-  /** Whether the page goes on to the end of the session. */
-  attached: () => boolean;
-  lastReply: () => string | undefined;
-  /** Whether the reader is somewhere else than at the end of the session. */
-  away: () => boolean;
-  /** Takes the element that scrolls, whose first child holds the items, and
-   *  starts at the end of the session. Returns what ends the watch. */
-  watch: (list: HTMLElement) => () => void;
-  /** For the element's scroll event. */
-  onScroll: () => void;
-  /** Hold the first visible message while delayed file status changes earlier steps. */
-  preserve: () => void;
-  /** The reader is at something on the page: it stops following the end
-   *  until they are back there. */
-  hold: () => void;
-  /** Goes to the end of the session and follows it. */
-  toEnd: () => void;
-  /** Brings an item into sight: where it is not on the page, the page
-   *  becomes the turns around it. `place` moves the list to it, and is told
-   *  whether the item was on the page before. */
-  bring: (itemId: string, place: (found: HTMLElement, was: boolean) => void, reveal?: Reveal) => boolean;
-  /** Goes to a message of the user: smoothly where it was on the page. */
-  toTurn: (turn: ViewItem) => void;
-}
-
-export function createPage(sessionId: string, filtering: () => boolean): Page {
-  const items = () => content.views[sessionId]?.items ?? [];
-  const count = () => items().length;
-  const starts = () => content.views[sessionId]?.turns ?? [];
+export function createPage(sessionId: string, reveal: Reveal) {
+  const saved = reading(sessionId);
+  const source = createTranscript(sessionId, () => pinned ? undefined : saved.anchor?.id);
+  const { item, items, turns: starts, start: firstLoaded, position } = source;
+  const count = () => firstLoaded() + items().length;
   const promptAt = (at: number) => {
     const all = starts();
-    return all[lowerBound(all, at + 1) - 1] ?? 0;
+    return all[lowerBound(all, at + 1) - 1] ?? firstLoaded();
   };
-  const turnAt = (at: number) => pageBoundary(sessionId, promptAt(at), at);
+  const turnAt = (at: number) => source.boundary(promptAt(at), at);
   const turnFrom = (at: number) => {
     const next = starts()[lowerBound(starts(), at)] ?? count();
-    return next <= at ? next : pageBoundary(sessionId, promptAt(at), at, next);
+    return next <= at ? next : source.boundary(promptAt(at), at, next);
   };
 
   // Bound live output in both directions. At the end, a burst can replace
   // the whole window. While the reader is away it must stay below the
   // current page, including when no explicit stop has been set yet.
-  const saved = reading(sessionId);
   let resume = saved.anchor;
   let pinned = !resume;
   const [away, setAway] = createSignal(!pinned);
-  const tail = () => Math.max(starts()[starts().length - 3] ?? 0, pageBefore(sessionId, count(), LAST_ITEMS));
+  const tail = () => Math.max(starts()[starts().length - 3] ?? 0, source.before(count(), LAST_ITEMS));
   // On a warm return, mount the saved turn with the preceding page that
   // fill would add. A file anchor names its prompt and needs the end of the turn.
   const initial = untrack(() => {
     if (!resume || resume.file !== undefined || !content.views[sessionId]?.loaded) return;
-    const ord = itemPosition(sessionId, resume.id);
+    const ord = position(resume.id);
     if (ord === undefined || ord >= turnAt(tail())) return;
-    const at = -resume.offset >= REACH ? ord : pageBefore(sessionId, turnAt(ord), MORE_ITEMS);
+    const at = -resume.offset >= REACH ? ord : source.before(turnAt(ord), MORE_ITEMS);
     return { start: { at, end: count() }, stop: ord + LAST_ITEMS };
   });
   // Keep pages already expanded to fill the viewport. A long run of
@@ -100,26 +68,24 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
   const [stop, setStop] = createSignal(initial?.stop ?? null);
   const from = createMemo(() => {
     const held = start();
-    if (!held || held.at >= count() || !away() && count() > held.end + MOST_ITEMS) return turnAt(tail());
-    return turnAt(held.at);
+    if (!held || held.at >= count() || !away() && (held.at < firstLoaded() || count() > held.end + MOST_ITEMS)) {
+      return turnAt(tail());
+    }
+    // Paging forward can drop the oldest chunk while joining the live
+    // range. Start at the first surviving row, never at the newest turn.
+    return turnAt(Math.max(held.at, firstLoaded()));
   });
   const to = createMemo(() => {
     const held = stop();
     if (held !== null && held > from()) return turnFrom(held);
     const first = start();
-    if (away() && first && count() > first.end + MORE_ITEMS) return turnFrom(first.end + MORE_ITEMS);
+    if (away() && first && first.end + MORE_ITEMS > from() && count() > first.end + MORE_ITEMS) {
+      return turnFrom(first.end + MORE_ITEMS);
+    }
     return count();
   });
-  const attached = () => to() === count();
-  const partial = () => !attached() && promptAt(to()) !== to();
-  const page = createMemo(() => {
-    const first = promptAt(from());
-    const end = starts()[lowerBound(starts(), first + 1)];
-    const state = content.views[sessionId]?.state;
-    const settled = end !== undefined ? end <= to()
-      : attached() && state !== "running" && state !== "needs_input";
-    return pageOf(sessionId, from(), to(), settled ? first : from());
-  });
+  const attached = () => source.reachesLive() && to() === count();
+  const page = createMemo(() => source.page(from(), to()));
   const shown = () => page().items;
 
   let list!: HTMLElement;
@@ -130,7 +96,7 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
   const under = (node: Element) => node.getBoundingClientRect().top - list.getBoundingClientRect().top;
   const fromBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight;
   const nodeOf = (itemId: string) => list.querySelector<HTMLElement>(`[data-id="${CSS.escape(itemId)}"]`);
-  const nodeAt = (ord: number) => (ord < count() ? nodeOf(items()[ord].id) : null);
+  const nodeAt = (ord: number) => (ord >= firstLoaded() && ord < count() ? nodeOf(item(ord).id) : null);
 
   /** Has the page begin at `at`, with what is in sight held where it is. */
   const begin = (at: number) => {
@@ -144,15 +110,15 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
   /** Adds the turns beyond an end of the page the reader is near, and lets
    *  go of as many at the other end once those are far off. */
   const fill = () => {
-    if (travelling || filtering() || list.scrollTop < 0 || fromBottom() < -1) return;
+    if (travelling || list.scrollTop < 0 || fromBottom() < -1) return;
     // The page has come to the end of the session: it goes on with it.
     if (pinned && stop() !== null && attached()) setStop(null);
-    if (from() > 0 && list.scrollTop < REACH) {
-      begin(turnAt(pageBefore(sessionId, from(), MORE_ITEMS)));
+    if (from() > firstLoaded() && list.scrollTop < REACH) {
+      begin(turnAt(source.before(from(), MORE_ITEMS)));
       const end = turnFrom(from() + MOST_ITEMS);
       const node = end < to() ? nodeAt(end) : null;
       if (!pinned && node && under(node) > list.clientHeight + 2 * REACH) setStop(end);
-    } else if (!attached() && fromBottom() < REACH) {
+    } else if (to() < count() && fromBottom() < REACH) {
       setStop(to() + MORE_ITEMS);
       flush();
       const first = turnAt(to() - MOST_ITEMS);
@@ -189,6 +155,9 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
     return id ? nodeOf(id) : undefined;
   };
   const toEnd = () => {
+    cancel();
+    retryAnchor = undefined;
+    source.latest();
     resume = saved.anchor = undefined;
     pinned = true;
     setAway(false);
@@ -198,6 +167,19 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
     readFromStart = lastAnswer()?.dataset.id;
     list.scrollTop = list.scrollHeight;
   };
+  const firstVisible = (nodes: ArrayLike<Element>, edge: number) => {
+    let from = 0, to = nodes.length;
+    while (from < to) {
+      const mid = (from + to) >>> 1;
+      if (nodes[mid].getBoundingClientRect().bottom <= edge) from = mid + 1;
+      else to = mid;
+    }
+    return from;
+  };
+  // Off-screen passages have estimated heights. Restore the visible
+  // passage itself, even if the preceding ones haven't been wrapped yet.
+  const passages = (node: HTMLElement) => node.dataset.kind === "agent"
+    ? node.querySelector<HTMLElement>(":scope > .md") : null;
   const anchor = (): Anchor | undefined => {
     const edge = list.getBoundingClientRect().top;
     for (const node of list.querySelectorAll<HTMLElement>(".chat-column > :is([data-id], [data-run], [data-summary])")) {
@@ -205,22 +187,28 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
       if (box.bottom <= edge || !box.height) continue;
       if (node.dataset.summary) {
         const files = node.querySelectorAll<HTMLElement>("[data-change]");
-        let from = 0, to = files.length;
-        while (from < to) {
-          const mid = (from + to) >>> 1;
-          if (files[mid].getBoundingClientRect().bottom <= edge) from = mid + 1;
-          else to = mid;
-        }
-        const file = files[from];
+        const file = files[firstVisible(files, edge)];
         return { id: node.dataset.summary, file: file?.dataset.change ?? "", offset: under(file ?? node) };
       }
-      return { id: (node.dataset.run ?? node.dataset.id)!, offset: box.top - edge, run: !!node.dataset.run };
+      const id = (node.dataset.run ?? node.dataset.id)!;
+      const saved: Anchor = { id, offset: box.top - edge, run: !!node.dataset.run, page: source.pageAt(id) };
+      const pages = box.top < edge && passages(node)?.children;
+      if (pages && pages[0]?.classList.contains("passage")) {
+        const index = firstVisible(pages, edge);
+        if (pages[index]) saved.passage = { index, offset: under(pages[index]) };
+      }
+      return saved;
     }
   };
   let frame = 0;
+  let heldTop = -1;
   const capture = () => {
     if (!resume && !travelling && list.clientHeight) {
+      // Lazy layout can temporarily put a different passage under the
+      // same scroll offset. Keep the original target until the reader moves.
+      if (!pinned && saved.anchor?.passage && list.scrollTop === heldTop) return;
       saved.anchor = pinned ? undefined : pendingFile?.top === list.scrollTop ? pendingFile.anchor : anchor();
+      heldTop = list.scrollTop;
     }
   };
   const remember = () => {
@@ -239,6 +227,99 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
     const head = () => list.querySelector<HTMLElement>('[data-run="' + CSS.escape(id) + '"]');
     return run ? head() ?? nodeOf(id) : nodeOf(id) ?? head();
   };
+  const align = (node: HTMLElement, saved: Anchor) => {
+    const passage = saved.passage;
+    const part = passage && passages(node)?.children[passage.index];
+    if (passage && part instanceof HTMLElement && part.classList.contains("passage")) {
+      // A deep offset may exceed the estimated height. Measure this one
+      // passage before scrolling so it cannot land in the next one.
+      part.style.contentVisibility = "visible";
+      list.scrollTop += under(part) - passage.offset;
+    } else list.scrollTop += under(node) - saved.offset;
+  };
+  const earlier = () => firstLoaded() > 0 && from() === firstLoaded();
+  const later = () => !source.reachesLive() && to() === count();
+  type Direction = "up" | "down" | "seek";
+  const [pending, setPending] = createSignal<Direction>();
+  const [failed, setFailed] = createSignal<Direction>();
+  let request: AbortController | undefined;
+  const cancel = () => {
+    request?.abort();
+    request = undefined;
+    setPending(undefined);
+    setFailed(undefined);
+  };
+  const fetchPage = async (cursor: HistoryCursor, side: Direction) => {
+    cancel();
+    const current = request = new AbortController();
+    setPending(side);
+    try {
+      const apply = await source.load(cursor, current.signal, side === "seek");
+      if (request !== current || !list?.isConnected) return;
+      if (!apply && side !== "seek") setFailed(side);
+      return apply;
+    } catch {
+      if (request === current) setFailed(side);
+    } finally {
+      if (request === current) {
+        request = undefined;
+        setPending(undefined);
+      }
+    }
+  };
+  // Measure at arrival. The reader may have scrolled a long way while
+  // the data was in flight. Never jump back to the request's old anchor.
+  const more = async (side: "up" | "down", clicked = false) => {
+    const up = side === "up";
+    if (request || !(up ? earlier() : later())) return;
+    const edge = up ? firstLoaded() : source.end();
+    const apply = await fetchPage(up ? { before: edge } : { from: edge }, side);
+    if (!apply || !list.isConnected || !(up ? earlier() : later()) || edge !== (up ? firstLoaded() : source.end())) return;
+    const held = anchor();
+    const at = from();
+    const last = to();
+    if (clicked) {
+      pinned = false;
+      setAway(true);
+    }
+    apply();
+    if (up) {
+      extend(edge - 1);
+      setStop(last);
+    } else {
+      extend(at);
+      setStop(edge + MORE_ITEMS);
+    }
+    flush();
+    const node = held && find(held.id, held.run, held.file);
+    if (held && node) align(node, held);
+    if (clicked) list.scrollTop += (up ? -1 : 1) * Math.round(list.clientHeight * .75);
+    remember();
+    scheduleFill();
+  };
+  const seek = async (id: string, cursor?: HistoryCursor, wanted = () => true) => {
+    cancel();
+    if (position(id) !== undefined) return true;
+    if (itemPosition(sessionId, id) !== undefined) {
+      source.latest();
+    } else {
+      if (!content.views[sessionId]?.start) return false;
+      let apply = await fetchPage(cursor ?? { around: id }, "seek");
+      // A rewind may have removed the old edge and kept the message.
+      if (apply === false && cursor && !("around" in cursor) && wanted()) {
+        apply = await fetchPage({ around: id }, "seek");
+      }
+      if (!wanted()) return;
+      if (!apply) return apply;
+      apply();
+    }
+    pinned = false;
+    setAway(true);
+    setStart(null);
+    setStop(null);
+    flush();
+    return position(id) !== undefined;
+  };
   const preserve = () => {
     if (!list || pinned || travelling || !list.isConnected) return;
     const current = list.scrollTop;
@@ -251,14 +332,18 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
       if (pendingFile === pending) pendingFile = undefined;
       if (pinned || travelling || !list.isConnected || list.scrollTop !== (pending?.top ?? current)) return;
       const after = find(before.id, before.run, before.file);
-      if (after) list.scrollTop += under(after) - before.offset;
+      if (after) align(after, before);
     });
   };
+  let previousTop = 0;
   const onScroll = () => {
-    if (!list.clientHeight || resume && content.views[sessionId]?.loaded) return;
+    if (!list.clientHeight || resume && (saved.anchor || content.views[sessionId]?.loaded)) return;
     // Transforms during the entrance animation can round overflow up by
     // one pixel without triggering another ResizeObserver callback.
-    if (Math.abs(list.scrollHeight - seen) <= 1 && list.clientHeight === viewportHeight) {
+    const moved = Math.abs(list.scrollHeight - seen) <= 1 && list.clientHeight === viewportHeight;
+    const direction = list.scrollTop - previousTop;
+    previousTop = list.scrollTop;
+    if (moved) {
       pinned = attached() && fromBottom() < AT_BOTTOM;
     }
     setAway(!pinned);
@@ -273,17 +358,22 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
     // Away from the end the page begins where it does, whatever is added.
     else if (start() === null) extend(from());
     fill();
+    if (!pinned && moved && !travelling && !failed() && synchronized(sessionId)) {
+      if (direction < 0 && list.scrollTop < REACH) void more("up");
+      if (direction > 0 && fromBottom() < REACH) void more("down");
+    }
   };
   const bring = (itemId: string, place: (found: HTMLElement, was: boolean) => void, reveal?: Reveal, saved?: Anchor) => {
-    const ord = itemPosition(sessionId, itemId) ?? -1;
+    const ord = position(itemId) ?? -1;
+    if (!saved && ord >= 0) cancel();
     const parents: ViewItem[] = [];
     let root = ord;
-    if (ord >= 0 && reveal && !needsReply(items()[ord])) {
+    if (ord >= 0 && reveal && !needsReply(item(ord))) {
       // Nested work can arrive long after the turn containing its card.
-      while (items()[root]?.parent) {
-        const parent = itemPosition(sessionId, items()[root].parent!);
-        if (parent === undefined || parent >= root) return false;
-        parents.push(items()[parent]);
+      while (item(root)?.parent) {
+        const parent = position(item(root).parent!);
+        if (parent === undefined || parent >= root) break;
+        parents.push(item(parent));
         root = parent;
       }
     }
@@ -309,6 +399,7 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
     resume = undefined;
     pinned = false;
     place(found, was);
+    previousTop = list.scrollTop;
     onScroll();
     return true;
   };
@@ -332,12 +423,39 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
   // change the column height, for example a collapsed run of tools.
   const [waiting, setWaiting] = createSignal("");
   let resize: (() => void) | undefined;
+  let locating: string | undefined;
+  let retryAnchor: Anchor | undefined;
+  const retry = () => {
+    if (!retryAnchor) return;
+    cancel();
+    resume = retryAnchor;
+    retryAnchor = undefined;
+    requestAnimationFrame(() => resize?.());
+  };
+  // A natural scroll back to the bottom leaves joined history mounted.
+  // If compaction opens a gap underneath it, keep following live output.
+  createEffect(() => content.views[sessionId]?.start, () => {
+    if (pinned && !source.reachesLive()) source.latest();
+  });
+  // Remember the anchor even across the unloaded interval of a cold
+  // resync. A surviving message keeps its ID when the window moves.
+  createEffect(() => {
+    const view = content.views[sessionId];
+    return view?.loaded ? view.epoch + ":" + view.earlier : undefined;
+  }, (current) => {
+    if (pinned || travelling || !saved.anchor) return;
+    if (!resume && (!current || itemPosition(sessionId, saved.anchor.id) === undefined &&
+        (position(saved.anchor.id) === undefined || !saved.anchor.page))) resume = saved.anchor;
+    if (!current || !resume) return;
+    const frame = requestAnimationFrame(() => resize?.());
+    return () => cancelAnimationFrame(frame);
+  });
   createEffect(() => {
     const id = waiting();
     if (!id) return;
     const current = content.views[sessionId];
     void current?.rev;
-    return !current?.syncing || itemPosition(sessionId, id) !== undefined;
+    return !current?.syncing || position(id) !== undefined;
   }, (ready) => {
     if (!ready) return;
     const next = requestAnimationFrame(() => { if (resume) resize?.(); });
@@ -356,7 +474,6 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
   // A Git-filtered page may add no height at all. Keep looking across
   // empty pages even when neither scroll nor ResizeObserver fires.
   createEffect(() => [from(), to()], scheduleFill);
-  createEffect(filtering, (busy) => { if (!busy) scheduleFill(); });
   const watch = (element: HTMLElement) => {
     list = element;
     // Whatever moves the bottom keeps it in view: new output, an answer
@@ -372,20 +489,52 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
       }
       if (resume && content.views[sessionId]?.loaded) {
         const saved = resume;
-        const { id, offset, file } = saved;
-        if (itemPosition(sessionId, id) === undefined && content.views[sessionId]?.syncing) {
-          setWaiting(id);
-          return;
+        const { id, file } = saved;
+        if (position(id) === undefined) {
+          if (content.views[sessionId]?.syncing) {
+            setWaiting(id);
+            return;
+          }
+          if (content.views[sessionId]?.start && !failed()) {
+            if (locating !== id) {
+              locating = id;
+              void seek(id, saved.page, () => resume === saved).then((found) => {
+                locating = undefined;
+                if (resume !== saved || !resize) return;
+                if (!found) {
+                  if (failed() === "seek") retryAnchor = saved;
+                  resume = undefined;
+                  pinned = true;
+                  setAway(false);
+                }
+                resize();
+              });
+            }
+            return;
+          }
         }
         resume = undefined;
         setWaiting("");
         pinned = true;
         bring(id, (found) => {
-          list.scrollTop += under(found) - offset;
+          const body = saved.passage && passages(found);
+          if (body?.getAttribute("aria-busy") === "true" &&
+              !body.children[saved.passage!.index]?.matches(".passage:not(.reserved)")) {
+            resume = saved;
+            return;
+          }
+          align(found, saved);
+          heldTop = list.scrollTop;
           if (file !== undefined && !found.closest("[data-summary]")) {
             pendingFile = { anchor: saved, top: list.scrollTop };
           }
-        }, undefined, saved);
+        }, saved.run || saved.file !== undefined ? undefined : reveal, saved);
+      } else if (!pinned && !travelling && heldTop === list.scrollTop && saved.anchor?.passage) {
+        const node = nodeOf(saved.anchor.id);
+        if (node) {
+          align(node, saved.anchor);
+          heldTop = list.scrollTop;
+        }
       }
       if (pinned) {
         const answer = lastAnswer();
@@ -409,18 +558,23 @@ export function createPage(sessionId: string, filtering: () => boolean): Page {
       remember();
     };
     const watcher = new ResizeObserver(resize);
+    // The last group can replace a placeholder without resizing the column.
+    const settled = () => { if (resume?.passage) resize?.(); };
+    list.addEventListener("prose-ready", settled);
     watcher.observe(list);
     watcher.observe(list.firstElementChild!);
     return () => {
       if (frame) capture();
       resize = undefined;
+      cancel();
       watcher.disconnect();
+      list.removeEventListener("prose-ready", settled);
       cancelAnimationFrame(frame);
       cancelAnimationFrame(fillFrame);
     };
   };
 
-  return { turns: starts, item: (ord) => items()[ord], shown, parts: () => page().parts, partial,
-    earlier: () => page().earlier, attached, lastReply, away, watch, onScroll, preserve, hold: () => (pinned = false),
-    toEnd, bring, toTurn };
+  return { turns: starts, item, shown, parts: () => page().parts, attached, lastReply, away, watch, onScroll, preserve,
+    hold: () => (pinned = false), toEnd, bring, toTurn, position, facts: source.facts, answer: source.answer,
+    children: source.children, earlier, later, more, pending, failed, seek, retry };
 }

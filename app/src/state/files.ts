@@ -26,6 +26,7 @@ export type FileState =
 interface Entry {
   state: FileState;
   readers: number;
+  visible: number;
   sessions: Map<string, string>;
   digest?: string;
   stale?: boolean;
@@ -42,7 +43,7 @@ function entry(key: string, id: string, path: string): Entry {
   let value = files.get(key);
   if (!value) {
     const [track, change] = createSignal(0);
-    value = { state: { status: "loading" }, sessions: new Map([[id, path]]), readers: 0, track,
+    value = { state: { status: "loading" }, sessions: new Map([[id, path]]), readers: 0, visible: 0, track,
       changed: () => change((n) => n + 1) };
   } else {
     files.delete(key);
@@ -94,24 +95,27 @@ export function fileOf(sessionId: string, path: string, active = true): FileStat
   if (state.status === "ready" && !reachable(sessionId)) file.stale = true;
   if (getObserver() && (active || state.status === "ready")) {
     file.readers++;
+    if (active) file.visible++;
     onCleanup(() => {
-      if (--file.readers) return;
+      file.readers--;
+      if (active) file.visible--;
+      if (file.visible) return;
       // Let a rerender or a thumbnail opening in the viewer take over.
       queueMicrotask(() => {
-        if (file.readers || files.get(key) !== file) return;
+        if (file.visible || files.get(key) !== file) return;
         if (file.request) {
           file.request.controller.abort();
           file.request = undefined;
           if (file.state.status === "ready") file.stale = true;
         }
-        trimTimer ??= window.setTimeout(trim, 1000);
+        if (!file.readers) trimTimer ??= window.setTimeout(trim, 1000);
       });
     });
   }
   if (active && !file.request && (state.status === "loading" ||
       (file.stale || (state.status === "failed" && state.offline)) && reachable(sessionId))) {
     queueMicrotask(() => {
-      if (file.readers && !file.request && file.state === state && files.get(key) === file &&
+      if (file.visible && !file.request && file.state === state && files.get(key) === file &&
           file.sessions.has(sessionId) && fileKey(sessionId, path) === key) void load(sessionId, path, file);
     });
   }
