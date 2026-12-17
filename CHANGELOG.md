@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.11 - 2026-12-17
+
+### Features
+
+- **app**: Simplify mobile conversations and speed up file uploads (#16)
+
 ## 0.1.10 - 2026-12-17
 
 ### Features
