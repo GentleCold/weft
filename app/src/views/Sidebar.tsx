@@ -19,16 +19,18 @@ import {
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
 import { projectName } from "../lib/names";
+import { Select } from "./pick";
 import { WindowRows } from "./WindowRows";
 import { Avatar, ProjectMark } from "./avatar";
 import { JoinCommand } from "./JoinCommand";
 import {
   Button,
   DragLine,
+  Disclosure,
   Icon,
   type IconName,
   IconButton,
-  Menu,
+
   type MenuItem,
   MenuList,
   StateMark,
@@ -170,7 +172,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
         <Icon name="search" />
         <span>{t.search.open}</span>
         <Show when={!touch}>
-          <kbd>{mac ? "⌘K" : "Ctrl K"}</kbd>
+          <kbd>{mac ? "⌘F" : "Ctrl F"}</kbd>
         </Show>
       </button>
       <div class="side-list">
@@ -222,6 +224,7 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
     return hasUnread(sessions());
   };
   const open = () => !isFolded(id());
+  const [directory, choose] = createSignal("");
   const [shells, setShells] = createSignal(false);
   const running = () => content.terminals[id()];
   const toggleShells = () => {
@@ -250,13 +253,9 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
           </span>
         </button>
       </header>
-      <Show when={open()}>
+      <Disclosure open={open()}>
         <Show when={props.machine.endpoint}>
         <div class="space-tools">
-          <button type="button" title={t.side.agents} aria-label={t.side.agents}
-            onClick={() => setDialog({ kind: "settings", machineId: id() })}>
-            <Icon name="shuttle" />{t.side.presets}
-          </button>
           <button type="button" title={t.term.list(props.machine.name)}
             aria-expanded={shells() ? "true" : "false"} onClick={toggleShells}>
             <Icon name="terminal" />{t.term.name}
@@ -266,17 +265,14 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
             <Icon name="addProject" />{t.side.newProject}
           </button>
         </div>
-        <Show when={shells()}>
+        <Disclosure open={shells()}>
           <div class="shell-list">
             <div class="shell-actions">
-              <button type="button" disabled={!props.machine.online} onClick={() => newTerminal(id())}>
-                <Icon name="plus" />{t.term.home}
-              </button>
-              <Show when={projects().length && props.machine.online}>
-                <Menu label={t.term.another} items={projects().map((project) => ({
-                  label: t.term.project(projectName(project)), onSelect: () => newTerminal(id(), project.cwd),
-                }))} />
-              </Show>
+              <Select small label={t.term.name} value={directory()}
+                options={[{ value: "", label: "~" }, ...projects().map((p) => (
+                  { value: p.id, label: projectName(p), note: p.cwd }))]} onChange={choose} />
+              <IconButton icon="plus" label={t.term.another} disabled={!props.machine.online}
+                onClick={() => newTerminal(id(), projects().find((p) => p.id === directory())?.cwd)} />
             </div>
             <Show when={content.daemons[id()] === "online" && running()}
               fallback={<Show when={content.rejections[id()]}
@@ -284,7 +280,7 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
                 {(reason) => <p class="problem">{reason()} <button type="button"
                   onClick={() => retryMachine(targetOfMachine(id()))}>{t.link.reconnect}</button></p>}
               </Show>}>
-              <For each={running()} keyed={(entry) => entry.id} fallback={<p class="muted">{t.term.empty}</p>}>
+              <For each={running()} keyed={(entry) => entry.id}>
                 {(terminal, at) => (
                   <button type="button" class="shell-row" onClick={() => resumeTerminal(id(), terminal())} title={terminal().cwd}>
                     <span class="state-mark" data-term="running" />{t.term.numbered(at() + 1)}
@@ -294,7 +290,7 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
               </For>
             </Show>
           </div>
-        </Show>
+        </Disclosure>
         </Show>
         <Show when={pinned().length > 0}>
           <section class="space-pinned" aria-label={t.side.pinned}>
@@ -305,7 +301,7 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
         <For each={projects()} keyed={(entry) => entry.id}>
           {(project) => <ProjectGroup registered={!!props.machine.endpoint} project={project()} siblings={projects()} sessions={props.groups.get(project().id) ?? []} />}
         </For>
-      </Show>
+      </Disclosure>
     </section>
   );
 }
@@ -442,7 +438,7 @@ function ProjectGroup(props: { registered: boolean; project: Project; siblings: 
           <IconButton icon="plus" label={t.side.newSession} onClick={start} />
         </Show>
       </header>
-      <Show when={open()}>
+      <Disclosure open={open()}>
         <SessionRows sessions={active().order} depths={active().depths} />
         <Show when={archived().length > 0}>
           <button
@@ -454,11 +450,11 @@ function ProjectGroup(props: { registered: boolean; project: Project; siblings: 
             <Icon name="chevron" />
             {t.side.archived(archived().length)}
           </button>
-          <Show when={shelf()}>
+          <Disclosure open={shelf()}>
             <SessionRows sessions={archived()} />
-          </Show>
+          </Disclosure>
         </Show>
-      </Show>
+      </Disclosure>
     </section>
   );
 }
@@ -501,7 +497,7 @@ function forkTitle(sourceId: string): string {
 
 function ThreadMark(props: { session: Session }) {
   return <span class="thread-mark">
-    <Avatar index={props.session.avatar} size={24} />
+    <Avatar index={props.session.avatar} size={23} />
     <SessionMark session={props.session} />
   </span>;
 }

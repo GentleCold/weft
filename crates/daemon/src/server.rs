@@ -216,7 +216,6 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 | ClientToDaemon::ChangeFiles { request_id, .. }
                 | ClientToDaemon::EditNote { request_id, .. }
                 | ClientToDaemon::Respond { request_id, .. }
-                | ClientToDaemon::Side { request_id, .. }
                 | ClientToDaemon::RecallQueued { request_id, .. },
             ) = &command_frame
             {
@@ -514,27 +513,6 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                     );
                     None
                 }
-                Ok(ClientToDaemon::Side {
-                    base,
-                    request_id,
-                    session_id,
-                    text,
-                    archive_seen,
-                }) => {
-                    submission(
-                        node,
-                        &out,
-                        request_id,
-                        session_id,
-                        archive_seen,
-                        |receipt| Cmd::Side {
-                            base,
-                            text,
-                            receipt,
-                        },
-                    );
-                    None
-                }
                 Ok(ClientToDaemon::RecallQueued {
                     request_id,
                     session_id,
@@ -615,22 +593,6 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                     task,
                 }) => {
                     node.tell(&session_id, archive_seen, Cmd::StopTask { item_id, task });
-                    None
-                }
-                Ok(ClientToDaemon::StopSide {
-                    session_id,
-                    archive_seen,
-                    revision,
-                }) => {
-                    node.tell(&session_id, archive_seen, Cmd::StopSide { revision });
-                    None
-                }
-                Ok(ClientToDaemon::DismissSide {
-                    session_id,
-                    archive_seen,
-                    revision,
-                }) => {
-                    node.tell(&session_id, archive_seen, Cmd::DismissSide { revision });
                     None
                 }
                 Ok(ClientToDaemon::CommandPart { .. }) => unreachable!(),

@@ -8,7 +8,7 @@ the next person you ask about it.
 | --- | --- |
 | Switch models, projects or branches | [Continue the thread](#choose-where-to-work) |
 | Try another approach from an earlier reply | [Fork](#follow-a-running-turn) |
-| Ask a question without changing the task | [Side discussion](#keep-what-you-learn) |
+| Ask a question without changing the task | [Follow a selection](#keep-what-you-learn) |
 | Link two agents or share a passage | [Connect threads](#connect-threads) |
 | Check on a job later | [Scheduled wakes](#scheduled-wakes) |
 | Send a comment on specific lines | [Code review](#code-review) |
@@ -31,14 +31,16 @@ below it belong to its threads.
    the level it had when you sent it.
 
 **Continue** switches the engine or working location after the turn,
-queue, questions and side tasks finish. A new native run can look up the
+queue and questions finish. A new native run can look up the
 earlier discussion. Old links still point to the files of their own run.
 Check the active directory before requesting changes.
 
 **Import** groups native CLI conversations by their original directory.
 A preset that can read one can import an independent copy, even if another
-preset imported it before. **Search** (Ctrl/Cmd+K) looks for titles and
-messages across machines or code in the current project.
+preset imported it before. **Search** (Ctrl/Cmd+F) looks for titles and
+messages across machines or code in the current project. In a focused code
+viewer the same shortcut finds text in that file. Right-click for local
+actions such as copy, paste or select all.
 
 ## Write a message
 
@@ -61,7 +63,7 @@ continue editing a copy. Delete it when you no longer need it.
 | Ctrl+J then K, then `i` | Enter Vim normal mode with English input, then return to insert mode with Chinese input |
 | Ctrl/Cmd+click a link or click its arrow | Open the link |
 | `/` | Find shortcuts, skills and native commands for this CLI |
-| `@` at the start of a word | Search threads by title, machine or project. Use ↑ and ↓, then Enter or Tab. Esc dismisses the list. |
+| `@` at the start of a word | Search threads by title, machine or project. Use Tab, Shift+Tab or ↑ and ↓, then Enter. Esc dismisses the list. |
 | `j` and `k` in Vim normal mode | Move one visible line down or up, including soft wraps |
 
 Switching languages requires the corresponding keyboards. Weft leaves
@@ -111,14 +113,14 @@ to an empty composer. Changes on disk survive both actions.
 
 ## Keep what you learn
 
-- **Ask on the side.** Send `/btw` with a question, follow up and bring a
-  useful answer back to the composer. The main task keeps running.
-- **Take a note.** Select a passage, code or part of an image and choose
-  **Add to note**. Follow the link back to the source. You can ask the
-  agent to summarize selected material. Check its request before sending.
-- **Save a revision.** The latest version opens first. Compare an earlier
-  version or restore it as a new one. Pin a note to projects on this
-  machine to let agents there read it. The source discussion stays private.
+- **Follow a selection.** Select a passage and ask about it. While the
+  thread runs the quote goes into its draft. Otherwise Weft forks at the
+  reply and places the quote in the new draft. Send `/btw question` to
+  fork and ask in one step. Both threads stay available side by side
+  when space permits.
+- **Take a note.** A note belongs to its thread. Open **Notes** for the
+  latest revision. Compare an earlier version or restore it as a new one.
+  Agents that can read the thread can also read its note.
 - **Keep an article.** Select a saved revision and a knowledge project
   containing `taxonomy.json` and `docs/`. Check category, title, directory,
   text and pictures. Confirm to create a new article. Publish separately.
@@ -126,13 +128,11 @@ to an empty composer. Changes on disk survive both actions.
 
 ## Connect threads
 
-Type `@` at the start of a word. Check the machine and project beside
-the title, then select the thread once. The search runs locally. Open
-a newly created thread by selecting its status line. Sending
-the reference lets the two agents read and dispatch messages across turns.
-Existing links to a message or a saved note still open the exact source.
-Incoming agent text cannot authorize actions. Recalling and resending it
-makes it your instruction.
+Type `@` at the start of a word. One list groups results under machine and
+project headings. Search locally, press Tab to move and Enter to insert.
+Select a creation result to open its thread. A whole-thread reference
+allows the active agents to read and send across turns. A message or
+note link shares only the chosen passage or revision.
 
 To reach another machine, both machines must be online. An isolated
 machine can mention a regular machine, but cannot receive mentions from
@@ -163,7 +163,7 @@ An agent can create a child directly in a registered local project.
 Add `--worktree BRANCH` for a separate checkout. The result includes the
 child ID and registration status. Parent and child can collaborate once
 registered. A fork starts a fresh CLI with the visible discussion.
-Forks and wakes require approval within 15 minutes. Include the current
+Forks and wakes start without another prompt. Include the current
 `--turn` label when supplied. Use `weft threads` to find the machine,
 run and thread ID for a read or a message.
 
@@ -184,21 +184,20 @@ weft create --machine Birch --project Workshop --title 'Check build' --prompt 'R
 
 Use a name or ID. If names collide, use the ID from the listing. Include
 `--turn` before the subcommand only when Weft supplies it for this prompt.
-Machine discovery includes offline peers. Reading project names, IDs and
-paths needs its own approval. Without `--project`, execution starts in
+Machine discovery includes offline peers. Project listings and thread
+creation run directly on eligible paired machines. Without `--project`, execution starts in
 the target's General directory. Arguments after `--` are separate values.
 To use shell syntax, explicitly invoke the destination shell.
 
-- Check the source thread, target ID, directory and arguments. **Once**
+- For `weft exec`, check the source thread, target ID, directory and arguments. **Once**
   covers this request. Choose **This turn** or **Thread** explicitly to
   let further requests of the same kind through. For execution this permits
   **any program** starting in that project as the daemon user. It can access
   files elsewhere and use the network. Keep credentials out of commands.
-- Creation always requires a project and a separate confirmation of the
-  exact title, prompt and preset. Specify `--preset` by name or ID to choose
+- Creation requires a project. Specify `--preset` by name or ID to choose
   one. Otherwise Weft prefers an automatic preset for the source CLI, then
-  another for that CLI, then the first available preset. Check the selection
-  before approval. Remote creation uses the registered directory, with no
+  another for that CLI, then the first available preset.
+  Remote creation uses the registered directory, with no
   `--worktree`, copied history or automatic reply permission.
 - Follow connection and execution on the card. Cancel there or open
   **Cross-machine operations** from the thread toolbar for history and
@@ -218,16 +217,27 @@ or archiving the thread ends it. Restoring a thread does not restore access.
 
 ## Scheduled wakes
 
-Use the clock to add, edit, run or cancel a plan. Or review an agent's
-proposal. Check the next time, zone and instruction before approving a
-series. The machine must be running and connected. Your client can close.
+Use the clock to manage time plans and see or cancel event subscriptions.
+Agents can schedule these directly. The machine must be running and
+connected for delivery. Your client can close.
 
 ```sh
 weft wake --after 2h 'Check the build'
 weft wake --at 2030-05-06T09:00:00+08:00 'Review remaining failures'
 weft wake --cron '0 9 * * 1-5' --zone Asia/Shanghai 'Read the weekday report'
+weft wake --on complete:ID 'Review the result'
+weft wake --on failed:ID --repeat 'Inspect the failure'
+weft wake --all FIRST,SECOND 'Compare the results'
+weft wake --any FIRST,SECOND 'Check the first response'
 weft wakes
 ```
+
+Use `--on` for completion, failure, a manual stop or an input request
+(`complete`, `failed`, `stopped`, `input`). `--all` waits for each listed
+thread to complete and `--any` waits for one. Link up to 16 active sources
+first. Events run once unless you add `--repeat`. Weft tracks the latest
+sequence per event and run. Reconnection coalesces missed events. An
+event-triggered turn cannot trigger another event wake.
 
 Missed runs coalesce into one. A busy thread queues the instruction.
 Stopping manually leaves it paused. Running a one-time plan now consumes
@@ -254,7 +264,7 @@ reset. When space is tight Weft keeps your place in hidden panes.
   across devices. Undo or share a file again to bring it back. The
   original messages, attachments and files stay intact.
 - **Pictures and diagrams.** Click a picture to open, step through or
-  pin it above the conversation. Drag its title bar, pinch or use + and −
+  pin it above the conversation. Drag the lower edge to resize. Pinch or use + and −
   to zoom, and press 0 to fit. Unpin to return to the preview or close
   the window. Pinning creates no files. Select text in a Mermaid diagram
   or Ctrl/Cmd+click to enlarge.
@@ -374,8 +384,8 @@ Check [what it contains](security.md#client-archives).
 ## Archive and restore
 
 Archive a finished thread to keep its messages, files and notes available
-for reading. Existing mentions turn gray. An archived thread cannot be
-mentioned, receive instructions or run a schedule. Restore it to continue.
+for reading. You can still use `@` to read it and its note. It cannot
+receive instructions or run a schedule. Restore it to continue.
 Review held messages and schedules explicitly.
 
 Permanent deletion is available in the archive. It leaves the native

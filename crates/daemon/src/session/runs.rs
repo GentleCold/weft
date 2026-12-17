@@ -32,6 +32,9 @@ struct Switch {
 #[serde(default)]
 pub(crate) struct Timeline {
     pub parts: Vec<Part>,
+    /// Coalesced outcomes, committed with their rows even while offline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) events: Option<weft_proto::EventMarks>,
     /// Valid for local copies only. A transfer may rewrite paths or IDs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) inherited: Option<weft_proto::ForkPrefix>,
@@ -156,7 +159,6 @@ impl Session {
             || !self.questions.is_empty()
             || !self.submitting.is_empty()
             || !self.meta.queue.is_empty()
-            || self.side_job.is_some()
             || self.meta.timeline.parts.len() >= 4096
         {
             return Err("finish the turn, questions and queue before switching".into());

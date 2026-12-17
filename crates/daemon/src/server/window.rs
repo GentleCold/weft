@@ -109,7 +109,6 @@ impl Window {
         let wrapped = match lane {
             Lane::Stream(stream)
             | Lane::Draft { draft: stream }
-            | Lane::Side { side: stream }
             | Lane::Queue { queue: stream }
             | Lane::Controls { controls: stream }
             | Lane::Status { status: stream } => Msg::Update {

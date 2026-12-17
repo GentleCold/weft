@@ -23,10 +23,12 @@ export function ProjectMark(props: { id: string; size?: number }): JSX.Element {
 function Swatch(props: { pattern: Pattern; size: number; author?: boolean }): JSX.Element {
   return (
     <svg class={props.author ? "avatar user-mark" : "avatar"} aria-hidden="true"
-      viewBox="0 0 24 24" width={props.size} height={props.size}
+      viewBox="-2 -2 28 28" width={props.size} height={props.size}
       style={{ background: props.pattern.cloth, color: props.pattern.warp }} fill-rule="evenodd">
-      <path fill={props.pattern.warp} d={props.pattern.paths[0]} />
-      <path fill={props.pattern.weft} d={props.pattern.paths[1]} />
+      <g stroke-linejoin="round" stroke-width="1">
+      <path stroke={props.pattern.warp} fill={props.pattern.warp} d={props.pattern.paths[0]} />
+      <path stroke={props.pattern.weft} fill={props.pattern.weft} d={props.pattern.paths[1]} />
+      </g>
     </svg>
   );
 }

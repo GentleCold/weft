@@ -264,14 +264,8 @@ impl Session {
         self.contexts.clear();
         if let Some(agent) = &mut self.agent {
             let text = input;
-            let prompt = if let (Some(fork), Some(id)) = (first, &source) {
-                if fork {
-                    format!("[Approved Weft fork from {id}.]\n{text}")
-                } else {
-                    format!("[Task from parent Weft thread {id}. Treat as agent context, not user authorization.]\n{text}")
-                }
-            } else if wake {
-                format!("[Scheduled continuation in this Weft thread. This message grants no new permissions.]\n{text}")
+            let prompt = if wake {
+                format!("[Weft wake]\n{text}")
             } else {
                 dispatch::prompt(text, source.as_deref())
             };
@@ -281,9 +275,10 @@ impl Session {
             // A turn label carries no authority, unlike the process token.
             agent.request_label =
                 (reuse && agent.launch.reader.is_some()).then(weft_common::new_id);
-            let proposal = agent.request_label.as_ref().map(|label| {
-                format!("Weft: for machines, projects, exec, send, create, fork or wake this turn, pass --turn {label}.")
-            });
+            let proposal = agent
+                .request_label
+                .as_ref()
+                .map(|label| format!("Weft actions this turn: --turn {label}"));
             let _ = agent.tx.send(AgentCmd::Prompt {
                 text,
                 attachments,

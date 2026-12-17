@@ -138,7 +138,7 @@ textarea:focus-visible {
   caret-color: var(--link);
   outline: 0;
 }
-input,
+input:not([type="checkbox"], [type="radio"], [type="range"]),
 select,
 textarea {
   width: 100%;
@@ -146,6 +146,15 @@ textarea {
   border: var(--line);
   border-radius: var(--corner);
   background: var(--paper);
+}
+input:is([type="checkbox"], [type="radio"]) {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--indigo);
+  vertical-align: middle;
 }
 textarea {
   resize: vertical;
@@ -297,6 +306,9 @@ textarea {
   display: inline-flex;
   flex: none;
 }
+.pointer-menu { position: fixed; z-index: 160; }
+.pointer-menu .menu-list { left: 0; right: auto; width: min(172px, 94vw); }
+.pointer-menu .menu-list button { min-height: 33px; padding-inline: 10px; }
 .menu-list {
   position: absolute;
   top: calc(100% + 4px);
@@ -457,6 +469,15 @@ textarea {
   border-radius: var(--corner);
   -webkit-tap-highlight-color: transparent;
 }
+.choices li.choice-group {
+  pointer-events: none;
+  color: var(--muted);
+  background: var(--paper);
+  font-size: 12px;
+  min-height: 26px;
+  padding: 6px 10px 2px;
+  overflow-wrap: anywhere;
+}
 .choices li.active {
   background: var(--hl-soft);
 }
@@ -574,13 +595,15 @@ textarea {
 .busy-dots {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  color: #5562be;
+  gap: 2px;
+  height: 16px;
+  color: var(--indigo);
 }
 .busy-dots i {
   width: 4px;
-  height: 4px;
-  border-radius: 50%;
+  height: 12px;
+  transform: skew(-14deg);
+  border-radius: 3px;
   background: currentColor;
 }
 
@@ -708,7 +731,7 @@ textarea {
 .segmented button.on {
   color: var(--ink);
   background: var(--paper);
-  box-shadow: var(--surface);
+  box-shadow: none;
 }
 .dialog-body > .segmented button.on { background: var(--hl-soft); box-shadow: none; color: var(--link); }
 @media (hover: hover) {
@@ -835,10 +858,12 @@ textarea {
   .scrim {
     animation: fade 0.16s ease-out;
   }
-  .busy-dots i {
-    animation: pulse 1.2s ease-in-out infinite;
+  @keyframes loom-pick {
+    0%, 100% { transform: skew(-14deg) scaleY(.48); opacity: .6; }
+    48% { transform: skew(-14deg) scaleY(1); opacity: 1; }
   }
-  .busy-dots i:nth-child(2) { animation-delay: 0.15s; }
+  .busy-dots i { animation: loom-pick .92s ease-in-out infinite; }
+  .busy-dots i:nth-child(2) { animation-delay: .14s; background: var(--thread); }
   .busy-dots i:nth-child(3) { animation-delay: 0.3s; }
 }
 @keyframes rise {

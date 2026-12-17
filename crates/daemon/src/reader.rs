@@ -35,7 +35,7 @@ pub struct Start {
 pub enum Action {
     /// List paired, non-isolated peer machines.
     Machines,
-    /// Ask to list registered projects on another machine.
+    /// List registered projects on another machine.
     Projects {
         #[arg(long)]
         machine: String,
@@ -51,9 +51,9 @@ pub enum Action {
         #[arg(last = true, required = true, num_args=1..)]
         argv: Vec<String>,
     },
-    /// Ask to start an independent thread in a registered project.
+    /// Start an independent thread in a registered project.
     Create {
-        /// Paired machine name or ID. Requires --project and exact approval.
+        /// Paired machine name or ID. Requires --project.
         #[arg(long, requires = "project", conflicts_with = "worktree")]
         machine: Option<String>,
         /// Destination preset name or ID for a remote thread.
@@ -65,16 +65,16 @@ pub enum Action {
         #[command(flatten)]
         start: Start,
     },
-    /// Ask to branch the visible discussion, sharing the checkout unless specified.
+    /// Fork the visible discussion, sharing the checkout unless specified.
     Fork {
         #[command(flatten)]
         start: Start,
     },
-    /// Ask to continue this thread later. Choose one of --after, --at or --cron.
+    /// Resume on a timer or the next event in linked threads.
     Wake {
         text: String,
         /// A delay such as 30m, 2h or 1d.
-        #[arg(long, group="when", required_unless_present_any=["at","cron"])]
+        #[arg(long, group="when", required_unless_present_any=["at","cron","on","all","any"])]
         after: Option<String>,
         /// A date and time with offset (RFC 3339).
         #[arg(long, group = "when")]
@@ -82,6 +82,18 @@ pub enum Action {
         /// A five-field calendar schedule, e.g. "0 9 * * 1-5".
         #[arg(long, group = "when")]
         cron: Option<String>,
+        /// Watch a linked thread, e.g. complete:ID, failed:ID, stopped:ID or input:ID.
+        #[arg(long, group = "when")]
+        on: Option<String>,
+        /// Wait for every linked thread to complete, comma-separated IDs.
+        #[arg(long, group = "when")]
+        all: Option<String>,
+        /// Wait for the first linked thread to complete, comma-separated IDs.
+        #[arg(long, group = "when")]
+        any: Option<String>,
+        /// Keep an event subscription after delivery.
+        #[arg(long, conflicts_with_all=["at","after","cron"])]
+        repeat: bool,
         /// An IANA time zone for --cron. Defaults to the machine's zone.
         #[arg(long, requires = "cron")]
         zone: Option<String>,
@@ -497,9 +509,9 @@ pub async fn serve(
     // the same snapshot. Do not return stale context after an archive.
     if (!local && online.has_changed().unwrap_or(true))
         || latest.archive_serial != config.archive_serial
-        || local_links
-            .iter()
-            .any(|(id, scope)| !peer::local(&latest, &owner, id, scope))
+        || local_links.iter().any(|(id, scope)| {
+            !peer::local(&latest, &owner, id, scope) && !peer::read_only(&latest, &owner, id, scope)
+        })
         || latest
             .reader
             .as_ref()
@@ -548,7 +560,7 @@ pub(crate) fn selected(
     notify: Option<&std::collections::BTreeMap<String, String>>,
     issued: u64,
 ) -> Result<Option<Vec<String>>, &'static str> {
-    const STALE: &str = "A referenced thread is archived or unavailable. Remove the mention or restore the thread and send again.";
+    const STALE: &str = "A referenced thread changed or is unavailable. Select it again.";
     if notify.is_some() {
         return Err("This pending message uses an expired notification. Select the thread again.");
     }
@@ -621,7 +633,12 @@ pub(crate) fn visible(
         return false;
     };
     if config.sessions.contains_key(id) {
-        config.available_at(id, issued, true).is_ok()
+        config.readable_session(id).is_ok_and(|s| {
+            !s.needs_access
+                && s.archive_revision <= issued
+                && (!s.archived
+                    || peer::read_only(config, owner, id, &peer::scope(owner, prompt, marker)))
+        })
     } else {
         peer::outgoing(config, owner, prompt, marker).is_some()
     }
@@ -660,16 +677,24 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
                 }
                 continue;
             }
-            if config.available_session(id, true).is_err() {
+            if !config.readable_session(id).is_ok_and(|s| !s.needs_access) {
                 continue;
+            }
+            if config.sessions[id].archived {
+                let scope = peer::scope(owner, &prompt, &value);
+                if !peer::read_only(config, owner, id, &scope) {
+                    continue;
+                }
+                allowed.local.insert(id.into(), scope);
+                if suffix.is_empty() {
+                    allowed.threads.insert(id.into());
+                }
             }
             if let Some(key) = suffix.strip_prefix('#') {
                 allowed.messages.insert((id.into(), key.into()));
             } else if let Some(version) = suffix.strip_prefix('~') {
                 allowed.versions.insert((id.into(), version.parse()?));
             }
-            // Whole threads require the live route above. A stale local
-            // marker cannot undo revocation or reactivate an archived run.
         }
     }
     Ok(allowed)
@@ -799,8 +824,10 @@ fn answer(
         Command::Notes | Command::Note { .. } => {
             let mut notes = notebook::list(db)?;
             notes.retain(|n| {
-                config.available_session(&n.thread, true).is_ok()
-                    && (links.threads.contains(&n.thread) || n.projects.contains(&scope.project_id))
+                config
+                    .readable_session(&n.thread)
+                    .is_ok_and(|s| !s.needs_access)
+                    && links.threads.contains(&n.thread)
             });
             if let Command::Note { thread, version } = command {
                 let target = thread.as_deref().unwrap_or(owner);

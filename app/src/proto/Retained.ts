@@ -5,7 +5,7 @@ import type { ForkPrefix } from "./ForkPrefix";
  * Private to one retained view on one machine. These hints may only
  * suppress bytes the subscriber already holds, never acknowledge a send.
  */
-export type Retained = { queue: Array<string>, side: string | null, files: string | null, fork?: ForkPrefix,
+export type Retained = { queue: Array<string>, files: string | null, fork?: ForkPrefix,
 /**
  * First retained ordinal, including when reusing a fork. Zero on a cold open.
  */

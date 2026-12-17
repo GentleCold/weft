@@ -63,7 +63,7 @@ function FileTools(props: { file: FileTab }) {
   return <>
     <Show when={loaded()}>{(file) => <small class="file-size">{compactBytes(file().size)}</small>}</Show>
     <Show when={loaded()?.url && loaded()?.mime.startsWith("image/")}>
-      <IconButton icon="pin" on={pin()} label={pin() ? t.zoom.detach : t.zoom.float}
+      <IconButton icon="pin" on={pin()} label={pin() ? t.zoom.unpin : t.zoom.pin}
         onClick={() => togglePicture(id(), { path: path(), label: name(), name: name() }, props.file.siblings)} />
     </Show>
     <Download file={loaded()} name={name()} />

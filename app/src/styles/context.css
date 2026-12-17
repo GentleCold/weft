@@ -14,7 +14,7 @@
 .context-weave > span {
   display: block;
   height: 100%;
-  background: var(--weft), var(--warp), var(--indigo);
+  background: var(--weft), var(--warp), var(--usage, var(--indigo));
 }
 .reply-context {
   display: inline-flex;
@@ -30,7 +30,6 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.reply-context + .foot-facts { max-width: calc(100% - 8px); }
 .reply-context.full, .context-reading.full strong:last-child { color: var(--link); }
 :is(.reply-context, .context-reading).full .context-weave > span { background-color: var(--thread); }
 @media (hover: hover) {
@@ -65,3 +64,10 @@
   .context-weave { outline: 1px solid; }
   .context-weave > span { forced-color-adjust: none; background: Highlight; }
 }
+
+.context-settings .limit-bar { display: flex; align-items: center; gap: 12px; }
+.limit-bar label { flex: 1; }
+.limit-bar button { padding: 5px 10px; background: transparent; border: none; color: var(--muted); }
+.limit-bar [aria-pressed=true] { color: var(--indigo); background: var(--tint); }
+.form .limit-bar input { width: 8em; text-align: right; }
+.form.context-settings input[type=range] { width: 100%; padding: 0; height: 26px; accent-color: var(--indigo); }

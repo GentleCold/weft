@@ -77,13 +77,15 @@ export function crossReferences(owner: Session, refs: Reference[]): CrossReferen
   const from = machine(owner.id);
   for (const ref of refs) {
     const thread = linkedThread(owner.id, ref.thread);
-    if (thread?.archived) return t.side.archivedReference;
+    if (thread?.needs_access) return t.thread.referenceChanged;
     const to = machine(ref.thread);
     if (!thread || !from || !to) return t.thread.referenceChanged;
-    if (from.id === to.id && (ref.thread === owner.id || ref.marker !== reference(ref.thread))) continue;
+    if (from.id === to.id && (ref.thread === owner.id ||
+      !thread.archived && ref.marker !== reference(ref.thread))) continue;
     if (from.id !== to.id && (!from.online || !to.online)) return t.thread.needOnline;
     const marker = ref.marker.slice(2, -1);
-    unique.set(marker, { from: from.id, to: to.id, marker, source: threadRevision(owner), target: threadRevision(thread) });
+    unique.set(marker, { from: from.id, to: to.id, marker, collaborate: marker === thread.id && !thread.archived,
+      source: threadRevision(owner), target: threadRevision(thread) });
   }
   return [...unique.values()];
 }
@@ -105,7 +107,7 @@ export function visit(id: string, ref: Reference) {
   }
 }
 
-type Option = { value: string; label: string; note?: string; icon: IconName };
+type Option = { value: string; label: string; group?: string; note?: string; icon: IconName };
 const PAGE = 32;
 
 export function referenceChoices(id: string, input: () => string | undefined) {
@@ -128,22 +130,22 @@ export function referenceChoices(id: string, input: () => string | undefined) {
     const owners = new Map(hub.presets.map((preset) => [preset.id, preset.machine_id]));
     return untrack(() => sessions.flatMap((thread) => {
       const place = places.get(thread.project_id);
-      if (!place || thread.id === id || thread.needs_access || thread.archived ||
+      if (!place || thread.id === id || thread.needs_access ||
           place.machine !== owners.get(thread.preset_id)) return [];
       const { note } = place;
       const label = thread.title || t.side.untitled;
       const value = reference(thread.id);
-      return [{ value, label, note, search: (label + " " + note + " " + thread.id).toLowerCase(),
+      return [{ value, label, note, archived: !!thread.archived, search: (label + " " + note + " " + thread.id).toLowerCase(),
         local: thread.project_id === project, recent: thread.updated_at }];
-    }).sort((a, b) => Number(b.local) - Number(a.local) || b.recent - a.recent));
+    }).sort((a, b) => Number(b.local) - Number(a.local) || a.note.localeCompare(b.note) || b.recent - a.recent));
   });
   const options = createMemo((): Option[] => {
     const word = input()?.toLowerCase();
     if (word === undefined) return [];
     const rows = catalog().filter((row) => row.search.includes(word));
     const end = page().term === word ? page().size : PAGE;
-    const choices: Option[] = rows.slice(0, end).map(({ value, label, note }) =>
-      ({ value, label, note, icon: "conversation" }));
+    const choices: Option[] = rows.slice(0, end).map(({ value, label, note, archived }) =>
+      ({ value, label, group: note, note: archived ? t.side.readOnly : undefined, icon: "conversation" }));
     if (rows.length > end) choices.push({ value: "/more", icon: "down",
       label: t.thread.moreThreads, note: end + " / " + rows.length });
     return choices;

@@ -130,7 +130,11 @@ export function Workbench(): JSX.Element {
   focusLayer(":scope > .panel", panelLayer);
   onSettled(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || event.defaultPrevented || modal()) return;
+      if (event.isComposing || event.defaultPrevented) return;
+      if (modal()) {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") event.preventDefault();
+        return;
+      }
       const held = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
       if (!held) return;
       if (event.key.toLowerCase() === "b" && !narrow() &&
@@ -149,14 +153,9 @@ export function Workbench(): JSX.Element {
         if (target) showTerminals(target);
         return;
       }
-      // Let the second half of Ctrl-J Ctrl-K reach the Vim editor.
-      const prefix = (event.target as Element)?.closest<HTMLElement>("[data-ctrl-j]")?.dataset.ctrlJ;
-      if (event.code === "KeyK" && prefix && event.timeStamp - Number(prefix) < 750) return;
-      // In a terminal, Ctrl with K is the shell's.
-      const typed = event.target instanceof Element && event.target.closest(".term, .term-command");
-      if (!["k", "f"].includes(event.key.toLowerCase()) || typed) return;
+      if (event.key.toLowerCase() !== "f") return;
       event.preventDefault();
-      if (event.key.toLowerCase() === "f" && !(event.target as Element)?.closest?.(".composer")) {
+      if ((event.target as Element)?.closest?.(".dock")) {
         const find = document.querySelector<HTMLButtonElement>(".dock:not([hidden]) .dock-view.focused .code-find");
         if (find?.getClientRects().length && !panelOver()) return find.click();
       }
@@ -223,7 +222,7 @@ export function Workbench(): JSX.Element {
         </Match>
         <Match when={dialog()?.kind === "context" && dialog()} keyed>
           {(open) => open.kind === "context" &&
-            <ContextDialog thread={open.thread} reading={open.reading} onClose={dismiss(open)} />}
+            <ContextDialog thread={open.thread} reading={open.reading} usage={open.usage} onClose={dismiss(open)} />}
         </Match>
         <Match when={dialog()?.kind === "recovery"}>
           <RecoveryDialog onClose={close} />
@@ -255,7 +254,7 @@ export function Workbench(): JSX.Element {
       <Show when={asking()} keyed>
         {(ask) => <Confirm text={ask.text} action={ask.action} onSettle={ask.settle} />}
       </Show>
-      <Show when={floating()} keyed>
+      <Show when={floating()?.kind === "drawing" && floating()} keyed>
         {(shown) => <Zoom zoomed={shown} floating onClose={() => setFloating(null)} />}
       </Show>
       <SaveStatus />

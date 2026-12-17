@@ -35,13 +35,11 @@ fn head(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteHead> {
         version: row.get(1)?,
         at: row.get::<_, i64>(2)? as u64,
         title: row.get(3)?,
-        projects: crate::store::json_field(row, 4)?,
     })
 }
 
 pub fn list(db: &Connection) -> Result<Vec<NoteHead>> {
-    let mut stmt =
-        db.prepare("SELECT session,version,at,title,projects FROM notes ORDER BY at DESC")?;
+    let mut stmt = db.prepare("SELECT session,version,at,title FROM notes ORDER BY at DESC")?;
     let heads = stmt.query_map([], head)?.collect::<rusqlite::Result<_>>()?;
     Ok(heads)
 }
@@ -49,9 +47,9 @@ pub fn list(db: &Connection) -> Result<Vec<NoteHead>> {
 fn current(db: &Connection, id: &str) -> Result<(NoteHead, String)> {
     Ok(db
         .query_row(
-            "SELECT session,version,at,title,projects,body FROM notes WHERE session=?1",
+            "SELECT session,version,at,title,body FROM notes WHERE session=?1",
             [id],
-            |row| Ok((head(row)?, row.get(5)?)),
+            |row| Ok((head(row)?, row.get(4)?)),
         )
         .optional()?
         .unwrap_or_else(|| {
@@ -61,7 +59,6 @@ fn current(db: &Connection, id: &str) -> Result<(NoteHead, String)> {
                     version: 0,
                     title: String::new(),
                     at: 0,
-                    projects: vec![],
                 },
                 String::new(),
             )
@@ -103,11 +100,6 @@ pub fn edit(db: &Connection, id: &str, change: &NoteEdit, at: u64) -> Result<()>
             .is_none_or(|s| !s.is_empty() && s.len() <= 512),
         "invalid source"
     );
-    let projects = change.projects.as_ref().unwrap_or(&head.projects);
-    ensure!(
-        projects.len() <= 512 && projects.iter().all(|p| !p.is_empty() && p.len() <= 128),
-        "invalid projects"
-    );
     replace(&mut text, change)?;
     let title: String = text
         .lines()
@@ -132,17 +124,10 @@ pub fn edit(db: &Connection, id: &str, change: &NoteEdit, at: u64) -> Result<()>
     )?;
     db.execute(
         "INSERT INTO notes(session,version,at,title,projects,body)
-        VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session) DO UPDATE SET
+        VALUES(?1,?2,?3,?4,'[]',?5) ON CONFLICT(session) DO UPDATE SET
         version=excluded.version, at=excluded.at, title=excluded.title,
         projects=excluded.projects, body=excluded.body",
-        params![
-            id,
-            change.base + 1,
-            at,
-            title,
-            serde_json::to_string(projects)?,
-            text
-        ],
+        params![id, change.base + 1, at, title, text],
     )?;
     Ok(())
 }
@@ -240,7 +225,6 @@ pub(crate) fn for_each(
                 remove: row.get(3)?,
                 insert: row.get(4)?,
                 source: row.get(5)?,
-                projects: None,
             },
         })?;
     }

@@ -69,7 +69,45 @@ pub enum Proposal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeEvent {
+    Complete,
+    Failed,
+    Stopped,
+    Input,
+}
+
+/// Sequences are scoped to a run. No text leaves the source machine.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EventMarks {
+    pub run: String,
+    #[ts(type = "number")]
+    pub archive: u64,
+    #[ts(type = "number")]
+    pub complete: u64,
+    #[ts(type = "number")]
+    pub failed: u64,
+    #[ts(type = "number")]
+    pub stopped: u64,
+    #[ts(type = "number")]
+    pub input: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EventWatch {
+    pub event: WakeEvent,
+    pub all: bool,
+    pub repeat: bool,
+    pub sources: std::collections::BTreeMap<String, EventMarks>,
+    /// Preserve the original collaboration across temporary disconnects.
+    pub scopes: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Wake {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch: Option<EventWatch>,
     /// Explicit permission to resume an imported turn with no known outcome.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

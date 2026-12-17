@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 
 import type { NoteHead } from "../proto";
-import { sessionOf, targetOf } from "./hub";
+import { targetOf } from "./hub";
 import { ask, content, type Target } from "./sessions";
 
 // A directory of titles and versions only. Multiple visible threads share
@@ -40,11 +40,5 @@ export function followNotes(id: string, machine: () => string | undefined) {
   });
   const heads = () => list()?.target === targetOf(id) ? list()?.heads ?? empty : empty;
   const own = createMemo(() => heads().find((entry) => entry.thread === id));
-  const shared = createMemo(() => {
-    const project = sessionOf(id)?.project_id;
-    if (!project) return empty;
-    return heads().filter((entry) => entry.thread !== id && entry.projects.includes(project) &&
-      !!sessionOf(entry.thread) && targetOf(entry.thread) === targetOf(id));
-  });
-  return { own, shared };
+  return { own };
 }

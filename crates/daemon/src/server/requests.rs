@@ -162,8 +162,7 @@ impl Requests {
             } => {
                 let bulk = matches!(
                     query,
-                    Query::SideHistory { .. }
-                        | Query::History { .. }
+                    Query::History { .. }
                         | Query::TextPage { .. }
                         | Query::Related { .. }
                         | Query::ResolveUploads { .. }

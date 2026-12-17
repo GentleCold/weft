@@ -55,7 +55,6 @@ import type {
   ThreadRevision,
   RunLocation,
   Terminal,
-  SideNote,
   Usage,
   UserResponse,
 } from "../proto";
@@ -112,8 +111,6 @@ export interface SessionView extends Transcript {
   deliveryError?: boolean;
   draftFiles: Attachment[];
   conflict?: { text: string; attachments: Attachment[]; moved?: boolean };
-  /** The side question asked with `/btw` and its answer, on whichever device. */
-  side: (SideNote & { revision: string }) | null;
   /** False until the view holds the session: as the device kept it, or as
    *  the daemon answered the first open. */
   loaded: boolean;
@@ -201,7 +198,7 @@ function archiveGuard<T extends ClientToDaemon>(message: T): T {
 }
 
 function sendCommand(daemon: Daemon, message: ClientToDaemon): boolean {
-  if (message.type === "interrupt" || message.type === "stop_task" || message.type === "stop_side" ||
+  if (message.type === "interrupt" || message.type === "stop_task" ||
       message.type === "open" && !message.background) prioritizeInput();
   return daemon.link.send(archiveGuard(message));
 }
@@ -240,7 +237,6 @@ interface Track {
   forkedFrom?: string;
   effort?: Session["effort"];
   extensions?: { until: number; reply: Promise<ExtensionList> };
-  sidePending?: boolean;
   /** Synchronous guard while the view's deferred update is still pending. */
   rewinding?: boolean;
   stopTimer?: number;
@@ -326,7 +322,6 @@ interface Track {
   retained?: Map<string, Queued>;
   queueBytes?: number;
   formBytes?: number;
-  sideBytes?: number;
   saving?: boolean;
   sizes: number[];
   /** Reserve space while a background read from disk is in flight. */
@@ -390,7 +385,6 @@ function track(sessionId: string): Track {
         queue: [],
         draft: "",
         draftFiles: [],
-        side: null,
         loaded: false,
         syncing: false,
         error: "",
@@ -470,7 +464,6 @@ export function watch(sessionId: string, target: Target | { machineId: string },
       setContent((draft) => {
         const view = draft.views[sessionId];
         view.queue = [];
-        view.side = null;
         view.conflict = undefined;
         view.draftFiles = [];
         if (held.unsentDraft === null) view.draft = "";
@@ -855,7 +848,7 @@ function warmSize(id: string, held: Track): number {
   const conflict = held.conflict ? messageSize(held.conflict.text, held.conflict.attachments) : 0;
   const files = (view?.hiddenFiles?.slots.length ?? 0) * 64;
   return transcript + draft + replaced + conflict + files +
-    (held.queueBytes ?? 0) + (held.formBytes ?? 0) + (held.sideBytes ?? 0);
+    (held.queueBytes ?? 0) + (held.formBytes ?? 0);
 }
 
 /** A cached prefix cannot establish whether a search target still exists. */
@@ -1087,7 +1080,6 @@ function releaseView(id: string, held: Track): void {
       const view = draft.views[id];
       view.syncing = false;
       view.queue = [];
-      view.side = null;
     });
     return;
   }
@@ -1426,7 +1418,7 @@ function post(held: Track, key: string, machineId: string, confirmed = false, cu
 // Validate while the controls are live. Once submitted, the connection
 // can finish sending and match the receipt even if we evict the transcript.
 function textRequest(sessionId: string, daemon: Daemon, held: Track,
-  make: (id: string) => Extract<TextCommand, { type: "respond" | "side" }>) {
+  make: (id: string) => Extract<TextCommand, { type: "respond" }>) {
   if (!writable(daemon, held, sessionId)) return Promise.reject(new Error("offline"));
   const machine = held.machineId!;
   const active = held.submissions ??= { count: 0 };
@@ -1569,33 +1561,6 @@ export async function respond(sessionId: string, itemId: string, response: UserR
     view.submitting = view.submitting.filter((id) => id !== itemId);
     if (problem) view.error = problem;
   });
-}
-
-/** Append one question, retaining the draft until the machine acknowledges
- * the exact version that was on screen. */
-export async function askSide(sessionId: string, question: string): Promise<boolean> {
-  const held = tracks.get(sessionId);
-  const daemon = daemons.get(held?.machineId ?? "");
-  if (!daemon || !held?.subscribed || held.sidePending || !fitsMessage(sessionId, question, [])) return false;
-  held.sidePending = true;
-  try {
-    const reply = await textRequest(sessionId, daemon, held, (request_id) => ({
-      base: content.views[sessionId]?.side?.revision ?? null, type: "side", request_id, session_id: sessionId, text: question,
-    }));
-    return reply.kind === "submitted";
-  } catch {
-    return false;
-  } finally {
-    held.sidePending = false;
-  }
-}
-
-export function stopSide(sessionId: string, revision: string): void {
-  send(sessionId, { type: "stop_side", session_id: sessionId, revision });
-}
-
-export function dismissSide(sessionId: string, revision: string): void {
-  send(sessionId, { type: "dismiss_side", session_id: sessionId, revision });
 }
 
 /** Takes a prompt out of the queue. */
@@ -2360,11 +2325,10 @@ function subscribe(id: string, held: Track, machine: string, after: number, rema
       if (queue.length === 512) break;
     }
   }
-  const side = held.owner === machine ? content.views[id]?.side?.revision ?? null : null;
   const files = held.owner === machine ? content.views[id]?.hiddenFiles?.revision ?? null : null;
   const base = !background && !after ? parentOf(held, machine) : undefined;
   const sent = send(id, { type: "open", session_id: id, stream, after, background,
-    retained: background ? undefined : { queue, side, files, fork: base?.fork, start: base?.start ?? first },
+    retained: background ? undefined : { queue, files, fork: base?.fork, start: base?.start ?? first },
     pending: pending.length ? pending : undefined });
   if (!sent) {
     closeStream(machine, stream);
@@ -2782,15 +2746,6 @@ function receive(machineId: string, message: DaemonToClient): void {
       }
       break;
     }
-    case "side":
-      held.sideBytes = message.side ? 2 * (message.side.question.length + (message.side.answer?.length ?? 0)
-        + message.side.problem.length + message.side.cwd.length) : 0;
-      setContent((draft) => {
-        const view = draft.views[sessionId];
-        if (message.side && view.side) Object.assign(view.side, message.side, { revision: message.revision });
-        else view.side = message.side && { ...message.side, revision: message.revision };
-      });
-      break;
     case "delivered": {
       if (message.stream === undefined) break;
       if (held.delivering && !held.deliveryDraft) deliveryReady(sessionId, held);
@@ -3174,7 +3129,7 @@ function resetHistory(sessionId: string, held: Track): void {
   held.estimate = undefined;
   held.preview = undefined;
   held.control = held.forms = held.observed = held.queued = held.retained = undefined;
-  held.queueBytes = held.formBytes = held.sideBytes = 0;
+  held.queueBytes = held.formBytes = 0;
   setContent((draft) => {
     delete draft.views[sessionId].timeline;
     delete draft.views[sessionId].runId;

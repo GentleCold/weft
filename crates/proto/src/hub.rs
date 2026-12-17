@@ -414,6 +414,9 @@ pub enum DaemonToHub {
         listening: bool,
     },
     SessionStatus {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        events: Option<crate::EventMarks>,
         id: String,
         state: SessionState,
         background: bool,
@@ -509,6 +512,12 @@ pub enum HubToDaemon {
     RemoteClosed {
         job: String,
         reason: String,
+    },
+    LinksRetired {
+        scopes: Vec<String>,
+    },
+    ThreadEvents {
+        marks: std::collections::BTreeMap<String, crate::EventMarks>,
     },
     ThreadRoutes {
         /// A presence change replaces all routes. Other frames update

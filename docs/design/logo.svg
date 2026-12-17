@@ -1,13 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- Weft logo: a plain weave. Two warp ribbons run down, two weft ribbons run across; each goes over one and under the next. -->
-  <g stroke="#1a1a1a" stroke-width="2" stroke-linejoin="miter">
-    <rect x="5" y="1" width="8" height="30" fill="#88d0f5"/>
-    <rect x="19" y="1" width="8" height="30" fill="#fabfe0"/>
-    <rect x="1" y="5" width="30" height="8" fill="#f7aca5"/>
-    <rect x="1" y="19" width="30" height="8" fill="#fdedae"/>
-    <rect x="19" y="3" width="8" height="12" fill="#fabfe0" stroke="none"/>
-    <path d="M19 3v12M27 3v12"/>
-    <rect x="5" y="17" width="8" height="12" fill="#88d0f5" stroke="none"/>
-    <path d="M5 17v12M13 17v12"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <g transform="rotate(0 50 50)" fill="#45477c">
+    <path d="M4 40V31Q4 18 17 18H57V40Z"/>
+    <path d="M85 18Q96 19 96 31V40H85Z"/>
+    <path fill="#171732" opacity=".20" d="M46 18H57V40Z"/>
+  </g>
+  <g transform="rotate(90 50 50)" fill="#21887f">
+    <path d="M4 40V31Q4 18 17 18H57V40Z"/>
+    <path d="M85 18Q96 19 96 31V40H85Z"/>
+    <path fill="#171732" opacity=".20" d="M46 18H57V40Z"/>
+  </g>
+  <g transform="rotate(180 50 50)" fill="#d75b38">
+    <path d="M4 40V31Q4 18 17 18H57V40Z"/>
+    <path d="M85 18Q96 19 96 31V40H85Z"/>
+    <path fill="#171732" opacity=".20" d="M46 18H57V40Z"/>
+  </g>
+  <g transform="rotate(270 50 50)" fill="#3a4268">
+    <path d="M4 40V31Q4 18 17 18H57V40Z"/>
+    <path d="M85 18Q96 19 96 31V40H85Z"/>
+    <path fill="#171732" opacity=".20" d="M46 18H57V40Z"/>
   </g>
 </svg>

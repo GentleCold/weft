@@ -32,7 +32,7 @@ globalThis.BroadcastChannel = undefined;
 globalThis.document = new EventTarget();
 globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({}), setInterval: () => {} });
 const {
-  content, watch, unwatch, setDraft, resumeDraft, preloadRecent, rewind, prompt, closeAll, askSide, liveIndex, interrupt,
+  content, watch, unwatch, setDraft, resumeDraft, preloadRecent, rewind, prompt, closeAll, respond, liveIndex, interrupt,
 } = await vite.ssrLoadModule("/src/state/sessions.ts");
 const { pastPrompts } = await vite.ssrLoadModule("/src/lib/history.ts");
 
@@ -218,11 +218,15 @@ test("fifty unanswered submissions do not retain fifty large transcripts", async
     receive({ type: "opened", window: { start: 0, unchanged: 0, through: 1 }, len: 1, items: [
       { id: "reply", ord: 0, seq: 1, body: { kind: "agent", text, done: true } },
     ] }, id);
-    tasks.push(askSide(id, "question for " + id));
+    receive({ type: "attention", state: "needs_input", turn: "turn", usage: {} }, id);
+    receive({ type: "controls", order: [2], items: [
+      { id: "form", seq: 2, body: { kind: "question", text: "confirm" } },
+    ] }, id);
+    tasks.push(respond(id, "form", { text: "answer for " + id }));
     unwatch(id);
     flush();
   }
-  const questions = sent.filter((m) => m.type === "side");
+  const questions = sent.filter((m) => m.type === "respond");
   assert.equal(questions.length, ids.length);
   const resident = ids.filter((id) => content.views[id]?.items.length);
   assert.ok(resident.length > 0 && resident.length <= 14);
@@ -231,12 +235,12 @@ test("fifty unanswered submissions do not retain fifty large transcripts", async
   // nor allow another one to run over the pending revision.
   visit(ids[0]);
   await tick();
-  assert.equal(await askSide(ids[0], "duplicate"), false);
+  assert.equal(sent.filter((m) => m.type === "respond").length, ids.length);
   for (const [i, m] of questions.entries().toArray().reverse()) {
-    assert.equal(m.text, "question for " + ids[i]);
+    assert.equal(m.response.text, "answer for " + ids[i]);
     link.onMessage({ type: "response", request_id: m.request_id, reply: { kind: i % 3 ? "submitted" : "failed" } });
   }
-  assert.deepEqual(await Promise.all(tasks), ids.map((_, i) => !!(i % 3)));
+  await Promise.all(tasks);
   flush();
   assert.ok(content.views[ids[0]]);
   assert.equal(liveIndex(ids[1]), undefined);

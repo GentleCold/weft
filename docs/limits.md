@@ -26,6 +26,9 @@
 
 ## Threads and agents
 
+The usage dashboard sums each reporting turn’s last input size and
+reported total output. Provider billing may include intermediate calls.
+
 | Operation | Boundary |
 | --- | --- |
 | Prompt | 2 MiB of UTF-8 JSON including escaped text and attachment metadata |
@@ -35,7 +38,7 @@
 | References | 128 distinct selections per message |
 | Thread links | 4,096 per Hub including parent links. Unsubmitted selections expire after ten minutes. |
 | `weft send` | 16 sends per turn, 6,144 bytes each, eight hops per chain |
-| Agent creation, fork and wake requests | 12 total per turn. Forks and wakes allow three pending approvals for up to 15 minutes. |
+| Agent creation, fork and wake requests | 12 total per turn. |
 | Cross-machine access | 64 outstanding jobs and 128 reusable grants per Hub, four concurrent jobs per destination |
 | Remote creation | 120 characters in the title, 6,144 bytes in the prompt, 40 seconds to confirm launch |
 | Remote execution | Five minutes, no interactive input. First 16 KiB of each output stream retained. Exceeding 4 MiB on either stream stops the job. |
@@ -46,7 +49,7 @@
 | Terminals | 16 per machine, last 1 MiB of each available for replay |
 
 Helper requests also have an 8 KiB encoded size limit. Wakes use
-five-field cron or a single deadline. A sleeping or disconnected machine
+a deadline, five-field cron or events from up to 16 linked sources. A sleeping or disconnected machine
 can miss a deadline. Missed occurrences of a series coalesce. Running a
 wake may use paid inference. Cancel future runs and withdraw queued
 instructions separately.

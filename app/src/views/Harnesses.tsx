@@ -136,23 +136,22 @@ export function Harnesses(props: {
         </Show>
         <Show when={installed()}>
           <div class="harness-tools">
-            <button type="button" class="profile-add" onClick={() => props.edit({ cli })}
-              aria-label={t.cli[cli] + " · " + t.settings.addProfile}>
-              <Icon name="plus" />{t.settings.addProfile}
-            </button>
             <span class="grow" />
-            <Button onClick={() => setPreview(!preview())}
+            <Button onClick={() => { setPreview(!preview()); setAccount(false); }}
               disabled={!preview() && !props.machine.online && !configKeys().includes(props.machine.id + "/" + cli)}>
               {preview() ? t.harnessConfig.close : t.harnessConfig.open}
             </Button>
-            <Button onClick={() => presets().length && cli !== "agy" ? setAccount(!account()) : login(cli)}
-              disabled={!props.machine.online}>{t.settings.login}</Button>
+            <button type="button" class="profile-add" aria-expanded={account() ? "true" : "false"}
+              onClick={() => { setAccount(!account()); setPreview(false); }}>
+              <Icon name="lock" />{t.settings.login}
+            </button>
             <Button onClick={() => manage(cli, true)} disabled={disabled()}>
               {row(cli)?.busy ? t.settings.waiting : row(cli)?.problem ? t.settings.retry : t.settings.check}
             </Button>
           </div>
           <Show when={account()}>
             <div class="harness-config">
+              <Show when={presets().length && cli !== "agy"}>
               <Select label={t.settings.loginProfile} value={preset()} options={[
                 { value: "", label: t.settings.machineDefault },
                 ...presets().map((b) => ({ value: b.id, label: t.settings.account(b.name, b.id) })),
@@ -164,8 +163,15 @@ export function Harnesses(props: {
                 ]} onChange={chooseDir} />
                 <p class="muted">{t.settings.loginHome}</p>
               </Show>
+              </Show>
+              <div class="harness-actions">
+              <button type="button" class="profile-add" onClick={() => props.edit({ cli })}>
+                <Icon name="plus" />{t.settings.addProfile}
+              </button>
+              <span class="grow" />
               <Button kind="primary" disabled={!props.machine.online}
                 onClick={() => login(cli, preset(), cwd())}>{t.settings.openLogin}</Button>
+              </div>
             </div>
           </Show>
           <Show when={info()}>{(seen) => (

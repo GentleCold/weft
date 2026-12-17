@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 
 import { byId } from "../lib/list";
 import { codeQuote, revisionLabel } from "../lib/source";
-import { openNote, openSide } from "../state/thread";
+import { insertText } from "../state/attachments";
 import { lineNumber } from "../lib/symbols";
 import { hub, machineOf, sessionOf } from "../state/hub";
 import { content, prompt } from "../state/sessions";
@@ -167,12 +167,11 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
     protectReview(tab, !!text);
   };
   const dismiss = () => dismissReview(tab, close);
-  const collect = (note: boolean) => {
+  const collect = () => {
     const selected = quote();
     if (!selected || !allowed()) return;
-    const text = [selected.location, codeQuote(selected.text)].join("\n");
-    if (note) openNote(session(), undefined, { text });
-    else openSide(session(), text);
+    const text = [selected.location, codeQuote(selected.text), ""].join("\n");
+    if (!insertText(session(), text, "end")) return setStatus(t.thread.noInput);
     if (!comment()) close();
     hideViewer();
     select(session());
@@ -259,8 +258,7 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
           <div class="review-location">
             <Icon name="edit" /><code title={part().location}><bdi>{part().location}</bdi></code>
             <Show when={part().text.length <= MAX && allowed()}>
-              <IconButton icon="side" label={t.thread.askSelection} onClick={() => collect(false)} />
-              <IconButton icon="note" label={t.thread.add} onClick={() => collect(true)} />
+              <IconButton icon="side" label={t.thread.askSelection} onClick={collect} />
             </Show>
             <IconButton icon="close" label={t.common.cancel} onClick={dismiss} />
           </div>

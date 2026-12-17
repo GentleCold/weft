@@ -1,7 +1,7 @@
 /* Motion, for those who have not asked for less of it. */
 
 @media (prefers-reduced-motion: no-preference) {
-  .tree-kids, .tool > .fold-body, .tree-note, .inline-upload { animation: arrive 130ms ease-out; }
+  .tree-kids, .tool > .fold-body, .tree-note { animation: arrive 130ms ease-out; }
   .icon-btn > .icon, .send > .icon { transition: transform 120ms ease-out; }
   .icon-btn:active > .icon, .send:active > .icon { transform: scale(.88); }
   .icon-btn[aria-pressed="true"] > .icon { animation: thread-in 160ms ease-out; }
@@ -152,4 +152,17 @@
 @media (prefers-reduced-motion: no-preference) {
   .dock-view:not([hidden]), .panel-body, .harness-config, .profile-detail { animation: arrive 150ms ease-out; }
   .panes.split > .chat { transition: border-color 150ms ease-out; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .disclosure {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 145ms ease, opacity 115ms ease;
+  }
+  .disclosure > div { min-height: 0; }
+  .disclosure[inert] { grid-template-rows: 0fr; opacity: 0; overflow: clip; }
+  @starting-style {
+    .disclosure { grid-template-rows: 0fr; opacity: 0; overflow: clip; }
+  }
 }

@@ -2,12 +2,10 @@
 // beside the range, never over it, and never read hidden item details.
 import { createSignal, onSettled, Show } from "solid-js";
 import { codeQuote } from "../lib/source";
-import { openNote, openSide } from "../state/thread";
 import { t } from "../strings";
-import { organize } from "./organize";
-import { Icon } from "./ui";
+import { CopyMessage, Icon } from "./ui";
 
-interface Excerpt { raw: string; text: string; source?: string; note: boolean; left: number; top: number }
+interface Excerpt { raw: string; text: string; source?: string; left: number; top: number }
 
 function excerpt(root: HTMLElement): Excerpt | undefined {
   const selection = window.getSelection();
@@ -15,7 +13,7 @@ function excerpt(root: HTMLElement): Excerpt | undefined {
   const range = selection.getRangeAt(0);
   const node = range.commonAncestorContainer;
   const element = node instanceof Element ? node : node.parentElement;
-  const block = element?.closest<HTMLElement>(".chat-list .item[data-kind=agent] .md, .chat-list .user, .note-preview, .side-exchange .md");
+  const block = element?.closest<HTMLElement>(".chat-list .item[data-kind=agent] .md, .chat-list .user, .note-preview");
   if (!block || !root.contains(block)) return;
   const raw = selection.toString().trim();
   if (!raw || raw.length > 262144) return;
@@ -25,13 +23,13 @@ function excerpt(root: HTMLElement): Excerpt | undefined {
   const source = block.closest<HTMLElement>(".item")?.dataset.id;
   const top = rect.top - box.top;
   const below = Math.min(box.height - 48, rect.bottom - box.top + 9);
-  const edge = Math.min(box.width / 2, 148);
+  const edge = Math.min(box.width / 2, 92);
   const left = Math.min(Math.max(edge, (rect.left + rect.right) / 2 - box.left), box.width - edge);
   return { raw, text: element?.closest("pre") ? codeQuote(raw) : raw, source,
-    note: block.matches(".note-preview"), left, top: top >= 54 ? top - 50 : Math.max(2, below) };
+    left, top: top >= 54 ? top - 50 : Math.max(2, below) };
 }
 
-export function ExcerptTools(props: { id: string; root: () => HTMLElement }) {
+export function ExcerptTools(props: { root: () => HTMLElement; ask: (text: string, source?: string) => boolean }) {
   const [clip, setClip] = createSignal<Excerpt>();
   const [blocked, warn] = createSignal(false);
   onSettled(() => {
@@ -50,23 +48,18 @@ export function ExcerptTools(props: { id: string; root: () => HTMLElement }) {
       document.removeEventListener("selectionchange", select);
     };
   });
-  const use = (action: "ask" | "note" | "organize") => {
-    const selected = clip();
-    if (!selected) return;
-    if (action === "organize" && !organize(props.id, selected.raw)) return warn(true);
+  const ask = () => {
+    const part = clip();
+    if (!part) return;
+    if (!props.ask(part.text.trim().replace(/^/gm, "> ") + "\n\n", part.source)) return warn(true);
     window.getSelection()?.removeAllRanges();
-    if (action === "note") openNote(props.id, undefined, { text: selected.text, source: selected.source });
-    else if (action === "ask") openSide(props.id, selected.text);
   };
   return <Show when={clip()}>{(part) =>
     <div class="excerpt-tools" onPointerDown={(event) => event.preventDefault()}
       style={{ left: part().left + "px", top: part().top + "px" }}>
       <Show when={!blocked()} fallback={<span class="problem" role="alert">{t.thread.noInput}</span>}>
-        <button onClick={() => use("ask")}><Icon name="side" />{t.thread.askSelection}</button>
-        <button onClick={() => use("organize")}><Icon name="gather" />{t.thread.organizeSelection}</button>
-        <Show when={!part().note}>
-          <button onClick={() => use("note")}><Icon name="note" />{t.thread.add}</button>
-        </Show>
+        <button onClick={ask}><Icon name="fork" />{t.thread.askSelection}</button>
+        <CopyMessage compact text={() => part().raw} />
       </Show>
     </div>}
   </Show>;

@@ -1,51 +1,21 @@
-import { Match, Switch, createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { Match, Switch, createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { clockTime } from "../lib/format";
 import { createLoad } from "../lib/load";
-import { projectName } from "../lib/names";
 import type { Note, NoteHead } from "../proto";
 import { insertText } from "../state/attachments";
 import { noteReference } from "../state/references";
 import { hub, sessionOf, targetOf } from "../state/hub";
 import { draftNote, dropNote, localNote, noteError, replacement, type LocalNote } from "../state/noteDraft";
 import { editNote, query, reachable } from "../state/sessions";
-import { closeThreadPanel, openNote, openSide, panelOf } from "../state/thread";
-import { confirm, seek, select } from "../state/ui";
+import { closeThreadPanel, openNote, panelOf } from "../state/thread";
+import { confirm, seek } from "../state/ui";
 import { t } from "../strings";
 import { ArchiveNote } from "./ArchiveNote";
 import { Markdown } from "./Markdown";
 import { NoteHistory } from "./NoteHistory";
-import { organize } from "./organize";
-import { Select } from "./pick";
 import { Button, BusyDots, CopyMessage, Icon, IconButton } from "./ui";
-
-export function NoteLinks(props: { id: string; head?: NoteHead; shared: NoteHead[] }) {
-  const dirty = () => !sessionOf(props.id)?.archived && !!localNote(props.id);
-  const shared = createMemo(() => props.shared.filter((n) => !sessionOf(n.thread)?.archived).map((note) => ({
-    value: note.thread,
-    label: note.title || t.thread.note,
-    note: (sessionOf(note.thread)?.title || t.side.untitled) + " · v" + note.version,
-    icon: "pin" as const,
-  })));
-  return <Show when={dirty() || props.head || shared().length}>
-    <nav class="thread-notes" aria-label={t.thread.note}>
-      <Show when={props.head || dirty()}>
-        <button onClick={() => openNote(props.id)}>
-          <Icon name="note" /><strong>{props.head?.title || t.thread.note}</strong>
-          <small>{dirty() ? t.thread.draft : "v" + props.head?.version}</small>
-        </button>
-      </Show>
-      <Show when={shared().length}>
-        <Select small value="" label={t.thread.shared} options={shared()} find={t.thread.searchNotes}
-          placeholder={t.thread.shared + " · " + shared().length} onChange={(thread) => {
-            select(thread);
-            openNote(thread);
-          }} />
-      </Show>
-    </nav>
-  </Show>;
-}
 
 const warn = (cause: unknown) => {
   switch (cause instanceof Error ? cause.message : "") {
@@ -65,7 +35,7 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
   const latest = () => current.data();
   const archived = () => !!sessionOf(id)?.archived;
   const draft = () => archived() ? undefined : localNote(id);
-  const [action, mode] = createSignal<"edit" | "read" | "history" | "share" | "compare">(
+  const [action, mode] = createSignal<"edit" | "read" | "history" | "compare">(
     untrack(draft) ? "edit" : "read");
   const [archive, setArchive] = createSignal<Note>();
   const [saving, busy] = createSignal(false);
@@ -76,9 +46,7 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
   const compared = () => action() === "compare";
   const text = () => (!previous() && !compared() && action() !== "history" ? draft()?.text : undefined) ?? doc()?.text ?? "";
   const editing = () => !archived() && !previous() && (action() === "edit" || action() === "read" && !text() && !draft());
-  const sharing = () => !archived() && action() === "share" && !previous();
   const conflict = () => !!draft() && !!latest() && draft()!.base !== latest()!.version;
-  const pins = () => draft()?.projects ?? latest()?.head.projects ?? [];
   const patch = (values: Partial<LocalNote>) => {
     const note = latest();
     if (archived() || !draft() && !note) return;
@@ -125,7 +93,7 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
     report("");
     try {
       const change = replacement(base, next);
-      if (change.insert || change.remove || change.projects) await editNote(id, change);
+      if (change.insert || change.remove) await editNote(id, change);
       if (local && draft() === local) dropNote(id);
       mode("read");
       if (panelOf(id)?.tab === "note" && !panelOf(id).addition) openNote(id);
@@ -144,12 +112,7 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
       report("");
     }
   };
-  const selectedText = () => {
-    const field = editing() && editor;
-    return field && field.selectionStart !== field.selectionEnd
-      ? field.value.slice(field.selectionStart, field.selectionEnd) : text();
-  };
-  const toggle = (panel: "share" | "history") => mode(action() === panel ? draft() && !previous() ? "edit" : "read" : panel);
+  const toggle = (panel: "history") => mode(action() === panel ? draft() && !previous() ? "edit" : "read" : panel);
   const go = (version?: number) => { openNote(id, version); mode("read"); };
   const source = (item: string) => { closeThreadPanel(id); seek(id, item); };
 
@@ -165,9 +128,6 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
           onClick={() => mode(editing() ? "read" : "edit")}>
           <Icon name="edit" />{editing() ? t.thread.preview : t.thread.edit}
         </button>
-        <button class={{ active: sharing() }} onClick={() => toggle("share")}>
-          <Icon name="pin" />{t.thread.share}
-        </button>
       </Show>}>
         <button onClick={() => go()}><Icon name="back" />{draft() ? t.thread.returnToEdit : t.thread.latest}</button>
       </Show>
@@ -176,16 +136,6 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
       <IconButton icon="history" label={t.thread.history} disabled={!latest()?.version}
         on={action() === "history"} onClick={() => toggle("history")} />
     </header>
-    <Show when={sharing()}>
-      <div class="thread-projects thread-scroll">
-        <p>{t.thread.sharedIntro}</p>
-        <For each={projects()} keyed={(p) => p.id}>{(p) => <label title={p().cwd}>
-          <input type="checkbox" disabled={saving() || !latest()} checked={pins().includes(p().id)}
-            onChange={(e) => patch({ projects: e.currentTarget.checked ? [...pins(), p().id] : pins().filter((x) => x !== p().id) })} />
-          {projectName(p())}
-        </label>}</For>
-      </div>
-    </Show>
     <Show when={action() === "history" && latest()}>{(note) =>
       <NoteHistory id={id} latest={note().version} note={doc()} selected={version()}
         show={(n) => openNote(id, n)} source={source} />}
@@ -230,14 +180,6 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
               if (insertText(id, noteReference(id, doc()!.version) + " ")) closeThreadPanel(id);
               else report(t.thread.noInput);
             }} />
-          </Show>
-          <Show when={text()}>
-            <IconButton icon="side" label={t.thread.askSelection} onClick={() => openSide(id, selectedText())} />
-            <Show when={editing()}>
-              <IconButton icon="gather" label={t.thread.organize} onClick={() => {
-                if (!organize(id, selectedText())) report(t.thread.noInput);
-              }} />
-            </Show>
           </Show>
           <div class="thread-spacer" />
           <Switch>

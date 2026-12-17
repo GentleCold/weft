@@ -194,6 +194,9 @@ pub struct PresetInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Session {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub events: Option<crate::EventMarks>,
     /// The thread's pattern stays the same across runs and project transfers.
     pub avatar: u8,
     #[serde(default)]

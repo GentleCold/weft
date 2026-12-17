@@ -14,7 +14,7 @@ import { open, openBytes, seal, sealBytes } from "../lib/credentials";
 import type { Attachment, Cli, Effort, Item, PromptIntent, Queued, ThreadLink } from "../proto";
 import { profileKey } from "./pairing";
 
-export type CrossReference = Omit<ThreadLink, "scope" | "collaborate"> & { marker: string };
+export type CrossReference = Omit<ThreadLink, "scope"> & { marker: string };
 
 export interface Outgoing {
   key: string;

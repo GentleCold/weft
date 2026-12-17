@@ -836,61 +836,6 @@ async fn select_model(
     Ok(Some(chosen.clone()))
 }
 
-pub async fn side(
-    launch: &Launch,
-    from: Option<&super::Origin>,
-    text: &str,
-) -> anyhow::Result<String> {
-    let (mut rpc, _) = connect(launch, false).await?;
-    let opened = match from {
-        Some(from) => fork(&mut rpc, launch, from).await?,
-        None => {
-            rpc.call("session/new", json!({"cwd": launch.cwd, "mcpServers": []}))
-                .await?
-        }
-    };
-    let session = opened["sessionId"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("missing session id"))?;
-    select_model(&mut rpc, launch, session, &opened).await?;
-    let question = format!("Answer in text only, without running tools or editing files.\n{text}");
-    let wanted = rpc
-        .request(
-            "session/prompt",
-            json!({"sessionId": session, "prompt":[{"type":"text","text": question}]}),
-        )
-        .await?;
-    let mut answer = String::new();
-    loop {
-        match rpc.next().await? {
-            Incoming::Response { id, result } if id == wanted => {
-                return match prompt_outcome(result) {
-                    Outcome::Completed => Ok(answer),
-                    Outcome::Interrupted | Outcome::Paused => {
-                        anyhow::bail!("Antigravity cancelled the question.")
-                    }
-                    Outcome::Failed(text) | Outcome::Blocked(text) | Outcome::Limited(text) => {
-                        anyhow::bail!(text)
-                    }
-                };
-            }
-            Incoming::Notification { params, .. }
-                if params["sessionId"] == session
-                    && params["update"]["sessionUpdate"] == "agent_message_chunk"
-                    && parent(&params["update"]).is_none() =>
-            {
-                answer.push_str(
-                    params["update"]["content"]["text"]
-                        .as_str()
-                        .unwrap_or_default(),
-                );
-            }
-            Incoming::Request { id, method, .. } => rpc.refuse(id, &method).await?,
-            _ => {}
-        }
-    }
-}
-
 fn parent(update: &Value) -> Option<&str> {
     update["parentToolCallId"]
         .as_str()

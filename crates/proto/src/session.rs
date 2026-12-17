@@ -126,13 +126,11 @@ pub struct QueuedReply {
     pub answers: Vec<String>,
 }
 
-/// One exchange in a read-only discussion beside the main thread.
-/// Only the latest exchange is live. Earlier pages load on demand.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// Stored exchange retained by encrypted backups and project copies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideNote {
     pub series: String,
     pub number: u32,
-    #[ts(type = "number")]
     pub at: u64,
     pub cwd: String,
     pub source: Option<String>,
@@ -191,11 +189,6 @@ pub enum Query {
     /// Find uploads referenced by this thread after a machine restore.
     ResolveUploads {
         ids: Vec<String>,
-    },
-    SideHistory {
-        series: String,
-        before: u32,
-        after: u32,
     },
     Article {
         project: String,
@@ -750,9 +743,6 @@ pub enum Reply {
     Uploads {
         files: Vec<Attachment>,
     },
-    SideHistory {
-        exchanges: Vec<SideNote>,
-    },
     Notes {
         notes: Vec<crate::NoteHead>,
     },
@@ -1046,7 +1036,6 @@ pub struct ForkPrefix {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Retained {
     pub queue: Vec<String>,
-    pub side: Option<String>,
     pub files: Option<String>,
     #[ts(optional)]
     pub fork: Option<ForkPrefix>,
@@ -1272,31 +1261,6 @@ pub enum ClientToDaemon {
         origin: String,
         base: String,
     },
-    /// Append against the exact exchange this device last saw.
-    Side {
-        base: Option<String>,
-        request_id: String,
-        session_id: String,
-        #[serde(default)]
-        #[ts(optional, type = "number")]
-        archive_seen: ArchiveRevision,
-        text: String,
-    },
-    StopSide {
-        session_id: String,
-        #[serde(default)]
-        #[ts(optional, type = "number")]
-        archive_seen: ArchiveRevision,
-        revision: String,
-    },
-    /// Clear this side conversation only on an explicit request.
-    DismissSide {
-        session_id: String,
-        #[serde(default)]
-        #[ts(optional, type = "number")]
-        archive_seen: ArchiveRevision,
-        revision: String,
-    },
     /// Goes back to before the user's message `item_id`: that message and
     /// everything after it leave the session and the CLI's conversation,
     /// and its text returns to the message box when the box is empty.
@@ -1470,12 +1434,6 @@ pub enum DaemonToClient {
         #[ts(type = "number")]
         len: u64,
     },
-    /// The session's side question changed: asked, answered or dismissed.
-    Side {
-        session_id: String,
-        revision: String,
-        side: Option<SideNote>,
-    },
     /// Durable receipts, including prompts removed from the queue.
     Delivered {
         session_id: String,
@@ -1579,7 +1537,6 @@ pub enum DaemonToClient {
 pub enum Lane {
     Stream(u32),
     Draft { draft: u32 },
-    Side { side: u32 },
     Queue { queue: u32 },
     Controls { controls: u32 },
     Status { status: u32 },

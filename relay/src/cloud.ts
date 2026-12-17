@@ -282,7 +282,21 @@ export class CloudHub extends DurableObject<Env> {
     for (const id of ids.keys()) {
       const socket = this.machine(id);
       const changed = ids instanceof Map ? ids.get(id) : undefined;
-      if (socket) send(socket, this.catalog.references.routes(id, this.catalog.machines, changed));
+      if (!socket) continue;
+      const routes = this.catalog.references.routes(id, this.catalog.machines, changed);
+      send(socket, routes);
+      const active = new Set(routes.active);
+      const peers = new Set<string>();
+      for (const link of routes.links) {
+        if (!active.has(link.scope) || link.from !== id) continue;
+        peers.add(link.target.id);
+        if (link.to === id) peers.add(link.source.id);
+      }
+      const marks = Object.fromEntries([...peers].flatMap((key) => {
+        const s = this.catalog.sessions.get(key);
+        return s ? [[key, this.catalog.marks(s)]] : [];
+      }));
+      if (peers.size) send(socket, { type: "thread_events", marks });
     }
   }
 
@@ -699,9 +713,22 @@ export class CloudHub extends DurableObject<Env> {
     if (m.type === "end_remote_turn") return this.catalog.remote.end(machine, m.turn);
     if (m.type === "update_links") {
       await this.catalog.references.update(this.vault, machine, m.action, m.scopes);
+      if (m.action === "retire" && Array.isArray(m.scopes) && m.scopes.length <= 128) {
+        const socket = this.machine(machine);
+        if (socket) send(socket, { type: "links_retired", scopes: m.scopes });
+      }
       return;
     }
-    if (m.type === "session_status") return this.catalog.status(machine, m);
+    if (m.type === "session_status") {
+      const next = await this.catalog.status(machine, m);
+      if (next) {
+        for (const id of this.catalog.references.listeners(m.id, this.catalog.machines)) {
+          const socket = this.machine(id);
+          if (socket) send(socket, { type: "thread_events", marks: { [m.id]: next } });
+        }
+      }
+      return;
+    }
     if (m.type === "register_thread") {
       const id = m.registration?.id;
       if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || typeof m.registration.retire !== "boolean") return;

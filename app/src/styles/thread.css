@@ -49,7 +49,7 @@
 .thread-number, .thread-tools time, .thread-notes small { font: 12px var(--mono); color: var(--muted); }
 .thread-scroll, .note-editor { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
 .thread-scroll { padding: 10px 17px; overflow-wrap: anywhere; }
-.side-thread, .note-editor, .note-preview { flex: 1; }
+.note-editor, .note-preview { flex: 1; }
 .thread-empty {
   height: 100%;
   display: grid;
@@ -63,20 +63,8 @@
 .thread-empty .icon { width: 36px; height: 36px; color: var(--link); }
 .thread-empty p { max-width: 17em; }
 .thread-earlier { color: var(--link); font-size: 13px; width: 100%; min-height: 36px; }
-.side-thread { position: relative; overflow-anchor: none; }
-.side-exchange { padding: 8px 0 13px; border-bottom: 1px solid var(--soft); }
-.side-thread > div:last-child .side-exchange { border-bottom: 0; }
-.side-question {
-  padding: 8px 12px;
-  margin: 4px 0 14px;
-  background: var(--hl-soft);
-  border-left: 3px solid var(--hl);
-  white-space: pre-wrap;
-}
-.side-exchange .md, .note-preview .md { font-size: 15px; }
-.side-exchange .md + .thread-tools { margin-top: 10px; }
-.side-editor { border-top: var(--line); padding: 6px 10px; }
-.side-editor textarea, .note-editor {
+.note-preview .md { font-size: 15px; }
+.note-editor {
   width: 100%;
   resize: none;
   border: 0;
@@ -86,8 +74,6 @@
   padding: 12px 16px;
   font-size: 16px;
 }
-.side-editor textarea { display: block; padding: 5px; max-height: min(18cqh, 124px); field-sizing: content; }
-.side-editor .thread-tools > button:last-child:not(:disabled) { color: var(--ink); background: var(--hl); }
 .thread-notes {
   gap: 6px;
   padding-inline: 9px;
@@ -130,6 +116,7 @@
 }
 
 .sent-reference, .inline-upload.inline-reference {
+  border-radius: 8px;
   font: 550 13px/1.55 var(--sans);
   color: var(--green-t);
   background: var(--green-soft);
@@ -167,6 +154,9 @@
 
 .excerpt-tools {
   position: absolute;
+  border-radius: 12px;
+  padding: 3px;
+  box-shadow: var(--popup);
   transform: translateX(-50%);
   z-index: 5;
   background: var(--paper);
@@ -188,7 +178,7 @@
   min-height: 38px;
 }
 @container thread (max-width: 287px) {
-  .excerpt-tools button .icon { display: none; }
+  .excerpt-tools button:not(.icon-btn) .icon { display: none; }
 }
 .note-actions { flex-wrap: wrap; }
 .excerpt-tools button + button { border-left: 1px solid var(--soft); }
@@ -217,7 +207,7 @@
 .note-delta del { color: var(--red-t); background: var(--red-soft); }
 .note-delta ins { color: var(--green-t); background: var(--green-soft); text-decoration: none; }
 
-/* The timetable shares the same panel as notes and side questions.
+/* The timetable shares the same panel as notes.
    One stitched line links the time, instruction and controls. */
 .wake-panel { padding: 16px; font-size: 14px; }
 .wake-panel > header, .wake-panel > header button, .wake-origin, .row-wake {

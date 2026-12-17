@@ -130,7 +130,7 @@ export class Remote {
 
   private matching(ticket: RemoteTicket) {
     const { project, request: { from, to, kind, source, turn } } = ticket;
-    return kind === "create" ? undefined : [...this.grants.values()].find(({ remote: g, directory }) =>
+    return [...this.grants.values()].find(({ remote: g, directory }) =>
       directory === ticket.directory &&
       g.from === from && g.to === to && g.source.id === source.id && g.source.run_id === source.run_id &&
       g.source.archive_seen === source.archive_seen && g.kind === kind && (!g.turn || g.turn === turn) &&
@@ -140,6 +140,7 @@ export class Remote {
   private offer(job: Job) {
     const { ticket } = job;
     const { from, to, request_id: key } = ticket.request;
+    if (ticket.request.kind !== "exec") return this.activate(job, from, "once");
     const grant = this.matching(ticket);
     if (grant) this.activate(job, grant.issuer, grant.remote.turn ? "turn" : "thread", grant);
     else {

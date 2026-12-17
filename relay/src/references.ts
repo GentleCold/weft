@@ -62,7 +62,7 @@ export class References {
   }
 
   async add(vault: Vault, issuer: string, values: ThreadLink[], machines: Map<string, Machine>,
-    validate: (revision: ThreadRevision, machine: string) => boolean) {
+    validate: (revision: ThreadRevision, machine: string, readOnly?: boolean) => boolean) {
     if (!Array.isArray(values) || !values.length || values.length > 128) throw new Error("invalid selections");
     if (this.deadline() <= Date.now()) await this.sweep(vault);
     const pending = new Map<string, Grant>();
@@ -70,10 +70,10 @@ export class References {
     for (const { from, to, source, target, scope, collaborate } of values) {
       const origin = machines.get(from);
       const destination = machines.get(to);
-      if (source.id === target.id || (from === to && collaborate !== true) ||
+      if (source.id === target.id ||
           !origin?.online || !origin.endpoint || !destination?.online ||
           !destination.endpoint || (from !== to && destination.endpoint.isolated) ||
-          !validate(source, from) || !validate(target, to) ||
+          !validate(source, from) || !validate(target, to, collaborate !== true) ||
           typeof scope !== "string" || !/^[a-f0-9]{64}$/.test(scope)) throw new Error("unavailable thread");
       // Construct the exact stored shape, excluding unrecognized client fields.
       const revision = ({ id, run_id, archive_seen }: ThreadRevision) => ({ id, run_id, archive_seen });
@@ -165,7 +165,21 @@ export class References {
     return others;
   }
 
-  routes(id: string, machines: Map<string, Machine>, changed?: Set<string>): HubToDaemon {
+  // An isolated origin may observe its chosen peers, never vice versa.
+  listeners(thread: string, machines: Map<string, Machine>) {
+    const ids = new Set<string>();
+    for (const { active, link } of this.grants.values()) {
+      if (!active || !link.collaborate) continue;
+      const { from, to, source, target } = link;
+      const a = machines.get(from), b = machines.get(to);
+      if (!a?.online || !b?.online || from !== to && b.endpoint?.isolated) continue;
+      if (target.id === thread) ids.add(from);
+      if (source.id === thread && (from === to || !a.endpoint?.isolated)) ids.add(to);
+    }
+    return ids;
+  }
+
+  routes(id: string, machines: Map<string, Machine>, changed?: Set<string>): Extract<HubToDaemon, { type: "thread_routes" }> {
     const links: ThreadLink[] = [];
     const active: string[] = [];
     const endpoints: Record<string, Endpoint> = {};

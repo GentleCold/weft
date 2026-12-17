@@ -16,6 +16,7 @@ several accounts, set `CLOUDFLARE_ACCOUNT_ID` to the intended account.
 cd relay
 npm ci
 npm run hub -- check my-weft --domain relay.example.com
+export CLOUDFLARE_AUTH_USE_KEYRING=true
 npx cf auth create weft --device --scopes account:read user:read workers-scripts.read workers-scripts.write zone.read workers-routes.read workers-routes.write zone-waf.read zone-waf.write dns.read
 npm run hub -- init my-weft --domain relay.example.com
 ```
@@ -23,7 +24,7 @@ npm run hub -- init my-weft --domain relay.example.com
 `check` builds locally without signing in. The named OAuth profile lets
 the installer read DNS, manage Workers and routes and install a host-specific
 WAF rule. Use a shell without other Cloudflare credentials. To use another
-profile name, set `WEFT_CF_PROFILE` and use it in both `cf auth` commands.
+profile name, set `WEFT_CF_PROFILE` and use it with `cf auth`.
 
 Run one deployment at a time. The installer checks domain ownership, turns
 off workers.dev and previews, and verifies the WAF, Worker bindings and a
@@ -42,8 +43,10 @@ Keep the path private. Leave WebSockets enabled.
    retry on the same device. If the first code expires before enrollment,
    run `npm run hub -- invite my-weft`. This cannot replace a registered
    approver. Delete used invitation and QR files.
-3. Run `npx cf auth delete weft` when finished to remove the deployment
-   profile. The Worker runs independently of the installer.
+3. Keep the named profile in your OS keyring on a trusted deployment
+   machine. Set `CLOUDFLARE_AUTH_USE_KEYRING=true` in each new shell.
+   Reuse the profile for updates. Delete it with `npx cf auth delete weft`
+   when retiring the machine and revoke the credential in Cloudflare.
 
 Each `init`, `update` or `invite` temporarily reserves an empty `weft-lock-…`
 name in the account. It has no script, public endpoint or storage. This
@@ -184,14 +187,13 @@ It starts on demand. A cold index or missing toolchain can limit results.
 
 ## Updating
 
-Protocol 10 adds scoped thread collaboration and account selection.
+Protocol 10 adds thread collaboration, event wakes and account selection.
 Update the Worker, daemons and clients together. Different protocol
 versions refuse to connect. Keep the Hub bindings, pairing records,
 profiles, threads and version 3 backups. Existing read selections
 do not acquire permission to send. Select the thread again to collaborate.
 
-Update the Worker, daemons and clients together. All peers must use the
-same protocol. Finish active turns, terminal jobs and pending transfers.
+Finish active turns, terminal jobs and pending transfers.
 Keep independent access to each machine. Verify downloads and back up
 the data directories, keys, project files and CLI homes. Stop the daemon
 before copying its database. Keep the original installation and a verified
@@ -199,8 +201,9 @@ v3 backup until you have checked the update. If Weft rejects a storage
 layout, preserve the original files and recover into a fresh profile.
 It does not import plaintext messages from client storage.
 
-- In the matching source under `relay/`, run `npm ci`, sign in as above,
-  run `npm run hub -- update my-weft` and remove the temporary OAuth profile.
+- In the matching source under `relay/`, run `npm ci`, reuse the keyring
+  profile and run `npm run hub -- update my-weft`. Sign in again only
+  if the credential is missing or expired.
   Keep the same Worker, custom domain, path, `HUB_KEY` and Durable Objects.
 - Replace the stopped daemon with the verified binary, then start the
   service. Keep the original profile, user and directories.

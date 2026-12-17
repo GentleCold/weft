@@ -50,6 +50,7 @@ fn unrelated_writes_run_before_a_large_rewind_completes() -> Result<()> {
         Change::Cut {
             len: 1,
             reopened: vec![],
+            retire: vec![],
         },
     );
     let draft = write("other", Change::Draft);

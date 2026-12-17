@@ -21,7 +21,6 @@ fn note(insert: String) -> (Write, oneshot::Receiver<Result<(), String>>) {
             remove: 0,
             insert,
             source: None,
-            projects: None,
         },
         done,
     };

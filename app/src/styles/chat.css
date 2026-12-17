@@ -348,7 +348,7 @@
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
-.reply-time, .foot-facts {
+.reply-time {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 10px;
@@ -525,7 +525,7 @@
 .queue + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
 .composer-box:focus-within {
   border-color: #37304b55;
-  box-shadow: 0 2px 4px #25233609, 0 9px 28px #2523360f;
+  box-shadow: 0 0 0 2px #37304b09;
 }
 /* Files dragged over the session land in the box. */
 .chat.dropping .composer-box {
@@ -632,36 +632,28 @@
   color: var(--muted);
   opacity: .8;
 }
-.wait-next {
-  flex: none;
-  padding: 0 6px;
-  min-height: 32px;
-  font-size: 12px;
-  font-weight: 600;
-  background: none;
-  border: 0;
-  color: var(--link);
-}
+.send.wait-next { background: var(--tint); color: var(--indigo); }
 .send.stop { background: var(--red-soft); color: var(--red-t); }
 .send.stop[aria-busy="true"] { cursor: progress; }
-.send.enqueue, .send.immediate { display: flex; gap: 5px; width: auto; padding-inline: 9px; font-size: 13px; font-weight: 600; }
+.send.immediate { display: flex; gap: 5px; width: auto; padding-inline: 9px; font-size: 13px; font-weight: 600; }
 .send.enqueue .icon, .send.immediate .icon { width: 16px; height: 16px; }
 .send:not(:disabled):active { opacity: .82; }
 @media (hover: hover) {
   .wait-next:not(:disabled):hover { background: var(--hl-soft); }
   .send.stop:not([aria-busy]):hover { background: var(--red-t); color: var(--paper); }
-  .send:not(.stop):not(:disabled):hover { background: var(--indigo); }
+  .send:not(.stop, .wait-next):not(:disabled):hover { background: var(--indigo); }
 }
 @container (max-width: 446px) {
   .composer-bar:has(.wait-next) .preset-model { display: none; }
-  .composer-bar .enqueue, .composer-bar .immediate { padding-inline: 6px; }
+  .composer-bar .immediate { padding-inline: 6px; }
   .composer-bar:has(.wait-next) { gap: 3px; }
   .composer-bar:has(.wait-next) .delivery { position: absolute; right: 8px; top: 4px; }
 }
 @container (max-width: 372px) {
   .composer-bar:has(.wait-next) > .select.small { display: none; }
-  .composer-bar .enqueue .icon, .composer-bar .immediate .icon { display: none; }
-  .composer-bar .wait-next { padding-inline: 3px; }
+  .composer-bar .stash > span:not(.busy-dots), .composer-bar .preset-model svg { display: none; }
+  .composer-bar .preset-model { padding-inline: 1px; min-height: 40px; }
+  .composer-bar .stash { justify-content: center; padding: 0; width: 32px; }
 }
 /* The commands a slash calls for: the call, then what it does. */
 .composer > .choices .choice-caption {
@@ -898,6 +890,9 @@
 .cm-heading-prefix { display: none; }
 .inline-upload {
   display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  border-radius: 9px;
   user-select: none;
   -webkit-user-select: none;
   max-width: 100%;
@@ -910,7 +905,7 @@
 .inline-upload button:first-child { min-width: 0; max-width: 25em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-upload button:last-child { font-size: 18px; min-width: 30px; }
 .inline-upload .file-icon { margin-right: 5px; vertical-align: -3px; }
-.inline-upload img { min-width: 24px; min-height: 24px; max-width: 144px; max-height: 76px; object-fit: contain; vertical-align: middle; }
+.inline-upload img { border-radius: 5px; min-width: 24px; min-height: 24px; max-width: 144px; max-height: 76px; object-fit: contain; vertical-align: middle; }
 .inline-upload.failed { background: var(--red-soft); }
 .inline-upload.selected, .inline-upload:focus-within {
   outline: 2px solid #42639f;
@@ -995,7 +990,4 @@
 }
 @media (hover: hover) {
   .stash:hover, .stashes button:enabled:hover { color: var(--link); background: var(--hl-soft); }
-}
-@container (max-width: 320px) {
-  .composer-bar:has(.wait-next) .stash .icon { display: none; }
 }

@@ -241,16 +241,17 @@
   text-decoration: none;
 }
 .md a[data-file="link"]:not(.shot-note) {
-  padding: 1px 6px;
-  border: 1.5px solid var(--ink);
-  background: var(--yellow-soft);
-  font-size: 0.93em;
+  padding: .12em .42em;
+  border-radius: .42em;
+  color: var(--link);
+  background: var(--hl-soft);
+  font-size: .94em;
   text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 @media (hover: hover) {
-  .md a[data-file="link"]:not(.shot-note):hover {
-    background: var(--yellow);
-  }
+  .md a[data-file="link"]:not(.shot-note):hover { text-decoration: underline; text-underline-offset: 3px; }
 }
 
 /* Highlighted code: the palette's dark text tones, nothing loud. */

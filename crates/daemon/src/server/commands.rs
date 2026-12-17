@@ -103,7 +103,7 @@ pub async fn append(
             | Command::ChangeFiles { .. }
             | Command::EditNote { .. }
             | Command::TermInput { .. } => CommandLane::Bulk,
-            Command::Side { .. } | Command::Respond { .. } => CommandLane::Interactive,
+            Command::Respond { .. } => CommandLane::Interactive,
             // Never let a wrapped upload bypass the write queue's byte limit.
             Command::Ask {
                 query: MachineQuery::Archive { action, .. } | MachineQuery::ProjectTransfer { action, .. },

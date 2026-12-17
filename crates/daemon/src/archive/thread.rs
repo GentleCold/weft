@@ -152,32 +152,18 @@ pub(super) fn pack(
         side(&mut note, copies);
         send(Entry::Aside(note))?;
     }
-    let mut notes = db.prepare_cached("SELECT version,projects FROM notes WHERE session=?1")?;
-    let Some((version, mut projects)) = notes
-        .query_row([id], |row| {
-            Ok((
-                row.get::<_, u32>(0)?,
-                store::json_field::<Vec<String>>(row, 1)?,
-            ))
+    let Some(version) = db
+        .query_row("SELECT version FROM notes WHERE session=?1", [id], |row| {
+            row.get::<_, u32>(0)
         })
         .optional()?
     else {
         return Ok(());
     };
-    if let Some(link) = copies.get(id) {
-        projects = projects
-            .contains(&spec.project_id)
-            .then(|| link.project_id.clone())
-            .into_iter()
-            .collect();
-    }
     let mut count = 0;
-    notebook::for_each(db, id, version, |mut row| {
+    notebook::for_each(db, id, version, |row| {
         ensure!(row.edit.base == count, "incomplete note history");
         count += 1;
-        if count == version {
-            row.edit.projects = Some(std::mem::take(&mut projects));
-        }
         send(Entry::Revision(row))
     })?;
     ensure!(count == version, "incomplete note history");

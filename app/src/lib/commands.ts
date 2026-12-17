@@ -13,7 +13,7 @@ export function goalAction(text: string): string | undefined {
 }
 
 export type TextCommand = Extract<ClientToDaemon, {
-  type: "prompt" | "draft" | "edit_note" | "change_files" | "side" | "respond" | "term_input";
+  type: "prompt" | "draft" | "edit_note" | "change_files" | "respond" | "term_input";
 }>;
 
 interface Connection {
@@ -32,7 +32,7 @@ export async function transmit(
   // fragments are local to this socket and safe to retry after a drop.
   const ready = async () => valid() && connection.commands === commands && (!commit || await commit() && valid());
   const lane = command.type === "ask" ? "archive" :
-    command.type === "respond" || command.type === "side" ? "interactive" : "bulk";
+    command.type === "respond" ? "interactive" : "bulk";
   const active = () => !("request_id" in command) || requests.progress(command.request_id);
   const single = async () => {
     if (commit && !await ready()) return false;

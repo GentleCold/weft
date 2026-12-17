@@ -10,11 +10,12 @@
 cd relay
 npm ci
 npm run hub -- check my-weft --domain relay.example.com
+export CLOUDFLARE_AUTH_USE_KEYRING=true
 npx cf auth create weft --device --scopes account:read user:read workers-scripts.read workers-scripts.write zone.read workers-routes.read workers-routes.write zone-waf.read zone-waf.write dns.read
 npm run hub -- init my-weft --domain relay.example.com
 ```
 
-`check` 只在本地构建，无需登录。命名 OAuth 配置允许安装程序读取 DNS、管理 Worker 和路由，并为专用域名设置 WAF 规则。请在没有其他 Cloudflare 凭据的终端执行。要改用其他配置名，请设置 `WEFT_CF_PROFILE`，并在两条 `cf auth` 命令中都用该名称。
+`check` 只在本地构建，无需登录。命名 OAuth 配置允许安装程序读取 DNS、管理 Worker 和路由，并为专用域名设置 WAF 规则。请在没有其他 Cloudflare 凭据的终端执行。要改用其他配置名，请设置 `WEFT_CF_PROFILE`，并在`cf auth` 命令中用该名称。
 
 同一时间只执行一次部署。安装程序检查域名归属，关闭 workers.dev 和预览地址，验证 WAF、Worker 绑定和实际的 Hub 身份挑战。WAF 仅放行带有 128 位随机前缀的路径。请保管好这个前缀，保持 WebSocket 可用。
 
@@ -22,7 +23,7 @@ npm run hub -- init my-weft --domain relay.example.com
 
 1. 在打算长期保留的设备上打开 Weft，手动输入 Worker 域名，然后扫描私有 SVG 二维码，或粘贴对应 `.invite` 文件中的配对码。安装程序会打印文件在 `relay/.cloudflare/` 下的位置及 UTC 过期时间。若使用足够宽且私密的终端，可以在 `init` 或 `invite` 后加 `--show-qr` 显示二维码。配对码不含域名。
 2. 将这台客户端确认为唯一的授权设备，保持打开直到连上。邀请十分钟内有效，只能使用一次。网络中断后请先在同一台设备重试。如果首个邀请在登记前到期，运行 `npm run hub -- invite my-weft`。该命令无法替换已登记的授权设备。用完后删除邀请文件和二维码。
-3. 完成后运行 `npx cf auth delete weft` 清除部署登录凭据。Worker 独立运行。
+3. 在可信部署机器的系统钥匙串保留此配置。每次新开终端都设置 `CLOUDFLARE_AUTH_USE_KEYRING=true`，更新时复用登录。停用部署机器时运行 `npx cf auth delete weft` 并在 Cloudflare 撤销凭据。
 
 `init`、`update` 和 `invite` 会在该账号临时预留一个 `weft-lock-…` 空名称，防止不同机器同时写入。它没有脚本、公网入口或存储。安装程序在核验完成或出错后释放本次预留。若进程被强制终止，请先确认没有部署任务在运行并核对当前 Worker，再仅移除对应的空锁。不要删除 Hub。
 
@@ -94,11 +95,11 @@ python3 .github/scripts/verify.py downloads/Weft_0.1.9_aarch64.dmg
 
 ## 更新
 
-协议 10 增加限定范围的话题协作和账号选择。Worker、daemon 和客户端需配套更新，协议不同的端会拒绝连接。保留原 Hub 绑定、配对记录、配置、话题和第 3 版备份。旧的只读引用不会自动获得发送权限。需要协作时重新选择话题。
+协议 10 增加话题协作、事件唤醒和账号选择。Worker、daemon 和客户端需配套更新，协议不同的端会拒绝连接。保留原 Hub 绑定、配对记录、配置、话题和第 3 版备份。旧的只读引用不会自动获得发送权限。需要协作时重新选择话题。
 
-Worker、daemon 和客户端需配套更新，协议版本必须相同。先结束运行中的任务、终端作业和待完成的项目传输。保留独立管理机器的通道，核对下载签名，备份数据目录、密钥、项目文件和 CLI 数据目录。复制数据库前先停止 daemon。核验更新前，保留原安装目录和已验证的 v3 备份。如果 Weft 拒绝打开存储，请保留原文件，在全新的配置目录中恢复数据。客户端不会导入本机保存的明文消息。
+先结束运行中的任务、终端作业和待完成的项目传输。保留独立管理机器的通道，核对下载签名，备份数据目录、密钥、项目文件和 CLI 数据目录。复制数据库前先停止 daemon。核验更新前，保留原安装目录和已验证的 v3 备份。如果 Weft 拒绝打开存储，请保留原文件，在全新的配置目录中恢复数据。客户端不会导入本机保存的明文消息。
 
-- 在对应源码的 `relay/` 下运行 `npm ci`，按前文登录，执行 `npm run hub -- update my-weft`，完成后移除临时 OAuth 配置。保留原 Worker、域名、路径、`HUB_KEY` 和 Durable Objects。
+- 在对应源码的 `relay/` 下运行 `npm ci`，复用钥匙串中的配置，执行 `npm run hub -- update my-weft`。仅在凭据缺失或过期时重新登录。保留原 Worker、域名、路径、`HUB_KEY` 和 Durable Objects。
 - 停服后手动替换为校验过的 daemon 二进制文件，再启动服务。保留原程序配置目录、系统用户和数据目录。
 - 原地更新各客户端。确认授权标记、设备网络以及每台机器上的真实会话。正常更新保留配对。
 
