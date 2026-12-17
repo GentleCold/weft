@@ -1,10 +1,10 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { accountChoices } from "../lib/accounts";
 import { reasonOf } from "../lib/format";
-import { presetName } from "../lib/names";
 import { newer } from "../lib/update";
-import type { Cli, Machine, ProviderInfo, Reply } from "../proto";
+import type { Cli, Machine, Reply } from "../proto";
 import { hub, targetOfMachine } from "../state/hub";
 import { ask } from "../state/sessions";
 import { newTerminal } from "../state/terminals";
@@ -16,39 +16,58 @@ import { Select } from "./pick";
 import { Button, CliChip, Icon } from "./ui";
 
 type HarnessInfo = Extract<Reply, { kind: "harness" }>;
-type HarnessRow = { info?: HarnessInfo; busy?: boolean; problem?: string; pending?: boolean };
+type HarnessRow = { info?: HarnessInfo; busy?: boolean; problem?: string };
 
 export function Harnesses(props: {
-  machine: Machine; providers: ProviderInfo[]; edit: (choice: PresetChoice) => void; close: () => void;
+  machine: Machine; edit: (choice: PresetChoice) => void; close: () => void;
 }): JSX.Element {
   const [rows, setRows] = createSignal<Partial<Record<Cli, HarnessRow>>>({});
   const row = (cli: Cli) => rows()[cli];
-  const automatic = (cli: Cli) => row(cli)?.pending ?? row(cli)?.info?.automatic ?? false;
+  const [pending, setting] = createSignal<boolean>();
+  const [problem, report] = createSignal("");
+  const automatic = (cli: Cli) => pending() ?? row(cli)?.info?.automatic ?? false;
   const clis = () => props.machine.clis;
   const configs = createMemo(() => hub.presets.filter((p) => p.machine_id === props.machine.id));
   const groups = createMemo(() => [...new Set([...clis(), ...configs().map((p) => p.cli)])]);
   const active = () => clis().filter(automatic).length;
-  const busy = () => clis().some((cli) => row(cli)?.busy);
+  const busy = () => pending() !== undefined || clis().some((cli) => row(cli)?.busy);
   const known = () => clis().every((cli) => row(cli)?.info);
-  const manage = async (cli: Cli, check = false, install = false, enabled: boolean | null = null) => {
+  const manage = async (cli: Cli, check = false, install = false) => {
     const target = targetOfMachine(props.machine.id);
     if (!target || !props.machine.online || row(cli)?.busy) return;
     const info = row(cli)?.info;
     const update = (next: HarnessRow) => setRows((all) => ({ ...all, [cli]: next }));
-    update({ info, busy: true, pending: enabled ?? undefined });
+    update({ info, busy: true });
     try {
-      const answer = await ask(target, { kind: "harness", cli, check, install, automatic: enabled }, "harness");
-      const installed = enabled === null ? answer.installed : info?.installed ?? null;
-      update({ info: { ...answer, installed, latest: answer.latest ?? info?.latest ?? null } });
+      const answer = await ask(target, { kind: "harness", cli, check, install, automatic: null }, "harness");
+      update({ info: { ...answer, latest: answer.latest ?? info?.latest ?? null } });
     } catch (error) {
-      // The daemon can have committed a preference before a disconnect.
-      // Show it as unknown until the next successful status request.
-      update({ info: enabled === null ? info : undefined, problem: reasonOf(error) });
+      update({ info, problem: reasonOf(error) });
     }
   };
-  const all = (enabled?: boolean) => {
-    // Another device may have changed even the settings that appear to match.
-    for (const cli of clis()) void manage(cli, enabled === undefined, false, enabled);
+  const setAll = async (enabled: boolean) => {
+    const target = targetOfMachine(props.machine.id);
+    const cli = clis()[0];
+    if (!target || !cli || !props.machine.online || busy()) return;
+    setting(enabled);
+    report("");
+    try {
+      const { automatic } = await ask(target,
+        { kind: "harness", cli, check: false, install: false, automatic: enabled }, "harness");
+      setRows((before) => {
+        const next = { ...before };
+        for (const key of clis()) {
+          const info = before[key]?.info;
+          if (info) next[key] = { ...before[key], info: { ...info, automatic } };
+        }
+        return next;
+      });
+    } catch (error) {
+      report(reasonOf(error));
+      for (const key of clis()) void manage(key);
+    } finally {
+      setting(undefined);
+    }
   };
   createEffect(() => props.machine.online && clis().join(","), (online) => {
     if (!online) return;
@@ -62,19 +81,25 @@ export function Harnesses(props: {
     props.close();
   };
   return <>
-    <Show when={clis().length > 1}>
+    <Show when={clis().length > 0}>
       <div class="harness-actions harness-all">
         <label>
           <input type="checkbox" checked={known() && active() === clis().length}
             prop:indeterminate={active() > 0 && active() < clis().length}
             disabled={!props.machine.online || busy() || !known()}
-            onChange={(event) => all(event.currentTarget.checked)} />
+            onChange={(event) => setAll(event.currentTarget.checked)} />
           {t.settings.automaticAll}
-          <Show when={known()}><small>{t.settings.partial(active(), clis().length)}</small></Show>
+          <Show when={known() && active() > 0 && active() < clis().length}>
+            <small>{t.settings.partial(active(), clis().length)}</small>
+          </Show>
         </label>
-        <Button onClick={() => all()} disabled={!props.machine.online || busy()}>{t.settings.checkAll}</Button>
+        <Button onClick={() => clis().forEach((cli) => void manage(cli, true))}
+          disabled={!props.machine.online || busy()}>
+          {t.settings.checkAll}
+        </Button>
       </div>
     </Show>
+    <Show when={problem()}><p class="problem" role="alert">{problem()}</p></Show>
     <Show when={!groups().length}><p class="muted">{t.side.noHarness}</p></Show>
     <For each={groups()}>{(cli) => {
       const [preview, setPreview] = createSignal(false);
@@ -82,45 +107,37 @@ export function Harnesses(props: {
       const [preset, choosePreset] = createSignal("");
       const [cwd, chooseDir] = createSignal("~");
       const installed = () => clis().includes(cli);
-      const members = createMemo(() => configs().filter((p) => p.cli === cli));
-      const presets = () => members().filter((p) => p.native_auth);
+      const members = createMemo(() =>
+        accountChoices(props.machine.id, [], configs().filter((p) => p.cli === cli), []));
+      const presets = () => members().filter((p) => p.native_auth && p.env_id);
       const directories = () => Array.from(new Set([
         ...hub.sessions.filter((s) => s.preset_id === preset()).map((s) => s.cwd),
         ...hub.projects.filter((p) => p.machine_id === props.machine.id).map((p) => p.cwd),
       ]));
       const info = () => row(cli)?.info;
-      const disabled = () => !props.machine.online || row(cli)?.busy;
-      return <div class="harness">
+      const disabled = () => !props.machine.online || pending() !== undefined || row(cli)?.busy;
+      return <div class="harness harness-row">
         <div class="harness-title">
           <CliChip cli={cli} />
           <code>{installed() ? info()?.installed ?? (info() && t.settings.noVersion) : t.settings.unavailable}</code>
           <span class="grow" />
-          <Show when={installed() && info()}>
-            <label><input type="checkbox" checked={automatic(cli)} disabled={disabled()}
-              onChange={(event) => manage(cli, false, false, event.currentTarget.checked)} />{t.settings.automatic}</label>
-          </Show>
         </div>
-        <div class="profile-list">
-          <For each={members()} keyed={(entry) => entry.id}>{(entry) => {
-            const provider = () => props.providers.find((one) => one.id === entry().provider_id);
-            return <button type="button" class="profile-row" title={t.side.editPreset}
-              onClick={() => props.edit({ cli, preset: { ...entry() } })}>
-              <Icon name="shuttle" />
-              <span>
-                <strong>{presetName(entry())}</strong>
-                <Show when={entry().model !== presetName(entry())}>
-                  <small>{entry().model || t.chat.cliModel}</small>
-                </Show>
-              </span>
-              <small>{entry().native_auth ? t.preset.native : provider()?.name || t.preset.provider}</small>
-              <Icon name="edit" />
-            </button>;
-          }}</For>
-        </div>
+        <Show when={presets().length}>
+          <div class="profile-list account-list">
+            <For each={presets()} keyed={(entry) => entry.id}>{(entry) =>
+              <button type="button" class="profile-row" title={t.preset.edit}
+                onClick={() => props.edit({ cli, preset: { ...entry() } })}>
+                <Icon name="shuttle" />
+                <span>{t.settings.account(entry().name, entry().id)}</span>
+                <Icon name="edit" />
+              </button>}
+            </For>
+          </div>
+        </Show>
         <Show when={installed()}>
           <div class="harness-tools">
             <button type="button" class="profile-add" onClick={() => props.edit({ cli })}
-              aria-label={t.side.newPresetIn(t.cli[cli])}>
+              aria-label={t.cli[cli] + " · " + t.settings.addProfile}>
               <Icon name="plus" />{t.settings.addProfile}
             </button>
             <span class="grow" />
@@ -138,7 +155,7 @@ export function Harnesses(props: {
             <div class="harness-config">
               <Select label={t.settings.loginProfile} value={preset()} options={[
                 { value: "", label: t.settings.machineDefault },
-                ...presets().map((b) => ({ value: b.id, label: presetName(b) })),
+                ...presets().map((b) => ({ value: b.id, label: t.settings.account(b.name, b.id) })),
               ]} onChange={(id) => { choosePreset(id); chooseDir("~"); }} />
               <Show when={preset() && directories().length}>
                 <Select label={t.settings.loginDirectory} value={cwd()} options={[

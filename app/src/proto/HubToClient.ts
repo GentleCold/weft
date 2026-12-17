@@ -4,10 +4,11 @@ import type { Machine } from "./Machine";
 import type { Preset } from "./Preset";
 import type { Project } from "./Project";
 import type { Release } from "./Release";
+import type { RemoteGrant } from "./RemoteGrant";
 import type { Session } from "./Session";
 import type { SessionState } from "./SessionState";
 
-export type HubToClient = { "type": "suspended" } | { "type": "connected_clients", versions: Record<string, string>, } | { "type": "device_approvals", trusted: boolean, generation: number, revision: number, transfer_until: number | null, pending: Array<DeviceApproval>, } | { "type": "space_restored", request_id: string, error: string | null, } | { "type": "config_saved", request_id: string, error: string | null, } | { "type": "welcome", version: string,
+export type HubToClient = { "type": "remote_grants", grants: Array<RemoteGrant>, } | { "type": "suspended" } | { "type": "connected_clients", versions: Record<string, string>, } | { "type": "device_approvals", trusted: boolean, generation: number, revision: number, transfer_until: number | null, pending: Array<DeviceApproval>, } | { "type": "space_restored", request_id: string, error: string | null, } | { "type": "config_saved", preset_id?: string, request_id: string, error: string | null, } | { "type": "welcome", version: string,
 /**
  * Stable across DNS changes, distinct after provisioning another Hub.
  */

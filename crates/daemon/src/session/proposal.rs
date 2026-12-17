@@ -1,6 +1,5 @@
-//! An agent may propose an action. A live permission card is the only
-//! place it can be granted. Neither the CLI's output nor a saved transcript
-//! is an authorization. Git runs off the session writer.
+//! A live turn can create a local child. Forks and wakes still require
+//! an exact decision. Git runs off the session writer.
 use super::*;
 use crate::agenda::{self, Creation};
 use crate::reader::{Action, Start};
@@ -136,13 +135,12 @@ fn thread(
 }
 
 impl Session {
-    fn plan(
+    fn authorize_proposal(
         &self,
-        action: Action,
         run: &str,
         proof: &str,
         label: Option<&str>,
-    ) -> anyhow::Result<(Proposal, String)> {
+    ) -> anyhow::Result<()> {
         let config = self.shared.config.borrow();
         let spec = config
             .available_session(&self.id, true)
@@ -163,11 +161,24 @@ impl Session {
             "Use the --turn label supplied for the current prompt. Never reuse an earlier label."
         );
         ensure!(
-            self.requests.len() < 3 && self.proposals < 12,
+            self.requests.len() + self.remote_jobs.len() < 3 && self.proposals < 12,
             "too many proposals in this turn"
         );
+        Ok(())
+    }
+
+    fn plan(&self, action: Action) -> anyhow::Result<(Proposal, String)> {
+        let config = self.shared.config.borrow();
+        let spec = config
+            .available_session(&self.id, true)
+            .map_err(anyhow::Error::msg)?;
         let plan = match action {
-            Action::Create { project, start } => thread(&config, spec, project, false, start)?,
+            Action::Create {
+                project,
+                start,
+                machine: None,
+                preset: None,
+            } => thread(&config, spec, project, false, start)?,
             Action::Fork { start } => thread(&config, spec, None, true, start)?,
             Action::Wake {
                 text,
@@ -193,6 +204,7 @@ impl Session {
                 };
                 (Proposal::Wake { when }, text)
             }
+            _ => anyhow::bail!("invalid local proposal"),
         };
         agenda::check_text(&plan.1)?;
         Ok(plan)
@@ -206,7 +218,24 @@ impl Session {
             label,
             reply,
         } = request;
-        let (plan, text) = match self.plan(action, &run, &proof, label.as_deref()) {
+        if let Err(error) = self.authorize_proposal(&run, &proof, label.as_deref()) {
+            let _ = reply.send(Err(error.to_string()));
+            return;
+        }
+        if matches!(
+            action,
+            Action::Machines
+                | Action::Projects { .. }
+                | Action::Exec { .. }
+                | Action::Create {
+                    machine: Some(_),
+                    ..
+                }
+        ) {
+            self.propose_remote(action, reply);
+            return;
+        }
+        let (plan, text) = match self.plan(action) {
             Ok(plan) if !reply.is_closed() => plan,
             Ok(_) => return,
             Err(e) => {
@@ -217,6 +246,7 @@ impl Session {
         // Bind the visible directory before asking. A path (including a
         // symlink to a project) can be replaced while the card is open.
         let path = match &plan {
+            Proposal::Remote { .. } => unreachable!(),
             Proposal::Thread { directory, .. } => directory.clone(),
             Proposal::Wake { .. } => {
                 let config = self.shared.config.borrow();
@@ -247,20 +277,31 @@ impl Session {
             let _ = reply.send(Err(CANCELLED.into()));
             return;
         }
-        let id = format!("weft-action-{}", weft_common::new_id());
-        let mut options = vec![option("allow", "Approve once", OptionStyle::Allow)];
-        let title = match &plan {
-            Proposal::Thread { title, .. } => {
-                options.push(option(
-                    "allow_reply",
-                    "Approve with one reply",
-                    OptionStyle::Allow,
-                ));
-                title.clone()
+        self.proposals += 1;
+        if matches!(plan, Proposal::Thread { fork: false, .. }) {
+            let pending = Pending {
+                run,
+                plan,
+                directory,
+                text,
+                expires: Instant::now() + expires,
+                reply,
+            };
+            if let Err(error) = self.prepare_thread(0, pending).await {
+                self.notice(NoticeLevel::Warn, error);
             }
+            return;
+        }
+        let id = format!("weft-action-{}", weft_common::new_id());
+        let options = vec![
+            option("allow", "Approve once", OptionStyle::Allow),
+            option("deny", "Decline", OptionStyle::Deny),
+        ];
+        let title = match &plan {
+            Proposal::Thread { title, .. } => title.clone(),
+            Proposal::Remote { .. } => unreachable!(),
             Proposal::Wake { .. } => "Schedule a continuation".into(),
         };
-        options.push(option("deny", "Decline", OptionStyle::Deny));
         self.flush();
         self.upsert(
             id.clone(),
@@ -272,7 +313,6 @@ impl Session {
                 chosen: None,
             },
         );
-        self.proposals += 1;
         self.requests.insert(
             id,
             Pending {
@@ -335,8 +375,7 @@ impl Session {
         }
         let at = self.items.index[id];
         if !matches!(&self.items[at].body, ItemBody::Permission { proposal: Some(p), detail, chosen: None, .. } if **p == request.plan && detail == &request.text)
-            || !(matches!(choice.as_str(), "allow" | "deny")
-                || choice == "allow_reply" && matches!(request.plan, Proposal::Thread { .. }))
+            || !matches!(choice.as_str(), "allow" | "deny")
         {
             return Err("Invalid proposal choice.".into());
         }
@@ -379,16 +418,10 @@ impl Session {
             let _ = pending.reply.send(Err(CANCELLED.into()));
             return Err(CANCELLED.into());
         }
-        self.prepare_thread(at, pending, choice == "allow_reply")
-            .await
+        self.prepare_thread(at, pending).await
     }
 
-    async fn prepare_thread(
-        &mut self,
-        end: usize,
-        pending: Pending,
-        allow_reply: bool,
-    ) -> Result<(), String> {
+    async fn prepare_thread(&mut self, end: usize, pending: Pending) -> Result<(), String> {
         let Proposal::Thread {
             fork,
             title,
@@ -414,6 +447,7 @@ impl Session {
         let target = weft_common::new_id();
         let receipt = agenda::receipt_id(&target);
         let registration = Registration {
+            remote: None,
             id: target.clone(),
             retire: false,
             source: self.id.clone(),
@@ -479,7 +513,6 @@ impl Session {
                     preset_id,
                     registration,
                     prompt: pending.text,
-                    reply: allow_reply,
                 };
                 // Last check on the writer, after slow Git operations. A
                 // stopped turn or a changed workspace cannot start work.

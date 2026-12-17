@@ -1236,11 +1236,14 @@ function intent(sessionId: string, held: Track, mode: SendMode = "queue"): Promp
     ? { mode: busy || mode === "interrupt" ? mode : "after", turn } : undefined;
 }
 
-/** A confirmation dialog must not retarget an interruption to a new turn. */
-export function promptBoundary(id: string, mode: SendMode): string {
+/** A slow local save may outlive a subscription or another edit. A
+ * receipt for the captured edit itself leaves the draft unchanged. */
+export function draftGuard(id: string) {
   const held = tracks.get(id);
-  const target = held && intent(id, held, mode);
-  return target ? target.mode + "/" + target.turn : "";
+  const revision = () => held?.unsentDraft === null ? held.draftBase : held?.draftOrigin;
+  const before = revision();
+  return () => !!held && tracks.get(id) === held && !held.blocked && !held.moving &&
+    !held.conflict && revision() === before;
 }
 
 /** The composer sends its own draft. A code review or a history entry
@@ -1683,7 +1686,7 @@ export async function upload(sessionId: string, file: File, active: () => boolea
       const reply = await channel.requests.ask((request_id) => channel.link.send({
         type: "upload", request_id, session_id: sessionId, archive_seen,
         part: { id, name: file.name || "file", size: file.size, offset },
-      }, data));
+      }, data), TRANSFER_TIMEOUT);
       if (end === file.size) stored = expected(reply, "stored").attachment;
       else expected(reply, "transferred");
       progress(end);
@@ -1784,17 +1787,6 @@ export async function query<K extends Reply["kind"]>(
   const daemon = await reached(() => sessionDaemon(sessionId), signal);
   if (!daemon) throw new Error("offline");
   return requestSession(daemon, sessionId, archive_seen, what, expect, signal);
-}
-
-/** A mention picker can preview an unopened thread without opening or
- *  marking it read, subscribing to edits or downloading its history. */
-export async function previewMessages(target: Target, id: string, search: string, signal: AbortSignal) {
-  const archive = archiveThrough;
-  const daemon = await reached(() => daemonAt(target), signal);
-  if (!daemon || target.valid?.() === false) throw new Error("offline");
-  const result = await requestSession(daemon, id, archive,
-    { kind: "read_thread", read: { limit: 10, search: search || undefined } }, "passages", signal);
-  return result.messages;
 }
 
 async function requestSession<K extends Reply["kind"]>(
@@ -3081,7 +3073,8 @@ function place(sessionId: string, held: Track, items: Item[], fresh: boolean): v
             if (current.body.kind === "permission" && current.body.proposal) {
               const plan = current.body.proposal;
               if (plan.action === "thread") void plan.project;
-              else void plan.when.repeat;
+              else if (plan.action === "wake") void plan.when.repeat;
+              else void plan.record.ticket.request;
             }
             reconcile(item.body, null)(current.body);
           } else current.body = item.body;

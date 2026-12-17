@@ -3,7 +3,6 @@
 
 .zoom {
   position: fixed;
-  inset: 0;
   z-index: 60;
   overflow: hidden;
   background: var(--tint);
@@ -26,17 +25,18 @@
   inset: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  background: var(--paper);
+  gap: 7px;
+  background: var(--bar);
   border-bottom: 1px solid var(--soft);
-  padding: calc(6px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
-    6px max(16px, env(safe-area-inset-left));
-  cursor: var(--cursor-arrow, default);
+  padding: 2px 5px 2px 10px;
+  cursor: var(--cursor-move, move);
 }
 .zoom-title {
   flex: 1;
   min-width: 0;
   line-height: 1.35;
+  font-size: 13px;
+  font-weight: 600;
 }
 .zoom-title > * {
   display: block;
@@ -51,12 +51,8 @@
   padding-right: 12px;
   border-right: 1px solid var(--soft);
 }
-.zoom-head .icon-btn { width: 44px; height: 44px; }
-.zoom-title output {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-}
+.zoom .zoom-head .icon-btn { width: 36px; height: 36px; flex: none; }
+.zoom .zoom-head > .icon { flex: none; width: 15px; color: var(--muted); }
 .zoom-message {
   position: absolute;
   inset: 50% auto auto 50%;
@@ -80,9 +76,11 @@
 .zoom-bar {
   position: absolute;
   left: 50%;
-  bottom: calc(18px + env(safe-area-inset-bottom));
+  bottom: 10px;
   display: flex;
-  border: var(--line);
+  border: 1px solid var(--soft);
+  border-radius: 9px;
+  overflow: hidden;
   background: var(--paper);
   transform: translateX(-50%);
   cursor: var(--cursor-arrow, default);
@@ -90,8 +88,9 @@
 .zoom-bar > button {
   display: grid;
   place-items: center;
-  min-width: 44px;
-  height: 44px;
+  min-width: 38px;
+  width: auto;
+  height: 34px;
   padding: 0 8px;
   border: 0;
   background: none;
@@ -102,7 +101,7 @@
   border-left: 1px solid var(--soft);
 }
 .zoom-bar > .zoom-figure {
-  min-width: 62px;
+  min-width: 54px;
 }
 .zoom-bar .icon {
   width: 16px;
@@ -120,32 +119,41 @@
   cursor: var(--cursor-zoom, zoom-in);
 }
 
-.diagram-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 59; }
-.diagram-window {
-  inset: auto;
+.zoom-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 59; }
+.zoom {
   width: min(76vw, 960px);
   height: min(72dvh, 720px);
   border: var(--line);
-  border-radius: 13px;
+  border-radius: 14px;
+  box-shadow: var(--raised);
+  container-type: inline-size;
 }
-.diagram-window.floating {
+.zoom.floating {
   z-index: 12;
   width: clamp(300px, 35vw, 640px);
   height: clamp(210px, 39dvh, 540px);
-  max-width: calc(100vw - 16px);
-  max-height: calc(var(--visible-height, 100dvh) - 16px);
+  box-shadow: 0 6px 32px #25233629, 0 1px 5px #25233612;
 }
-.diagram-window .zoom-head { background: var(--bar); padding: 2px 5px 2px 10px; cursor: var(--cursor-move, move); }
-.diagram-window .zoom-head .icon-btn { width: 36px; height: 36px; }
-.diagram-window .zoom-bar { bottom: 10px; border: 1px solid var(--soft); }
-.diagram-window .zoom-bar button { height: 34px; }
-.diagram-window .zoom-title { font-size: 13px; font-weight: 600; }
 @media (max-width: 760px) {
-  .diagram-window { width: calc(100vw - 24px); height: 60dvh; }
-  .diagram-window.floating { width: min(86vw, 460px); height: 35dvh; }
+  .zoom { width: calc(100vw - 28px); height: 60dvh; }
+  .zoom.floating { width: min(86vw, 460px); height: 35dvh; }
+}
+@media (pointer: coarse) {
+  .zoom .zoom-head .icon-btn, .zoom .zoom-bar button { height: 40px; min-width: 40px; }
+}
+@container (max-width: 420px) {
+  .zoom .zoom-head { gap: 2px; padding-inline: 5px; }
+  .zoom .zoom-head small { padding-right: 3px; margin: 0; font-size: 11px; }
+  .zoom .zoom-head > .icon { width: 12px; }
+  .zoom .zoom-title { font-size: 12px; }
+}
+@container (max-width: 282px) {
+  .zoom .zoom-head > .icon, .zoom .zoom-head small { display: none; }
+  .zoom .zoom-bar button, .zoom .zoom-head .icon-btn { min-width: 32px; width: 32px; padding-inline: 3px; }
+  .zoom .zoom-bar .zoom-figure { min-width: 52px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .diagram-window { animation: arrive 160ms ease-out; }
+  .zoom { animation: arrive 160ms ease-out; }
 }
 
 .zoom:has(.region) .zoom-head { z-index: 1; }

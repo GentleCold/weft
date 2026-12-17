@@ -9,16 +9,20 @@ import { createEditor, type Editor } from "../lib/editor";
 import { pastPrompts } from "../lib/history";
 import { allowed } from "../lib/notify";
 import { EFFORTS, type Attachment, type Preset, type Cli, type Effort, type Extension, type Queued, type SendMode, type Session } from "../proto";
-import { attach, bindFiles, inlineMessage, type Message, fileClipboard, filesIn, orderedFiles, pendingOf, retry } from "../state/attachments";
+import {
+  attach, bindFiles, fileClipboard, filesIn, inlineMessage, type Message, orderedFiles, pendingOf, restoreStashFiles,
+  retry, stashFiles,
+} from "../state/attachments";
 import { menuLayer } from "../state/back";
 import { targetOf, tuneSession } from "../state/hub";
 import { related } from "../state/related";
 import {
   askSide,
   content,
+  draftGuard,
+  draftMachine,
   interrupt,
   prompt,
-  promptBoundary,
   defaultModel,
   resend,
   sendNext,
@@ -30,13 +34,15 @@ import {
   unqueue,
   resolveDraft,
 } from "../state/sessions";
+import { restoreStash, saveStash, type Stash } from "../state/stashes";
 import { savedCopies } from "../state/edits";
 import { messageCopy, outbox, withdraw } from "../state/outbox";
 import { t } from "../strings";
 import { fileOf } from "../state/files";
 import { confirm, fromPane, selected, setDialog, setZoomed, switchRun, view } from "../state/ui";
 import { PeerLink } from "./Delivery";
-import { address, crossReferences, label, mentionable, referenceChoices, references, visit } from "../state/references";
+import { Stashes } from "./Stashes";
+import { crossReferences, label, mentionable, referenceChoices, references, visit } from "../state/references";
 import { openSide } from "../state/thread";
 import { Choices, type Choice, Select } from "./pick";
 import { BusyDots, Button, CopyMessage, Icon, IconButton } from "./ui";
@@ -55,11 +61,12 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
     const index = images.findIndex((file) => file.marker === marker);
     const slides = images.map((file) => file.path
       ? { path: file.path, label: file.name, name: file.name }
-      : { url: file.image!, label: file.name });
+      : { url: file.image!, label: file.name,
+          blob: pendingOf(scope).find((part) => part.marker === file.marker)?.file ?? undefined });
     if (index >= 0) setZoomed({ kind: "image", sessionId, slides, index });
   };
   const read = (file: Attachment) => view({ kind: "file", sessionId, path: file.path, name: file.name });
-  const widgets = () => {
+  const attachments = createMemo(() => {
     const pending = pendingOf(scope);
     const local = pending.filter((item) => item.file || item.missingName).map((item) => ({
       key: item.key, marker: item.marker, name: item.file?.name ?? item.missingName!, image: item.url, path: item.attachment?.path, failed: !!item.problem,
@@ -74,12 +81,7 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
     }));
     const remote = [...saved().filter((file) => file.marker && !pending.some((item) => item.marker === file.marker)),
       ...pending.flatMap((held) => !held.file && held.attachment ? [held.attachment] : [])];
-    const links = references(text()).map((ref) => ({
-      at: ref.at, archived: !mentionable(sessionId, ref.thread),
-      marker: ref.marker, name: label(sessionId, ref), image: null, path: undefined, failed: false, status: "",
-      remove: t.thread.removeReference, open: () => visit(sessionId, ref),
-    }));
-    return [...local, ...links, ...remote.map((file) => {
+    return [...local, ...remote.map((file) => {
       const preview = file.mime.startsWith("image/") && file.size <= 4 << 20 ? fileOf(sessionId, file.path) : null;
       const image = preview?.status === "ready" ? preview.file.url : null;
       return {
@@ -87,7 +89,19 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
         open: () => image ? open(file.marker!) : read(file),
       };
     })];
-  };
+  });
+  const refs = createMemo(() => text().includes("@{") ? references(text()) : undefined);
+  const widgets = createMemo(() => {
+    const files = attachments();
+    const markers = refs();
+    if (!markers?.length) return files;
+    const links = markers.map((ref) => ({
+      at: ref.at, archived: !mentionable(sessionId, ref.thread),
+      marker: ref.marker, name: label(sessionId, ref), image: null, path: undefined, failed: false, status: "",
+      remove: t.thread.removeReference, open: () => visit(sessionId, ref),
+    }));
+    return [...files, ...links];
+  });
   return widgets;
 }
 
@@ -169,9 +183,8 @@ export function Composer(props: {
   const queueing = () => props.busy && !waitForIdle() && !goalControl() && !action() &&
     sideQuestion(text()) === undefined;
   const automatic = () => queueing() && !props.queue.length;
-  const guiding = () => automatic() && cli() === "codex" && !text().trimStart().startsWith("/");
-  const sendLabel = () => action() ? t.command.local[action()!.name] : goalControl() ? t.chat.goalNow : guiding() ? t.chat.guideHint :
-    automatic() ? t.chat.insertHint : queueing() ? t.chat.queue : t.chat.send;
+  const sendLabel = () => action() ? t.command.local[action()!.name] : goalControl() ? t.chat.goalNow :
+    automatic() ? t.chat.insert : queueing() ? t.chat.queue : t.chat.send;
   const [editing, setEditing] = createSignal("");
   const [recallError, setRecallError] = createSignal("");
   const recall = async (queued: Queued) => {
@@ -206,6 +219,11 @@ export function Composer(props: {
     const view = content.views[sessionId];
     return view?.confirmed?.filter((q) => !view.preview?.some((i) => i.id === q.key)) ?? [];
   });
+  const [stashes, showStashes] = createSignal(false);
+  const [stashing, setStashing] = createSignal(false);
+  const [stashNotice, notice] = createSignal("");
+  const reads = new AbortController();
+  let stashButton!: HTMLButtonElement;
   let box!: HTMLDivElement;
   let holder!: HTMLDivElement;
   let picker!: HTMLInputElement;
@@ -231,7 +249,7 @@ export function Composer(props: {
     const word = typed();
     return word === null ? [] : suggestions(catalog(), word);
   });
-  const offering = () => focused() && !editing() && !shut() && (mention() !== undefined || matches().length > 0);
+  const offering = () => focused() && !editing() && !shut() && matches().length > 0;
   createEffect(offering, (open) => open ? menuLayer(() => setShut(true)) : undefined);
 
   // A remote draft does not launch a CLI to look up completions. A
@@ -287,57 +305,58 @@ export function Composer(props: {
     const files = history()?.attachments;
     leaveHistory();
     setRecallError("");
+    notice("");
     setDraft(sessionId, value, files);
     setUnsent("");
     setShut(false);
     setActive(0);
   };
-  const browseThread = (path?: string) => {
-    const word = mention();
-    if (word === undefined) return false;
-    if (path) threads.enter(path);
-    else if (!threads.back()) return false;
-    if (word && word !== "!") editor?.complete("@" + word, word.startsWith("!") ? "@!" : "@");
-    setActive(0);
-    return true;
-  };
-  const referenceBack = () => {
-    const place = threads.place();
-    return place ? { label: t.thread.up, place, onClick: () => browseThread() } : undefined;
+  const stashBlocked = () => !!history() || !!editing() || blocked() || !!props.session.archived;
+  const stashFailed = () => setUnsent(t.chat.stashFailed);
+  const applyStash = async (entry?: Stash) => {
+    const value = editor?.text();
+    const owner = draftMachine(sessionId);
+    if (stashBlocked() || stashing() || value === undefined || !owner) return;
+    if (entry ? value.length > 0 : !value) return;
+    const run = props.session.run_id;
+    const current = fromPane();
+    const unchanged = draftGuard(sessionId);
+    setStashing(true);
+    setUnsent("");
+    notice("");
+    try {
+      const files = entry ? await restoreStash(entry, owner) :
+        await stashFiles(sessionId, owner, value, snapshot(savedFiles()), reads.signal);
+      if (!entry) await saveStash(sessionId, owner, value, files);
+      showStashes(false);
+      if (!holder.isConnected || !current() || !unchanged() || stashBlocked() || owner !== draftMachine(sessionId) ||
+          run !== props.session.run_id || editor?.text() !== value || text() !== value) {
+        notice(t.chat.stashChanged);
+        return;
+      }
+      if (entry) restoreStashFiles(sessionId, files);
+      const next = entry?.text ?? "";
+      setDraft(sessionId, next, []);
+      editor.setText(next);
+      if (!entry) notice(t.chat.stashSaved);
+      editor.focus();
+    } catch {
+      stashFailed();
+    } finally {
+      setStashing(false);
+    }
   };
   const take = (choice: Choice) => {
-    const value = choice.value === "@!" ? "@!" : choice.value + " ";
     const word = mention();
-    if (word !== undefined && choice.value.startsWith("/")) {
-      if (choice.value === "/more") setActive(Math.max(0, threads.more()));
-      else browseThread(choice.value);
+    const value = choice.value + " ";
+    if (word !== undefined) {
+      if (choice.value === "/more") setActive(threads.more());
+      else if (mentionable(sessionId, choice.value.slice(2, -1))) editor?.complete("@" + word, value);
       return;
     }
-    if (word !== undefined) return editor?.complete("@" + word, value);
     editor?.setText(value);
     edit(value);
     editor?.focus();
-  };
-  const authorize = async (targets: string[], source: string, expected?: Record<string, string>) => {
-    if (targets.length > 16) { setUnsent(t.thread.notifyLimit); return; }
-    const titles: string[] = [];
-    const notify: Record<string, string> = {};
-    for (const id of targets) {
-      const thread = mentionable(sessionId, id);
-      if (!thread || id === sessionId || expected && expected[id] !== thread.run_id) {
-        setUnsent(t.thread.notifyChanged);
-        return;
-      }
-      notify[id] = thread.run_id;
-      titles.push(address(thread) + " · " + id.slice(0, 6));
-    }
-    if (!await confirm(t.thread.notifyConfirm(titles.join("」、「")), t.thread.allowNotify)) return;
-    if (!holder.isConnected || blocked() || props.session.run_id !== source ||
-      targets.some((id) => mentionable(sessionId, id)?.run_id !== notify[id])) {
-      setUnsent(t.thread.notifyChanged);
-      return;
-    }
-    return notify;
   };
   const send = async (mode: SendMode = automatic() ? "steer" : "queue") => {
     if (editing() || blocked()) return;
@@ -386,19 +405,7 @@ export function Composer(props: {
         edit("");
       }
     } else {
-      // Only a visible link confirmed here may grant a notification.
-      // A quotation, automatic review or outbox retry cannot add peers.
-      const targets = [...new Set(refs.filter((r) => r.notify).map((r) => r.thread))];
-      let notify: Record<string, string> | undefined;
-      if (targets.length) {
-        const boundary = promptBoundary(sessionId, mode);
-        notify = await authorize(targets, props.session.run_id);
-        if (!notify) return;
-        if (prior !== history() || editor?.text() !== message || boundary !== promptBoundary(sessionId, mode)) {
-          return setUnsent(t.thread.notifyChanged);
-        }
-      }
-      const sent = prompt(sessionId, message, files, mode, !prior, notify, remote.length ? remote : undefined);
+      const sent = prompt(sessionId, message, files, mode, !prior, undefined, remote.length ? remote : undefined);
       if (!sent) return;
       if (prior) leaveHistory();
       editor?.setText(prior ? content.views[sessionId]?.draft ?? "" : "");
@@ -414,15 +421,14 @@ export function Composer(props: {
     if (!offering() || event.shiftKey || event.isComposing) return false;
     const { key } = event;
     const count = matches().length;
-    if (!count && key !== "Escape") return key === "Enter" || key === "Tab";
     if (key === "ArrowDown") setActive((at) => (at + 1) % count);
     else if (key === "ArrowUp") setActive((at) => (at + count - 1) % count);
     else if (key === "Tab" || key === "Enter" && mention() !== undefined) take(matches()[Math.min(active(), count - 1)]);
-    else if (key === "Escape") { if (!browseThread()) setShut(true); }
+    else if (key === "Escape") { setShut(true); setMention(undefined); }
     else return false;
     return true;
   };
-  const hint = () => guiding() ? t.chat.placeholderGuide : automatic() ? t.chat.placeholderInsert :
+  const hint = () => automatic() ? t.chat.placeholderInsert :
     props.busy ? t.chat.placeholderBusy : t.chat.placeholder;
   // A press on the bar's bare part is a press into the text.
   const onBar = (event: PointerEvent) => {
@@ -452,6 +458,7 @@ export function Composer(props: {
     const watcher = new ResizeObserver(([entry]) => setTight(entry.contentRect.width < TIGHT));
     watcher.observe(box);
     return () => {
+      reads.abort();
       unbind();
       watcher.disconnect();
       made.destroy();
@@ -480,6 +487,7 @@ export function Composer(props: {
           <Button onClick={() => setDialog({ kind: "recovery" })}>{t.chat.otherDraft}</Button>
         </div>
       </Show>
+      <Show when={stashNotice()}><p class="notice-line" role="status">{stashNotice()}</p></Show>
       <Show when={unsent()}>
         <p class="notice-line problem">{unsent()}</p>
       </Show>
@@ -504,14 +512,13 @@ export function Composer(props: {
                   <Show when={sent().moved}><span class="queue-warning">{t.chat.moved}</span></Show>
                   <Show when={sent().review}><span class="queue-warning">{t.chat.checkTurn}</span></Show>
                   <Show when={sent().missingUpload}><span class="queue-warning">{t.attach.resend}</span></Show>
-                  <Show when={!props.session.needs_access && !sent().missingUpload}>
+                  <Show when={!props.session.needs_access && !sent().missingUpload && !sent().notify}>
                     <IconButton icon="refresh" label={sent().during?.mode === "interrupt" ? t.chat.retryNormal : t.attach.retry}
                       onClick={async () => {
-                        const { moved, key, machineId, during, notify } = sent();
+                        const { moved, key, machineId, during } = sent();
                         const source = props.session.run_id;
                         if (moved && !await confirm(t.chat.movedMessage, t.chat.moveMessage)) return;
                         if (during?.mode === "interrupt" && !await confirm(t.chat.retryNormal, t.attach.retry)) return;
-                        if (notify && !await authorize(Object.keys(notify), source, notify)) return;
                         if (holder.isConnected) resend(sessionId, key, machineId, cli(), source);
                       }} />
                   </Show>
@@ -537,16 +544,23 @@ export function Composer(props: {
       <Show when={offering()}>
         <Choices anchor={box} input={editor?.input} label={t.chat.suggestions}
           choices={matches()} active={Math.min(active(), matches().length - 1)} onPick={take}
-          back={referenceBack()}
-          empty={threads.empty()}
-          caption={mention() === undefined ? t.cli[cli()] + " · " + t.command.prompt : threads.caption()} />
+          caption={mention() === undefined ? t.cli[cli()] + " · " + t.command.prompt : t.thread.browse} />
       </Show>
       <Show when={waitForIdle()}><p class="notice-line" role="status">{t.chat.resumeIdle}</p></Show>
       <Show when={recallError()}><p class="notice-line problem" role="alert">{recallError()}</p></Show>
       <div class="composer-box" ref={box}>
-        <div class="composer-text" inert={!!editing()} ref={holder} onFocusIn={() => setFocused(true)} onFocusOut={() => setFocused(false)} />
+        <Show when={stashes()}>
+          <Stashes id={sessionId} trigger={stashButton} hasDraft={!!text()} disabled={stashBlocked()}
+            pending={stashing()} apply={applyStash} close={() => showStashes(false)} failed={stashFailed} />
+        </Show>
+        <div class="composer-text" inert={!!editing()} ref={holder} onFocusIn={() => setFocused(true)}
+          onFocusOut={() => { setFocused(false); setMention(undefined); }} />
         <div class="composer-bar" onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} disabled={!!editing()} onClick={() => picker.click()} />
+          <button type="button" class="stash" ref={stashButton} aria-expanded={stashes() ? "true" : "false"}
+            onClick={() => showStashes(!stashes())}>
+            <Show when={!stashing()} fallback={<BusyDots />}><Icon name="stash" /></Show>{t.chat.stash}
+          </button>
           <Show when={props.preset}>{(preset) => <Tune session={props.session} preset={preset()} tight={tight()} />}</Show>
           <span class="grow" />
           <Show when={editing() || pending().some((sent) => !sent.shown)} fallback={
@@ -555,18 +569,6 @@ export function Composer(props: {
             <span class="delivery" role="status"><BusyDots /><Show when={!tight()}>{editing() ? t.chat.recalling : t.chat.sending}</Show></span>
           </Show>
           <Show when={props.busy}>
-            <Show when={text().trim() && queueing()}>
-              <Show when={automatic()}>
-                <button type="button" class="wait-next" title={t.chat.queue} aria-label={t.chat.queue}
-                  disabled={disabled()} onClick={() => send("queue")}>{t.chat.queued}</button>
-              </Show>
-              <Show when={!automatic() || guiding()}>
-                <button type="button" class="insert-next" title={t.chat.interruptAndSend}
-                  aria-label={t.chat.interruptAndSend} disabled={disabled() || stopping()} onClick={() => send("interrupt")}>
-                  {tight() ? t.chat.insert : t.chat.interruptAndSend}
-                </button>
-              </Show>
-            </Show>
             <button
               type="button"
               class="send stop"
@@ -578,6 +580,12 @@ export function Composer(props: {
             >
               <Show when={stopping()} fallback={<Icon name="stop" />}><BusyDots /></Show>
             </button>
+            <Show when={queueing()}>
+              <button type="button" class="wait-next" disabled={disabled()}
+                onClick={() => send(automatic() ? "queue" : "steer")}>
+                {automatic() ? t.chat.queue : t.chat.insert}
+              </button>
+            </Show>
           </Show>
           <button
             type="button"
@@ -588,8 +596,8 @@ export function Composer(props: {
             onClick={() => send()}
           >
             <Show when={queueing()} fallback={<><Icon name={action() ? "forward" : "send"} />{goalControl() && t.chat.immediate}</>}>
-              <Icon name={automatic() ? guiding() ? "steer" : "insert" : "queue"} />
-              {automatic() ? guiding() ? t.chat.guide : t.chat.insert : t.chat.queued}
+              <Icon name={automatic() ? "insert" : "queue"} />
+              {sendLabel()}
             </Show>
           </button>
         </div>
@@ -633,7 +641,7 @@ function QueueEntry(props: {
     if (delivery) return t.thread.status[delivery];
     if (!props.busy) return t.chat.paused;
     const mode = entry().route?.mode;
-    return mode === "steer" ? t.chat.waitingGuide : mode === "interrupt" ? t.chat.waitingInsert : t.chat.queued;
+    return mode === "steer" || mode === "interrupt" ? t.chat.waitingInsert : t.chat.queued;
   };
   return <li class={{ queued: true, editing: editing() }}>
     <div class="queue-message">
@@ -667,8 +675,6 @@ function QueueEntry(props: {
             <Show when={!props.first}>
               <IconButton icon="up" label={t.chat.sendNext} disabled={editing()} onClick={() => sendNext(id(), entry().id, false)} />
             </Show>
-            <button type="button" class="insert-next" title={t.chat.interruptAndSend} aria-label={t.chat.interruptAndSend}
-              disabled={editing() || !!stopping()} onClick={() => interrupt(id(), entry().id)}>{t.chat.insert}</button>
           </Show>
         </Show>
         <IconButton icon="close" label={t.chat.unqueue} disabled={editing()} onClick={() => unqueue(id(), entry().id)} />

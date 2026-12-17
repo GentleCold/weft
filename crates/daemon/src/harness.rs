@@ -10,17 +10,36 @@ use weft_proto::{Cli, Reply};
 
 static INSTALLING: Mutex<()> = Mutex::const_new(());
 
-fn preference(dir: &Path, cli: Cli) -> PathBuf {
-    dir.join(format!("auto-update-{}", cli.binary()))
+const PREFERENCE: &str = "auto-update-harnesses";
+
+// Preserve partial opt-ins until the user explicitly sets the machine switch.
+async fn enabled(dir: &Path, cli: Cli) -> anyhow::Result<bool> {
+    match tokio::fs::read(dir.join(PREFERENCE)).await {
+        Ok(bytes) => Ok(bytes == b"all"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(tokio::fs::try_exists(dir.join(format!("auto-update-{}", cli.binary()))).await?)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn set_automatic(dir: &Path, on: bool) -> anyhow::Result<()> {
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(if on { b"all" } else { b"off" })?;
+        file.as_file().sync_all()?;
+        file.persist(dir.join(PREFERENCE))?;
+        Ok(())
+    })
+    .await?
 }
 
 pub async fn daily(dir: PathBuf) {
     loop {
         for cli in Cli::ALL {
-            if tokio::fs::try_exists(preference(&dir, cli))
-                .await
-                .unwrap_or(false)
-            {
+            if enabled(&dir, cli).await.unwrap_or(false) && which::which(cli.binary()).is_ok() {
                 if let Err(error) = manage(&dir, cli, true, Install::Scheduled, None).await {
                     tracing::warn!(?cli, %error, "automatic CLI update skipped");
                 }
@@ -44,15 +63,8 @@ pub async fn manage(
     install: Install,
     automatic: Option<bool>,
 ) -> anyhow::Result<Reply> {
-    let flag = preference(dir, cli);
-    if let Some(enabled) = automatic {
-        if enabled {
-            tokio::fs::write(&flag, b"enabled").await?;
-        } else if let Err(error) = tokio::fs::remove_file(&flag).await {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(error.into());
-            }
-        }
+    if let Some(on) = automatic {
+        set_automatic(dir, on).await?;
     }
     if automatic.is_some() || (!check && install == Install::None) {
         return Ok(Reply::Harness {
@@ -62,7 +74,7 @@ pub async fn manage(
                 current(cli).await.ok()
             },
             latest: None,
-            automatic: tokio::fs::try_exists(&flag).await?,
+            automatic: enabled(dir, cli).await?,
         });
     }
     let mut installed = current(cli).await?;
@@ -72,7 +84,7 @@ pub async fn manage(
         let _idle = ACTIVITY
             .try_write()
             .context("finish active turns and terminals, then retry")?;
-        if install == Install::Scheduled && !tokio::fs::try_exists(&flag).await? {
+        if install == Install::Scheduled && !enabled(dir, cli).await? {
             return Ok(Reply::Harness {
                 installed: Some(installed),
                 latest: Some(version),
@@ -90,7 +102,7 @@ pub async fn manage(
     Ok(Reply::Harness {
         installed: Some(installed),
         latest: Some(version),
-        automatic: tokio::fs::try_exists(&flag).await?,
+        automatic: enabled(dir, cli).await?,
     })
 }
 
@@ -187,4 +199,25 @@ async fn upgrade(cli: Cli, version: &str) -> anyhow::Result<()> {
         "CLI update failed; check installation permissions and package manager"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_an_explicit_choice_changes_other_harnesses() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        std::fs::write(root.join("auto-update-codex"), "enabled")?;
+        assert!(enabled(root, Cli::Codex).await?);
+        assert!(!enabled(root, Cli::Claude).await?);
+        for on in [true, false] {
+            manage(root, Cli::Claude, false, Install::None, Some(on)).await?;
+            for cli in Cli::ALL {
+                assert_eq!(enabled(root, cli).await?, on);
+            }
+        }
+        Ok(())
+    }
 }

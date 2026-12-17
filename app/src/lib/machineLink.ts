@@ -7,18 +7,22 @@ import { createRequests } from "./requests";
 import type { Meeting } from "./tunnel";
 import { Uplink, waitForTransfer } from "./uplink";
 
-export function commandLanes(channel: MachineLink) {
-  const drain = () => channel.link.drain();
+export function commandLanes(channel: MachineLink, transfer = false) {
+  const drain = () => channel.link.drain(transfer);
   return {
     bulk: new Uplink(drain, "command"), interactive: new Uplink(drain, "interactive"),
-    archive: new Uplink(drain, "background"), files: new Uplink(drain, "background"),
+    archive: new Uplink(drain, "shared"), files: new Uplink(drain, transfer ? "background" : "shared"),
   };
 }
 
 export class MachineLink {
   link!: Link<ClientToDaemon>;
   online = false;
-  commands = commandLanes(this);
+  commands: ReturnType<typeof commandLanes>;
+
+  constructor(transfer = false) {
+    this.commands = commandLanes(this, transfer);
+  }
   readonly frames = new Frames();
   readonly requests = createRequests<Reply>((id, expired) => {
     this.frames.drop(id);
@@ -68,7 +72,7 @@ export class Transfers {
   }
 
   private open(): Transfer {
-    const channel = new MachineLink();
+    const channel = new MachineLink(true);
     let cancel!: () => void;
     const ready = new Promise<MachineLink>((resolve, reject) => {
       cancel = () => {

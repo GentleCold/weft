@@ -1,13 +1,11 @@
 import { Show } from "solid-js";
 
-import { inTauri, phone } from "../lib/device";
+import { inTauri } from "../lib/device";
 import { saveDocument, suggestedName } from "../lib/documentSave";
 import { saveOnDevice, saveStatus, savingFile } from "../state/download";
 import type { LoadedFile } from "../state/files";
 import { t } from "../strings";
 import { BusyDots, Icon, IconButton } from "./ui";
-
-const mobile = inTauri && phone;
 
 export function SaveStatus() {
   return <Show when={saveStatus()}>{(message) => (
@@ -19,7 +17,7 @@ export function SaveStatus() {
 }
 
 export function Download(props: { file: Pick<LoadedFile, "blob" | "url"> | undefined; name: string }) {
-  return <Show when={props.file?.blob}>{(blob) => mobile
+  return <Show when={props.file?.blob}>{(blob) => inTauri
     ? <IconButton icon="download" label={t.viewer.download} disabled={savingFile()} onClick={() => {
         const file = blob(), name = props.name;
         void saveOnDevice((progress) => saveDocument(file, name, progress));

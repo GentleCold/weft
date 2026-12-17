@@ -61,10 +61,11 @@ before changing a boundary. Document changes to these rules first.
   observed archive revision with changes. Archived threads are read-only
   and cannot be referenced. Restoration never starts old work.
 - Keep CLI formats inside `agent/`. Nest subagent activity under its parent.
-  Keep terminals independent of threads. A reference grants read access
-  only. Cross-machine grants bind both live revisions and a blinded scope.
-  Sending to a peer requires a separate grant. Creating, forking or
-  scheduling from a CLI requires approval of the exact action.
+  Keep terminals independent of threads. A user-selected thread or a newly
+  created parent and child can exchange scoped messages across turns.
+  Keep passage and note selections narrow. Bind cross-machine links to
+  both live revisions and a blinded scope. Allow direct local creation
+  in registered projects. Forks and wakes still need exact approval.
 - Treat agent output as untrusted. Sanitize Markdown, restrict diagrams and
   document previews, and block remote images. Encrypt caches and backups.
   Preserve installation profiles and device identity across updates.

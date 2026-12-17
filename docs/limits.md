@@ -32,10 +32,14 @@
 | Long replies | Above 8 MiB of stored JSON, read or copy the original as plain text, about 128 KiB per page. Reading uncached pages needs the machine online. |
 | Answer to an agent question | 64 KiB per answer |
 | Upload or ordinary file download | 20 MiB per file |
-| References | 128 distinct selections per message, 16 notification targets |
-| Cross-machine references | 4,096 grants per Hub. Unsent selections expire after ten minutes. Receipt access lasts up to 30 days. |
-| `weft send` | Up to 16 sends per turn, 6,144 bytes of text each |
-| Agent proposals to create, fork or schedule | Three outstanding and 12 total per turn, up to 15 minutes to approve |
+| References | 128 distinct selections per message |
+| Thread links | 4,096 per Hub including parent links. Unsubmitted selections expire after ten minutes. |
+| `weft send` | 16 sends per turn, 6,144 bytes each, eight hops per chain |
+| Agent creation, fork and wake requests | 12 total per turn. Forks and wakes allow three pending approvals for up to 15 minutes. |
+| Cross-machine access | 64 outstanding jobs and 128 reusable grants per Hub, four concurrent jobs per destination |
+| Remote creation | 120 characters in the title, 6,144 bytes in the prompt, 40 seconds to confirm launch |
+| Remote execution | Five minutes, no interactive input. First 16 KiB of each output stream retained. Exceeding 4 MiB on either stream stops the job. |
+| Remote project list | 96 KiB of JSON |
 | Scheduled wakes | 16 plans per thread, 6,144 bytes per instruction |
 | Knowledge article | 48 local pictures, 64 MiB combined |
 | Search | 100 message results or 200 matching code lines |

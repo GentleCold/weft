@@ -510,18 +510,6 @@ impl Contents {
                 base_url,
                 api_key,
             } => {
-                let name = name.trim().to_string();
-                ensure!(
-                    !name.is_empty() && name.len() <= 160,
-                    "enter a provider name"
-                );
-                ensure!(
-                    !self
-                        .providers
-                        .iter()
-                        .any(|(key, entry)| Some(key) != id.as_ref() && entry.name == name),
-                    "choose another provider name"
-                );
                 ensure!(
                     base_url.len() <= 2048 && !base_url.contains(['\\', '\r', '\n']),
                     "invalid provider URL"
@@ -536,6 +524,30 @@ impl Contents {
                         && url.query().is_none()
                         && url.fragment().is_none(),
                     "use HTTPS or a local loopback address"
+                );
+                let mut name = name.trim().to_owned();
+                let taken = |value: &str| {
+                    self.providers
+                        .iter()
+                        .any(|(key, entry)| Some(key) != id.as_ref() && entry.name == value)
+                };
+                if name.is_empty() {
+                    let base = url
+                        .host_str()
+                        .unwrap()
+                        .chars()
+                        .take(140)
+                        .collect::<String>();
+                    name = base.clone();
+                    let mut number = 1;
+                    while taken(&name) {
+                        number += 1;
+                        name = format!("{base} ({number})");
+                    }
+                }
+                ensure!(
+                    name.len() <= 160 && !taken(&name),
+                    "choose another provider name"
                 );
                 let mut provider = Provider {
                     base_url: url.as_str().trim_end_matches('/').to_string(),
@@ -633,5 +645,47 @@ impl Contents {
             }
             _ => bail!("invalid profile operation"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unnamed_providers_keep_distinct_ids_and_preserve_keys_only_at_the_same_address() {
+        let mut profiles = Contents::default();
+        let config = Config::default();
+        let save = |existing: Option<(String, String)>, host: &str| ProfileAction::Save {
+            api_key: existing.is_none().then(|| "test-value".into()),
+            id: existing.as_ref().map(|v| v.0.clone()),
+            revision: existing.map(|v| v.1),
+            name: String::new(),
+            base_url: format!("https://{host}/v1"),
+        };
+        for _ in 0..2 {
+            profiles
+                .change(&config, save(None, "provider.example"))
+                .unwrap();
+        }
+        let mut names: Vec<_> = profiles
+            .providers
+            .values()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["provider.example", "provider.example (2)"]);
+        let (id, item) = profiles.providers.first_key_value().unwrap();
+        let key = (id.clone(), item.revision.clone());
+        assert!(profiles
+            .change(&config, save(Some(key.clone()), "other.example"))
+            .is_err());
+        profiles
+            .change(&config, save(Some(key.clone()), "provider.example"))
+            .unwrap();
+        assert_eq!(profiles.providers[&key.0].provider.api_key, "test-value");
+        assert!(profiles
+            .change(&config, save(Some(key), "provider.example"))
+            .is_err());
     }
 }

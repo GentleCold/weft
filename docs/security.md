@@ -48,7 +48,7 @@ Public requests can consume Cloudflare quota.
 | Hub | Device public keys, credential hashes, machine and project paths, preset references, model choices, user-set context limits, thread index, user-set titles, status and unread state. The Worker processes this metadata over TLS. Durable Object records are sealed with AES-GCM under the deployment key. Protect the Cloudflare account and Worker secrets. |
 | Relay | Endpoint addresses, room identifiers, timing and traffic sizes. The live Hub authorizes socket upgrades. Each client and machine authenticate their peer with enrolled Noise keys. Session data crosses the relay as ciphertext. |
 | Daemon | Weft transcripts, file changes, drafts, questions, notes, uploads, local files and native CLI data. Protect these with OS permissions and disk encryption. Provider keys and preset environments are encrypted separately with a key in the data directory. Someone with the complete directory can recover them. |
-| Client | Pairing credentials, cached index and conversation pages, file and directory data, local drafts and pending sends use a non-exportable device encryption key. Layout preferences and bookkeeping such as IDs, sizes and timestamps may be visible locally. Software running as the device user may still use the key. |
+| Client | Pairing credentials, cached index and conversation pages, file and directory data, local drafts, stashes including their files and pending sends use a non-exportable device encryption key. Layout preferences and bookkeeping such as IDs, sizes and timestamps may be visible locally. Software running as the device user may still use the key. |
 
 The Worker checks the public Weft release manifest on GitHub. Its request
 uses a fixed URL and includes no device, project or thread data. For a
@@ -73,10 +73,9 @@ machine requires your confirmation.
 ## Machine boundaries
 
 Isolation blocks Weft project transfer and provider forwarding in both
-directions. An isolated machine can initiate a reference or an approved
-notification to an ordinary machine. Other machines cannot reference it
-or send it notifications. If you authorize an outbound notification,
-the selected agent can send text from that machine to its destination.
+directions. An isolated machine can initiate a reference or a message
+to an ordinary machine. Other machines cannot reference it or send it
+messages. A thread selection can transmit text to its destination.
 Isolation leaves client access, backups and
 local harnesses available. Use OS users, containers or virtual machines,
 separate home directories and network controls for mutually untrusted
@@ -98,30 +97,19 @@ the provider's usage before manually repeating an uncertain request.
   per-command approval. Inspect projects before granting access. A
   read-only viewer cannot constrain a CLI or language server. An enabled
   language server may execute build scripts.
-- A user-selected `@` reference scopes the `weft` helper's read access.
-  Across machines the Hub keeps an encrypted route, the two thread
-  revisions and an opaque scope digest. The daemons exchange the selected
-  material over a separate authenticated Noise connection, even after
-  the client closes. A shared note grants access to the note.
-  Provisional links expire after ten minutes unless the source commits
-  the prompt. Only the live source connection can activate a notification
-  route once. The recipient checks at most 16 distinct delivery slots and
-  remembers them across rewinds. Ending the turn leaves pending receipts
-  readable for up to 30 days. Receipt checks cannot send a message.
-  Separate `@!` confirmation grants text delivery to one destination run in the
-  current main turn. A notification carries its source, grants no new
-  reference and cannot act as a Weft control command. Treat peer text as
-  untrusted instructions. These checks govern the helper. An agent with
-  shell access still has the account's filesystem and network permissions.
-  The helper needs a live Hub connection to read or send across threads.
-  Only the user can force a running CLI to stop.
-- An agent can propose creating a thread, forking or scheduling a wake.
-  A paired client approves the exact proposal. Check the prompt, target
-  and any recurrence before granting access. A new thread can reply to
-  its source only with an explicit grant, once, in its first turn. A
-  schedule can start a CLI while all clients are closed. Restored plans
-  are paused. Review the checkout, permissions and queued prompts before
-  starting them again.
+- Selecting a whole thread with `@` allows the two live threads to
+  read and send across turns without another confirmation. A message
+  or note link shares only the selected material. Isolation still applies
+  separately in each direction. The Hub stores encrypted routes, revision
+  IDs and opaque scope digests. The source daemon resolves content over
+  authenticated Noise. Provisional selections expire after ten minutes.
+  Archiving, replacing a run or revoking the issuing device invalidates
+  the associated links. A locator, quote or incoming message carries
+  no user authority. Only the user can force a running CLI to stop.
+- Agents may create a local thread under a registered project, optionally
+  in a separate worktree, and exchange messages with the child. Forks
+  and scheduled wakes still require approval. A schedule can start a
+  CLI with all clients closed. Restored schedules stay paused.
 - Tool cards retain a short description. Diffs, permission details,
   questions, agent replies, stored transcripts and native histories can
   contain sensitive data. Review these before sharing or exporting.
@@ -146,7 +134,7 @@ and index are authenticated. A separate recovery key opens **one backup**.
 Store it apart from the file. It grants no Hub management rights.
 
 The v3 envelope can hold a transcript split across several records.
-Restore those backups with the protocol 9 daemon. It checks record
+Restore those backups with a matching protocol 10 daemon. It checks record
 order, identity, lengths and completeness before installation. Review
 the [size limits](limits.md#storage-transfer-and-removal) before relying
 on a backup.
@@ -178,3 +166,41 @@ in a sandbox. Office previews read embedded content and do not run macros.
 Open trusted documents only. Downloading a file or image gives the chosen
 destination a regular, unencrypted copy. On iOS a temporary private copy
 lasts through the system export dialog.
+
+## Agent access to another machine
+
+Only an active main turn can ask. Machine discovery exposes the names,
+IDs and availability of enrolled, non-isolated peers. Reading their project
+list requires a separate decision. An execution grant permits arbitrary
+programs as the destination daemon account, starting in one registered
+directory. That directory is **not a sandbox**. Even a single invocation
+can change files outside it, use the network or leave persistent changes.
+Use a low-privilege account. Keep secrets out of arguments and output.
+
+A paired client approves once by default. A larger grant explicitly covers
+one turn or the current thread and run, for the same operation, machine
+and project. Creation always requires a new exact decision. References,
+notifications, transfers and provider routes confer no such access.
+Isolation on either side, device revocation, a changed source run, archive
+or removal of the destination invalidate access. Restore cannot rearm it.
+Revocation stops further use and signals active operations. It cannot undo
+effects or recall results already delivered to the source, its agent,
+history, clients or backups.
+
+The Hub checks live devices, source revision, registered destination,
+operation and opaque request binding. Only the encrypted daemon channels
+carry arguments, proposed titles, instructions and output. The receiver
+checks a separate directional Noise key and live ticket before accepting
+one request. After the packet arrives the target must redeem that
+ticket once with the Hub on its signed control connection. A pending
+handshake cannot outlive a revocation and authorize new work. A lost
+acknowledgment means the operation may have run.
+Never retry automatically. Inspect the target before repeating work.
+
+Execution receives a small allowlist of system variables, including the
+destination PATH and home. It inherits no Weft tokens or preset secrets.
+Programs may still read that account's files or invoke services. Process
+group cleanup cannot reclaim work delegated to external services or
+a process that escaped its Unix group. A cancellation acknowledgment
+means the Hub withdrew the ticket. Check the machine for any remaining
+effects, especially during a partition.

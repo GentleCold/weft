@@ -18,7 +18,7 @@ import { baseName, extension } from "../lib/paths";
 import type { FileDiff } from "../proto";
 import { fileLayout } from "../state/fileLayout";
 import { fileOf, reloadFile, type LoadedFile } from "../state/files";
-import { isPinned, showPicture, temporaryPins, togglePicture } from "../state/pictures";
+import { isPinned, showPicture, togglePicture } from "../state/pictures";
 import { query } from "../state/sessions";
 import {
   narrow,
@@ -63,8 +63,8 @@ function FileTools(props: { file: FileTab }) {
   return <>
     <Show when={loaded()}>{(file) => <small class="file-size">{compactBytes(file().size)}</small>}</Show>
     <Show when={loaded()?.url && loaded()?.mime.startsWith("image/")}>
-      <IconButton icon="pin" on={pin()} label={pin() ? t.zoom.unpin : t.zoom.pin}
-        onClick={() => togglePicture(id(), { path: path(), label: name(), name: name() })} />
+      <IconButton icon="pin" on={pin()} label={pin() ? t.zoom.detach : t.zoom.float}
+        onClick={() => togglePicture(id(), { path: path(), label: name(), name: name() }, props.file.siblings)} />
     </Show>
     <Download file={loaded()} name={name()} />
     <IconButton icon="refresh" label={t.viewer.reload} onClick={() => reloadFile(id(), path())} />
@@ -266,9 +266,6 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
   };
   return (
     <>
-      <Show when={temporaryPins() && file()?.mime.startsWith("image/")}>
-        <p class="hint problem" role="status">{t.zoom.temporary}</p>
-      </Show>
       <Switch>
         <Match when={state().status === "loading"}>
           <p class="hint">{t.chat.loading}</p>

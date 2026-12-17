@@ -16,6 +16,7 @@ import {
 
 import { t } from "../strings";
 import { editorMarkdown } from "./editorMarkdown";
+import { mentionAt } from "./mention";
 import { listIndent } from "./listEditing";
 import { fileSvg, fileType } from "./filetypes";
 import { iconSvg } from "./icons";
@@ -213,15 +214,47 @@ export interface InlineFile {
   open: () => void;
 }
 
+// On an insertion immediately before a replacement CodeMirror can call
+// toDOM again without offering updateDOM. The attachment descriptor lives
+// across text edits, so keep its decoded thumbnail for that whole lifetime.
+const thumbnails = new WeakMap<InlineFile, HTMLElement>();
+
 class FileWidget extends WidgetType {
-  constructor(readonly file: InlineFile, readonly selected: boolean) { super(); }
+  constructor(readonly file: InlineFile, readonly selected: boolean, readonly unique: boolean) { super(); }
   eq(other: FileWidget): boolean {
+    if (this.file.image) {
+      return this.unique === other.unique && this.file === other.file && this.selected === other.selected;
+    }
     return this.selected === other.selected && this.file.marker === other.file.marker &&
       this.file.status === other.file.status && this.file.image === other.file.image &&
       this.file.key === other.file.key && this.file.path === other.file.path &&
       this.file.archived === other.file.archived && this.file.failed === other.file.failed && this.file.name === other.file.name;
   }
+  // Progress and selection change independently of the image bytes.
+  // Keep the decoded image and the editor's DOM position intact.
+  updateDOM(root: HTMLElement, _view: EditorView, previous: this): boolean {
+    if (previous.file.marker !== this.file.marker || !this.file.image ||
+        previous.file.image !== this.file.image) return false;
+    if (previous.unique) thumbnails.delete(previous.file);
+    if (this.unique) thumbnails.set(this.file, root);
+    const open = root.firstElementChild as HTMLButtonElement;
+    const image = open.firstElementChild as HTMLImageElement;
+    root.classList.toggle("selected", this.selected);
+    root.classList.toggle("failed", this.file.failed);
+    open.title = this.file.status || this.file.name;
+    open.onclick = this.file.open;
+    image.alt = this.file.name;
+    const status = this.file.status ? " · " + this.file.status : "";
+    if (image.nextSibling) image.nextSibling.textContent = status;
+    else if (status) open.append(status);
+    return true;
+  }
   toDOM(view: EditorView): HTMLElement {
+    const cached = this.unique && this.file.image && thumbnails.get(this.file);
+    if (cached) {
+      cached.classList.toggle("selected", this.selected);
+      return cached;
+    }
     const root = document.createElement("span");
     root.className = `inline-upload${this.file.failed ? " failed" : ""}`;
     root.classList.toggle("selected", this.selected);
@@ -248,12 +281,14 @@ class FileWidget extends WidgetType {
     remove.tabIndex = -1;
     remove.setAttribute("aria-label", this.file.remove);
     remove.textContent = "×";
+    const length = this.file.marker.length;
     remove.onclick = () => {
       const from = view.posAtDOM(root);
-      view.dispatch({ changes: { from, to: from + this.file.marker.length }, userEvent: "delete" });
+      view.dispatch({ changes: { from, to: from + length }, userEvent: "delete" });
       view.focus();
     };
     root.append(open, remove);
+    if (this.unique && this.file.image) thumbnails.set(this.file, root);
     return root;
   }
 }
@@ -272,12 +307,14 @@ const inlineFiles = StateField.define<{ files: InlineFile[]; ranges: DecorationS
       const text = transaction.newDoc.toString();
       for (const file of files) {
         if (!file.marker) continue;
-        for (let at = file.at ?? text.indexOf(file.marker); at !== -1;
+        const first = file.at ?? text.indexOf(file.marker);
+        const unique = !!file.image && first !== -1 && text.indexOf(file.marker, first + file.marker.length) === -1;
+        for (let at = first; at !== -1;
           at = file.at === undefined ? text.indexOf(file.marker, at + file.marker.length) : -1) {
           if (!text.startsWith(file.marker, at)) break;
           const end = at + file.marker.length;
           const selected = transaction.newSelection.ranges.some((range) => range.from <= at && range.to >= end);
-          ranges.push(Decoration.replace({ widget: new FileWidget(file, selected) }).range(at, end));
+          ranges.push(Decoration.replace({ widget: new FileWidget(file, selected, unique) }).range(at, end));
         }
       }
     }
@@ -307,6 +344,18 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
   };
   // Set while the text is replaced from outside.
   let quiet = false;
+  let composing = false;
+  const mention = (state: EditorState) => {
+    const { head, empty } = state.selection.main;
+    if (quiet || composing || !empty || state.selection.ranges.length !== 1) return;
+    const part = mentionAt(state.sliceDoc(Math.max(0, head - 164), head), state.sliceDoc(head, head + 2));
+    if (part === undefined) return;
+    const at = head - part.length - 1;
+    for (let node = syntaxTree(state).resolveInner(at, 1); node; node = node.parent!) {
+      if (/^(InlineCode|FencedCode|CodeBlock|Blockquote|Link|Image|HTMLBlock|HTMLTag)$/.test(node.name)) return;
+    }
+    return part;
+  };
   const view = new EditorView({
     parent,
     state: EditorState.create({
@@ -314,6 +363,14 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
       extensions: [
         Prec.highest(
           EditorView.domEventHandlers({
+            compositionstart() {
+              composing = true;
+              options.onMention?.();
+            },
+            compositionend(_event, editor) {
+              composing = false;
+              if (editor.hasFocus) options.onMention?.(mention(editor.state));
+            },
             copy,
             cut: copy,
             pointerdown(event) {
@@ -360,7 +417,7 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
               return true;
             },
             keydown(event, editor) {
-              if (event.isComposing || event.keyCode === 229 || editor.composing) return false;
+              if (composing || event.isComposing || event.keyCode === 229 || editor.composing) return false;
               if (event.key === "Enter" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
                 options.onSubmit();
                 return true;
@@ -408,9 +465,9 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
         hint.of(placeholder(options.placeholder)),
         EditorView.updateListener.of((update) => {
           if (options.onMention && (update.selectionSet || update.docChanged)) {
-            const { from, empty } = update.state.selection.main;
-            const before = empty && !quiet && update.state.sliceDoc(Math.max(0, from - 96), from);
-            options.onMention(before ? /(?:^|[^a-zA-Z0-9_./@-])@([^@\s{}]{0,80})$/.exec(before)?.[1] : undefined);
+            // A click or an arrow only dismisses. Moving back across old
+            // text must not reopen the menu, even at a previous trigger.
+            options.onMention(update.docChanged && update.view.hasFocus ? mention(update.state) : undefined);
           }
           if (!update.docChanged || quiet) return;
           const text = update.state.doc.toString();
@@ -447,7 +504,7 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
     complete(part, value) {
       const { from, empty } = view.state.selection.main;
       const start = from - part.length;
-      if (!empty || start < 0 || view.state.sliceDoc(start, from) !== part) return;
+      if (!view.hasFocus || !empty || start < 0 || mention(view.state) !== part.slice(1)) return;
       view.dispatch({ changes: { from: start, to: from, insert: value },
         selection: { anchor: start + value.length }, scrollIntoView: true, userEvent: "input.complete" });
       view.focus();

@@ -2,12 +2,12 @@ import { createSignal, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { reasonOf } from "../lib/format";
-import type { ProfileAction, ProviderInfo } from "../proto";
+import type { Preset, ProfileAction, ProviderInfo } from "../proto";
 import { hub } from "../state/hub";
 import { profiles, providerModels } from "../state/profiles";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
-import { Button, Field, Icon, IconButton } from "./ui";
+import { Button, Field, Icon } from "./ui";
 
 const labels = t.settings;
 
@@ -21,13 +21,13 @@ function explain(error: unknown): string {
 }
 
 export function Providers(props: {
-  machine: string; items: ProviderInfo[]; edit: (item?: ProviderInfo) => void; use: (id: string) => void;
+  machine: string; items: ProviderInfo[]; edit: (item?: ProviderInfo) => void; configure: (preset: Preset) => void;
 }): JSX.Element {
-  const canUse = () => hub.machines.some((one) => one.id === props.machine && one.clis.length && one.online);
   return <div class="provider-list">
     <p class="muted">{labels.providerHint}</p>
     <For each={props.items} keyed={(provider) => provider.id}>{(item) => {
       const used = () => hub.presets.filter((p) => p.machine_id === props.machine && p.provider_id === item().id);
+      const harnesses = () => [...new Set(used().map((p) => t.cli[p.cli]))].join(" · ");
       return <div class="provider-row">
         <button type="button" class="profile-row" onClick={() => props.edit(item())}>
           <Icon name="globe" />
@@ -36,12 +36,21 @@ export function Providers(props: {
             <small class="mono" title={item().base_url}>{item().base_url}</small>
           </span>
           <Show when={used().length}>
-            <small title={used().map((p) => p.name).join("\n")}>{labels.using(used().length)}</small>
+            <small>{harnesses()}</small>
           </Show>
           <Icon name="edit" />
         </button>
-        <IconButton icon="plus" disabled={!canUse()} label={labels.useProvider + " · " + item().name}
-          onClick={() => props.use(item().id)} />
+        <Show when={used().length}>
+          <details class="provider-bindings">
+            <summary>{labels.bindings}</summary>
+            <For each={used()} keyed={(p) => p.id}>{(preset) =>
+              <button type="button" class="profile-row" onClick={() => props.configure({ ...preset() })}>
+                {t.cli[preset().cli]} · {labels.account(preset().name, preset().id)}
+                <Icon name="edit" />
+              </button>}
+            </For>
+          </details>
+        </Show>
       </div>;
     }}</For>
     <button type="button" class="profile-add" onClick={() => props.edit()}>
@@ -57,7 +66,6 @@ export function ProviderForm(props: {
   // Keep the revision we opened. A reconnect must not replace an unsaved
   // key, or let this edit overwrite another client's newer revision.
   const item = untrack(() => props.item);
-  const [name, setName] = createSignal(item?.name ?? "");
   const [url, setUrl] = createSignal(item?.base_url ?? "");
   const [key, setKey] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -65,8 +73,8 @@ export function ProviderForm(props: {
   const [error, setError] = createSignal("");
   const online = () => hub.machines.some((one) => one.id === props.machine && one.online);
   const disabled = () => busy() || !online();
-  const dirty = () => !!key() || name() !== item?.name || url() !== item?.base_url;
-  const valid = () => !disabled() && name().trim() && url().trim() && dirty();
+  const dirty = () => !!key() || url() !== item?.base_url;
+  const valid = () => !disabled() && url().trim() && dirty();
   const run = async (action: ProfileAction) => {
     if (disabled()) return;
     setBusy(true);
@@ -95,13 +103,10 @@ export function ProviderForm(props: {
   const save = (event: SubmitEvent) => {
     event.preventDefault();
     if (valid()) void run({ action: "save", id: item?.id ?? null, revision: item?.revision ?? null,
-      name: name().trim(), base_url: url().trim(), api_key: key().trim() || null });
+      name: item?.base_url === url().trim() ? item.name : "", base_url: url().trim(), api_key: key().trim() || null });
   };
   return (
     <form class="form" onSubmit={save}>
-      <Field label={labels.providerName}>
-        <input value={name()} disabled={busy()} onInput={(event) => setName(event.currentTarget.value)} />
-      </Field>
       <Field label={labels.baseUrl} hint={labels.baseUrlHint}>
         <input class="mono" value={url()} disabled={busy()} inputmode="url" autocapitalize="off" spellcheck={false}
           onInput={(event) => setUrl(event.currentTarget.value)} />

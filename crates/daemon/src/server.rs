@@ -69,6 +69,9 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
     if first.len() > 64 << 10 {
         return Ok(());
     }
+    if let Ok(packet) = serde_json::from_str::<crate::remote::Packet>(&first) {
+        return crate::remote::serve(socket, &server.node, packet).await;
+    }
     if let Ok(packet) = serde_json::from_str::<crate::reader::peer::Packet>(&first) {
         return crate::reader::peer::serve(socket, &server.node, packet).await;
     }

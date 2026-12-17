@@ -7,6 +7,9 @@ type Write = (offset: number, data: Uint8Array, end: number) => Promise<void>;
 
 const MIN = 2 << 10;
 const BUDGET = 256 << 10;
+const LIVE_WINDOW = 8;
+const START = 32 << 10;
+const CEILING = UPLOAD_WINDOW * UPLOAD_PART;
 // A router can hold bytes the local socket has already handed off.
 // On the live connection bound the largest burst that can precede Stop.
 const LIVE_PART = 8 << 10;
@@ -37,11 +40,12 @@ export class Uplink {
   private next = Promise.resolve();
   private size = MIN;
   private baseline = Infinity;
+  private budget = START;
   private last = 0;
 
   constructor(
     private drain?: () => Promise<void> | undefined,
-    private mode: "bulk" | "background" | "interactive" | "command" = "bulk",
+    private mode: "bulk" | "shared" | "background" | "interactive" | "command" = "bulk",
   ) {}
 
   send(source: Source, write: Write, signal?: AbortSignal) {
@@ -52,15 +56,20 @@ export class Uplink {
 
   private async pump(source: Source, write: Write, signal?: AbortSignal) {
     const length = source instanceof Blob ? source.size : source.length;
+    const background = this.mode === "background";
+    const window = background ? UPLOAD_WINDOW : LIVE_WINDOW;
     const active = new Set<Promise<void>>();
     if (performance.now() - this.last > 20_000) {
       this.baseline = Infinity;
+      this.budget = START;
       this.size = MIN;
     }
+    if (background) this.size = Math.max(this.size, SHORT_PART);
     let offset = 0;
     let pending = 0;
     let failure: { error: unknown } | undefined;
     let previous = 0;
+    let ceiling = this.budget;
     let sent = 0, received = 0, total = 0, count = 0;
     const credit = (started: number, bytes: number) => {
       const now = performance.now();
@@ -73,13 +82,30 @@ export class Uplink {
       previous = started;
       // A whole window can pause until the first receipt crosses a slow
       // link. The resulting gap between sends says little about bandwidth.
+      if (background) {
+        ceiling += Math.max(8192, bytes);
+        if (first) return;
+        // Ignore the idle time between windows on a high-delay link.
+        if (spacing > Math.max(30, this.baseline * 0.4) && gap < spacing + 30) return;
+        received += gap;
+        total += bytes;
+        if (++count < 4 && received < 200) return;
+        const rate = total / Math.max(1, received);
+        const target = rate * (this.baseline * 1.2 + 24);
+        const congested = elapsed > this.baseline * 1.2 + 60;
+        const next = congested ? Math.min(this.budget, target) : Math.max(this.budget, target);
+        this.budget = Math.round(Math.max(16 << 10, Math.min(CEILING, this.budget * 4, next)));
+        this.size = Math.max(MIN, Math.min(UPLOAD_PART, Math.ceil(this.budget / 5)));
+        received = total = count = 0;
+        return;
+      }
       if (first || spacing > 160 && gap < spacing * 2) return;
       sent += spacing;
       received += gap;
       total += bytes;
       const time = Math.max(sent, received, 1);
       if (++count < 6 && time < 850) return;
-      const target = Math.min(150, Math.max(45, this.baseline / (UPLOAD_WINDOW - 1) + 15));
+      const target = Math.min(150, Math.max(45, this.baseline / (LIVE_WINDOW - 1) + 15));
       const estimate = total * target / time;
       if (estimate > this.size || elapsed > this.baseline + 340) {
         this.size = Math.round(Math.max(MIN, Math.min(UPLOAD_PART, this.size * 2.5, (this.size + 2 * estimate) / 3)));
@@ -93,9 +119,15 @@ export class Uplink {
         let end = offset;
         while (!failure) {
           signal?.throwIfAborted();
-          const quiet = this.mode === "background" && performance.now() - lastInput < Math.min(3500, this.baseline * 4);
-          const room = (quiet ? 16 << 10 : BUDGET) - pending;
-          if (active.size === UPLOAD_WINDOW || room < Math.min(MIN, length - offset)) {
+          const recent = performance.now() - lastInput < Math.min(1000, Math.max(250, this.baseline * 2));
+          const quiet = background && recent;
+          const shared = this.mode === "shared" && recent;
+          // Keep the propagation pipe moving during interaction. A fixed
+          // tiny window makes every part pay a full satellite round trip.
+          const limit = quiet ? Math.max(8 << 10, Math.min(96 << 10, Math.floor(this.budget * 0.9))) : this.budget;
+          const room = (background ? Math.min(ceiling, limit) : shared ? 48 << 10 : BUDGET) - pending;
+          const minimum = background ? Math.min(this.size, limit / 4) * 0.5 : MIN;
+          if (active.size === window || room < Math.min(minimum, length - offset)) {
             await Promise.race(active);
             continue;
           }
@@ -104,8 +136,8 @@ export class Uplink {
             await writing;
             continue;
           }
-          const cap = quiet || this.mode === "interactive" ? SHORT_PART :
-            this.mode === "command" ? LIVE_PART : UPLOAD_PART;
+          const cap = this.mode === "interactive" ? SHORT_PART :
+            shared || this.mode === "command" ? LIVE_PART : UPLOAD_PART;
           end = Math.min(length, offset + Math.min(this.size, cap, room));
           break;
         }

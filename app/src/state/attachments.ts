@@ -1,14 +1,15 @@
 import { writeText } from "../lib/clipboard";
-import { createStore, untrack } from "solid-js";
+import { createEffect, createRoot, createStore, untrack } from "solid-js";
 
 import type { Editor } from "../lib/editor";
 import { reasonOf } from "../lib/format";
+import { byId } from "../lib/list";
 import { UPLOAD_LIMIT, type Attachment } from "../proto";
 import { t } from "../strings";
 import { uploadId } from "../lib/paths";
 import { loadUpload, type UploadRef } from "./edits";
-import { keepFile } from "./files";
-import { targetOf } from "./hub";
+import { fileOf, keepFile } from "./files";
+import { hub, sessionOf, targetOf } from "./hub";
 import { draftMachine, resumeDraft, upload } from "./sessions";
 
 export interface Pending {
@@ -193,6 +194,62 @@ export function filesIn(id: string, text: string): Pending[] {
     .sort((left, right) => text.indexOf(left.marker) - text.indexOf(right.marker));
 }
 
+// Hold the same lease as the preview until the attachment is available.
+// This also reads the encrypted cache when the machine is offline.
+function draftFile(id: string, owner: string, attachment: Attachment, signal: AbortSignal): Promise<File> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => createRoot((dispose) => {
+    const cancel = () => {
+      dispose();
+      reject(new Error(t.attach.unresolved));
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    createEffect(() => {
+      const session = sessionOf(id);
+      if (!session || session.archived || session.needs_access ||
+          byId(hub.presets, session.preset_id)?.machine_id !== owner) return;
+      return fileOf(id, attachment.path);
+    }, (state) => {
+      if (state?.status === "loading") return;
+      signal.removeEventListener("abort", cancel);
+      const blob = state?.status === "ready" && state.file.blob;
+      if (!blob || blob.size !== attachment.size) return cancel();
+      dispose();
+      resolve(new File([blob], attachment.name, { type: attachment.mime }));
+    });
+  }));
+}
+
+// Capture all sources before the first await. A receipt can retire a local
+// preview while the next file is still being read.
+export async function stashFiles(
+  id: string, owner: string, text: string, saved: Attachment[], signal: AbortSignal,
+) {
+  const sources = new Map<string, () => Promise<File | undefined>>();
+  for (const file of saved) {
+    if (file.marker && text.includes(file.marker)) sources.set(file.marker, () => draftFile(id, owner, file, signal));
+  }
+  for (const { marker, file, loading, stored, attachment } of filesIn(id, text)) {
+    sources.set(marker, async () => file ?? loading ?? (stored ? loadUpload(id, stored) :
+      attachment ? draftFile(id, owner, attachment, signal) : undefined));
+  }
+  for (const [marker] of text.matchAll(/【[^【】\r\n]+ · \d{13}】/g)) {
+    if (!sources.has(marker)) throw new Error(t.attach.unresolved);
+  }
+  const files = new Map<string, File>();
+  for (const [marker, read] of [...sources].sort(([a], [b]) => text.indexOf(a) - text.indexOf(b))) {
+    signal.throwIfAborted();
+    const file = await read();
+    if (!file) throw new Error(t.attach.unresolved);
+    files.set(marker, file);
+  }
+  return files;
+}
+
+export function restoreStashFiles(id: string, files: Map<string, File>) {
+  enqueue(id, [...files].map(([marker, file]) => inlinePart(id, marker, { file, attachment: null })));
+}
+
 export function orderedFiles(id: string, text: string, saved: Attachment[]): Attachment[] | null {
   const local = filesIn(id, text);
   if (local.some((entry) => !entry.attachment)) return null;
@@ -327,7 +384,7 @@ function enqueue(id: string, added: Pending[]): void {
 export function retry(sessionId: string, key: number): void {
   const held = pendingOf(sessionId).find((one) => one.key === key);
   if (!held?.problem || !held.file) return;
-  change(sessionId, key, (one) => (one.problem = ""));
+  change(sessionId, key, (one) => { one.problem = ""; delete one.progress; });
   void hand(sessionId, held.sessionId, key, held.file);
 }
 

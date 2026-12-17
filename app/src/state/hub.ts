@@ -11,7 +11,7 @@ import {
 } from "../lib/cache";
 import { clientVersion } from "../lib/update";
 import { t } from "../strings";
-import { control, machineSecret, referenceScope, relayKey } from "../lib/cloud";
+import { control, machineSecret, referenceScope, relayKey, remoteDecision } from "../lib/cloud";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { byId, removeById, upsertById } from "../lib/list";
 import { dismiss, noticePreviews, notify } from "../lib/notify";
@@ -25,6 +25,9 @@ import type {
   Project,
   ProjectInput,
   Release,
+  RemoteGrant,
+  RemoteRecord,
+  RemoteScope,
   Session,
   SpaceIndex,
   ThreadRevision,
@@ -35,7 +38,6 @@ import {
 } from "./pairing";
 import { clearAttachments } from "./attachments";
 import { clearFiles } from "./files";
-import { forgetPictures } from "./pictures";
 import { restoreOutbox, outbox, type CrossReference } from "./outbox";
 import { atDevice, onPresence } from "./presence";
 import { savedCopies } from "./edits";
@@ -161,6 +163,22 @@ export const missingDrafts = createMemo(() => {
 });
 export const recoveryCount = () => missingMessages().length + missingDrafts().length + savedCopies().length;
 
+export const [remoteGrants, setRemoteGrants] = createSignal<RemoteGrant[]>([]);
+
+export function decideRemote(record: RemoteRecord, scope: RemoteScope | null) {
+  const digest = remoteDecision(record);
+  if (!digest) return Promise.resolve(false);
+  return editIndex((request_id) => ({
+    type: "decide_remote", request_id, job: record.ticket.request.request_id, digest, scope,
+  }));
+}
+
+export const stopRemote = ({ ticket }: RemoteRecord) => editIndex((request_id) => ({
+  type: "stop_remote", job: ticket.request.request_id, challenge: ticket.challenge, request_id,
+}));
+export const revokeRemote = (grant: string) =>
+  editIndex((request_id) => ({ type: "revoke_remote", grant, request_id }));
+
 export const [approvals, setApprovals] = createSignal<Extract<HubToClient, { type: "device_approvals" }>>();
 export const [hubError, setHubError] = createSignal("");
 
@@ -172,7 +190,7 @@ export function threadRevision(session: Session): ThreadRevision {
 // receives the prompt id, the marker or the selected passage.
 async function linkThreads(prompt: string, selections: CrossReference[]) {
   const links = selections.map(({ from, to, source, target, marker }) => ({
-    from, to, source, target, scope: referenceScope(source.id, prompt, marker),
+    from, to, source, target, collaborate: marker === target.id, scope: referenceScope(source.id, prompt, marker),
   }));
   const { error } = await request((request_id) => ({ type: "link_threads", request_id, links }), "config_saved");
   return error === "limit" ? t.thread.referenceLimit : error ? t.thread.referenceChanged : undefined;
@@ -460,6 +478,14 @@ export function executing(s: Session): boolean {
   return !!s.background || s.state === "running" || s.state === "needs_input";
 }
 
+export async function useAccount(machine_id: string, cli: Preset["cli"], provider?: string) {
+  const saved = await request((request_id) => ({
+    type: "use_account", request_id, machine_id, cli, provider_id: provider ?? null,
+  }), "config_saved");
+  if (saved.error || !saved.preset_id) throw new Error(t.preset.failed);
+  return saved.preset_id;
+}
+
 export async function savePreset(preset: PresetInput) {
   const saved = await request((request_id) => ({ type: "save_preset", preset, request_id }), "config_saved");
   if (saved.error) throw new Error(t.preset.failed);
@@ -474,21 +500,22 @@ export function presetInUse(id: string) {
  *  the new session; rejects with the reason there is none. */
 export function createSession(
   presetId: string, projectId: string, worktree: string | null = null, model = byId(hub.presets, presetId)?.model ?? null,
-  reuse: string | null = null,
+  reuse: string | null = null, effort?: Preset["last_effort"],
 ): Promise<string> {
   const branch = worktree?.trim() || "";
   return sessionFrom((request_id) => ({
-    type: "create_session", request_id, preset_id: presetId, project_id: projectId, worktree: branch, model,
+    type: "create_session", request_id, preset_id: presetId, project_id: projectId, worktree: branch, model, effort,
     reuse: reuse ? currentRevision(reuse) : null,
   }));
 }
 
 export function continueSession(
   session: Session, preset: string, model: string | null, project: string, branch: string | null, reuse: string | null,
+  effort?: Preset["last_effort"],
 ) {
   return sessionFrom((request_id) => ({
     type: "continue_session", request_id, ...threadRevision(session), project_id: project,
-    preset_id: preset, model, worktree: branch, reuse: reuse ? currentRevision(reuse) : null,
+    preset_id: preset, model, effort, worktree: branch, reuse: reuse ? currentRevision(reuse) : null,
   }));
 }
 
@@ -672,6 +699,7 @@ function connect(pairing: Pairing, version: string): void {
           .catch(() => setHubError(t.settings.cleanupFailed));
       } else {
         setApprovals(undefined);
+        setRemoteGrants([]);
         requests.abandon();
         authorize([], true);
       }
@@ -695,6 +723,7 @@ function connect(pairing: Pairing, version: string): void {
 }
 
 function disconnect(): void {
+  setRemoteGrants([]);
   window.clearTimeout(titleTimer);
   titleTimer = undefined;
   titleMachines.clear();
@@ -911,6 +940,10 @@ async function fetchTitles(machine: string, sessions: Session[], origin: typeof 
 }
 
 function receive(message: HubToClient): void {
+  if (message.type === "remote_grants") {
+    setRemoteGrants(message.grants);
+    return;
+  }
   if (message.type === "connected_clients") {
     setHub((draft) => { reconcile(message.versions)(draft.clients); });
     return;
@@ -997,14 +1030,12 @@ function receive(message: HubToClient): void {
   if (message.type === "session_deleted") {
     const purged = new Set([message.id]);
     void catalogCache(purged);
-    forgetPictures(purged);
     discard(message.id);
   }
   if (message.type === "snapshot") {
     const purged = new Set(message.machines.flatMap((machine) => machine.purged ?? []));
     for (const session of message.sessions) purged.delete(session.id);
     void catalogCache(purged, new Set(message.sessions.map((session) => session.id)));
-    forgetPictures(purged);
     const previous = new Set(raw.sessions.map((session) => session.id));
     for (const entry of outbox.list) previous.add(entry.sessionId);
     for (const id of previous) if (purged.has(id)) discard(id);

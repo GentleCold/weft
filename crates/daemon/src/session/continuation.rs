@@ -256,7 +256,7 @@ impl Session {
             return Ok(());
         };
         if creation.enrollment != *self.shared.store.enrollment {
-            return Err("This thread was approved on another device.".into());
+            return Err("This thread was registered on another device.".into());
         }
         let request = &creation.registration;
         let verified = crate::worktree::verify(
@@ -290,16 +290,30 @@ impl Session {
         let entry = creation.instruction(true);
         // Never run on a changed checkout. Preserve the instruction
         // for the user to inspect without rearming a reply capability.
-        let source = self
-            .shared
-            .config
-            .borrow()
-            .available_session(&request.source, true)
-            .is_ok_and(|s| {
-                s.run_id == request.run_id && s.archive_revision == request.archive_seen
-            });
+        let remote = request.remote.as_ref().and_then(|_| {
+            self.shared
+                .config
+                .borrow()
+                .reader
+                .as_ref()?
+                .network
+                .access
+                .remote
+                .creation(&request.id, &request.source)
+        });
+        let source = if request.remote.is_some() {
+            remote.is_some_and(|route| route.matches_creation(creation, &self.meta.title))
+        } else {
+            self.shared
+                .config
+                .borrow()
+                .available_session(&request.source, true)
+                .is_ok_and(|s| {
+                    s.run_id == request.run_id && s.archive_revision == request.archive_seen
+                })
+        };
         let result = if !expected || !source || request.retire {
-            Err("The approved thread configuration changed.".to_string())
+            Err("The registered thread configuration changed.".to_string())
         } else if let Err(error) = verified {
             Err(error)
         } else {

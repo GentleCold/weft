@@ -371,3 +371,19 @@ test("stop and insert feedback follows one turn and never repeats an interruptio
   assert.ok(!view.stopping);
   assert.deepEqual(stops().map((m) => m.turn), ["first", "next", "next", "third"]);
 });
+
+test("delayed stash writes cannot clear a new edit, a remote draft or a conflict", async (t) => {
+  const { draftGuard } = await vite.ssrLoadModule("/src/state/sessions.ts");
+  const { receive } = await fixture(t);
+  const empty = draftGuard("a");
+  receive({ type: "draft", text: "remote", origin: "next", attachments: [] });
+  assert.equal(empty(), false);
+  setDraft("a", "mine");
+  const local = draftGuard("a");
+  assert.ok(local());
+  setDraft("a", "mine");
+  assert.equal(local(), false);
+  const next = draftGuard("a");
+  receive({ type: "draft", text: "elsewhere", origin: "other", attachments: [] });
+  assert.equal(next(), false);
+});

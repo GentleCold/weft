@@ -6,6 +6,7 @@ use weft_proto::LinkAction;
 
 pub struct Request {
     pub proof: String,
+    pub label: Option<String>,
     pub run: String,
     pub thread: String,
     pub text: String,
@@ -50,9 +51,13 @@ impl Envelope {
                     && peer::incoming(&config, &session.id, &self.sender, &self.id)
                         .is_some_and(|current| Arc::ptr_eq(&current, permit))
             }
-            None => config
-                .available_at(&self.sender, session.issued, true)
-                .is_ok_and(|s| s.run_id == self.request.run),
+            None => {
+                peer::delivery(&self.id).is_some_and(|(scope, _)| {
+                    peer::local(&config, &session.id, &self.sender, scope)
+                }) && config
+                    .available_at(&self.sender, session.issued, true)
+                    .is_ok_and(|s| s.run_id == self.request.run)
+            }
         }
     }
 
@@ -72,6 +77,7 @@ impl Envelope {
             remote: Some(permit.clone()),
             request: Request {
                 proof: String::new(),
+                label: None,
                 run: link.source.run_id.clone(),
                 thread: link.target.id.clone(),
                 text,
@@ -83,86 +89,23 @@ impl Envelope {
     }
 }
 
-#[derive(Clone)]
-struct Allowed {
-    run: String,
-    remote: Option<peer::Grant>,
-}
-
-impl Allowed {
-    fn current(&self, config: &Config, thread: &str, issued: u64) -> bool {
-        match &self.remote {
-            Some(grant) => grant.current(config),
-            None => config
-                .available_at(thread, issued, true)
-                .is_ok_and(|s| s.run_id == self.run),
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Links {
-    // Freeze both ends for this main turn. Never reconstruct send grants
-    // from disk, a fork, a CLI import, a note or an incoming notification.
-    proof: Option<String>,
-    reply_to: Option<String>,
-    allowed: HashMap<String, Allowed>,
     sent: HashMap<String, String>,
-}
-
-impl Drop for Links {
-    fn drop(&mut self) {
-        let mut receipts = peer::Batch::default();
-        let mut retire = peer::Batch::default();
-        for (id, grant) in &self.allowed {
-            if let Some(remote) = &grant.remote {
-                if self.sent.keys().any(|key| key.starts_with(id)) {
-                    receipts.grant(remote);
-                } else {
-                    retire.grant(remote);
-                }
-            }
-        }
-        receipts.send(LinkAction::Receipts);
-        retire.send(LinkAction::Retire);
-    }
+    hops: u8,
 }
 
 impl Links {
+    // Native guidance can become part of a turn that began with a user
+    // prompt. Do not reset the delivery chain when it does.
+    pub(super) fn observe(&mut self, id: &str) {
+        if let Some((_, hops)) = peer::delivery(id) {
+            self.hops = self.hops.max(hops);
+        }
+    }
+
     pub(super) fn recorded(&self, id: &str) -> bool {
         self.sent.values().any(|sent| sent == id)
-    }
-
-    pub(super) fn revoke(&mut self, config: &Config, since: u64) {
-        self.allowed
-            .retain(|id, _| !config.archived_since(id, since));
-    }
-
-    // A native process can leave children running for later turns. Give
-    // each newly authorized turn a separate, memory-only process secret.
-    pub(super) fn attach(&mut self, launch: &mut Launch) {
-        let proof = weft_common::new_id();
-        launch.env.insert("WEFT_SEND_TOKEN".into(), proof.clone());
-        self.proof = Some(proof);
-    }
-
-    pub(super) fn authorized(&self) -> bool {
-        self.proof.is_some()
-    }
-
-    pub(super) fn reply_once(&mut self, sender: &str, run: &str) {
-        self.reply_to = Some(sender.to_owned());
-        self.allowed.insert(
-            sender.to_owned(),
-            Allowed {
-                run: run.to_owned(),
-                remote: None,
-            },
-        );
-    }
-
-    fn accepts(&self, proof: &str) -> bool {
-        self.proof.as_deref() == Some(proof)
     }
 }
 
@@ -182,8 +125,19 @@ pub(super) fn sender_available(
     id: &str,
     issued: u64,
 ) -> bool {
+    if id == crate::agenda::receipt_id(owner)
+        && config
+            .reader
+            .as_ref()
+            .and_then(|reader| reader.network.access.remote.creation(owner, sender))
+            .is_some()
+    {
+        return true;
+    }
     if id.starts_with("peer-") {
         peer::incoming(config, owner, sender, id).is_some()
+    } else if id.starts_with("send-") {
+        peer::delivery(id).is_some_and(|(scope, _)| peer::local(config, owner, sender, scope))
     } else {
         config.available_at(sender, issued, true).is_ok()
     }
@@ -225,9 +179,13 @@ impl Session {
     pub(super) fn peer_offline(&self, entry: &Queued) -> bool {
         source(entry).is_some_and(|sender| {
             !self.hub_online()
-                || (entry.id.starts_with("peer-")
-                    && peer::incoming(&self.shared.config.borrow(), &self.id, sender, &entry.id)
-                        .is_none())
+                || !sender_available(
+                    &self.shared.config.borrow(),
+                    &self.id,
+                    sender,
+                    &entry.id,
+                    self.issued,
+                )
         })
     }
 
@@ -275,29 +233,7 @@ impl Session {
         )
     }
 
-    pub(super) fn targets(&self, run: &str, proof: &str) -> Vec<String> {
-        if !self.hub_online()
-            || !self.in_turn()
-            || self.stop_at.is_some()
-            || run != self.run_id()
-            || !self.links.accepts(proof)
-        {
-            return Vec::new();
-        }
-        let config = self.shared.config.borrow();
-        self.links
-            .allowed
-            .iter()
-            .filter(|(id, grant)| grant.current(&config, id, self.issued))
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
-    pub(super) fn extend_links(
-        &mut self,
-        id: &str,
-        notify: Option<std::collections::BTreeMap<String, String>>,
-    ) {
+    pub(super) fn extend_links(&self, id: &str) {
         let ItemBody::User {
             references: Some(refs),
             ..
@@ -306,48 +242,31 @@ impl Session {
             return;
         };
         let config = self.shared.config.borrow();
-        peer::update(&config, &self.id, id, refs, LinkAction::Retain);
-        let Some(mut allowed) = notify else { return };
-        let mut activate = peer::Batch::default();
-        let mut receipts = peer::Batch::default();
-        for link in refs {
-            let Some(thread) = link.strip_suffix('!') else {
-                continue;
-            };
-            if let Some(run) = allowed.remove(thread) {
-                let remote = peer::outgoing(&config, &self.id, id, link);
-                let grant = Allowed { run, remote };
-                if grant.current(&config, thread, self.issued) {
-                    if let Some(remote) = &grant.remote {
-                        activate.grant(remote);
-                    }
-                    if let Some(previous) = self.links.allowed.insert(thread.to_string(), grant) {
-                        if let Some(old) = previous.remote {
-                            receipts.grant(&old);
-                        }
-                    }
-                }
-            }
-        }
-        receipts.send(LinkAction::Receipts);
-        activate.send(LinkAction::Activate);
+        peer::update(&config, &self.id, id, refs, LinkAction::Activate);
     }
 
     pub(super) async fn dispatch(&mut self, request: Request) {
         let target = &request.thread;
-        let Some(grant) = self.links.allowed.get(target).cloned() else {
+        let Some(grant) = peer::partners(&self.shared.config.borrow(), &self.id).remove(target)
+        else {
             return;
         };
+        let hops = self.links.hops + 1;
         let authorized = |session: &Self| {
             let config = session.shared.config.borrow();
             session.hub_online()
                 && session.in_turn()
                 && session.stop_at.is_none()
-                && session.links.accepts(&request.proof)
+                && session.agent.as_ref().is_some_and(|agent| {
+                    agent.request_token == request.proof && agent.request_label == request.label
+                })
                 && config
                     .available_at(&session.id, session.issued, true)
                     .is_ok_and(|s| s.run_id == request.run)
-                && grant.current(&config, target, session.issued)
+                && match &grant.remote {
+                    Some(remote) => remote.current(&config),
+                    None => peer::local(&config, &session.id, target, &grant.scope),
+                }
         };
         if !authorized(self)
             || request.text.trim().is_empty()
@@ -387,17 +306,15 @@ impl Session {
             }
             return;
         }
-        if self.links.sent.len() >= 16
-            || (self.links.reply_to.as_ref() == Some(target)
-                && (request.mode == SendMode::Interrupt
-                    || self.links.sent.keys().any(|k| k.starts_with(target))))
-        {
+        if self.links.sent.len() >= 16 || hops > 8 {
             return;
         }
-        let id = grant.remote.as_ref().map_or_else(
-            || format!("send-{}", weft_common::new_id()),
-            |remote| remote.delivery_id(self.links.sent.len()),
-        );
+        let prefix = if grant.remote.is_some() {
+            "peer"
+        } else {
+            "send"
+        };
+        let id = format!("{prefix}-{}-{}-{hops}", grant.scope, weft_common::new_id());
         self.upsert(
             id.clone(),
             ItemBody::Dispatch {
@@ -429,11 +346,7 @@ impl Session {
             sender: self.id.clone(),
             destination_run: grant.run,
             remote: None,
-            fallback: if self.links.reply_to.as_ref() == Some(target) {
-                steer::Fallback::Queue
-            } else {
-                steer::Fallback::Interrupt
-            },
+            fallback: steer::Fallback::Interrupt,
             request,
         };
         if !node.wake_at(&destination, self.issued, Cmd::Receive(message)) {
@@ -486,8 +399,20 @@ impl Session {
 
     async fn deliver_notification(&mut self, message: &mut Envelope) -> SendStatus {
         use SendStatus::*;
-        if self.meta.creation.is_some() || self.meta.timeline.ready().is_err() {
+        if self.meta.timeline.ready().is_err() {
             return Failed;
+        }
+        // Registration can reach the parent before the agenda starts the
+        // child. Run the same checked first instruction on this writer.
+        if let Some(creation) = self.meta.creation.as_ref() {
+            if creation.registration.source != message.sender
+                || creation.registration.retire
+                || !self.due(crate::agenda::Due::First).await
+                || !self.in_turn()
+                || !message.authorized(self)
+            {
+                return Failed;
+            }
         }
         let intent =
             self.last_turn()

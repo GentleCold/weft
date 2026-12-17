@@ -36,12 +36,16 @@ explanation in a note that the next thread can cite.
 </p>
 
 - **Explore a question.** Ask a side question, fork a promising approach
-  or use `@` to cite a message or note from another thread, even across machines.
+  or use `@` to link threads for shared reading and follow-ups across machines.
+- **Work on a paired machine.** From a Mac thread, [approve a command
+  on Linux](docs/guide.md#work-on-another-machine) or start a thread there.
+  Review the result and revoke access from your phone or desktop.
+
 - **Build and review.** Work in a project or a Git worktree. Review a
   branch file by file and return to just the changes since your last pass.
 - **Keep what you learn.** Collect text, code and images in versioned notes.
   Share a note with the project or archive a revision with its images.
-- **Pick up where you left off.** Guide a running agent, queue a follow-up
+- **Pick up where you left off.** Insert a message, queue a follow-up
   or approve a [scheduled wake](docs/guide.md#scheduled-wakes). Open the
   encrypted local copy while changes arrive in the background. Scroll up
   to fetch older pages from the machine.

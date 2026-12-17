@@ -95,7 +95,7 @@ pub struct Queued {
     /// authorization. Delivery state and order have their own small delta.
     #[serde(default)]
     pub revision: String,
-    /// Client-approved recipients, bound to their execution locations.
+    /// Stale approval metadata can only trigger review, never delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub notify: Option<std::collections::BTreeMap<String, String>>,
@@ -157,6 +157,7 @@ pub enum HistoryCursor {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum HistorySection {
+    Remote,
     Files,
     Edits,
     Comments,
@@ -1178,7 +1179,7 @@ pub enum ClientToDaemon {
         #[ts(type = "number")]
         archive_seen: ArchiveRevision,
         text: String,
-        /// Notification targets and run ids explicitly confirmed on this client.
+        /// Reject pending pre-upgrade notification requests without expanding them.
         #[ts(optional)]
         notify: Option<std::collections::BTreeMap<String, String>>,
         /// The session level shown on the sending device.

@@ -76,7 +76,7 @@
     80% { transform: translate(15px, 14px); opacity: 1; }
     86%, 100% { transform: translate(15px, 14px); opacity: 0; }
   }
-  .send, .insert-next, .wait-next { transition: background-color 140ms, color 140ms; }
+  .send, .wait-next { transition: background-color 140ms, color 140ms; }
   .row .thread-mark, .workspace-tools .icon, .project-head .icon-btn .icon {
     transition: transform 190ms cubic-bezier(.18,.72,.32,1);
   }

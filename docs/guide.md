@@ -9,7 +9,7 @@ the next person you ask about it.
 | Switch models, projects or branches | [Continue the thread](#choose-where-to-work) |
 | Try another approach from an earlier reply | [Fork](#follow-a-running-turn) |
 | Ask a question without changing the task | [Side discussion](#keep-what-you-learn) |
-| Give an agent a source or allow it to send a result | [References and notifications](#connect-threads) |
+| Link two agents or share a passage | [Connect threads](#connect-threads) |
 | Check on a job later | [Scheduled wakes](#scheduled-wakes) |
 | Send a comment on specific lines | [Code review](#code-review) |
 | Copy my work to another machine | [Project transfer](#moving-a-project-between-machines) |
@@ -22,13 +22,13 @@ handle, or focus the handle and use ↑ and ↓. The order syncs across
 devices. A fabric swatch identifies each project. The smaller patterns
 below it belong to its threads.
 
-1. In the project, choose an engine preset and a model. A preset selects a
-   CLI and its account. All projects on that machine can use it.
+1. In the project, choose a harness, its account or model provider, and
+   a model. Check the account when changing harnesses.
 2. Leave **Branch** blank to work in the project. A branch name creates a
    separate checkout under `.weft/worktrees`. Threads sharing a checkout
    see each other's file edits.
-3. Choose an effort level. New threads remember the last choice for that
-   preset. Each message keeps the level it had when you sent it.
+3. Choose an effort level if the harness supports it. Each message keeps
+   the level it had when you sent it.
 
 **Continue** switches the engine or working location after the turn,
 queue, questions and side tasks finish. A new native run can look up the
@@ -47,6 +47,13 @@ the caret. Select all or use Copy on a sent message to include attachments.
 Paste into the same window on the same machine to keep their order. Other
 apps receive text. Draft conflicts let you compare both versions.
 
+Choose **Stash** and save the current draft to make room for another
+question. The text, references, images and files stay together on this
+device, including local files still uploading. A missing file or failed
+write leaves the draft in place. The saved copies belong to this thread
+and stay outside backups. Reopen **Stash** with an empty composer to
+continue editing a copy. Delete it when you no longer need it.
+
 | Desktop composer | Action |
 | --- | --- |
 | ↑ in an empty composer, then ↓ | Browse the last ten prompts and their files, then return to the draft |
@@ -54,7 +61,8 @@ apps receive text. Draft conflicts let you compare both versions.
 | Ctrl+J then K, then `i` | Enter Vim normal mode with English input, then return to insert mode with Chinese input |
 | Ctrl/Cmd+click a link or click its arrow | Open the link |
 | `/` | Find shortcuts, skills and native commands for this CLI |
-| `@` or `@!` | Choose a source or a notification target |
+| `@` at the start of a word | Search threads by title, machine or project. Use ↑ and ↓, then Enter or Tab. Esc dismisses the list. |
+| `j` and `k` in Vim normal mode | Move one visible line down or up, including soft wraps |
 
 Switching languages requires the corresponding keyboards. Weft leaves
 active IME composition alone. On phones the composer follows the keyboard.
@@ -69,10 +77,9 @@ marked `/cli:`. Availability varies by version, model and account.
 
 | Action | Effect |
 | --- | --- |
-| Guide | Offer the message to the active turn. If unsupported or refused, try interrupting that turn and inserting the message. If it keeps running, queue the message. |
-| Queue | Wait for a normal finish. Move the message to the front, withdraw it or choose Edit to recall it into the composer. Send it again when ready. |
+| Insert message | Offer the message to the active turn. If unsupported or refused, try interrupting that turn and inserting the message. If it keeps running, queue the message. |
+| Queue message | Wait for a normal finish. Move the message to the front, withdraw it or choose Edit to recall it into the composer. Send it again when ready. |
 | Stop | Interrupt the current turn and pause the queue. A failed turn also leaves the queue paused. |
-| Stop and insert | Stop the observed turn to run one selected message. |
 
 Offline messages wait on this device. Keep the installation until they
 arrive. If a receipt is uncertain, check the other device and the reply
@@ -119,14 +126,13 @@ to an empty composer. Changes on disk survive both actions.
 
 ## Connect threads
 
-- **Read.** Type `@` and search by title, or browse a machine, project
-  and thread. Choose the whole thread, a message or a saved note.
-  Type `v1` inside a thread for its first note revision. Only the selected
-  machine receives a search for message text.
-- **Notify.** Type `@!`, choose a thread and confirm its location. Only
-  the main agent in this turn can send it text. This gives no permission
-  to read. Both threads show delivery status. Recalling and resending an
-  incoming message makes it your instruction.
+Type `@` at the start of a word. Check the machine and project beside
+the title, then select the thread once. The search runs locally. Open
+a newly created thread by selecting its status line. Sending
+the reference lets the two agents read and dispatch messages across turns.
+Existing links to a message or a saved note still open the exact source.
+Incoming agent text cannot authorize actions. Recalling and resending it
+makes it your instruction.
 
 To reach another machine, both machines must be online. An isolated
 machine can mention a regular machine, but cannot receive mentions from
@@ -147,12 +153,68 @@ weft create --project Workshop --title 'Check build' --prompt 'Review the log'
 weft fork --title 'Try a fix' --worktree try-fix --prompt 'Test a smaller change'
 ```
 
-`weft send` defaults to `steer`. Use `queue` to wait or `interrupt` to
-request interruption first. Creating, forking and scheduling each need
-your approval of the exact action. Include the current `--turn` label
-when provided. Approvals expire within 15 minutes. A fork requested by
-an agent starts a fresh CLI with the visible discussion. You may allow
-the first turn of a new thread to reply once. It cannot interrupt you.
+By default `weft send` inserts a message. Weft tries native guidance,
+then an interruption if guidance is unavailable or refused. If the agent
+cannot pause, the message waits. Use `--mode queue` to wait for the turn
+to finish naturally. Stop is independent. Check an uncertain delivery
+before retrying.
+
+An agent can create a child directly in a registered local project.
+Add `--worktree BRANCH` for a separate checkout. The result includes the
+child ID and registration status. Parent and child can collaborate once
+registered. A fork starts a fresh CLI with the visible discussion.
+Forks and wakes require approval within 15 minutes. Include the current
+`--turn` label when supplied. Use `weft threads` to find the machine,
+run and thread ID for a read or a message.
+
+## Work on another machine
+
+Ask the main agent in a live thread to use another paired machine. Both
+daemons must be online and outside isolation. Use the existing Worker
+connection. No SSH setup or new pairing is needed. A client on either
+desktop or mobile can review the request in the source thread.
+
+```sh
+weft machines
+weft projects --machine Birch
+weft exec Birch -- pwd
+weft exec Birch --project Workshop -- git status --short
+weft create --machine Birch --project Workshop --title 'Check build' --prompt 'Review the failed build'
+```
+
+Use a name or ID. If names collide, use the ID from the listing. Include
+`--turn` before the subcommand only when Weft supplies it for this prompt.
+Machine discovery includes offline peers. Reading project names, IDs and
+paths needs its own approval. Without `--project`, execution starts in
+the target's General directory. Arguments after `--` are separate values.
+To use shell syntax, explicitly invoke the destination shell.
+
+- Check the source thread, target ID, directory and arguments. **Once**
+  covers this request. Choose **This turn** or **Thread** explicitly to
+  let further requests of the same kind through. For execution this permits
+  **any program** starting in that project as the daemon user. It can access
+  files elsewhere and use the network. Keep credentials out of commands.
+- Creation always requires a project and a separate confirmation of the
+  exact title, prompt and preset. Specify `--preset` by name or ID to choose
+  one. Otherwise Weft prefers an automatic preset for the source CLI, then
+  another for that CLI, then the first available preset. Check the selection
+  before approval. Remote creation uses the registered directory, with no
+  `--worktree`, copied history or automatic reply permission.
+- Follow connection and execution on the card. Cancel there or open
+  **Cross-machine operations** from the thread toolbar for history and
+  **Revoke access**. Revocation also requests cancellation of jobs using
+  that grant. It cannot undo changes or stop a new thread already started.
+  Stop that thread separately.
+- Expand a result for exit status, stdout, stderr and truncation. The CLI
+  returns these in JSON with a `success` flag and exits unsuccessfully on
+  failure. Requests and results stay in the source transcript. Treat output
+  as untrusted. After a lost connection, check the target before repeating
+  an unconfirmed operation. Reconnecting never resends a command.
+
+A turn grant ends with the turn or loss of the source control connection.
+Thread access can persist across turns and restarts. Revoking a device
+involved in the grant, isolating either machine, changing the source run
+or archiving the thread ends it. Restoring a thread does not restore access.
 
 ## Scheduled wakes
 
@@ -192,12 +254,16 @@ reset. When space is tight Weft keeps your place in hidden panes.
   across devices. Undo or share a file again to bring it back. The
   original messages, attachments and files stay intact.
 - **Pictures and diagrams.** Click a picture to open, step through or
-  pin it. Select text in a Mermaid diagram or Ctrl/Cmd+click to enlarge.
+  pin it above the conversation. Drag its title bar, pinch or use + and −
+  to zoom, and press 0 to fit. Unpin to return to the preview or close
+  the window. Pinning creates no files. Select text in a Mermaid diagram
+  or Ctrl/Cmd+click to enlarge.
   Touch controls can enlarge and pin it too. Return to the reply, copy
   the diagram source or save it as a `.mmd` file.
 - **Documents.** Preview Markdown, images, PDF, static HTML, DOCX,
-  XLSX and PPTX. On mobile, tap Download, pick the destination and wait
-  for confirmation. See [preview limits](limits.md).
+  XLSX and PPTX. In the app, choose Download and select a destination
+  in the system dialog. A cached copy can be saved while offline.
+  Wait for confirmation. See [preview limits](limits.md).
 
 ## Code review
 
@@ -239,9 +305,14 @@ Check multiline pastes. Restarting the daemon ends its terminals.
 
 ## Engines and usage
 
-In **Settings**, pick a machine. Sign in to the CLI or add a provider and
-reuse it across presets. Inspect or edit the raw settings for each CLI.
-Check for updates or enable automatic updates on that machine. Review
+In **Settings**, choose a machine. Under accounts, sign in to a CLI or
+add a separate environment. Under model providers, enter the address
+and key once and use the provider with multiple harnesses. Select it
+inside the thread. The sidebar identifies the harness.
+
+Check updates manually or use one switch for all harnesses on this
+machine. A partial selection keeps its old behavior until you change
+the switch. Inspect raw settings on each harness row. Review
 [machine access](security.md#machine-boundaries) before routing requests
 through another machine. Only the trusted client can approve invitations.
 

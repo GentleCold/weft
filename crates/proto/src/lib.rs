@@ -11,6 +11,7 @@ mod exit;
 mod hub;
 mod item;
 mod model;
+mod remote;
 mod session;
 mod thread;
 
@@ -20,12 +21,13 @@ pub use exit::*;
 pub use hub::*;
 pub use item::*;
 pub use model::*;
+pub use remote::*;
 pub use session::*;
 pub use thread::*;
 
 /// Bumped on every incompatible wire change. Nodes exchange it in `Hello` and
 /// refuse to talk when it differs.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 pub const DEFAULT_DAEMON_PORT: u16 = 7718;
 
@@ -39,7 +41,7 @@ pub const UPLOAD_LIMIT: u64 = 20 * 1024 * 1024;
 pub const UPLOAD_HEADER: usize = 8 << 10;
 pub const UPLOAD_PART: usize = 52 << 10;
 /// Unacknowledged attachment or archive writes per connection.
-pub const UPLOAD_WINDOW: usize = 8;
+pub const UPLOAD_WINDOW: usize = 24;
 
 /// A 4 MiB transfer index can appear JSON-escaped alongside the mapping
 /// of source threads to destination presets. Check the encoded envelope.

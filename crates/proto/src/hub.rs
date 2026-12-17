@@ -41,6 +41,9 @@ pub struct ThreadLink {
     pub source: ThreadRevision,
     pub target: ThreadRevision,
     pub scope: String,
+    /// Only a paired client's whole-thread selection may be activated.
+    #[serde(default)]
+    pub collaborate: bool,
 }
 
 /// The source writer can narrow or activate an existing client selection.
@@ -50,13 +53,27 @@ pub struct ThreadLink {
 pub enum LinkAction {
     Retain,
     Activate,
-    Receipts,
     Retire,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
+    DecideRemote {
+        request_id: String,
+        job: String,
+        digest: String,
+        scope: Option<crate::RemoteScope>,
+    },
+    StopRemote {
+        request_id: String,
+        job: String,
+        challenge: String,
+    },
+    RevokeRemote {
+        request_id: String,
+        grant: String,
+    },
     LinkThreads {
         request_id: String,
         links: Vec<ThreadLink>,
@@ -113,6 +130,13 @@ pub enum ClientToHub {
         stamp: String,
         request_id: String,
     },
+    /// Resolve a machine account without exposing provider metadata.
+    UseAccount {
+        request_id: String,
+        machine_id: String,
+        cli: Cli,
+        provider_id: Option<String>,
+    },
     SavePreset {
         request_id: String,
         preset: PresetInput,
@@ -127,6 +151,9 @@ pub enum ClientToHub {
         request_id: String,
         preset_id: String,
         model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        effort: Option<Effort>,
         worktree: Option<String>,
         reuse: Option<ThreadRevision>,
     },
@@ -139,6 +166,9 @@ pub enum ClientToHub {
         project_id: String,
         preset_id: String,
         model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        effort: Option<Effort>,
         worktree: Option<String>,
         reuse: Option<ThreadRevision>,
     },
@@ -237,6 +267,9 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    RemoteGrants {
+        grants: Vec<crate::RemoteGrant>,
+    },
     /// More recent windows on the same device have all the live slots.
     Suspended,
     /// Device id to client release, for the lifetime of the connection.
@@ -257,6 +290,9 @@ pub enum HubToClient {
         error: Option<String>,
     },
     ConfigSaved {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        preset_id: Option<String>,
         request_id: String,
         error: Option<String>,
     },
@@ -337,6 +373,24 @@ pub enum HubToClient {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToHub {
+    ClaimRemote {
+        job: String,
+        challenge: String,
+    },
+    RemoteDirectory {
+        job: String,
+        challenge: String,
+        directory: Option<String>,
+    },
+    PrepareRemote {
+        request: crate::RemoteRequest,
+    },
+    FinishRemote {
+        job: String,
+    },
+    EndRemoteTurn {
+        turn: String,
+    },
     UpdateLinks {
         action: LinkAction,
         scopes: Vec<String>,
@@ -434,6 +488,28 @@ pub struct Exit {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToDaemon {
+    RemoteClaimed {
+        job: String,
+        challenge: String,
+    },
+    InspectRemote {
+        job: String,
+        challenge: String,
+        project: crate::ProjectLocation,
+    },
+    RemotePeers {
+        machine: String,
+        machines: Vec<crate::PeerMachine>,
+    },
+    RemoteRoute {
+        ticket: Box<crate::RemoteTicket>,
+        scope: Option<crate::RemoteScope>,
+        peer: crate::Endpoint,
+    },
+    RemoteClosed {
+        job: String,
+        reason: String,
+    },
     ThreadRoutes {
         /// A presence change replaces all routes. Other frames update
         /// only the listed links and revoke the named scopes.

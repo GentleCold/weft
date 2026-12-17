@@ -10,6 +10,7 @@ fn fixture() -> Connection {
         "CREATE TABLE pending_history(target TEXT PRIMARY KEY, token TEXT NOT NULL);
          CREATE TABLE items(session, ord, id, seq, at, parent, body TEXT, PRIMARY KEY(session,ord));
          CREATE TABLE item_outline(session, ord, id, seq, at, parent, parts, octets, preview TEXT, PRIMARY KEY(session,ord));
+         CREATE INDEX message_position ON item_outline(session,id);
          CREATE INDEX prompt_items ON item_outline(session,ord) WHERE parts & 8 != 0;
          CREATE INDEX related_items ON item_outline(session,ord,parts) WHERE parts & 7 != 0;",
     ).unwrap();
@@ -363,4 +364,41 @@ fn file_pages_bound_candidates_and_keep_the_oldest_cursor_exclusive() {
     let older = page(&db, Files, rows[0].ord, false);
     assert_eq!(older.len(), 1);
     assert_eq!(older[0].ord, 0);
+}
+
+#[test]
+fn remote_history_uses_absolute_positions_and_preserves_receipts() {
+    let db = fixture();
+    let (ticket, action) = crate::remote::tests::fixture();
+    let record = weft_proto::RemoteRecord {
+        ticket,
+        action,
+        scope: Some(weft_proto::RemoteScope::Once),
+        state: weft_proto::RemoteState::Completed,
+        result: "receipt".into(),
+    };
+    let body = json!({"kind":"permission","title":"destination","detail":"","options":[],
+        "chosen":"closed","proposal":{"action":"remote","record":record}});
+    insert(&db, 3, None, body.clone());
+    insert(
+        &db,
+        4,
+        None,
+        json!({"kind":"agent","text":"unrelated","done":true}),
+    );
+    insert(&db, 6, None, body);
+    for table in ["items", "item_outline"] {
+        db.execute(
+            &format!("UPDATE {table} SET id='weft-remote-'||ord WHERE ord IN (3,6)"),
+            [],
+        )
+        .unwrap();
+    }
+    let past = page(&db, Remote, 6, false);
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].ord, 3);
+    assert_eq!(
+        serde_json::to_value(&past[0].body).unwrap()["proposal"]["record"]["result"],
+        "receipt"
+    );
 }

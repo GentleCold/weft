@@ -132,12 +132,6 @@ impl Session {
         if self.meta.creation.is_some() {
             return Err("The first instruction is still being registered.".into());
         }
-        if notify
-            .as_ref()
-            .is_some_and(|allowed| allowed.len() > 16 || allowed.contains_key(&self.id))
-        {
-            return Err("A notification target changed. Review it and send again.".into());
-        }
         if key
             .as_ref()
             .is_some_and(|key| key.is_empty() || key.len() > 128)

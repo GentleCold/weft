@@ -33,8 +33,32 @@ pub struct Start {
 
 #[derive(clap::Subcommand, Serialize, Deserialize)]
 pub enum Action {
-    /// Ask to start an independent thread in a registered local project.
+    /// List paired, non-isolated peer machines.
+    Machines,
+    /// Ask to list registered projects on another machine.
+    Projects {
+        #[arg(long)]
+        machine: String,
+    },
+    /// Run a program on a paired machine by name or ID. Use -- before argv.
+    /// Returns JSON with exit, success, stdout, stderr and truncated. No implicit shell.
+    /// A failed program also makes weft exit unsuccessfully.
+    Exec {
+        machine: String,
+        /// Registered project name or ID. Defaults to the general directory.
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(last = true, required = true, num_args=1..)]
+        argv: Vec<String>,
+    },
+    /// Ask to start an independent thread in a registered project.
     Create {
+        /// Paired machine name or ID. Requires --project and exact approval.
+        #[arg(long, requires = "project", conflicts_with = "worktree")]
+        machine: Option<String>,
+        /// Destination preset name or ID for a remote thread.
+        #[arg(long, requires = "machine")]
+        preset: Option<String>,
         /// A project name or id. Defaults to this thread's project.
         #[arg(long)]
         project: Option<String>,
@@ -72,11 +96,11 @@ pub enum Command {
     Wakes,
     /// Show the current thread and explicit references, with stable ids.
     Threads,
-    /// Notify a thread explicitly linked with @{ID!} for this turn.
+    /// Insert a message in a linked thread, or queue it for later.
     Send {
         thread: String,
         text: String,
-        #[arg(long, default_value="steer", value_parser=["steer","queue","interrupt"])]
+        #[arg(long, default_value="steer", value_parser=["steer","queue"])]
         mode: String,
         /// Reuse this key for retries of the same notification.
         #[arg(long)]
@@ -227,7 +251,7 @@ pub async fn client(command: Command, turn: Option<String>) -> Result<()> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(
             if matches!(command, Command::Propose(_)) {
-                1200
+                1320
             } else {
                 15
             },
@@ -241,10 +265,6 @@ pub async fn client(command: Command, turn: Option<String>) -> Result<()> {
             "x-weft-request",
             std::env::var("WEFT_REQUEST_TOKEN").unwrap_or_default(),
         )
-        .header(
-            "x-weft-turn",
-            std::env::var("WEFT_SEND_TOKEN").unwrap_or_default(),
-        )
         .body(serde_json::to_vec(&command)?)
         .send()
         .await?;
@@ -254,8 +274,13 @@ pub async fn client(command: Command, turn: Option<String>) -> Result<()> {
     );
     let body = response.text().await?;
     if matches!(command, Command::Propose(_)) {
-        if let Some(error) = serde_json::from_str::<Value>(&body)?["error"].as_str() {
+        let value = serde_json::from_str::<Value>(&body)?;
+        if let Some(error) = value["error"].as_str() {
             anyhow::bail!("{error}");
+        }
+        if matches!(command, Command::Propose(Action::Exec { .. })) && value["success"] == false {
+            println!("{body}");
+            anyhow::bail!("remote program failed");
         }
     }
     println!("{body}");
@@ -277,12 +302,6 @@ pub async fn serve(
         .ok_or(StatusCode::FORBIDDEN)?;
     let id = reader.check(header, &config).ok_or(StatusCode::FORBIDDEN)?;
     let token = header.to_owned();
-    let proof = request
-        .headers()
-        .get("x-weft-turn")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
     let label = request
         .headers()
         .get("x-weft-label")
@@ -338,45 +357,44 @@ pub async fn serve(
             answer.unwrap_or_else(|error| json!({ "error":error })),
         ));
     }
-    let mut targets = Vec::new();
-    if matches!(command, Command::Send { .. } | Command::Threads) {
+    if let Command::Send {
+        thread,
+        text,
+        mode,
+        key,
+    } = command
+    {
         let run = config
             .available_session(&id, true)
             .map_err(|_| StatusCode::FORBIDDEN)?
             .run_id
             .clone();
-        if let Command::Send {
-            thread,
-            text,
-            mode,
-            key,
-        } = command
-        {
-            let mode =
-                serde_json::from_value(Value::String(mode)).map_err(|_| StatusCode::BAD_REQUEST)?;
-            let (reply, result) = tokio::sync::oneshot::channel();
-            node.tell(
-                &id,
-                config.issued(&id),
-                Cmd::Dispatch(dispatch::Request {
-                    proof,
-                    run,
-                    thread,
-                    text,
-                    mode,
-                    key,
-                    reply,
-                }),
-            );
-            let (id, status) = tokio::time::timeout(std::time::Duration::from_secs(12), result)
-                .await
-                .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
-                .map_err(|_| StatusCode::FORBIDDEN)?;
-            return Ok(Json(json!({"id":id,"status":status})));
-        }
+        let mode = match mode.as_str() {
+            "steer" => weft_proto::SendMode::Steer,
+            "queue" => weft_proto::SendMode::Queue,
+            _ => return Err(StatusCode::BAD_REQUEST),
+        };
+        peer::await_partner(&config, &id, &thread).await;
         let (reply, result) = tokio::sync::oneshot::channel();
-        node.tell(&id, config.issued(&id), Cmd::Targets { run, proof, reply });
-        targets = result.await.unwrap_or_default();
+        node.tell(
+            &id,
+            config.issued(&id),
+            Cmd::Dispatch(dispatch::Request {
+                proof: request_proof,
+                label,
+                run,
+                thread,
+                text,
+                mode,
+                key,
+                reply,
+            }),
+        );
+        let (id, status) = tokio::time::timeout(std::time::Duration::from_secs(12), result)
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+            .map_err(|_| StatusCode::FORBIDDEN)?;
+        return Ok(Json(json!({"id":id,"status":status})));
     }
     let snapshot = config.clone();
     let remote = match &command {
@@ -388,7 +406,9 @@ pub async fn serve(
             .cloned(),
         _ => None,
     };
-    let mut value = if let Some(other) = remote {
+    let owner = id.clone();
+    let mut local_links = BTreeMap::new();
+    let value = if let Some(other) = remote {
         let (grant, op) = node
             .store()
             .read(move |db| {
@@ -438,16 +458,48 @@ pub async fn serve(
             .await
             .map_err(|_| StatusCode::FORBIDDEN)?
     } else {
-        node.store()
-            .read(move |db| answer(&db, &snapshot, &id, command))
+        let (value, guards) = node
+            .store()
+            .read(move |db| {
+                let mut links = if local {
+                    References {
+                        threads: BTreeSet::from([id.clone()]),
+                        ..Default::default()
+                    }
+                } else {
+                    references(&db, &snapshot, &id)?
+                };
+                if let Command::Read {
+                    thread: Some(target),
+                    ..
+                }
+                | Command::Search {
+                    thread: Some(target),
+                    ..
+                }
+                | Command::Note {
+                    thread: Some(target),
+                    ..
+                } = &command
+                {
+                    links.local.retain(|key, _| key == target);
+                }
+                let value = answer(&db, &snapshot, &id, command, &links)?;
+                Ok((value, links.local))
+            })
             .await
-            .map_err(|_| StatusCode::FORBIDDEN)?
+            .map_err(|_| StatusCode::FORBIDDEN)?;
+        local_links = guards;
+        value
     };
     let latest = node.config();
     // Lists, individual passages and shared notes were authorized against
     // the same snapshot. Do not return stale context after an archive.
     if (!local && online.has_changed().unwrap_or(true))
         || latest.archive_serial != config.archive_serial
+        || local_links
+            .iter()
+            .any(|(id, scope)| !peer::local(&latest, &owner, id, scope))
         || latest
             .reader
             .as_ref()
@@ -456,28 +508,13 @@ pub async fn serve(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    // A notification grant is independent of read access. Expose only
-    // the already-mentioned id unless the user also authorized reading.
-    if let Some(list) = value.as_array_mut() {
-        for target in targets {
-            if latest.sessions.contains_key(&target)
-                && latest.available_session(&target, true).is_err()
-            {
-                continue;
-            }
-            if let Some(item) = list.iter_mut().find(|item| item["id"] == target) {
-                item["notify"] = Value::Bool(true);
-            } else {
-                list.push(json!({"id":target, "notify":true, "read":false}));
-            }
-        }
-    }
     Ok(Json(value))
 }
 
 #[derive(Default)]
 struct References {
     threads: BTreeSet<String>,
+    local: BTreeMap<String, String>,
     messages: BTreeSet<(String, String)>,
     versions: BTreeSet<(String, u32)>,
     remote: BTreeMap<String, peer::Grant>,
@@ -498,7 +535,7 @@ fn target(value: &str) -> Option<(&str, &str)> {
         n.parse::<u32>()
             .is_ok_and(|v| v > 0 && v <= 8192 && v.to_string() == n)
     });
-    (suffix.is_empty() || suffix == "!" || message || version).then_some((id, suffix))
+    (suffix.is_empty() || message || version).then_some((id, suffix))
 }
 
 /// Freeze the visible scope when a client prompt is accepted. Never infer
@@ -512,23 +549,15 @@ pub(crate) fn selected(
     issued: u64,
 ) -> Result<Option<Vec<String>>, &'static str> {
     const STALE: &str = "A referenced thread is archived or unavailable. Remove the mention or restore the thread and send again.";
-    if notify.is_some_and(|map| {
-        map.iter()
-            .any(|(id, run)| !visible(config, owner, prompt, &format!("{id}!"), issued, Some(run)))
-    }) {
-        return Err("A notification target changed. Review it and send again.");
+    if notify.is_some() {
+        return Err("This pending message uses an expired notification. Select the thread again.");
     }
     let mut found = Vec::new();
     for value in markers(text)? {
-        if !visible(config, owner, prompt, value, issued, None) {
+        if !visible(config, owner, prompt, value, issued) {
             return Err(STALE);
         }
-        if !value
-            .strip_suffix('!')
-            .is_some_and(|id| id.len() == 32 && notify.is_none_or(|map| !map.contains_key(id)))
-        {
-            found.push(value.to_owned());
-        }
+        found.push(value.to_owned());
     }
     Ok((!found.is_empty()).then_some(found))
 }
@@ -587,29 +616,33 @@ pub(crate) fn visible(
     prompt: &str,
     marker: &str,
     issued: u64,
-    run: Option<&String>,
 ) -> bool {
     let Some((id, _)) = target(marker) else {
         return false;
     };
     if config.sessions.contains_key(id) {
-        config
-            .available_at(id, issued, true)
-            .is_ok_and(|s| run.is_none_or(|key| key == &s.run_id))
+        config.available_at(id, issued, true).is_ok()
     } else {
-        peer::outgoing(config, owner, prompt, marker)
-            .is_some_and(|grant| run.is_none_or(|key| key == grant.run()))
+        peer::outgoing(config, owner, prompt, marker).is_some()
     }
 }
+
+const REFERENCE_ROWS: &str = "SELECT id,json_extract(body,'$.references') FROM items
+        WHERE session=?1 AND parent IS NULL AND body LIKE '{\"kind\":\"user\"%'
+        AND instr(body,',\"references\":[')>0";
 
 fn references(db: &Connection, config: &Config, owner: &str) -> Result<References> {
     let mut allowed = References::default();
     allowed.threads.insert(owner.to_owned());
-    let mut stmt = db.prepare(
-        "SELECT id,json_extract(body,'$.references') FROM items
-        WHERE session=?1 AND parent IS NULL AND body LIKE '{\"kind\":\"user\"%'
-        AND instr(body,',\"references\":[')>0",
-    )?;
+    for (id, partner) in peer::partners(config, owner) {
+        if let Some(remote) = partner.remote {
+            allowed.remote.insert(id, remote);
+        } else {
+            allowed.local.insert(id.clone(), partner.scope);
+            allowed.threads.insert(id);
+        }
+    }
+    let mut stmt = db.prepare(REFERENCE_ROWS)?;
     for row in stmt.query_map([owner], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -621,9 +654,6 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
             let Some((id, suffix)) = target(&value) else {
                 continue;
             };
-            if suffix == "!" {
-                continue;
-            }
             if !config.sessions.contains_key(id) {
                 if let Some(grant) = peer::outgoing(config, owner, &prompt, &value) {
                     allowed.remote.insert(value, grant);
@@ -637,22 +667,27 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
                 allowed.messages.insert((id.into(), key.into()));
             } else if let Some(version) = suffix.strip_prefix('~') {
                 allowed.versions.insert((id.into(), version.parse()?));
-            } else {
-                allowed.threads.insert(id.to_owned());
             }
+            // Whole threads require the live route above. A stale local
+            // marker cannot undo revocation or reactivate an archived run.
         }
     }
     Ok(allowed)
 }
 
-fn answer(db: &Connection, config: &Config, owner: &str, command: Command) -> Result<Value> {
+fn answer(
+    db: &Connection,
+    config: &Config,
+    owner: &str,
+    command: Command,
+    links: &References,
+) -> Result<Value> {
     let scope = config
         .available_session(owner, true)
         .map_err(anyhow::Error::msg)?;
     let allowed = |thread: Option<String>, message: Option<&str>| -> Result<String> {
         let id = thread.unwrap_or_else(|| owner.into());
         if id != owner {
-            let links = references(db, config, owner)?;
             ensure!(
                 links.threads.contains(&id)
                     || message
@@ -717,9 +752,9 @@ fn answer(db: &Connection, config: &Config, owner: &str, command: Command) -> Re
         }
         Command::Threads => {
             let mut out = Vec::new();
-            let links = references(db, config, owner)?;
-            for id in links.threads {
-                let s = &config.sessions[&id];
+            let partners = peer::partners(config, owner);
+            for id in &links.threads {
+                let s = &config.sessions[id];
                 let title: Option<String> = db
                     .query_row(
                         "SELECT substr(title,1,512) FROM sessions WHERE id=?1",
@@ -728,30 +763,50 @@ fn answer(db: &Connection, config: &Config, owner: &str, command: Command) -> Re
                     )
                     .optional()?;
                 out.push(json!({"id": id, "current": id == owner, "project": s.root,
+                    "machine": config.presets.get(&s.preset_id).map(|p| &p.machine_id),
+                    "run": s.run_id, "read": true, "notify": partners.contains_key(id),
                     "directory": s.cwd, "branch": s.worktree, "title": if s.title.is_empty() {
                         title.as_deref().unwrap_or("")
                     } else { &s.title }}));
             }
-            for (marker, grant) in links.remote {
-                let (id, scope) = target(&marker).context("invalid marker")?;
-                out.push(json!({"id":id, "machine":grant.machine(), "read":scope.is_empty(), "marker":marker}));
+            let passages = links
+                .messages
+                .iter()
+                .map(|(id, key)| (id, format!("{id}#{key}")))
+                .chain(
+                    links
+                        .versions
+                        .iter()
+                        .map(|(id, version)| (id, format!("{id}~{version}"))),
+                );
+            for (id, marker) in passages {
+                if links.threads.contains(id) {
+                    continue;
+                }
+                let s = &config.sessions[id];
+                out.push(json!({"id":id, "machine":config.presets.get(&s.preset_id).map(|p| &p.machine_id),
+                    "run":s.run_id, "read":false, "marker":marker, "notify":false}));
+            }
+            for (marker, grant) in &links.remote {
+                let (id, scope) = target(marker).context("invalid marker")?;
+                out.push(
+                    json!({"id":id, "machine":grant.machine(), "run": grant.run(),
+                    "read":scope.is_empty(), "marker":marker, "notify":partners.contains_key(id)}),
+                );
             }
             Ok(Value::Array(out))
         }
         Command::Notes | Command::Note { .. } => {
-            let references = references(db, config, owner)?;
             let mut notes = notebook::list(db)?;
             notes.retain(|n| {
                 config.available_session(&n.thread, true).is_ok()
-                    && (references.threads.contains(&n.thread)
-                        || n.projects.contains(&scope.project_id))
+                    && (links.threads.contains(&n.thread) || n.projects.contains(&scope.project_id))
             });
             if let Command::Note { thread, version } = command {
                 let target = thread.as_deref().unwrap_or(owner);
                 ensure!(
                     notes.iter().any(|n| n.thread == target)
-                        || version
-                            .is_some_and(|n| references.versions.contains(&(target.into(), n))),
+                        || version.is_some_and(|n| links.versions.contains(&(target.into(), n))),
                     "no accessible note"
                 );
                 let note = notebook::read(db, target, version)?;

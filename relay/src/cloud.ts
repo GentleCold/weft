@@ -120,7 +120,11 @@ export class CloudHub extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       this.hubId = await digest("weft hub identity v1\n" + env.HUB_KEY);
       this.access = await Access.load(vault, env.BOOTSTRAP_HASH, Number(env.BOOTSTRAP_EXPIRES), env.HUB_PREFIX);
-      this.catalog = new Catalog(vault, (msg) => this.broadcast(msg), (ids) => this.threadRoutes(ids));
+      this.catalog = new Catalog(vault, (msg) => this.broadcast(msg), (ids) => this.threadRoutes(ids),
+        (id, message) => {
+          const peer = this.machine(id);
+          if (peer) send(peer, message);
+        });
       await this.catalog.load();
       for (const machine of this.catalog.machines.values()) {
         if (!machine.endpoint || this.access.find(machine.id)?.role !== "machine") {
@@ -189,6 +193,9 @@ export class CloudHub extends DurableObject<Env> {
     }
     const target = this.catalog.machines.get(name);
     if (target?.endpoint?.room !== room || this.access.find(name)?.role !== "machine") return 403;
+    if (verb === "agent") {
+      return device.role === "machine" && this.machine(name) && this.catalog.remote.allows(device.id, name) ? 101 : 403;
+    }
     if (verb === "thread") {
       return device.role === "machine" && this.catalog.machines.get(device.id)?.online && target.online &&
         !target.endpoint.isolated && this.machine(name) && this.catalog.references.allows(device.id, name) ? 101 : 403;
@@ -251,13 +258,16 @@ export class CloudHub extends DurableObject<Env> {
     const exit = machine.via && this.catalog.machines.get(machine.via);
     const peers: string[] = [];
     const callers: string[] = [];
+    const machines = [];
     if (!machine.endpoint.isolated) {
       for (const other of this.catalog.machines.values()) {
         if (other.id === id || !other.endpoint || other.endpoint.isolated || !this.access.find(other.id)) continue;
+        machines.push({ id: other.id, name: other.name, online: other.online });
         if (other.online) peers.push(other.id);
         if (other.via === id) callers.push(other.endpoint.public_key);
       }
     }
+    send(socket, { type: "remote_peers", machine: id, machines });
     send(socket, { type: "access", isolated: machine.endpoint.isolated, peers, clients: this.access.clients(), callers,
       exit: exit && exit.endpoint && !machine.endpoint.isolated && !exit.endpoint.isolated && this.access.find(exit.id)
         ? { machine_id: exit.id, endpoint: exit.endpoint } : null });
@@ -269,11 +279,10 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private threadRoutes(ids: Set<string> | RouteChanges) {
-    const epochs = new Map(this.sockets().map((s) => [connection(s), s.deserializeAttachment()?.epoch]));
     for (const id of ids.keys()) {
       const socket = this.machine(id);
       const changed = ids instanceof Map ? ids.get(id) : undefined;
-      if (socket) send(socket, this.catalog.references.routes(id, this.catalog.machines, (id) => epochs.get(id), changed));
+      if (socket) send(socket, this.catalog.references.routes(id, this.catalog.machines, changed));
     }
   }
 
@@ -297,6 +306,7 @@ export class CloudHub extends DurableObject<Env> {
   private presence(id: string, online: boolean, reconcile = false) {
     const machine = this.catalog.machines.get(id);
     if (!machine?.endpoint) return;
+    if (!online) this.catalog.remote.end(id);
     if (machine.online !== online) this.catalog.online(id, online);
     else if (reconcile) this.broadcast({ type: "machine_changed", machine });
     else return;
@@ -454,7 +464,7 @@ export class CloudHub extends DurableObject<Env> {
       }
     }
     socket.serializeAttachment({
-      signed: true, protocol: PROTOCOL_VERSION, id: device.id, relay: device.relay_hash, version, since, epoch: random(),
+      signed: true, protocol: PROTOCOL_VERSION, id: device.id, relay: device.relay_hash, version, since,
     });
     if (device.role === "machine") {
       send(socket, { type: "welcome", version: this.env.WEFT_VERSION });
@@ -463,6 +473,7 @@ export class CloudHub extends DurableObject<Env> {
     } else {
       send(socket, { type: "welcome", version: this.env.WEFT_VERSION, hub_id: this.hubId, device_id: device.id });
       send(socket, this.catalog.snapshot());
+      send(socket, this.catalog.remote.snapshot());
       this.connectedClients();
       if (joined) this.approvals();
       else send(socket, this.access.approvals(device.id));
@@ -506,6 +517,10 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async client(socket: WebSocket, m: ClientToHub, parked?: WebSocket) {
+    if (m.type === "decide_remote" || m.type === "stop_remote" || m.type === "revoke_remote") {
+      const error = await this.catalog.remote.decide(connection(socket)!, m).then(() => null, () => "changed");
+      return send(socket, { type: "config_saved", request_id: m.request_id, error });
+    }
     if (m.type === "link_threads") {
       let error = null;
       try {
@@ -590,6 +605,15 @@ export class CloudHub extends DurableObject<Env> {
       }
       return send(socket, { type: "space_restored", request_id: m.request_id, error });
     }
+    if (m.type === "use_account") {
+      try {
+        const preset_id = await this.catalog.useAccount(m);
+        this.configure(m.machine_id);
+        return send(socket, { type: "config_saved", request_id: m.request_id, error: null, preset_id });
+      } catch {
+        return send(socket, { type: "config_saved", request_id: m.request_id, error: "changed" });
+      }
+    }
     if (m.type === "save_project" || m.type === "save_preset" || m.type === "remove_config" ||
         m.type === "set_context_limit" || m.type === "archive_session" || m.type === "delete_archived") {
       const id = m.type === "save_project" ? null : m.type === "save_preset" ? m.preset.id : m.id;
@@ -623,6 +647,7 @@ export class CloudHub extends DurableObject<Env> {
       }
       throw error;
     });
+    if (m.type === "rename_machine") this.refreshGrants();
     if (m.type === "route_machine") this.refreshGrants([m.id]);
     else if (machine) this.configure(machine);
   }
@@ -665,10 +690,15 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async daemon(machine: string, m: DaemonToHub) {
+    if (m.type === "claim_remote") return this.catalog.remote.claim(machine, m.job, m.challenge);
+    if (m.type === "remote_directory") {
+      return this.catalog.remote.inspected(machine, m.job, m.challenge, m.directory);
+    }
+    if (m.type === "prepare_remote") return this.catalog.remote.prepare(machine, m.request);
+    if (m.type === "finish_remote") return this.catalog.remote.finish(machine, m.job);
+    if (m.type === "end_remote_turn") return this.catalog.remote.end(machine, m.turn);
     if (m.type === "update_links") {
-      const epoch = this.machine(machine)?.deserializeAttachment()?.epoch;
-      await this.catalog.references.update(this.vault, machine, epoch, m.action, m.scopes);
-      if (m.action === "activate") await this.expireLinks();
+      await this.catalog.references.update(this.vault, machine, m.action, m.scopes);
       return;
     }
     if (m.type === "session_status") return this.catalog.status(machine, m);
@@ -685,7 +715,9 @@ export class CloudHub extends DurableObject<Env> {
       if (this.catalog.projects.has(id) || this.catalog.presets.has(id) || this.catalog.machines.has(id) ||
           [...this.waiting.values()].some((job) => job.session.id === id)) return;
       const source = this.catalog.sessions.get(m.registration.source);
-      if (source ? this.catalog.owner(source) !== machine : !owner.purged.includes(m.registration.source)) return;
+      const remote = m.registration.remote !== undefined;
+      if (!remote && (source ? this.catalog.owner(source) !== machine :
+          !owner.purged.includes(m.registration.source))) return;
       const now = Date.now();
       let burst = this.registrations.get(machine);
       if (!burst || now - burst.since >= 60000) {
@@ -697,12 +729,16 @@ export class CloudHub extends DurableObject<Env> {
       }
       let thread: Session | undefined;
       try {
-        if (!m.registration.retire) thread = this.catalog.registerThread(machine, m.registration);
+        if (!m.registration.retire && !this.catalog.references.full) {
+          thread = remote ? this.catalog.remote.register(machine, m.registration)
+            : this.catalog.registerThread(machine, m.registration);
+        }
       } catch {
         // The source, its run or its project is no longer usable.
       }
       try {
-        await this.catalog.commit([thread ?? { ...owner, purged: [...owner.purged, id] }]);
+        if (thread && source) await this.catalog.registerChild(machine, source, thread);
+        else await this.catalog.commit([{ ...owner, purged: [...owner.purged, id] }]);
       } catch {
         // If storage is unavailable, retry after reconnect. A transient
         // failure must never be treated as a definitive refusal.
