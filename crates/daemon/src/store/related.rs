@@ -48,6 +48,14 @@ fn upper(before: u64) -> i64 {
 
 fn candidates(conn: &Connection, section: HistorySection) -> Result<rusqlite::Statement<'_>> {
     let mask = match section {
+        HistorySection::Remote => {
+            // Seek the reserved ID prefix without rebuilding existing outlines.
+            return Ok(conn.prepare(
+                "SELECT id,ord,seq,at,parent,octets
+                 FROM item_outline INDEXED BY message_position
+                 WHERE session=?1 AND id GLOB 'weft-remote-*' AND ord<?2 ORDER BY ord DESC",
+            )?);
+        }
         HistorySection::Files => 1,
         HistorySection::Edits => 2,
         HistorySection::Comments => 4,
@@ -202,6 +210,11 @@ fn project(mut item: Item, section: HistorySection) -> Result<Item> {
                 });
             }
         }
+        ItemBody::Permission {
+            proposal: Some(plan),
+            ..
+        } if matches!(section, Remote)
+            && matches!(plan.as_ref(), weft_proto::Proposal::Remote { .. }) => {}
         _ => bail!("related item does not match its section"),
     }
     Ok(item)

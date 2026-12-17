@@ -17,6 +17,7 @@ mod node;
 mod notebook;
 mod profiles;
 mod reader;
+mod remote;
 mod sealed;
 mod search;
 mod server;
@@ -72,9 +73,11 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Read local context using the calling thread's capability.
+    #[command(hide = true)]
+    Supervise,
+    /// Read thread context or request an authorized action from a running turn.
     Workspace {
-        /// Proposal label supplied in the latest turn of a reused CLI.
+        /// Turn label supplied when the CLI is reused.
         #[arg(long, global = true)]
         turn: Option<String>,
         #[command(subcommand)]
@@ -100,6 +103,9 @@ struct Saved {
 async fn main() -> anyhow::Result<()> {
     weft_common::init_logging();
     let args = Args::parse();
+    if matches!(args.command, Some(Command::Supervise)) {
+        return remote::supervise().await;
+    }
     if let Some(Command::Workspace { command, turn }) = args.command {
         return reader::client(command, turn).await;
     }

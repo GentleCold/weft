@@ -7,11 +7,13 @@ import { android, inTauri } from "./device";
 export interface Socket<Frame = string> {
   send(frame: Frame, block?: Uint8Array): void;
   /** Local writes still pending. Small controls never wait on this. */
-  drain?(): Promise<void> | undefined;
+  drain?(transfer?: boolean): Promise<void> | undefined;
   close(): void;
 }
 
-const LOW_WATER = 12 << 10;
+// A dedicated data socket can buffer a few parts. On a live socket keep
+// the queue small so a control frame never has to wait behind a file.
+const lowWater = (transfer?: boolean) => transfer ? 128 << 10 : 12 << 10;
 
 export interface SocketEvents {
   /** Cancels a pending connection, including the native dial. */
@@ -45,8 +47,8 @@ function openBrowserSocket(url: string, events: TransportEvents, relayKey?: stri
       open = true;
       resolve({
         send: (frame) => ws.send(frame),
-        drain: () => ws.readyState === WebSocket.OPEN && ws.bufferedAmount > LOW_WATER
-          ? new Promise<void>((done) => window.setTimeout(done, 12)) : undefined,
+        drain: (transfer) => ws.readyState === WebSocket.OPEN && ws.bufferedAmount > lowWater(transfer)
+          ? new Promise<void>((done) => window.setTimeout(done, transfer ? 4 : 12)) : undefined,
         close: () => {
           events.signal?.removeEventListener("abort", abort);
           ws.onclose = null;
@@ -101,7 +103,7 @@ async function openTauriSocket(url: string, events: TransportEvents, relayKey?: 
       id = data;
       const headers = { "x-weft-id": String(id) };
       resolve({
-        drain: () => !ended && queued > LOW_WATER ? sent : undefined,
+        drain: (transfer) => !ended && queued > lowWater(transfer) ? sent : undefined,
         send(frame) {
           if (ended) return;
           const bytes = typeof frame === "string" ? utf8.encode(frame) : frame;

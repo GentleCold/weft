@@ -29,6 +29,7 @@ export interface Handshake {
 
 /** The key a tunnel is locked with, from the secret both ends hold. */
 export function tunnelKey(secret: string): Uint8Array {
+  if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error("Invalid client tunnel secret");
   return sha256(utf8.encode(`weft relay psk\n${secret}`));
 }
 

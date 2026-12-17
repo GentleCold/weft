@@ -18,7 +18,7 @@ import {
 } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
-import { projectName, presetName } from "../lib/names";
+import { projectName } from "../lib/names";
 import { WindowRows } from "./WindowRows";
 import { Avatar, ProjectMark } from "./avatar";
 import { JoinCommand } from "./JoinCommand";
@@ -629,7 +629,7 @@ function SessionRow(props: { session: Session; depth: number }): JSX.Element {
                         <Icon name="wake" />{wake().at ? clockTime(wake().at!) : t.wake.paused}
                       </span>}
                     </Show>
-                    {presetName(preset())}
+                    {t.cli[preset().cli]}
                   </>}
                 </Show>
               </Show>

@@ -2,7 +2,7 @@
 // move it, pinched or scrolled to change its size, tapped twice to switch
 // between the whole of it and its real size.
 
-import { createSignal, onSettled, Show, untrack } from "solid-js";
+import { createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { captureDrag } from "../lib/drag";
@@ -10,10 +10,9 @@ import { captureDrag } from "../lib/drag";
 import { Download } from "./Download";
 import { baseName } from "../lib/paths";
 import { fileOf, reloadFile } from "../state/files";
-import { isPinned, temporaryPins, togglePicture } from "../state/pictures";
 import { openNote } from "../state/thread";
 import { ImageSelection } from "./ImageSelection";
-import { hideViewer, select, selected, docked, setFloating, setZoomed, view, type Zoomed } from "../state/ui";
+import { hideViewer, select, selected, setFloating, setZoomed, view, type Zoomed } from "../state/ui";
 import { t } from "../strings";
 import { CopyMessage, Icon, IconButton } from "./ui";
 
@@ -23,43 +22,48 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
   const shown = untrack(() => props.zoomed);
   const gallery = shown.kind === "image" ? shown : null;
   const drawing = shown.kind === "drawing" ? shown : null;
-  const moveTo = (x: number, y: number) => {
-    const right = window.innerWidth - stage.offsetWidth - 8;
-    const bottom = (window.visualViewport?.height ?? window.innerHeight) - stage.offsetHeight - 8;
-    stage.style.left = `${Math.max(8, Math.min(x, right))}px`;
-    stage.style.top = `${Math.max(8, Math.min(y, bottom))}px`;
+  const viewport = () => {
+    const rect = window.visualViewport;
+    return { x: rect?.offsetLeft ?? 0, y: rect?.offsetTop ?? 0,
+      width: rect?.width ?? window.innerWidth, height: rect?.height ?? window.innerHeight };
   };
-  const toggleDrawing = () => {
-    if (!drawing) return;
-    const position = { x: stage.offsetLeft, y: stage.offsetTop };
+  const moveTo = (x: number, y: number) => {
+    const room = viewport();
+    const right = room.x + room.width - stage.offsetWidth - 8;
+    const bottom = room.y + room.height - stage.offsetHeight - 8;
+    stage.style.left = Math.max(room.x + 8, Math.min(x, right)) + "px";
+    stage.style.top = Math.max(room.y + 8, Math.min(y, bottom)) + "px";
+  };
+  const position = () => ({ x: stage.offsetLeft, y: stage.offsetTop });
+  const toggle = () => {
     props.onClose();
-    if (props.floating) setZoomed({ ...drawing, position });
-    else setFloating({ ...drawing, position });
+    if (props.floating) setZoomed({ ...shown, position: undefined });
+    else setFloating({ ...shown, position: position() });
   };
   const drag = (event: PointerEvent) => {
-    if ((event.target as Element).closest("button")) return;
+    if ((event.target as Element).closest("button, a")) return;
     const handle = event.currentTarget as HTMLElement;
     const left = event.clientX - stage.offsetLeft, top = event.clientY - stage.offsetTop;
     const clear = () => { handle.onpointermove = null; };
     if (!captureDrag(handle, event, clear)) return;
+    moved = true;
     handle.onlostpointercapture = clear;
     handle.onpointermove = (move) => moveTo(move.clientX - left, move.clientY - top);
   };
   const slide = gallery?.slides[gallery.index];
   const picture = slide && "path" in slide ? slide : null;
   const label = slide?.label || (picture ? baseName(picture.path) : "");
-  const name = picture ? picture.name || baseName(picture.path) : "";
-  const pinned = () => !!gallery && !!picture && isPinned(gallery.sessionId, picture.path);
+  const name = picture ? picture.name || baseName(picture.path) : label;
+  // A pending upload can disappear from the editor while its window is
+  // still open. Give this reader an independent lifetime.
+  const blob = slide && "url" in slide && slide.blob;
+  const local = blob ? { blob, url: URL.createObjectURL(blob) } : undefined;
+  if (local) onCleanup(() => URL.revokeObjectURL(local.url));
   const openFile = () => {
     if (!gallery || !picture) return;
     const { path } = picture;
     const siblings = gallery.slides.filter((entry) => "path" in entry);
     view({ kind: "file", sessionId: gallery.sessionId, path, name, siblings });
-  };
-  const toggle = () => {
-    if (!gallery || !picture) return;
-    if (!pinned() && docked()) openFile();
-    togglePicture(gallery.sessionId, picture);
   };
   const [choosing, choose] = createSignal(false);
   const collect = () => {
@@ -78,7 +82,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
     return current?.status === "ready" ? current.file : undefined;
   };
   const source = () => {
-    if (slide && "url" in slide) return slide.url;
+    if (slide && "url" in slide) return local?.url ?? slide.url;
     return loaded()?.url;
   };
   const message = () => {
@@ -91,7 +95,10 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
   const index = gallery?.index ?? 0;
   const several = count > 1;
   const step = (by: number) => {
-    if (gallery?.slides[index + by]) setZoomed({ ...gallery, index: index + by });
+    if (!gallery?.slides[index + by]) return;
+    const next = { ...gallery, index: index + by, position: props.floating ? position() : undefined };
+    if (props.floating) setFloating(next);
+    else setZoomed(next);
   };
   // The gestures change these many times a frame, so they are plain
   // variables written straight to the element; only the figure is a signal.
@@ -103,7 +110,30 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
   let whole = 1;
   const [percent, setPercent] = createSignal(100);
 
+  let moved = false;
+  const layout = () => {
+    const room = viewport();
+    const pin = props.floating;
+    const maxWidth = room.width - (pin ? 16 : 28);
+    const maxHeight = room.height - (pin ? 16 : 36);
+    stage.style.maxWidth = Math.max(1, maxWidth) + "px";
+    stage.style.maxHeight = Math.max(1, maxHeight) + "px";
+    if (gallery && width) {
+      const w = Math.min(maxWidth, pin ? Math.min(640, Math.max(295, room.width * .36)) : room.width * .86);
+      const h = Math.min(maxHeight, room.height * (pin ? .46 : .82));
+      const factor = Math.max(.001, Math.min(1, (w - 32) / width, (h - 120) / height));
+      stage.style.width = Math.max(300, width * factor + 32) + "px";
+      stage.style.height = Math.max(200, height * factor + 120) + "px";
+    }
+    const x = room.x + (pin ? room.width - stage.offsetWidth - 20 : (room.width - stage.offsetWidth) / 2);
+    const y = room.y + (pin ? 52 : (room.height - stage.offsetHeight) / 2);
+    moveTo(moved ? stage.offsetLeft : shown.position?.x ?? x, moved ? stage.offsetTop : shown.position?.y ?? y);
+  };
   const draw = () => {
+    // Leave a reachable edge when a pan or pinch would lose the image.
+    const visible = Math.min(36, width * scale, height * scale);
+    x = Math.min(stage.clientWidth - visible, Math.max(visible - width * scale, x));
+    y = Math.min(stage.clientHeight - 52 - visible, Math.max(46 + visible - height * scale, y));
     body.style.width = `${width * scale}px`;
     body.style.height = `${height * scale}px`;
     body.style.transform = `translate(${x}px, ${y}px)`;
@@ -115,7 +145,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
     if (!width) return;
     const room = stage.getBoundingClientRect();
     const most = gallery ? 1 : 3;
-    const inset = Math.min(64, Math.max(20, room.width * 0.05));
+    const inset = gallery ? 14 : Math.min(64, Math.max(20, room.width * 0.05));
     const top = stage.querySelector<HTMLElement>(".zoom-head")?.offsetHeight ?? 0;
     const bottom = stage.querySelector<HTMLElement>(".zoom-bar")!.offsetTop;
     whole = Math.max(0.001, Math.min((room.width - 2 * inset) / width, (bottom - top - 24) / height, most));
@@ -144,6 +174,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
     if (!(w > 0 && h > 0)) return;
     width = w;
     height = h;
+    layout();
     body.classList.add("ready");
     fit();
   };
@@ -161,6 +192,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
   const onDown = (event: PointerEvent) => {
     if (choosing()) return;
     if ((event.target as Element).closest("button, .zoom-head, .zoom-bar")) return;
+    stage.focus({ preventScroll: true });
     swipe = several && !fingers.size && event.pointerType === "touch" && scale <= whole
       ? { x: event.clientX, y: event.clientY } : null;
     if (fingers.size === 0) {
@@ -217,18 +249,15 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
 
   onSettled(() => {
     const opener = document.activeElement;
-    if (!props.floating) stage.focus({ preventScroll: true });
-    if (drawing) {
-      const x = props.floating ? window.innerWidth - stage.offsetWidth - 20 : (window.innerWidth - stage.offsetWidth) / 2;
-      const y = props.floating ? 64 : (window.innerHeight - stage.offsetHeight) / 2;
-      moveTo(drawing.position?.x ?? x, drawing.position?.y ?? y);
-    }
+    if (!props.floating || shown.position) stage.focus({ preventScroll: true });
+    layout();
     if (shown.kind === "drawing") {
       const box = body.querySelector("svg")?.viewBox.baseVal;
       measured(box?.width ?? 0, box?.height ?? 0);
     }
     // Before any dialog under the picture hears of the key.
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (props.floating && (!stage.contains(document.activeElement) || event.key === "Tab")) return;
       if (event.key === "Escape") choosing() ? choose(false) : props.onClose();
       else if (event.key === "Tab") {
@@ -247,12 +276,13 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
       event.preventDefault();
     };
     const onResize = () => {
-      if (drawing) moveTo(stage.offsetLeft, stage.offsetTop);
+      layout();
       if (width) fit();
     };
     const observer = new ResizeObserver(onResize);
     observer.observe(stage);
     window.visualViewport?.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("scroll", onResize);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onResize);
     stage.addEventListener("wheel", onWheel, { passive: false });
@@ -260,6 +290,8 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onResize);
       window.visualViewport?.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("scroll", onResize);
+      stage.removeEventListener("wheel", onWheel);
       observer.disconnect();
       if (props.floating) return;
       if (opener instanceof HTMLElement && opener.isConnected && !opener.closest(".zoom")) {
@@ -270,7 +302,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
 
   return (
     <>
-    <Show when={drawing && !props.floating}><div class="diagram-backdrop" onClick={props.onClose} /></Show>
+    <Show when={!props.floating}><div class="zoom-backdrop" onClick={props.onClose} /></Show>
     <div
       class={{ zoom: true, "diagram-window": !!drawing, floating: !!props.floating }}
       ref={stage}
@@ -284,7 +316,8 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
       onPointerCancel={onUp}
       onLostPointerCapture={onUp}
       onDblClick={onTwice}
-      onClick={(event) => !choosing() && !drawing && event.target === stage && beside && !dragged && props.onClose()}
+      onClick={(event) => !props.floating && !choosing() && !drawing &&
+        event.target === stage && beside && !dragged && props.onClose()}
     >
       <Show
         when={gallery}
@@ -295,7 +328,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
             <div class="zoom-title">{t.zoom.diagram}</div>
             <CopyMessage compact label={t.zoom.copy} text={() => drawing?.source ?? ""} />
             <IconButton icon="pin" on={props.floating ?? false} label={props.floating ? t.zoom.detach : t.zoom.float}
-              onClick={toggleDrawing} />
+              onClick={toggle} />
             <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
           </header>
         </>}
@@ -320,22 +353,20 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
             </Show>
           </div>
         </Show>
-        <header class="zoom-head">
+        <header class="zoom-head" title={t.zoom.move} onPointerDown={drag}>
+          <Icon name="grip" />
           <Show when={several}><small>{index + 1} / {count}</small></Show>
           <div class="zoom-title">
             <span title={label}>{label}</span>
-            <Show when={picture && (pinned() || temporaryPins())}>
-              <output>{temporaryPins() ? t.zoom.temporary : t.zoom.kept}</output>
-            </Show>
           </div>
           <Show when={gallery?.sessionId && selected() === gallery.sessionId && !!source() && !broken()}>
             <IconButton icon="crop" label={t.zoom.crop} on={choosing()} onClick={() => choose(!choosing())} />
             <Show when={picture}><IconButton icon="note" label={t.thread.add} onClick={collect} /></Show>
           </Show>
-          <Show when={picture}>
-            <Download file={loaded()} name={name} />
-            <IconButton icon="pin" on={pinned()} label={pinned() ? t.zoom.unpin : t.zoom.pin}
-              disabled={!pinned() && (!source() || broken())} onClick={toggle} />
+          <Download file={local ?? loaded()} name={name} />
+          <Show when={gallery?.sessionId}>
+            <IconButton icon="pin" on={!!props.floating} label={props.floating ? t.zoom.detach : t.zoom.float}
+              disabled={choosing() || !props.floating && (!source() || broken())} onClick={toggle} />
           </Show>
           <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
         </header>

@@ -16,7 +16,7 @@ export type Queued = { id: string,
  */
 revision: string,
 /**
- * Client-approved recipients, bound to their execution locations.
+ * Stale approval metadata can only trigger review, never delivery.
  */
 notify?: { [key in string]: string }, route?: MessageRoute,
 /**

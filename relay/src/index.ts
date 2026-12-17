@@ -7,7 +7,7 @@ import { DurableObject } from "cloudflare:workers";
 /** What a socket is, kept with it so it survives the room's sleep. */
 type Side = { role: "node"; name: string } | { role: "caller" | "callee"; tunnel: string };
 
-const PATH = /^\/([0-9a-f]{32})\/(listen|connect|thread|accept)\/([0-9a-z-]{32,36})$/;
+const PATH = /^\/([0-9a-f]{32})\/(listen|connect|thread|agent|accept)\/([0-9a-z-]{32,36})$/;
 const OPEN = 1;
 
 export function relayRequest(request: Request, pathname: string) {
@@ -37,7 +37,7 @@ export class Room extends DurableObject<unknown> {
       // A node that comes back takes the place of its old connection.
       for (const old of this.ctx.getWebSockets(`node:${name}`)) old.close(1000, "replaced");
       this.take(server, `node:${name}`, { role: "node", name });
-    } else if (verb === "connect" || verb === "thread") {
+    } else if (verb === "connect" || verb === "thread" || verb === "agent") {
       const node = this.find(`node:${name}`);
       if (!node) return new Response("that node is not listening\n", { status: 404 });
       const tunnel = crypto.randomUUID();

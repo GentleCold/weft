@@ -5,7 +5,6 @@
 
 mod archives;
 mod chunk;
-#[cfg(mobile)]
 mod document;
 #[cfg(any(windows, target_os = "macos"))]
 mod input;
@@ -26,11 +25,8 @@ pub fn run() {
             socket::socket_drained,
             #[cfg(any(windows, target_os = "macos"))]
             input::input_source,
-            #[cfg(mobile)]
             document::document_append,
-            #[cfg(mobile)]
             document::document_save,
-            #[cfg(mobile)]
             document::document_cancel,
             archives::archive_list,
             archives::archive_start,
@@ -103,7 +99,6 @@ fn profile(app: &tauri::App) -> tauri::Result<std::path::PathBuf> {
 fn release() {
     socket::release();
     archives::release();
-    #[cfg(mobile)]
     document::release();
 }
 

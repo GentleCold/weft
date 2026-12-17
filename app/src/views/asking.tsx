@@ -21,23 +21,37 @@ export function Permission(props: {
   const [review, setReview] = createSignal<string>();
   const chosen = () => props.body.options.find((option) => option.id === props.body.chosen);
   // Scoped decisions and amendments must retain the wording the CLI supplied.
-  const plan = () => props.body.proposal;
-  const [reply, allowReply] = createSignal(false);
-  const title = () => plan()?.action === "wake" ? t.wake.permission : props.body.title;
-  const label = (option: PermissionOption) => {
-    const request = plan();
-    if (!request) return option.label || t.item.options[option.style];
-    if (option.id === "deny") return t.wake.declined;
-    if (option.id === "allow_reply") return t.wake.reply;
-    return request.action === "wake" ? t.wake.allow : request.fork ? t.wake.fork : t.wake.create;
+  const plan = () => {
+    const proposal = props.body.proposal;
+    return proposal?.action === "thread" || proposal?.action === "wake" ? proposal : undefined;
   };
+  const wake = () => {
+    const request = plan();
+    return request?.action === "wake" ? request.when : undefined;
+  };
+  const fork = () => {
+    const request = plan();
+    return request?.action === "thread" && request.fork ? request : undefined;
+  };
+  const title = () => wake() ? t.wake.permission : props.body.title;
+  const detail = () => props.body.detail && !title().includes(props.body.detail) ? props.body.detail : "";
+  const label = (option: PermissionOption) => {
+    if (plan() && option.id === "deny") return t.wake.declined;
+    if (wake() && option.id === "allow") return t.wake.allow;
+    if (fork() && option.id === "allow") return t.wake.fork;
+    return option.label || t.item.options[option.style];
+  };
+  const options = () => plan() ? props.body.options.filter((o) => o.id === "allow" || o.id === "deny") :
+    props.body.options;
   return (
     <Show
-      when={props.body.chosen === null}
+      when={props.body.chosen === null && (!plan() || wake() || fork())}
       fallback={
         <div class="permission">
           <strong class="mono">{title()}</strong>
-          <span class="muted">{chosen() ? t.item.chosen(label(chosen()!)) : t.item.cancelled}</span>
+          <Show when={props.body.chosen !== null}>
+            <span class="muted">{chosen() ? t.item.chosen(label(chosen()!)) : t.item.cancelled}</span>
+          </Show>
         </div>
       }
     >
@@ -45,46 +59,46 @@ export function Permission(props: {
         <div class="ask-head">
           <strong class="ask-text mono">{title()}</strong>
         </div>
-        <Show keyed when={plan()}>
-          {(request) => <div class="proposal">
-            {request.action === "wake" ? <>
-              <WakeTime when={request.when} />
-              <Show when={request.when.repeat}><span>{t.wake.repeatHint}</span></Show>
-              <span>{t.wake.info}</span>
-            </> : <>
-              <strong><Icon name={request.fork ? "fork" : "plus"} />
-                {request.fork ? t.wake.fork : t.wake.create} · <bdi>{request.project.name}</bdi></strong>
-              <Show when={request.fork}>{t.wake.forkHint}</Show>
-              <code dir="ltr">{request.directory}</code>
-              <span>{request.branch ? t.wake.checkout : request.fork ? t.wake.share : t.wake.separate}
-                <Show when={request.branch}>{(branch) => <code> · {branch()}</code>}</Show>
-              </span>
-              <label class="proposal-reply">
-                <input type="checkbox" checked={reply()} disabled={props.pending}
-                  onChange={(event) => allowReply(event.currentTarget.checked)} />
-                <span>{t.wake.replyHint}</span>
-              </label>
-            </>}
+        <Show keyed when={wake()}>
+          {(when) => <div class="proposal">
+            <WakeTime when={when} />
+            <Show when={when.repeat}><span>{t.wake.repeatHint}</span></Show>
+            <span>{t.wake.info}</span>
           </div>}
         </Show>
-        {/* A title that states the command in full needs no second copy of it. */}
-        <Show when={props.body.detail && (plan() || !props.body.title.includes(props.body.detail))}>
-          <pre class="code ask-detail">{props.body.detail}</pre>
+        <Show keyed when={fork()}>
+          {(request) => <div class="proposal">
+            <strong>{t.wake.fork} · <bdi>{request.project.name}</bdi></strong>
+            <span>{t.wake.forkHint}</span>
+            <code dir="ltr">{request.directory}</code>
+            <span>{request.branch ? t.wake.checkout : t.wake.share}
+              <Show when={request.branch}>{(branch) => <code dir="ltr"> · {branch()}</code>}</Show>
+            </span>
+          </div>}
+        </Show>
+        <Show when={detail()}>
+          <Show when={detail().length > 240 || detail().split("\n", 6).length > 5}
+            fallback={<pre class="code ask-detail">{detail()}</pre>}>
+            <details class="ask-more">
+              <summary>{t.item.details}</summary>
+              <pre class="code ask-detail">{detail()}</pre>
+            </details>
+          </Show>
         </Show>
         <Show when={props.body.options.find((o) => o.id === review())?.grant}>
           {(grant) => <>
-            <strong>{t.item.reviewScope}</strong>
+            <strong class="ask-scope">{t.item.reviewScope}</strong>
             <pre class="code ask-detail" dir="ltr">{grant()}</pre>
           </>}
         </Show>
         <div class="ask-foot">
-          <For each={plan() ? props.body.options.filter((entry) => entry.id !== "allow_reply") : props.body.options}>
+          <For each={options()}>
             {(option) => (
               <button type="button" class="btn" disabled={props.pending} data-style={option.style}
                 onClick={() => option.grant && review() !== option.id ? setReview(option.id)
-                  : props.onChoose(option.id === "allow" && plan()?.action === "thread" && reply() ? "allow_reply" : option.id)}>
+                  : props.onChoose(option.id)}>
                 {option.grant ? (review() === option.id ? t.item.acceptRules : t.item.reviewRules)
-                  : option.id === "allow" && reply() ? t.wake.reply : label(option)}
+                  : label(option)}
               </button>
             )}
           </For>

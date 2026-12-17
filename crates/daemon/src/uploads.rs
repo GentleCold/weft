@@ -367,3 +367,48 @@ impl Locations {
         text
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_parts_are_private_and_retry_publishes_exact_bytes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut receiver = Uploads::new(dir.path().to_owned()).receiver();
+        let data: Vec<_> = (0..5_937_617).map(|i| (i % 239) as u8).collect();
+        let part = |offset: usize| {
+            let end = data.len().min(offset + weft_proto::UPLOAD_PART);
+            UploadPart {
+                id: "a".repeat(32),
+                name: "照片.jpg".into(),
+                offset: offset as u32,
+                size: data.len() as u32,
+                data: data[offset..end].to_vec(),
+            }
+        };
+        receiver.write("a".into(), part(0))?;
+        assert!(receiver.write("a".into(), part(1)).is_err());
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 0);
+        for _ in 0..2 {
+            let mut elapsed = Duration::ZERO;
+            for offset in (0..data.len()).step_by(weft_proto::UPLOAD_PART) {
+                let block = part(offset);
+                let last = offset + block.data.len() == data.len();
+                let start = std::time::Instant::now();
+                let result = receiver.write("a".into(), block)?;
+                elapsed += start.elapsed();
+                match result {
+                    Reply::Stored { attachment } if last => {
+                        assert_eq!(attachment.name, "照片.jpg");
+                        assert_eq!(std::fs::read(attachment.path)?, data);
+                    }
+                    Reply::Transferred if !last => {}
+                    _ => panic!("unexpected upload receipt"),
+                }
+            }
+            eprintln!("write and publish {} bytes in {elapsed:?}", data.len());
+        }
+        Ok(())
+    }
+}

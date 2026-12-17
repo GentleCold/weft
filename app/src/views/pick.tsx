@@ -64,8 +64,6 @@ export function Choices<T extends string>(props: {
   label?: string;
   choices: Choice<T>[];
   caption?: string;
-  back?: { label: string; place: string; onClick: () => void };
-  empty?: string;
   active: number;
   current?: T;
   mono?: boolean;
@@ -139,14 +137,7 @@ export function Choices<T extends string>(props: {
           />
         )}
       </Show>
-      <Show when={props.back}>{(back) =>
-        <button type="button" class="choice-back" aria-label={back().label} title={back().place}
-          onPointerDown={(event) => event.preventDefault()} onClick={() => back().onClick()}>
-          <Icon name="back" /><span><bdi>{back().place}</bdi></span>
-        </button>
-      }</Show>
-      <Show when={props.caption && !props.empty}><span class="choice-caption">{props.caption}</span></Show>
-      <Show when={props.empty}><span class="choice-caption" role="status">{props.empty}</span></Show>
+      <Show when={props.caption}><span class="choice-caption">{props.caption}</span></Show>
       <ul role="listbox" id={listId} aria-label={props.label} ref={list}>
         <For each={props.choices} keyed={(item) => item.value}>
           {(choice, at) => (

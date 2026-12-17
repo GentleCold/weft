@@ -11,10 +11,9 @@ import { type PresetChoice, PresetForm } from "./PresetForm";
 import { Providers, ProviderForm } from "./Providers";
 import { BusyDots, Icon, IconButton } from "./ui";
 
-interface ProviderChoice { item?: ProviderInfo; choose?: (id: string) => void }
+interface ProviderChoice { item?: ProviderInfo }
 
 // One machine owns both lists. A provider can serve several harnesses.
-// Only the editor that asked for a new provider receives its selection.
 export function MachineProfiles(props: {
   machine: Machine; active: boolean; close: () => void; children: JSX.Element;
 }) {
@@ -45,13 +44,12 @@ export function MachineProfiles(props: {
     if (online) void untrack(load);
   });
   onCleanup(() => request++);
-  const changed = (editor: ProviderChoice, rows: ProviderInfo[], id: string | null) => {
+  const changed = (editor: ProviderChoice, rows: ProviderInfo[]) => {
     request++;
     show(rows);
     warn("");
     loading(false);
     if (provider() !== editor) return;
-    if (id) editor.choose?.(id);
     change(undefined);
   };
   const title = () => provider() ? provider()!.item ? t.settings.editProvider : t.settings.newProvider
@@ -74,9 +72,9 @@ export function MachineProfiles(props: {
           <Icon name="globe" />{t.settings.provider}
         </button>
       </nav>
-      <div class="machine-agents" hidden={providers()}>
+      <div class="machine-agents machine-accounts" hidden={providers()}>
         <p class="muted">{t.settings.profileHint}</p>
-        <Harnesses machine={props.machine} providers={items()} edit={edit} close={props.close} />
+        <Harnesses machine={props.machine} edit={edit} close={props.close} />
       </div>
       <Show when={providers()}>
         <div class="machine-providers">
@@ -87,7 +85,7 @@ export function MachineProfiles(props: {
                 <p class="problem" role="alert">{problem()} <button class="link" onClick={load}>{t.attach.retry}</button></p>
               }>
                 <Providers machine={machine} items={items()} edit={(item) => change({ item })}
-                  use={(provider) => edit({ cli: props.machine.clis[0], provider })} />
+                  configure={(preset) => edit({ cli: preset.cli, preset })} />
               </Show>
             </Show>
           </Show>
@@ -101,13 +99,13 @@ export function MachineProfiles(props: {
         </div>
         <Show when={preset()} keyed>{(choice) =>
           <div hidden={!!provider()}>
-            <PresetForm machineId={machine} choice={choice} providers={items()}
-              addProvider={(choose) => change({ choose })} onClose={() => { if (preset() === choice) edit(undefined); }} />
+            <PresetForm machineId={machine} choice={choice}
+              onClose={() => { if (preset() === choice) edit(undefined); }} />
           </div>}
         </Show>
         <Show when={provider()} keyed>{(choice) =>
           <ProviderForm machine={machine} item={choice.item} close={leave}
-            changed={(rows, id) => changed(choice, rows, id)} />}
+            changed={(rows) => changed(choice, rows)} />}
         </Show>
       </div>
     </Show>

@@ -13,8 +13,9 @@ export async function sendChunk(command: "archive_append" | "document_append", i
 
 /** A name is only a suggestion. Never pass a path to the picker. */
 export function suggestedName(path: string) {
-  const name = baseName(path).replace(/[\\/:\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "_")
-    .trim().replace(/^\.+$/, "");
+  let name = baseName(path).replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "_")
+    .trim().replace(/[. ]+$/, "");
+  if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i.test(name)) name = "_" + name;
   if (!name) return "document";
   if (utf8.encode(name).length <= 240) return name;
   const suffix = extension(name);

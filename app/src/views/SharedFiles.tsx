@@ -1,5 +1,5 @@
-// File entries point to a reply. Selection is independent of the gallery,
-// the files on disk and this device's pinned pictures.
+// File entries point to a reply. Selection is independent of the gallery
+// and the files on disk.
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 import { slotKey, type FileSlot } from "../lib/changes";
@@ -9,11 +9,11 @@ import type { FileSelection } from "../proto";
 import { menuLayer } from "../state/back";
 import { fileOf } from "../state/files";
 import { sessionOf } from "../state/hub";
-import { pinnedPictures, showPicture, temporaryPins } from "../state/pictures";
+import { showPicture } from "../state/pictures";
 import { filesFrom } from "../state/runs";
 import { related } from "../state/related";
 import { changeFiles, content, DaemonError, reachable, restoreFileList, synchronized } from "../state/sessions";
-import { panelOver, seek, showPanel, view, viewTogether, type Picture } from "../state/ui";
+import { panelOver, seek, showPanel, view, viewTogether } from "../state/ui";
 import { t } from "../strings";
 import { DiagramCard } from "./DiagramCard";
 import { FileIcon } from "./fileicon";
@@ -113,15 +113,10 @@ function useSelection(id: string) {
 export function SharedFiles(props: { sessionId: string }) {
   const id = untrack(() => props.sessionId);
   const list = useSelection(id);
-  const pins = createMemo(() => pinnedPictures(id));
-  const [saved, setSaved] = createSignal(false);
-  createEffect(() => pins().length, (count) => { if (!count) setSaved(false); });
-  const filtered = () => saved() && pins().length > 0;
-  const pictures = createMemo(() => list.files().filter((file) => file.image));
-  const images = (): (Picture & { slot?: FileSlot })[] => filtered() ? pins() : pictures();
-  const documents = createMemo(() => filtered() ? [] : list.files().filter((file) => !file.image));
-  const empty = () => !list.count() && !pins().length;
-  const originals = () => !filtered() && !list.active() ? list.originals() : [];
+  const images = createMemo(() => list.files().filter((file) => file.image));
+  const documents = createMemo(() => list.files().filter((file) => !file.image));
+  const empty = () => !list.count();
+  const originals = () => !list.active() ? list.originals() : [];
   const group = createMemo(() => {
     const n = list.picked().length;
     if (n < 2 || n > 4) return;
@@ -129,19 +124,13 @@ export function SharedFiles(props: { sessionId: string }) {
     if (files.length === n) return files;
   });
   return <>
-    <Show when={temporaryPins()}><p class="hint problem" role="status">{t.zoom.temporary}</p></Show>
     <div class="file-bar">
       <Show when={list.active()} fallback={
         <Show when={!empty()}>
           <div class="picture-filter">
-            <Show when={pins().length} fallback={<span>{t.panel.fileCount(list.count())}</span>}>
-              <button type="button" aria-pressed={filtered() ? "false" : "true"} onClick={() => setSaved(false)}>{t.zoom.all}</button>
-              <button type="button" aria-pressed={filtered() ? "true" : "false"} onClick={() => setSaved(true)}>
-                {t.zoom.pinned} · {pins().length}
-              </button>
-            </Show>
+            <span>{t.panel.fileCount(list.count())}</span>
             <span class="grow" />
-            <Show when={!filtered() && list.count() && !sessionOf(id)?.archived}>
+            <Show when={list.count() && !sessionOf(id)?.archived}>
               <button type="button" disabled={!list.available() || !!list.pending()} onClick={() => list.select()}>
                 {t.panel.choose}
               </button>
@@ -197,7 +186,7 @@ export function SharedFiles(props: { sessionId: string }) {
             return (
               <button ref={preview.ref} type="button" class="thumb" title={file().path}
                 aria-pressed={list.pressed(file().slot)}
-                onClick={() => list.active() ? list.toggle(file().slot!) : showPicture(id, file(), images())}>
+                onClick={() => list.active() ? list.toggle(file().slot) : showPicture(id, file(), images())}>
                 <Show when={url()} fallback={<span class="muted">{baseName(file().path)}</span>}>
                   {(source) => <img src={source()} alt={file().label} />}
                 </Show>
@@ -206,7 +195,7 @@ export function SharedFiles(props: { sessionId: string }) {
           }}
         </For>
       </div>
-      <Show when={!filtered() && list.drawings().length}>
+      <Show when={list.drawings().length}>
         <h3 class="panel-title">{t.zoom.diagram}</h3>
         <For each={list.drawings()} keyed={(entry) => entry.id}>
           {(entry) => <DiagramCard sessionId={id} figure={entry()} selected={list.selected(entry().slot)}

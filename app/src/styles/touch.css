@@ -37,14 +37,14 @@
   .chat-foot:focus-within .inline-upload img { max-height: min(76px, 18cqh); }
   .queue { max-height: max(42px, 18cqh); }
   .draft-link { width: 36px; height: 32px; touch-action: manipulation; }
-  .composer-bar .send, .composer-bar .insert-next { touch-action: manipulation; }
+  .composer-bar .send, .composer-bar .wait-next { touch-action: manipulation; }
   .harness-tools > .btn, .machine-agents label, .harness-all > .btn { min-height: 40px; }
   .project-grip { min-width: 36px; min-height: 44px; }
   .code-nav input { font-size: 16px; min-width: 40px; }
   .code-controls .icon-btn, .code-controls .code-find { width: 36px; min-height: 40px; }
   .code-hits button, .git-toggle { min-height: 44px; }
   .space-tools button,
-  .wait-next, .insert-next, .composer-bar > .icon-btn, .composer-bar .select-field,
+  .wait-next, .composer-bar > .icon-btn, .composer-bar .select-field,
   .composer-bar .send, .queue .icon-btn, .tree-nav .icon-btn { min-height: 40px; min-width: 40px; }
   .change-tree .change-rows { --row-height: 42px; }
   .row-main { -webkit-touch-callout: none; user-select: none; }

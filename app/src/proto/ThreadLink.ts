@@ -5,4 +5,8 @@ import type { ThreadRevision } from "./ThreadRevision";
  * The Hub checks the endpoints. Only the two daemons see the random
  * prompt id and the exact selection that produced this scope digest.
  */
-export type ThreadLink = { from: string, to: string, source: ThreadRevision, target: ThreadRevision, scope: string, };
+export type ThreadLink = { from: string, to: string, source: ThreadRevision, target: ThreadRevision, scope: string,
+/**
+ * Only a paired client's whole-thread selection may be activated.
+ */
+collaborate: boolean, };

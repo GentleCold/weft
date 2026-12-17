@@ -9,6 +9,7 @@ use axum::extract::ws::WebSocket;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{oneshot, Semaphore};
@@ -19,8 +20,8 @@ use weft_proto::{LinkAction, ReadThread, SendMode, SendStatus, PROTOCOL_VERSION}
 const DEADLINE: Duration = Duration::from_secs(10);
 
 pub(crate) struct Network {
-    meeting: Meeting,
-    access: Access,
+    pub(crate) meeting: Meeting,
+    pub(crate) access: Access,
     inbound: Arc<Semaphore>,
     outbound: Semaphore,
     receipts: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -41,7 +42,6 @@ impl Network {
 #[derive(Clone)]
 pub(crate) struct Grant {
     permit: Arc<Permit>,
-    access: Access,
     prompt: String,
     marker: String,
 }
@@ -52,8 +52,7 @@ fn scope(owner: &str, prompt: &str, marker: &str) -> String {
     )))
 }
 
-// Remote receipts embed the client outbox id. Accept only its canonical
-// representation so that the separators in scopes and slots are unambiguous.
+// Only canonical outbox IDs can establish new scopes.
 fn client_prompt(prompt: &str) -> bool {
     let Some(id) = prompt.strip_prefix("p-") else {
         return false;
@@ -102,6 +101,21 @@ pub(crate) async fn catch_up(config: &Config, owner: &str, prompt: &str, text: &
     }
 }
 
+fn digest(key: &str) -> bool {
+    let key = key.strip_prefix('r').unwrap_or(key);
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+// A passage uses its original blinded marker. Only a committed thread
+// pair can use the route itself as its locator, including in reverse.
+fn key(owner: &str, prompt: &str, marker: &str) -> String {
+    if digest(prompt) {
+        prompt.to_owned()
+    } else {
+        scope(owner, prompt, marker)
+    }
+}
+
 fn lookup(
     config: &Config,
     owner: &str,
@@ -115,8 +129,11 @@ fn lookup(
         .as_ref()?
         .network
         .access
-        .permit(&scope(owner, prompt, marker))?;
+        .permit(&key(owner, prompt, marker))?;
     let link = &permit.link;
+    if digest(prompt) && (!permit.active || marker != link.target.id) {
+        return None;
+    }
     let local = if incoming { &link.target } else { &link.source };
     let spec = config.available_session(&local.id, true).ok()?;
     (permit.incoming == incoming
@@ -128,13 +145,12 @@ fn lookup(
 }
 
 pub(crate) fn outgoing(config: &Config, owner: &str, prompt: &str, marker: &str) -> Option<Grant> {
-    if !client_prompt(prompt) {
+    if !client_prompt(prompt) && !digest(prompt) {
         return None;
     }
     let permit = lookup(config, owner, prompt, marker, false)?;
     Some(Grant {
         permit,
-        access: config.reader.as_ref()?.network.access.clone(),
         prompt: prompt.to_owned(),
         marker: marker.to_owned(),
     })
@@ -149,18 +165,13 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    pub(crate) fn grant(&mut self, grant: &Grant) {
-        self.access.get_or_insert_with(|| grant.access.clone());
-        self.scopes.push(grant.permit.link.scope.clone());
-    }
-
     pub(crate) fn message(&mut self, config: &Config, owner: &str, prompt: &str, refs: &[String]) {
         let Some(reader) = &config.reader else { return };
         for value in refs {
             let Some((id, _)) = target(value) else {
                 continue;
             };
-            if !config.sessions.contains_key(id) {
+            if value == id || !config.sessions.contains_key(id) {
                 self.access
                     .get_or_insert_with(|| reader.network.access.clone());
                 self.scopes.push(scope(owner, prompt, value));
@@ -186,19 +197,195 @@ pub(crate) fn update(
     action: LinkAction,
 ) {
     let mut changes = Batch::default();
-    changes.message(config, owner, prompt, refs);
+    if matches!(action, LinkAction::Activate) {
+        // Never request collaboration for a passage, even if a client
+        // supplied inconsistent metadata for its blinded marker.
+        let mut passages = Batch::default();
+        for value in refs {
+            let batch = if value.len() == 32 {
+                &mut changes
+            } else {
+                &mut passages
+            };
+            batch.message(config, owner, prompt, std::slice::from_ref(value));
+        }
+        passages.send(LinkAction::Retain);
+    } else {
+        changes.message(config, owner, prompt, refs);
+    }
     changes.send(action);
 }
 
-// Recover the authorization for one durable delivery, never from its text.
-fn sent_by(id: &str) -> Option<&str> {
-    let (prompt, nonce) = id.strip_prefix("peer-")?.rsplit_once('-')?;
-    // Exactly sixteen canonical slots. An alternative spelling of a
-    // slot cannot bypass the queue, transcript or withdrawal check.
-    (nonce.len() == 1
-        && b"0123456789abcdef".contains(&nonce.as_bytes()[0])
-        && client_prompt(prompt))
-    .then_some(prompt)
+// A disconnect can fall between the local commit and Hub activation.
+// On a fresh route snapshot reconcile only still-pending client grants.
+// Never infer a link from raw text, a copied transcript or a queued entry.
+pub(crate) fn reconcile(
+    node: &Node,
+    access: Access,
+    machine: &str,
+    links: &[weft_proto::ThreadLink],
+    active: &[String],
+) {
+    let active: std::collections::HashSet<_> = active.iter().collect();
+    let mut pending = BTreeMap::<String, std::collections::HashSet<String>>::new();
+    for link in links {
+        if link.from == machine && link.collaborate && !active.contains(&link.scope) {
+            pending
+                .entry(link.source.id.clone())
+                .or_default()
+                .insert(link.scope.clone());
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let store = node.store().clone();
+    tokio::spawn(async move {
+        let committed = store
+            .read(move |db| {
+                let mut matches = Vec::new();
+                let mut query = db.prepare(super::REFERENCE_ROWS)?;
+                for (owner, mut wanted) in pending {
+                    let mut rows = query.query([&owner])?;
+                    while let Some(row) = rows.next()? {
+                        let prompt: String = row.get(0)?;
+                        if !client_prompt(&prompt) {
+                            continue;
+                        }
+                        for marker in crate::store::json_field::<Vec<String>>(row, 1)? {
+                            let key = scope(&owner, &prompt, &marker);
+                            if marker.len() == 32 && wanted.remove(&key) {
+                                matches.push(key);
+                            }
+                        }
+                        if wanted.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                Ok(matches)
+            })
+            .await;
+        if let Ok(scopes) = committed {
+            for batch in scopes.chunks(128) {
+                access.update_links(LinkAction::Activate, batch.to_vec());
+            }
+        }
+    });
+}
+
+pub(crate) struct Partner {
+    pub run: String,
+    pub scope: String,
+    pub remote: Option<Grant>,
+}
+
+fn live(config: &Config, revision: &weft_proto::ThreadRevision) -> bool {
+    config
+        .available_session(&revision.id, true)
+        .is_ok_and(|s| s.run_id == revision.run_id && s.archive_revision == revision.archive_seen)
+}
+
+// The paired client and the daemon use separate sockets. A just-started
+// agent can issue a command before activation returns from the Hub. Never
+// hold the session writer while waiting, and recheck at dispatch.
+pub(super) async fn await_partner(config: &Config, owner: &str, target: &str) {
+    let Some(reader) = &config.reader else { return };
+    let mut changes = reader.network.access.watch_permits();
+    let _ = timeout(Duration::from_millis(1500), async {
+        loop {
+            changes.borrow_and_update();
+            if partners(config, owner).contains_key(target) || changes.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+pub(crate) fn partners(config: &Config, owner: &str) -> BTreeMap<String, Partner> {
+    let mut result = BTreeMap::new();
+    let Some(reader) = &config.reader else {
+        return result;
+    };
+    let access = &reader.network.access;
+    let watch = access.watch_permits();
+    let permits = watch.borrow();
+    for link in permits.local.values() {
+        let (this, other) = if link.source.id == owner {
+            (&link.source, &link.target)
+        } else {
+            (&link.target, &link.source)
+        };
+        if this.id == owner && live(config, this) && live(config, other) {
+            result.insert(
+                other.id.clone(),
+                Partner {
+                    run: other.run_id.clone(),
+                    scope: link.scope.clone(),
+                    remote: None,
+                },
+            );
+        }
+    }
+    for permit in permits.by_scope.values() {
+        let link = &permit.link;
+        if permit.incoming
+            || !permit.active
+            || link.source.id != owner
+            || !live(config, &link.source)
+        {
+            continue;
+        }
+        result.insert(
+            link.target.id.clone(),
+            Partner {
+                run: link.target.run_id.clone(),
+                scope: link.scope.clone(),
+                remote: Some(Grant {
+                    permit: permit.clone(),
+                    prompt: link.scope.clone(),
+                    marker: link.target.id.clone(),
+                }),
+            },
+        );
+    }
+    result
+}
+
+// A new nonce per delivery avoids slot reuse on later turns. Carry the
+// hop count through queues, restarts and native interruptions.
+pub(crate) fn delivery(id: &str) -> Option<(&str, u8)> {
+    let rest = id
+        .strip_prefix("peer-")
+        .or_else(|| id.strip_prefix("send-"))?;
+    let (scope, rest) = rest.split_once('-')?;
+    let (nonce, hops) = rest.split_once('-')?;
+    (digest(scope)
+        && nonce.len() == 32
+        && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+        && hops.len() == 1
+        && matches!(hops.as_bytes()[0], b'1'..=b'8'))
+    .then(|| (scope, hops.as_bytes()[0] - b'0'))
+}
+
+pub(crate) fn local(config: &Config, owner: &str, sender: &str, scope: &str) -> bool {
+    let Some(reader) = &config.reader else {
+        return false;
+    };
+    reader
+        .network
+        .access
+        .watch_permits()
+        .borrow()
+        .local
+        .get(scope)
+        .is_some_and(|link| {
+            ((link.source.id == owner && link.target.id == sender)
+                || (link.target.id == owner && link.source.id == sender))
+                && live(config, &link.source)
+                && live(config, &link.target)
+        })
 }
 
 pub(crate) fn incoming(
@@ -207,7 +394,7 @@ pub(crate) fn incoming(
     sender: &str,
     id: &str,
 ) -> Option<Arc<Permit>> {
-    lookup(config, sender, sent_by(id)?, &format!("{owner}!"), true)
+    lookup(config, sender, delivery(id)?.0, owner, true)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -244,10 +431,6 @@ impl Grant {
 
     pub(super) fn machine(&self) -> &str {
         &self.permit.link.to
-    }
-
-    pub(crate) fn delivery_id(&self, slot: usize) -> String {
-        format!("peer-{}-{slot:x}", self.prompt)
     }
 
     pub(crate) fn current(&self, config: &Config) -> bool {
@@ -331,7 +514,7 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
     } = packet;
     ensure!(
         protocol == PROTOCOL_VERSION
-            && client_prompt(&prompt)
+            && (client_prompt(&prompt) || digest(&prompt))
             && owner.len() == 32
             && token.len() == 64
             && target(&marker).is_some(),
@@ -340,7 +523,7 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
     let config = node.config();
     let network = &config.reader.as_ref().context("no reader")?.network;
     let mut changes = network.access.watch_permits();
-    let key = scope(&owner, &prompt, &marker);
+    let key = key(&owner, &prompt, &marker);
     let sending = matches!(op, Operation::Send { .. });
     let ready = |p: &Permit| !sending || p.active;
     if !network.access.permit(&key).is_some_and(|p| ready(&p)) {
@@ -365,7 +548,6 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
     let slot = network.inbound.clone().try_acquire_owned()?;
     let grant = Grant {
         permit,
-        access: network.access.clone(),
         prompt,
         marker,
     };
@@ -411,8 +593,10 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
             }
             Operation::Send { id, text, mode } => {
                 ensure!(
-                    suffix == "!"
-                        && sent_by(&id) == Some(&grant.prompt)
+                    suffix.is_empty()
+                        && !matches!(mode, SendMode::Interrupt)
+                        && id.starts_with("peer-")
+                        && delivery(&id).is_some_and(|(scope, _)| scope == grant.prompt)
                         && text.len() <= 6144
                         && !text.trim().is_empty(),
                     "invalid delivery"
@@ -427,7 +611,9 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
             }
             Operation::Receipt { id } => {
                 ensure!(
-                    suffix == "!" && sent_by(&id) == Some(&grant.prompt),
+                    suffix.is_empty()
+                        && id.starts_with("peer-")
+                        && delivery(&id).is_some_and(|(scope, _)| scope == grant.prompt),
                     "invalid receipt"
                 );
                 json!(node.store().peer_receipt(owner, thread, id, slot).await?)
@@ -519,8 +705,10 @@ pub(crate) fn follow(
     if !pending(status) {
         return;
     }
-    let Some(prompt) = sent_by(id) else { return };
-    let Some(grant) = outgoing(config, owner, prompt, &format!("{thread}!")) else {
+    let Some((prompt, _)) = delivery(id) else {
+        return;
+    };
+    let Some(grant) = outgoing(config, owner, prompt, thread) else {
         return;
     };
     let Some(reader) = config.reader.clone() else {
@@ -557,4 +745,127 @@ pub(crate) fn follow(
         }
         reader.network.receipts.lock().unwrap().remove(&id);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn local_partners_require_active_selection_and_both_live_revisions() -> Result<()> {
+        use weft_proto::{ThreadLink, ThreadRevision};
+        let machine = "a".repeat(32);
+        let access = Access::new(&crate::Saved {
+            machine_id: machine.clone(),
+            private: [7; 32],
+            token: String::new(),
+            relay: String::new(),
+        });
+        let home = tempfile::tempdir()?;
+        let reader = super::super::Reader::install(
+            home.path(),
+            "127.0.0.1:0".parse()?,
+            Meeting::new("ws://127.0.0.1", "fixture"),
+            access.clone(),
+        )?;
+        let mut config = Config {
+            reader: Some(Arc::new(reader)),
+            ..Default::default()
+        };
+        let revision = |id: &str| ThreadRevision {
+            id: id.to_owned(),
+            run_id: id.to_owned(),
+            archive_seen: 1,
+        };
+        let a = "b".repeat(32);
+        let b = "c".repeat(32);
+        let prompt = "p-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        for id in [&a, &b] {
+            config.sessions.insert(id.clone(), serde_json::from_value(json!({
+                "id": id, "run_id": id, "archive_revision": 1, "archived": false, "project_id": "p",
+                "preset_id": "test", "root": "/example", "cwd": "/example"
+            }))?);
+        }
+        let link = ThreadLink {
+            from: machine.clone(),
+            to: machine.clone(),
+            source: revision(&a),
+            target: revision(&b),
+            scope: scope(&a, prompt, &b),
+            collaborate: true,
+        };
+        let publish = |active| {
+            access.thread_routes(
+                &machine,
+                true,
+                vec![],
+                vec![link.clone()],
+                BTreeMap::new(),
+                if active {
+                    vec![link.scope.clone()]
+                } else {
+                    vec![]
+                },
+            )
+        };
+        publish(false);
+        assert!(partners(&config, &a).is_empty());
+        let wait = await_partner(&config, &a, &b);
+        tokio::join!(wait, async {
+            tokio::task::yield_now().await;
+            publish(true)
+        });
+        for (owner, target) in [(&a, &b), (&b, &a)] {
+            assert!(partners(&config, owner).contains_key(target));
+            assert!(local(&config, owner, target, &link.scope));
+            assert!(!local(&config, owner, target, &"f".repeat(64)));
+        }
+        config.sessions.get_mut(&b).unwrap().archived = true;
+        assert!(partners(&config, &a).is_empty());
+        config.sessions.get_mut(&b).unwrap().archived = false;
+        config.sessions.get_mut(&b).unwrap().archive_revision = 2;
+        assert!(!local(&config, &b, &a, &link.scope));
+        config.sessions.get_mut(&b).unwrap().archive_revision = 1;
+        access.drop_cloud();
+        assert!(partners(&config, &a).is_empty());
+        publish(true);
+        assert!(local(&config, &a, &b, &link.scope));
+        access.thread_routes(
+            &machine,
+            false,
+            vec![link.scope.clone()],
+            vec![],
+            BTreeMap::new(),
+            vec![],
+        );
+        assert!(!local(&config, &a, &b, &link.scope));
+        Ok(())
+    }
+
+    #[test]
+    fn only_unquoted_user_selections_can_supply_scopes() {
+        let id = "d".repeat(32);
+        let selected = format!("@{{{id}}}");
+        for text in [
+            format!("> {selected}"),
+            format!("`{selected}`"),
+            format!("[{selected}](example)"),
+            format!("\\{selected}"),
+            format!("@{{{id}!}}"),
+        ] {
+            assert!(super::super::markers(&text).unwrap().is_empty());
+        }
+        let text = format!("{selected} @{{{id}#key}} @{{{id}~2}}");
+        assert_eq!(super::super::markers(&text).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn bounded_delivery_chain() {
+        let key = "a".repeat(64);
+        let id = format!("peer-r{key}-{}", weft_common::new_id());
+        assert_eq!(delivery(&format!("{id}-8")).unwrap().1, 8);
+        for suffix in ["0", "9", "01", "", "1-2"] {
+            assert!(delivery(&format!("{id}-{suffix}")).is_none());
+        }
+        assert!(delivery("send-forged-1").is_none());
+    }
 }

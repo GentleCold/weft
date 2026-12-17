@@ -2,6 +2,7 @@
    card: a band that says what is asked, the answers one a line, the buttons. */
 .ask {
   border: var(--line);
+  border-radius: 12px;
   background: var(--paper);
 }
 .request-source {
@@ -31,8 +32,9 @@
   align-items: baseline;
   gap: 2px 8px;
   padding: 8px 12px;
-  border-bottom: var(--line);
-  background: var(--yellow-soft);
+  border-bottom: 1px solid var(--soft);
+  background: var(--bar);
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 .ask-head > .chip {
@@ -113,19 +115,34 @@
   border: 0;
   background: none;
 }
-.ask-detail {
-  max-height: 240px;
+.ask > .ask-head:first-child, .ask-question:first-child .ask-head { border-radius: 12px 12px 0 0; }
+.ask .ask-detail {
+  padding: 8px 12px;
   border: 0;
-  overflow-y: auto;
+  background: transparent;
+  margin: 0;
+  overflow: visible;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+.ask-scope { display: block; padding: 8px 12px 0; font-size: 13px; }
+.ask-more > summary, .thread-dispatch summary {
+  width: fit-content;
+  cursor: var(--cursor-link, pointer);
+  color: var(--indigo);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 6px 0;
+}
+.ask-more > summary { margin-inline: 12px; }
 .ask-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px 12px;
-  border-top: var(--line);
-  background: var(--tint);
+  gap: 6px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--soft);
 }
 .ask-head + .ask-foot {
   border-top: 0;
@@ -174,18 +191,60 @@
 .ask-prompt, .ask-help { padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-help { background: var(--hl-soft); font-size: 13px; }
 .ask-label > .muted { white-space: pre-wrap; }
-.ask-foot .btn { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.ask-foot .btn {
+  max-width: 100%;
+  height: auto;
+  padding: 6px 11px;
+  font-size: 13px;
+  box-shadow: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 @media (hover: hover) {
   .ask-anchor:hover { background: var(--yellow); }
   .task-stop:hover { background: var(--red-soft); }
 }
-.proposal-reply {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  cursor: var(--cursor-link, pointer);
-  padding-block: 6px 2px;
-  margin-top: 4px;
-  border-top: 1px solid var(--soft);
+.ask-foot .btn[data-style="deny"] { background: var(--paper); border-color: var(--soft); }
+@media (pointer: coarse) {
+  .ask-foot .btn, .ask-more summary, .thread-dispatch summary { min-height: 40px; }
 }
-.proposal-reply input { flex: none; margin: 2px 0 0; width: 17px; height: 17px; accent-color: var(--link); }
+.remote-panel {
+  padding: 12px;
+  font-size: 14px;
+}
+.remote-panel > * { flex: none; min-width: 0; }
+.remote-panel > h3 { margin: 14px 0 6px; font-size: inherit; }
+.remote-panel > p, .remote-panel time { font-size: 13px; color: var(--muted); margin: 5px 0; }
+.remote-panel .remote-card { margin: 6px 0 16px; }
+.remote-card, .remote-grant { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.remote-card .ask-head { align-items: center; }
+.remote-card .ask-head .icon { width: 16px; height: 16px; }
+.remote-card:not([data-state=pending]) .ask-head { background: var(--bar); }
+.remote-card:is([data-state=failed], [data-state=unconfirmed]) [role=status] { color: var(--red-t); }
+.remote-card[data-state=completed] [role=status] { color: var(--green-t); }
+.remote-card :is(summary, p) { padding: 8px 12px; font-size: 13px; margin: 0; }
+.remote-card summary { cursor: var(--cursor-link, pointer); color: var(--link); }
+.remote-card .ask-foot p { padding: 0; width: 100%; color: var(--red-t); }
+.remote-card .select { min-width: 0; max-width: 100%; margin-right: auto; }
+.remote-info, .remote-grant {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 12px;
+  line-height: 1.55;
+}
+.remote-grant { border-left: 3px solid var(--link); background: var(--tint); margin-top: 6px; }
+.remote-grant .btn { align-self: end; }
+.remote-info > span, .remote-card .ask-head > span { color: var(--muted); font-size: 12px; }
+.remote-info > span:not(:first-child) { margin-top: 5px; }
+.remote-card pre, .remote-info code, .remote-grant code {
+  margin: 0;
+  font: 12px/1.65 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.remote-info pre { padding: 8px; background: var(--tint); }
+.remote-card .ask-detail { max-height: 40dvh; }
+@media (pointer: coarse) {
+  .remote-card :is(summary, .btn, .select-field), .remote-grant .btn { min-height: 44px; }
+}

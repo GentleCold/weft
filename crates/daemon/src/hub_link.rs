@@ -157,6 +157,7 @@ async fn connection(
         ready,
     );
     tokio::pin!(listener);
+    let mut remote = identity.access.remote.outgoing.subscribe();
     let mut links = identity.access.updates();
     let mut registrations = node.clock.registrations.subscribe();
     registrations.mark_changed();
@@ -173,8 +174,17 @@ async fn connection(
                 continue;
             };
             match serde_json::from_str::<HubToDaemon>(&text)? {
-                HubToDaemon::ThreadRoutes { full, revoked, links, endpoints, active } =>
-                    identity.access.thread_routes(&identity.machine_id, full, revoked, links, endpoints, active),
+                HubToDaemon::RemotePeers { machine, machines } => identity.access.remote.peers(machine, machines),
+                HubToDaemon::RemoteRoute { ticket, scope, peer } =>
+                    identity.access.remote.route(&identity.machine_id, *ticket, scope, peer),
+                HubToDaemon::RemoteClaimed { job, challenge } => identity.access.remote.claimed(&job, &challenge),
+                HubToDaemon::RemoteClosed { job, reason } => identity.access.remote.close(&job, reason),
+                HubToDaemon::ThreadRoutes { full, revoked, links, endpoints, active } => {
+                    if full {
+                        crate::reader::peer::reconcile(node, identity.access.clone(), &identity.machine_id, &links, &active);
+                    }
+                    identity.access.thread_routes(&identity.machine_id, full, revoked, links, endpoints, active);
+                }
                 HubToDaemon::Access {
                     isolated,
                     peers,
@@ -198,6 +208,9 @@ async fn connection(
         loop {
             tokio::select! {
                 _ = &mut listener, if synced => anyhow::bail!("relay listener stopped"),
+                next = remote.recv(), if synced => {
+                    wire.tx.send(&frame(&next?)?).await?;
+                }
                 next = links.recv(), if synced => {
                     let (action, scopes) = next?;
                     wire.tx.send(&frame(&DaemonToHub::UpdateLinks { action, scopes })?).await?;
@@ -271,6 +284,17 @@ async fn connection(
                         HubToDaemon::ArchiveSettled { request_id } => {
                             answers.archives.remove(&request_id);
                         }
+                        HubToDaemon::InspectRemote { job, challenge, project } => {
+                            let control = identity.access.remote.clone();
+                            let config = node.config();
+                            tokio::spawn(async move {
+                                let directory = if config.projects.contains(&project) {
+                                    crate::worktree::identity(&project.cwd).await.ok()
+                                        .and_then(|identity| crate::remote::directory_key(&identity).ok())
+                                } else { None };
+                                let _ = control.outgoing.send(DaemonToHub::RemoteDirectory { job, challenge, directory });
+                            });
+                        }
                         HubToDaemon::PrepareRun { request_id, id, run_id, next, checkout } => {
                             node.config().preparing.lock().unwrap().insert(next.run_id.clone());
                             let node = node.clone();
@@ -307,7 +331,9 @@ async fn connection(
                             });
                         }
                         HubToDaemon::Rejected { .. } | HubToDaemon::Access { .. }
-                        | HubToDaemon::ThreadRoutes { .. } => unreachable!(),
+                        | HubToDaemon::RemoteClaimed { .. } | HubToDaemon::RemoteRoute { .. }
+                        | HubToDaemon::RemoteClosed { .. }
+                        | HubToDaemon::RemotePeers { .. } | HubToDaemon::ThreadRoutes { .. } => unreachable!(),
                     }
                 }
                 Ok(()) = registrations.changed(), if synced => {

@@ -220,14 +220,14 @@
 /* The timetable shares the same panel as notes and side questions.
    One stitched line links the time, instruction and controls. */
 .wake-panel { padding: 16px; font-size: 14px; }
-.wake-panel > header, .wake-panel > header button, .proposal strong, .wake-origin, .row-wake {
+.wake-panel > header, .wake-panel > header button, .wake-origin, .row-wake {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 .wake-panel > header { display: flex; justify-content: space-between; }
 .wake-panel > header button { color: var(--link); min-height: 36px; padding-inline: 6px; }
-.wake-panel > header .icon, .proposal .icon, .wake-origin .icon { width: 16px; height: 16px; }
+.wake-panel > header .icon, .wake-origin .icon { width: 16px; height: 16px; }
 .wake-panel > p, .wake-editor p, .wake-editor small, .proposal {
   font-size: 13px;
   line-height: 1.65;
@@ -267,7 +267,7 @@
 .wake-time, .proposal, .wake-editor, .wake-editor label { display: grid; min-width: 0; gap: 4px; }
 .wake-time time { font-weight: 650; font-variant-numeric: tabular-nums; }
 .wake-time code { color: var(--muted); font-size: 12px; }
-.proposal { padding: 10px 12px; background: var(--bar); margin: 0; overflow-wrap: anywhere; }
+.proposal { padding: 7px 12px; margin: 0; overflow-wrap: anywhere; }
 .wake-editor { gap: 12px; margin-block: 16px; }
 .wake-editor label { font-size: 13px; line-height: 1.4; }
 .wake-editor input, .wake-editor textarea {

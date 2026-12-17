@@ -4,4 +4,4 @@
  * The source writer can narrow or activate an existing client selection.
  * It has no authority to create a link, change its scope or reopen it.
  */
-export type LinkAction = "retain" | "activate" | "receipts" | "retire";
+export type LinkAction = "retain" | "activate" | "retire";

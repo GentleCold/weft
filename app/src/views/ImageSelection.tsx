@@ -41,10 +41,14 @@ export function ImageSelection(props: { image: () => HTMLImageElement; id: strin
     const image = props.image();
     const resize = new ResizeObserver(() => {
       const rect = image.getBoundingClientRect();
-      Object.assign(layer.style, { left: rect.left + "px", top: rect.top + "px",
+      const stage = layer.parentElement!;
+      const frame = stage.getBoundingClientRect();
+      Object.assign(layer.style, {
+        left: rect.left - frame.left - stage.clientLeft + "px", top: rect.top - frame.top - stage.clientTop + "px",
         width: rect.width + "px", height: rect.height + "px" });
     });
     resize.observe(image);
+    resize.observe(layer.parentElement!);
     return () => resize.disconnect();
   });
   let start: Point | undefined;

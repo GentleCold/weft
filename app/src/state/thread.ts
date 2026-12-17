@@ -21,7 +21,7 @@ export interface WakeForm {
 export const [wakeForms, changeWakeForms] = createStore<Record<string, WakeForm>>({});
 
 interface Panel {
-  tab: "side" | "note" | "wake";
+  tab: "side" | "note" | "wake" | "remote";
   version?: number;
   addition?: { text: string; source?: string };
 }
@@ -56,6 +56,10 @@ export function writeQuestion(id: string, text: string) {
 
 export function openNote(id: string, version?: number, addition?: Panel["addition"]) {
   openPanel(id, "note", version, addition);
+}
+
+export function openRemote(id: string) {
+  openPanel(id, "remote");
 }
 
 export function openWakes(id: string) {

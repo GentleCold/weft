@@ -4,6 +4,7 @@ import type {
 } from "../../app/src/proto";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
 import { random, type Vault } from "./vault";
+import { Remote } from "./remote";
 import { References, type Grant, type RouteChanges } from "./references";
 
 type RecordOf = Machine | Project | Preset | Session;
@@ -40,8 +41,11 @@ export class Catalog {
   }
 
   readonly references: References;
+  readonly remote: Remote;
 
-  constructor(private vault: Vault, private emit: (m: HubToClient) => void, notify: (changes: RouteChanges) => void) {
+  constructor(private vault: Vault, private emit: (m: HubToClient) => void, notify: (changes: RouteChanges) => void,
+    send: (id: string, message: HubToDaemon) => void) {
+    this.remote = new Remote(this, vault, send, emit);
     this.references = new References(notify);
   }
 
@@ -82,7 +86,11 @@ export class Catalog {
   }
 
   async load() {
-    for await (const row of this.vault.entries<RecordOf | Grant>()) {
+    for await (const row of this.vault.entries<RecordOf | Grant | Parameters<Remote["load"]>[0]>()) {
+      if ("remote" in row) {
+        this.remote.load(row);
+        continue;
+      }
       if ("issuer" in row) {
         this.references.load(row);
         continue;
@@ -126,7 +134,8 @@ export class Catalog {
     }
     const writes = this.records(changes);
     const retire = this.references.retire(writes, new Set(), new Set(), id);
-    return { routes, writes, apply: () => { retire(); this.apply(changes, true); } };
+    const close = this.remote.retire(writes, new Set(), new Set(), id);
+    return { routes, writes, apply: () => { close(); retire(); this.apply(changes, true); } };
   }
 
   // A socket can close while the durable write is in flight. Never replay
@@ -157,7 +166,7 @@ export class Catalog {
         if (before && (before.run_id !== row.run_id || row.archived || row.needs_access ||
             row.archive_revision !== before.archive_revision)) threads.add(row.id);
       } else if ("online" in row) {
-        if (row.endpoint?.isolated) isolated.add(row.id);
+        if (row.endpoint?.isolated && !this.machines.get(row.id)?.endpoint?.isolated) isolated.add(row.id);
         if (!this.machines.has(row.id)) added.push(row.id);
       }
     }
@@ -165,7 +174,9 @@ export class Catalog {
       writes.set("machine_order", [...this.machines.keys(), ...added].filter((id) => id !== retire));
     }
     const revoke = this.references.retire(writes, threads, isolated, retire);
+    const close = this.remote.retire(writes, threads, isolated, retire);
     await this.vault.write(writes);
+    close();
     revoke();
     this.apply(rows, !retire);
     if (retire) {
@@ -335,10 +346,13 @@ export class Catalog {
         check(typeof b.native_auth === "boolean" &&
           (b.native_auth ? !b.provider_id : !!b.provider_id), "choose a local provider or a CLI account");
         const model = b.model ? field(b.model).trim() || null : null;
-        if (old && old.env_id !== b.env_id) {
+        if (old && (old.env_id !== b.env_id || old.native_auth !== b.native_auth ||
+            old.provider_id !== b.provider_id)) {
           check(![...this.sessions.values()].some((s) => s.preset_id === old.id),
             "create a separate configuration for a different environment");
         }
+        if (!old && [...this.presets.values()].some(p => p.machine_id === machine_id && p.cli === cli &&
+            p.env_id === b.env_id && p.provider_id === b.provider_id && p.native_auth === b.native_auth)) return;
         await this.commit([{ id: old?.id ?? random(), automatic: false, name: field(b.name), machine_id, cli,
           model, last_effort: old?.last_effort, native_auth: b.native_auth,
           provider_id: b.provider_id ? key(b.provider_id) : undefined, env_id: b.env_id ? key(b.env_id) : undefined,
@@ -560,7 +574,35 @@ export class Catalog {
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }
 
-  // The daemon has a durable private snapshot and the user's exact approval.
+  // Concurrent clients selecting the same provider converge on a single
+  // binding. Never substitute an environment from another account.
+  async useAccount(m: Extract<ClientToHub, { type: "use_account" }>) {
+    const { machine_id, cli } = m;
+    const machine = this.machines.get(machine_id);
+    check(machine?.endpoint && machine.clis.includes(cli));
+    const provider_id = m.provider_id === null ? undefined : key(m.provider_id);
+    const existing = [...this.presets.values()].find(p => p.machine_id === machine_id &&
+      p.cli === cli && !p.env_id && p.native_auth === !provider_id && p.provider_id === provider_id);
+    if (existing) return existing.id;
+    const id = random();
+    await this.commit([{ id, machine_id, cli, name: cli, provider_id,
+      native_auth: !provider_id, automatic: !provider_id, model: null, created_at: now() }]);
+    return id;
+  }
+
+  async registerChild(machine: string, parent: Session, child: Session) {
+    const revision = (s: Session) => ({ id: s.id, run_id: s.run_id, archive_seen: s.archive_revision ?? 0 });
+    const writes = this.records([child]);
+    const from = this.owner(parent);
+    check(from && this.owner(child) === machine, "unknown parent or child");
+    const publish = this.references.child(writes, { from, to: machine, scope: random(32),
+      source: revision(parent), target: revision(child), collaborate: true });
+    await this.vault.write(writes);
+    this.add(child, true);
+    publish();
+  }
+
+  // The daemon has a durable private snapshot and a live source turn.
   // Never accept a preset, model, title, task or an access grant from this path.
   registerThread(machine: string, registration: Extract<DaemonToHub, { type: "register_thread" }>["registration"]): Session {
     const id = key(registration.id);
@@ -627,6 +669,7 @@ export class Catalog {
     const model = choice && choice.model !== undefined ? choice.model && field(choice.model).trim() || null :
       source ? source.model : b.model;
     const effort = b.last_effort ?? (b.cli === "codex" ? "xhigh" : b.cli === "claude" ? "high" : null);
+    if (choice?.effort !== undefined) check(EFFORTS[b.cli].includes(choice.effort), "unsupported effort");
     const checkout = choice?.reuse ? this.observed(choice.reuse) : undefined;
     check(!checkout || !branch && checkout.project_id === p.id && checkout.worktree &&
       !checkout.archived && !checkout.needs_access);
@@ -635,7 +678,7 @@ export class Catalog {
       check(!active(old) && !old.needs_access && this.owner(old) === machine.id);
       check(!old.archived);
       const session = { ...old, run_id: target, model, project_id: p.id, preset_id: b.id,
-        effort: this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort,
+        effort: m.effort ?? (this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort),
         cwd: checkout?.cwd ?? p.cwd, worktree: checkout?.worktree ?? branch };
       return { machine: machine.id, session, command: { type: "prepare_run", request_id, id: old.id,
         run_id: old.run_id, next: this.spec(session), checkout: !!branch } };
@@ -645,7 +688,7 @@ export class Catalog {
       worktree: source ? source.worktree : checkout?.worktree ?? branch, forked_from: source?.id ?? null,
       named: source?.named ?? false, title: source?.named ? source.title : "",
       pinned: false, archived: null, needs_access: source?.needs_access ?? false, state: "idle", unread: false,
-      effort: source ? source.effort : effort,
+      effort: source ? source.effort : choice?.effort ?? effort,
       created_at: now(), updated_at: now(),
     };
     const through = m.type === "fork_session" ? m.through : undefined;

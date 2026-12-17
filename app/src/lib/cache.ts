@@ -229,7 +229,8 @@ function quota(error: unknown): boolean {
 // Retry the entire compare-and-write after freeing disposable history.
 // Another window may have edited the same record while space was made.
 async function updateRecord(
-  name: string, key: string, revision: number | undefined, change: (store: IDBObjectStore) => void, removing = false,
+  name: string, key: IDBValidKey, revision: number | undefined,
+  change: (store: IDBObjectStore) => void, removing = false,
 ): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     const db = await database();
@@ -287,13 +288,22 @@ export async function savedEdits(): Promise<StoredEdit[]> {
   return settled(db.transaction(EDITS).objectStore(EDITS).getAll(recordKeys()));
 }
 
+// Compound keys keep completed snapshots out of draft recovery and the
+// pending-work count. Fetch only this thread's headers, never its files.
+export async function savedStashes(id: string): Promise<StoredEdit[]> {
+  const db = await database();
+  const prefix = "stash:" + id + ":";
+  const range = IDBKeyRange.bound(["stash", prefix], ["stash", prefix + "\uffff"]);
+  return settled(db.transaction(EDITS).objectStore(EDITS).getAll(range));
+}
+
 export async function editFile(key: string, address: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
   const db = await database();
   return settled(db.transaction(EDITS).objectStore(EDITS).get([key, address]));
 }
 
 export function writeEdit(
-  key: string, revision: number, change: (store: IDBObjectStore) => void,
+  key: string | string[], revision: number, change: (store: IDBObjectStore) => void,
 ): Promise<boolean> {
   return updateRecord(EDITS, key, revision, change);
 }

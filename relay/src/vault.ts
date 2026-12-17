@@ -46,7 +46,7 @@ export class Vault {
     return JSON.parse(decoder.decode(plain));
   }
 
-  async write(records: Map<string, unknown>): Promise<void> {
+  async write(records: Map<string, unknown>, beforeCommit?: () => void): Promise<void> {
     const key = await this.key;
     const sealed = await Promise.all(Array.from(records, async ([id, record]) => {
       if (record === undefined) return [id, null] as const;
@@ -57,6 +57,8 @@ export class Vault {
       data.set(new Uint8Array(cipher), 12);
       return [id, data.buffer] as const;
     }));
+    // The control socket or an approval can expire while encrypting.
+    beforeCommit?.();
     this.storage.transactionSync(() => {
       for (const [id, value] of sealed) {
         if (value) this.sql.exec("INSERT OR REPLACE INTO records (id, sealed) VALUES (?, ?)", id, value);

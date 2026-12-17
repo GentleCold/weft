@@ -1,7 +1,7 @@
 // The native document picker is shared by attachments and backup exports.
 // Its result stays visible if the user switches tabs during a transfer.
 import { createSignal } from "solid-js";
-import { android, inTauri } from "../lib/device";
+import { inTauri } from "../lib/device";
 import { t } from "../strings";
 
 const [saveStatus, report] = createSignal("");
@@ -20,7 +20,7 @@ export async function saveOnDevice(save: (progress: (percent: number) => void) =
   let unlisten: (() => void) | undefined;
   let picking = false;
   try {
-    if (android && inTauri) {
+    if (inTauri) {
       const { listen } = await import("@tauri-apps/api/event");
       unlisten = await listen("weft-document-writing", () => {
         if (picking) report(labels.writing);

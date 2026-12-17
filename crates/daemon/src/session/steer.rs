@@ -51,7 +51,6 @@ impl Session {
                 if self.is_current_turn(turn)
                     && self.stop_at.is_none()
                     && self.insert.is_none()
-                    && (entry.notify.is_none() || self.links.authorized())
                     && !entry.text.trim_start().starts_with('/')
                     && self.agent.as_ref().is_some_and(|agent| {
                         agent.launch.cli == Cli::Codex
@@ -173,7 +172,11 @@ impl Session {
                 return Some(*at);
             }
         }
-        let at = Instant::now() + Duration::from_millis(850);
+        let at = if dispatch::source(entry).is_some() {
+            Instant::now()
+        } else {
+            Instant::now() + Duration::from_millis(850)
+        };
         self.steering.next = Some((entry.id.clone(), at));
         Some(at)
     }
@@ -299,7 +302,8 @@ impl Session {
         // write leaves the durable "steering" row for recovery to quarantine.
         if self.persist().await {
             if status == SendStatus::Steered {
-                self.extend_links(id, entry.notify.take());
+                self.links.observe(id);
+                self.extend_links(id);
             } else if fallback && status == SendStatus::Queued {
                 self.try_insert(id.to_owned());
             }

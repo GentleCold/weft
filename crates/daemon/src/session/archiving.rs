@@ -33,7 +33,6 @@ impl Session {
             self.notify_attention();
             self.report();
         }
-        self.links.revoke(&config, self.issued);
         if archived
             && (self.meta.timeline.ready_wake.is_some()
                 || self.meta.wakes.iter().any(|wake| !wake.run_id.is_empty())
@@ -52,7 +51,6 @@ impl Session {
                 } else {
                     // Keep checkout ownership until the Hub confirms or declines.
                     creation.registration.retire = true;
-                    creation.reply = false;
                 }
                 self.save_meta();
             }
@@ -141,9 +139,6 @@ impl Session {
             Cmd::Due { done, .. } => {
                 let _ = done.send(false);
             }
-            Cmd::Targets { reply, .. } => {
-                let _ = reply.send(Vec::new());
-            }
             Cmd::Propose(request) => {
                 let _ = request.reply.send(Err(problem));
             }
@@ -153,7 +148,7 @@ impl Session {
             | Cmd::StopSide { .. }
             | Cmd::DismissSide { .. } => self.input_error(problem),
             // Dropping a CLI request revokes it and retires any staged checkout.
-            Cmd::Prepared(_) | Cmd::Dispatch(_) | Cmd::Sent { .. } => {}
+            Cmd::Remote(_) | Cmd::Prepared(_) | Cmd::Dispatch(_) | Cmd::Sent { .. } => {}
         }
         None
     }

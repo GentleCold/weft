@@ -1,7 +1,11 @@
-//! Mobile WebViews cannot reliably download blob URLs. The renderer supplies
+//! Native WebViews cannot reliably download blob URLs. The renderer supplies
 //! the displayed bytes, never a destination or an arbitrary local source.
-use std::{path::PathBuf, sync::Mutex};
-use tauri::{ipc, Manager, WebviewWindow};
+#[cfg(mobile)]
+use std::path::PathBuf;
+use std::sync::Mutex;
+#[cfg(mobile)]
+use tauri::Manager;
+use tauri::{ipc, WebviewWindow};
 
 use crate::chunk;
 
@@ -10,6 +14,7 @@ const MAX: usize = 20 << 20;
 static PENDING: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
 static PICKER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[cfg(mobile)]
 pub enum Source {
     File(Vec<u8>),
     Backup(PathBuf),
@@ -67,18 +72,58 @@ pub async fn document_save(
     if bytes != data.len() {
         return Err("incomplete document".into());
     }
-    export(window, name, Source::File(data)).await
+    #[cfg(mobile)]
+    return export(window, name, Source::File(data)).await;
+    #[cfg(desktop)]
+    {
+        validate(&name)?;
+        let _busy = PICKER.try_lock().map_err(|_| "another picker is open")?;
+        let Some(file) = rfd::AsyncFileDialog::new()
+            .set_parent(&window)
+            .set_file_name(name)
+            .save_file()
+            .await
+        else {
+            return Ok(false);
+        };
+        use tauri::Emitter;
+        let _ = window.emit("weft-document-writing", ());
+        tauri::async_runtime::spawn_blocking(move || write_document(file.path(), &data))
+            .await
+            .map_err(reason)?
+            .map_err(reason)?;
+        Ok(true)
+    }
 }
 
-pub async fn export(window: WebviewWindow, name: String, source: Source) -> Result<bool> {
+// Only the native picker supplies this path. Replace a confirmed existing
+// destination only after a complete write on the same filesystem.
+#[cfg(desktop)]
+fn write_document(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(data)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
+}
+
+fn validate(name: &str) -> Result<()> {
     if name.trim().is_empty()
         || name.len() > 255
-        || matches!(name.as_str(), "." | "..")
+        || matches!(name, "." | "..")
         || name.contains(['/', '\\', ':'])
         || name.chars().any(char::is_control)
     {
         return Err("invalid document name".into());
     }
+    Ok(())
+}
+
+#[cfg(mobile)]
+pub async fn export(window: WebviewWindow, name: String, source: Source) -> Result<bool> {
+    validate(&name)?;
     let _busy = PICKER.try_lock().map_err(|_| "another picker is open")?;
     let app = window.app_handle().clone();
     let (path, _hold) = tauri::async_runtime::spawn_blocking(move || {
@@ -92,6 +137,7 @@ pub async fn export(window: WebviewWindow, name: String, source: Source) -> Resu
 
 // A picker may outlive the viewer and the backups retention window.
 // Pin the exact archive inode through the export, even when it rotates.
+#[cfg(mobile)]
 fn stage(
     root: &std::path::Path,
     name: String,
@@ -114,6 +160,7 @@ fn stage(
     Ok((path, dir))
 }
 
+#[cfg(mobile)]
 fn staging(app: &tauri::AppHandle) -> Result<PathBuf> {
     static CLEAN: std::sync::Once = std::sync::Once::new();
     let dir = app
@@ -127,6 +174,7 @@ fn staging(app: &tauri::AppHandle) -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(mobile)]
 pub fn cleanup(app: &tauri::AppHandle) {
     let _ = staging(app);
 }
@@ -186,4 +234,24 @@ async fn save(window: WebviewWindow, path: PathBuf) -> Result<bool> {
         .map_err(reason)?;
     done.await
         .map_err(|_| "could not present the document picker".into())
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_replaces_only_after_a_complete_write() {
+        for name in ["", "..", "c:bad", "../bad", "x\\y", "x\ny"] {
+            assert!(validate(name).is_err());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("附件.tar.gz");
+        write_document(&output, &[]).unwrap();
+        let bytes = vec![42; MAX];
+        write_document(&output, &bytes).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+        assert!(write_document(dir.path(), b"x").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }

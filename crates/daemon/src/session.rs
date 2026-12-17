@@ -19,6 +19,7 @@ mod input;
 mod live;
 pub(crate) mod proposal;
 mod queue;
+mod remote;
 pub(crate) mod runs;
 mod start;
 mod steer;
@@ -196,6 +197,7 @@ pub enum Cmd {
     #[cfg(test)]
     TestEvent(Box<AgentEvent>),
     Propose(Box<proposal::Request>),
+    Remote(Box<remote::Update>),
     Prepared(Box<proposal::Prepared>),
     Schedule {
         run_id: String,
@@ -205,11 +207,6 @@ pub enum Cmd {
     Due {
         action: crate::agenda::Due,
         done: oneshot::Sender<bool>,
-    },
-    Targets {
-        run: String,
-        proof: String,
-        reply: oneshot::Sender<Vec<String>>,
     },
     Dispatch(dispatch::Request),
     Receive(dispatch::Envelope),
@@ -331,7 +328,6 @@ impl Cmd {
             Self::Open { .. }
                 | Self::FlushHistory(_)
                 | Self::Edits { .. }
-                | Self::Targets { .. }
                 | Self::RunDirectory(..)
                 | Self::RunHistory(_)
                 | Self::ForkPoint(_)
@@ -414,6 +410,15 @@ pub struct Attention {
 }
 
 fn needs_reply(item: &Item) -> bool {
+    if let ItemBody::Permission {
+        proposal: Some(plan),
+        ..
+    } = &item.body
+    {
+        if let weft_proto::Proposal::Remote { record } = plan.as_ref() {
+            return record.state == weft_proto::RemoteState::Pending;
+        }
+    }
     matches!(
         item.body,
         ItemBody::Permission { chosen: None, .. } | ItemBody::Question { answers: None, .. }
@@ -543,6 +548,8 @@ struct Session {
     submitting: HashMap<String, input::Submission>,
     requests: HashMap<String, proposal::Pending>,
     proposals: usize,
+    remote_jobs: HashMap<String, oneshot::Sender<()>>,
+    remote_turn: Option<String>,
     authorizations: HashMap<String, String>,
     meta: Meta,
     reserved: u64,
@@ -689,6 +696,8 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             submitting: HashMap::new(),
             requests: HashMap::new(),
             proposals: 0,
+            remote_jobs: HashMap::new(),
+            remote_turn: None,
             authorizations: HashMap::new(),
             last_prompt: last_prompt(&items),
             items,
@@ -872,6 +881,7 @@ impl Session {
     // The Hub normally prevents archiving active sessions. A new turn
     // can race the last report, especially across a dropped control link.
     async fn cancel_execution(&mut self) {
+        self.end_remote();
         if let Some(agent) = self.agent.take() {
             agent.task.abort();
             let _ = agent.task.await;
@@ -948,6 +958,7 @@ impl Session {
         match cmd {
             #[cfg(test)]
             Cmd::TestEvent(event) => self.agent_event(*event).await,
+            Cmd::Remote(update) => self.remote_update(*update).await,
             Cmd::Propose(request) => self.propose(*request).await,
             Cmd::Prepared(prepared) => self.prepared(*prepared).await,
             Cmd::Schedule {
@@ -965,9 +976,6 @@ impl Session {
             }
             Cmd::Due { action, done } => {
                 let _ = done.send(self.due(action).await);
-            }
-            Cmd::Targets { run, proof, reply } => {
-                let _ = reply.send(self.targets(&run, &proof));
             }
             Cmd::Dispatch(request) => self.dispatch(request).await,
             Cmd::Receive(message) => self.receive(message).await,
@@ -1363,6 +1371,7 @@ impl Session {
         }
         self.insert = next;
         if self.stop_at.is_none() {
+            self.end_remote();
             self.stop_at = Some(Instant::now() + Duration::from_secs(4));
             self.tell_agent(AgentCmd::Interrupt(agent::Interrupt::Stop));
         }
@@ -1554,6 +1563,7 @@ impl Session {
     }
 
     async fn turn_end(&mut self, outcome: Outcome) {
+        self.end_remote();
         self.requests.clear();
         self.proposals = 0;
         self.end_guidance();
@@ -1883,15 +1893,17 @@ impl Session {
             self.authorizations.remove(&self.items[at].id);
             self.open.remove(&at);
         }
-        if matches!(
-            body,
-            ItemBody::Permission { chosen: None, .. }
-                | ItemBody::Question {
-                    delivery: Delivery::Blocking,
-                    answers: None,
-                    ..
-                }
-        ) {
+        if needs_reply(&self.items[at])
+            && matches!(
+                body,
+                ItemBody::Permission { chosen: None, .. }
+                    | ItemBody::Question {
+                        delivery: Delivery::Blocking,
+                        answers: None,
+                        ..
+                    }
+            )
+        {
             self.blocking.insert(at);
         } else {
             self.blocking.remove(&at);
@@ -2274,6 +2286,18 @@ pub(crate) fn park(item: &mut Item) -> bool {
             *diffs = Vec::new();
         }
         ItemBody::Permission {
+            chosen: Some(_),
+            proposal: Some(plan),
+            ..
+        } if matches!(plan.as_ref(), weft_proto::Proposal::Remote { .. }) => {
+            // A completed result can be much larger than the card header.
+            if let weft_proto::Proposal::Remote { record } = plan.as_mut() {
+                record.result = String::new();
+                record.action.argv = Vec::new();
+                record.action.prompt = String::new();
+            }
+        }
+        ItemBody::Permission {
             detail,
             chosen: Some(_),
             ..
@@ -2291,7 +2315,18 @@ fn close_body(body: &mut ItemBody, end: ToolStatus) {
             *status = end;
         }
         ItemBody::Compaction { status, .. } => *status = end,
-        ItemBody::Permission { chosen, .. } => *chosen = Some("cancelled".to_string()),
+        ItemBody::Permission {
+            chosen, proposal, ..
+        } => {
+            if let Some(weft_proto::Proposal::Remote { record }) = proposal.as_deref_mut() {
+                record.state = if record.scope.is_none() {
+                    weft_proto::RemoteState::Cancelled
+                } else {
+                    weft_proto::RemoteState::Unconfirmed
+                };
+            }
+            *chosen = Some("cancelled".to_string());
+        }
         ItemBody::Question { answers, .. } => *answers = Some(Vec::new()),
         _ => {}
     }

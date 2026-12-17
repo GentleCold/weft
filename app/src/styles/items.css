@@ -245,6 +245,20 @@
   padding: 0 0 1px 12px;
   margin-block: 10px;
 }
+.thread-dispatch.formation {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding: 0;
+  border: 0;
+  margin-block: 4px;
+}
+.formation .peer-link { flex: 1 1 auto; }
+@media (pointer: coarse) {
+  .thread-dispatch .peer-link { min-height: 40px; }
+}
+.formation header { min-width: 0; max-width: 100%; }
 .thread-dispatch header {
   display: flex;
   flex-wrap: wrap;

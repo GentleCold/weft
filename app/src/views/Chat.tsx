@@ -14,7 +14,7 @@ import { briefPath } from "../lib/paths";
 import { firstStep, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, stepRuns } from "../lib/steps";
 import type { ContextUsage, Session, Usage } from "../proto";
 import { boundaries, followRuns, locations } from "../state/runs";
-import { closeThreadPanel, openNote, openSide, openWakes, panelOf } from "../state/thread";
+import { closeThreadPanel, openNote, openRemote, openSide, openWakes, panelOf } from "../state/thread";
 import { followNotes } from "../state/notes";
 import { reading } from "../state/reading";
 import { related } from "../state/related";
@@ -22,7 +22,7 @@ import { reference } from "../state/references";
 import { attach, insertText } from "../state/attachments";
 import {
   archiveSession, archiving, confirmAccess, forkSession, hub, machineOf, markRead, missingMessages,
-  pinSession, renameSession, targetOf, sessionOf, threadRevision,
+  pinSession, remoteGrants, renameSession, targetOf, sessionOf, threadRevision,
 } from "../state/hub";
 import {
   content, query, readTail, receivedThrough, retryMachine,
@@ -62,6 +62,7 @@ import { WorkspaceBar } from "./WorkspaceBar";
 import { ExcerptTools } from "./ExcerptTools";
 import { SideThread, sideRunning } from "./SideThread";
 import { NoteLinks, ThreadNote } from "./ThreadNote";
+import { RemotePanel } from "./Remote";
 import { Wakes } from "./Wakes";
 import { TurnRail } from "./TurnRail";
 import { Button, CopyMessage, Icon, IconButton, MenuList, StateMark, BusyDots, Weave } from "./ui";
@@ -238,7 +239,11 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     }
     closeThreadPanel(id);
   };
+  const grants = () => remoteGrants().some((g) => g.source.id === id);
   const ThreadActions = () => <>
+    <IconButton icon="network" label={t.remote.title} caption={t.remote.tab} on={tab() === "remote"}
+      mark={grants() ? t.remote.granted : undefined}
+      onClick={() => tab() === "remote" ? close() : openRemote(id)} />
     <IconButton icon="side" caption={t.thread.question} showClose={!narrow()}
       label={t.thread.question} on={tab() === "side"}
       mark={view()?.side ? sideRunning(view().side) ? t.thread.sideRunning : t.thread.sideHistory : undefined}
@@ -1039,8 +1044,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       </div>
       </div>
       <Show when={tab()}>
-        <aside class="thread-panel" aria-label={tab() === "side" ? t.thread.question : tab() === "note" ? t.thread.note : t.wake.title}>
+        <aside class="thread-panel" aria-label={tab() === "side" ? t.thread.question :
+          tab() === "note" ? t.thread.note : tab() === "remote" ? t.remote.title : t.wake.title}>
           <Switch>
+            <Match when={tab() === "remote"}><RemotePanel id={id} close={close} /></Match>
             <Match when={tab() === "side"}><SideThread id={id} /></Match>
             <Match when={tab() === "note"}><ThreadNote id={id} head={notes.own()} /></Match>
             <Match when={tab() === "wake"}><Wakes session={props.session} machine={machine()?.id ?? ""} /></Match>

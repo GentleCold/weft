@@ -46,7 +46,8 @@ pub struct Permit {
 
 #[derive(Default)]
 pub struct Permits {
-    pub by_scope: HashMap<String, Arc<Permit>>,
+    pub local: BTreeMap<String, ThreadLink>,
+    pub by_scope: BTreeMap<String, Arc<Permit>>,
     // One Noise key per peer, independent of the number of shared passages.
     incoming: Vec<Psk>,
 }
@@ -59,6 +60,7 @@ impl Permits {
 
 #[derive(Clone)]
 pub struct Access {
+    pub remote: Arc<crate::remote::Control>,
     private: [u8; 32],
     grants: watch::Sender<Grants>,
     permits: watch::Sender<Permits>,
@@ -68,6 +70,7 @@ pub struct Access {
 impl Access {
     pub fn new(saved: &Saved) -> Self {
         Self {
+            remote: Arc::new(crate::remote::Control::new(saved.private)),
             private: saved.private,
             grants: watch::channel(Grants::default()).0,
             permits: watch::channel(Permits::default()).0,
@@ -87,6 +90,9 @@ impl Access {
         callers: Vec<String>,
         exit: Option<Exit>,
     ) {
+        if isolated {
+            self.remote.clear();
+        }
         let derive = |key: &str| -> Option<String> {
             let shared = shared_key(&self.private, key)?;
             Some(hex(&Sha256::digest(format!(
@@ -126,6 +132,7 @@ impl Access {
     }
 
     pub fn drop_cloud(&self) {
+        self.remote.clear();
         self.permits.send_replace(Permits::default());
         self.grants.send_replace(Grants::default());
     }
@@ -143,7 +150,16 @@ impl Access {
         let isolated = self.grants.borrow().isolated;
         let mut routes = HashMap::new();
         let mut next = HashMap::with_capacity(links.len());
+        let mut local = HashMap::new();
         for link in links {
+            if link.from == this && link.to == this {
+                if link.collaborate && active.contains(&link.scope) {
+                    local.insert(link.scope.clone(), link);
+                } else {
+                    revoked.push(link.scope);
+                }
+                continue;
+            }
             let incoming = link.to == this;
             let peer = if incoming { &link.from } else { &link.to };
             let Some(endpoint) = endpoints.get(peer) else {
@@ -177,7 +193,7 @@ impl Access {
             next.insert(
                 link.scope.clone(),
                 Arc::new(Permit {
-                    active: incoming && active.contains(&link.scope),
+                    active: link.collaborate && active.contains(&link.scope),
                     link,
                     incoming,
                     route: route.clone(),
@@ -185,14 +201,22 @@ impl Access {
             );
         }
         self.permits.send_if_modified(|old| {
-            let before = old.by_scope.len();
+            let before = old.by_scope.len() + old.local.len();
             if full {
                 old.by_scope.retain(|scope, _| next.contains_key(scope));
+                old.local.retain(|scope, _| local.contains_key(scope));
             }
             for scope in revoked {
                 old.by_scope.remove(&scope);
+                old.local.remove(&scope);
             }
-            let mut changed = old.by_scope.len() != before;
+            let mut changed = old.by_scope.len() + old.local.len() != before;
+            for (scope, link) in local {
+                if old.local.get(&scope) != Some(&link) {
+                    old.local.insert(scope, link);
+                    changed = true;
+                }
+            }
             // Preserve identity only for grants continuously held through
             // this update. A disconnect or revocation breaks a live request.
             for (key, item) in next {
@@ -247,6 +271,12 @@ impl Access {
             .chain(&grants.callers)
             .map(|key| relay::psk(key))
             .chain(incoming.iter().copied())
+            .chain(
+                (!grants.isolated)
+                    .then(|| self.remote.keys())
+                    .into_iter()
+                    .flatten(),
+            )
             .collect()
     }
 
@@ -264,7 +294,7 @@ impl Grants {
     }
 }
 
-fn shared_key(secret: &[u8; 32], key: &str) -> Option<[u8; 32]> {
+pub(crate) fn shared_key(secret: &[u8; 32], key: &str) -> Option<[u8; 32]> {
     if key.len() != 64 || !key.is_ascii() {
         return None;
     }

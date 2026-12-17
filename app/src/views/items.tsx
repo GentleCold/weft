@@ -14,6 +14,7 @@ import { content, itemPosition, reachable, respond, stopTask, type Body, type Vi
 import { reading } from "../state/reading";
 import { clockTime, spanText } from "../lib/format";
 import { t } from "../strings";
+import { RemoteCard } from "./Remote";
 import { Permission, Questions } from "./asking";
 import { SentFile, SentFiles } from "./attachments";
 import { UserMark } from "./avatar";
@@ -43,6 +44,10 @@ export function ItemView(props: {
   const live = () => {
     const view = content.views[props.sessionId];
     return !sessionOf(props.sessionId)?.archived && !!view?.controlsReady && reachable(props.sessionId) && !!view.attention?.some((row) => row.id === props.item.id);
+  };
+  const remote = () => {
+    const body = props.item.body;
+    return body.kind === "permission" && body.proposal?.action === "remote" ? body.proposal.record : undefined;
   };
   const sending = () => content.views[props.sessionId]?.submitting.includes(props.item.id) ?? false;
   /** The body when it is of `kind`, for a `Match` to narrow on. */
@@ -99,6 +104,9 @@ export function ItemView(props: {
           )}
         </Match>
         <Match when={as("plan")}>{(body) => <Plan body={body()} />}</Match>
+        <Match when={remote()}>
+          {(record) => <RemoteCard session={props.sessionId} record={record()} ready={live()} />}
+        </Match>
         <Match when={as("permission")}>
           {(body) => (
             <Permission body={body()} pending={sending() || !live()}

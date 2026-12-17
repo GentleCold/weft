@@ -41,9 +41,13 @@ export function bareRelay(url: string): string {
   return url.replace(/\/[a-f0-9]{32}$/, "").replace(/^wss:\/\//, "");
 }
 
-/** Resolve only after the peer proves possession of the tunnel key. */
+/** Resolve only after the peer proves possession of the tunnel key.
+ *  The browser always uses /connect. The /agent route is daemon-only. */
 export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Socket> {
   return new Promise((resolve, reject) => {
+    if (!/^[0-9a-f]{32}$/.test(meeting.room) || !/^[0-9a-z-]{32,36}$/.test(meeting.node)) {
+      throw new Error("Invalid machine route");
+    }
     const handshake = startHandshake(tunnelKey(meeting.secret), meeting.room, meeting.node);
     let socket: Transport | undefined;
     let locks: { send: Lock; receive: Lock } | undefined;
@@ -68,7 +72,7 @@ export function openTunnel(meeting: Meeting, events: SocketEvents): Promise<Sock
       socket!.send(locks!.send.seal(plain));
     };
     const tunnel: Socket = {
-      drain: () => socket?.drain?.(),
+      drain: (transfer) => socket?.drain?.(transfer),
       send: (text, block) => {
         if (failed) return;
         const bytes = utf8.encode(text);

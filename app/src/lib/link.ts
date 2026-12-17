@@ -36,7 +36,7 @@ export type LinkOptions<In> = (
 }
 
 export interface Link<Out> {
-  drain(): Promise<void> | undefined;
+  drain(transfer?: boolean): Promise<void> | undefined;
   /** False when the link is not online; the message is dropped. */
   send(message: Out, block?: Uint8Array): boolean;
   close(): void;
@@ -242,7 +242,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   connect();
   return {
-    drain: () => socket?.drain?.(),
+    drain: (transfer) => socket?.drain?.(transfer),
     send: (message, block) => {
       if (!online || !socket) return false;
       const current = socket;

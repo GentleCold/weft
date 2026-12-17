@@ -129,9 +129,9 @@ pairing, see
    and `Restart=on-failure`. Keep invitations out of service definitions.
    The daemon accepts `HTTPS_PROXY`. The app needs direct connectivity
    or a system-wide tunnel.
-5. Under **Settings → Machines**, choose the machine and harness. Sign in
-   with the CLI or save a provider and select it in a preset. Start a
-   thread in the general directory or add a project and pick a model.
+5. Under **Settings → Machines**, select a machine. Sign in to a CLI
+   or save a model provider. Choose the harness, account or provider,
+   model and effort in a project or the general directory.
    Enter a branch only for a separate Git worktree. See the [guide](guide.md) and
    [security model](security.md) before opening untrusted projects.
 
@@ -183,6 +183,12 @@ It starts on demand. A cold index or missing toolchain can limit results.
    one project instead.
 
 ## Updating
+
+Protocol 10 adds scoped thread collaboration and account selection.
+Update the Worker, daemons and clients together. Different protocol
+versions refuse to connect. Keep the Hub bindings, pairing records,
+profiles, threads and version 3 backups. Existing read selections
+do not acquire permission to send. Select the thread again to collaborate.
 
 Update the Worker, daemons and clients together. All peers must use the
 same protocol. Finish active turns, terminal jobs and pending transfers.

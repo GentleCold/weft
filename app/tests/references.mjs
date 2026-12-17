@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+const solid = new URL("solid.js", import.meta.resolve("solid-js"));
+const { createRoot, createSignal, flush } = await import(solid);
+const vite = await createServer({
+  configFile: false, envDir: false,
+  server: { middlewareMode: true, watch: null, hmr: false, ws: false },
+  optimizeDeps: { noDiscovery: true },
+  resolve: { alias: { "solid-js": fileURLToPath(solid) } },
+  plugins: [{
+    name: "thread-catalog",
+    load(id) {
+      if (id.endsWith("/state/hub.ts")) return `
+        import { createStore, createMemo, merge } from "solid-js";
+        export const [data, change] = createStore({ machines: [], presets: [], projects: [], sessions: [], membership: 0 });
+        const rows = createMemo(() => { data.membership; return [...data.sessions]; });
+        export const hub = merge(data, { get sessions() { return rows(); } });
+        export const sessionOf = id => hub.sessions.find(s => s.id === id);
+        export const threadRevision = s => s.run_id;
+      `;
+      if (id.endsWith("/state/ui.ts")) return "export function seek() {} export function select() {}";
+      if (id.endsWith("/state/thread.ts")) return "export function openNote() {}";
+    },
+  }],
+});
+after(() => vite.close());
+const { hub, change } = await vite.ssrLoadModule("/src/state/hub.ts");
+const { referenceChoices, references, crossReferences } = await vite.ssrLoadModule("/src/state/references.ts");
+
+const id = n => n.toString(16).padStart(32, "0");
+
+test("a flat picker tracks live access, disambiguates titles and inserts one exact identifier", () => {
+  const machines = ["here", "there", "private"].map((name, i) =>
+    ({ name, id: name, online: true, endpoint: { isolated: i === 2 } }));
+  const row = (n, at = "here") =>
+    ({ id: id(n), title: "春季", preset_id: at, project_id: at, run_id: String(n), updated_at: n });
+  change(data => {
+    data.machines = machines;
+    data.projects = machines.map(({ id }) => ({ id, name: id + "-project", machine_id: id }));
+    data.presets = machines.map(({ id }) => ({ id, machine_id: id }));
+    data.sessions = [row(1), row(2), row(3, "there"), row(4, "private"),
+      { ...row(5), archived: "past" }, { ...row(6), needs_access: true }];
+  });
+  flush();
+  createRoot(dispose => {
+    const [word, type] = createSignal("");
+    const { options } = referenceChoices(id(1), word);
+    assert.deepEqual(options().map(o => o.value), ["@{" + id(2) + "}", "@{" + id(3) + "}"]);
+    assert.deepEqual(options().map(o => o.note), ["here / here-project", "there / there-project"]);
+    type("THERE"); flush();
+    const remote = references(options()[0].value);
+    assert.equal(crossReferences(hub.sessions[0], remote)[0].target, "3");
+    change(d => { d.machines[1].online = false; }); flush();
+    assert.equal(options().length, 0);
+    assert.equal(typeof crossReferences(hub.sessions[0], remote), "string");
+    change(d => { d.machines[1].online = true; d.sessions[2].archived = "gone"; d.membership++; });
+    flush();
+    assert.equal(options().length, 0);
+    assert.equal(typeof crossReferences(hub.sessions[0], remote), "string");
+    type("春季"); flush();
+    assert.equal(options().length, 1);
+    change(d => { d.sessions[0].archived = "gone"; d.membership++; }); flush();
+    assert.equal(options().length, 0);
+    change(d => { d.sessions[0].archived = null; d.membership++; d.machines[0].endpoint = null; });
+    flush();
+    assert.equal(options().length, 0);
+    dispose();
+  });
+});
+
+test("old exact references keep their scope, prose and quotations cannot add delivery grants", () => {
+  const base = "@{" + id(1);
+  const exact = [base + "#result}", base + "~7}"];
+  const refs = references([...exact, base + "!}", "`" + base + "}`", "\n> " + base + "}"].join(" "));
+  assert.deepEqual(refs.map(r => r.marker), exact);
+  assert.equal(refs[0].message, "result");
+  assert.equal(refs[1].version, 7);
+});

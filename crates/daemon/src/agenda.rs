@@ -28,13 +28,12 @@ pub struct Creation {
     pub enrollment: String,
     pub registration: Registration,
     pub prompt: String,
-    pub reply: bool,
     pub directory: crate::worktree::Identity,
     pub root: String,
     pub preset_id: String,
 }
 
-// The approval belongs to one source run and archive revision. A purge
+// Registration belongs to one source run and archive revision. A purge
 // can arrive without the intervening archive ever reaching this daemon.
 pub(crate) fn hold(request: &Registration, config: &Config) -> bool {
     if request.retire {
@@ -62,8 +61,7 @@ impl Creation {
                 mode: SendMode::Queue,
                 wake_at: None,
             }),
-            notify: (approved && self.reply)
-                .then(|| [(request.source.clone(), request.run_id.clone())].into()),
+            notify: None,
             delivery: (!approved).then_some(SendStatus::Review),
             effort: None,
             reply: None,
@@ -402,7 +400,8 @@ impl Clock {
                     if !listed {
                         // Only the Hub knows whether a previous send committed.
                         // Replay the original revision, never the restored one.
-                        if created.retire
+                        if created.remote.is_some()
+                            || created.retire
                             || current.available_session(&created.source, true).is_ok()
                         {
                             registrations.push(created.clone());

@@ -40,7 +40,7 @@ run_id: string,
  */
 archive_seen: number, text: string,
 /**
- * Notification targets and run ids explicitly confirmed on this client.
+ * Reject pending pre-upgrade notification requests without expanding them.
  */
 notify?: { [key in string]: string },
 /**

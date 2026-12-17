@@ -303,14 +303,22 @@
   width: fit-content;
   max-width: 100%;
   border: var(--line);
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: 11px;
+  background: var(--paper);
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-user-select: text;
+  user-select: text;
   font-size: 0.93em;
   font-variant-numeric: tabular-nums;
 }
 .md th,
 .md td {
-  padding: 5px 14px;
+  padding: 7px 13px;
+  min-width: 6.5em;
+  overflow-wrap: normal;
   border-top: 1px solid var(--soft);
 }
 .md th + th,
@@ -319,7 +327,7 @@
 }
 .md th {
   border-top: 0;
-  border-bottom: 1.5px solid var(--ink);
+  border-bottom: 0;
   background: var(--tint);
   font-weight: 700;
 }

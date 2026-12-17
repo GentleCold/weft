@@ -753,16 +753,16 @@ export const docked = (): boolean => !narrow() && !focusedViewer() && (dockBelow
 export const sideWidths = () => beside(hasPanel());
 
 export type Picture = { path: string; label: string; name?: string };
-export type Slide = Picture | { url: string; label: string };
+export type Slide = Picture | { url: string; label: string; blob?: Blob };
 export type Drawing = {
   kind: "drawing"; svg: string; source: string; sessionId: string; position?: { x: number; y: number };
 };
-// One movable diagram can stay in view as the reader follows a different
-// thread. Its markup is never placed in local storage.
-export const [floating, setFloating] = createSignal<Drawing | null>(null);
 export type Zoomed =
-  | { kind: "image"; sessionId: string; slides: Slide[]; index: number }
+  | { kind: "image"; sessionId: string; slides: Slide[]; index: number; position?: { x: number; y: number } }
   | Drawing;
+
+// Keep one movable preview in memory as the reader changes threads.
+export const [floating, setFloating] = createSignal<Zoomed | null>(null);
 
 export const [zoomed, setZoomed] = createSignal<Zoomed | null>(null);
 

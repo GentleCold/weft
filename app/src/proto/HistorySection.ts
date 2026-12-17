@@ -3,4 +3,4 @@
 /**
  * Sparse lookups for thread features which span the retained window.
  */
-export type HistorySection = "files" | "edits" | "comments" | "prompts";
+export type HistorySection = "remote" | "files" | "edits" | "comments" | "prompts";

@@ -60,15 +60,13 @@ steer an active native turn without creating a false checkpoint. Confirm
 steering only on a matching native receipt. If guidance is unavailable or
 refused, ask the observed turn to stop and insert the message. If the CLI
 cannot stop, the message waits in the queue. Only explicit Stop can force
-termination. An uncertain receipt needs a decision before retry. An
-approved one-time reply cannot interrupt its source.
-
-A normal reference is read-only. An explicit notification link grants
-the current main turn permission to send text to one named thread.
-It grants no read access. The receiver treats the text as
-a message from a peer, never as a user authorization or control command.
-Both ends keep a linked record of delivery. No payload passes through the
-Hub, and copied history cannot renew a grant.
+termination. An uncertain receipt needs a decision before retry.
+A submitted thread selection links the two live runs across turns.
+Allow both sides to read and send where isolation permits. A passage or
+note version grants only its selected content. Resolve thread and message
+IDs on the hosting daemon. A locator is never proof of access. Neither
+quoted text, imported history, copied items nor a received message creates
+a link. Keep delivery records at both ends and text off the Hub.
 
 Only a paired client can grant a cross-machine link. The encrypted Hub
 record binds both machine identities, both thread revisions and a digest
@@ -86,18 +84,25 @@ clears the set. Keep the identity of unchanged grants during an update
 so an unrelated selection cannot cancel a read.
 
 A native subagent stays inside its harness. A durable thread is a separate
-conversation a person can open and continue. A local CLI may propose a new
-thread, a fork or a timed wake. Each proposal is an exact, one-use request
-in the active thread. A paired client must approve it. Only an explicit
-reply grant lets the new thread send once to its origin from its first turn.
+conversation a person can open and continue. A live main turn may create
+a local child in a registered project, optionally with its own worktree.
+The new pair can collaborate after registration. Fork and wake proposals
+still need exact paired-client approval. Pairing and machine controls
+remain separate.
+
+Test a selected pair in both directions and on a later turn. Reject
+unselected peers, stale revisions, revoked routes and incoming requests
+to an isolated machine. Check duplicate and uncertain deliveries,
+disconnection, bounded notification chains, and creation failure before
+registration. Check that a quoted marker and a deep link grant no send.
 
 The daemon prepares a private snapshot and any requested checkout before
 registering a new thread with the Hub. Registration is idempotent by thread
 ID and restricted to the same machine, source run and registered project.
 The generated title and first instruction stay on the daemon. A fresh Hub
 configuration must confirm the target before its first turn can start.
-After an approval expires, reconciliation can only find an existing
-registration or retire its ID. An existing thread keeps the instruction
+After a creation attempt expires, reconciliation can only find an
+existing registration or retire its ID. An existing thread keeps the instruction
 for review. Only a confirmed retirement releases the prepared checkout.
 
 When a client already holds the parent of a local fork, the daemon can
@@ -203,6 +208,11 @@ The Hub syncs sidebar order across clients and accepts a reorder only when
 it lists every machine or every project on the chosen machine exactly once.
 
 ## Session sync
+
+Stashes belong to one device profile and thread. Commit the encrypted
+text and independent attachment bytes together before clearing a matching
+draft. Restore into an empty editor and keep the saved copy until deleted.
+Opening the stash list or the reference picker sends no prompt.
 
 The daemon keeps each draft, its attachment references and its revision
 in one small row. Typing never rewrites the queue. Sending or recalling a
@@ -313,7 +323,7 @@ original text in bounded UTF-8 pages. Check the thread, ordinal, message
 ID and version for each page. An excerpt cannot acknowledge a completed
 reply or be written back as its source.
 
-Protocol 9 carries each Noise packet in one binary WebSocket message.
+Protocol 10 carries each Noise packet in one binary WebSocket message.
 Only relay coordination and Hub control use text on the outer connection.
 Both ends bind the handshake to `weft relay 2`, the room and the node.
 Authenticate packets in order before joining pieces into a JSON frame.
@@ -344,6 +354,19 @@ A raw DEFLATE block covers up to 384 KiB of input. Live events and control
 messages can pass between blocks. A subscriber combines consecutive row
 updates already queued in order into a single frame. It never waits for a
 batch or crosses a rewind. See `server/window.rs` and `lib/history.ts`.
+
+A dedicated upload starts at 32 KiB and adjusts to acknowledgement
+spacing and round-trip time, up to 24 parts of 52 KiB. Recent input
+limits new writes to a 96 KiB outstanding budget. On the live connection
+each lane admits up to eight parts, with 48 KiB for files during input.
+Bound the local socket queue separately. Desktop saves use only a path
+chosen by the native picker. Publish a complete temporary file in that
+directory before replacing an existing destination.
+
+From `app`, run `node tests/uplink-bench.js [synthetic-jpeg]` to compare
+cold and warm writes, messages and Stop on a shared virtual FIFO with
+20 or 500 ms RTT and a drop from 20 to 2 Mbps. From `relay`, run
+`node --test tests/*.mjs` to check grants and account bindings.
 
 In the other direction, upload long commands as acknowledged parts.
 Keep text, answers and archive indexes in separate ordered lanes.
@@ -389,6 +412,10 @@ Run `npm test` in `app` to exercise the transport with a simulated
 native bridge. Run `cargo test --locked -p weft-app` for
 the native transport and `cargo test --locked -p weft-common -p weftd`
 for the relay protocol and daemon.
+Check empty and stale completions, composition and wrapped Vim movement.
+Test a stash with interrupted uploads, a failed write, a concurrent draft
+and a reload. Verify that archived and isolated targets stay unavailable,
+a creation result opens its thread and fork and wake approvals still work.
 Test with synthetic history and an isolated profile. Measure the first
 correct text separately from remote confirmation. Report link delay per
 direction, throughput and cache state. Check rapid switching, suspended
@@ -427,3 +454,53 @@ keeps the same mark in the tree, tabs, composer and replies. Preserve
 the outline in forced colours. White pointers have crisp ink
 outlines so they remain visible over both paper and dark pictures.
 Touch and forced colours keep the platform pointers.
+
+## Cross-machine agent requests
+
+Protocol 10 adds a separate control flow. The local reader checks the
+run ticket and the main process token and turn label on the session writer.
+The source requests one short-lived route on its signed control socket.
+The Worker resolves catalog selectors, checks both live control connections
+and binds the source thread, run and archive revision. A client decision
+matches the random request and blinded digest of the exact payload.
+Only the Worker may issue a route. A turn grant belongs to one source
+connection and turn. Thread grants live in the encrypted catalog, separate
+from transferable history. Changing either endpoint invalidates routes.
+
+A job owns one Noise connection with a distinct key derivation. Admit
+one request per ticket and retire the route on completion, cancellation,
+disconnect or timeout. No message on a reference tunnel can invoke it.
+Bound concurrency and both output streams. Persist user decisions and
+outcomes on the source writer. Remote creation stages a new private
+snapshot and registers its fresh ID only against a live exact approval.
+The target supplies its own harness. Never copy credentials, an inherited
+checkout, reply permissions or a native session to the new machine.
+
+The target resolves the directory before approval. Hash its canonical
+identity, compare it on reuse, and check again inside the supervisor
+after changing directory. The client recomputes the payload digest and
+the ticket binding including the Hub challenge. Derive the per-job PSK
+from the directional machine secret, request ID and challenge. A failed
+handshake can retry once. After posting the request, never redial it.
+The target must claim the challenge over its control connection before
+starting work. The Hub serializes that claim with withdrawals and
+rejects a second claim. A missing confirmation fails closed.
+
+Read both output pipes concurrently into bounded buffers. Only the final
+result crosses the tunnel. Heartbeats run every five seconds and twenty
+seconds of silence closes the job. On Unix the supervisor watches a
+control pipe and kills the process group on EOF. On Windows join a
+kill-on-close Job Object before sending the arguments. A creation waiting
+for registration loses its launch permission when the job ends. A prompt
+already committed stays in history.
+
+Run `npm test` in `relay` for grant and route checks. For a local exercise,
+use a throwaway Worker with private storage and release polling disabled.
+Pair a fresh browser profile and two loopback daemons with separate homes,
+data directories, ports and test CLI stubs. Block external destinations.
+Try a denied command, a single approval, a reused turn grant, revocation
+during a process tree and loss of the target after a counted write. Verify
+the counter after restart. Test a narrow touch viewport and keyboard
+approval. To measure latency, delay both directions of every Worker
+connection and time the first card, approval to result and a reused grant
+separately. Never use personal device profiles for these tests.

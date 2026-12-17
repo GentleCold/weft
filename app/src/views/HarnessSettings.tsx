@@ -58,9 +58,9 @@ export function HarnessSettings(props: { machine: string; cli: Cli }): JSX.Eleme
     }
   };
   onSettled(() => { if (!draft) void access(false); });
-  return <section class="harness-config">
+  return <section class="harness-config harness-source">
     <div class="form-foot">
-      <strong>{t.cli[props.cli]} · {labels.title}</strong>
+      <strong>{labels.title}</strong>
       <span class="grow" />
       <Show when={file() && text()}><CopyMessage text={text} /></Show>
       <Show when={file() && text() !== file()?.text}>

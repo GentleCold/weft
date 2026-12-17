@@ -5,6 +5,7 @@
   "scripts": {
     "hub": "node hub.mjs",
     "dev": "vite",
+    "test": "node --test tests/*.mjs",
     "typecheck": "tsc --noEmit",
     "build": "vite build"
   },

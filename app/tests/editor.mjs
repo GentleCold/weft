@@ -61,3 +61,15 @@ test("Markdown commands still continue lists after plain text", () => {
   assert.equal(state.doc.toString(), "- first\n- ");
   assert.equal(state.selection.main.head, state.doc.length);
 });
+
+test("thread completion only takes an entire token at the caret", async () => {
+  const { mentionAt } = await import("../src/lib/mention.ts");
+  assert.equal(mentionAt("@", ""), "");
+  assert.equal(mentionAt("长输入".repeat(1000) + "，@方案-2", "。下一句"), "方案-2");
+  assert.equal(mentionAt("开始\n@项目", " "), "项目");
+  for (const before of [
+    "name@host", "我在@之后", "中@文", "url/@foo", "@!", "@!a", "@{id}", "@@", "@foo ",
+    "@foo\n", "@之后，", "@foo.bar!", "@a@b", "\\@literal", "@" + "x".repeat(81),
+  ]) assert.equal(mentionAt(before, ""), undefined, before);
+  for (const after of ["word", "续", ".org", "{id}", "@"]) assert.equal(mentionAt("@test", after), undefined);
+});

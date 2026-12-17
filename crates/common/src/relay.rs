@@ -459,6 +459,11 @@ pub async fn dial(meeting: &Meeting, node: &str, psk: &Psk) -> anyhow::Result<Tu
     open_tunnel(meeting, "connect", node, psk).await
 }
 
+/// Agent requests have their own Hub route and a fresh key per approval.
+pub async fn agent(meeting: &Meeting, node: &str, psk: &Psk) -> anyhow::Result<Tunnel> {
+    open_tunnel(meeting, "agent", node, psk).await
+}
+
 /// Thread traffic has its own Hub route and directional Noise key.
 pub async fn thread(meeting: &Meeting, node: &str, psk: &Psk) -> anyhow::Result<Tunnel> {
     open_tunnel(meeting, "thread", node, psk).await
