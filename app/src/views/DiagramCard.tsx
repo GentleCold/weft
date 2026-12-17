@@ -4,7 +4,7 @@ import { createEffect, createMemo, createSignal, Show } from "solid-js";
 
 import type { SharedDiagram } from "../lib/changes";
 import { renderDiagram } from "../lib/markdown";
-import { panelOver, seek, showDiagram, showPanel } from "../state/ui";
+import { diagramPinned, panelOver, seek, showDiagram, showPanel } from "../state/ui";
 import { t } from "../strings";
 import { Download } from "./Download";
 import { CopyMessage, IconButton } from "./ui";
@@ -44,6 +44,7 @@ export function DiagramCard(props: {
     showDiagram(props.sessionId, props.figure.source, image, pin);
   };
   const title = () => props.figure.title || props.figure.name;
+  const pinned = () => diagramPinned(props.sessionId, props.figure.source);
   const choosing = () => props.selected !== undefined;
   return <article class="diagram-card" ref={preview.ref}>
     <button type="button" class="diagram-preview"
@@ -59,7 +60,8 @@ export function DiagramCard(props: {
         <button class="diagram-origin" type="button" title={t.panel.diagramSource} onClick={locate}>{title()}</button>
         <CopyMessage compact label={t.zoom.copy} text={() => props.figure.source} />
         <Download file={file()} name={props.figure.name} />
-        <IconButton icon="pin" disabled={!svg()} label={t.zoom.float} onClick={() => open(true)} />
+        <IconButton icon="pin" disabled={!svg()} on={pinned()}
+          label={pinned() ? t.zoom.unpin : t.zoom.pin} onClick={() => open(true)} />
       </div>
     </Show>
   </article>;

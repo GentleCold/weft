@@ -184,7 +184,7 @@
   overflow-x: auto;
   padding: 4px 0;
 }
-.diagram, .diagram-window, .diagram-preview {
+.diagram, .diagram-preview {
   background-color: #fdfcf9;
   background-image: radial-gradient(#72698419 .8px, transparent 1px);
   background-size: 12px 12px;
@@ -211,6 +211,7 @@
   width: 32px;
   height: 30px;
 }
+.diagram-tools button[aria-pressed="true"] { color: var(--link); background: var(--hl-soft); border-radius: 9px; }
 .diagram-tools .icon { width: 16px; height: 16px; }
 @media (hover: hover) {
   .diagram-tools button:hover { background: var(--hl-soft); color: var(--ink); }
@@ -342,7 +343,11 @@
 .md hr {
   margin-block: 1.3em;
   border: 0;
-  border-top: 1px solid var(--soft);
+  height: 3px;
+  background: var(--selvedge) center / 24px 3px no-repeat, var(--thread-rule);
+}
+@media (forced-colors: active) {
+  .md hr { border-top: 1px solid CanvasText; }
 }
 .md.streaming > :last-child::after {
   content: "";

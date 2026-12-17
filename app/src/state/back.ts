@@ -13,8 +13,8 @@ import {
   hideViewer,
   panelOver,
   dialog,
-  floating,
-  setFloating,
+  pinnedPreview,
+  setPinnedPreview,
   docked,
   narrow,
   pane,
@@ -46,13 +46,13 @@ function layers(): (() => void)[] {
   const open: (() => void)[] = [];
   if (narrow() && pane() !== "list") open.push(() => setPane("list"));
   const id = selected();
+  if (pinnedPreview() && (!narrow() || pane() !== "list")) open.push(() => setPinnedPreview(null));
   if (id && panelOf(id) && (!narrow() || pane() !== "list")) open.push(() => closeThreadPanel(id));
   if (narrow() && pane() === "panel") open.push(() => showPanel(null));
   if (viewing() && !docked()) open.push(hideViewer);
   const closeDrawer = drawer();
   if (closeDrawer) open.push(closeDrawer);
   if (panelOver()) open.push(() => showPanel(null));
-  if (floating()) open.push(() => setFloating(null));
   if (dialog()) open.push(() => setDialog(null));
   open.push(...details());
   const ask = asking();

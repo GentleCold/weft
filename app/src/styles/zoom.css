@@ -1,11 +1,11 @@
-/* A picture or a diagram looked at closely: it lies over everything, on a
-   sheet of its own that is moved and sized by hand. */
-
+/* A light sheet across the visual viewport. Only the controls have edges. */
 .zoom {
   position: fixed;
+  inset: 0;
   z-index: 60;
   overflow: hidden;
-  background: var(--tint);
+  container-type: size;
+  background: rgb(255 255 255 / 94%);
   outline: none;
   touch-action: none;
   user-select: none;
@@ -15,44 +15,48 @@
   top: 0;
   left: 0;
   visibility: hidden;
-  will-change: transform;
+  transform-origin: 0 0;
 }
-.zoom-body.ready {
-  visibility: visible;
+.zoom-body.ready { visibility: visible; }
+.zoom-body > img,
+.zoom-body > svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  pointer-events: none;
 }
 .zoom-head {
   position: absolute;
   inset: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 7px;
-  background: var(--bar);
-  border-bottom: 1px solid var(--soft);
-  padding: 2px 5px 2px 10px;
-  cursor: var(--cursor-move, move);
+  gap: 4px;
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 4px
+    max(20px, env(safe-area-inset-left));
+  min-height: calc(48px + env(safe-area-inset-top));
+  color: var(--muted);
+  cursor: var(--cursor-arrow, default);
+  pointer-events: none;
+}
+.zoom-head > * {
+  pointer-events: auto;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 92%);
 }
 .zoom-title {
-  flex: 1;
   min-width: 0;
-  line-height: 1.35;
+  margin-right: auto;
+  line-height: 1.5;
   font-size: 13px;
   font-weight: 600;
-}
-.zoom-title > * {
-  display: block;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-weight: 600;
+  padding-inline: 5px;
 }
-.zoom-head small {
-  font: 600 13px var(--mono);
-  white-space: nowrap;
-  padding-right: 12px;
-  border-right: 1px solid var(--soft);
-}
+.zoom-head small { font: 600 12px var(--mono); white-space: nowrap; padding: 3px 5px; }
 .zoom .zoom-head .icon-btn { width: 36px; height: 36px; flex: none; }
-.zoom .zoom-head > .icon { flex: none; width: 15px; color: var(--muted); }
 .zoom-message {
   position: absolute;
   inset: 50% auto auto 50%;
@@ -62,98 +66,76 @@
   gap: 6px;
   width: max-content;
   max-width: 90%;
-  cursor: var(--cursor-arrow, default);
 }
-.zoom-body > img,
-.zoom-body > svg {
-  display: block;
-  width: 100% !important;
-  height: 100% !important;
-  max-width: none !important;
-  pointer-events: none;
-}
-/* The size and the way out: one strip, clear of the system's bar. */
 .zoom-bar {
   position: absolute;
   left: 50%;
-  bottom: 10px;
+  bottom: max(22px, calc(10px + env(safe-area-inset-bottom)));
   display: flex;
-  border: 1px solid var(--soft);
-  border-radius: 9px;
-  overflow: hidden;
+  align-items: center;
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: 18px;
   background: var(--paper);
+  box-shadow: var(--raised);
   transform: translateX(-50%);
   cursor: var(--cursor-arrow, default);
 }
 .zoom-bar > button {
   display: grid;
   place-items: center;
-  min-width: 38px;
-  width: auto;
-  height: 34px;
-  padding: 0 8px;
+  width: 38px;
+  height: 36px;
+  padding: 0;
+  flex: none;
   border: 0;
-  background: none;
-  font: 700 13px var(--mono);
+  border-radius: 12px;
+  color: var(--ink);
+  background: transparent;
+  font: 600 13px var(--mono);
   font-variant-numeric: tabular-nums;
 }
-.zoom-bar > button + button {
-  border-left: 1px solid var(--soft);
-}
-.zoom-bar > .zoom-figure {
-  min-width: 54px;
-}
-.zoom-bar .icon {
-  width: 16px;
+.zoom-bar > .zoom-figure { width: 56px; }
+.zoom-split {
   height: 16px;
+  width: 3px;
+  margin-inline: 4px;
+  background: var(--selvedge);
+  border-radius: 3px;
+  opacity: .74;
 }
+.zoom-bar .icon { width: 17px; height: 17px; }
 @media (hover: hover) {
-  .zoom-bar > button:not(:disabled):hover {
-    background: var(--hl-soft);
-  }
+  .zoom-bar > button:not(:disabled):hover { background: var(--hl-soft); }
 }
-/* What opens the closer look. */
 .md .shot,
 [data-ctrl] .md .diagram > svg,
-.viewer-image img {
-  cursor: var(--cursor-zoom, zoom-in);
-}
-
-.zoom-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 59; }
-.zoom {
-  width: min(76vw, 960px);
-  height: min(72dvh, 720px);
-  border: var(--line);
-  border-radius: 14px;
-  box-shadow: none;
-  container-type: inline-size;
-}
-.zoom.floating {
-  z-index: 12;
-  width: clamp(300px, 35vw, 640px);
-  height: clamp(210px, 39dvh, 540px);
-  box-shadow: 0 6px 32px #25233629, 0 1px 5px #25233612;
-}
-@media (max-width: 760px) {
-  .zoom { width: calc(100vw - 28px); height: 60dvh; }
-  .zoom.floating { width: min(86vw, 460px); height: 35dvh; }
-}
+.viewer-image img { cursor: var(--cursor-zoom, zoom-in); }
 @media (pointer: coarse) {
-  .zoom .zoom-head .icon-btn, .zoom .zoom-bar button { height: 40px; min-width: 40px; }
+  .zoom .zoom-head .icon-btn, .zoom .zoom-bar button { height: 42px; min-width: 42px; }
 }
 @container (max-width: 420px) {
-  .zoom .zoom-head { gap: 2px; padding-inline: 5px; }
-  .zoom .zoom-head small { padding-right: 3px; margin: 0; font-size: 11px; }
-  .zoom .zoom-head > .icon { width: 12px; }
+  .zoom .zoom-head {
+    gap: 1px;
+    padding-inline: max(7px, env(safe-area-inset-left)) max(7px, env(safe-area-inset-right));
+  }
+  .zoom .zoom-head small { font-size: 11px; }
   .zoom .zoom-title { font-size: 12px; }
+  .zoom .zoom-split { margin-inline: 1px; }
 }
-@container (max-width: 282px) {
-  .zoom .zoom-head > .icon, .zoom .zoom-head small { display: none; }
-  .zoom .zoom-bar button, .zoom .zoom-head .icon-btn { min-width: 32px; width: 32px; padding-inline: 3px; }
-  .zoom .zoom-bar .zoom-figure { min-width: 52px; }
+@container (max-width: 340px) {
+  .zoom .zoom-head small { display: none; }
+  .zoom .zoom-bar button, .zoom .zoom-head .icon-btn { min-width: 36px; width: 36px; }
+  .zoom .zoom-bar .zoom-figure { width: 52px; }
+}
+@container (max-width: 260px) {
+  .zoom .zoom-head .icon-btn { min-width: 30px; width: 30px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .zoom { animation: arrive 160ms ease-out; }
+  .zoom:not(.picture-dock) { animation: reveal-sheet 150ms ease-out; }
+  .zoom:not(.picture-dock) .zoom-body.ready > * { animation: reveal-picture 220ms cubic-bezier(.2,.75,.25,1); }
+  @keyframes reveal-sheet { from { opacity: 0; } }
+  @keyframes reveal-picture { from { opacity: 0; transform: scale(.9); } }
 }
 
 .zoom:has(.region) .zoom-head { z-index: 1; }
@@ -177,6 +159,7 @@
   max-width: calc(100% - 20px);
   background: var(--paper);
   border: var(--line);
+  border-radius: 15px;
   font-size: 13px;
   padding: 9px 14px 11px 11px;
   gap: 10px;
@@ -186,24 +169,22 @@
 .zoom.picture-dock {
   position: relative;
   width: 100%;
+  height: 290px;
   max-height: min(50%, max(130px, 100% - 240px));
   flex: none;
   z-index: 1;
-  border: none;
-  border-bottom: var(--line);
-  border-radius: 0;
   background: var(--paper);
 }
-.picture-dock .zoom-head { cursor: auto; background: var(--paper); border: none; }
-.picture-dock .zoom-bar { bottom: 12px; }
+.picture-dock .zoom-head { padding: 2px 5px; min-height: 40px; }
+.picture-dock .zoom-bar { bottom: 16px; box-shadow: none; }
 .picture-resize {
   position: absolute;
   inset: auto 0 0;
-  height: 14px;
+  height: 16px;
   width: 100%;
   padding: 0;
   border: none;
-  background: transparent;
+  background: var(--thread-rule);
   cursor: ns-resize;
   touch-action: none;
 }
@@ -211,12 +192,26 @@
   content: "";
   display: block;
   margin: auto;
-  width: 38px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--muted);
+  width: 42px;
+  height: 5px;
+  border-radius: 4px;
+  background: var(--selvedge);
+}
+@container (max-height: 214px) {
+  .picture-dock .zoom-bar { display: none; }
+  .picture-dock .region-actions { bottom: 12px; gap: 4px; padding: 3px; }
+  .picture-dock .region-actions span { font-size: 12px; }
+}
+/* On short panes keep the picture and the two exit controls side by side. */
+@container (max-height: 155px) {
+  .picture-dock .zoom-head {
+    inset: 1px 2px auto auto;
+    width: auto;
+    min-height: 0;
+    padding: 0;
+  }
+  .picture-dock .zoom-head > :nth-last-child(n+3) { display: none; }
 }
 @container (max-height: 420px) {
   .zoom.picture-dock { max-height: 42%; }
-  .picture-dock .zoom-bar { display: none; }
 }

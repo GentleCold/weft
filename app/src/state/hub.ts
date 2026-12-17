@@ -46,7 +46,7 @@ import {
   ask, closeAll, draftIds, draftsSynced, disconnectMachine, forget, observeArchive, preloadRecent,
   previewRecent, restoreEdits, resumePending, resumeTerminals, selectEffort, suspendSession, type Target,
 } from "./sessions";
-import { closePane, closeSessionViews, closeViews, setFloating, setZoomed } from "./ui";
+import { closePane, closeSessionViews, closeViews, setPinnedPreview, setZoomed } from "./ui";
 import { filePath } from "../lib/paths";
 
 interface HubState {
@@ -375,7 +375,7 @@ async function eraseDevice() {
   clearAttachments();
   closeViews();
   setZoomed(null);
-  setFloating(null);
+  setPinnedPreview(null);
   clearFiles();
   clearRenderings();
   await clearCache();

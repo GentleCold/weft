@@ -66,21 +66,22 @@
   width: 3px;
   height: 44px;
   border-radius: 2px;
-  background: var(--muted);
+  background: var(--selvedge);
 }
 .pane-line.horizontal::after {
   inset: -2px auto auto calc(50% - 22px);
   width: 44px;
   height: 4px;
-  background: var(--muted);
+  background: var(--selvedge);
 }
 .pane-line:is(.dragging, :focus-visible)::after {
-  background: var(--ink);
+  opacity: 1;
 }
 @media (hover: hover) {
-  .pane-line:hover::after {
-    background: var(--ink);
-  }
+  .pane-line:hover::after { opacity: 1; }
+}
+@media (forced-colors: active) {
+  .pane-line::after, .picture-resize::after { background: ButtonText; }
 }
 /* Of several panes, the one the user is in keeps the colour of its bar. */
 .panes.split > .chat:not(.focused) > .chat-head {
@@ -244,7 +245,7 @@
   .workbench.panel-over > .panel, .workbench > .dock.over { box-shadow: var(--popup); }
   .panel-curtain { border-radius: var(--card); margin: 0 var(--seam) var(--seam) 0; }
   .workbench > .side { border-right: 0; }
-  .pane-line::after { opacity: .55; }
+  .pane-line::after { opacity: .66; }
   .workbench {
     background: var(--canvas);
     grid-template-columns: var(--list) minmax(0, 1fr) var(--dock) var(--panel);

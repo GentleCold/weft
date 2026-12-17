@@ -28,7 +28,7 @@ import {
   rewind, rewindOccupied, synchronized, syncSession, unwatch, type ViewItem, watch,
 } from "../state/sessions";
 import {
-  floating, setFloating, narrow,
+  pinnedPreview, setPinnedPreview, narrow,
   opened,
   restoreViewer,
   viewerLayer,
@@ -782,8 +782,8 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
 
       <div class="thread-stack" ref={stack}>
       <div class="thread-main">
-      <Show when={props.focused && floating()?.kind === "image" && floating()} keyed>
-        {(picture) => <Zoom zoomed={picture} floating onClose={() => setFloating(null)} />}
+      <Show when={props.focused && pinnedPreview()} keyed>
+        {(picture) => <Zoom zoomed={picture} pinned onClose={() => setPinnedPreview(null)} />}
       </Show>
       <div class="chat-body">
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick}>

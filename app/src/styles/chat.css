@@ -531,8 +531,7 @@
   width: 36px;
   height: 4px;
   border-radius: 4px;
-  background: repeating-linear-gradient(115deg, var(--indigo) 0 4px, #eceaf3 4px 5px, #39837c 5px 9px,
-    #f4efec 9px 10px, #d68856 10px 14px, #f4efec 14px 15px);
+  background: var(--selvedge);
   pointer-events: none;
 }
 .composer-box:focus-within { border-color: #9196b2; }

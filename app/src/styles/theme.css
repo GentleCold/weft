@@ -30,6 +30,9 @@
   --orange: #fad6ac;
   --stone: #efeeea;
   --line: 1px solid var(--edge);
+  --selvedge: repeating-linear-gradient(115deg, var(--indigo) 0 4px, #eceaf3 4px 5px, #39837c 5px 9px,
+    #f4efec 9px 10px, #d68856 10px 14px, #f4efec 14px 15px);
+  --thread-rule: linear-gradient(90deg, transparent, var(--edge) 16% 84%, transparent) center / 100% 1px no-repeat;
   --corner: 8px;
   --card: 15px;
   --surface: 0 1px 2px #30213609, 0 4px 14px #30213605;

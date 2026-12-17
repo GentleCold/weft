@@ -264,10 +264,11 @@ reset. When space is tight Weft keeps your place in hidden panes.
   across devices. Undo or share a file again to bring it back. The
   original messages, attachments and files stay intact.
 - **Pictures and diagrams.** Click a picture to open, step through or
-  pin it above the conversation. Drag the lower edge to resize. Pinch or use + and −
-  to zoom, and press 0 to fit. Unpin to return to the preview or close
-  the window. Pinning creates no files. Select text in a Mermaid diagram
-  or Ctrl/Cmd+click to enlarge.
+  pin it above the conversation. Pictures and Mermaid diagrams open on a
+  light backdrop. Pinch or use + and − to zoom, and press 0 to fit.
+  Click outside the image or press Escape to close. Pin either preview and
+  drag its lower edge to resize. Unpin to return to the preview. Pinning
+  creates no files. Select text in a Mermaid diagram or Ctrl/Cmd+click to enlarge.
   Touch controls can enlarge and pin it too. Return to the reply, copy
   the diagram source or save it as a `.mmd` file.
 - **Documents.** Preview Markdown, images, PDF, static HTML, DOCX,
