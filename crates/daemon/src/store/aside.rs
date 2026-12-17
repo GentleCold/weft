@@ -36,6 +36,7 @@ impl Store {
         mut remaining: usize,
     ) -> anyhow::Result<(Option<String>, Vec<String>)> {
         self.read(move |db| {
+            anyhow::ensure!(!super::pending_history(&db, &session)?, "incomplete thread");
             let mut query = db.prepare(
                 "SELECT ord,seq,id,body FROM items WHERE session=?1 AND parent IS NULL
                  AND ord IN (SELECT value FROM json_each(?2)) ORDER BY ord DESC",

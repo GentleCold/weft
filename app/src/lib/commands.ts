@@ -1,6 +1,6 @@
-// A separate, bounded upload window for text commands. Short commands
-// pass immediately, even during a file transfer or another session's paste.
-import { PROMPT_LIMIT, type ClientToDaemon, type Reply } from "../proto";
+// Short commands pass immediately during uploads, archive preparation
+// and another session's paste. A lane owns one partial command at a time.
+import { INDEX_REQUEST_LIMIT, PROMPT_LIMIT, type ClientToDaemon, type CommandLane, type Reply } from "../proto";
 import type { Link } from "./link";
 import type { Requests } from "./requests";
 import type { Uplink } from "./uplink";
@@ -17,27 +17,35 @@ export type TextCommand = Extract<ClientToDaemon, {
 }>;
 
 interface Connection {
-  commands: { bulk: Uplink; interactive: Uplink };
+  commands: Record<CommandLane, Uplink>;
   link: Link<ClientToDaemon>;
   requests: Requests<Reply>;
 }
 
 export async function transmit(
-  connection: Connection, command: TextCommand, valid: () => boolean, commit?: () => Promise<boolean>,
+  connection: Connection, command: TextCommand | Extract<ClientToDaemon, { type: "ask" }>,
+  valid: () => boolean, commit?: () => Promise<boolean>,
 ): Promise<boolean> {
   const { link, commands, requests } = connection;
   if (!valid()) return false;
   // Only a complete frame or the final part can start a turn. Earlier
   // fragments are local to this socket and safe to retry after a drop.
   const ready = async () => valid() && connection.commands === commands && (!commit || await commit() && valid());
-  const interactive = command.type === "respond" || command.type === "side";
-  const active = () => !interactive || requests.progress(command.request_id);
-  const single = async () => (!commit || await ready()) && active() && link.send(command);
+  const lane = command.type === "ask" ? "archive" :
+    command.type === "respond" || command.type === "side" ? "interactive" : "bulk";
+  const active = () => !("request_id" in command) || requests.progress(command.request_id);
+  const single = async () => {
+    if (commit && !await ready()) return false;
+    return connection.commands === commands && active() && link.send(command);
+  };
   const encoded = JSON.stringify(command);
   if (encoded.length <= 2048) return single();
   let bytes = utf8.encode(encoded);
   if (bytes.length <= 6144) return single();
-  if (bytes.length > PROMPT_LIMIT + 4096) return false;
+  if (bytes.length > (lane === "archive" ? INDEX_REQUEST_LIMIT : PROMPT_LIMIT + 4096)) {
+    if (lane === "archive") throw new RangeError("archive index too large");
+    return false;
+  }
   let compressed = false;
   if (typeof CompressionStream === "function") {
     const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate"));
@@ -47,12 +55,11 @@ export async function transmit(
       compressed = true;
     }
   }
-  const lane = interactive ? commands.interactive : commands.bulk;
-  await lane.send(bytes, async (offset, data, end) => {
+  await commands[lane].send(bytes, async (offset, data, end) => {
     const last = end === bytes.length;
     if (last && commit && !await ready()) throw new Error("prompt withdrawn");
     const reply = await requests.ask((request_id) => valid() && connection.commands === commands &&
-      active() && link.send({ type: "command_part", request_id, interactive, offset, data, last, compressed }));
+      active() && link.send({ type: "command_part", request_id, lane, offset, last, compressed }, data));
     if (reply.kind !== "transferred") throw new Error("command interrupted");
     if ("request_id" in command) requests.progress(command.request_id);
   });

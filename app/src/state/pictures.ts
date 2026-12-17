@@ -1,8 +1,9 @@
 import { createSignal } from "solid-js";
 
 import { filesFrom } from "./runs";
+import { earlierFiles } from "./related";
 import { profileKey } from "./pairing";
-import { setZoomed, type Picture } from "./ui";
+import { setZoomed, zoomed, type Picture } from "./ui";
 
 type Pin = Picture & { sessionId: string };
 const KEY = profileKey("weft.pictures");
@@ -47,9 +48,24 @@ export function togglePicture(sessionId: string, picture: Picture): void {
   keep(rest.length !== pins.length ? rest : [{ sessionId, path, label, name }, ...rest]);
 }
 
+let gallery: AbortController | undefined;
 export function showPicture(sessionId: string, picture: Picture, siblings?: Picture[]): void {
+  gallery?.abort();
   const slides = siblings ?? filesFrom(sessionId, true).files.filter((file) => file.image);
   const index = slides.findIndex((file) => file.path === picture.path);
   setZoomed({ kind: "image", sessionId, index: Math.max(index, 0),
     slides: index < 0 ? [picture] : slides });
+  if (siblings) return;
+  // Open immediately and extend the gallery around the picture the user
+  // is looking at when the older links arrive.
+  const { signal } = gallery = new AbortController();
+  void earlierFiles(sessionId, signal).then((items) => {
+    const active = zoomed();
+    if (signal.aborted || !items.length || active?.kind !== "image" || active.sessionId !== sessionId) return;
+    const current = active.slides[active.index];
+    if (!("path" in current)) return;
+    const all = filesFrom(sessionId, true, items).files.filter((file) => file.image);
+    const index = all.findIndex((file) => file.path === current.path);
+    if (index >= 0) setZoomed({ ...active, slides: all, index });
+  }).catch(() => {});
 }

@@ -22,6 +22,7 @@ export interface Outgoing {
   created: number;
   draft?: string[];
   during?: PromptIntent;
+  review?: boolean;
   notify?: Record<string, string>;
   remote?: CrossReference[];
   effort?: Effort;
@@ -98,7 +99,8 @@ export async function restoreOutbox() {
     try {
       const item: Outgoing = JSON.parse(await open(context(key), sealed));
       if (item.key !== key || item.revision !== revision) throw new Error("changed message");
-      stored.push({ ...item, failed: item.posted || !localStorage.getItem(pending(key)), shown: true });
+      const failed = item.review || item.posted || !localStorage.getItem(pending(key));
+      stored.push({ ...item, failed, shown: true });
     } catch { failed = true; }
   }
   display(stored.sort((a, b) => a.created - b.created));
@@ -128,15 +130,16 @@ function display(next: Outgoing[]): void {
  *  right now. */
 export async function hold(
   message: Pick<Outgoing, "sessionId" | "runId" | "archiveSeen" | "text" | "attachments" | "machineId" |
-    "during" | "draft" | "effort" | "notify" | "remote">,
+    "during" | "draft" | "effort" | "notify" | "remote" | "review">,
   waits: boolean, local?: Map<string, File>, uploaded?: number,
 ): Promise<Outgoing | undefined> {
   const key = "p-" + crypto.randomUUID();
   const created = Date.now() * 1000 + sequence++ % 1000;
-  const outgoing: Outgoing = { ...message, key, revision: 1, created, posted: false, shown: waits };
+  const outgoing: Outgoing = { ...message, key, revision: 1, created, posted: false,
+    failed: message.review, shown: waits || !!message.review };
   if (local?.size) Object.assign(outgoing, { local: [...local.keys()], uploaded });
   if (!await save(outgoing, local).catch(() => false)) return;
-  try { localStorage.setItem(pending(key), "1"); }
+  try { if (!message.review) localStorage.setItem(pending(key), "1"); }
   catch { /* An interrupted send will require confirmation on this device. */ }
   display([...list, outgoing]);
   if (!waits) window.setTimeout(() => show(key), SHOW_AFTER);
@@ -180,13 +183,16 @@ export function refused(keys: Keys): void {
 
 // Restores preserve each upload’s random identifier, independent of its extension.
 // Never send an old machine's absolute path, or match by display name.
-export function restoreUploads(
+export async function restoreUploads(
   machineId: string,
   opened: { session_id: string; items: Item[]; len: number; draft_files: Attachment[]; queue: Iterable<Queued> },
-  cache?: { turns: readonly number[]; items: readonly Item[] },
-): void {
+  cache?: { start: number; turns: readonly number[]; items: readonly Item[] },
+  lookup?: (ids: string[]) => Promise<Attachment[] | undefined>,
+  current?: () => boolean,
+): Promise<void> {
   const moving = (entry: Outgoing) => entry.sessionId === opened.session_id && entry.machineId !== machineId;
-  if (!list.some(moving)) return;
+  const candidates = new Set(list.filter(moving));
+  if (!candidates.size) return;
   const found = new Map<string, Attachment>();
   const add = (file: Attachment) => {
     const id = uploadId(file.path);
@@ -200,15 +206,32 @@ export function restoreUploads(
     const replaced = new Set(opened.items.map((item) => item.ord));
     for (const ord of cache.turns) {
       if (ord >= opened.len || replaced.has(ord)) continue;
-      const body = cache.items[ord]?.body;
+      const body = cache.items[ord - cache.start]?.body;
       if (body?.kind === "user") body.attachments.forEach(add);
     }
   }
   for (const item of opened.items) if (item.body.kind === "user") item.body.attachments.forEach(add);
+  const local = (entry: Outgoing, file: Attachment) => file.marker && entry.local?.includes(file.marker);
+  if (lookup) {
+    const missing = new Set<string>();
+    for (const entry of candidates) {
+      for (const file of entry.attachments) {
+        const id = uploadId(file.path);
+        if (id && !found.has(id) && !local(entry, file)) missing.add(id);
+      }
+    }
+    if (missing.size) {
+      const earlier = await lookup([...missing]);
+      if (!earlier || current && !current()) return;
+      earlier.forEach(add);
+    }
+  }
   display(list.map((entry) => {
-    if (!moving(entry)) return entry;
+    if (!candidates.has(entry)) return entry;
     let missing = false;
     const attachments = entry.attachments.map((file) => {
+      // A confirmed resend uploads durable local bytes under a new path.
+      if (local(entry, file)) return file;
       const id = uploadId(file.path);
       const saved = id && found.get(id);
       if (saved && saved.size === file.size && saved.name === file.name) return { ...file, path: saved.path };
@@ -224,9 +247,9 @@ export function planPost(
   key: string, machineId: string, confirmed: boolean, draftBase?: string, current?: PromptIntent, cli: Cli = "codex",
 ): Outgoing | undefined {
   const old = list.find((entry) => entry.key === key);
-  if (!old || old.missingUpload || old.machineId !== machineId || (old.moved || old.failed) && !confirmed) return;
+  if (!old || old.missingUpload || old.machineId !== machineId || (old.moved || old.failed || old.review) && !confirmed) return;
   if (old.posted && !old.failed) return;
-  return { ...old, revision: old.revision + 1, posted: true, failed: false, moved: false, withdrawalFailed: false,
+  return { ...old, revision: old.revision + 1, posted: true, failed: false, review: false, moved: false, withdrawalFailed: false,
     // Consume an unchanged shared draft even when a stale interrupt is retried as a prompt.
     draft: confirmed && (old.moved || draftBase === undefined || !old.draft?.includes(draftBase)) ? undefined : old.draft,
     // Only a manual resend can follow a rewind. A goal control remains

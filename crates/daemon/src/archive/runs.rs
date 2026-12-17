@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
-use weft_proto::{Cli, Item, ItemBody};
+use weft_proto::Cli;
 
 use super::{
     ensure_dir, environment_root, home_id,
@@ -72,38 +72,23 @@ impl Groups {
         current: Group,
         meta: &mut Meta,
         points: &mut Points,
-        items: &[Item],
+        rows: &super::transcript::Source,
         context: (&HashSet<String>, &mut Stats),
     ) -> Result<Option<Missing>> {
         let (owned, stats) = context;
-        let size = points.len();
         let mut missing = false;
         let mut private = false;
-        let mut select = |group: Result<Group>,
-                          run: &mut Meta,
-                          marks: &mut Points,
-                          slice: &[Item]| {
-            // A model-only switch can continue an existing private history.
-            // Only a prompt known to have started fresh clears that boundary.
-            for item in slice {
-                match &item.body {
-                    ItemBody::User { .. } if marks.get(&item.ord) == Some(&None) => private = false,
-                    ItemBody::Question { questions, .. } if questions.iter().any(|q| q.secret) => {
-                        private = true
-                    }
-                    _ => {}
-                }
-                if private {
-                    marks.remove(&item.ord);
-                }
-            }
+        let mut skipped = false;
+        let mut select = |group: Result<Group>, run: &mut Meta, start, end| -> Result<bool> {
+            let mut marks = rows.checkpoints(start, end, &mut private, &mut skipped)?;
+            let size = marks.len();
             let has_native = run.cli_session.is_some() || run.origin.is_some();
             if has_native || marks.values().any(Option::is_some) {
                 if let Ok(key) = group {
                     self.groups
                         .entry(key)
                         .or_insert_with_key(|(cli, root, _)| NativeGroup::scan(*cli, root.clone()))
-                        .include(run, marks, private, owned, stats);
+                        .include(run, &mut marks, private, owned, stats);
                 } else {
                     marks.retain(|_, point| point.is_none());
                     run.cli_session = None;
@@ -113,14 +98,14 @@ impl Groups {
                     stats.skipped += 1;
                 }
             }
-            has_native && run.cli_session.is_none() && run.origin.is_none()
+            skipped |= marks.len() != size;
+            points.extend(marks);
+            Ok(has_native && run.cli_session.is_none() && run.origin.is_none())
         };
         let mut start = 0;
-        let mut remaining = std::mem::take(points);
         for part in &mut meta.timeline.parts {
             let end = part.location.end;
-            bounds(start, end, items.len())?;
-            let next = remaining.split_off(&end);
+            bounds(start, end, rows.length)?;
             let mut run = Meta {
                 cli_session: part.native.take(),
                 origin: part.origin.take(),
@@ -130,25 +115,17 @@ impl Groups {
             };
             let group = source(config, part);
             part.history = group.as_ref().ok().and_then(|(_, _, home)| home.clone());
-            missing |= select(
-                group,
-                &mut run,
-                &mut remaining,
-                &items[start as usize..end as usize],
-            );
+            missing |= select(group, &mut run, start, end)?;
             part.native = run.cli_session;
             part.origin = run.origin;
             part.mark = run.mark;
             part.checkpoint = run.checkpoint;
-            points.extend(remaining);
-            remaining = next;
             start = end;
         }
-        let lost = select(Ok(current), meta, &mut remaining, &items[start as usize..]);
-        points.append(&mut remaining);
+        let lost = select(Ok(current), meta, start, rows.length as u64)?;
         Ok(if lost {
             Some(Missing::Continuation)
-        } else if missing || size != points.len() {
+        } else if missing || skipped {
             Some(Missing::Rewind)
         } else {
             None

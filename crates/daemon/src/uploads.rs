@@ -6,11 +6,10 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{ensure, Context};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use tempfile::NamedTempFile;
 use weft_proto::{Attachment, Reply, UploadPart, UPLOAD_LIMIT};
 
@@ -44,25 +43,17 @@ fn managed(name: &str) -> bool {
 pub(crate) fn stored_name<'a>(dir: &Path, path: &'a Path) -> Option<&'a str> {
     let name = path.file_name()?.to_str()?;
     let parent = path.parent()?;
-    if !path.is_absolute() || !managed(name) || !directory(dir) {
+    if !path.is_absolute() || !managed(name) || !path.to_str()?.ends_with(name) || !directory(dir) {
         return None;
     }
     (parent == dir || parent.canonicalize().ok()? == dir.canonicalize().ok()?).then_some(name)
 }
 
+#[derive(Default)]
 pub(crate) struct References(HashSet<String>);
 
 impl References {
-    pub fn new(paths: HashSet<String>) -> Self {
-        Self(
-            paths
-                .into_iter()
-                .filter_map(|path| Self::id(Path::new(&path)))
-                .collect(),
-        )
-    }
-
-    fn id(path: &Path) -> Option<String> {
+    pub(crate) fn id(path: &Path) -> Option<String> {
         Some(path.file_name()?.to_str()?.get(..32)?.to_ascii_lowercase())
     }
 
@@ -76,11 +67,17 @@ const UNSENT_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Clone)]
 pub struct Uploads {
     dir: Arc<PathBuf>,
+    // Set under the SQLite writer lock, cleared after unlinking. The
+    // foreground writer never waits on another thread's file operations.
+    retiring: Arc<Mutex<References>>,
 }
 
 impl Uploads {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir: Arc::new(dir) }
+        Self {
+            dir: Arc::new(dir),
+            retiring: Arc::default(),
+        }
     }
 
     pub fn receiver(&self) -> Receiver {
@@ -97,6 +94,7 @@ impl Uploads {
         for attachment in attachments {
             let path = Path::new(&attachment.path);
             let kept = attachment.size <= weft_proto::UPLOAD_LIMIT
+                && !self.retiring.lock().unwrap().contains(path)
                 && stored_name(&self.dir, path).is_some_and(|name| {
                     workspace::open_regular(&self.dir, Path::new(name)).is_ok_and(|file| {
                         workspace::single_link(&file).unwrap_or(false)
@@ -115,25 +113,40 @@ impl Uploads {
         Ok(())
     }
 
-    /// Removes kept files. Blocking; the store calls it from its thread.
-    pub fn remove<'a>(&self, paths: impl IntoIterator<Item = &'a String>) {
-        for path in paths {
-            let path = Path::new(path);
-            if let Some(name) = stored_name(&self.dir, path) {
-                let _ = std::fs::remove_file(self.dir.join(name));
+    /// One collector per store. Reserve only this page while releasing
+    /// the database lock. Never unlink on a failed commit.
+    pub(crate) fn retire(
+        &self,
+        paths: Vec<String>,
+        commit: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let ids = paths
+            .iter()
+            .filter_map(|p| References::id(Path::new(p)))
+            .collect();
+        *self.retiring.lock().unwrap() = References(ids);
+        let result = commit();
+        if result.is_ok() {
+            for path in paths {
+                if let Some(name) = stored_name(&self.dir, Path::new(&path)) {
+                    unlink(&self.dir.join(name));
+                }
             }
         }
+        *self.retiring.lock().unwrap() = References::default();
+        result
     }
 
-    /// Removes the files that waited too long for a message: every kept
-    /// file that is not among `named` and is older than a day. Blocking.
-    pub fn sweep(&self, named: References) {
+    /// Check only stale managed files. An empty directory needs no
+    /// ownership traversal, no matter how large the message history.
+    pub(crate) fn sweep(
+        &self,
+        mut held: impl FnMut(&str) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<()> {
         if !directory(&self.dir) {
-            return;
+            return Ok(());
         }
-        let Ok(entries) = std::fs::read_dir(&*self.dir) else {
-            return;
-        };
+        let entries = std::fs::read_dir(&*self.dir)?;
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -142,7 +155,7 @@ impl Uploads {
             let partial = name.strip_prefix(PART).is_some_and(|suffix| {
                 suffix.len() == 12 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
             });
-            if !partial && (!managed(name) || named.contains(&path)) {
+            if !partial && !managed(name) {
                 continue;
             }
             let Ok(meta) = path.symlink_metadata() else {
@@ -150,9 +163,22 @@ impl Uploads {
             };
             let waited = meta.modified().ok().and_then(|at| at.elapsed().ok());
             let stale = waited.is_some_and(|waited| waited > UNSENT_KEPT);
-            if stale && meta.is_file() && !workspace::linked(&meta) {
-                let _ = std::fs::remove_file(path);
+            if stale
+                && meta.is_file()
+                && !workspace::linked(&meta)
+                && (partial || !held(&name[..32].to_ascii_lowercase())?)
+            {
+                unlink(&path);
             }
+        }
+        Ok(())
+    }
+}
+
+fn unlink(path: &Path) {
+    if let Err(error) = std::fs::remove_file(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%error, "upload removal deferred until a future sweep");
         }
     }
 }
@@ -181,10 +207,10 @@ impl Receiver {
             name,
             size,
             offset,
-            data,
+            data: bytes,
         } = part;
         ensure!(
-            size as u64 <= UPLOAD_LIMIT && data.len() <= 96 << 10,
+            size as u64 <= UPLOAD_LIMIT && bytes.len() <= weft_proto::UPLOAD_PART,
             "file or part too large"
         );
         ensure!(
@@ -196,7 +222,6 @@ impl Receiver {
             !name.is_empty() && name.len() <= 1024,
             "invalid upload name"
         );
-        let bytes = STANDARD.decode(data)?;
         ensure!(
             offset <= size
                 && bytes.len() <= (size - offset) as usize

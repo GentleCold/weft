@@ -28,7 +28,9 @@ function machine(id: string, space: SpaceIndex) {
   const index = toBase64(sha256(utf8.encode(JSON.stringify(space))));
   const target = targetOfMachine(id);
   if (!target || !hub.machines.find((m) => m.id === id)?.online) throw new Error(t.link.machineOffline);
-  return <K extends Reply["kind"]>(action: Transfer, expected: K) => ask(target, { kind: "archive", action, index }, expected);
+  const query = (action: Transfer) => ({ kind: "archive", action, index } as const);
+  const send = <K extends Reply["kind"]>(action: Transfer, expected: K) => ask(target, query(action), expected);
+  return { send, target, query };
 }
 
 export const revokedMachines = () => hub.machines.filter((m) => !m.endpoint);
@@ -50,7 +52,7 @@ export async function backup(report: Report) {
   try {
     for (const { name, space } of spaces) {
       report(name, 0);
-      const send = machine(space.machine_id, space);
+      const { send } = machine(space.machine_id, space);
       const { id, bytes, digest, skipped, omitted, proof } = await send({
         step: "prepare_archive", space: JSON.stringify(space),
       }, "project_snapshot");
@@ -113,7 +115,7 @@ export async function inspect(file: Source, recovery = "") {
       if (!vacant || rows(space).some(({ id }) => existing.has(id))) {
         throw new Error(t.backup.conflict);
       }
-      const send = machine(machine_id, space);
+      const { send, target, query } = machine(machine_id, space);
       const hash = sha256.create();
       report(name, 0);
       const raw = JSON.stringify(space);
@@ -128,12 +130,7 @@ export async function inspect(file: Source, recovery = "") {
         for (let offset = 0; offset < bytes; offset += chunkSize) {
           const block = await archive.chunk(start, offset, bytes);
           hash.update(block);
-          if (job) {
-            const target = targetOfMachine(machine_id);
-            if (!target) throw new Error(t.link.machineOffline);
-            await writeBlock(target, block, offset, (at, data) =>
-              send({ step: "write", id: job.id, offset: at, data }, "transferred"));
-          }
+          if (job) await writeBlock(target, block, offset, job.id, query);
           report(name, (offset + block.length) / bytes);
         }
         if (toBase64(hash.digest()) !== digest) throw new Error(t.backup.damaged);

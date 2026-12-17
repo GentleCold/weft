@@ -1,4 +1,4 @@
-//! Bounded binary IPC for archives and documents. Android posts JSON only.
+//! Bounded binary IPC. Android posts JSON only.
 use std::borrow::Cow;
 use tauri::ipc::{InvokeBody, Request};
 
@@ -18,6 +18,11 @@ pub fn read<'a>(request: &'a Request<'_>) -> Result<Chunk<'a>, String> {
     let offset = header("x-weft-offset")
         .and_then(|v| v.parse().ok())
         .ok_or("missing offset")?;
+    let data = bytes(request, LIMIT)?;
+    Ok(Chunk { id, offset, data })
+}
+
+pub fn bytes<'a>(request: &'a Request<'_>, limit: usize) -> Result<Cow<'a, [u8]>, String> {
     let data = match request.body() {
         InvokeBody::Raw(bytes) => Cow::Borrowed(bytes.as_slice()),
         InvokeBody::Json(value) if value.is_object() => {
@@ -26,7 +31,7 @@ pub fn read<'a>(request: &'a Request<'_>) -> Result<Chunk<'a>, String> {
                 .get("base64")
                 .and_then(|v| v.as_str())
                 .ok_or("expected bytes")?;
-            if text.len() > LIMIT.div_ceil(3) * 4 {
+            if text.len() > limit.div_ceil(3) * 4 {
                 return Err("unexpected chunk".into());
             }
             Cow::Owned(STANDARD.decode(text).map_err(|_| "invalid chunk")?)
@@ -36,7 +41,7 @@ pub fn read<'a>(request: &'a Request<'_>) -> Result<Chunk<'a>, String> {
         InvokeBody::Json(value) => {
             let bytes = value
                 .as_array()
-                .filter(|a| a.len() <= LIMIT)
+                .filter(|a| a.len() <= limit)
                 .ok_or("expected bytes")?;
             Cow::Owned(
                 bytes
@@ -50,8 +55,8 @@ pub fn read<'a>(request: &'a Request<'_>) -> Result<Chunk<'a>, String> {
             )
         }
     };
-    if data.is_empty() || data.len() > LIMIT {
+    if data.is_empty() || data.len() > limit {
         return Err("unexpected chunk".into());
     }
-    Ok(Chunk { id, offset, data })
+    Ok(data)
 }

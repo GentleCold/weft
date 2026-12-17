@@ -5128,26 +5128,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tauri-plugin-websocket"
-version = "2.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e7288861eadd88deb4e91ca3253007be9e0e6fcd70b95c49e6fc0a0fb832b0d"
-dependencies = [
- "futures-util",
- "http",
- "log",
- "rand 0.10.5",
- "rustls",
- "serde",
- "serde_json",
- "tauri",
- "tauri-plugin",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.30.0",
-]
-
-[[package]]
 name = "tauri-runtime"
 version = "2.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6313,10 +6293,12 @@ version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "core-foundation",
+ "futures-util",
  "minisign-verify",
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
+ "rustls",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -6324,9 +6306,9 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-updater",
- "tauri-plugin-websocket",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "windows-sys 0.61.2",
 ]
 

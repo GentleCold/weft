@@ -312,6 +312,7 @@ impl Grant {
                     }
                     Heard::Ping => writer.pong().await?,
                     Heard::Pong => {}
+                    Heard::Block(_) => anyhow::bail!("unexpected thread block"),
                 }
             }
         })
@@ -384,7 +385,14 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
                 node.store()
                     .read(move |db| {
                         let _slot = slot;
-                        Ok(json!(super::scan(&db, &thread, read, Some(deadline))?))
+                        let rows = super::scan(&db, &thread, read, || {
+                            ensure!(
+                                std::time::Instant::now() < deadline,
+                                "read deadline reached"
+                            );
+                            Ok(())
+                        })?;
+                        Ok(json!(rows))
                     })
                     .await?
             }

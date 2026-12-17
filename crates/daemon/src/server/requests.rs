@@ -113,7 +113,7 @@ impl Requests {
             grants,
             token,
         };
-        let (writes, inbox) = mpsc::channel(8);
+        let (writes, inbox) = mpsc::channel(weft_proto::UPLOAD_WINDOW);
         let worker = tokio::spawn(client.clone().writes(inbox));
         Self {
             client,
@@ -124,7 +124,7 @@ impl Requests {
         }
     }
 
-    pub async fn handle(&mut self, message: In, bytes: usize) {
+    pub async fn handle(&mut self, message: In) {
         let (id, bulk, read) = match &message {
             In::CancelRequest { request_id } => {
                 self.reads.remove(request_id);
@@ -144,7 +144,7 @@ impl Requests {
                     },
             } => {
                 let id = request_id.clone();
-                if bytes > 128 << 10 || self.writes.try_send(message).is_err() {
+                if self.writes.try_send(message).is_err() {
                     self.client
                         .out
                         .reply(
@@ -163,6 +163,10 @@ impl Requests {
                 let bulk = matches!(
                     query,
                     Query::SideHistory { .. }
+                        | Query::History { .. }
+                        | Query::TextPage { .. }
+                        | Query::Related { .. }
+                        | Query::ResolveUploads { .. }
                         | Query::ReadFile { .. }
                         | Query::Note { .. }
                         | Query::NoteDelta { .. }
@@ -234,7 +238,39 @@ impl Requests {
         }
         let client = self.client.clone();
         let task = tokio::spawn(async move {
-            let Some(_job) = client.out.query(bulk).await else {
+            // On upgrade, two passive panels can spend seconds waiting
+            // for old rows. Don't let them take both file/history slots.
+            // Check authorization again after the wait, as for every read.
+            if let In::Request {
+                request_id,
+                session_id,
+                query: Query::Related { section, before },
+                ..
+            } = &message
+            {
+                if !client.allowed() {
+                    return;
+                }
+                if client.node.config().readable_session(session_id).is_err()
+                    || client
+                        .node
+                        .store()
+                        .wait_for_panels(session_id, *section, *before)
+                        .await
+                        .is_err()
+                {
+                    return client
+                        .out
+                        .reply(
+                            request_id.clone(),
+                            Reply::Failed {
+                                text: "Could not read earlier messages.".into(),
+                            },
+                        )
+                        .await;
+                }
+            }
+            let Some(job) = client.out.query(bulk).await else {
                 return;
             };
             if !client.allowed() {
@@ -254,22 +290,26 @@ impl Requests {
                 } => Some(peer.clone()),
                 _ => None,
             };
-            let (request_id, reply) = match message {
-                In::Request {
-                    request_id,
-                    session_id,
-                    archive_seen,
-                    query,
-                } => {
-                    let seen = (!read).then_some(archive_seen);
-                    (
+            let query = async {
+                match message {
+                    In::Request {
                         request_id,
-                        client.node.query(&session_id, query, seen).await,
-                    )
+                        session_id,
+                        archive_seen,
+                        query,
+                    } => {
+                        let seen = (!read).then_some(archive_seen);
+                        (
+                            request_id,
+                            client.node.query(&session_id, query, seen).await,
+                        )
+                    }
+                    In::Ask { request_id, query } => (request_id, client.ask(query).await),
+                    _ => unreachable!(),
                 }
-                In::Ask { request_id, query } => (request_id, client.ask(query).await),
-                _ => unreachable!(),
             };
+            let job = Arc::new(job);
+            let (request_id, reply) = crate::store::QUERY_PERMIT.scope(job.clone(), query).await;
             let Some(peer) = peer else {
                 return client.out.reply(request_id, reply).await;
             };
@@ -295,5 +335,65 @@ impl Requests {
         } else {
             self.mutations.insert(id, task);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Store, QUERY_PERMIT};
+    use crate::uploads::Uploads;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn cancelled_readers_keep_both_slots_until_the_blocking_jobs_exit() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let uploads = Uploads::new(dir.path().join("uploads"));
+        let store = Store::open(&dir.path().join("reads.db"), uploads, "test").unwrap();
+        let (out, _inbox) = mpsc::channel(1);
+        let window = Window::new(out);
+        let mut releases = Vec::new();
+        for file in [false, true] {
+            let permit = Arc::new(window.query(true).await.unwrap());
+            let (started, ready) = oneshot::channel();
+            let (release, wait) = oneshot::channel();
+            releases.push(release);
+            let store = store.clone();
+            let task = tokio::spawn(QUERY_PERMIT.scope(permit, async move {
+                if file {
+                    // The same blocking path owns the slot during filesystem
+                    // reads. Cancellation skips further hashing or encoding.
+                    return crate::store::blocking_read(move |request| {
+                        started.send(()).unwrap();
+                        let _ = wait.blocking_recv();
+                        assert!(request.check().is_err());
+                        Ok(())
+                    })
+                    .await;
+                }
+                store
+                    .read(move |db| {
+                        db.query_row("SELECT count(*) FROM items", [], |_| Ok(()))?;
+                        started.send(()).unwrap();
+                        let _ = wait.blocking_recv();
+                        Ok(())
+                    })
+                    .await
+            }));
+            ready.await.unwrap();
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        }
+        let mut first = Box::pin(window.query(true));
+        let mut second = Box::pin(window.query(true));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        // Small queries remain independent of the occupied bulk slots.
+        let _small = window.query(false).await.unwrap();
+        releases.pop().unwrap().send(()).unwrap();
+        let _first = first.await.unwrap();
+        assert!(futures_util::poll!(&mut second).is_pending());
+        releases.pop().unwrap().send(()).unwrap();
+        let _second = second.await.unwrap();
     }
 }

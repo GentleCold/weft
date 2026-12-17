@@ -170,15 +170,20 @@ export function projectTransfer(
   let receiver: string | undefined;
   let journal: Journal | undefined;
   let offset = 0;
-  let closed = false;
+  const controller = new AbortController();
+  const { signal } = controller;
   let finishing = false;
-  async function send<K extends Reply["kind"]>(target: Target, action: Transfer, kind: K) {
-    const current = targetOfMachine(target.machineId);
-    if (!current) throw new Error(t.link.machineOffline);
+  function query(target: Target, action: Transfer) {
     const sessions = action.step === "prepare" || action.step === "finish" ||
       (action.step === "receive" && copying) ? index.links : [];
     const peer = target === from ? to.machineId : from.machineId;
-    return ask(current, { kind: "project_transfer", peer, action, sessions, index: hash }, kind);
+    return { kind: "project_transfer", peer, action, sessions, index: hash } as const;
+  }
+  async function send<K extends Reply["kind"]>(target: Target, action: Transfer, kind: K) {
+    const current = targetOfMachine(target.machineId);
+    if (!current) throw new Error(t.link.machineOffline);
+    const cancellable = action.step !== "cancel" && action.step !== "finish";
+    return ask(current, query(target, action), kind, cancellable ? signal : undefined);
   }
   const cancel = (target: Target, id: string) => {
     void send(target, { step: "cancel", id }, "transferred").catch(() => {});
@@ -191,23 +196,23 @@ export function projectTransfer(
   const receive = async ({ bytes, digest }: Snapshot) => {
     const space = copying ? JSON.stringify(index.space) : null;
     const incoming = await send(to, { step: "receive", space, path: project.cwd, bytes, digest }, "receiving");
-    if (closed) return cancel(to, incoming.id);
+    if (signal.aborted) return cancel(to, incoming.id);
     receiver = incoming.id;
   };
   return {
     targetId: index.space.sessions[0]?.id,
     changed,
     close() {
-      closed = true;
+      controller.abort();
       if (!finishing) release();
     },
     async prepare(path: string) {
       await importProject(index.space, from.machineId);
-      if (closed) return;
+      if (signal.aborted) return;
       snapshot = await send(from, {
         step: "prepare", roots: [path], expected, presets: transferPresets(from.machineId),
       }, "project_snapshot");
-      if (closed) { release(); return; }
+      if (signal.aborted) { release(); return; }
       if (copying) {
         try {
           const problem = changed();
@@ -218,7 +223,7 @@ export function projectTransfer(
           release();
           throw error;
         }
-        if (closed) return;
+        if (signal.aborted) return;
       }
       return { ...snapshot, sessions: sessions.length, skipped: snapshot.omitted, missing: snapshot.skipped };
     },
@@ -229,36 +234,33 @@ export function projectTransfer(
       if (problem) throw new Error(problem);
       const { bytes, digest, id } = snapshot;
       if (!receiver && !copying) await receive(snapshot);
-      if (closed) return;
+      if (signal.aborted) return;
       if (!receiver) throw new Error(t.project.expired);
       const read = (at: number) => at < bytes
         ? send(from, { step: "read", id, offset: at }, "project_chunk") : null;
       let chunk = await read(offset);
-      while (chunk && !closed) {
+      while (chunk && !signal.aborted) {
         const block = fromBase64(chunk.data);
         const next = offset + block.length;
         if (next <= offset || next > bytes) throw new Error(t.project.changed);
         const target = targetOfMachine(to.machineId);
-        const destination = receiver;
         if (!target) throw new Error(t.link.machineOffline);
         const [, following] = await Promise.all([
-          writeBlock(target, block, offset, (at, data) => {
-            if (closed) throw new Error(t.project.expired);
-            return send(to, { step: "write", id: destination, offset: at, data }, "transferred");
-          }),
+          writeBlock(target, block, offset, receiver, (action) => query(to, action), signal),
           read(next),
         ]);
+        if (signal.aborted) return;
         offset = next;
         progress(next);
         chunk = following;
       }
-      if (closed) return;
+      if (signal.aborted) return;
       const entry = { ...index, source: from.machineId, digest, receiver };
       await rememberTransfer(entry);
       const invalid = changed();
-      if (closed || invalid) {
+      if (signal.aborted || invalid) {
         forgetTransfer(entry);
-        if (closed) return;
+        if (signal.aborted) return;
         throw new Error(invalid);
       }
       journal = entry;
@@ -280,7 +282,7 @@ export function projectTransfer(
         throw error;
       } finally {
         finishing = false;
-        if (closed || journal) release();
+        if (signal.aborted || journal) release();
       }
       return true;
     },

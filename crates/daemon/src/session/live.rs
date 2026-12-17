@@ -10,6 +10,9 @@ use weft_proto::DaemonToClient as Message;
 
 const MAX_BYTES: usize = 2 << 20;
 const MAX_EVENTS: usize = 1024;
+// Merge *available* updates without waiting to fill a frame. A burst
+// over 8 KiB automatically uses the compressed, credit-paced lane.
+const BATCH_BYTES: usize = 192 << 10;
 
 #[derive(Default)]
 struct Tail {
@@ -94,35 +97,38 @@ impl Cursor {
         let (first, size) = &tail.events[at];
         self.next += 1;
         let mut message = first.clone();
-        // Use only the backlog. One turn can finish hundreds of small
-        // steps between two credits on a slow connection. Stay inside the
-        // live frame budget and never move past an intervening event.
+        // Never cross a cut, a replacement or a different text stream.
+        // Check first so an unmergeable neighbour cannot force a copy.
         let mut bytes = *size;
         for (other, size) in tail.events.range(at + 1..) {
             bytes += size;
-            if bytes > 7680 {
+            if bytes > BATCH_BYTES {
                 break;
             }
-            match (Arc::make_mut(&mut message), &**other) {
+            match (&*message, &**other) {
                 (Message::Upsert { items, .. }, Message::Upsert { items: more, .. })
                     if items
                         .last()
                         .zip(more.first())
                         .is_some_and(|(a, b)| a.ord < b.ord && a.seq < b.seq) =>
                 {
+                    let Message::Upsert { items, .. } = Arc::make_mut(&mut message) else {
+                        unreachable!()
+                    };
                     items.extend_from_slice(more);
                 }
                 (
-                    Message::Append {
-                        seq, text, item_id, ..
-                    },
+                    Message::Append { seq, item_id, .. },
                     Message::Append {
                         seq: version,
                         text: delta,
                         item_id: id,
                         ..
                     },
-                ) if id == item_id => {
+                ) if id == item_id && version > seq => {
+                    let Message::Append { text, seq, .. } = Arc::make_mut(&mut message) else {
+                        unreachable!()
+                    };
                     text.push_str(delta);
                     *seq = *version;
                 }
@@ -131,5 +137,89 @@ impl Cursor {
             self.next += 1;
         }
         Ok(Some(message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weft_proto::{Item, ItemBody};
+
+    fn row(ord: u64, seq: u64) -> Message {
+        Message::Upsert {
+            session_id: "s".into(),
+            items: vec![Item {
+                source_bytes: None,
+                id: ord.to_string(),
+                ord,
+                seq,
+                at: 0,
+                parent: None,
+                body: ItemBody::Agent {
+                    text: "abc".repeat(80),
+                    done: true,
+                },
+            }],
+        }
+    }
+
+    #[test]
+    fn a_slow_reader_batches_ordered_bursts_without_mutating_the_shared_tail() {
+        let live = Live::new();
+        let mut fast = live.subscribe();
+        let mut slow = live.subscribe();
+        for i in 0..100 {
+            live.send(row(i, i + 1));
+            assert!(
+                matches!(&*fast.try_recv().unwrap().unwrap(), Message::Upsert { items, .. } if items.len() == 1)
+            );
+        }
+        live.send(row(99, 101));
+        live.send(Message::Cut {
+            session_id: "s".into(),
+            len: 30,
+        });
+        live.send(row(30, 102));
+        assert!(
+            matches!(&*slow.try_recv().unwrap().unwrap(), Message::Upsert { items, .. }
+            if items.len() == 100 && items.last().unwrap().seq == 100)
+        );
+        for reader in [&mut fast, &mut slow] {
+            assert!(
+                matches!(&*reader.try_recv().unwrap().unwrap(), Message::Upsert { items, .. }
+                if items.len() == 1 && items[0].seq == 101)
+            );
+            assert!(matches!(
+                &*reader.try_recv().unwrap().unwrap(),
+                Message::Cut { len: 30, .. }
+            ));
+            assert!(
+                matches!(&*reader.try_recv().unwrap().unwrap(), Message::Upsert { items, .. }
+                if items[0].ord == 30)
+            );
+            assert!(reader.try_recv().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn append_batches_keep_the_final_version_and_target() {
+        let live = Live::new();
+        let mut cursor = live.subscribe();
+        for (seq, id, text) in [(1, "a", "a"), (2, "a", "b"), (3, "b", "c")] {
+            live.send(Message::Append {
+                session_id: "s".into(),
+                item_id: id.into(),
+                seq,
+                text: text.into(),
+            });
+        }
+        assert!(
+            matches!(&*cursor.try_recv().unwrap().unwrap(), Message::Append { item_id, seq: 2, text, .. }
+            if item_id == "a" && text == "ab")
+        );
+        assert!(
+            matches!(&*cursor.try_recv().unwrap().unwrap(), Message::Append { item_id, seq: 3, text, .. }
+            if item_id == "b" && text == "c")
+        );
     }
 }

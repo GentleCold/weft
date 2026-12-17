@@ -143,6 +143,26 @@ pub struct SideNote {
     pub problem: String,
 }
 
+/// Older pages never become part of a live subscription. Before is
+/// exclusive, From is inclusive and Around takes a stable message ID.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryCursor {
+    Before(#[ts(type = "number")] u64),
+    From(#[ts(type = "number")] u64),
+    Around(String),
+}
+
+/// Sparse lookups for thread features which span the retained window.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HistorySection {
+    Files,
+    Edits,
+    Comments,
+    Prompts,
+}
+
 /// Something a client asks of the machine a session runs on without taking
 /// part in the session. Relative paths are taken from the session's working
 /// directory.
@@ -150,6 +170,27 @@ pub struct SideNote {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
     Wakes,
+    History {
+        cursor: HistoryCursor,
+    },
+    /// One page of the original text behind an oversized excerpt.
+    TextPage {
+        id: String,
+        #[ts(type = "number")]
+        ord: u64,
+        #[ts(type = "number")]
+        seq: u64,
+        page: u32,
+    },
+    Related {
+        section: HistorySection,
+        #[ts(type = "number")]
+        before: u64,
+    },
+    /// Find uploads referenced by this thread after a machine restore.
+    ResolveUploads {
+        ids: Vec<String>,
+    },
     SideHistory {
         series: String,
         before: u32,
@@ -172,6 +213,9 @@ pub enum Query {
         read: crate::ReadThread,
     },
     RunHistory,
+    /// Last completed main reply before any active turn, even outside
+    /// the client's retained suffix. The fork rechecks both coordinates.
+    ForkPoint,
     Authorization {
         id: String,
     },
@@ -314,7 +358,10 @@ pub enum Transfer {
         id: String,
         #[ts(type = "number")]
         offset: u64,
-        data: String,
+        /// Raw payload following the JSON header.
+        #[serde(skip)]
+        #[ts(skip)]
+        data: Vec<u8>,
     },
     Finish {
         id: String,
@@ -684,6 +731,24 @@ pub enum Reply {
     Wakes {
         entries: Vec<crate::Wake>,
     },
+    History {
+        items: Vec<Item>,
+        #[ts(type = "number")]
+        len: u64,
+        #[ts(type = "number")]
+        through: u64,
+    },
+    Related {
+        items: Vec<Item>,
+        /// More matches are already known in the indexed range.
+        more: bool,
+        /// Older rows are still being indexed. An empty page in this
+        /// state is temporary and must not advance the cursor.
+        indexing: bool,
+    },
+    Uploads {
+        files: Vec<Attachment>,
+    },
     SideHistory {
         exchanges: Vec<SideNote>,
     },
@@ -718,9 +783,17 @@ pub enum Reply {
     Passages {
         messages: Vec<crate::Passage>,
     },
+    TextPage {
+        text: String,
+        pages: u32,
+    },
     RunHistory {
         run_id: String,
         runs: Vec<RunLocation>,
+    },
+    ForkPoint {
+        #[ts(type = "[number, number] | null")]
+        through: Option<(u32, u64)>,
     },
     Authorization {
         url: String,
@@ -925,7 +998,10 @@ pub struct UploadPart {
     pub name: String,
     pub offset: u32,
     pub size: u32,
-    pub data: String,
+    /// Raw payload following the JSON header.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub data: Vec<u8>,
 }
 
 /// A native CLI login, optionally in the selected preset's configuration home.
@@ -973,6 +1049,30 @@ pub struct Retained {
     pub files: Option<String>,
     #[ts(optional)]
     pub fork: Option<ForkPrefix>,
+    /// First retained ordinal, including when reusing a fork. Zero on a cold open.
+    #[ts(type = "number")]
+    pub start: u64,
+}
+
+/// This version covers just the contiguous suffix [start, len).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct HistoryWindow {
+    #[ts(type = "number")]
+    pub start: u64,
+    #[ts(type = "number")]
+    pub through: u64,
+    /// All ordinals below this boundary still match the previous version.
+    /// A lagging client can keep an older page under the reader's eyes.
+    #[ts(type = "number")]
+    pub unchanged: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandLane {
+    Bulk,
+    Interactive,
+    Archive,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1036,14 +1136,17 @@ pub enum ClientToDaemon {
     Close {
         session_id: String,
     },
-    /// Separate bounded uploads for interactive replies and bulk text.
+    /// Separate bounded uploads for replies, bulk text and archive indexes.
     /// Offset zero starts over within the selected lane.
     /// The final part carries the compression flag for the whole command.
     CommandPart {
         request_id: String,
-        interactive: bool,
+        lane: CommandLane,
         offset: u32,
-        data: String,
+        /// Raw payload following the JSON header.
+        #[serde(skip)]
+        #[ts(skip)]
+        data: Vec<u8>,
         last: bool,
         compressed: bool,
     },
@@ -1291,12 +1394,10 @@ pub enum DaemonToClient {
     Rejected {
         reason: String,
     },
-    /// Large frames share a bounded window. A stream number identifies a
-    /// subscription and a request id identifies a query. Each block contains
-    /// base64 of an independently deflated slice of the UTF-8 frame.
+    /// The JSON header of a binary block. A line feed separates it from
+    /// an independently deflated slice of the UTF-8 frame.
     Chunk {
         lane: Lane,
-        data: String,
         last: bool,
     },
     /// Live frames have a separate window so a large file cannot hold up
@@ -1340,28 +1441,23 @@ pub enum DaemonToClient {
         #[ts(optional)]
         hidden_files: Option<FileSelection>,
     },
-    /// Sent before any pages, on the same ordered stream. The final
-    /// snapshot includes every replacement made by the copy itself.
-    Inherited {
-        stream: u32,
-        session_id: String,
-        prefix: ForkPrefix,
-    },
     Preview {
         stream: u32,
         session_id: String,
         items: Vec<Item>,
     },
-    History {
-        stream: u32,
-        session_id: String,
-        items: Vec<Item>,
-    },
-    /// The end of this version-ordered snapshot. Live updates follow.
+    /// A complete bounded snapshot or the changes since the retained
+    /// version. Live updates follow on the same ordered stream.
     Opened {
         stream: u32,
         session_id: String,
         items: Vec<Item>,
+        window: HistoryWindow,
+        /// Reuse only the confirmed overlap with the parent's retained
+        /// rows. The items include every change made by the fork itself.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        inherited: Option<ForkPrefix>,
         /// How many items the session has. A client that holds more drops
         /// the rest: the session was rewound while it was away.
         #[ts(type = "number")]
@@ -1390,11 +1486,13 @@ pub enum DaemonToClient {
         /// Retire these outbox entries without expecting a transcript row.
         withdrawn: Vec<String>,
     },
-    /// The unsent text of the message box changed on the device `origin`,
-    /// which ignores this echo of its own typing.
+    /// Only the subscription that submitted this exact draft may
+    /// reuse its local text after the store commits the revision.
     Draft {
         session_id: String,
-        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        text: Option<String>,
         attachments: Vec<Attachment>,
         origin: String,
     },
@@ -1403,6 +1501,13 @@ pub enum DaemonToClient {
         session_id: String,
         order: Vec<QueueSlot>,
         added: Vec<Queued>,
+    },
+    /// Refuse only the submitted edit. A concurrent control failure
+    /// cannot confirm or invalidate a pending draft.
+    DraftRejected {
+        session_id: String,
+        origin: String,
+        text: String,
     },
     Response {
         request_id: String,

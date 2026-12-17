@@ -391,6 +391,7 @@ pub enum DaemonToHub {
     /// The result of a copy or import.
     SessionCopied {
         request_id: String,
+        target: String,
         ok: bool,
     },
 }
@@ -477,6 +478,11 @@ pub enum HubToDaemon {
     /// Release only after any committed configuration has been sent.
     ArchiveSettled {
         request_id: String,
+    },
+    /// This exact receipt is no longer publishable. Never delete a listed thread.
+    DiscardCopy {
+        request_id: String,
+        target: String,
     },
     /// Freeze the previous execution context while preparing the next.
     PrepareRun {

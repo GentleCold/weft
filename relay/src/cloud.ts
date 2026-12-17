@@ -713,7 +713,20 @@ export class CloudHub extends DurableObject<Env> {
     }
     if (m.type !== "worktree_made" && m.type !== "session_copied" && m.type !== "run_prepared" && m.type !== "updating") return;
     const job = this.waiting.get(m.request_id);
-    if (!job || job.machine !== machine) return;
+    const copied = m.type === "session_copied" ? m : null;
+    if (copied && (typeof copied.target !== "string" || !/^[a-f0-9]{32}$/.test(copied.target) ||
+        typeof copied.request_id !== "string" || !/^[a-f0-9]{32}$/.test(copied.request_id))) return;
+    const discard = () => {
+      // A successful replay can race its original reply. Only reject an
+      // unpublished, expired destination on the authenticated sender.
+      const socket = this.machine(machine);
+      if (socket && copied?.ok === true && !this.catalog.sessions.has(copied.target) &&
+          ![...this.waiting.values()].some((other) => other.session.id === copied.target)) {
+        send(socket, { type: "discard_copy", request_id: copied.request_id, target: copied.target });
+      }
+    };
+    if (!job) return discard();
+    if (job.machine !== machine || (copied && job.session.id !== copied.target)) return;
     const { session, reply } = job;
     if (m.type !== "updating" && (job.previous ? m.type !== "run_prepared" :
         m.type === "run_prepared" || !!(session.worktree && !session.forked_from) !== (m.type === "worktree_made"))) return;
@@ -740,12 +753,21 @@ export class CloudHub extends DurableObject<Env> {
     if (this.catalog.owner(session) !== machine || !this.catalog.projects.has(session.project_id)) {
       error = "session destination no longer exists";
     }
-    if (!error) await this.catalog.commit([session]);
+    if (!error) {
+      try {
+        await this.catalog.commit([session]);
+      } catch (failure) {
+        // A committed local copy can be replayed after reconnect.
+        if (copied) this.machine(machine)?.close(1011, "copy registration unavailable");
+        throw failure;
+      }
+    }
     this.untrack(m.request_id);
     if (!error || job.previous) this.configure(machine);
     if (reply) send(reply.client, { type: "session_created", request_id: reply.request,
       session_id: error ? null : session.id, error });
     await this.persistJobs();
+    if (error) discard();
   }
 
   webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer) {

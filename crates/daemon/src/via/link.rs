@@ -214,6 +214,7 @@ async fn handshake(meeting: &Meeting, route: &Route) -> Result<(Reader, Writer),
             },
             Some(Heard::Ping) => writer.pong().await.map_err(Failure::transport)?,
             Some(Heard::Pong) => {}
+            Some(Heard::Block(_)) => return Err(Failure::Refused),
             None => return Err(Failure::Offline),
         }
     }
@@ -243,6 +244,7 @@ impl Calls {
                     continue;
                 }
                 Some(Heard::Pong) => continue,
+                Some(Heard::Block(_)) => anyhow::bail!("unexpected provider block"),
                 None => return Ok(()),
             };
             let answer = serde_json::from_str::<Answer>(&text)?;

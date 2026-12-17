@@ -1,5 +1,4 @@
-// Bytes as text and back. A tunnel carries base64, a query answers with it,
-// and a room or a secret is written in hex.
+// Binary data in JSON uses base64. Rooms and secrets are written in hex.
 
 export const utf8 = new TextEncoder();
 

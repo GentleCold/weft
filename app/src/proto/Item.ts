@@ -3,6 +3,11 @@ import type { ItemBody } from "./ItemBody";
 
 export type Item = { id: string,
 /**
+ * Serialized body bytes when this row carries only an excerpt.
+ * The complete text remains in the owning thread at this version.
+ */
+source_bytes?: number,
+/**
  * Position in the session. Never changes.
  */
 ord: number,

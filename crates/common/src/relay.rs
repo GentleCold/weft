@@ -4,10 +4,11 @@
 //! separate pairwise secret and binds the handshake to the room and node.
 //! Only the original installation can use its old room during export.
 //!
-//! On the wire every frame is text: the base64 of one Noise message. The
-//! first two are the handshake. After it a message holds one flag byte and
-//! a piece of a text frame of the connection the tunnel stands in for; a
-//! Noise message is at most 65535 bytes, so a long frame travels in pieces.
+//! After the relay greeting each binary WebSocket message holds one Noise
+//! packet. The first two are the handshake. Each subsequent packet carries
+//! a flag and a piece of the inner text frame. The Noise limit is 65535
+//! bytes, so a long frame travels in pieces. Independently compressed
+//! replies and raw uploads each fit in one packet with their JSON header.
 //! Two more flags carry a ping and its answer from end to end.
 
 use std::collections::VecDeque;
@@ -16,8 +17,6 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use anyhow::Context;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
@@ -41,15 +40,16 @@ const LAST: u8 = 0;
 const MORE: u8 = 1;
 const PING: u8 = 2;
 const PONG: u8 = 3;
+/// A complete block, including its header, in either direction.
+const BLOCK: u8 = 4;
 /// How much of a text frame goes into one Noise message.
 const PIECE: usize = 60_000;
+/// An NNpsk0 handshake message carries a 32-byte key and a 16-byte tag.
+const HANDSHAKE_BYTES: usize = 48;
 /// The largest Noise message.
 const NOISE_MAX: usize = 65_535;
 /// A text frame put together from pieces may grow to this.
 pub const FRAME_MAX: usize = 64 << 20;
-/// The longest frame the relay may hand over: the base64 of one Noise
-/// message, with room to spare.
-const WIRE_MAX: usize = 128 << 10;
 /// How many callers may be shaking hands with this node at once. Calling
 /// takes no secret, so a caller past this pushes out the one that has been
 /// at it longest: one that means it is done in a moment, one that only
@@ -103,7 +103,7 @@ impl Meeting {
 
     /// What both ends of a tunnel to `node` mix into the handshake.
     fn prologue(&self, node: &str) -> Vec<u8> {
-        format!("weft relay 1\n{}/{node}", self.room).into_bytes()
+        format!("weft relay 2\n{}/{node}", self.room).into_bytes()
     }
 }
 
@@ -178,14 +178,14 @@ pub fn psk(secret: &str) -> Psk {
 /// What arrives through a tunnel.
 pub enum Heard {
     Text(String),
+    Block(Vec<u8>),
     /// The other end asks for a sign of life: answer with `pong`.
     Ping,
     /// The other end answered a ping.
     Pong,
 }
 
-/// One end of a tunnel after the handshake: text frames in both directions,
-/// as on the connection it stands in for.
+/// One end of a tunnel after the handshake.
 pub struct Tunnel {
     reader: Reader,
     writer: Writer,
@@ -277,10 +277,20 @@ impl Writer {
             .lock()
             .unwrap()
             .write_message(&plain, &mut sealed)?;
-        self.socket
-            .send(Message::text(BASE64.encode(&sealed[..length])))
-            .await?;
+        sealed.truncate(length);
+        self.socket.send(Message::binary(sealed)).await?;
         Ok(())
+    }
+}
+
+// A fixed non-final size bounds both the number of fragments and bytes.
+// Empty messages are one LAST packet, never an empty continuation.
+fn valid_piece(flag: u8, held: usize, len: usize, limit: usize) -> bool {
+    let remaining = limit.min(FRAME_MAX).saturating_sub(held);
+    match flag {
+        MORE => len == PIECE && len < remaining,
+        LAST => len <= PIECE && len <= remaining && (len > 0 || held == 0),
+        _ => false,
     }
 }
 
@@ -293,7 +303,8 @@ impl Reader {
                 return Ok(None);
             };
             let sealed = match frame? {
-                Message::Text(text) => BASE64.decode(text.as_bytes())?,
+                Message::Binary(packet) => packet,
+                Message::Text(_) => anyhow::bail!("expected a binary Noise packet"),
                 Message::Close(Some(close)) if !transport_close(close.code) => {
                     anyhow::bail!("the relay refused the connection")
                 }
@@ -307,13 +318,13 @@ impl Reader {
                 .unwrap()
                 .read_message(&sealed, &mut plain)?;
             let Some((flag, piece)) = plain[..length].split_first() else {
-                continue;
+                anyhow::bail!("empty relay packet")
             };
             match *flag {
                 LAST | MORE => {
                     anyhow::ensure!(
-                        self.partial.len() + piece.len() <= limit.min(FRAME_MAX),
-                        "a frame through the relay is too long"
+                        valid_piece(*flag, self.partial.len(), piece.len(), limit),
+                        "invalid relay fragment"
                     );
                     self.partial.extend_from_slice(piece);
                     if *flag == LAST {
@@ -321,9 +332,18 @@ impl Reader {
                         return Ok(Some(Heard::Text(String::from_utf8(whole)?)));
                     }
                 }
-                PING => return Ok(Some(Heard::Ping)),
-                PONG => return Ok(Some(Heard::Pong)),
-                _ => {}
+                BLOCK => {
+                    anyhow::ensure!(
+                        self.partial.is_empty()
+                            && !piece.is_empty()
+                            && piece.len() <= limit.min(NOISE_MAX - 17),
+                        "invalid relay block"
+                    );
+                    return Ok(Some(Heard::Block(piece.to_vec())));
+                }
+                PING if piece.is_empty() => return Ok(Some(Heard::Ping)),
+                PONG if piece.is_empty() => return Ok(Some(Heard::Pong)),
+                _ => anyhow::bail!("invalid relay flag"),
             }
         }
     }
@@ -472,10 +492,10 @@ async fn open_tunnel(
         let mut buffer = [0; 128];
         let length = noise.write_message(&[], &mut buffer)?;
         socket
-            .send(Message::text(BASE64.encode(&buffer[..length])))
+            .send(Message::binary(buffer[..length].to_vec()))
             .await?;
         let answer = match socket.next().await {
-            Some(Ok(Message::Text(text))) => BASE64.decode(text.as_bytes())?,
+            Some(Ok(Message::Binary(packet))) if packet.len() == HANDSHAKE_BYTES => packet,
             Some(Err(err)) => return Err(err.into()),
             // During Noise a clean close without a reply signals an
             // invalid secret. Only a transient failure can be retried.
@@ -652,7 +672,7 @@ async fn serve(
     let whole = WebSocketConfig::default()
         .max_message_size(Some(FRAME_MAX))
         .max_frame_size(Some(FRAME_MAX));
-    let (inner, _) = tokio_tungstenite::connect_async_with_config(local, Some(whole), false)
+    let (inner, _) = tokio_tungstenite::connect_async_with_config(local, Some(whole), true)
         .await
         .with_context(|| format!("cannot reach {local}"))?;
     let (mut inner_sink, mut inner_stream) = inner.split();
@@ -665,6 +685,7 @@ async fn serve(
         loop {
             match reader.recv(FRAME_MAX).await? {
                 Some(Heard::Text(text)) => inner_sink.send(Message::text(text)).await?,
+                Some(Heard::Block(block)) => inner_sink.send(Message::binary(block)).await?,
                 Some(Heard::Ping) => {
                     pong.notify_one();
                     inner_sink.send(Message::Ping(Default::default())).await?;
@@ -681,6 +702,10 @@ async fn serve(
                 _ = pong.notified() => writer.seal(PONG, &[]).await?,
                 frame = inner_stream.next() => match frame {
                     Some(Ok(Message::Text(text))) => writer.send(text.as_str()).await?,
+                    Some(Ok(Message::Binary(block))) => {
+                        anyhow::ensure!(block.len() <= NOISE_MAX - 17, "oversized relay block");
+                        writer.seal(BLOCK, &block).await?;
+                    }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Ok(()),
                     Some(Ok(_)) => {}
                 },
@@ -702,7 +727,7 @@ async fn answer(
     prologue: &[u8],
 ) -> anyhow::Result<TransportState> {
     let first = match socket.next().await {
-        Some(Ok(Message::Text(text))) => BASE64.decode(text.as_bytes())?,
+        Some(Ok(Message::Binary(packet))) if packet.len() == HANDSHAKE_BYTES => packet,
         _ => anyhow::bail!("the caller left"),
     };
     let mut buffer = [0; 128];
@@ -711,12 +736,12 @@ async fn answer(
             .psk(0, psk)?
             .prologue(prologue)?
             .build_responder()?;
-        if first.len() > NOISE_MAX || noise.read_message(&first, &mut buffer).is_err() {
+        if noise.read_message(&first, &mut buffer).is_err() {
             continue;
         }
         let length = noise.write_message(&[], &mut buffer)?;
         socket
-            .send(Message::text(BASE64.encode(&buffer[..length])))
+            .send(Message::binary(buffer[..length].to_vec()))
             .await?;
         return Ok(noise.into_transport_mode()?);
     }
@@ -728,7 +753,7 @@ async fn answer(
 /// environment names, showing `key` when the node listens or takes a
 /// tunnel.
 async fn connect(url: &str, key: Option<&str>) -> anyhow::Result<Socket> {
-    open(url, key, WIRE_MAX).await
+    open(url, key, NOISE_MAX).await
 }
 
 async fn open(url: &str, key: Option<&str>, max: usize) -> anyhow::Result<Socket> {
@@ -780,5 +805,27 @@ async fn open(url: &str, key: Option<&str>, max: usize) -> anyhow::Result<Socket
     match tokio::time::timeout(CONNECT_LIMIT, opening).await {
         Ok(result) => result,
         Err(err) => Err(err).context("the relay did not answer"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_full_continuations_can_precede_a_final_fragment() {
+        for n in [0, 1, PIECE - 1, PIECE + 1] {
+            assert!(!valid_piece(MORE, 0, n, FRAME_MAX));
+        }
+        assert!(!valid_piece(LAST, PIECE, 0, FRAME_MAX));
+        assert!(!valid_piece(MORE, 0, PIECE, PIECE));
+        assert!(valid_piece(LAST, 0, 0, FRAME_MAX));
+        let mut held = 0;
+        while FRAME_MAX - held > PIECE {
+            assert!(valid_piece(MORE, held, PIECE, FRAME_MAX));
+            held += PIECE;
+        }
+        assert!(valid_piece(LAST, held, FRAME_MAX - held, FRAME_MAX));
+        assert!(!valid_piece(LAST, held, FRAME_MAX - held + 1, FRAME_MAX));
     }
 }

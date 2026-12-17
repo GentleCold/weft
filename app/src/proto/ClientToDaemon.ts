@@ -2,6 +2,7 @@
 import type { Attachment } from "./Attachment";
 import type { Background } from "./Background";
 import type { CliLogin } from "./CliLogin";
+import type { CommandLane } from "./CommandLane";
 import type { Effort } from "./Effort";
 import type { FileSelection } from "./FileSelection";
 import type { MachineQuery } from "./MachineQuery";
@@ -29,7 +30,7 @@ background?: Background,
 /**
  * Check durable acceptance before reconciling the shared draft.
  */
-pending?: Array<string>, retained?: Retained, } | { "type": "chunk_ack" } | { "type": "update_ack" } | { "type": "close", session_id: string, } | { "type": "command_part", request_id: string, interactive: boolean, offset: number, data: string, last: boolean, compressed: boolean, } | { "type": "upload", request_id: string, session_id: string, archive_seen?: number, part: UploadPart, } | { "type": "cancel_request", request_id: string, } | { "type": "prompt", session_id: string,
+pending?: Array<string>, retained?: Retained, } | { "type": "chunk_ack" } | { "type": "update_ack" } | { "type": "close", session_id: string, } | { "type": "command_part", request_id: string, lane: CommandLane, offset: number, last: boolean, compressed: boolean, } | { "type": "upload", request_id: string, session_id: string, archive_seen?: number, part: UploadPart, } | { "type": "cancel_request", request_id: string, } | { "type": "prompt", session_id: string,
 /**
  * A delayed message must not launch on a different checkout.
  */

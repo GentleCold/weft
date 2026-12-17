@@ -84,6 +84,18 @@ loaded skills and compaction when the CLI reports them. Read to the end
 of the latest reply to clear the unread mark. If you switch away early,
 this device keeps your place.
 
+On a new device, keep the machine online. Weft shows recent messages
+first. Scroll up to load earlier pages. Switching threads keeps the
+cached text visible while Weft checks what changed.
+
+If a message exceeds 8 MiB of stored JSON, **Long message excerpt**
+shows only its beginning. Choose **Read original** after it finishes.
+Use the page controls or focus the text and press ← or →. **Copy page**
+copies the current plain text page. Esc collapses the reader. To mark
+the reply read, reach the bottom of the last page. In **Files**, a
+shortcut takes you back to the full reply to check links. Weft skips
+extracting files and diagrams from incomplete Markdown.
+
 **Fork** on a completed reply gives you a new thread with a fixed past.
 You can branch from an earlier turn while the original keeps running.
 The CLI needs a usable checkpoint. **Rewind** on a supported idle run

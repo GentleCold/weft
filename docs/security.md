@@ -55,6 +55,11 @@ uses a fixed URL and includes no device, project or thread data. For a
 given Worker version, clients share the result for 24 hours. A failed
 check can retry after an hour.
 
+Large attachments and archives can open a second tunnel to the same
+machine. The Hub authorizes it separately. It uses the same device
+identity, a fresh Noise handshake and independent request IDs. Losing the
+main connection also closes the transfer tunnel.
+
 Clearing the cache removes replaceable copies. Pending work, pairing and
 backups have separate lifetimes. Unpairing or reinstalling does not recall
 files saved outside Weft. Keep the recovery key of each important backup
@@ -140,6 +145,12 @@ retains five local copies. Each uses a fresh random AES-256-GCM key
 protected by the device key. The header, chunk positions, final length
 and index are authenticated. A separate recovery key opens **one backup**.
 Store it apart from the file. It grants no Hub management rights.
+
+The v3 envelope can hold a transcript split across several records.
+Restore those backups with the protocol 9 daemon. It checks record
+order, identity, lengths and completeness before installation. Review
+the [size limits](limits.md#storage-transfer-and-removal) before relying
+on a backup.
 
 | Scope | Full backup | Project transfer |
 | --- | --- | --- |

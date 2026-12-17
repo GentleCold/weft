@@ -98,12 +98,18 @@ impl Session {
 
     pub(super) fn read_only(&self, cmd: Cmd, problem: String) -> Option<Cmd> {
         match cmd {
+            #[cfg(test)]
+            Cmd::TestEvent(_) => {}
             Cmd::Open { .. }
             | Cmd::Edits { .. }
             | Cmd::RunDirectory(..)
             | Cmd::RunHistory(_)
+            | Cmd::ForkPoint(_)
             | Cmd::InputExcerpt(_)
             | Cmd::SnapshotReady(_) => return Some(cmd),
+            Cmd::FlushHistory(reply) => {
+                let _ = reply.send(false);
+            }
             // A retry can still acknowledge an earlier commit. A rejected
             // peer send must report failure to its author. Both paths check
             // availability again before accepting any new work.

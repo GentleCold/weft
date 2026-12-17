@@ -1,0 +1,108 @@
+// Panels share chat's live rows. Read only matching older records and
+// release the panel's index when it closes. Advancing the live cursor
+// without changing those older records requires no new requests.
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
+
+import { asset } from "../lib/cache";
+import { itemSize } from "../lib/history";
+import type { HistorySection, Item, Reply } from "../proto";
+import { content, historyRun, liveIndex, query, reachable } from "./sessions";
+
+type Related = Extract<Reply, { kind: "related" }>;
+type Batch = { items: Item[]; next?: number };
+const empty: Batch = { items: [] };
+
+// A navigation through many threads should never start reading entire
+// archives. Offer the next batch explicitly for unusually large panels.
+async function batch(id: string, section: HistorySection, signal: AbortSignal,
+  progress?: (data: Batch) => void, prior = empty): Promise<Batch> {
+  const index = liveIndex(id);
+  const view = content.views[id];
+  if (!view?.start || !index?.owner) return empty;
+  const { epoch, earlier, start } = view;
+  const runId = historyRun(id);
+  const { owner } = index;
+  const current = () => !signal.aborted && liveIndex(id) === index && index.owner === owner &&
+    content.views[id]?.epoch === epoch && view.earlier === earlier && view.start === start && historyRun(id) === runId;
+  const batches = prior.items.length ? [prior.items] : [];
+  let before = prior.next ?? start;
+  let total = 0;
+  let bytes = 0;
+  const rows = (next?: number) => ({ items: batches.slice().reverse().flat(), next });
+  while (current()) {
+    const key = JSON.stringify([runId, earlier, start, section, before]);
+    const cache = asset<Related>(id, owner, "related", key);
+    const saved = await cache.read();
+    if (!current()) return empty;
+    const seq = index.seq;
+    let page = saved?.meta;
+    // The daemon waits for progress outside the bulk slots. A temporary
+    // empty result proves nothing about older rows and must never be sealed.
+    while (!page || page.indexing && !page.items.length) {
+      if (!current()) return empty;
+      page = await query(id, { kind: "related", section, before }, "related", signal);
+    }
+    if (!current()) return empty;
+    const { items, more, indexing } = page;
+    if (more && !items.length) throw Error("empty page");
+    let last = -1;
+    for (const item of items) {
+      if (!Number.isSafeInteger(item.ord) || item.ord <= last || item.ord >= before) throw Error("invalid position");
+      last = item.ord;
+      bytes += itemSize(item);
+    }
+    if (!saved && index.seq === seq) void cache.write(page);
+    batches.push(items);
+    total += items.length;
+    if (!more && !indexing || section === "prompts" && total >= 10) return rows();
+    before = items[0].ord;
+    if (bytes >= 4 << 20 || total >= 4096 || !indexing && batches.length >= 12) return rows(before);
+    if (total === items.length || indexing && !saved) progress?.(rows(before));
+  }
+  return empty;
+}
+
+export async function earlierFiles(id: string, signal: AbortSignal) {
+  return (await batch(id, "files", signal)).items;
+}
+
+export function related(id: string, section: HistorySection, active: () => boolean = () => true) {
+  const [result, setResult] = createSignal<{ revision: string; data: Batch }>();
+  const [pending, setPending] = createSignal(false);
+  const [failed, setFailed] = createSignal(false);
+  const [attempt, retry] = createSignal(0);
+  const revision = createMemo(() => {
+    const view = content.views[id];
+    if (view?.loaded && view.start) return JSON.stringify([view.epoch, historyRun(id), view.earlier, view.start]);
+  });
+  const data = () => {
+    const saved = result();
+    return saved && saved.revision === revision() ? saved.data : undefined;
+  };
+  const enabled = createMemo(active);
+  createEffect(() => {
+    const key = revision();
+    if (key && enabled()) return { key, online: reachable(id), attempt: attempt() };
+  }, (target) => {
+    setFailed(false);
+    const prior = untrack(data);
+    if (!target || prior && !prior.next) {
+      setPending(false);
+      return;
+    }
+    setPending(true);
+    const cancel = new AbortController();
+    const apply = (data: Batch) => {
+      if (!cancel.signal.aborted) setResult({ revision: target.key, data });
+    };
+    // Passive summaries leave the link free while choosing a thread.
+    const timer = window.setTimeout(() => {
+      void batch(id, section, cancel.signal, apply, prior).then(apply, () => {
+        if (!cancel.signal.aborted) setFailed(true);
+      }).finally(() => { if (!cancel.signal.aborted) setPending(false); });
+    }, !target.attempt && (section === "edits" || section === "prompts") ? 360 : 0);
+    return () => { window.clearTimeout(timer); cancel.abort(); };
+  });
+  return { items: () => data()?.items ?? empty.items, pending, failed, more: () => !!data()?.next && !pending(),
+    retry: () => retry((value) => value + 1) };
+}

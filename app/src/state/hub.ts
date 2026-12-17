@@ -495,8 +495,10 @@ export function continueSession(
 /** Forks a session: a new one of the same preset that begins with a copy of
  *  the conversation as it stands. Resolves with the id of the fork; rejects
  *  with the reason there is none. */
-export function forkSession(id: string, through?: [number, number]): Promise<string> {
-  return sessionFrom((request_id) => ({ type: "fork_session", request_id, ...currentRevision(id), through }));
+export function forkSession(source: ThreadRevision, through: [number, number]): Promise<string> {
+  const current = currentRevision(source.id);
+  if (current.run_id !== source.run_id || current.archive_seen !== source.archive_seen) throw new Error(t.side.changed);
+  return sessionFrom((request_id) => ({ type: "fork_session", request_id, ...source, through }));
 }
 
 /** Opens a conversation the preset's CLI keeps by itself as a session of the
@@ -838,22 +840,26 @@ function discard(id: string): void {
   clearFiles(id);
 }
 
-// On a first pairing there is no local history to open. Use the same
-// machine tunnels as the titles, with one small batch across the catalog.
+// Reuse the same tunnels as titles. Limit both the catalog budget and
+// the number of connections that speculative work can initiate.
 function firstScreen(sessions: Session[], owners: Map<string, string>) {
-  if (raw.loaded || document.hidden) return;
-  const groups = new Map<Target, ThreadRevision[]>();
+  if (document.hidden) return;
+  const groups = new Map<Target, { thread: ThreadRevision; stamp: string }[]>();
   const newest = sessions.filter((s) => !s.archived && !s.needs_access)
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at);
-  let remaining = 8;
+  let remaining = 64;
   for (const session of newest) {
     const target = targets.get(owners.get(session.preset_id) ?? "");
     if (!target?.online) continue;
-    if (!groups.has(target)) groups.set(target, []);
-    groups.get(target)!.push(threadRevision(session));
+    if (!groups.has(target)) {
+      if (groups.size >= 8) continue;
+      groups.set(target, []);
+    }
+    const stamp = JSON.stringify([session.updated_at, session.notice_seq, session.state]);
+    groups.get(target)!.push({ thread: threadRevision(session), stamp });
     if (!--remaining) break;
   }
-  for (const [target, group] of groups) void previewRecent(target, group);
+  for (const [target, group] of groups) void previewRecent(target, group, raw.loaded);
 }
 
 // A generated title often quotes the first prompt. Fetch it from the

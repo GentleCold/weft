@@ -27,7 +27,7 @@ projects: Array<ProjectLocation>, sessions: Array<SessionSpec>,
 /**
  * Launch with the local forwarding address. Only Access chooses its destination.
  */
-via: boolean, } | { "type": "prepare_archive", request_id: string, id: string, } | { "type": "archive_settled", request_id: string, } | { "type": "prepare_run", request_id: string, id: string, run_id: string, next: SessionSpec, checkout: boolean, } | { "type": "make_worktree", request_id: string, cwd: string, branch: string, } | { "type": "copy_session",
+via: boolean, } | { "type": "prepare_archive", request_id: string, id: string, } | { "type": "archive_settled", request_id: string, } | { "type": "discard_copy", request_id: string, target: string, } | { "type": "prepare_run", request_id: string, id: string, run_id: string, next: SessionSpec, checkout: boolean, } | { "type": "make_worktree", request_id: string, cwd: string, branch: string, } | { "type": "copy_session",
 /**
  * Index and sequence of a completed response. Fork at the end of its turn.
  */

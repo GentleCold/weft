@@ -362,9 +362,12 @@ impl Transfers {
                     data: STANDARD.encode(chunk),
                 })
             }
-            Transfer::Write { id, offset, data } => {
-                ensure!(data.len() <= CHUNK.div_ceil(3) * 4, "chunk too large");
-                let chunk = STANDARD.decode(data)?;
+            Transfer::Write {
+                id,
+                offset,
+                data: chunk,
+            } => {
+                ensure!(chunk.len() <= weft_proto::UPLOAD_PART, "chunk too large");
                 let mut jobs = self.jobs.lock().unwrap();
                 let job = jobs
                     .get_mut(&id)

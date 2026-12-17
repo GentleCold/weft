@@ -1,0 +1,373 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+// Use the client's deferred stores with synthetic streams and no device storage.
+const solid = new URL("solid.js", import.meta.resolve("solid-js"));
+const { flush } = await import(solid);
+const vite = await createServer({
+  configFile: false, envDir: false,
+  server: { middlewareMode: true, watch: null, hmr: false, ws: false },
+  optimizeDeps: { noDiscovery: true },
+  resolve: { alias: { "solid-js": fileURLToPath(solid) } },
+  plugins: [{
+    name: "memory-session",
+    load(id) {
+      if (id.endsWith("/lib/link.ts")) return "export const createLink = events => events.meeting.open(events)";
+      if (id.endsWith("/state/hub.ts")) return "export const targetOf = () => undefined";
+      if (id.endsWith("/state/pairing.ts")) return "export const profileKey = key => key";
+      if (id.endsWith("/state/edits.ts")) return "export const saveEdit = async () => {}, removeEdit = saveEdit";
+      if (id.endsWith("/lib/cache.ts")) return `
+        export const onClearDownloads = () => {}, readSession = async () => {}, writeSession = async () => "saved";
+        export const acceptHistory = readSession, rejectHistory = readSession;
+        export const recentSessions = async () => [];
+      `;
+    },
+  }],
+});
+after(() => vite.close());
+globalThis.BroadcastChannel = undefined;
+globalThis.document = new EventTarget();
+globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({}), setInterval: () => {} });
+const {
+  content, watch, unwatch, setDraft, resumeDraft, preloadRecent, rewind, prompt, closeAll, askSide, liveIndex, interrupt,
+} = await vite.ssrLoadModule("/src/state/sessions.ts");
+const { pastPrompts } = await vite.ssrLoadModule("/src/lib/history.ts");
+
+test("Up can extend an in-progress prompt history without losing attachments or repeating positions", () => {
+  const row = (ord, route) => ({ ord, body: { kind: "user", text: "again", attachments: [{ name: ord }], route } });
+  const recent = pastPrompts([row(13), row(14, { wake_at: 5 }), row(15, { source: "peer" })]);
+  let before = 13;
+  for (const batch of [[row(11)], [row(11)], Array.from({ length: 12 }, (_, i) => row(i))]) {
+    for (const item of pastPrompts(batch, before, 10 - recent.length)) {
+      recent.push(item);
+      before = item.ord;
+    }
+  }
+  assert.deepEqual(recent.map(({ body }) => body.attachments[0].name), [13, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+});
+
+async function fixture(t, start = 0) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  Object.assign(window, { setTimeout, clearTimeout });
+  t.after(() => { closeAll(); flush(); });
+  const sent = [];
+  let link;
+  const target = { machineId: "machine", online: true, meeting: {
+    open(events) {
+      link = events;
+      return { drain() {}, send(message) { sent.push(message); return !events.stalled; }, close() {} };
+    },
+  } };
+  const visit = (id) => watch(id, target, false);
+  visit("a");
+  visit("b");
+  link.onStatus("online");
+  await tick();
+  const stream = (id) => sent.findLast((m) => m.type === "open" && m.session_id === id).stream;
+  const receive = (message, id = "a") => {
+    link.onMessage({ type: "update", stream: stream(id), message: { session_id: id, ...message } });
+    flush();
+  };
+  for (const id of ["a", "b"]) {
+    receive({ type: "draft", origin: "empty", text: "", attachments: [] }, id);
+    receive({ type: "opened", stream: stream(id), window: { start, through: start + 1, unchanged: 0 },
+      len: start + 1, items: [{ id: "turn", ord: start, seq: start + 1,
+        body: { kind: "user", text: "original", attachments: [] } }] }, id);
+  }
+  return { sent, link, visit, stream, receive, target, view: content.views.a };
+}
+
+for (const next of ["", "newer"]) {
+  test(`a lost final part receipt preserves a local ${next ? "edit" : "clear"} after reconnect`, async (t) => {
+    const { link, sent, view, receive } = await fixture(t);
+    const compression = globalThis.CompressionStream;
+    globalThis.CompressionStream = undefined;
+    t.after(() => { globalThis.CompressionStream = compression; });
+    const first = "x".repeat(7500);
+    setDraft("a", first);
+    flush();
+    resumeDraft("a");
+    await tick();
+    const parts = sent.filter((m) => m.type === "command_part");
+    assert.ok(parts.length > 1 && parts.at(-1).last);
+    for (const { request_id } of parts.slice(0, -1)) {
+      link.onMessage({ type: "response", request_id, reply: { kind: "transferred" } });
+    }
+    const { origin } = liveIndex("a").sendingDraft;
+    setDraft("a", next);
+    flush();
+    link.onStatus("connecting");
+    await tick();
+    assert.deepEqual(liveIndex("a").sendingDraft, { origin });
+    link.onStatus("online");
+    await tick();
+    receive({ type: "draft", origin, text: first, attachments: [] });
+    receive({ type: "attention", state: "idle", run_id: "test", usage: {} });
+    assert.equal(view.draft, next);
+    assert.ok(!view.conflict);
+    const retry = sent.findLast((m) => m.type === "draft");
+    assert.equal(retry.text, next);
+    assert.equal(retry.base, origin);
+    receive({ type: "draft", origin: retry.origin, attachments: [] });
+    assert.equal(liveIndex("a").unsentDraft, null);
+  });
+}
+
+test("a failed control and a stale rejection cannot retire a different draft", async (t) => {
+  const { sent, stream, receive, view } = await fixture(t);
+  const original = stream("a");
+  setDraft("a", "first");
+  flush();
+  resumeDraft("a");
+  const { origin } = liveIndex("a").sendingDraft;
+  setDraft("a", "next");
+  receive({ type: "error", text: "stop failed" });
+  receive({ type: "draft_rejected", origin: "obsolete", text: "old error" });
+  receive({ type: "draft", origin, attachments: [] });
+  await tick();
+  assert.equal(stream("a"), original);
+  assert.equal(view.draft, "next");
+  const second = sent.findLast((m) => m.type === "draft");
+  assert.equal(second.base, origin);
+  receive({ type: "draft_rejected", origin: second.origin, text: "cannot save" });
+  assert.equal(view.error, "cannot save");
+  assert.equal(liveIndex("a").sendingDraft, undefined);
+  assert.equal(liveIndex("a").unsentDraft, "next");
+});
+
+test("evicting a draft drops old text and retries a missing receipt in the background", async (t) => {
+  const { sent, receive, target, stream } = await fixture(t);
+  preloadRecent(() => target);
+  setDraft("a", "x".repeat(1_800_000));
+  flush();
+  resumeDraft("a");
+  const { origin } = liveIndex("a").sendingDraft;
+  setDraft("a", "short");
+  flush();
+  document.hidden = true;
+  unwatch("a");
+  document.hidden = false;
+  await tick();
+  const original = stream("a");
+  assert.deepEqual(liveIndex("a").sendingDraft, { origin });
+  assert.equal(liveIndex("a").ords.size, 0);
+  receive({ type: "draft", origin: "empty", text: "", attachments: [] });
+  receive({ type: "draft", origin: "missing", attachments: [] });
+  t.mock.timers.tick(1100);
+  await tick();
+  const open = sent.findLast((m) => m.type === "open" && m.session_id === "a");
+  assert.notEqual(open.stream, original);
+  assert.equal(open.background, "draft");
+  receive({ type: "draft", origin: "empty", text: "", attachments: [] });
+  assert.equal(sent.findLast((m) => m.type === "draft").text, "short");
+});
+
+test("draft receipts reuse the exact submission while a newer revision is still being typed", async (t) => {
+  const { sent, view, receive } = await fixture(t);
+  const write = (text) => {
+    setDraft("a", text);
+    flush();
+    resumeDraft("a");
+  };
+  const edits = () => sent.filter(({ type }) => type === "draft");
+  write("first");
+  write("second");
+  assert.equal(edits().length, 1);
+  receive({ type: "draft", origin: edits()[0].origin, attachments: [] });
+  assert.equal(view.draft, "second");
+  assert.equal(edits().length, 2);
+  assert.equal(edits()[1].base, edits()[0].origin);
+  receive({ type: "draft", origin: edits()[1].origin, attachments: [] });
+  assert.equal(view.draft, "second");
+  assert.equal(liveIndex("a").unsentDraft, null);
+  write("");
+  receive({ type: "draft", origin: edits()[2].origin, attachments: [] });
+  assert.equal(view.draft, "");
+  assert.equal(liveIndex("a").unsentDraft, null);
+  receive({ type: "draft", origin: "peer", text: "another device", attachments: [] });
+  assert.equal(view.draft, "another device");
+});
+
+test("a compact draft receipt with no matching edit retains both typing and the cursor", async (t) => {
+  const { sent, receive, view, stream } = await fixture(t);
+  const original = stream("a");
+  setDraft("a", "keep my text");
+  flush();
+  receive({ type: "draft", origin: "missing", attachments: [] });
+  await tick();
+  assert.notEqual(stream("a"), original);
+  assert.equal(sent.findLast((m) => m.type === "open").after, 1);
+  assert.equal(view.items[0].id, "turn");
+  assert.equal(view.draft, "keep my text");
+  receive({ type: "draft", origin: "new", text: "remote", attachments: [] });
+  assert.equal(view.draft, "keep my text");
+  assert.equal(view.conflict.text, "remote");
+});
+
+test("fifty unanswered submissions do not retain fifty large transcripts", async (t) => {
+  const { sent, link, visit, receive } = await fixture(t);
+  const ids = Array.from({ length: 50 }, (_, i) => "pending-" + i);
+  const tasks = [];
+  const text = "x".repeat(4 << 20);
+  for (const id of ids) {
+    visit(id);
+    await tick();
+    receive({ type: "opened", window: { start: 0, unchanged: 0, through: 1 }, len: 1, items: [
+      { id: "reply", ord: 0, seq: 1, body: { kind: "agent", text, done: true } },
+    ] }, id);
+    tasks.push(askSide(id, "question for " + id));
+    unwatch(id);
+    flush();
+  }
+  const questions = sent.filter((m) => m.type === "side");
+  assert.equal(questions.length, ids.length);
+  const resident = ids.filter((id) => content.views[id]?.items.length);
+  assert.ok(resident.length > 0 && resident.length <= 14);
+  assert.equal(liveIndex(ids[0]).ords.size, 0);
+  // Revisit before receipt. The delay must neither resend the question
+  // nor allow another one to run over the pending revision.
+  visit(ids[0]);
+  await tick();
+  assert.equal(await askSide(ids[0], "duplicate"), false);
+  for (const [i, m] of questions.entries().toArray().reverse()) {
+    assert.equal(m.text, "question for " + ids[i]);
+    link.onMessage({ type: "response", request_id: m.request_id, reply: { kind: i % 3 ? "submitted" : "failed" } });
+  }
+  assert.deepEqual(await Promise.all(tasks), ids.map((_, i) => !!(i % 3)));
+  flush();
+  assert.ok(content.views[ids[0]]);
+  assert.equal(liveIndex(ids[1]), undefined);
+  assert.ok(ids.filter((id) => content.views[id]).length <= resident.length + 1);
+});
+
+test("a long rewind survives leaving the pane and preserves newer typing", async (t) => {
+  const { sent, visit, receive, view } = await fixture(t);
+  const epoch = view.epoch;
+  assert.ok(rewind("a", "turn"));
+  assert.equal(rewind("a", "turn"), false);
+  flush();
+  document.hidden = true;
+  unwatch("a");
+  document.hidden = false;
+  t.mock.timers.tick(60_000);
+  assert.ok(rewind("b", "turn"));
+  visit("a");
+  flush();
+  assert.equal(content.views.a, view);
+  assert.ok(view.rewinding);
+  assert.equal(view.epoch, epoch);
+  assert.equal(view.items[0].id, "turn");
+  assert.deepEqual(sent.filter((m) => m.type === "rewind").map((m) => m.session_id), ["a", "b"]);
+  setDraft("a", "new typing");
+  assert.equal(prompt("a", "new typing", [], "queue", true), false);
+  t.mock.timers.tick(500);
+  receive({ type: "draft", origin: "restored", text: "original", attachments: [] });
+  assert.ok(view.rewinding);
+  receive({ type: "cut", len: 0 });
+  assert.ok(!view.rewinding);
+  assert.equal(view.error, "");
+  assert.equal(view.items.length, 0);
+  assert.equal(view.draft, "new typing");
+  assert.equal(view.conflict.text, "original");
+  assert.ok(content.views.b.rewinding);
+});
+
+test("a cut before the retained range reopens without replaying the rewind", async (t) => {
+  const { sent, receive, stream, view } = await fixture(t, 50000);
+  const original = stream("a");
+  assert.ok(rewind("a", "older"));
+  receive({ type: "cut", len: 0 });
+  await tick();
+  assert.ok(!view.rewinding);
+  assert.notEqual(stream("a"), original);
+  assert.equal(rewind("a", "older"), false);
+  receive({ type: "opened", stream: stream("a"), window: { start: 0, through: 50001, unchanged: 0 },
+    len: 0, items: [] });
+  receive({ type: "draft", origin: "restored", text: "older", attachments: [{ name: "file", marker: "[file]" }] });
+  assert.equal(view.draft, "older[file]");
+  assert.equal(view.draftFiles[0].name, "file");
+  assert.equal(sent.filter((m) => m.type === "rewind").length, 1);
+});
+
+test("command rejection and reconnect release the guard without retrying", async (t) => {
+  const { sent, link, receive, view } = await fixture(t);
+  assert.ok(rewind("a", "turn"));
+  receive({ type: "error", key: "other", text: "prompt rejected" });
+  assert.ok(view.rewinding);
+  receive({ type: "error", text: "checkpoint unavailable" });
+  assert.ok(!view.rewinding);
+  assert.equal(view.error, "checkpoint unavailable");
+  assert.ok(rewind("a", "turn"));
+  assert.ok(rewind("b", "turn"));
+  document.hidden = true;
+  unwatch("b");
+  document.hidden = false;
+  link.onStatus("connecting");
+  flush();
+  assert.ok(!view.rewinding);
+  assert.equal(content.views.b, undefined);
+  link.onStatus("online");
+  await tick();
+  assert.equal(rewind("a", "turn"), false);
+  assert.equal(sent.filter((m) => m.type === "rewind").length, 3);
+});
+
+test("failed sends leave no pending action and a shorter snapshot can stand in for a cut", async (t) => {
+  const { link, receive, stream, view } = await fixture(t);
+  link.stalled = true;
+  assert.equal(rewind("a", "turn"), false);
+  flush();
+  assert.ok(!view.rewinding && view.error);
+  link.stalled = false;
+  assert.ok(rewind("a", "turn"));
+  receive({ type: "opened", stream: stream("a"), window: { start: 0, through: 1, unchanged: 0 }, len: 0, items: [] });
+  assert.ok(!view.rewinding && !view.error);
+  setDraft("a", "new");
+  assert.equal(rewind("a", "turn"), false);
+  receive({ type: "draft", origin: "restored", text: "original", attachments: [] });
+  assert.equal(view.draft, "new");
+  assert.equal(view.conflict.text, "original");
+});
+
+test("stop and insert feedback follows one turn and never repeats an interruption", async (t) => {
+  const { link, view, sent, receive } = await fixture(t);
+  const attention = (turn, state = "running") =>
+    receive({ type: "attention", run_id: "run", turn, usage: {}, state, through: 1 });
+  const stops = () => sent.filter((m) => m.type === "interrupt");
+  attention("first");
+  interrupt("a", "queued");
+  interrupt("a");
+  flush();
+  assert.equal(view.stopping.next, "queued");
+  assert.equal(stops().length, 1);
+  assert.equal(stops()[0].turn, "first");
+  attention("first", "needs_input");
+  assert.equal(view.stopping.next, "queued");
+  attention("next");
+  assert.ok(!view.stopping);
+  t.mock.timers.tick(14_000);
+  flush();
+  assert.equal(view.error, "");
+  interrupt("a");
+  flush();
+  assert.ok(view.stopping);
+  receive({ type: "error", key: "another", text: "other prompt" });
+  assert.ok(view.stopping);
+  receive({ type: "error", text: "stop failed" });
+  assert.ok(!view.stopping);
+  interrupt("a");
+  t.mock.timers.tick(12_001);
+  flush();
+  assert.ok(!view.stopping && view.error);
+  attention("next", "idle");
+  assert.equal(view.error, "");
+  attention("third");
+  interrupt("a");
+  link.onStatus("connecting");
+  flush();
+  assert.ok(!view.stopping);
+  assert.deepEqual(stops().map((m) => m.turn), ["first", "next", "next", "third"]);
+});

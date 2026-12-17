@@ -5,15 +5,17 @@
 // are safe to add after the sanitizer and would not survive it.
 
 import DOMPurify from "dompurify";
-import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } from "marked";
-import { createSignal } from "solid-js";
+import type { Token } from "marked";
+import { createEffect, createMemo, createSignal, mapArray, onCleanup } from "solid-js";
 
 import { t } from "../strings";
 import { iconSvg } from "./icons";
 import { webAddress } from "./web";
 import { fenceType, fileSvg } from "./filetypes";
-import { escapeHtml } from "./format";
-import { baseName, localPath } from "./paths";
+import { escapeHtml, unescapeHtml } from "./html";
+import { marked, textSlices, tokensFor } from "./markdownSource";
+import { parseProse } from "./parseProse";
+import { baseName } from "./paths";
 
 /** How far an image on the agent's machine has come. */
 export type ImageState =
@@ -140,107 +142,6 @@ const mermaid = lazy<Mermaid>(async () => {
 
 // --------------------------------------------------------------- parsing ----
 
-/** Undoes `escapeHtml` and what the sanitizer's serializer escapes. */
-const unescapeHtml = (text: string) =>
-  text
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&");
-
-interface MathToken extends Tokens.Generic {
-  tex: string;
-  display: boolean;
-}
-
-/** A math span. It leaves the parser as a placeholder that holds the TeX. */
-function mathExtension(
-  name: string,
-  level: "block" | "inline",
-  pattern: RegExp,
-  display: boolean,
-): TokenizerAndRendererExtension {
-  return {
-    name,
-    level,
-    // Where a paragraph or a run of text has to stop so that the tokenizer
-    // gets its turn. A block may only begin on a line of its own: stopping
-    // a paragraph at every dollar would cut inline math in two.
-    start: (source) => source.match(level === "block" ? /\n(?:\$\$|\\\[)/ : /\$|\\\(/)?.index,
-    tokenizer(source): MathToken | undefined {
-      const match = pattern.exec(source);
-      if (match) return { type: name, raw: match[0], tex: match[1].trim(), display };
-    },
-    renderer: (token) => {
-      const { tex, display } = token as MathToken;
-      const tag = display ? "div" : "span";
-      return `<${tag} data-math="${display ? "block" : "inline"}">${escapeHtml(tex)}</${tag}>`;
-    },
-  };
-}
-
-const marked = new Marked({ gfm: true, breaks: false });
-marked.use({
-  extensions: [
-    mathExtension("mathBlock", "block", /^\$\$([\s\S]+?)\$\$(?:\n|$)/, true),
-    mathExtension("mathBracket", "block", /^\\\[([\s\S]+?)\\\](?:\n|$)/, true),
-    mathExtension("mathDisplay", "inline", /^\$\$([^\n]+?)\$\$/, true),
-    mathExtension("mathParen", "inline", /^\\\((.+?)\\\)/, false),
-    // No space inside the dollars and no digit after them, so that prices
-    // in a sentence stay prices.
-    mathExtension("mathInline", "inline", /^\$(?!\s)((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\d)/, false),
-  ],
-  renderer: {
-    // A box the stylesheet draws: the sanitizer lets no input through.
-    checkbox({ checked }: Tokens.Checkbox): string {
-      return `<span data-task="${checked ? "done" : "open"}"></span>`;
-    },
-    code({ text, lang }: Tokens.Code): string {
-      const language = (lang ?? "").trim().split(/\s+/)[0].toLowerCase();
-      const attribute = language === "mermaid" ? 'data-mermaid="true"' : `data-lang="${escapeHtml(language)}"`;
-      return `<pre ${attribute}><code>${escapeHtml(text)}</code></pre>\n`;
-    },
-    image({ href, text }: Tokens.Image): string {
-      const path = localPath(href);
-      const label = escapeHtml(text);
-      // A remote image would let a page the agent quoted track the reader:
-      // it becomes a link.
-      if (!path) return `<a href="${escapeHtml(href)}">${label || escapeHtml(href)}</a>`;
-      return `<span data-file="image" data-path="${escapeHtml(path)}">${label}</span>`;
-    },
-    link({ href, tokens }: Tokens.Link): string | false {
-      const path = localPath(href);
-      if (!path) return false;
-      return `<a data-file="link" data-path="${escapeHtml(path)}" href="#">${this.parser.parseInline(tokens)}</a>`;
-    },
-  },
-});
-
-/** Walk the same tokens as the renderer. In particular, fenced examples
- * are inert and brackets, escaped characters and reference definitions
- * follow Markdown syntax. The caller keeps the result for unchanged rows. */
-export function handovers(text: string) {
-  const links: { path: string; label: string; image: boolean }[] = [];
-  const drawings: { source: string; title: string }[] = [];
-  if (!text.includes("](") && !text.includes("]:") && !/mermaid/i.test(text)) return { links, drawings };
-  let heading = "";
-  try {
-    marked.walkTokens(marked.lexer(text), (token) => {
-      if (token.type === "heading") heading = token.text;
-      if (token.type === "code" && /^mermaid(?:\s|$)/i.test(token.lang?.trim() ?? "") && token.text.trim()) {
-        const title = token.text.match(/^[ \t]*(?:accTitle|title):[ \t]*(.+)$/mi)?.[1] ?? heading;
-        drawings.push({ source: token.text, title: title.trim().slice(0, 120) });
-      }
-      if (token.type !== "link" && token.type !== "image") return;
-      const path = localPath(token.href);
-      if (path) links.push({ path, label: token.text, image: token.type === "image" });
-    });
-  } catch { /* A malformed reply must not break the file panel. */ }
-  return { links, drawings };
-}
-
 // None of these belongs in a chat message. Images come back in after the
 // sanitizer, for files on the agent's machine only.
 const FORBIDDEN = ["img", "picture", "video", "audio", "iframe", "form", "input", "button", "style"];
@@ -259,7 +160,10 @@ interface Block {
 }
 
 function parseBlock(tokens: Token[]): Block {
-  const parsed = marked.parser(tokens);
+  return sanitize(marked.parser(tokens));
+}
+
+function sanitize(parsed: string): Block {
   const clean = DOMPurify.sanitize(parsed, {
     USE_PROFILES: { html: true }, FORBID_TAGS: FORBIDDEN, FORBID_ATTR: ["style", "class", "id", "background"],
   });
@@ -292,7 +196,7 @@ export function blockRenderer(): (text: string, options: RenderOptions) => strin
       kept.clear();
       return cached.map((block) => block.open ? fill(block.clean, options) : block.clean);
     }
-    const tokens = marked.lexer(text);
+    const tokens = tokensFor(text);
     // A complete long reply can have hundreds of plain paragraphs. Parse
     // them together on first mount. Streamed, interactive and embedded
     // content keeps independent blocks for updates and selection.
@@ -323,6 +227,87 @@ export function blockRenderer(): (text: string, options: RenderOptions) => strin
     kept = seen;
     if (options.final) prose.set(text, blocks);
     return blocks.map((block) => block.open ? fill(block.clean, options) : block.clean);
+  };
+}
+
+// Sanitize and mount in small batches. On return, start at the saved
+// passage and work outwards. Empty slots reserve off-screen height.
+export function messageRenderer(source: () => string, options: RenderOptions, passage = 0) {
+  const render = blockRenderer();
+  const slot: Block = { clean: "", open: false };
+  const [ready, publish] = createSignal<{ source: string; blocks: Block[]; complete: boolean }>();
+  let requested = "";
+  let stop: (() => void) | undefined;
+  let frame = 0;
+  const load = (text: string) => {
+    const cached = prose.get(text);
+    const version = generation;
+    const build = (pages?: string[]) => {
+      // If the worker is unavailable, keep the whole source readable.
+      // Retrying a failed parse on the UI thread can freeze the window.
+      const plain = !cached && !pages ? textSlices(text) : undefined;
+      const count = cached?.length ?? pages?.length ?? plain!.length;
+      let left = passage < count ? passage : 0;
+      let right = left;
+      const blocks = Array<Block>(left).fill(slot);
+      const next = () => {
+        const start = performance.now();
+        for (let n = 0; n < 8 && (left || right < count); n++) {
+          const i = right === count || left > 0 && n % 2 === 1 ? --left : right++;
+          blocks[i] = cached ? cached[i] : pages ? sanitize(pages[i]) :
+            { clean: `<span class="raw-prose">${escapeHtml(plain![i])}</span>`, open: false };
+          if (performance.now() - start > 4) break;
+        }
+        const complete = left === 0 && right === count;
+        publish({ source: text, blocks: blocks.slice(), complete });
+        if (!complete) {
+          frame = requestAnimationFrame(next);
+          return;
+        }
+        if (pages && requested === text && version === generation) prose.set(text, blocks);
+        stop = undefined;
+        if (requested !== text) load(requested);
+      };
+      frame = requestAnimationFrame(next);
+    };
+    stop = cached ? () => {} : parseProse(text, build);
+    if (cached) build();
+  };
+  const cancel = () => {
+    requested = "";
+    stop?.();
+    stop = undefined;
+    cancelAnimationFrame(frame);
+  };
+  onCleanup(cancel);
+  const large = () => {
+    const text = source();
+    return text.length > 128 << 10 ? text : "";
+  };
+  createEffect(large, (text) => {
+    if (requested && !text.startsWith(requested)) {
+      cancel();
+      publish(undefined);
+    }
+    requested = text;
+    if (text && !stop) load(text);
+  });
+
+  const wrap = (html: string) => `<div class="md passage">${html}</div>`;
+  // Each interactive passage tracks its own images and lazy libraries.
+  // Appending a page never re-highlights all the code above it.
+  const passages = mapArray(() => ready()?.blocks, (block) =>
+    block === slot ? '<div class="md passage reserved" aria-hidden="true"></div>'
+      : block.open ? createMemo(() => wrap(fill(block.clean, options))) : wrap(block.clean));
+  return () => {
+    const text = source();
+    if (!large()) return { blocks: render(text, options), busy: false };
+    const value = ready();
+    if (!value || !text.startsWith(value.source)) {
+      return { blocks: render(text.slice(0, 2048), { ...options, final: false }), busy: true };
+    }
+    const blocks = passages().map((page) => typeof page === "string" ? page : page());
+    return { blocks, busy: !value.complete || text !== value.source };
   };
 }
 
@@ -357,7 +342,7 @@ function remember<T>(limit: number, length: (value: T) => number, budget = 4 << 
   };
 }
 
-const prose = remember<Block[]>(512, (blocks) => blocks.reduce((n, block) => n + block.clean.length + 40, 0));
+const prose = remember<Block[]>(512, (blocks) => blocks.reduce((n, block) => n + block.clean.length + 40, 0), 12 << 20);
 const mathHtml = remember<string>(2000, (html) => html.length, 1 << 20);
 const codeHtml = remember<string>(500, (html) => html.length);
 const diagrams = remember<string>(200, (svg) => svg.length, 8 << 20);
@@ -389,6 +374,9 @@ function math(tex: string, display: boolean): string {
  *  the highlighter has not arrived yet. `named` is a language's name, or
  *  the extension of a file in it. */
 export function highlightCode(source: string, named: string): string {
+  // Keep large fenced replies as inexpensive and copyable as large files.
+  // Highlighting can turn a single block into hundreds of thousands of nodes.
+  if (source.length > 100_000) return escapeHtml(source);
   const library = hljs.get();
   const language = fenceType(named)?.language || named;
   if (!library || !library.getLanguage(language)) return escapeHtml(source);

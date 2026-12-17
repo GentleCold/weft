@@ -15,6 +15,7 @@ use weft_proto::{Cli, DaemonToHub, HubToDaemon, SessionState, PROTOCOL_VERSION};
 
 use crate::node::Node;
 use crate::session::Status;
+use crate::store::Target;
 use crate::worktree;
 
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -215,6 +216,20 @@ async fn connection(
                             if synced {
                                 continue;
                             }
+                            // Locally committed copies outlive this socket and even
+                            // a crash before the original reply reached the Hub.
+                            let store = node.store().clone();
+                            let replay = answer.clone();
+                            tokio::spawn(async move {
+                                match store.unlisted().await {
+                                    Ok(rows) => for (target, request_id) in rows {
+                                        let _ = replay.send((DaemonToHub::SessionCopied {
+                                            request_id, target, ok: true,
+                                        }, None));
+                                    },
+                                    Err(error) => tracing::warn!(%error, "cannot replay copy receipts"),
+                                }
+                            });
                             answers.archives.clear();
                             synced = true;
                             node.clock.online.send_replace(true);
@@ -270,18 +285,25 @@ async fn connection(
                                 DaemonToHub::WorktreeMade { request_id, cwd }
                             });
                         }
+                        HubToDaemon::DiscardCopy { request_id, target } => {
+                            if !node.config().sessions.contains_key(&target) {
+                                node.store().reject_copy(target, request_id);
+                            }
+                        }
                         HubToDaemon::CopySession { request_id, source, target, through } => {
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
-                                let ok = node.copy(&source, &target, through).await.is_ok();
-                                DaemonToHub::SessionCopied { request_id, ok }
+                                let destination = Target::requested(&target, &request_id, node.store());
+                                let ok = node.copy(&source, destination, through).await.is_ok();
+                                DaemonToHub::SessionCopied { request_id, target, ok }
                             });
                         }
                         HubToDaemon::ImportSession { request_id, preset_id, cwd, cli_session, target, title } => {
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
-                                let ok = node.import(&preset_id, &cwd, &cli_session, target, title).await.is_ok();
-                                DaemonToHub::SessionCopied { request_id, ok }
+                                let destination = Target::requested(&target, &request_id, node.store());
+                                let ok = node.import(&preset_id, &cwd, &cli_session, destination, title).await.is_ok();
+                                DaemonToHub::SessionCopied { request_id, target, ok }
                             });
                         }
                         HubToDaemon::Rejected { .. } | HubToDaemon::Access { .. }
@@ -306,10 +328,12 @@ async fn connection(
                 }
                 Some((made, active)) = answers.receive.recv(), if synced => {
                     let text = frame(&made)?;
-                    if answers.recent.len() == 32 {
-                        answers.recent.pop_front();
+                    if !matches!(made, DaemonToHub::SessionCopied { ok: true, .. }) {
+                        if answers.recent.len() == 32 {
+                            answers.recent.pop_front();
+                        }
+                        answers.recent.push_back((Instant::now(), text.clone()));
                     }
-                    answers.recent.push_back((Instant::now(), text.clone()));
                     answers.pending = active;
                     wire.tx.send(&text).await?;
                     answers.pending = None;

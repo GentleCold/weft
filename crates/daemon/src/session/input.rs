@@ -67,7 +67,7 @@ impl Session {
         if self.submitting.contains_key(id) || self.queued_answer(id) {
             return Err("Another reply to this question is already being delivered.".into());
         }
-        let at = *self.index.get(id).ok_or(CLOSED)?;
+        let at = *self.items.index.get(id).ok_or(CLOSED)?;
         let item = &self.items[at];
         match (&item.body, response) {
             (
@@ -126,7 +126,7 @@ impl Session {
                     let current = self.in_turn()
                         && self
                             .last_turn()
-                            .and_then(|key| self.index.get(key))
+                            .and_then(|key| self.items.index.get(key))
                             .is_some_and(|start| *start < at);
                     // A child can still be running after the parent has
                     // finished. Its reply can only go to that live adapter.
@@ -159,7 +159,7 @@ impl Session {
         answers: Vec<String>,
         submission: &Submission,
     ) -> Result<Reply, String> {
-        let item = &self.items[*self.index.get(id).ok_or(CLOSED)?];
+        let item = &self.items[*self.items.index.get(id).ok_or(CLOSED)?];
         let ItemBody::Question {
             delivery: Delivery::FollowUp,
             questions,
@@ -248,7 +248,7 @@ impl Session {
         response: Option<UserResponse>,
     ) -> Result<(), String> {
         self.writable()?;
-        let at = *self.index.get(id).ok_or(CLOSED)?;
+        let at = *self.items.index.get(id).ok_or(CLOSED)?;
         let withdrawn = response.is_none();
         match (&mut self.items[at].body, response) {
             (

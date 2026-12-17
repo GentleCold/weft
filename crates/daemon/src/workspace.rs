@@ -161,12 +161,11 @@ fn digest(data: &[u8]) -> String {
 /// even for same-size replacements with an unchanged modification time.
 pub async fn read_file(cwd: &Path, path: &str, known: Option<String>) -> Result<Reply, String> {
     let path = resolve(cwd, path);
-    tokio::task::spawn_blocking(move || {
+    crate::store::blocking_read(move |request| {
         use std::io::Read;
-        let meta = std::fs::metadata(&path).map_err(|e| problem(&path, e))?;
-        if !meta.is_file() {
-            return Err(format!("{} is not a file", path.display()));
-        }
+        let failed = |e| anyhow::Error::msg(problem(&path, e));
+        let meta = std::fs::metadata(&path).map_err(failed)?;
+        anyhow::ensure!(meta.is_file(), "{} is not a file", path.display());
         let named = mime_of(&path);
         let mut reply = Reply::File {
             path: path.to_string_lossy().into_owned(),
@@ -176,14 +175,18 @@ pub async fn read_file(cwd: &Path, path: &str, known: Option<String>) -> Result<
             data: None,
         };
         if meta.len() <= FILE_LIMIT {
+            request.check()?;
             let mut bytes = Vec::with_capacity(meta.len() as usize);
             std::fs::File::open(&path)
                 .and_then(|f| f.take(FILE_LIMIT + 1).read_to_end(&mut bytes))
-                .map_err(|e| problem(&path, e))?;
-            if bytes.len() as u64 > FILE_LIMIT {
-                return Err("file changed while reading it".into());
-            }
+                .map_err(failed)?;
+            anyhow::ensure!(
+                bytes.len() as u64 <= FILE_LIMIT,
+                "file changed while reading it"
+            );
+            request.check()?;
             let hash = digest(&bytes);
+            request.check()?;
             let mime = named.unwrap_or_else(|| {
                 if std::str::from_utf8(&bytes).is_ok() {
                     "text/plain"
@@ -203,32 +206,33 @@ pub async fn read_file(cwd: &Path, path: &str, known: Option<String>) -> Result<
         Ok(reply)
     })
     .await
-    .map_err(|_| "cannot read file".to_owned())?
+    .map_err(|err| err.to_string())
 }
 
 /// The entries of a directory: directories first, then by name.
 pub async fn list_dir(cwd: &Path, path: &str, known: Option<String>) -> Result<Reply, String> {
     let path = resolve(cwd, path);
-    let listing = tokio::task::spawn_blocking(move || {
-        let mut reader = std::fs::read_dir(&path).map_err(|e| problem(&path, e))?;
+    crate::store::blocking_read(move |request| {
+        let mut reader =
+            std::fs::read_dir(&path).map_err(|e| anyhow::Error::msg(problem(&path, e)))?;
         let mut entries: Vec<DirEntry> = reader
             .by_ref()
             .flatten()
             .take(DIR_LIMIT)
             .map(|entry| {
+                request.check()?;
                 let meta = std::fs::metadata(entry.path()).ok();
-                DirEntry {
+                Ok(DirEntry {
                     name: entry.file_name().to_string_lossy().into_owned(),
                     dir: meta.as_ref().is_some_and(|meta| meta.is_dir()),
                     size: meta.map(|meta| meta.len()).unwrap_or(0),
-                }
+                })
             })
-            .collect();
+            .collect::<anyhow::Result<_>>()?;
         entries.sort_by_cached_key(|entry| (!entry.dir, entry.name.to_lowercase()));
         let truncated = reader.next().is_some();
         let path = path.to_string_lossy().into_owned();
-        let bytes =
-            serde_json::to_vec(&(&path, &entries, truncated)).map_err(|err| err.to_string())?;
+        let bytes = serde_json::to_vec(&(&path, &entries, truncated))?;
         let hash = digest(&bytes);
         if known.as_ref() == Some(&hash) {
             entries.clear();
@@ -239,9 +243,9 @@ pub async fn list_dir(cwd: &Path, path: &str, known: Option<String>) -> Result<R
             truncated,
             digest: Some(hash),
         })
-    });
-    let lost = |_| "the directory was not read to its end".to_string();
-    listing.await.map_err(lost)?
+    })
+    .await
+    .map_err(|err| err.to_string())
 }
 
 async fn diff_base(cwd: &Path) -> Result<(Option<String>, String), String> {

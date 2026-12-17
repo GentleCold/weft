@@ -24,6 +24,38 @@ pub struct Envelope {
 }
 
 impl Envelope {
+    fn queued(&self, queue: &[Queued]) -> Option<SendStatus> {
+        let entry = queue.iter().find(|q| q.id == self.id)?;
+        Some(if source(entry) == Some(&self.sender) {
+            entry.delivery.unwrap_or(SendStatus::Queued)
+        } else {
+            SendStatus::Unconfirmed
+        })
+    }
+
+    fn authorized(&self, session: &Session) -> bool {
+        let config = session.shared.config.borrow();
+        if !session.hub_online()
+            || self.request.thread != session.id
+            || self.sender == session.id
+            || !config
+                .available_at(&session.id, session.issued, true)
+                .is_ok_and(|s| s.run_id == self.destination_run)
+        {
+            return false;
+        }
+        match &self.remote {
+            Some(permit) => {
+                permit.active
+                    && peer::incoming(&config, &session.id, &self.sender, &self.id)
+                        .is_some_and(|current| Arc::ptr_eq(&current, permit))
+            }
+            None => config
+                .available_at(&self.sender, session.issued, true)
+                .is_ok_and(|s| s.run_id == self.request.run),
+        }
+    }
+
     pub(crate) fn remote(
         permit: &Arc<crate::access::Permit>,
         id: String,
@@ -97,6 +129,10 @@ impl Drop for Links {
 }
 
 impl Links {
+    pub(super) fn recorded(&self, id: &str) -> bool {
+        self.sent.values().any(|sent| sent == id)
+    }
+
     pub(super) fn revoke(&mut self, config: &Config, since: u64) {
         self.allowed
             .retain(|id, _| !config.archived_since(id, since));
@@ -265,7 +301,7 @@ impl Session {
         let ItemBody::User {
             references: Some(refs),
             ..
-        } = &self.items[self.index[id]].body
+        } = &self.items[self.items.index[id]].body
         else {
             return;
         };
@@ -298,20 +334,22 @@ impl Session {
     }
 
     pub(super) async fn dispatch(&mut self, request: Request) {
-        if !self.hub_online() {
-            return;
-        }
         let target = &request.thread;
         let Some(grant) = self.links.allowed.get(target).cloned() else {
             return;
         };
-        if !grant.current(&self.shared.config.borrow(), target, self.issued) {
-            return;
-        }
-        if !self.in_turn()
-            || self.stop_at.is_some()
-            || !self.links.accepts(&request.proof)
-            || request.run != self.run_id()
+        let authorized = |session: &Self| {
+            let config = session.shared.config.borrow();
+            session.hub_online()
+                && session.in_turn()
+                && session.stop_at.is_none()
+                && session.links.accepts(&request.proof)
+                && config
+                    .available_at(&session.id, session.issued, true)
+                    .is_ok_and(|s| s.run_id == request.run)
+                && grant.current(&config, target, session.issued)
+        };
+        if !authorized(self)
             || request.text.trim().is_empty()
             || request.text.len() > 6144
             || request
@@ -329,12 +367,21 @@ impl Session {
             if let Some(Item {
                 body:
                     ItemBody::Dispatch {
-                        text, mode, status, ..
+                        sender,
+                        thread,
+                        text,
+                        mode,
+                        status,
+                        ..
                     },
                 ..
-            }) = self.index.get(id).map(|&at| &self.items[at])
+            }) = self.items.index.get(id).map(|&at| &self.items[at])
             {
-                if *text == request.text && *mode == request.mode {
+                if sender == &self.id
+                    && thread == target
+                    && *text == request.text
+                    && *mode == request.mode
+                {
                     let _ = request.reply.send((id.clone(), *status));
                 }
             }
@@ -368,12 +415,7 @@ impl Session {
         self.links.sent.insert(key, id.clone());
         let destination = target.clone();
         let node = self.shared.node.upgrade();
-        if self.stop_at.is_some()
-            || !self.hub_online()
-            || self.writable().is_err()
-            || !grant.current(&self.shared.config.borrow(), target, self.issued)
-            || node.is_none()
-        {
+        if !authorized(self) || node.is_none() {
             self.sent(&destination, &id, SendStatus::Failed);
             return;
         }
@@ -399,89 +441,97 @@ impl Session {
         }
     }
 
-    pub(super) async fn receive(&mut self, message: Envelope) {
+    pub(super) async fn receive(&mut self, mut message: Envelope) {
+        let recorded = if message.authorized(self) {
+            self.shared
+                .store
+                .notification_receipt(message.sender.clone(), self.id.clone(), message.id.clone())
+                .await
+        } else {
+            Some(SendStatus::Failed)
+        };
+        // The grant, either run or an archive revision can change during I/O.
+        let prior = if message.authorized(self) {
+            recorded.or_else(|| message.queued(&self.meta.queue))
+        } else {
+            Some(SendStatus::Failed)
+        };
+        let status = match prior {
+            Some(status) => status,
+            None => self.deliver_notification(&mut message).await,
+        };
         let Envelope {
             id,
             sender,
-            destination_run,
-            fallback,
             request,
             remote,
+            ..
         } = message;
-        let valid = {
-            let config = self.shared.config.borrow();
-            let valid_sender = match remote {
-                Some(permit) => {
-                    permit.active
-                        && peer::incoming(&config, &self.id, &sender, &id)
-                            .is_some_and(|current| Arc::ptr_eq(&current, &permit))
-                }
-                None => config
-                    .available_at(&sender, self.issued, true)
-                    .is_ok_and(|s| s.run_id == request.run),
-            };
-            valid_sender
-                && config
-                    .available_at(&self.id, self.issued, true)
-                    .is_ok_and(|s| s.run_id == destination_run)
-        };
-        let ready = valid
-            && self.hub_online()
-            && self.meta.creation.is_none()
-            && destination_run == self.run_id()
-            && request.thread == self.id
-            && self.id != sender
-            && !self.index.contains_key(&id)
-            && !self.withdrawn.contains(&id)
-            && self.meta.queue.iter().all(|q| q.id != id)
-            && self.meta.timeline.ready().is_ok();
-        let mut status = SendStatus::Failed;
-        if ready {
-            let intent =
-                self.last_turn()
-                    .filter(|_| self.in_turn())
-                    .map(|turn| match request.mode {
-                        SendMode::Interrupt => PromptIntent::Interrupt(turn.into()),
-                        SendMode::Steer => PromptIntent::Steer(turn.into()),
-                        SendMode::Queue => PromptIntent::Queue(turn.into()),
-                    });
-            let entry = Queued {
-                revision: weft_common::new_id(),
-                notify: None,
-                id: id.clone(),
-                effort: None,
-                text: request.text,
-                attachments: Vec::new(),
-                reply: None,
-                route: Some(MessageRoute {
-                    wake_at: None,
-                    source: Some(sender.clone()),
-                    mode: SendMode::Queue,
-                }),
-                delivery: None,
-            };
-            if self.deliver(entry, intent, false, fallback).await.is_ok() {
-                // A committed prompt can still fail the final launch check.
-                // Its row then records failure and must never be replayed.
-                if let Some(queued) = self.meta.queue.iter().find(|q| q.id == id) {
-                    status = queued.delivery.unwrap_or(SendStatus::Queued);
-                } else if self.is_current_turn(&id) {
-                    let interrupted = self.index.get(&id).is_some_and(|at| matches!(
-                        &self.items[*at].body,
-                        ItemBody::User { route: Some(route), .. } if route.mode == SendMode::Interrupt));
-                    status = if interrupted {
-                        SendStatus::Interrupted
-                    } else {
-                        SendStatus::Started
-                    };
-                }
-            }
-        }
-        // Committed turns and holds already reported their own outcome.
-        if !self.index.contains_key(&id) && status != SendStatus::Review {
+        // A newly started turn or offline hold has already notified the
+        // local writer. Remote senders record the reply on their own machine.
+        if remote.is_none()
+            && (prior.is_some()
+                || (!self.items.index.contains_key(&id) && status != SendStatus::Review))
+            && self
+                .shared
+                .config
+                .borrow()
+                .available_at(&sender, self.issued, true)
+                .is_ok_and(|s| s.run_id == request.run)
+        {
             self.return_receipt(&sender, &id, status);
         }
         let _ = request.reply.send((id, status));
+    }
+
+    async fn deliver_notification(&mut self, message: &mut Envelope) -> SendStatus {
+        use SendStatus::*;
+        if self.meta.creation.is_some() || self.meta.timeline.ready().is_err() {
+            return Failed;
+        }
+        let intent =
+            self.last_turn()
+                .filter(|_| self.in_turn())
+                .map(|turn| match message.request.mode {
+                    SendMode::Interrupt => PromptIntent::Interrupt(turn.into()),
+                    SendMode::Steer => PromptIntent::Steer(turn.into()),
+                    SendMode::Queue => PromptIntent::Queue(turn.into()),
+                });
+        let entry = weft_proto::Queued {
+            revision: weft_common::new_id(),
+            notify: None,
+            id: message.id.clone(),
+            effort: None,
+            text: std::mem::take(&mut message.request.text),
+            attachments: Vec::new(),
+            reply: None,
+            route: Some(MessageRoute {
+                wake_at: None,
+                source: Some(message.sender.clone()),
+                mode: SendMode::Queue,
+            }),
+            delivery: None,
+        };
+        let result = self.deliver(entry, intent, false, message.fallback).await;
+        if !message.authorized(self) {
+            return Unconfirmed;
+        }
+        if result.is_err() {
+            return Failed;
+        }
+        if let Some(status) = message.queued(&self.meta.queue) {
+            return status;
+        }
+        // A committed prompt can still fail the final launch check.
+        if !self.is_current_turn(&message.id) {
+            return Failed;
+        }
+        match self.last_prompt.map(|at| &self.items[at].body) {
+            Some(ItemBody::User {
+                route: Some(route), ..
+            }) if route.mode == SendMode::Interrupt => Interrupted,
+            _ => Started,
+        }
     }
 
     pub(super) fn report_delivery(&self, entry: &Queued, status: SendStatus) {
@@ -514,7 +564,10 @@ impl Session {
     }
 
     pub(super) fn sent(&mut self, thread: &str, id: &str, status: SendStatus) {
-        let Some(&at) = self.index.get(id) else {
+        if self.writable().is_err() {
+            return;
+        }
+        let Some(&at) = self.items.index.get(id) else {
             return;
         };
         if matches!(&self.items[at].body, ItemBody::Dispatch { thread: target, sender, .. } if target == thread && sender == &self.id)

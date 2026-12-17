@@ -1,5 +1,5 @@
 import { defaultKeymap, history, historyKeymap, invertedEffects, selectAll } from "@codemirror/commands";
-import { deleteMarkupBackward, insertNewlineContinueMarkupCommand, markdownLanguage } from "@codemirror/lang-markdown";
+import { deleteMarkupBackward, insertNewlineContinueMarkupCommand } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
 import { Compartment, EditorState, Prec, type Range, StateEffect, StateField, Transaction } from "@codemirror/state";
 import {
@@ -15,6 +15,7 @@ import {
 } from "@codemirror/view";
 
 import { t } from "../strings";
+import { editorMarkdown } from "./editorMarkdown";
 import { listIndent } from "./listEditing";
 import { fileSvg, fileType } from "./filetypes";
 import { iconSvg } from "./icons";
@@ -398,7 +399,7 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
         }),
         drawSelection({ drawRangeCursor: false }),
         inlineFiles,
-        markdownLanguage,
+        editorMarkdown,
         preview,
         EditorView.lineWrapping,
         EditorView.contentAttributes.of({

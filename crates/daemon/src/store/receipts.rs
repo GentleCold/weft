@@ -5,7 +5,68 @@ use super::*;
 use std::collections::HashMap;
 use weft_proto::{SendMode, SendStatus};
 
+#[cfg(test)]
+mod tests;
+
+// A session-only scan of session_rows can look cheaper to SQLite without
+// statistics. Seek the exact ID, including collisions with unrelated rows.
+const DELIVERY: &str = "SELECT CASE WHEN h.kind IS NULL
+        AND json_extract(i.body,'$.kind')='user' AND json_extract(i.body,'$.route.source')=?3
+        THEN json_quote(json_extract(i.body,'$.route.mode')) END
+    FROM item_outline h INDEXED BY message_position CROSS JOIN items i USING(session,ord)
+    WHERE h.session=?1 AND h.id=?2 ORDER BY h.ord DESC LIMIT 1";
+
+fn recorded(
+    db: &Connection,
+    source: &str,
+    target: &str,
+    id: &str,
+) -> rusqlite::Result<Option<SendStatus>> {
+    use SendStatus::*;
+    if db
+        .prepare_cached("SELECT 1 FROM withdrawn WHERE session=?1 AND id=?2")?
+        .exists([target, id])?
+    {
+        return Ok(Some(Withdrawn));
+    }
+    db.prepare_cached(DELIVERY)?
+        .query_row([target, id, source], |row| {
+            // An occupied ID is never available for a new delivery. Only
+            // the original sender can learn the stored route's outcome.
+            if row.get_ref(0)?.data_type() == rusqlite::types::Type::Null {
+                return Ok(Unconfirmed);
+            }
+            Ok(match json_field::<SendMode>(row, 0)? {
+                SendMode::Queue => Started,
+                SendMode::Steer => Steered,
+                SendMode::Interrupt => Interrupted,
+            })
+        })
+        .optional()
+}
+
+fn uncertain(error: anyhow::Error) -> Option<SendStatus> {
+    tracing::warn!(%error, "cannot verify notification delivery");
+    Some(SendStatus::Unconfirmed)
+}
+
 impl Store {
+    /// Only a successful miss permits the receiver to consider a new send.
+    /// The receiving writer checks its own queue after this snapshot.
+    pub(crate) async fn notification_receipt(
+        &self,
+        source: String,
+        target: String,
+        id: String,
+    ) -> Option<SendStatus> {
+        self.read(move |db| {
+            anyhow::ensure!(!pending_history(&db, &target)?, "incomplete thread");
+            Ok(recorded(&db, &source, &target, &id)?)
+        })
+        .await
+        .unwrap_or_else(uncertain)
+    }
+
     pub(crate) async fn peer_receipt(
         &self,
         source: String,
@@ -13,15 +74,18 @@ impl Store {
         id: String,
         slot: tokio::sync::OwnedSemaphorePermit,
     ) -> anyhow::Result<SendStatus> {
-        self.read(move |db| {
-            let _slot = slot;
-            let ids = HashMap::from([(id.as_str(), 0)]);
-            let pending = HashMap::from([(target.as_str(), ids)]);
-            Ok(resolve(&db, &source, pending, true)?
-                .pop()
-                .map_or(SendStatus::Unconfirmed, |(_, status)| status))
-        })
-        .await
+        let status = self
+            .read(move |db| {
+                let _slot = slot;
+                let ids = HashMap::from([(id.as_str(), 0)]);
+                let pending = HashMap::from([(target.as_str(), ids)]);
+                Ok(resolve(&db, &source, pending, true)?
+                    .pop()
+                    .map(|(_, status)| status))
+            })
+            .await
+            .unwrap_or_else(uncertain);
+        Ok(status.unwrap_or(SendStatus::Unconfirmed))
     }
 
     pub(crate) async fn creation_receipts(
@@ -60,11 +124,12 @@ impl Store {
 pub(super) fn reconcile(
     db: &Connection,
     source: &str,
-    items: &[Item],
+    items: &Resident,
 ) -> anyhow::Result<Vec<(usize, SendStatus)>> {
     use SendStatus::*;
     let mut pending = HashMap::<&str, HashMap<&str, usize>>::new();
-    for (at, item) in items.iter().enumerate() {
+    for item in items.iter() {
+        let at = item.ord as usize;
         if let ItemBody::Dispatch {
             thread,
             sender,
@@ -93,29 +158,17 @@ fn resolve(
 ) -> anyhow::Result<Vec<(usize, SendStatus)>> {
     use SendStatus::*;
     let mut changes = Vec::new();
-    for (target, mut ids) in pending {
-        // One queue and one narrow lookup per target, even after a burst.
-        let mut rows = db.prepare_cached(
-            "SELECT h.id, json_quote(json_extract(i.body, '$.route.mode'))
-             FROM item_outline h CROSS JOIN items i USING(session, ord)
-             WHERE h.session=?1 AND h.kind IS NULL
-             AND h.id IN (SELECT key FROM json_each(?2))
-             AND json_extract(i.body, '$.kind')='user'
-             AND json_extract(i.body, '$.route.source')=?3",
-        )?;
-        let delivered = rows.query_map(
-            params![target, serde_json::to_string(&ids)?, source],
-            |row| Ok((row.get::<_, String>(0)?, json_field::<SendMode>(row, 1)?)),
-        )?;
-        for row in delivered {
-            let (id, mode) = row?;
-            let status = match mode {
-                SendMode::Queue => Started,
-                SendMode::Steer => Steered,
-                SendMode::Interrupt => Interrupted,
-            };
-            if let Some(at) = ids.remove(id.as_str()) {
+    for (target, pending_ids) in pending {
+        if pending_history(db, target)? {
+            continue;
+        }
+        // Reuse the prepared seeks and read each target's queue at most once.
+        let mut ids = HashMap::new();
+        for (id, at) in pending_ids {
+            if let Some(status) = recorded(db, source, target, id)? {
                 changes.push((at, status));
+            } else {
+                ids.insert(id, at);
             }
         }
         if ids.is_empty() {
@@ -171,19 +224,65 @@ fn resolve(
                 changes.push((at, Failed));
             }
         }
-        let mut withdrawn =
-            db.prepare_cached("SELECT 1 FROM withdrawn WHERE session=?1 AND id=?2")?;
-        for (id, at) in ids {
-            // Missing evidence after deletion or rewind is not a refusal.
-            changes.push((
-                at,
-                if withdrawn.exists([target, id])? {
-                    Withdrawn
-                } else {
-                    Unconfirmed
-                },
-            ));
-        }
+        // Missing evidence after deletion or rewind is not a refusal.
+        changes.extend(ids.into_values().map(|at| (at, Unconfirmed)));
     }
     Ok(changes)
+}
+
+// A lost acknowledgement can be retried against the same preceding turn
+// after a rewind. Live goal controls use notices as their prompt receipts.
+// Only exceptional rows need a body lookup, even during outline backfill.
+pub(super) fn retire_cut(
+    db: &Connection,
+    session: &str,
+    start: u64,
+    end: u64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO withdrawn (session,id)
+         SELECT h.session,h.id FROM item_outline h
+         WHERE h.session=?1 AND h.ord>=?2 AND h.ord<?3 AND (
+             h.id GLOB 'peer-*' OR h.kind='user' OR
+             (h.kind IS NULL AND h.parent IS NULL AND
+              (SELECT json_extract(body,'$.kind') FROM items
+               WHERE session=h.session AND ord=h.ord) IN ('user','notice'))
+         )",
+        (session, start as i64, end as i64),
+    )?;
+    Ok(())
+}
+
+// Only the requested IDs are looked up. A withdrawal supersedes delivery.
+pub(super) fn receipts(
+    db: &Connection,
+    id: &str,
+    keys: &[String],
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    anyhow::ensure!(!super::pending_history(db, id)?, "incomplete thread");
+    let mut stmt = db.prepare(
+        "SELECT key.value, EXISTS(SELECT 1 FROM withdrawn WHERE session=?1 AND id=key.value),
+             EXISTS(SELECT 1 FROM item_outline INDEXED BY message_position WHERE session=?1 AND id=key.value)
+         FROM json_each(?2) key"
+    )?;
+    let mut rows = stmt.query((id, serde_json::to_string(keys)?))?;
+    let (mut delivered, mut withdrawn) = (Vec::new(), Vec::new());
+    while let Some(row) = rows.next()? {
+        if row.get::<_, bool>(1)? {
+            withdrawn.push(row.get(0)?);
+        } else if row.get::<_, bool>(2)? {
+            delivered.push(row.get(0)?);
+        }
+    }
+    Ok((delivered, withdrawn))
+}
+
+impl Store {
+    pub async fn receipts(
+        &self,
+        id: String,
+        keys: Vec<String>,
+    ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+        self.read(move |db| receipts(&db, &id, &keys)).await
+    }
 }

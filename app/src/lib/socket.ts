@@ -1,70 +1,125 @@
-// One WebSocket connection carrying text frames. In the Tauri shell the
-// socket lives in Rust (the WebSocket plugin), so it does not depend on what
-// each platform's WebView allows; in a browser, during development, it is
-// the page's own.
+// The native shell owns the socket. Hub control uses text, Noise uses
+// binary packets. The development client connects from the browser.
 
-import { inTauri } from "./device";
+import { toBase64, utf8 } from "./bytes";
+import { android, inTauri } from "./device";
 
-export interface Socket {
-  send(text: string): void;
+export interface Socket<Frame = string> {
+  send(frame: Frame, block?: Uint8Array): void;
+  /** Local writes still pending. Small controls never wait on this. */
+  drain?(): Promise<void> | undefined;
   close(): void;
 }
 
+const LOW_WATER = 12 << 10;
+
 export interface SocketEvents {
-  onText(text: string): void;
+  /** Cancels a pending connection, including the native dial. */
+  signal?: AbortSignal;
+  /** A daemon can append the compressed body to a chunk header. */
+  onText(text: string, block?: Uint8Array): void;
   onProgress?(): void;
   /** Called once, when the connection ends for any reason but `close()`. */
   onClose(): void;
 }
 
+export type Transport = Socket<string | Uint8Array<ArrayBuffer>>;
+interface TransportEvents extends SocketEvents {
+  onBinary?(bytes: Uint8Array): void;
+}
+
 /** Resolves once the connection is open; rejects when it cannot be opened. */
-export function openSocket(url: string, events: SocketEvents, relayKey?: string): Promise<Socket> {
+export function openSocket(url: string, events: TransportEvents, relayKey?: string): Promise<Transport> {
+  if (events.signal?.aborted) return Promise.reject(new Error("cancelled"));
   return inTauri ? openTauriSocket(url, events, relayKey) : openBrowserSocket(url, events, relayKey);
 }
 
-function openBrowserSocket(url: string, events: SocketEvents, relayKey?: string): Promise<Socket> {
+function openBrowserSocket(url: string, events: TransportEvents, relayKey?: string): Promise<Transport> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, relayKey ? ["weft", relayKey] : []);
+    ws.binaryType = "arraybuffer";
+    const abort = () => ws.close();
+    events.signal?.addEventListener("abort", abort, { once: true });
     let open = false;
     ws.onopen = () => {
       open = true;
       resolve({
-        send: (text) => ws.send(text),
+        send: (frame) => ws.send(frame),
+        drain: () => ws.readyState === WebSocket.OPEN && ws.bufferedAmount > LOW_WATER
+          ? new Promise<void>((done) => window.setTimeout(done, 12)) : undefined,
         close: () => {
+          events.signal?.removeEventListener("abort", abort);
           ws.onclose = null;
+          ws.onmessage = null;
           ws.close();
         },
       });
     };
     ws.onmessage = (event) => {
       if (typeof event.data === "string") events.onText(event.data);
+      else if (event.data instanceof ArrayBuffer) events.onBinary?.(new Uint8Array(event.data));
     };
-    ws.onclose = () => (open ? events.onClose() : reject(new Error("cannot connect")));
+    ws.onclose = () => {
+      events.signal?.removeEventListener("abort", abort);
+      if (open) events.onClose();
+      else reject(new Error("cannot connect"));
+    };
   });
 }
 
-async function openTauriSocket(url: string, events: SocketEvents, relayKey?: string): Promise<Socket> {
-  const { default: TauriSocket } = await import("@tauri-apps/plugin-websocket");
-  const ws = await TauriSocket.connect(url, relayKey ? { headers: { "x-weft-key": relayKey } } : undefined);
-  let ended = false;
-  const end = (notify: boolean) => {
-    if (ended) return;
-    ended = true;
-    unlisten();
-    ws.disconnect().catch(() => {});
-    if (notify) events.onClose();
-  };
-  const unlisten = ws.addListener((message) => {
-    if (message.type === "Text") events.onText(message.data);
-    else if (message.type === "Close") end(true);
+async function openTauriSocket(url: string, events: TransportEvents, relayKey?: string): Promise<Transport> {
+  const { Channel, invoke } = await import("@tauri-apps/api/core");
+  if (events.signal?.aborted) throw new Error("cancelled");
+  return new Promise((resolve, reject) => {
+    let id: number | undefined;
+    let ended = false;
+    const abort = () => end(true);
+    const end = (notify: boolean) => {
+      if (ended) return;
+      ended = true;
+      events.signal?.removeEventListener("abort", abort);
+      registered.then((id) => invoke("socket_close", { id })).catch(() => {});
+      if (id === undefined) reject(new Error("cannot connect"));
+      else if (notify) events.onClose();
+    };
+    // Native invocations can complete out of order. Submit one packet
+    // at a time to preserve Noise nonce order, including large uploads.
+    let sent = Promise.resolve();
+    // More than all concurrent upload windows. A stuck writer must not
+    // collect an unlimited chain of closures, even for tiny heartbeats.
+    const budget = relayKey ? 2 << 20 : 8 << 20;
+    let queued = 0;
+    const channel = new Channel<number | string | ArrayBuffer | true | null>((data) => {
+      if (ended) return;
+      if (data === null) return end(true);
+      if (data === true) {
+        invoke("socket_drained", { id }).catch(abort);
+        return;
+      }
+      if (typeof data === "string") return events.onText(data);
+      if (typeof data !== "number") return events.onBinary?.(new Uint8Array(data));
+      id = data;
+      const headers = { "x-weft-id": String(id) };
+      resolve({
+        drain: () => !ended && queued > LOW_WATER ? sent : undefined,
+        send(frame) {
+          if (ended) return;
+          const bytes = typeof frame === "string" ? utf8.encode(frame) : frame;
+          const charge = Math.max(256, bytes.byteLength);
+          queued += charge;
+          if (queued > budget) return abort();
+          sent = sent.then(() => {
+            if (ended) return;
+            return invoke<void>("socket_write", android ? { base64: toBase64(bytes) } : bytes, { headers });
+          }).then(() => { queued -= charge; }, abort);
+        },
+        close: () => end(false),
+      });
+    });
+    // Registration completes before the native dial. The ordered channel
+    // announces the same ID again only when the connection is writable.
+    const registered = invoke<number>("socket_run", { url, key: relayKey, events: channel });
+    events.signal?.addEventListener("abort", abort, { once: true });
+    registered.catch(abort);
   });
-  // The native bridge can complete concurrent invocations out of order.
-  // Preserve the exact Noise nonce order, including across large uploads.
-  let sent = Promise.resolve();
-  return {
-    send: (text) => {
-      sent = sent.then(() => ended ? undefined : ws.send(text)).catch(() => end(true));
-    },
-    close: () => end(false),
-  };
 }

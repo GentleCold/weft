@@ -60,7 +60,10 @@ export class Room extends DurableObject<unknown> {
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
-    if (typeof message !== "string" || message.length > 128 << 10) return socket.close(1009, "invalid frame");
+    // The listener's text heartbeat is handled by the auto response.
+    // Uploads and replies use the same encrypted packet limit in both directions.
+    if (typeof message === "string") return socket.close(1003, "expected a Noise packet");
+    if (message.byteLength < 17 || message.byteLength > 65_535) return socket.close(1009, "invalid frame");
     const peer = this.peerOf(socket);
     if (peer) peer.send(message);
     // Half a tunnel carries nothing: its other end is gone or never came.

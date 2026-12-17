@@ -328,11 +328,10 @@
   border-bottom: 1.5px solid var(--muted);
   flex: none;
 }
-/* Pin, archive, delete: where the time stands, while the row is pointed
-   at. They take the row's ground, so what lies under them does not show. */
+/* Actions replace secondary details so hovering never hides the title. */
 .row-acts {
   position: absolute;
-  top: 0;
+  height: 29px;
   right: 0;
   bottom: 0;
   display: none;
@@ -345,7 +344,7 @@
   display: grid;
   place-items: center;
   width: 30px;
-  height: 32px;
+  height: 28px;
   padding: 0;
   border: 2px solid transparent;
   background: none;
@@ -394,8 +393,12 @@
     display: flex;
   }
 }
-.row-title {
+.row-body {
   flex: 1;
+  min-width: 0;
+}
+.row-title, .row-source {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -403,10 +406,16 @@
 .row.unread .row-title {
   font-weight: 700;
 }
+.row-source { flex: 1; }
 .row-time {
-  color: var(--muted);
-  font-size: 12px;
   flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.row:has(:focus-visible) .row-body small { padding-inline-end: 86px; }
+.row:has(:focus-visible) :is(.row-time, .row-branch, .pane-number) { display: none; }
+@media (hover: hover) {
+  .row:hover .row-body small { padding-inline-end: 86px; }
+  .row:hover :is(.row-time, .row-branch, .pane-number) { display: none; }
 }
 /* A session that works in a worktree of its own. */
 .row-branch {
@@ -431,10 +440,12 @@
   font-size: 13px;
 }
 .space-pinned .row-main { padding-left: 22px; }
-.row-title small {
-  display: block;
+.row-body small {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 19px;
   overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;

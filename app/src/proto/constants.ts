@@ -2,11 +2,15 @@
 import type { Cli } from "./Cli";
 import type { Effort } from "./Effort";
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const AVATARS = 64;
 export const PROMPT_LIMIT = 2097152;
 export const ANSWER_LIMIT = 65536;
 export const UPLOAD_LIMIT = 20971520;
+export const UPLOAD_HEADER = 8192;
+export const UPLOAD_PART = 53248;
+export const UPLOAD_WINDOW = 8;
+export const INDEX_REQUEST_LIMIT = 16777216;
 export const EFFORTS: Record<Cli, Effort[]> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
   codex: ["low", "medium", "high", "xhigh", "persistent"],

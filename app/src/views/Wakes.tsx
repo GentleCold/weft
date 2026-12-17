@@ -174,7 +174,7 @@ export function Wakes(props: { session: Session; machine: string }) {
   const historical = () => {
     const view = content.views[props.session.id];
     const at = view?.turns.at(-1);
-    const item = at === undefined ? undefined : view.items[at];
+    const item = at === undefined ? undefined : view.items[at - view.start];
     const body = item?.body;
     return body?.kind === "user" && !body.active && body.stats?.completed == null ? item?.id : undefined;
   };

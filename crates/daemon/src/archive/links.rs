@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, CONTROLS};
-use pulldown_cmark::{Event, LinkType, Parser, Tag};
-use weft_proto::{Item, ItemBody, NoteEdit, SideNote};
+use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+use weft_proto::{ItemBody, NoteEdit, SideNote};
 
 use super::{thread, Layout, Meta};
 use crate::{notebook, transfer::snapshot};
@@ -36,15 +36,10 @@ impl<'a> Links<'a> {
         }
     }
 
-    pub fn reset(&mut self) {
-        self.attachments.clear();
+    pub fn reset(&mut self, attachments: HashMap<String, String>) {
+        self.attachments = attachments;
         self.original.clear();
         self.previous.clear();
-    }
-
-    pub fn upload(&mut self, source: &str, target: &str) {
-        self.attachments
-            .insert(source[..32].to_owned(), target.to_owned());
     }
 
     fn path(&self, name: &str) -> Option<String> {
@@ -55,7 +50,10 @@ impl<'a> Links<'a> {
         let mut dir = path.as_str();
         if let Some((prefix, file)) = dir.rsplit_once('/') {
             if prefix.ends_with("/uploads") {
-                if let Some(local) = file.get(..32).and_then(|key| self.attachments.get(key)) {
+                if let Some(local) = file
+                    .get(..32)
+                    .and_then(|key| self.attachments.get(&key.to_ascii_lowercase()))
+                {
                     return Some(local.clone());
                 }
             }
@@ -77,66 +75,110 @@ impl<'a> Links<'a> {
         None
     }
 
+    // Match the parser's URL against its source spelling. Keep fragments
+    // verbatim, but treat \# and %23 as part of the filename.
+    fn destination(&self, source: &str, url: &str) -> Option<(usize, String)> {
+        let mut rest = source;
+        let mut end = url.len();
+        for (i, ch) in url.char_indices() {
+            if ch == '#' && rest.starts_with('#') {
+                end = i;
+                break;
+            }
+            if ch.is_ascii_punctuation() && rest.starts_with('\\') && rest[1..].starts_with(ch) {
+                rest = &rest[1..];
+            }
+            rest = rest.strip_prefix(ch)?;
+        }
+        let url = &url[..end];
+        let scheme = if url.starts_with("file://") {
+            "file://"
+        } else {
+            ""
+        };
+        let path = &url[scheme.len()..];
+        if path.starts_with("//") || path.contains("://") {
+            return None;
+        }
+        if let Some((prefix, tail)) = path.split_once(':') {
+            if !(prefix.contains(['/', '\\']) || prefix.len() == 1 && tail.starts_with(['/', '\\']))
+            {
+                return None;
+            }
+        }
+        let decoded = percent_decode_str(path).decode_utf8().ok()?;
+        let local = self.path(&decoded)?.replace('\\', "/");
+        const ENCODE: &percent_encoding::AsciiSet = &CONTROLS
+            .add(b'%')
+            .add(b' ')
+            .add(b'<')
+            .add(b'>')
+            .add(b'(')
+            .add(b')')
+            .add(b'"')
+            .add(b'#')
+            .add(b'[')
+            .add(b']');
+        Some((
+            source.len() - rest.len(),
+            format!("{scheme}{}", utf8_percent_encode(&local, ENCODE)),
+        ))
+    }
+
     fn markdown(&self, text: &mut String) {
-        if !text.contains("](") {
+        if !text.contains("](") && !text.contains("]:") && !text.contains("<file://") {
             return;
         }
         let mut edits = Vec::new();
-        for (event, span) in Parser::new(text).into_offset_iter() {
-            let Event::Start(
-                Tag::Image {
-                    dest_url,
-                    link_type: LinkType::Inline,
-                    ..
-                }
-                | Tag::Link {
-                    dest_url,
-                    link_type: LinkType::Inline,
-                    ..
-                },
-            ) = event
+        let mut edit = |span: std::ops::Range<usize>, delimiter: &str, url: &str| {
+            let Some((_, after)) = text.get(span.clone()).and_then(|s| s.split_once(delimiter))
             else {
-                continue;
+                return;
             };
-            let url = dest_url.strip_prefix("file://").unwrap_or(&dest_url);
-            if url.contains("://") {
-                continue;
+            let after = after.trim_start();
+            let source = after.strip_prefix('<').unwrap_or(after);
+            if let Some((len, value)) = self.destination(source, url) {
+                let start = span.end - source.len();
+                edits.push((start..start + len, value));
             }
-            let Ok(decoded) = percent_decode_str(url).decode_utf8() else {
-                continue;
-            };
-            let (raw, anchor) = decoded
-                .split_once('#')
-                .map_or((decoded.as_ref(), ""), |(path, _)| {
-                    (path, &decoded[path.len()..])
-                });
-            let Some(local) = self.path(raw) else {
-                continue;
-            };
-            let Some((_, after)) = text[span.clone()].rsplit_once("](") else {
-                continue;
-            };
-            let after = after
-                .trim_start()
-                .strip_prefix('<')
-                .unwrap_or(after.trim_start());
-            if !after.starts_with(dest_url.as_ref()) {
-                continue;
+        };
+        let parser = Parser::new(text);
+        for (_, def) in parser.reference_definitions().iter() {
+            edit(def.span.clone(), "]:", &def.dest);
+        }
+        // Search after the label, which can contain code or another image
+        // with exactly the same URL. Titles may also contain "](".
+        let mut links = Vec::new();
+        let mut last = 0;
+        for (event, span) in parser.into_offset_iter() {
+            match event {
+                Event::Start(
+                    Tag::Image {
+                        dest_url,
+                        link_type,
+                        ..
+                    }
+                    | Tag::Link {
+                        dest_url,
+                        link_type,
+                        ..
+                    },
+                ) => {
+                    if link_type == LinkType::Autolink && dest_url.starts_with("file://") {
+                        edit(span.clone(), "<", &dest_url.replace(r"\#", "#"));
+                    }
+                    links.push((link_type == LinkType::Inline).then_some(dest_url));
+                    last = span.start;
+                    continue;
+                }
+                Event::End(TagEnd::Link | TagEnd::Image) => {
+                    if let Some(Some(url)) = links.pop() {
+                        edit(last..span.end, "](", &url);
+                    }
+                }
+                _ => {}
             }
-            let start = span.end - after.len();
-            const ENCODE: &percent_encoding::AsciiSet = &CONTROLS
-                .add(b'%')
-                .add(b' ')
-                .add(b'<')
-                .add(b'>')
-                .add(b'(')
-                .add(b')')
-                .add(b'"')
-                .add(b'#')
-                .add(b'[')
-                .add(b']');
-            let encoded = utf8_percent_encode(&local.replace('\\', "/"), ENCODE).to_string();
-            edits.push((start..start + dest_url.len(), encoded + anchor));
+            last = span.end;
         }
         if edits.is_empty() {
             return;
@@ -163,7 +205,7 @@ impl<'a> Links<'a> {
         }
     }
 
-    pub fn transcript(&self, meta: &mut Meta, items: &mut [Item]) {
+    pub fn transcript(&self, meta: &mut Meta) {
         self.markdown(&mut meta.draft);
         for wake in &mut meta.wakes {
             self.markdown(&mut wake.text);
@@ -174,18 +216,19 @@ impl<'a> Links<'a> {
         if let Some(note) = &mut meta.side {
             self.side(note);
         }
-        for item in items {
-            match &mut item.body {
-                ItemBody::User { text, .. } | ItemBody::Agent { text, .. } => self.markdown(text),
-                ItemBody::Tool { diffs, .. } => {
-                    for file in diffs {
-                        if let Some(path) = self.path(&file.path) {
-                            file.path = path;
-                        }
+    }
+
+    pub fn body(&self, body: &mut ItemBody) {
+        match body {
+            ItemBody::User { text, .. } | ItemBody::Agent { text, .. } => self.markdown(text),
+            ItemBody::Tool { diffs, .. } => {
+                for file in diffs {
+                    if let Some(path) = self.path(&file.path) {
+                        file.path = path;
                     }
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
 
@@ -214,8 +257,8 @@ impl<'a> Links<'a> {
             .zip(b.clone().rev())
             .take_while(|(a, b)| a == b)
             .count();
-        edit.start = prefix as u32;
-        edit.remove = (a.count() - suffix) as u32;
+        edit.start = prefix.try_into()?;
+        edit.remove = (a.count() - suffix).try_into()?;
         for _ in 0..suffix {
             b.next_back();
         }
@@ -223,4 +266,54 @@ impl<'a> Links<'a> {
         self.previous = next;
         Ok(())
     }
+}
+
+#[test]
+fn rewrites_only_markdown_file_destinations() {
+    let mut layout = Layout::default();
+    layout.names.insert("/old".into(), 0);
+    let paths = [PathBuf::from("/new folder")];
+    let links = Links::new(&layout, &paths, HashMap::new());
+    let examples = r#"
+Plain /old/file and `<file:///old/file>` and `[code](/old/file)`.
+[web](https://example.invalid/old/file) <https://example.invalid/old/file>
+[local](#section) [remote](//host/old/file)
+
+```
+[ref]: /old/file
+<file:///old/file>
+```
+
+    [code](/old/file)
+"#;
+    let mut text = format!(
+        r#"Before ![preview][photo], [photo][] and [photo].
+
+[photo]: </old/a%23b.png#L2-L4> "See /old/a%23b.png"
+[doc]: /old/a\#b.md#L3 'Title'
+
+[doc] and <file:///old/a%23b.md#L4> then [x](/old/a\#b.md#L5 "a ]( title").
+See <file:///old/a\#b.md#L6>.
+{examples}"#
+    );
+    links.markdown(&mut text);
+    assert_eq!(
+        text,
+        format!(
+            r#"Before ![preview][photo], [photo][] and [photo].
+
+[photo]: </new%20folder/a%23b.png#L2-L4> "See /old/a%23b.png"
+[doc]: /new%20folder/a%23b.md#L3 'Title'
+
+[doc] and <file:///new%20folder/a%23b.md#L4> then [x](/new%20folder/a%23b.md#L5 "a ]( title").
+See <file:///new%20folder/a%23b.md#L6>.
+{examples}"#
+        )
+    );
+    let mut nested = "[![x](/old/file)](/old/file) and [](/old/empty)".to_owned();
+    links.markdown(&mut nested);
+    assert_eq!(
+        nested,
+        "[![x](/new%20folder/file)](/new%20folder/file) and [](/new%20folder/empty)"
+    );
 }

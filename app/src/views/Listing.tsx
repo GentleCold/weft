@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 
 import { touch } from "../lib/device";
 import { fileType } from "../lib/filetypes";
-import { escapeHtml } from "../lib/format";
+import { escapeHtml } from "../lib/html";
 import { highlightCode } from "../lib/markdown";
 import { baseName } from "../lib/paths";
 import { identifierAt, symbolAt, wordMotion } from "../lib/symbols";
@@ -13,7 +13,6 @@ import { currentVisit, jumpTo, mayFocusViewer, takeSymbol, type Viewing } from "
 import { t } from "../strings";
 import { Icon, IconButton } from "./ui";
 
-const COLOUR_LIMIT = 100_000;
 const HIT_LIMIT = 2000;
 
 function findText(text: string, term: string) {
@@ -158,11 +157,7 @@ export function Listing(props: {
       )}</For>
     </Show>
   );
-  const code = createMemo(() => matches()?.html ?? (
-    props.text.length > COLOUR_LIMIT
-      ? escapeHtml(props.text)
-      : highlightCode(props.text, fileType(props.path).language)),
-  );
+  const code = createMemo(() => matches()?.html ?? highlightCode(props.text, fileType(props.path).language));
   const rows = createMemo(() => props.text.replace(/\n$/, "").split("\n"));
   const lineCount = () => rows().length;
   const numbers = createMemo(() => Array.from({ length: lineCount() }, (_, at) => at + 1).join("\n"));

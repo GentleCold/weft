@@ -4,4 +4,4 @@
  * A piece of one attachment. The receiver is scoped to a client socket.
  * A new file starts at zero and replaces any abandoned partial upload.
  */
-export type UploadPart = { id: string, name: string, offset: number, size: number, data: string, };
+export type UploadPart = { id: string, name: string, offset: number, size: number, };

@@ -25,7 +25,7 @@ mod steer;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ use weft_proto::{
 };
 
 use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin, Outcome};
-use crate::store::{Change, Meta, Points, Store};
+use crate::store::{Change, Meta, Resident, Store};
 use crate::via;
 use crate::workspace;
 
@@ -48,7 +48,7 @@ struct Bytes(usize);
 
 impl std::io::Write for Bytes {
     fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
-        self.0 += part.len();
+        self.0 = self.0.saturating_add(part.len());
         Ok(part.len())
     }
 
@@ -193,6 +193,8 @@ pub struct Prompt {
 }
 
 pub enum Cmd {
+    #[cfg(test)]
+    TestEvent(Box<AgentEvent>),
     Propose(Box<proposal::Request>),
     Prepared(Box<proposal::Prepared>),
     Schedule {
@@ -237,6 +239,7 @@ pub enum Cmd {
         after: u64,
         reply: oneshot::Sender<Result<Opened, String>>,
     },
+    FlushHistory(oneshot::Sender<bool>),
     Prompt {
         run_id: String,
         message: Prompt,
@@ -255,6 +258,7 @@ pub enum Cmd {
         reply: oneshot::Sender<Result<String, String>>,
     },
     RunHistory(oneshot::Sender<Reply>),
+    ForkPoint(oneshot::Sender<Reply>),
     RunDirectory(u64, oneshot::Sender<Option<String>>),
     InputExcerpt(oneshot::Sender<String>),
     StopTask {
@@ -283,6 +287,7 @@ pub enum Cmd {
     },
     /// The unsent text of the message box, as the device `origin` has it.
     Draft {
+        author: Option<DraftAuthor>,
         text: String,
         attachments: Vec<Attachment>,
         origin: String,
@@ -304,7 +309,7 @@ pub enum Cmd {
     /// Only the idle thread can be copied through its very last item.
     Copy {
         through: Option<(u32, u64)>,
-        target: String,
+        target: crate::store::Target,
         reply: oneshot::Sender<Result<(), String>>,
     },
     /// Goes back to before the user's message `item_id`; see
@@ -324,10 +329,12 @@ impl Cmd {
         !matches!(
             self,
             Self::Open { .. }
+                | Self::FlushHistory(_)
                 | Self::Edits { .. }
                 | Self::Targets { .. }
                 | Self::RunDirectory(..)
                 | Self::RunHistory(_)
+                | Self::ForkPoint(_)
                 | Self::InputExcerpt(_)
                 | Self::Authorization { .. }
                 | Self::PrepareArchive { .. }
@@ -345,10 +352,37 @@ pub enum Receipt {
     Withdrawn,
 }
 
+// Only the live subscription that wrote a draft can omit its echo.
+// Neither a client-provided revision nor a reused stream number is proof.
+#[derive(Clone, Default)]
+pub struct DraftAuthor(Arc<()>);
+
+pub struct Draft {
+    author: Option<DraftAuthor>,
+    text: String,
+    attachments: Vec<Attachment>,
+    origin: String,
+}
+
+impl Draft {
+    pub fn for_reader(&self, id: &str, reader: &DraftAuthor) -> DaemonToClient {
+        let own = self
+            .author
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(&a.0, &reader.0));
+        DaemonToClient::Draft {
+            session_id: id.into(),
+            text: (!own).then(|| self.text.clone()),
+            attachments: self.attachments.clone(),
+            origin: self.origin.clone(),
+        }
+    }
+}
+
 pub struct Edits {
     pub delivered: Vec<String>,
     pub withdrawn: Vec<String>,
-    pub drafts: watch::Receiver<Arc<DaemonToClient>>,
+    pub drafts: watch::Receiver<Arc<Draft>>,
 }
 
 /// The answer to `Cmd::Open`: what the client is missing, plus live updates.
@@ -389,6 +423,9 @@ fn needs_reply(item: &Item) -> bool {
 /// Send the file list and counts first. Materialize a large patch only
 /// when the reader opens it at this exact version.
 pub fn summary(item: &Item, history: bool) -> Option<Item> {
+    if let Some(short) = crate::store::long_excerpt(item) {
+        return Some(short);
+    }
     let ItemBody::Tool {
         tool,
         agent,
@@ -439,6 +476,7 @@ pub fn summary(item: &Item, history: bool) -> Option<Item> {
         })
         .collect();
     Some(Item {
+        source_bytes: None,
         id: item.id.clone(),
         ord: item.ord,
         seq: item.seq,
@@ -477,10 +515,19 @@ struct Agent {
     launch: Launch,
 }
 
-fn last_prompt(items: &[Item]) -> Option<usize> {
+pub(crate) fn pending(item: &Item, owner: &str) -> bool {
+    is_open(item)
+        || needs_reply(item)
+        || matches!(item.body, ItemBody::User { active: true, .. })
+        || matches!(&item.body, ItemBody::Dispatch { sender, status, .. }
+            if sender == owner && crate::reader::peer::pending(*status))
+}
+
+fn last_prompt(items: &Resident) -> Option<usize> {
     items
         .iter()
-        .rposition(|item| item.parent.is_none() && item.body.starts_turn())
+        .rfind(|item| item.parent.is_none() && item.body.starts_turn())
+        .map(|item| item.ord as usize)
 }
 
 struct Session {
@@ -488,12 +535,8 @@ struct Session {
     shared: Shared,
     checked: Arc<AtomicU64>,
     issued: u64,
-    items: Vec<Item>,
-    /// Closed rows with their large fields held only by SQLite.
-    parked: HashSet<usize>,
+    items: Resident,
     last_prompt: Option<usize>,
-    /// Item id to position in `items`.
-    index: HashMap<String, usize>,
     /// Unsettled native items. Streamed deltas never scan the transcript.
     open: HashSet<usize>,
     blocking: HashSet<usize>,
@@ -501,9 +544,6 @@ struct Session {
     requests: HashMap<String, proposal::Pending>,
     proposals: usize,
     authorizations: HashMap<String, String>,
-    /// Where the CLI's conversation stood before each of the user's
-    /// messages.
-    points: Points,
     meta: Meta,
     reserved: u64,
     state: SessionState,
@@ -512,11 +552,10 @@ struct Session {
     committed: u64,
     reported: Option<(SessionState, u64, bool, Option<u64>)>,
     live: live::Live,
-    drafts: Option<watch::Sender<Arc<DaemonToClient>>>,
+    drafts: Option<watch::Sender<Arc<Draft>>>,
     side: Option<watch::Sender<Arc<DaemonToClient>>>,
     side_revision: String,
     queue: Option<watch::Sender<Arc<Vec<Queued>>>>,
-    withdrawn: HashSet<String>,
     questions: BTreeSet<usize>,
     /// Outgoing peer messages that may still receive a delivery receipt.
     unconfirmed: BTreeSet<usize>,
@@ -524,6 +563,9 @@ struct Session {
     agent: Option<Agent>,
     /// Items with streamed text that is not on disk yet.
     dirty: HashSet<usize>,
+    /// A published append is still ahead of the SQLite snapshot.
+    pending_text: Arc<AtomicBool>,
+    streams: crate::store::Streams,
     /// Full changes for this event. They become visible together on commit.
     changed: Vec<usize>,
     meta_changed: bool,
@@ -554,6 +596,20 @@ pub struct Task {
     pub commands: mpsc::UnboundedSender<(u64, Cmd)>,
     pub stops: mpsc::UnboundedSender<Stop>,
     pub checked: Arc<AtomicU64>,
+    pending_text: Arc<AtomicBool>,
+}
+
+impl Task {
+    /// Only an outstanding live append needs the writer. The caller reads
+    /// the page on its own WAL snapshot after this short barrier.
+    pub fn flush_history(&self, issued: u64) -> Option<oneshot::Receiver<bool>> {
+        if !self.pending_text.load(Ordering::Acquire) {
+            return None;
+        }
+        let (reply, done) = oneshot::channel();
+        let _ = self.commands.send((issued, Cmd::FlushHistory(reply)));
+        Some(done)
+    }
 }
 
 /// Starts the task for session `id` and returns the channel that drives it.
@@ -562,18 +618,18 @@ pub struct Task {
 pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
     let (commands, rx) = mpsc::unbounded_channel();
     let (stops, urgent) = mpsc::unbounded_channel();
+    let pending_text = Arc::new(AtomicBool::new(false));
     let task = Task {
         commands,
         stops,
         checked: checked.clone(),
+        pending_text: pending_text.clone(),
     };
     tokio::spawn(async move {
         let crate::store::Loaded {
             meta,
+            through,
             items,
-            points,
-            parked,
-            withdrawn,
             receipts,
         } = match shared.store.load(&id).await {
             Ok(loaded) => loaded,
@@ -582,13 +638,12 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
                 return;
             }
         };
-        let mut index = HashMap::with_capacity(items.len());
         let mut open = HashSet::new();
         let mut active = None;
         let mut questions = BTreeSet::new();
         let mut unconfirmed = BTreeSet::new();
-        for (at, item) in items.iter().enumerate() {
-            index.insert(item.id.clone(), at);
+        for item in items.iter() {
+            let at = item.ord as usize;
             if matches!(item.body, ItemBody::User { active: true, .. }) {
                 active = Some(at);
             }
@@ -637,22 +692,20 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             authorizations: HashMap::new(),
             last_prompt: last_prompt(&items),
             items,
-            parked,
-            index,
-            points,
             meta,
             reserved: 0,
             state: SessionState::Idle,
-            committed: 0,
+            committed: through,
             reported: None,
             live: live::Live::new(),
             drafts: None,
             side: None,
             side_revision: weft_common::new_id(),
             queue: None,
-            withdrawn,
             agent: None,
             dirty: HashSet::new(),
+            pending_text,
+            streams: Default::default(),
             changed: Vec::new(),
             meta_changed: false,
             started: None,
@@ -669,7 +722,6 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             side_job: None,
             last_active: Instant::now(),
         };
-        session.committed = session.items.iter().map(|i| i.seq).max().unwrap_or(0);
         session.meta.seq = session.meta.seq.max(session.committed);
         if !session.exists() {
             if session.meta.creation.is_some()
@@ -709,19 +761,22 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
     task
 }
 
+// Every cursor must be exactly representable by the client. Validate the
+// same headroom on restore as on first open, before installing any history.
+pub(crate) fn version_reservation(seq: u64, rows: u64) -> Option<u64> {
+    let end = seq.checked_add(rows)?.checked_add(1 << 24)?;
+    (end < 1 << 53).then_some(end)
+}
+
 impl Session {
     /// A stream can be ahead of SQLite by a flush interval. Reserve versions
     /// before publishing any, so even a crash cannot reuse a client's cursor
     /// for the recovered item. Leave room to close all open items in one step.
     async fn reserve_versions(&mut self) -> bool {
-        let end = self
-            .meta
-            .seq
-            .saturating_add(self.items.len() as u64 + (1 << 24));
-        if end >= 1 << 53 {
+        let Some(end) = version_reservation(self.meta.seq, self.items.len() as u64) else {
             tracing::error!("session version limit reached");
             return false;
-        }
+        };
         if let Err(error) = self.written(self.shared.store.reserve(&self.id, end)).await {
             tracing::error!(%error, "cannot reserve session versions");
             return false;
@@ -735,6 +790,16 @@ impl Session {
         let mut expiry = tokio::time::interval(Duration::from_secs(1));
         expiry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while self.persist().await && self.exists() {
+            self.items.trim(|at, id| {
+                self.last_prompt == Some(at)
+                    || self.open.contains(&at)
+                    || self.questions.contains(&at)
+                    || self.unconfirmed.contains(&at)
+                    || self.dirty.contains(&at)
+                    || self.blocking.contains(&at)
+                    || self.submitting.contains_key(id)
+                    || self.links.recorded(id)
+            });
             if !self.check_archives().await {
                 break;
             }
@@ -827,6 +892,41 @@ impl Session {
         self.activity = None;
     }
 
+    /// Resolve an ID before an event is allowed to create a new row.
+    /// On I/O failure, close the task and resume from the last commit.
+    async fn locate(&mut self, key: &str) -> Result<bool, String> {
+        self.resolve_item(key, false).await
+    }
+
+    async fn resolve_item(&mut self, key: &str, keep_body: bool) -> Result<bool, String> {
+        if self.items.index.contains_key(key) {
+            return Ok(true);
+        }
+        if !self.items.sparse() {
+            return Ok(false);
+        }
+        let lookup = self.shared.store.lookup(&self.id, key).await;
+        // Hub updates can cross the disk read even though commands are
+        // serialized. An intervening archive also revokes a restored thread.
+        self.writable()?;
+        match lookup {
+            Ok(Some(row)) => {
+                if keep_body {
+                    self.items.insert_for_use(row);
+                } else {
+                    self.items.insert(row);
+                }
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(error) => {
+                tracing::error!(%error, "cannot locate message");
+                self.storage_failed = true;
+                Err("Could not read this conversation.".into())
+            }
+        }
+    }
+
     async fn command(&mut self, mut cmd: Cmd) {
         self.last_active = Instant::now();
         if self.reserved == 0
@@ -846,6 +946,8 @@ impl Session {
             self.apply_run();
         }
         match cmd {
+            #[cfg(test)]
+            Cmd::TestEvent(event) => self.agent_event(*event).await,
             Cmd::Propose(request) => self.propose(*request).await,
             Cmd::Prepared(prepared) => self.prepared(*prepared).await,
             Cmd::Schedule {
@@ -869,7 +971,11 @@ impl Session {
             }
             Cmd::Dispatch(request) => self.dispatch(request).await,
             Cmd::Receive(message) => self.receive(message).await,
-            Cmd::Sent { thread, id, status } => self.sent(&thread, &id, status),
+            Cmd::Sent { thread, id, status } => {
+                if matches!(self.locate(&id).await, Ok(true)) {
+                    self.sent(&thread, &id, status);
+                }
+            }
             Cmd::ChangeFiles {
                 selection,
                 restore,
@@ -911,6 +1017,20 @@ impl Session {
                     part.map(|i| parts[i].location.cwd.clone())
                         .filter(|dir| !dir.is_empty()),
                 );
+            }
+            Cmd::ForkPoint(reply) => {
+                let end = if self.in_turn() {
+                    self.last_prompt.unwrap_or(0)
+                } else {
+                    self.items.len()
+                };
+                let result = self.shared.store.last_reply(self.id.clone(), end).await;
+                let _ = reply.send(match result {
+                    Ok(through) => Reply::ForkPoint { through },
+                    Err(_) => Reply::Failed {
+                        text: "Could not find the last reply.".into(),
+                    },
+                });
             }
             Cmd::RunHistory(reply) => {
                 let runs = self
@@ -957,7 +1077,11 @@ impl Session {
             Cmd::Authorization { id, reply } => {
                 let pending = self.authorizations.get(&id).filter(|_| {
                     self.stop_at.is_none()
-                        && self.index.get(&id).is_some_and(|at| self.open.contains(at))
+                        && self
+                            .items
+                            .index
+                            .get(&id)
+                            .is_some_and(|at| self.open.contains(at))
                 });
                 let _ = reply.send(match pending {
                     Some(url) => Reply::Authorization { url: url.clone() },
@@ -970,24 +1094,40 @@ impl Session {
                 let mut delivered = Vec::new();
                 let mut withdrawn = Vec::new();
                 if !keys.is_empty() {
-                    let queued: HashSet<_> =
-                        self.meta.queue.iter().map(|entry| &entry.id).collect();
-                    for id in keys {
-                        if self.withdrawn.contains(&id) {
-                            withdrawn.push(id);
-                        } else if self.index.contains_key(&id) || queued.contains(&id) {
-                            delivered.push(id);
+                    match self
+                        .shared
+                        .store
+                        .receipts(self.id.clone(), keys.clone())
+                        .await
+                    {
+                        Ok(found) => (delivered, withdrawn) = found,
+                        Err(error) => {
+                            tracing::error!(%error, "cannot look up message receipts");
+                            return;
                         }
+                    }
+                    if !self.meta.queue.is_empty() {
+                        let mut missing: HashSet<_> = keys.into_iter().collect();
+                        for id in withdrawn.iter().chain(&delivered) {
+                            missing.remove(id);
+                        }
+                        delivered
+                            .extend(self.meta.queue.iter().filter_map(|q| missing.take(&q.id)));
                     }
                 }
                 if self.drafts.is_none() {
-                    self.drafts = Some(watch::channel(Arc::new(self.draft())).0);
+                    self.drafts = Some(watch::channel(Arc::new(self.draft(None))).0);
                 }
                 let _ = reply.send(Edits {
                     delivered,
                     withdrawn,
                     drafts: self.drafts.as_ref().unwrap().subscribe(),
                 });
+            }
+            Cmd::FlushHistory(reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.flush_published().await);
+                }
             }
             Cmd::Open { after, reply } => {
                 if reply.is_closed() {
@@ -1037,7 +1177,7 @@ impl Session {
                 reply,
             } => self.accept_prompt(run_id, message, reply).await,
             Cmd::StopTask { item_id, task } => {
-                if self.index.get(&item_id).is_some_and(|at| {
+                if self.items.index.get(&item_id).is_some_and(|at| {
                     matches!(
                         &self.items[*at].body,
                         ItemBody::Tool {
@@ -1076,13 +1216,17 @@ impl Session {
             }
             Cmd::SendNext { id, now, turn } => self.send_next(&id, now, turn.as_deref()).await,
             Cmd::Draft {
+                author,
                 text,
                 attachments,
                 origin,
                 base,
                 reply,
             } => {
-                let _ = reply.send(self.save_draft(text, attachments, origin, base).await);
+                let _ = reply.send(
+                    self.save_draft(text, attachments, origin, base, author)
+                        .await,
+                );
             }
             Cmd::Side {
                 text,
@@ -1239,6 +1383,16 @@ impl Session {
 
     async fn agent_event(&mut self, event: AgentEvent) {
         self.last_active = Instant::now();
+        if let AgentEvent::Upsert { id, .. }
+        | AgentEvent::Inside { id, .. }
+        | AgentEvent::Append { id, .. }
+        | AgentEvent::Update { id, .. }
+        | AgentEvent::Context { id, .. } = &event
+        {
+            if self.locate(id).await.is_err() {
+                return;
+            }
+        }
         match event {
             AgentEvent::Steered { id, result } => self.steered(&id, result).await,
             AgentEvent::InsertRefused { id } => self.insert_refused(&id),
@@ -1282,10 +1436,13 @@ impl Session {
             AgentEvent::Upsert { id, body } => self.upsert(id, body),
             AgentEvent::Inside { parent, id, body } => self.place(id, body, Some(parent)),
             AgentEvent::Append { id, text } => {
-                let Some(&at) = self.index.get(&id) else {
+                let Some(&at) = self.items.index.get(&id) else {
                     return;
                 };
-                if self.restore(at).await.is_err() || !self.items[at].body.append(&text) {
+                if self.restore(at).await.is_err()
+                    || self.writable().is_err()
+                    || !self.items[at].body.append(&text)
+                {
                     return;
                 }
                 // Only an unfinished row can be sent ahead of disk. On
@@ -1297,9 +1454,13 @@ impl Session {
                 self.dirty.insert(at);
                 self.flush_at
                     .get_or_insert_with(|| Instant::now() + FLUSH_EVERY);
+                if self.streams.defer(&self.items[at], &text) {
+                    return;
+                }
                 debug_assert!(self.meta.seq < self.reserved);
                 self.meta.seq += 1;
                 self.items[at].seq = self.meta.seq;
+                self.pending_text.store(true, Ordering::Release);
                 self.send(DaemonToClient::Append {
                     session_id: self.id.clone(),
                     item_id: id,
@@ -1308,10 +1469,10 @@ impl Session {
                 });
             }
             AgentEvent::Update { id, apply } => {
-                let Some(&at) = self.index.get(&id) else {
+                let Some(&at) = self.items.index.get(&id) else {
                     return;
                 };
-                if self.restore(at).await.is_err() {
+                if self.restore(at).await.is_err() || self.writable().is_err() {
                     return;
                 }
                 apply(&mut self.items[at].body);
@@ -1323,7 +1484,7 @@ impl Session {
                 self.notify_attention();
             }
             AgentEvent::Context { id, reading } => {
-                if let Some(&at) = self.index.get(&id) {
+                if let Some(&at) = self.items.index.get(&id) {
                     if self.last_prompt.is_some_and(|start| start < at)
                         && self.items[at].parent.is_none()
                         && matches!(self.items[at].body, ItemBody::Agent { .. })
@@ -1344,7 +1505,7 @@ impl Session {
             AgentEvent::Responded { id, result } => self.responded(&id, result).await,
             AgentEvent::CloseItems(ids) => {
                 for id in ids {
-                    if let Some(&at) = self.index.get(&id) {
+                    if let Some(&at) = self.items.index.get(&id) {
                         if self.open.contains(&at) {
                             self.close_item(at);
                         }
@@ -1415,6 +1576,12 @@ impl Session {
             if self.restore(index).await.is_err() {
                 return;
             }
+            let prior = self
+                .items
+                .points
+                .get(&(index as u64))
+                .and_then(Option::as_ref)
+                .and_then(|point| point.at.clone());
             let item = &mut self.items[index];
             if let ItemBody::User {
                 text,
@@ -1438,11 +1605,7 @@ impl Session {
                         .as_ref()
                         .is_some_and(|agent| agent.launch.can_finish_without_turn(text))
                 {
-                    self.meta.mark = self
-                        .points
-                        .get(&item.ord)
-                        .and_then(Option::as_ref)
-                        .and_then(|point| point.at.clone());
+                    self.meta.mark = prior;
                 }
                 *stats = Some(TurnStats {
                     completed: Some(completed && !stopped),
@@ -1557,7 +1720,7 @@ impl Session {
         let count = self.meta.queue.len();
         self.meta
             .queue
-            .retain(|entry| !self.index.contains_key(&entry.id));
+            .retain(|entry| !self.items.index.contains_key(&entry.id));
         if self.meta.queue.len() != count {
             self.save_meta();
         }
@@ -1637,7 +1800,7 @@ impl Session {
     /// A CLI may amend a tool after it reported completion. Never apply a
     /// partial edit to a compact row, even after a read failure.
     async fn restore(&mut self, at: usize) -> Result<(), String> {
-        if !self.parked.contains(&at) {
+        if !self.items.parked.contains(&at) {
             return Ok(());
         }
         let item = &mut self.items[at];
@@ -1649,7 +1812,7 @@ impl Session {
         {
             Ok(body) => {
                 item.body = body;
-                self.parked.remove(&at);
+                self.items.parked.remove(&at);
                 Ok(())
             }
             Err(error) => {
@@ -1669,9 +1832,9 @@ impl Session {
     /// Inserts an item, or replaces the body of the one with the same id.
     /// `parent` is the tool call a new item was made inside, if it was.
     fn place(&mut self, id: String, body: ItemBody, parent: Option<String>) {
-        let at = match self.index.get(&id) {
+        let at = match self.items.index.get(&id) {
             Some(&at) => {
-                if !self.parked.remove(&at)
+                if !self.items.parked.remove(&at)
                     && matches!(body, ItemBody::Tool { .. })
                     && self.items[at].body == body
                 {
@@ -1683,14 +1846,14 @@ impl Session {
             None => {
                 let at = self.items.len();
                 self.items.push(Item {
-                    id: id.clone(),
+                    source_bytes: None,
+                    id,
                     ord: at as u64,
                     seq: 0,
                     at: now_ms(),
                     parent,
                     body,
                 });
-                self.index.insert(id, at);
                 at
             }
         };
@@ -1699,7 +1862,7 @@ impl Session {
 
     fn notice(&mut self, level: NoticeLevel, text: String) {
         self.upsert(
-            format!("notice-{}", self.meta.seq + 1),
+            format!("notice-{}", weft_common::new_id()),
             ItemBody::Notice { level, text },
         );
     }
@@ -1736,7 +1899,9 @@ impl Session {
         self.meta.seq += 1;
         self.items[at].seq = self.meta.seq;
         self.dirty.remove(&at);
-        debug_assert!(!self.parked.contains(&at));
+        self.streams.replace(at);
+        self.items.recheck(at);
+        debug_assert!(!self.items.parked.contains(&at));
         if self.changed.last() != Some(&at) {
             self.changed.push(at);
         }
@@ -1746,6 +1911,13 @@ impl Session {
         self.flush_at = None;
     }
 
+    async fn flush_published(&mut self) -> bool {
+        if !self.pending_text.load(Ordering::Relaxed) {
+            return true;
+        }
+        self.persist_rows(true).await
+    }
+
     fn save_meta(&mut self) {
         self.meta_changed = true;
     }
@@ -1753,12 +1925,31 @@ impl Session {
     /// A failed write must not leave a live session with a hole in its
     /// history. Discard the task and make subscribers reopen from SQLite.
     async fn persist(&mut self) -> bool {
+        // A later committed row must cover every earlier published append,
+        // including when a page request races the start of a new batch.
+        let include_published =
+            !self.changed.is_empty() && self.pending_text.load(Ordering::Relaxed);
+        self.persist_rows(include_published).await
+    }
+
+    async fn persist_rows(&mut self, include_published: bool) -> bool {
         if self.storage_failed {
             return false;
         }
-        let streaming = self.flush_at.is_none() && !self.dirty.is_empty();
+        let flush_all = self.flush_at.is_none();
+        let streaming = (flush_all || include_published) && !self.dirty.is_empty();
         if self.changed.is_empty() && !self.meta_changed && !streaming {
             return true;
+        }
+        if streaming {
+            // A giant stream with no published delta can wait for its own
+            // timer. If it just crossed the threshold after a live append,
+            // replace that append with a fresh excerpt version now.
+            for at in self.streams.deferred().collect::<Vec<_>>() {
+                if flush_all || self.items[at].seq > self.committed {
+                    self.touch(at);
+                }
+            }
         }
         // A single event can close several tasks and revisit the same row.
         // Send each final body once, in version order, before parking it.
@@ -1772,7 +1963,13 @@ impl Session {
             .map(|&at| self.items[at].clone())
             .collect();
         if streaming {
-            rows.extend(self.dirty.drain().map(|at| self.items[at].clone()));
+            let items = &self.items;
+            let through = self.committed;
+            rows.extend(
+                self.dirty
+                    .extract_if(|&at| flush_all || items[at].seq > through)
+                    .map(|at| items[at].clone()),
+            );
         }
         let committed = rows.iter().map(|i| i.seq).fold(self.committed, u64::max);
         // A live command consumes its source only when its result is
@@ -1799,6 +1996,12 @@ impl Session {
             return false;
         }
         self.committed = committed;
+        if self.dirty.is_empty() {
+            self.flush_at = None;
+        }
+        if include_published || flush_all {
+            self.pending_text.store(false, Ordering::Release);
+        }
         if let Some(at) = consumed {
             self.meta.draft.clear();
             self.meta.draft_files.clear();
@@ -1844,7 +2047,7 @@ impl Session {
                 });
             }
             if park(&mut self.items[at]) {
-                self.parked.insert(at);
+                self.items.parked.insert(at);
             }
         }
         true

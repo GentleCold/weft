@@ -26,7 +26,7 @@ export function firstStep(total: number, page: StepPage): number {
 }
 
 /** Native guidance is a user message inside the current turn. It carries
- * no checkpoint and never starts a new reply, edit summary or rail mark. */
+ * no checkpoint and never starts a new reply or rail mark. */
 export function startsTurn(item?: Item) {
   return item?.body.kind === "user" && !item.parent && item.body.route?.mode !== "steer";
 }
@@ -36,15 +36,29 @@ export function needsReply({ body }: Item): boolean {
   return (body.kind === "permission" && body.chosen === null) || (body.kind === "question" && body.answers === null);
 }
 
+/** Completed edits have a single home below the conversation. Keep live
+ * activity, failures and the calls that own nested work in the transcript. */
+export function visibleStep({ body }: Item): boolean {
+  return body.kind !== "tool" || body.tool !== "edit" || !body.diffs.length || !!body.agent ||
+    body.status !== "done" && body.status !== "inactive";
+}
+
 /** A permission request is a step once it is answered: until then it is the
  *  thing to look at. */
-function isStep({ body }: Item): boolean {
-  return (body.kind === "tool" && !body.agent && body.tool !== "skill" && body.status !== "background" && !body.diffs.length) || body.kind === "thought" ||
+function isStep({ body, parent }: Item): boolean {
+  if (parent) return false;
+  if (body.kind === "tool") {
+    return !body.agent && body.tool !== "skill" && body.status !== "background" && !body.diffs.length;
+  }
+  return body.kind === "thought" ||
     (body.kind === "permission" && body.chosen !== null);
 }
 
 type Block = (number | Run)[];
 const BLOCK = 128;
+
+/** Render coordinates stay absolute even when only a suffix is resident. */
+const at = <T extends Item>(all: readonly T[], ord: number) => all[ord - all[0].ord];
 
 function increment(run: Run, tool: ToolKind, amount: number) {
   const count = run.tools.find(([kind]) => kind === tool);
@@ -53,7 +67,6 @@ function increment(run: Run, tool: ToolKind, amount: number) {
 }
 
 function append(block: Block, item: Item, launcher: boolean) {
-  if (item.parent && !needsReply(item)) return;
   if (launcher || !isStep(item)) {
     block.push(item.ord);
     return;
@@ -70,8 +83,12 @@ function append(block: Block, item: Item, launcher: boolean) {
   }
 }
 
-function parentOf(item?: Item) {
-  return item?.parent && !needsReply(item) ? item.parent : undefined;
+// Live and historical windows index rows in order. Until the launcher is
+// resident, keep its child standalone without changing the item's identity.
+function parentOf(item: Item | undefined, ords: ReadonlyMap<string, number>) {
+  if (!item?.parent || needsReply(item)) return;
+  const owner = ords.get(item.parent);
+  if (owner !== undefined && owner < item.ord) return item.parent;
 }
 
 function isAnswer(item?: Item) {
@@ -92,24 +109,23 @@ function include(positions: number[], ord: number, present = true) {
 export interface ChildPage<T> {
   positions: readonly number[];
   item: (ord: number) => T;
+  position: (id: string) => number | undefined;
 }
 
 /** Summarize steps on arrival. Editing an earlier row invalidates just
  * one block. Pages break at standalone rows, never inside a run. */
 export class StepIndex {
-  private blocks: (Block | undefined)[] = [];
+  private blocks = new Map<number, Block>();
   private children = new Map<string, number[]>();
   private answers: number[] = [];
   private rows: number[] = [];
   private foldable = new Set<number>();
-  private edits = new Set<number>();
-  private nested = new Map<number, number[]>();
-  private editedParents = new Map<string, number[]>();
-  private pending?: number[] = [];
 
   put(item: Item, old: Item | undefined, ords: ReadonlyMap<string, number>) {
-    const before = parentOf(old);
-    const after = parentOf(item);
+    const previous = parentOf(old, ords);
+    const parent = parentOf(item, ords);
+    const before = old && previous && visibleStep(old) ? previous : undefined;
+    const after = parent && visibleStep(item) ? parent : undefined;
     const ord = item.ord;
     if (before !== after) {
       if (before) {
@@ -128,28 +144,23 @@ export class StepIndex {
         }
       }
     }
-    const step = !after && isStep(item);
+    const key = Math.floor(ord / BLOCK);
+    if (!old && !(ord % BLOCK)) this.blocks.set(key, []);
+    // Nested rows never contribute to a top-level block, even when hidden.
+    if (parent && (!old || previous)) return;
+    const step = isStep(item);
     if (step) this.foldable.add(ord);
     else if (old) this.foldable.delete(ord);
-    if (!after || old) include(this.rows, ord, !after && (!step || this.children.has(item.id)));
+    include(this.rows, ord, !parent && (!step || this.children.has(item.id)));
     if (isAnswer(item) !== isAnswer(old)) include(this.answers, ord, isAnswer(item));
 
-    // An edit belongs beside the outermost call that owns it. New children
-    // are indexed once. A reparent or rewind can move an entire subtree.
-    if (old && (before !== after || old.id !== item.id)) this.pending = undefined;
-    if (item.body.kind === "tool" && item.body.diffs.length) {
-      if (after && !this.edits.has(ord)) this.pending?.push(ord);
-      this.edits.add(ord);
-    } else if (old && this.edits.delete(ord) && before) this.pending = undefined;
     if (old) return this.invalidate(ord);
-    const at = Math.floor(ord / BLOCK);
-    if (!(ord % BLOCK)) this.blocks[at] = [];
-    const block = this.blocks[at];
+    const block = this.blocks.get(key);
     if (block) append(block, item, this.children.has(item.id));
   }
 
   private invalidate(ord?: number) {
-    if (ord !== undefined) this.blocks[Math.floor(ord / BLOCK)] = undefined;
+    if (ord !== undefined) this.blocks.delete(Math.floor(ord / BLOCK));
   }
 
   private forget(id: string, ords: ReadonlyMap<string, number>) {
@@ -164,13 +175,10 @@ export class StepIndex {
       positions.length = lowerBound(positions, len);
       if (!positions.length) this.forget(id, ords);
     }
-    for (const ord of this.edits) if (ord >= len) this.edits.delete(ord);
     for (const ord of this.foldable) if (ord >= len) this.foldable.delete(ord);
-    this.pending = undefined;
     this.rows.length = lowerBound(this.rows, len);
     this.answers.length = lowerBound(this.answers, len);
-    this.blocks.length = Math.ceil(len / BLOCK);
-    if (len % BLOCK) this.invalidate(len);
+    for (const key of this.blocks.keys()) if (key >= Math.floor(len / BLOCK)) this.blocks.delete(key);
   }
 
   // Answers, edits, questions and sub-agent cards can all fill a long turn.
@@ -192,7 +200,7 @@ export class StepIndex {
 
   preview(all: readonly Item[], from: number, to: number) {
     for (let i = lowerBound(this.answers, from); i < this.answers.length && this.answers[i] < to; i++) {
-      const { body } = all[this.answers[i]];
+      const { body } = at(all, this.answers[i]);
       if (body.kind !== "agent") continue;
       const preview = body.text.slice(0, 240).trim();
       if (preview) return preview;
@@ -202,90 +210,51 @@ export class StepIndex {
 
   // An open card reads at most one page. Even a closed card can show its
   // last child without loading thousands of tool bodies through the store.
-  inside<T extends Item>(all: readonly T[], visible: readonly T[]) {
-    const edited = new Map<number, T>();
-    if (this.edits.size) {
-      for (const item of visible) if (this.edits.has(item.ord)) edited.set(item.ord, item);
-    }
-    const item = (ord: number) => edited.get(ord) ?? all[ord];
+  inside<T extends Item>(all: readonly T[], ords: ReadonlyMap<string, number>) {
+    const item = (ord: number) => at(all, ord);
+    const position = (id: string) => ords.get(id);
     return (parent: string): ChildPage<T> | undefined => {
-      const listed = this.children.get(parent);
-      if (!listed) return;
-      const hidden = this.editedParents.get(parent)?.some((ord) => !edited.has(ord));
-      const positions = hidden ? listed.filter((ord) => !this.edits.has(ord) || edited.has(ord)) : listed;
-      if (positions.length) return { positions, item };
+      const positions = this.children.get(parent);
+      if (positions) return { positions, item, position };
     };
   }
 
-  private indexChildren(all: readonly Item[], ords: ReadonlyMap<string, number>) {
-    if (this.pending?.length === 0) return;
-    if (!this.pending) {
-      this.nested.clear();
-      this.editedParents.clear();
-    }
-    for (const ord of this.pending ?? this.edits) {
-      const parent = all[ord].parent;
-      if (!parent) continue;
-      const direct = this.editedParents.get(parent);
-      if (direct) include(direct, ord);
-      else this.editedParents.set(parent, [ord]);
-      let root = ord;
-      while (all[root].parent) {
-        const owner = ords.get(all[root].parent!);
-        if (owner === undefined || owner >= root) break;
-        root = owner;
-      }
-      if (root === ord) continue;
-      const group = this.nested.get(root);
-      if (group) include(group, ord);
-      else this.nested.set(root, [ord]);
-    }
-    this.pending = [];
-  }
-
-  page<T extends Item>(
-    all: readonly T[], from: number, to: number, ords: ReadonlyMap<string, number>, first = from,
-  ) {
-    this.indexChildren(all, ords);
-    // Only a page containing the end of a turn needs its previous edits.
-    const earlier: T[] = [];
-    if (first < from && this.edits.size) {
-      for (let i = lowerBound(this.rows, first); i < this.rows.length && this.rows[i] < from; ++i) {
-        const ord = this.rows[i];
-        if (this.edits.has(ord)) earlier.push(all[ord]);
-        const edits = this.nested.get(ord);
-        if (edits) for (const child of edits) earlier.push(all[child]);
-      }
-    }
+  page<T extends Item>(all: readonly T[], from: number, to: number) {
     const items: T[] = [];
     const parts = new Map<number, Run>();
-    for (let at = Math.floor(from / BLOCK); at * BLOCK < to; at++) {
-      let block = this.blocks[at];
+    const start = all[0]?.ord ?? 0;
+    from = Math.max(from, start);
+    to = Math.min(to, start + all.length);
+    for (let key = Math.floor(from / BLOCK); key * BLOCK < to; key++) {
+      let block = this.blocks.get(key);
       if (!block) {
-        this.blocks[at] = block = [];
-        const end = Math.min(all.length, (at + 1) * BLOCK);
-        for (let i = at * BLOCK; i < end; i++) append(block, all[i], this.children.has(all[i].id));
+        block = [];
+        this.blocks.set(key, block);
+        const end = Math.min(all.length, (key + 1) * BLOCK - start);
+        for (let i = Math.max(0, key * BLOCK - start); i < end; i++) {
+          const item = all[i];
+          // Only standalone children (orphans and open forms) belong in this block.
+          if (item.parent && this.rows[lowerBound(this.rows, item.ord)] !== item.ord) continue;
+          append(block, item, this.children.has(item.id));
+        }
       }
       for (const entry of block) {
         const ord = typeof entry === "number" ? entry : entry.positions[0];
         if (ord < from || ord >= to) continue;
         if (typeof entry !== "number") parts.set(ord, entry);
-        items.push(all[ord]);
-        const edits = this.nested.get(ord);
-        if (edits) for (const child of edits) items.push(all[child]);
+        items.push(all[ord - start]);
       }
     }
-    return { items, parts, earlier };
+    return { items, parts };
   }
 }
 
-/** Join neighbouring summaries after Git filtering. Lookups include the
+/** Join neighbouring summaries after filtering completed edits. Lookups include the
  * steps omitted from the DOM so search can reveal any page of a run. */
 export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>) {
   const runs: Run[] = [];
   let run: Run | undefined;
   for (const item of items) {
-    if (item.parent && !needsReply(item)) continue;
     const part = parts.get(item.ord);
     if (!part) {
       run = undefined;

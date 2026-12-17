@@ -12,12 +12,12 @@ import { byId, lowerBound } from "../lib/list";
 import { createLoad } from "../lib/load";
 import { briefPath } from "../lib/paths";
 import { firstStep, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, stepRuns } from "../lib/steps";
-import type { ContextUsage, Session, TurnStats } from "../proto";
+import type { ContextUsage, Session, Usage } from "../proto";
 import { boundaries, followRuns, locations } from "../state/runs";
 import { closeThreadPanel, openNote, openSide, openWakes, panelOf } from "../state/thread";
 import { followNotes } from "../state/notes";
 import { reading } from "../state/reading";
-import { outbox } from "../state/outbox";
+import { related } from "../state/related";
 import { reference } from "../state/references";
 import { attach, insertText } from "../state/attachments";
 import {
@@ -25,8 +25,8 @@ import {
   pinSession, renameSession, targetOf, sessionOf, threadRevision,
 } from "../state/hub";
 import {
-  answerPreview, answerFacts, childPages, content, itemPosition, query, readAll, receivedThrough, retryMachine,
-  rewind, synchronized, syncSession, unwatch, type ViewItem, watch,
+  content, query, readTail, receivedThrough, retryMachine,
+  rewind, rewindOccupied, synchronized, syncSession, unwatch, type ViewItem, watch,
 } from "../state/sessions";
 import {
   narrow,
@@ -151,26 +151,50 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
   );
 }
 
-/** Totals reported for the whole turn, once below its final answer. */
-function TurnFacts(props: { stats: TurnStats; windowOnly: boolean }): JSX.Element {
-  const usage = () => props.stats.usage;
+/** Keep the duration beside the clock even when there are no token counts. */
+function ReplyTime(props: { at: number; elapsed?: number }): JSX.Element {
+  const duration = () => Math.max(0, props.elapsed ?? 0);
   return (
-    <span class="foot-facts" title={usage() && !props.windowOnly ? t.chat.usageHint(usage()!.input, usage()!.cached, usage()!.output) : ""}>
-      <Show when={props.stats.elapsed_ms > 0}>
-        <span>{t.chat.took(spanText(props.stats.elapsed_ms))}</span>
-      </Show>
-      <Show when={usage()}>{(used) => (
-        <>
-          <Show when={used().input}><span>{(props.windowOnly ? t.chat.window : t.chat.input)(compactNumber(used().input))}</span></Show>
-          <Show when={!props.windowOnly && used().input && used().cached}>
-            <span>{t.chat.cached(Math.round(100 * used().cached / used().input))}</span>
-          </Show>
-          <Show when={!props.windowOnly && used().output}><span>{t.chat.written(compactNumber(used().output))}</span></Show>
-        </>
-      )}</Show>
-    </span>
+    <Show when={props.at || duration()}>
+      <span class="reply-time">
+        <Show when={props.at}>
+          <time title={new Date(props.at).toLocaleString()}>{clockTime(props.at)}</time>
+        </Show>
+        <Show when={duration()}>{(ms) => (
+          <time datetime={`PT${ms() / 1000}S`} aria-label={t.chat.took(spanText(ms()))}>{spanText(ms())}</time>
+        )}</Show>
+      </span>
+    </Show>
   );
 }
+
+function TurnUsage(props: { usage: Usage; windowOnly: boolean }): JSX.Element {
+  const hint = createMemo(() => props.windowOnly ? undefined :
+    t.chat.usageHint(props.usage.input, props.usage.cached, props.usage.output));
+  return (
+    <Show when={props.usage.input || (!props.windowOnly && props.usage.output)}>
+      <span class="foot-facts" role="group" aria-label={hint()} title={hint()}>
+        <Show when={props.usage.input}>
+          <span>{(props.windowOnly ? t.chat.window : t.chat.shortInput)(compactNumber(props.usage.input))}</span>
+        </Show>
+        <Show when={!props.windowOnly && props.usage.input && props.usage.cached}>
+          <span>{t.chat.cached(Math.round(100 * props.usage.cached / props.usage.input))}</span>
+        </Show>
+        <Show when={!props.windowOnly && props.usage.output}>
+          <span>{t.chat.shortOutput(compactNumber(props.usage.output))}</span>
+        </Show>
+      </span>
+    </Show>
+  );
+}
+
+// The pane can unmount during a fork. Share its feedback on return and
+// guard both entry points synchronously, before Solid publishes the change.
+function forkFeedback() {
+  // null while /fork looks up an earlier reply, undefined when idle.
+  return { pending: createSignal<number | null>(), problem: createSignal("") };
+}
+const activeForks = new Map<string, ReturnType<typeof forkFeedback>>();
 
 function SessionPane(props: { session: Session; focused: boolean }): JSX.Element {
   const id = untrack(() => props.session.id);
@@ -182,13 +206,18 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     setDialog({ kind: "context", thread: { ...props.session }, reading });
   const daemon = (): LinkStatus => (machine() && content.daemons[machine()!.id]) || "connecting";
   const syncing = () => machine()?.online && (daemon() === "online" || daemon() === "connecting") && view()?.syncing;
+  const progress = () => view()?.rewinding ? t.chat.rewinding :
+    syncing() && (view()?.loaded || view()?.preview?.length) ? t.chat.syncing : undefined;
 
   // A cached machine id is enough to display local items. Only a current
   // Hub grant can start a tunnel. The pane outlives either connection.
   createEffect(
     () => ({
       id: machine()?.id, target: targetOf(id), blocked: archived() || props.session.needs_access !== false,
-      route: { effort: props.session.effort, run_id: props.session.run_id, forked_from: props.session.forked_from },
+      route: {
+        effort: props.session.effort, run_id: props.session.run_id,
+        forked_from: props.session.forked_from, state: props.session.state,
+      },
     }),
     ({ id: machineId, target, blocked, route }) => {
       if (machineId) untrack(() => watch(id, target ?? { machineId }, blocked, route));
@@ -237,12 +266,18 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const starts = createMemo(() => boundaries(props.session, preset()?.cli ?? "claude"));
   const busy = () => view()?.state === "running" || view()?.state === "needs_input";
   // Git only affects the summary. Paging never waits for file status.
-  const page = createPage(id, () => false);
+  const page = createPage(id, reveal);
   // A child can keep updating earlier rows after the foreground stops.
   // Coalesce those revisions, but read a new result or rewind immediately.
-  const collectEdits = () => readAll(id, (items) => threadEdits(items, origins().at, props.session.cwd));
+  const earlierEdits = related(id, "edits", () => !busy());
+  const collectEdits = () => {
+    const earlier = earlierEdits.items();
+    return readTail(id, (items) => threadEdits(earlier.length ? earlier.concat(items) : items,
+      origins().at, props.session.cwd));
+  };
   type EditSnapshot = ReturnType<typeof threadEdits> & {
     rev: number; length: number; origin: ReturnType<typeof locations>; next: number;
+    older: ReturnType<typeof earlierEdits.items>;
   };
   const [due, setDue] = createSignal(0);
   const edits = createMemo<EditSnapshot | undefined>((previous) => {
@@ -253,10 +288,11 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const rev = current.rev;
     const length = current.items.length;
     const origin = origins();
-    if (previous?.origin === origin && length >= previous.length) {
+    const older = earlierEdits.items();
+    if (previous?.origin === origin && previous.older === older && length >= previous.length) {
       if (rev === previous.rev || performance.now() < previous.next && due() < previous.next) return previous;
     }
-    return { ...collectEdits(), rev, length, origin, next: performance.now() + 200 };
+    return { ...collectEdits(), rev, length, origin, older, next: performance.now() + 200 };
   });
   createEffect(() => {
     const snapshot = edits();
@@ -313,7 +349,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     if (files) return collectEdits().changes(files).find((one) => one.path === file.path);
   };
   // A saved file position takes the reader back to the last page.
-  const summaryId = () => !busy() && changes().length ? page.item(page.turns().at(-1) ?? 0)?.id : undefined;
+  const summaryId = () => !busy() && changes().length ? page.item(page.turns().at(-1) ?? view().start)?.id : undefined;
   const [covered, setCovered] = createSignal(false);
   let stack!: HTMLDivElement;
   createEffect(() => !!tab(), (open) => {
@@ -323,10 +359,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     return () => watch.disconnect();
   });
   let list!: HTMLDivElement;
-  // Opening a step is reading it: the view stays on it instead of following
-  // the bottom, and says where it stands once the step has unfolded.
+  // Keep the reader on a step or a long message while it unfolds.
   const onClick = (event: MouseEvent) => {
-    const head = (event.target as Element).closest(".fold-head, .steps-head, .steps-page");
+    const head = (event.target as Element).closest(".fold-head, .steps-head, .steps-page, .paged-message .link");
     if (!head) return;
     const item = head.closest<HTMLElement>(".item[data-ord]");
     if (item) freezeRun(Number(item.dataset.ord));
@@ -347,16 +382,16 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     return scan(visible(), (items) => stepRuns(items, parts));
   });
   const facts = createMemo(() => scan(page.shown(), (items) => {
-    const result = new Map<number, NonNullable<ReturnType<typeof answerFacts>>>();
+    const result = new Map<number, NonNullable<ReturnType<typeof page.facts>>>();
     for (const item of items) {
       if (item.parent || item.body.kind !== "agent" || !item.body.done) continue;
-      const reply = answerFacts(id, item.ord);
+      const reply = page.facts(item.ord);
       if (reply) result.set(item.ord, reply);
     }
     return result;
   }));
   // What sub-agents said and did, shown inside the calls that started them.
-  const inside = createMemo(() => childPages(id, visible()));
+  const inside = createMemo(page.children);
   const madeIn = (parent: string) => inside()?.(parent);
   const lastOwn = createMemo(() => {
     if (!page.attached()) return -1;
@@ -377,6 +412,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     setFrozen(undefined);
   };
   const latest = () => {
+    if (sought()?.sessionId === id) setSought(null);
     unfreeze();
     page.toEnd();
   };
@@ -387,7 +423,20 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     saved.steps = new Map(saved.steps).set(key, position);
     setToggled(saved.steps);
   };
+  function reveal(ord: number, parents: ViewItem[]) {
+    const run = runs().get(ord);
+    if (run) showSteps(run, Math.max(0, lowerBound(run.positions, ord) - 4));
+    for (const parent of parents) {
+      const positions = madeIn(parent.id)?.positions;
+      if (!positions) return;
+      const index = lowerBound(positions, ord);
+      if (positions[index] !== ord) return;
+      saved.show(parent.id, true, { id: page.item(ord).id, offset: Math.min(4, index) });
+      ord = parent.ord;
+    }
+  }
   const [notFound, setNotFound] = createSignal(false);
+  let locating: string | undefined;
   // A message the user asked for, once the session is here: brought to the
   // upper part of the list and marked for a moment.
   createEffect(
@@ -398,28 +447,24 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     },
     (target) => {
       if (!target) return;
-      const frame = requestAnimationFrame(() => {
+      const frame = requestAnimationFrame(async () => {
         const { itemId } = target;
         if (sought()?.sessionId !== id || sought()?.itemId !== itemId) return;
         setNotFound(false);
+        if (page.position(itemId) === undefined && target.ready) {
+          if (locating === itemId) return;
+          locating = itemId;
+          const found = await page.seek(itemId, undefined, () => sought()?.sessionId === id && sought()?.itemId === itemId);
+          if (locating === itemId) locating = undefined;
+          if (found === undefined || !list.isConnected || sought()?.sessionId !== id || sought()?.itemId !== itemId) return;
+        }
         const shown = page.bring(itemId, (found) => {
           setSought(null);
           const top = found.getBoundingClientRect().top - list.getBoundingClientRect().top;
           list.scrollTop += top - list.clientHeight * 0.2;
           found.classList.add("sought");
           window.setTimeout(() => found.classList.remove("sought"), 2200);
-        }, (ord, parents) => {
-          const run = runs().get(ord);
-          if (run) showSteps(run, Math.max(0, lowerBound(run.positions, ord) - 4));
-          for (const parent of parents) {
-            const positions = madeIn(parent.id)?.positions;
-            if (!positions) return;
-            const index = lowerBound(positions, ord);
-            if (positions[index] !== ord) return;
-            saved.show(parent.id, true, { id: page.item(ord).id, offset: Math.min(4, index) });
-            ord = parent.ord;
-          }
-        });
+        }, reveal);
         if (!shown && target.ready && synchronized(id)) {
           setSought(null);
           setNotFound(true);
@@ -468,7 +513,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const openRequests = createMemo(() => {
     const current = view();
     if (!current) return [];
-    return current.attention ?? current.unanswered.map((ord) => current.items[ord])
+    return current.attention ?? current.unanswered.map((ord) => current.items[ord - current.start])
       .filter((item) => item && !queued().has(item.id));
   });
   // A pane can be visible with an old page, stale cache or disconnected
@@ -485,14 +530,21 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       } else if (props.session.state === "running" || props.session.state === "needs_input" ||
           !page.attached() || current.state !== props.session.state || !receivedThrough(id, props.session.notice_seq)) return;
       const target = question ?? page.lastReply();
-      const at = target && itemPosition(id, target);
-      const body = typeof at === "number" ? current.items[at]?.body : undefined;
+      // The last reply can belong to retained history joined to the live tail.
+      const at = target && page.position(target);
+      const row = typeof at === "number" ? page.item(at) : undefined;
+      if (target && !question && row?.id !== target) return;
+      const body = row?.body;
       if (body?.kind === "agent" && !body.done) return;
-      return { notice: props.session.notice ?? null, target, end: body?.kind === "agent", rev: current.rev, expanded: expanded() };
+      const source = row?.source_bytes ? saved.sourceEnd[0]() : undefined;
+      if (row?.source_bytes && (source?.id !== row.id || source.seq !== row.seq)) return;
+      return { notice: props.session.notice ?? null, target, source, end: body?.kind === "agent",
+        rev: current.rev, expanded: expanded() };
     },
     (read) => {
       if (!read) return;
       let observer: IntersectionObserver | undefined;
+      let waiting: (() => void) | undefined;
       const frame = requestAnimationFrame(() => {
         const line = read.target
           ? list.querySelector<HTMLElement>('[data-id="' + CSS.escape(read.target) + '"]')
@@ -502,22 +554,33 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
         // Seeing the first line of a long answer does not mean it has been read.
         const last = read.end && footer?.matches(".reply-actions") ? footer : line;
         const threshold = Math.min(1, 12 / Math.max(1, last.clientHeight));
+        const rendering = () => read.end && line.querySelector('.md[aria-busy="true"]');
         observer = new IntersectionObserver(([entry]) => {
-          if (entry.isIntersecting && entry.intersectionRatio >= threshold && looking(id) &&
-              getComputedStyle(last).visibility === "visible" &&
+          if (observer && entry.isIntersecting && entry.intersectionRatio >= threshold && looking(id) &&
+              (!read.source || saved.sourceEnd[0]() === read.source) &&
+              !rendering() && getComputedStyle(last).visibility === "visible" &&
               view()?.rev === read.rev && synchronized(id)) markRead(id, read.notice);
         }, { root: list, threshold });
-        observer.observe(last);
+        const message = rendering();
+        if (message) {
+          const observe = () => observer?.observe(last);
+          message.addEventListener("prose-ready", observe, { once: true });
+          waiting = () => message.removeEventListener("prose-ready", observe);
+        } else observer.observe(last);
       });
       return () => {
         cancelAnimationFrame(frame);
         observer?.disconnect();
+        observer = undefined;
+        waiting?.();
       };
     },
   );
   // Never mount hundreds of hidden tool renderers for a collapsed turn.
   const rows = createMemo(() => {
-    const answered = queued();
+    // Queue and controls arrive separately. Keep the keyed form until controls retire it.
+    const answered = new Set(queued());
+    if (answered.size) for (const request of openRequests()) answered.delete(request.id);
     const steps = runs();
     const open = expanded();
     return scan(visible(), (items) => {
@@ -527,7 +590,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
           if (answered.has(item.id)) rows.push(item);
           continue;
         }
-        if (item.parent) continue;
         const run = steps.get(item.ord);
         if (!run || run.positions.length === 1) {
           rows.push(item);
@@ -574,15 +636,25 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     },
   );
   /** How the agent's answer to a message starts. */
-  const answerTo = (turn: ViewItem) => answerPreview(id, turn.ord);
+  const answerTo = (turn: ViewItem) => page.answer(turn.ord);
+  const historyButton = (side: "up" | "down") => (
+    <button type="button" class="history-edge" data-direction={side} disabled={!!page.pending()}
+      onClick={() => void page.more(side, true)}>
+      <Show when={page.pending() === side} fallback={<Icon name={side} />}><BusyDots /></Show>
+      {page.failed() === side ? t.attach.retry : side === "up" ? t.chat.earlier : t.chat.later}
+    </button>
+  );
   // Antigravity cannot go back in a conversation, and no session can in the
   // middle of a turn.
-  const canRewind = () => !archived() && preset()?.cli !== "agy" && !busy();
+  const canRewind = () => !archived() && !props.session.needs_access && preset()?.cli !== "agy" && !busy() &&
+    !view()?.rewinding && daemon() === "online" && synchronized(id);
   const goBack = async (itemId: string) => {
-    const occupied = () => view()?.draft || view()?.draftFiles.length ||
-      outbox.list.some((sent) => sent.sessionId === id);
-    if (occupied()) return void confirm(t.chat.draftBusy, t.common.close);
-    if (await confirm(t.chat.rewindConfirm, t.chat.rewind) && !occupied()) rewind(id, itemId);
+    if (!canRewind()) return;
+    if (rewindOccupied(id)) return void confirm(t.chat.draftBusy, t.common.close);
+    const current = fromPane();
+    if (await confirm(t.chat.rewindConfirm, t.chat.rewind) && current() && list.isConnected && canRewind()) {
+      rewind(id, itemId);
+    }
   };
 
   const [renaming, setRenaming] = createSignal(false);
@@ -596,17 +668,34 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   /** Whether the agent is at work on a message it has not answered yet. */
   const awaited = () => busy() && (view()?.items.at(-1)?.body.kind ?? "user") === "user";
   // Why the last fork did not happen, until a turn starts.
-  const [forkProblem, setForkProblem] = createSignal("");
+  const feedback = activeForks.get(id) ?? forkFeedback();
+  const [forking, setForking] = feedback.pending;
+  const [forkProblem, setForkProblem] = feedback.problem;
   createEffect(busy, (now) => {
     if (now) setForkProblem("");
   });
   const fork = async (through?: [number, number]) => {
+    if (activeForks.has(id) || archived()) return;
     const current = fromPane();
+    const source = threadRevision(props.session);
+    setForkProblem("");
+    activeForks.set(id, feedback);
+    setForking(through?.[0] ?? null);
     try {
-      const forked = await forkSession(id, through);
+      if (!through) {
+        const point = await query(id, { kind: "fork_point" }, "fork_point");
+        if (!current() || archived()) return;
+        if (!point.through) return void setForkProblem(t.command.noPoint);
+        through = point.through;
+        setForking(through[0]);
+      }
+      const forked = await forkSession(source, through);
       if (current() && selected() === id && !modal() && (!narrow() || pane() === "chat")) select(forked);
     } catch (error) {
       setForkProblem(t.chat.forkFailed(reasonOf(error)));
+    } finally {
+      activeForks.delete(id);
+      setForking(undefined);
     }
   };
 
@@ -643,13 +732,13 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
             <TitleInput title={props.session.title} onDone={rename} />
           </Show>
           <button type="button" class="chat-meta" disabled={archived()} title={archived() ? props.session.cwd : t.session.change} onClick={() => switchRun(props.session)}>
-            <Show when={syncing() && (view()?.loaded || view()?.preview?.length)}>
-              <span class="sync-badge" role="status" aria-label={t.chat.syncing}>
+            <Show when={progress()}>{(label) => (
+              <span class="sync-badge" role="status" aria-label={label()}>
                 <BusyDots />
-                <span class="sync-full">{t.chat.syncing}</span>
-                <span class="sync-short">{t.chat.syncShort}</span>
+                <span class="sync-full">{label()}</span>
+                <span class="sync-short">{view()?.rewinding ? t.chat.rewindShort : t.chat.syncShort}</span>
               </span>
-            </Show>
+            )}</Show>
             <span class="chat-who">
               <span class="chat-engine">{preset() && t.cli[preset()!.cli]} · </span>{machine()?.name}
             </span>
@@ -701,6 +790,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                 </For>
               </>
             }>
+              <Show when={page.earlier()}>{historyButton("up")}</Show>
               <For each={rows()} fallback={
                 <Show when={!view().items.length}>
                   <section class="first-turn">
@@ -719,7 +809,8 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                         <code>{where().worktree || briefPath(where().cwd)}</code>
                       </div>
                     )}</Show>
-                    <Show when={item.body.kind !== "user" && (!item.ord || startsTurn(rows()[index() - 1])) && preset()}>
+                    <Show when={!item.parent && item.body.kind !== "user" &&
+                        (!item.ord || startsTurn(rows()[index() - 1])) && preset()}>
                       {(current) => (
                         <div class="speaker" data-ord={item.ord}>
                           <Avatar index={props.session.avatar} size={24} />
@@ -736,34 +827,44 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                         />
                       )}
                     </Show>
-                    <Show when={needsReply(item) || (!item.parent && folded(item.ord) !== "away")}>
+                    <Show when={folded(item.ord) !== "away"}>
                       <ItemView
                         item={item}
                         sessionId={id}
                         folded={folded(item.ord)}
                         inside={madeIn}
-                        onRewind={startsTurn(item) && item.body.kind === "user" && !item.body.route?.source && !item.body.route?.wake_at && canRewind() ? () => goBack(item.id) : undefined}
+                        onRewind={startsTurn(item) && item.body.kind === "user" && !item.body.route?.source &&
+                          !item.body.route?.wake_at && canRewind() ? () => goBack(item.id) : undefined}
                       />
                     </Show>
                     <Show when={!item.parent && item.body.kind === "agent" && item.body.done && item.body}>
                       {(reply) => (
                         <footer class="turn-foot reply-actions">
-                          <CopyMessage compact text={() => reply().text} />
+                          <Show when={!item.source_bytes}><CopyMessage compact text={() => reply().text} /></Show>
                           <Show when={!archived()}>
                             <IconButton icon="quote" label={t.thread.quote}
                               onClick={() => insertText(id, reference(id, item.id) + " ")} />
-                            <IconButton icon="note" label={t.thread.add}
-                              onClick={() => openNote(id, undefined, { text: reply().text, source: item.id })} />
-                            <IconButton icon="fork" label={t.chat.forkHere} disabled={busy() && item.ord >= (page.turns().at(-1) ?? 0)}
-                              onClick={() => void fork([item.ord, item.seq])} />
+                            <Show when={!item.source_bytes}>
+                              <IconButton icon="note" label={t.thread.add}
+                                onClick={() => openNote(id, undefined, { text: reply().text, source: item.id })} />
+                            </Show>
+                            <button type="button" class="icon-btn" title={t.chat.forkHere} aria-label={t.chat.forkHere}
+                              aria-disabled={forking() === item.ord ? "true" : undefined}
+                              aria-busy={forking() === item.ord ? "true" : undefined}
+                              disabled={(forking() !== undefined && forking() !== item.ord) ||
+                                (busy() && item.ord >= (view().turns.at(-1) ?? view().start))}
+                              onClick={() => void fork([item.ord, item.seq])}>
+                              <Show when={forking() === item.ord} fallback={<Icon name="fork" />}><BusyDots /></Show>
+                            </button>
                           </Show>
-                          <Show when={item.at}><time>{clockTime(item.at)}</time></Show>
+                          <ReplyTime at={item.at} elapsed={facts().get(item.ord)?.stats?.elapsed_ms} />
                           <Show when={facts().get(item.ord)?.context}>{(reading) =>
                             <ContextMeter reading={reading()} limit={props.session.context_limit}
                               onOpen={() => contextOptions(reading())} />
                           }</Show>
-                          <Show when={facts().get(item.ord)?.stats}>{(stats) =>
-                            <TurnFacts stats={stats()} windowOnly={(origins().at(item.ord)?.cli ?? preset()?.cli) === "agy"} />
+                          <Show when={facts().get(item.ord)?.stats?.usage}>{(usage) =>
+                            <TurnUsage usage={usage()}
+                              windowOnly={(origins().at(item.ord)?.cli ?? preset()?.cli) === "agy"} />
                           }</Show>
                         </footer>
                       )}
@@ -771,6 +872,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                   </>
                 )}
               </For>
+              <Show when={page.later()}>{historyButton("down")}</Show>
             </Show>
             <For each={openRequests()} keyed={(item) => item.id}>
               {(item) => <ItemView item={item()} sessionId={id} />}
@@ -806,18 +908,29 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               <Show when={summaryId()}>
                 {(anchor) => <ThreadChanges sessionId={id} anchor={anchor()} changes={changes()} latest={latestFile} />}
               </Show>
+              <Show when={!busy() && (earlierEdits.failed() || earlierEdits.more())}>
+                <button type="button" class="history-edge" onClick={earlierEdits.retry}>
+                  {earlierEdits.failed() ? t.chat.retryEdits : t.chat.moreRecords}
+                </button>
+              </Show>
             </Show>
           </div>
         </div>
         <Show when={page.turns().length > 1}>
-          <TurnRail turns={page.turns()} initialOrd={saved.anchor && itemPosition(id, saved.anchor.id)}
-            item={page.item} list={() => list} answer={answerTo} onGo={page.toTurn} />
+          <TurnRail turns={page.turns()} initialOrd={saved.anchor && page.position(saved.anchor.id)}
+            item={page.item} list={() => list} answer={answerTo} onGo={(item) => {
+              if (sought()?.sessionId === id) setSought(null);
+              page.toTurn(item);
+            }} />
         </Show>
         <Show when={page.away()}>
           <button type="button" class="latest" title={t.chat.latest} onClick={latest}>
             <Icon name="down" />
             <span class="not-narrow">{t.chat.latest}</span>
           </button>
+        </Show>
+        <Show when={page.pending() === "seek"}>
+          <span class="history-locating" role="status"><BusyDots />{t.chat.locating}</span>
         </Show>
       </div>
 
@@ -860,11 +973,21 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
           <Match when={view()?.error !== t.chat.draftStorage && view()?.error !== t.chat.storageFull && view()?.error}>
             {(text) => <p class="notice-line problem">{text()}</p>}
           </Match>
+          <Match when={page.failed() === "seek"}>
+            <button type="button" class="notice-line problem" onClick={() => {
+              const target = sought();
+              if (target?.sessionId === id) setSought({ ...target });
+              else page.retry();
+            }}>{t.chat.historyFailed}</button>
+          </Match>
           <Match when={notFound()}>
             <button type="button" class="notice-line" onClick={() => setNotFound(false)}>{t.chat.notFound} ×</button>
           </Match>
-          <Match when={forkProblem()}>{(text) => <p class="notice-line problem">{text()}</p>}</Match>
         </Switch>
+        <div class="fork-status" role="status">
+          <Show when={forking() !== undefined}><Weave />{t.chat.forking}</Show>
+          <Show when={forkProblem()}>{(text) => <span class="problem">{text()}</span>}</Show>
+        </div>
         <Show when={!archived()} fallback={
           <div class="archive-notice">
             <Icon name="archive" /><span>{t.side.readOnly}</span>
@@ -895,16 +1018,19 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               onSend={latest}
               onRename={(title) => title ? rename(title) : setRenaming(true)}
               onFork={() => {
-                const end = busy() ? (page.turns().at(-1) ?? 0) : Infinity;
+                if (activeForks.has(id)) return true;
+                const end = busy() ? (view()?.turns.at(-1) ?? 0) : Infinity;
                 const items = view()?.items ?? [];
-                for (let at = Math.min(end, items.length) - 1; at >= 0; at--) {
+                for (let at = Math.min(end - (view()?.start ?? 0), items.length) - 1; at >= 0; at--) {
                   const item = items[at];
                   if (!item.parent && item.body.kind === "agent" && item.body.done) {
                     void fork([item.ord, item.seq]);
                     return true;
                   }
                 }
-                return false;
+                if (!view()?.start) return false;
+                void fork();
+                return true;
               }}
               onEditAnswer={(id, current) => editAnswer({ id, current })}
             />

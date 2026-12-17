@@ -3,6 +3,7 @@ import type { Attachment } from "./Attachment";
 import type { Choice } from "./Choice";
 import type { FileSelection } from "./FileSelection";
 import type { ForkPrefix } from "./ForkPrefix";
+import type { HistoryWindow } from "./HistoryWindow";
 import type { Item } from "./Item";
 import type { Lane } from "./Lane";
 import type { NextWake } from "./NextWake";
@@ -15,11 +16,16 @@ import type { TermPhase } from "./TermPhase";
 import type { Terminal } from "./Terminal";
 import type { Usage } from "./Usage";
 
-export type DaemonToClient = { "type": "wake_index", reset: boolean, entries: { [key in string]: NextWake | null }, } | { "type": "notes_changed" } | { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "chunk", lane: Lane, data: string, last: boolean, } | { "type": "update", stream: number, message: DaemonToClient, } | { "type": "attention", stream: number, run_id: string, history_end: number, session_id: string, state: SessionState, usage: Usage, default_model: string | null, active_model: string | null, turn: string | null,
+export type DaemonToClient = { "type": "wake_index", reset: boolean, entries: { [key in string]: NextWake | null }, } | { "type": "notes_changed" } | { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "chunk", lane: Lane, last: boolean, } | { "type": "update", stream: number, message: DaemonToClient, } | { "type": "attention", stream: number, run_id: string, history_end: number, session_id: string, state: SessionState, usage: Usage, default_model: string | null, active_model: string | null, turn: string | null,
 /**
  * Minimum visible version before a completion is read.
  */
-through: number, blocking: number | null, } | { "type": "controls", stream: number, session_id: string, run_id: string, order: number[], items: Array<Item>, commands?: Array<Choice>, hidden_files?: FileSelection, } | { "type": "inherited", stream: number, session_id: string, prefix: ForkPrefix, } | { "type": "preview", stream: number, session_id: string, items: Array<Item>, } | { "type": "history", stream: number, session_id: string, items: Array<Item>, } | { "type": "opened", stream: number, session_id: string, items: Array<Item>,
+through: number, blocking: number | null, } | { "type": "controls", stream: number, session_id: string, run_id: string, order: number[], items: Array<Item>, commands?: Array<Choice>, hidden_files?: FileSelection, } | { "type": "preview", stream: number, session_id: string, items: Array<Item>, } | { "type": "opened", stream: number, session_id: string, items: Array<Item>, window: HistoryWindow,
+/**
+ * Reuse only the confirmed overlap with the parent's retained
+ * rows. The items include every change made by the fork itself.
+ */
+inherited?: ForkPrefix,
 /**
  * How many items the session has. A client that holds more drops
  * the rest: the session was rewound while it was away.
@@ -32,7 +38,7 @@ stream?: number, keys: Array<string>,
 /**
  * Retire these outbox entries without expecting a transcript row.
  */
-withdrawn: Array<string>, } | { "type": "draft", session_id: string, text: string, attachments: Array<Attachment>, origin: string, } | { "type": "queue", session_id: string, order: Array<QueueSlot>, added: Array<Queued>, } | { "type": "response", request_id: string, reply: Reply, } | { "type": "upsert", session_id: string, items: Array<Item>, } | { "type": "append", session_id: string, item_id: string, seq: number, text: string, } | { "type": "error",
+withdrawn: Array<string>, } | { "type": "draft", session_id: string, text?: string, attachments: Array<Attachment>, origin: string, } | { "type": "queue", session_id: string, order: Array<QueueSlot>, added: Array<Queued>, } | { "type": "draft_rejected", session_id: string, origin: string, text: string, } | { "type": "response", request_id: string, reply: Reply, } | { "type": "upsert", session_id: string, items: Array<Item>, } | { "type": "append", session_id: string, item_id: string, seq: number, text: string, } | { "type": "error",
 /**
  * Only a subscription failure closes a stream. A failed command
  * may arrive in between two pages of the same successful open.

@@ -305,7 +305,7 @@ impl Session {
     fn cancel_request(&mut self, id: &str) {
         if let Some(pending) = self.requests.remove(id) {
             let _ = pending.reply.send(Err(CANCELLED.into()));
-            if let Some(&at) = self.index.get(id) {
+            if let Some(&at) = self.items.index.get(id) {
                 self.close_item(at);
             }
         }
@@ -333,7 +333,7 @@ impl Session {
             self.after_decision().await;
             return Err(CANCELLED.into());
         }
-        let at = self.index[id];
+        let at = self.items.index[id];
         if !matches!(&self.items[at].body, ItemBody::Permission { proposal: Some(p), detail, chosen: None, .. } if **p == request.plan && detail == &request.text)
             || !(matches!(choice.as_str(), "allow" | "deny")
                 || choice == "allow_reply" && matches!(request.plan, Proposal::Thread { .. }))
@@ -557,6 +557,25 @@ impl Session {
             return;
         }
         let registration = &creation.registration;
+        if !self.is_current_turn(&turn)
+            || self.stop_at.is_some()
+            || end > self.items.len()
+            || self.meta.timeline.ready().is_err()
+            || self.writable().is_err()
+        {
+            return;
+        }
+        let end = if registration.fork { end } else { 0 };
+        let (changes, mut meta) = if registration.fork {
+            let Ok(prefix) = self.fork_prefix(end).await else {
+                return;
+            };
+            prefix
+        } else {
+            (vec![], Meta::default())
+        };
+        // The project, launch and archive revision must all come from
+        // the configuration after the last asynchronous checkpoint read.
         let config = self.shared.config.borrow().clone();
         let Some(spec) = config
             .available_at(&self.id, creation.issued, true)
@@ -568,17 +587,10 @@ impl Session {
         let Some(preset) = config.presets.get(&spec.preset_id) else {
             return;
         };
-        if !self.is_current_turn(&turn)
-            || self.stop_at.is_some()
-            || end > self.items.len()
-            || !config.projects.contains(&project)
-            || self.meta.timeline.ready().is_err()
-        {
+        if !config.projects.contains(&project) || self.writable().is_err() {
             return;
         }
-        let end = if registration.fork { end } else { 0 };
-        let (changes, mut meta) = if registration.fork {
-            let (changes, mut meta) = self.fork_prefix(end);
+        if registration.fork {
             // The active native session is still being written. Branch
             // only the visible conversation, never its live CLI checkpoint.
             meta.timeline.parts.push(runs::Part {
@@ -600,11 +612,8 @@ impl Session {
                 checkpoint: None,
                 history: None,
             });
-            (changes, meta)
-        } else {
-            (vec![], Meta::default())
-        };
-        let target = registration.id.clone();
+        }
+        let target = crate::store::Target::proposed(registration.id.clone());
         meta.title = title;
         meta.creation = Some(Box::new(creation));
         if expires <= Instant::now() || requester.upgrade().is_none_or(|reply| reply.is_closed()) {
