@@ -3,6 +3,17 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.9 - 2026-12-17
+
+### Features
+
+- **workspace**: Connect threads, notes and code review with incremental sync (#9)
+
+### Fixes
+
+- **release**: Verify the installed NSIS marker and packaged backup rules (#10)
+- **release**: Verify the Android certificate independently of signer labels (#11)
+
 ## 0.1.8 - 2026-12-15
 
 ### Features

@@ -6309,7 +6309,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "weft-app"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "core-foundation",
@@ -6332,7 +6332,7 @@ dependencies = [
 
 [[package]]
 name = "weft-common"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -6361,7 +6361,7 @@ dependencies = [
 
 [[package]]
 name = "weft-proto"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "ts-rs",
@@ -6369,7 +6369,7 @@ dependencies = [
 
 [[package]]
 name = "weftd"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "axum",
