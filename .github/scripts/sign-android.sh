@@ -9,7 +9,10 @@ if [[ "$TRIAL" == true ]]; then
   export KEYSTORE_PASSWORD=trial-build
   keytool -genkeypair -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD -alias weft \
     -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Weft trial"
+  expected=$(keytool -exportcert -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD -alias weft | sha256sum)
 else
+  # Keep upgrades installable over the original release.
+  expected=b0859ccf6fdcb075f6d9142c0e59a2d36470428418e8c408e359f2431311f9ff
   base64 -d <<<"$KEYSTORE_BASE64" > "$keystore"
 fi
 unset KEYSTORE_BASE64
@@ -18,10 +21,17 @@ apk="assets/Weft-$TAG-android-arm64.apk"
 "$tools/apksigner" sign --v4-signing-enabled false --ks "$keystore" --ks-pass env:KEYSTORE_PASSWORD --out "$apk" "$RUNNER_TEMP/aligned.apk"
 unset KEYSTORE_PASSWORD
 rm assets/unsigned.apk
-"$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/certs.txt"
-if [[ "$TRIAL" != true ]]; then
-  # Upgrades must be installable over the app signed by the original certificate.
-  grep -Fxq 'Signer #1 certificate SHA-256 digest: b0859ccf6fdcb075f6d9142c0e59a2d36470428418e8c408e359f2431311f9ff' "$RUNNER_TEMP/certs.txt"
+# SDK 37 changed the signer labels. Hash the verified certificate itself.
+certs="$RUNNER_TEMP/certs.pem"
+"$tools/apksigner" verify --print-certs-pem "$apk" > "$certs"
+if [[ $(grep -Fxc -- '-----BEGIN CERTIFICATE-----' "$certs") != 1 ]]; then
+  echo "::error::Expected exactly one Android signing certificate"
+  exit 1
+fi
+actual=$(openssl x509 -in "$certs" -outform DER | sha256sum)
+if [[ ${actual%% *} != "${expected%% *}" ]]; then
+  echo "::error::Unexpected Android signing certificate"
+  exit 1
 fi
 IFS=. read -r major minor patch <<< "$RELEASE_VERSION"
 code=$((major * 1000000 + minor * 1000 + patch))
