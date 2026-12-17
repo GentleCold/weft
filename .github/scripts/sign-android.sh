@@ -30,14 +30,28 @@ grep -F "name='app.weft.client' versionCode='$code' versionName='$RELEASE_VERSIO
 grep -Fq android.permission.CAMERA "$RUNNER_TEMP/apk.txt"
 "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
 grep -Eq 'android:allowBackup.*0x0$' "$RUNNER_TEMP/manifest.txt"
-grep -Fq 'android:dataExtractionRules' "$RUNNER_TEMP/manifest.txt"
 grep -Eq 'android:fullBackupContent.*0x0$' "$RUNNER_TEMP/manifest.txt"
 grep -Fxq "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk.txt"
-"$tools/aapt" dump xmltree "$apk" res/xml/weft_data_rules.xml > "$RUNNER_TEMP/rules.txt"
-for section in cloud-backup device-transfer; do
-  grep -Fq "E: $section " "$RUNNER_TEMP/rules.txt"
-done
-for domain in root file database sharedpref external device_root device_file device_database device_sharedpref; do
-  [[ $(grep -Fc "domain=\"$domain\"" "$RUNNER_TEMP/rules.txt") == 2 ]]
-done
-[[ $(grep -Fc 'path="."' "$RUNNER_TEMP/rules.txt") == 18 ]]
+# Release builds shorten resource paths. Follow the application's actual
+# manifest reference to the default XML file in the packaged resource table.
+id=$(sed -nE 's/.*android:dataExtractionRules[^=]*=@(0x[0-9a-f]+)$/\1/p' "$RUNNER_TEMP/manifest.txt")
+[[ "$id" =~ ^0x[0-9a-f]{8}$ ]]
+"$tools/aapt2" dump resources "$apk" > "$RUNNER_TEMP/resources.txt"
+rules=$(awk -v id="$id" '
+  $1 == "resource" { selected = $2 == id && $3 == "xml/weft_data_rules" }
+  selected && $1 == "()" && $2 == "(file)" && $4 == "type=XML" { print $3 }
+' "$RUNNER_TEMP/resources.txt")
+[[ "$rules" =~ ^res/[a-zA-Z0-9_/-]+\.xml$ ]]
+"$tools/aapt" dump xmltree "$apk" "$rules" > "$RUNNER_TEMP/rules.txt"
+# Compare the tree including its indentation. A domain under an include or
+# in the wrong section must fail even when the total counts still match.
+{
+  echo 'E: data-extraction-rules'
+  for section in cloud-backup device-transfer; do
+    printf '  E: %s\n' "$section"
+    for domain in root file database sharedpref external device_root device_file device_database device_sharedpref; do
+      printf '    E: exclude\n      A: domain="%s"\n      A: path="."\n' "$domain"
+    done
+  done
+} > "$RUNNER_TEMP/expected.txt"
+sed -E 's/^( *[EA]: [^ ]+).*/\1/' "$RUNNER_TEMP/rules.txt" | diff -u "$RUNNER_TEMP/expected.txt" -
