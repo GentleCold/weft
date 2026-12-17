@@ -1,15 +1,15 @@
-//! A live turn can create a local child. Forks and wakes still require
-//! an exact decision. Git runs off the session writer.
+//! A live turn may create, fork and schedule work. Only the session
+//! writer accepts the command. Slow Git operations run off that writer.
 use super::*;
 use crate::agenda::{self, Creation};
 use crate::reader::{Action, Start};
 use anyhow::{ensure, Context};
 use serde_json::{json, Value};
-use weft_proto::{Formation, OptionStyle, PermissionOption, Proposal, Registration, Schedule};
+use weft_proto::{Formation, Proposal, Registration, Schedule};
 
 type Answer = oneshot::Sender<Result<Value, String>>;
 const CANCELLED: &str = "This proposal expired or the requesting turn ended.";
-const APPROVAL: Duration = Duration::from_secs(15 * 60);
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub struct Request {
     pub run: String,
@@ -26,15 +26,6 @@ pub(super) struct Pending {
     text: String,
     expires: Instant,
     reply: Answer,
-}
-
-impl Pending {
-    pub(super) fn live_directory(&self) -> Result<&crate::worktree::Identity, &'static str> {
-        if self.expires <= Instant::now() || self.reply.is_closed() {
-            return Err(CANCELLED);
-        }
-        Ok(&self.directory)
-    }
 }
 
 pub struct Prepared {
@@ -64,15 +55,6 @@ fn delay(input: &str) -> anyhow::Result<u64> {
         .checked_mul(seconds * 1000)
         .and_then(|d| now_ms().checked_add(d))
         .context("delay too long")
-}
-
-fn option(id: &str, label: &str, style: OptionStyle) -> PermissionOption {
-    PermissionOption {
-        id: id.into(),
-        label: label.into(),
-        style,
-        grant: None,
-    }
 }
 
 fn thread(
@@ -161,7 +143,7 @@ impl Session {
             "Use the --turn label supplied for the current prompt. Never reuse an earlier label."
         );
         ensure!(
-            self.requests.len() + self.remote_jobs.len() < 3 && self.proposals < 12,
+            self.remote_jobs.len() < 3 && self.proposals < 12,
             "too many proposals in this turn"
         );
         Ok(())
@@ -180,30 +162,6 @@ impl Session {
                 preset: None,
             } => thread(&config, spec, project, false, start)?,
             Action::Fork { start } => thread(&config, spec, None, true, start)?,
-            Action::Wake {
-                text,
-                after,
-                at,
-                cron,
-                zone,
-            } => {
-                ensure!(
-                    self.meta.wakes.len() < agenda::MAX_WAKES,
-                    "cancel another wake first"
-                );
-                let when = match (after, at, cron, zone) {
-                    (Some(after), None, None, None) => agenda::deadline(delay(&after)?, None)?,
-                    (None, Some(at), None, None) => agenda::deadline(
-                        at.parse::<jiff::Timestamp>()?.as_millisecond().try_into()?,
-                        None,
-                    )?,
-                    (None, None, Some(cron), zone) => {
-                        agenda::deadline(0, Some(agenda::recurrence(cron, zone)?))?
-                    }
-                    _ => anyhow::bail!("choose exactly one of --after, --at and --cron"),
-                };
-                (Proposal::Wake { when }, text)
-            }
             _ => anyhow::bail!("invalid local proposal"),
         };
         agenda::check_text(&plan.1)?;
@@ -235,190 +193,105 @@ impl Session {
             self.propose_remote(action, reply);
             return;
         }
+        if reply.is_closed() {
+            return;
+        }
+        self.proposals += 1;
+        if let Action::Wake {
+            text,
+            after,
+            at,
+            cron,
+            zone,
+            on,
+            all,
+            any,
+            repeat,
+        } = action
+        {
+            let result = async {
+                let (when, watch) = match (after, at, cron, zone, on, all, any) {
+                    (Some(s), None, None, None, None, None, None) if !repeat => {
+                        (agenda::deadline(delay(&s)?, None)?, None)
+                    }
+                    (None, Some(s), None, None, None, None, None) if !repeat => (
+                        agenda::deadline(
+                            s.parse::<jiff::Timestamp>()?.as_millisecond().try_into()?,
+                            None,
+                        )?,
+                        None,
+                    ),
+                    (None, None, Some(cron), zone, None, None, None) if !repeat => (
+                        agenda::deadline(0, Some(agenda::recurrence(cron, zone)?))?,
+                        None,
+                    ),
+                    (None, None, None, None, on, all, any) => (
+                        weft_proto::Deadline {
+                            at: 0,
+                            repeat: None,
+                        },
+                        Some(self.watch_events(on, all, any, repeat)?),
+                    ),
+                    _ => anyhow::bail!("choose one time or event"),
+                };
+                let key = weft_common::new_id();
+                self.schedule(
+                    &run,
+                    Schedule::Save {
+                        key: key.clone(),
+                        resume: None,
+                        revision: None,
+                        when,
+                        text,
+                    },
+                    watch,
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+                anyhow::Ok(json!({"status":"scheduled","thread":self.id,"id":key}))
+            }
+            .await;
+            let _ = reply.send(result.map_err(|e| e.to_string()));
+            return;
+        }
         let (plan, text) = match self.plan(action) {
-            Ok(plan) if !reply.is_closed() => plan,
-            Ok(_) => return,
+            Ok(plan) => plan,
             Err(e) => {
                 let _ = reply.send(Err(e.to_string()));
                 return;
             }
         };
-        // Bind the visible directory before asking. A path (including a
-        // symlink to a project) can be replaced while the card is open.
-        let path = match &plan {
-            Proposal::Remote { .. } => unreachable!(),
-            Proposal::Thread { directory, .. } => directory.clone(),
-            Proposal::Wake { .. } => {
-                let config = self.shared.config.borrow();
-                let Ok(spec) = config.available_session(&self.id, true) else {
-                    let _ = reply.send(Err(CANCELLED.into()));
-                    return;
-                };
-                spec.cwd.clone()
-            }
+        let Proposal::Thread {
+            directory: path,
+            fork,
+            ..
+        } = &plan
+        else {
+            unreachable!()
         };
         let directory = match self
-            .check_while_running(crate::worktree::identity(&path))
+            .check_while_running(crate::worktree::identity(path))
             .await
         {
-            Ok(identity) => identity,
+            Ok(identity) if !reply.is_closed() => identity,
+            Ok(_) => return,
             Err(error) => {
                 let _ = reply.send(Err(error));
                 return;
             }
         };
-        let expires = match &plan {
-            Proposal::Wake { when } => {
-                APPROVAL.min(Duration::from_millis(when.at.saturating_sub(now_ms())))
-            }
-            _ => APPROVAL,
+        let end = if *fork { self.items.len() } else { 0 };
+        let pending = Pending {
+            run,
+            plan,
+            directory,
+            text,
+            expires: Instant::now() + PREPARE_TIMEOUT,
+            reply,
         };
-        if expires.is_zero() || reply.is_closed() {
-            let _ = reply.send(Err(CANCELLED.into()));
-            return;
+        if let Err(error) = self.prepare_thread(end, pending).await {
+            self.notice(NoticeLevel::Warn, error);
         }
-        self.proposals += 1;
-        if matches!(plan, Proposal::Thread { fork: false, .. }) {
-            let pending = Pending {
-                run,
-                plan,
-                directory,
-                text,
-                expires: Instant::now() + expires,
-                reply,
-            };
-            if let Err(error) = self.prepare_thread(0, pending).await {
-                self.notice(NoticeLevel::Warn, error);
-            }
-            return;
-        }
-        let id = format!("weft-action-{}", weft_common::new_id());
-        let options = vec![
-            option("allow", "Approve once", OptionStyle::Allow),
-            option("deny", "Decline", OptionStyle::Deny),
-        ];
-        let title = match &plan {
-            Proposal::Thread { title, .. } => title.clone(),
-            Proposal::Remote { .. } => unreachable!(),
-            Proposal::Wake { .. } => "Schedule a continuation".into(),
-        };
-        self.flush();
-        self.upsert(
-            id.clone(),
-            ItemBody::Permission {
-                proposal: Some(Box::new(plan.clone())),
-                title,
-                detail: text.clone(),
-                options,
-                chosen: None,
-            },
-        );
-        self.requests.insert(
-            id,
-            Pending {
-                run,
-                plan,
-                directory,
-                text,
-                expires: Instant::now() + expires,
-                reply,
-            },
-        );
-        if self.persist().await {
-            self.set_state(SessionState::NeedsInput);
-        }
-    }
-
-    pub(super) async fn expire_requests(&mut self) {
-        let expired: Vec<_> = self
-            .requests
-            .iter()
-            .filter(|(_, r)| r.live_directory().is_err())
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            self.cancel_request(&id);
-        }
-        self.after_decision().await;
-    }
-
-    fn cancel_request(&mut self, id: &str) {
-        if let Some(pending) = self.requests.remove(id) {
-            let _ = pending.reply.send(Err(CANCELLED.into()));
-            if let Some(&at) = self.items.index.get(id) {
-                self.close_item(at);
-            }
-        }
-    }
-
-    async fn after_decision(&mut self) {
-        if self.persist().await && self.in_turn() && self.blocking.is_empty() {
-            self.set_state(SessionState::Running);
-        }
-    }
-
-    pub(super) async fn decide(&mut self, id: &str, choice: String) -> Result<(), String> {
-        let request = self.requests.get(id).ok_or(CANCELLED)?;
-        if !self.in_turn()
-            || self.stop_at.is_some()
-            || request.live_directory().is_err()
-            || !self
-                .shared
-                .config
-                .borrow()
-                .available_session(&self.id, true)
-                .is_ok_and(|s| s.run_id == request.run)
-        {
-            self.cancel_request(id);
-            self.after_decision().await;
-            return Err(CANCELLED.into());
-        }
-        let at = self.items.index[id];
-        if !matches!(&self.items[at].body, ItemBody::Permission { proposal: Some(p), detail, chosen: None, .. } if **p == request.plan && detail == &request.text)
-            || !matches!(choice.as_str(), "allow" | "deny")
-        {
-            return Err("Invalid proposal choice.".into());
-        }
-        let pending = self.requests.remove(id).unwrap();
-        if choice == "allow" {
-            if let Proposal::Wake { when } = &pending.plan {
-                let change = Schedule::Save {
-                    key: weft_common::new_id(),
-                    resume: None,
-                    revision: None,
-                    when: when.clone(),
-                    text: pending.text.clone(),
-                };
-                let result = self
-                    .schedule(&pending.run, change, Some((id, &pending)))
-                    .await;
-                if let Err(error) = &result {
-                    self.close_item(at);
-                    self.notice(NoticeLevel::Warn, error.clone());
-                }
-                self.after_decision().await;
-                let _ = pending.reply.send(
-                    result
-                        .clone()
-                        .map(|_| json!({"status":"scheduled","thread":self.id})),
-                );
-                return result;
-            }
-        }
-        self.record_input(id, Some(UserResponse::Permission(choice.clone())))
-            .await?;
-        self.after_decision().await;
-        if choice == "deny" {
-            let _ = pending
-                .reply
-                .send(Err("The user declined the proposal. Do not retry.".into()));
-            return Ok(());
-        }
-        if self.stop_at.is_some() || self.writable().is_err() {
-            let _ = pending.reply.send(Err(CANCELLED.into()));
-            return Err(CANCELLED.into());
-        }
-        self.prepare_thread(at, pending).await
     }
 
     async fn prepare_thread(&mut self, end: usize, pending: Pending) -> Result<(), String> {

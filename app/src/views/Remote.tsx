@@ -103,18 +103,16 @@ export function RemoteCard(props: { session: string; record: RemoteRecord; ready
       </details>
     }>{details()}</Show>
     <Show when={pending()}>
-      <p>{operation() === "exec" ? r.warning : operation() === "create" ? r.create : r.list}</p>
+      <p>{r.warning}</p>
       <div class="ask-foot">
-        <Show when={operation() !== "create"} fallback={<span>{r.scopes.once}</span>}>
-          <Select value={scope()} options={scopeOptions} label={r.scope} lead={r.scope}
-            onChange={setScope} disabled={busy()} small />
-        </Show>
+        <Select value={scope()} options={scopeOptions} label={r.scope} lead={r.scope}
+          onChange={setScope} disabled={busy()} small />
         <Show when={operation() === "exec" && scope() !== "once"}><p>{r.wide}</p></Show>
         <button type="button" class="btn" data-style="deny" disabled={busy() || !props.ready || !valid()}
           onClick={() => void submit(null)}>{r.deny}</button>
         <button type="button" class="btn" data-style="allow" disabled={busy() || !props.ready || !valid()}
-          onClick={() => void submit(operation() === "create" ? "once" : scope())}>
-          {busy() ? r.wait : r.allow + " · " + r.scopes[operation() === "create" ? "once" : scope()]}
+          onClick={() => void submit(scope())}>
+          {busy() ? r.wait : r.allow + " · " + r.scopes[scope()]}
         </button>
       </div>
     </Show>

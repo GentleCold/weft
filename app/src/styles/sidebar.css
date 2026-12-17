@@ -143,9 +143,10 @@
   height: 16px;
 }
 .shell-list {
-  padding: 4px 8px 6px 20px;
-  background: var(--paper);
-  border-bottom: 1px solid var(--soft);
+  padding: 5px 8px;
+  margin: 4px 10px;
+  background: var(--bar);
+  border-radius: 10px;
 }
 .shell-actions {
   justify-content: space-between;
@@ -226,7 +227,8 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 4px 12px 4px 31px;
+  padding: 7px 12px 7px 26px;
+  border-radius: 8px;
   border: 0;
   background: none;
   color: var(--muted);
@@ -269,7 +271,7 @@
   bottom: -5px;
   border-radius: 7px;
   background: var(--paper);
-  box-shadow: 0 1px 3px #152f3020;
+  outline: 2px solid var(--paper);
 }
 .thread-mark > .session-mark[data-state="idle"]:not(.unread) {
   width: 1px;
@@ -477,7 +479,7 @@
   background: transparent;
 }
 .space-tools .icon { width: 16px; height: 16px; }
-.space-tools button:first-child .icon { color: var(--link); }
+.space-tools button:first-child .icon { color: var(--indigo); }
 .space-tools button:last-child .icon { color: var(--green-t); }
 .space-tools small { font: 500 11px var(--mono); color: var(--muted); }
 .space-tools button[aria-expanded="true"] {

@@ -189,8 +189,9 @@ export function threadRevision(session: Session): ThreadRevision {
 // Only the paired client can authorize the two daemons. The Hub never
 // receives the prompt id, the marker or the selected passage.
 async function linkThreads(prompt: string, selections: CrossReference[]) {
-  const links = selections.map(({ from, to, source, target, marker }) => ({
-    from, to, source, target, collaborate: marker === target.id, scope: referenceScope(source.id, prompt, marker),
+  const links = selections.map(({ from, to, source, target, marker, collaborate }) => ({
+    from, to, source, target, collaborate: collaborate === true && marker === target.id,
+    scope: referenceScope(source.id, prompt, marker),
   }));
   const { error } = await request((request_id) => ({ type: "link_threads", request_id, links }), "config_saved");
   return error === "limit" ? t.thread.referenceLimit : error ? t.thread.referenceChanged : undefined;

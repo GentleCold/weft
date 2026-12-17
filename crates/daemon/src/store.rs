@@ -9,7 +9,6 @@
 //! go with the sessions whose messages name them, so deleting a session
 //! here takes them along.
 
-mod aside;
 mod checkpoint;
 mod cuts;
 mod drafts;
@@ -96,7 +95,6 @@ pub struct Loaded {
 }
 
 pub enum Change {
-    Side(Option<SideNote>),
     Meta,
     Draft,
     Enqueue,
@@ -110,6 +108,7 @@ pub enum Change {
     Cut {
         len: u64,
         reopened: Vec<Item>,
+        retire: Vec<String>,
     },
 }
 
@@ -229,6 +228,19 @@ impl Store {
                 .await
                 .map_err(|_| "session storage stopped".to_string())?
         }
+    }
+
+    pub(crate) async fn retired_links(&self) -> anyhow::Result<Vec<String>> {
+        self.read(|db| {
+            let mut rows = db.prepare("SELECT scope FROM retired_links")?;
+            let scopes = rows.query_map([], |r| r.get(0))?;
+            Ok(scopes.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    pub(crate) fn forget_links(&self, scopes: Vec<String>) {
+        let _ = self.writes.send(Write::LinksRetired(scopes));
     }
 
     pub async fn review(
@@ -427,35 +439,6 @@ impl Store {
         .await
     }
 
-    pub async fn asides(
-        &self,
-        session: String,
-        series: String,
-        before: u32,
-        after: u32,
-    ) -> anyhow::Result<Vec<SideNote>> {
-        self.read(move |db| {
-            let mut stmt = db.prepare(
-                "SELECT exchange FROM asides WHERE session=?1 AND series=?2
-                AND number < ?3 AND number > ?4 ORDER BY number DESC LIMIT 16",
-            )?;
-            let mut rows = stmt.query(params![session, series, before, after])?;
-            let mut remaining = 1usize << 20;
-            let mut entries = Vec::new();
-            while let Some(row) = rows.next()? {
-                let data: String = row.get(0)?;
-                if data.len() > remaining && !entries.is_empty() {
-                    break;
-                }
-                remaining = remaining.saturating_sub(data.len());
-                entries.push(serde_json::from_str(&data)?);
-            }
-            entries.reverse();
-            Ok(entries)
-        })
-        .await
-    }
-
     pub async fn titles(&self, ids: Vec<String>) -> anyhow::Result<BTreeMap<String, String>> {
         self.read(move |conn| {
             let mut stmt = conn.prepare_cached(
@@ -599,6 +582,10 @@ fn initialize(db: &mut Connection) -> anyhow::Result<()> {
         forks::exclude_inherited_usage(&tx)?;
         tx.commit()?;
     }
+    // Installation-local outbox, never included in a history copy.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS retired_links(scope TEXT PRIMARY KEY) WITHOUT ROWID",
+    )?;
     // Check attachment ownership even on a warm open, before resuming a purge.
     upload_refs::install(db)
 }

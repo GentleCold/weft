@@ -3,14 +3,13 @@
 //! broadcasts it to the clients that have the session open.
 //!
 //! Beside its items a session keeps what belongs to it but is no part of the
-//! conversation: the queue, the draft of the message box and a side question.
+//! conversation: the queue and the draft of the message box.
 //!
 //! Prompts join a durable queue before steering or waiting. When a turn ends well
 //! the oldest one starts the next turn. After an error or a stop the queue
 //! stays as it is, for the user to send or drop.
 
 mod archiving;
-mod aside;
 mod checkpoint;
 mod continuation;
 pub(crate) mod dispatch;
@@ -35,7 +34,7 @@ use tokio::time::Instant;
 use weft_proto::{
     now_ms, Attachment, Cli, DaemonToClient, Delivery, Effort, Item, ItemBody, LinkAction,
     MessageRoute, NoticeLevel, Preset, PromptIntent, Queued, Reply, SendMode, SendStatus,
-    SessionSpec, SessionState, SideNote, ToolStatus, TurnStats, Usage, UserResponse,
+    SessionSpec, SessionState, ToolStatus, TurnStats, Usage, UserResponse,
 };
 
 use crate::agent::{self, AgentCmd, AgentEvent, History, Launch, Origin, Outcome};
@@ -166,6 +165,7 @@ pub const ARCHIVED: &str = "This thread is archived. Restore it before making ch
 
 /// A status report for the hub.
 pub struct Status {
+    pub events: Option<weft_proto::EventMarks>,
     pub id: String,
     pub state: SessionState,
     pub background: bool,
@@ -291,17 +291,6 @@ pub enum Cmd {
         base: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    StopSide {
-        revision: String,
-    },
-    Side {
-        base: Option<String>,
-        text: String,
-        receipt: input::Receipt,
-    },
-    DismissSide {
-        revision: String,
-    },
     /// Fork a completed prefix, even while a later turn is running.
     /// Only the idle thread can be copied through its very last item.
     Copy {
@@ -386,7 +375,6 @@ pub struct Opened {
     pub history: Option<crate::store::History>,
     pub inherited: Option<weft_proto::ForkPrefix>,
     pub queue: watch::Receiver<Arc<Vec<Queued>>>,
-    pub side: watch::Receiver<Arc<DaemonToClient>>,
     /// How many items the session has.
     pub len: u64,
     pub live: live::Cursor,
@@ -546,7 +534,6 @@ struct Session {
     open: HashSet<usize>,
     blocking: HashSet<usize>,
     submitting: HashMap<String, input::Submission>,
-    requests: HashMap<String, proposal::Pending>,
     proposals: usize,
     remote_jobs: HashMap<String, oneshot::Sender<()>>,
     remote_turn: Option<String>,
@@ -560,8 +547,6 @@ struct Session {
     reported: Option<(SessionState, u64, bool, Option<u64>)>,
     live: live::Live,
     drafts: Option<watch::Sender<Arc<Draft>>>,
-    side: Option<watch::Sender<Arc<DaemonToClient>>>,
-    side_revision: String,
     queue: Option<watch::Sender<Arc<Vec<Queued>>>>,
     questions: BTreeSet<usize>,
     /// Outgoing peer messages that may still receive a delivery receipt.
@@ -588,7 +573,6 @@ struct Session {
     steering: steer::Schedule,
     links: dispatch::Links,
     /// Only the current question owns a CLI. Replacement and dismissal cancel it.
-    side_job: Option<futures_util::future::BoxFuture<'static, Result<String, String>>>,
     last_active: Instant,
 }
 
@@ -694,7 +678,6 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             .0,
             blocking: HashSet::new(),
             submitting: HashMap::new(),
-            requests: HashMap::new(),
             proposals: 0,
             remote_jobs: HashMap::new(),
             remote_turn: None,
@@ -708,8 +691,6 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             reported: None,
             live: live::Live::new(),
             drafts: None,
-            side: None,
-            side_revision: weft_common::new_id(),
             queue: None,
             agent: None,
             dirty: HashSet::new(),
@@ -728,7 +709,6 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             insert: None,
             steering: Default::default(),
             links: Default::default(),
-            side_job: None,
             last_active: Instant::now(),
         };
         session.meta.seq = session.meta.seq.max(session.committed);
@@ -796,8 +776,6 @@ impl Session {
 
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<(u64, Cmd)>) {
         let mut config = self.shared.config.clone();
-        let mut expiry = tokio::time::interval(Duration::from_secs(1));
-        expiry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while self.persist().await && self.exists() {
             self.items.trim(|at, id| {
                 self.last_prompt == Some(at)
@@ -831,9 +809,6 @@ impl Session {
                     self.turn_end(Outcome::Failed("The CLI did not confirm the stop. Check the queue before resuming.".into())).await;
                 }
                 Some(stop) = self.stops.recv() => self.stop(stop),
-                _ = expiry.tick(), if !self.requests.is_empty() => {
-                    if self.writable().is_ok() { self.expire_requests().await; }
-                }
                 _ = tokio::time::sleep_until(guide.unwrap_or(wake)), if guide.is_some() => {
                     if self.writable().is_ok() { self.steer().await; }
                 }
@@ -847,10 +822,6 @@ impl Session {
                 },
                 Some(event) = next_event(&mut self.agent) => {
                     if self.writable().is_ok() { self.agent_event(event).await; }
-                }
-                answer = async { self.side_job.as_mut().unwrap().await }, if self.side_job.is_some() => {
-                    self.side_job = None;
-                    self.side_answered(self.writable().and(answer));
                 }
                 changed = config.changed() => {
                     if changed.is_err() || !self.exists() {
@@ -867,7 +838,7 @@ impl Session {
                         self.notify_attention();
                     }
                     let unwatched = self.live.idle() && self.drafts.as_ref().is_none_or(|tx| tx.receiver_count() == 0);
-                    if self.agent.is_none() && self.side_job.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK {
+                    if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK {
                         break;
                     }
                 }
@@ -888,9 +859,6 @@ impl Session {
         }
         if self.storage_failed {
             return;
-        }
-        if self.side_job.take().is_some() {
-            self.side_answered(Err("The session closed before the answer arrived.".into()));
         }
         self.settle();
         if self.in_turn() {
@@ -1072,7 +1040,6 @@ impl Session {
                 // queued starts and client commands. Other sessions keep running.
                 let idle = !self.in_turn()
                     && !self.background()
-                    && self.side_job.is_none()
                     && self.blocking.is_empty()
                     && self.submitting.is_empty();
                 if ready.send((request_id, idle)).is_ok() && idle {
@@ -1161,9 +1128,6 @@ impl Session {
                         return;
                     }
                 };
-                if self.side.is_none() {
-                    self.side = Some(watch::channel(self.side_message()).0);
-                }
                 let attention = self.attention.subscribe();
                 self.notify_attention();
                 let _ = reply.send(Ok(Opened {
@@ -1174,7 +1138,6 @@ impl Session {
                         .queue
                         .get_or_insert_with(|| watch::channel(Arc::new(self.meta.queue.clone())).0)
                         .subscribe(),
-                    side: self.side.as_ref().unwrap().subscribe(),
                     len: self.items.len() as u64,
                     live: self.live.subscribe(),
                 }));
@@ -1236,19 +1199,6 @@ impl Session {
                         .await,
                 );
             }
-            Cmd::Side {
-                text,
-                base,
-                receipt,
-            } => {
-                let _ = receipt.send(self.ask_side(text, base).await);
-            }
-            Cmd::StopSide { revision } => {
-                if revision == self.side_revision && self.side_job.take().is_some() {
-                    self.side_answered(Err("cancelled".into()));
-                }
-            }
-            Cmd::DismissSide { revision } => self.dismiss_side(&revision).await,
             Cmd::Copy {
                 target,
                 through,
@@ -1564,7 +1514,6 @@ impl Session {
 
     async fn turn_end(&mut self, outcome: Outcome) {
         self.end_remote();
-        self.requests.clear();
         self.proposals = 0;
         self.end_guidance();
         self.links = dispatch::Links::default();
@@ -1661,12 +1610,24 @@ impl Session {
             }
             None => SessionState::Idle,
         };
+        if next.is_none() {
+            let outcome = if interrupted {
+                weft_proto::WakeEvent::Stopped
+            } else if completed {
+                weft_proto::WakeEvent::Complete
+            } else {
+                weft_proto::WakeEvent::Failed
+            };
+            self.record_event(outcome, self.meta.seq);
+        }
         self.flush();
         self.save_meta();
         if !self.persist().await {
             return;
         }
-        self.set_state(state);
+        self.state = state;
+        self.notify_attention();
+        self.report();
         if self.meta.timeline.ready_wake.is_some() {
             // The clock releases this exact entry only on a live Hub.
             let _ = self.shared.store.agenda.send(Some(self.id.clone()));
@@ -1762,13 +1723,6 @@ impl Session {
             })
         ) {
             self.state = SessionState::Error;
-        }
-        // The CLI that was answering a side question is gone with the task.
-        if let Some(side) = &mut self.meta.side {
-            if side.answer.is_none() && side.problem.is_empty() {
-                side.problem = "the daemon restarted before the answer came".to_string();
-                self.save_meta();
-            }
         }
     }
 
@@ -1986,6 +1940,11 @@ impl Session {
         let committed = rows.iter().map(|i| i.seq).fold(self.committed, u64::max);
         // A live command consumes its source only when its result is
         // durable. A newer draft belongs to a different edit.
+        if let Some(seq) = self.request_for_notice().map(|item| item.seq) {
+            if self.reported.and_then(|r| r.3) != Some(seq) {
+                self.record_event(weft_proto::WakeEvent::Input, seq);
+            }
+        }
         let consumed = self.receipted_draft();
         let meta = std::mem::take(&mut self.meta_changed).then(|| self.meta.clone());
         let commit =
@@ -2170,6 +2129,43 @@ impl Session {
         !self.in_turn() && self.agent.is_some() && !self.open.is_empty()
     }
 
+    fn record_event(&mut self, event: weft_proto::WakeEvent, seq: u64) {
+        use weft_proto::WakeEvent;
+        // A triggered turn must not bounce back through a second subscription.
+        if self
+            .last_turn()
+            .is_some_and(|id| id.starts_with("wake-event-"))
+        {
+            return;
+        }
+        let config = self.shared.config.borrow();
+        let Ok(spec) = config.available_at(&self.id, self.issued, true) else {
+            return;
+        };
+        let events = &mut self.meta.timeline.events;
+        if events
+            .as_ref()
+            .is_none_or(|m| m.run != spec.run_id || m.archive != spec.archive_revision)
+        {
+            *events = Some(weft_proto::EventMarks {
+                run: spec.run_id.clone(),
+                archive: spec.archive_revision,
+                ..Default::default()
+            });
+        }
+        let marks = events.as_mut().unwrap();
+        let cursor = match event {
+            WakeEvent::Complete => &mut marks.complete,
+            WakeEvent::Stopped => &mut marks.stopped,
+            WakeEvent::Failed => &mut marks.failed,
+            WakeEvent::Input => &mut marks.input,
+        };
+        if seq > *cursor {
+            *cursor = seq;
+            self.meta_changed = true;
+        }
+    }
+
     fn report(&mut self) {
         // Blocking background requests need a sidebar mark and a
         // notification. They do not make the foreground turn interruptible.
@@ -2187,6 +2183,9 @@ impl Session {
         }
         self.reported = Some(latest);
         let _ = self.shared.status.send(Status {
+            events: (!self.storage_failed)
+                .then(|| self.meta.timeline.events.clone())
+                .flatten(),
             id: self.id.clone(),
             state,
             background,

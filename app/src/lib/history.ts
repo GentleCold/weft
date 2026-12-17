@@ -10,7 +10,6 @@ const FRAME_MAX = 64 << 20;
 export function streamOf(lane: Exclude<Lane, string>): number {
   if (typeof lane === "number") return lane;
   if ("draft" in lane) return lane.draft;
-  if ("side" in lane) return lane.side;
   if ("queue" in lane) return lane.queue;
   return "controls" in lane ? lane.controls : lane.status;
 }
@@ -80,7 +79,6 @@ export class Frames {
     this.clear(lane);
     if (typeof lane === "number") {
       this.clear(laneKey({ draft: lane }));
-      this.clear(laneKey({ side: lane }));
       this.clear(laneKey({ queue: lane }));
       this.clear(laneKey({ controls: lane }));
       this.clear(laneKey({ status: lane }));

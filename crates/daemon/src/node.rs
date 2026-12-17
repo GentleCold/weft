@@ -570,17 +570,6 @@ impl Node {
                 .scrollback(id.to_string(), cursor)
                 .await
                 .map_err(|_| "Could not read the history page.".to_string()),
-            Query::SideHistory {
-                series,
-                before,
-                after,
-            } => self
-                .shared
-                .store
-                .asides(id.to_owned(), series, before, after)
-                .await
-                .map(|exchanges| Reply::SideHistory { exchanges })
-                .map_err(|e| e.to_string()),
             Query::Article {
                 project,
                 version,

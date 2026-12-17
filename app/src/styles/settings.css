@@ -31,7 +31,7 @@
 .settings-nav button[aria-current] {
   color: var(--ink);
   background: var(--hl-soft);
-  box-shadow: inset 3px 0 var(--link);
+  border-radius: 9px;
 }
 .settings-page { padding: 20px 24px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .settings-page :is(.section, .form, .backups) { gap: 14px; }
@@ -44,9 +44,9 @@
 .settings-page h3 { margin: 0; font-size: 16px; }
 .machine-invite { display: grid; gap: 8px; padding: 12px; background: var(--bar); overflow-wrap: anywhere; }
 .machine-invite > * { min-width: 0; }
-.machine-tabs { display: flex; flex-basis: 100%; border-bottom: 1px solid var(--soft); }
+.machine-tabs { display: flex; flex-basis: 100%; gap: 4px; padding-block: 3px; }
 .machine-tabs button { justify-content: center; gap: 6px; min-width: 0; padding: 9px 13px; }
-.machine-tabs button[aria-pressed=true] { color: var(--ink); box-shadow: inset 0 -2px var(--thread); border-radius: 0; }
+.machine-tabs button[aria-pressed=true] { color: var(--ink); background: var(--tint); border-radius: 8px; }
 .machine-picker, .machine-details, .machine-route, .harness, .harness-actions,
 .harness-title, .machine-agents label, .backup-sources, .settings-versions, .settings-versions > span {
   display: flex;
@@ -138,7 +138,6 @@
 .machine-agents label { cursor: var(--cursor-link, pointer); color: var(--muted); gap: 6px; }
 .harness-all label { color: var(--ink); flex-wrap: wrap; }
 .harness-all input { flex: none; }
-.machine-agents input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--ink); margin: 0; }
 @media (pointer: coarse) {
   .provider-bindings summary { padding-block: 10px; min-height: 42px; }
 }
@@ -243,7 +242,7 @@
   .dialog-body:has(> .settings-nav) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0; gap: 0; border: 0; }
   .settings-nav button { flex-direction: column; font-size: 12px; padding: 8px 2px; gap: 3px; }
-  .settings-nav button[aria-current] { box-shadow: inset 0 -3px var(--link); }
+  .settings-nav button[aria-current] { border-radius: 8px; }
   .settings-page { padding: 14px; scrollbar-gutter: auto; }
   .machine-picker > .btn { padding-inline: 9px; font-size: 13px; }
   .machine-picker .select.small > .select-field { font-size: 16px; }

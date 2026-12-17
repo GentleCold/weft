@@ -130,6 +130,10 @@ impl Session {
             .cut(self.id.clone(), at, true)
             .await
             .map_err(|_| "Could not restore earlier questions.")?;
+        let mut retire = crate::reader::peer::Batch::default();
+        for (id, refs) in cut.retire {
+            retire.message(&self.shared.config.borrow(), &self.id, &id, &refs);
+        }
         let mut reopened = cut.reopen;
         for question in &mut reopened {
             next.seq += 1;
@@ -144,6 +148,7 @@ impl Session {
                 Change::Cut {
                     len: at as u64,
                     reopened: reopened.clone(),
+                    retire: retire.scopes.clone(),
                 },
             )
             .await
@@ -156,10 +161,6 @@ impl Session {
             })?;
         self.meta = next;
         self.agent = None;
-        let mut retire = crate::reader::peer::Batch::default();
-        for (id, refs) in cut.retire {
-            retire.message(&self.shared.config.borrow(), &self.id, &id, &refs);
-        }
         retire.send(LinkAction::Retire);
         // Load the new tail only after the cut and its restored questions
         // share one durable revision. No active native task can span a cut.

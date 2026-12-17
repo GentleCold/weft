@@ -50,9 +50,9 @@ export class Catalog {
   }
 
   link(issuer: string, request: Extract<ClientToHub, { type: "link_threads" }>) {
-    return this.references.add(this.vault, issuer, request.links, this.machines, (revision, machine) => {
+    return this.references.add(this.vault, issuer, request.links, this.machines, (revision, machine, readOnly) => {
       const session = this.observed(revision);
-      return !session.archived && !session.needs_access && this.owner(session) === machine;
+      return (!!readOnly || !session.archived) && !session.needs_access && this.owner(session) === machine;
     });
   }
 
@@ -163,7 +163,7 @@ export class Catalog {
     for (const row of rows) {
       if ("preset_id" in row) {
         const before = this.sessions.get(row.id);
-        if (before && (before.run_id !== row.run_id || row.archived || row.needs_access ||
+        if (before && (before.run_id !== row.run_id || before.archived !== row.archived || row.needs_access ||
             row.archive_revision !== before.archive_revision)) threads.add(row.id);
       } else if ("online" in row) {
         if (row.endpoint?.isolated && !this.machines.get(row.id)?.endpoint?.isolated) isolated.add(row.id);
@@ -259,6 +259,12 @@ export class Catalog {
     return routes;
   }
 
+  marks(s: Session) {
+    const archive = s.archive_revision ?? 0;
+    return s.events?.run === s.run_id && s.events.archive === archive ? s.events :
+      { run: s.run_id, archive, complete: 0, failed: 0, stopped: 0, input: 0 };
+  }
+
   async status(machine: string, message: Extract<DaemonToHub, { type: "session_status" }>) {
     const session = this.sessions.get(message.id);
     if (!session || session.archived || this.owner(session) !== machine) return;
@@ -271,17 +277,34 @@ export class Catalog {
     const asked = question !== undefined && question !== session.question_seq;
     const resolved = question === undefined && session.question_seq !== undefined;
     check(through === null ? state === "idle" : Number.isSafeInteger(through) && through >= 0);
+    const marks = message.events;
+    let events = session.events;
+    if (marks && marks.run === session.run_id && marks.archive === (session.archive_revision ?? 0)) {
+      const before = this.marks(session);
+      // Replay may arrive after a newer turn started, or after restart
+      // without an open session. Only the owning revision can advance.
+      for (const kind of ["complete", "failed", "stopped", "input"] as const) {
+        const seq = marks[kind];
+        check(Number.isSafeInteger(seq) && seq >= 0);
+        if (seq > before[kind]) {
+          if (events === session.events) events = { ...before };
+          events![kind] = seq;
+        }
+      }
+    }
     // A rewind can remove a completion while leaving the session idle.
     // An unopened session on a restarted daemon has no cursor to compare.
     if (state === "idle" && through !== null && session.notice_seq !== undefined && through < session.notice_seq) {
-      await this.commit([{ ...session, state, background, unread: false, notice: undefined, notice_seq: undefined, question_seq: undefined }]);
+      await this.commit([{ ...session, events, state, background, unread: false, notice: undefined, notice_seq: undefined,
+        question_seq: undefined }]);
+      if (events !== session.events) return events;
       return;
     }
     // A background approval resolving does not finish the work. The last
     // child can finish without changing the parent's idle state.
     const finished = state === "idle" && !background && through !== null &&
       (session.state === "running" || session.state === "needs_input" || session.background === true);
-    if (!finished && !asked && !resolved && (session.state === state || (through === null && session.state === "error"))) {
+    if (events === session.events && !finished && !asked && !resolved && (session.state === state || (through === null && session.state === "error"))) {
       // A repeated launch failure can append a new error without going
       // through running. A reconnect at the same cursor is still a replay.
       if (state !== "error" || through === null || through <= (session.notice_seq ?? -1)) {
@@ -294,11 +317,12 @@ export class Catalog {
       }
     }
     const notify = asked || state === "error" || finished;
-    await this.commit([{ ...session, state, background, question_seq: question, updated_at: now(),
+    await this.commit([{ ...session, events, state, background, question_seq: question, updated_at: now(),
       unread: notify || !resolved && session.unread,
       notice: notify ? random() : resolved ? undefined : session.notice,
       notice_seq: finished || state === "error" ? through ?? undefined : resolved || asked ? undefined : session.notice_seq }]);
     if (notify) this.emit({ type: "notify", session_id: session.id, title: session.title || "Weft", state });
+    if (events !== session.events) return events;
   }
 
   private observed({ id, run_id, archive_seen }: ThreadRevision) {

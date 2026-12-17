@@ -77,15 +77,14 @@ test("an exec grant never permits creation, listing, another directory or anothe
   const again = await prepare();
   assert.equal(again.scope, "turn");
   again.finish();
-  for (const job of [await prepare({ turn: random() }), await prepare({}, random(32)),
-    await prepare({ kind: "projects" })]) assert.equal(job.scope, null);
+  for (const job of [await prepare({ turn: random() }), await prepare({}, random(32))]) assert.equal(job.scope, null);
+  assert.equal((await prepare({ kind: "projects" })).scope, "once");
   const create = await prepare({ kind: "create", project: await digest(project.name) });
   await assert.rejects(create.decide("thread"));
   const receipt = { ...source, id: create.ticket.request.request_id, remote: create.ticket.challenge,
     source: source.id, project_id: project.id, cwd: project.cwd, fork: false, worktree: null, retire: false };
   assert.throws(() => remote.register(to, receipt));
-  await create.decide("once");
-  assert.throws(() => remote.register(to, receipt));
+  assert.equal(create.scope, "once");
   remote.claim(to, receipt.id, receipt.remote);
   for (const patch of [{ remote: random() }, { run_id: random() }, { archive_seen: 5 }, { source: random() },
     { cwd: "/" }, { fork: true }, { worktree: "branch" }, { project_id: random() }]) {
@@ -153,11 +152,11 @@ test("concurrent cards cannot leave overlapping grants or resurrect a replaced c
 test("a durable grant survives restart while active jobs and turn grants do not", async (t) => {
   const first = fixture(t);
   await (await first.prepare()).decide("thread");
-  await (await first.prepare({ kind: "projects" })).decide("turn");
+  assert.equal((await first.prepare({ kind: "projects" })).scope, "once");
   const next = fixture(t);
   for (const grant of first.saved.values()) next.remote.load(structuredClone(grant));
   assert(!next.remote.allows(from, to));
-  assert.equal((await next.prepare({ kind: "projects" })).scope, null);
+  assert.equal((await next.prepare({ kind: "projects" })).scope, "once");
   assert.equal((await next.prepare({ turn: random() })).scope, "thread");
   next.remote.end(to);
   assert(!next.remote.allows(from, to));

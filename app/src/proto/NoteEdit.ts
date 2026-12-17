@@ -4,8 +4,4 @@
  * A single replacement in Unicode scalar positions. Unchanged portions of a
  * long note never travel back to the machine with an edit.
  */
-export type NoteEdit = { base: number, start: number, remove: number, insert: string, source?: string,
-/**
- * Only a sharing action may replace this list.
- */
-projects?: Array<string>, };
+export type NoteEdit = { base: number, start: number, remove: number, insert: string, source?: string, };

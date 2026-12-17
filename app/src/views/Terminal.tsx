@@ -6,12 +6,10 @@ import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid
 import type { JSX } from "@solidjs/web";
 import type { ITheme, Terminal as Xterm } from "@xterm/xterm";
 
-import { byId } from "../lib/list";
 import { mac, touch } from "../lib/device";
 import { readText, writeText } from "../lib/clipboard";
 import { terminalQr } from "../lib/terminalQr";
 import { openExternal, webAddress } from "../lib/web";
-import { hub } from "../state/hub";
 import { content } from "../state/sessions";
 import {
   end,
@@ -28,6 +26,7 @@ import {
 } from "../state/terminals";
 import { confirm, mayFocusViewer, setZoomed, terminalFocus, viewing } from "../state/ui";
 import { t } from "../strings";
+import { popup } from "./ContextMenu";
 import { Icon, IconButton } from "./ui";
 
 /** xterm.js is large: it loads when the first terminal is shown. */
@@ -301,7 +300,11 @@ export function TerminalView(props: {
         void paste(text);
       }, true);
       box.addEventListener("contextmenu", (event) => {
-        if (event.ctrlKey) event.preventDefault();
+        popup(event, [
+          { icon: "copy", label: t.term.copy, disabled: !made.hasSelection(), onSelect: copy },
+          { icon: "paste", label: t.term.paste, disabled: !ready() || !!over(), onSelect: () => void paste() },
+          { label: t.menu.all, onSelect: () => made.selectAll() },
+        ], () => made.focus());
       });
       // The shell is as large as the device in use shows it.
       made.textarea?.addEventListener("focus", () => resize(termId, sized()));
@@ -336,7 +339,6 @@ export function TerminalView(props: {
     }, 15_000);
   };
   const cwd = () => content.terminals[machineId]?.find((entry) => entry.id === termId)?.cwd ?? shell.cwd;
-  const machine = () => byId(hub.machines, machineId)?.name;
   const offline = () => content.daemons[machineId] !== "online";
   const canEnd = () => !offline() && !ending() && (status() === "running" || status() === "replaying");
   const ready = () => !offline() && !ending() && status() === "running";
@@ -384,9 +386,6 @@ export function TerminalView(props: {
     <>
       <header class="viewer-bar term-bar">
         <span class="state-mark" data-term={mark()} />
-        <code title={`${machine()} · ${cwd()}`}>
-          <bdi>{cwd()}</bdi>
-        </code>
         <Show when={note()}>{(said) => <span class={said().failed ? "problem" : "muted"}>{said().text}</span>}</Show>
         <span class="grow" />
         <Show when={size()}>{(fitted) => <span class="term-size">{`${fitted().cols}×${fitted().rows}`}</span>}</Show>

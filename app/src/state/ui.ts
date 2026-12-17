@@ -8,7 +8,7 @@ import { createMemo, createSignal, untrack } from "solid-js";
 import { t } from "../strings";
 import type { SymbolPosition } from "../lib/symbols";
 import type {
-  Cli, CliLogin, ContextUsage, ExtensionKind, FileDiff, Preset, Project, Reply, ReviewRange, Session,
+  Cli, CliLogin, ContextUsage, ExtensionKind, FileDiff, Preset, Project, Reply, ReviewRange, Session, Usage,
 } from "../proto";
 import { hasUnfinishedAnswers } from "./answers";
 import { projectOf, sessionFile } from "./hub";
@@ -803,7 +803,7 @@ export type Dialog =
   | { kind: "settings"; machineId?: string }
   | { kind: "recovery" }
   | { kind: "usage" }
-  | { kind: "context"; thread: Session; reading?: ContextUsage }
+  | { kind: "context"; thread: Session; reading?: ContextUsage; usage?: Usage }
   | { kind: "project"; project: Project | null; machineId?: string; copyId?: string }
   | { kind: "session"; project: Project; preset?: Preset; thread?: Session; model?: string }
   | { kind: "local"; preset: Preset; project: Project }

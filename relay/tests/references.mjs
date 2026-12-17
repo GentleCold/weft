@@ -162,3 +162,72 @@ test("a child on another machine links to the actual parent machine in both dire
       [[machine, dest, parent.id, id], [dest, machine, id, parent.id]]);
   }
 });
+
+test("only linked listeners receive event cursors, including a local pair and an isolated origin", async () => {
+  const { routes, machines, link, add, activate } = fixture();
+  await add();
+  assert.equal(routes.listeners("x", machines).size, 0);
+  await activate();
+  assert.deepEqual([...routes.listeners("x", machines)], ["b"]);
+  machines.get("a").endpoint.isolated = true;
+  assert.equal(routes.listeners("x", machines).size, 0);
+  assert.deepEqual([...routes.listeners("y", machines)], ["a"]);
+  routes.retire(new Map(), new Set(["x"]), new Set())();
+  assert.equal(routes.listeners("y", machines).size, 0);
+  link.to = "a";
+  await add();
+  await activate();
+  assert.deepEqual([...routes.listeners("x", machines)], ["a"]);
+});
+
+test("event replay, old owners and restored runs never advance a subscription", async () => {
+  const { hub, parent, machine, records } = catalog();
+  const events = { ...hub.marks(parent), complete: 20 };
+  const status = { id: parent.id, state: "idle", through: 20, events };
+  assert.equal(await hub.status("wrong", status), undefined);
+  assert.equal((await hub.status(machine, status)).complete, 20);
+  assert.equal(await hub.status(machine, status), undefined);
+  assert.equal(await hub.status(machine, { ...status, through: 19, events: { ...events, complete: 19 } }), undefined);
+  const ask = { ...status, state: "running", events: { ...events, input: 22 }, question_seq: 22, through: 23 };
+  assert.equal((await hub.status(machine, ask)).input, 22);
+  assert.equal(await hub.status(machine, { ...ask, through: 24 }), undefined);
+  const replay = { ...status, through: null, events: { ...events, failed: 25, stopped: 26 } };
+  assert.equal(await hub.status(machine, { ...replay, events: { ...replay.events, archive: 2 } }), undefined);
+  assert.equal((await hub.status(machine, replay)).failed, 25);
+  assert.equal(await hub.status(machine, replay), undefined);
+  const saved = records.get(parent.id);
+  assert.equal(saved.events.input, 22);
+  assert.equal(saved.events.stopped, 26);
+  assert.equal(saved.events.complete, 20);
+  assert.equal(hub.marks({ ...saved, archive_revision: 2 }).complete, 0);
+  assert.equal(hub.marks({ ...saved, run_id: "new" }).input, 0);
+});
+
+test("archive accepts explicit read routes only and restore revokes them", async () => {
+  const { hub, parent, machine } = catalog();
+  const remote = "e".repeat(32), preset = "f".repeat(32);
+  hub.machines.set(remote, { id: remote, endpoint: {}, online: true });
+  hub.presets.set(preset, { id: preset, machine_id: remote });
+  const target = { ...parent, preset_id: preset, id: "1".repeat(32), archived: "stamp", archive_revision: 7 };
+  hub.sessions.set(target.id, target);
+  const link = { scope: "2".repeat(64), source: { id: parent.id, run_id: parent.run_id, archive_seen: 0 },
+    target: { id: target.id, run_id: target.run_id, archive_seen: 7 }, from: machine, to: remote, collaborate: true };
+  await assert.rejects(hub.link("client", { links: [link] }));
+  await hub.link("client", { links: [{ ...link, collaborate: false }] });
+  assert.equal(hub.references.allows(machine, remote), true);
+  await hub.commit([{ ...target, archived: null }]);
+  assert.equal(hub.references.allows(machine, remote), false);
+});
+
+test("a local archive selection never becomes a partner and is revoked with the client", async () => {
+  const { routes, machines, vault, link, view } = fixture();
+  const archived = { ...link, to: link.from, collaborate: false };
+  await routes.add(vault, "client", [archived], machines,
+    (rev, _, readOnly) => rev.id === link.source.id || readOnly);
+  await routes.update(vault, "a", "activate", [link.scope]);
+  assert.equal(view().links.length, 1);
+  assert.deepEqual(view().active, []);
+  assert.equal(routes.listeners("y", machines).size, 0);
+  routes.retire(new Map(), new Set(), new Set(), "client")();
+  assert.deepEqual(view().links, []);
+});

@@ -1,7 +1,7 @@
 import { snapshot, createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { completion, shortcut, sideQuestion, slashMenu, suggestions } from "../lib/slash";
+import { completion, shortcut, branchQuestion, slashMenu, suggestions } from "../lib/slash";
 import { issue, runShortcut } from "../state/shortcuts";
 import { goalAction } from "../lib/commands";
 import { phone, touch } from "../lib/device";
@@ -17,7 +17,6 @@ import { menuLayer } from "../state/back";
 import { targetOf, tuneSession } from "../state/hub";
 import { related } from "../state/related";
 import {
-  askSide,
   content,
   draftGuard,
   draftMachine,
@@ -42,8 +41,7 @@ import { fileOf } from "../state/files";
 import { confirm, fromPane, selected, setDialog, setZoomed, switchRun, view } from "../state/ui";
 import { PeerLink } from "./Delivery";
 import { Stashes } from "./Stashes";
-import { crossReferences, label, mentionable, referenceChoices, references, visit } from "../state/references";
-import { openSide } from "../state/thread";
+import { crossReferences, label, linkedThread, mentionable, referenceChoices, references, visit } from "../state/references";
 import { Choices, type Choice, Select } from "./pick";
 import { BusyDots, Button, CopyMessage, Icon, IconButton } from "./ui";
 
@@ -164,6 +162,7 @@ export function Composer(props: {
   onSend: () => void;
   onRename: (title?: string) => void;
   onFork: () => boolean;
+  onBranch: (question: string) => Promise<boolean>;
   onEditAnswer: (question: string, current: () => boolean) => void;
 }): JSX.Element {
   // A composer serves one session for its whole life.
@@ -181,7 +180,7 @@ export function Composer(props: {
   const goalControl = () => props.busy && cli() === "codex" && !!goalAction(text()) && !waitForIdle();
   const action = createMemo(() => shortcut(cli(), text().trim()));
   const queueing = () => props.busy && !waitForIdle() && !goalControl() && !action() &&
-    sideQuestion(text()) === undefined;
+    branchQuestion(text()) === undefined;
   const automatic = () => queueing() && !props.queue.length;
   const sendLabel = () => action() ? t.command.local[action()!.name] : goalControl() ? t.chat.goalNow :
     automatic() ? t.chat.insert : queueing() ? t.chat.queue : t.chat.send;
@@ -351,7 +350,7 @@ export function Composer(props: {
     const value = choice.value + " ";
     if (word !== undefined) {
       if (choice.value === "/more") setActive(threads.more());
-      else if (mentionable(sessionId, choice.value.slice(2, -1))) editor?.complete("@" + word, value);
+      else if (linkedThread(sessionId, choice.value.slice(2, -1))) editor?.complete("@" + word, value);
       return;
     }
     editor?.setText(value);
@@ -363,10 +362,10 @@ export function Composer(props: {
     const prior = history();
     const message = editor?.text() ?? "";
     const command = message.trim();
-    const side = sideQuestion(command);
+    const question = branchQuestion(command);
     const files = orderedFiles(sessionId, message, savedFiles());
     if (!command || waitForIdle(command)) return;
-    if (side !== undefined && files?.length) return setUnsent(t.chat.sideFiles);
+    if (question !== undefined && files?.length) return setUnsent(t.chat.forkFiles);
     const refs = references(message);
     const remote = crossReferences(props.session, refs);
     if (typeof remote === "string") return setUnsent(remote);
@@ -390,20 +389,15 @@ export function Composer(props: {
       }
       return;
     }
-    if (side === "") {
-      openSide(sessionId);
-      if (prior) leaveHistory();
-      else { editor?.setText(""); edit(""); }
-      return;
-    }
-    if (side !== undefined) {
-      if (!await askSide(sessionId, side)) return setUnsent(t.thread.sendFailed);
-      if (holder.isConnected) openSide(sessionId);
-      if (prior && history() === prior) leaveHistory();
-      else if (!prior && editor?.text() === message && holder.isConnected) {
-        editor.setText("");
-        edit("");
+    if (question !== undefined) {
+      const unchanged = draftGuard(sessionId);
+      if (!await props.onBranch(question)) return;
+      if (!prior && unchanged() && content.views[sessionId]?.draft === message) {
+        setDraft(sessionId, "");
+        if (holder.isConnected && editor?.text() === message) editor.setText("");
       }
+      if (!holder.isConnected) return;
+      if (prior && history() === prior) leaveHistory();
     } else {
       const sent = prompt(sessionId, message, files, mode, !prior, undefined, remote.length ? remote : undefined);
       if (!sent) return;
@@ -418,10 +412,11 @@ export function Composer(props: {
   };
   // While commands are on offer the keys that move in a list go to it.
   const onKey = (event: KeyboardEvent): boolean => {
-    if (!offering() || event.shiftKey || event.isComposing) return false;
+    if (!offering() || (event.shiftKey && event.key !== "Tab") || event.isComposing || event.keyCode === 229) return false;
     const { key } = event;
     const count = matches().length;
-    if (key === "ArrowDown") setActive((at) => (at + 1) % count);
+    if (key === "Tab" && mention() !== undefined) setActive((at) => (at + (event.shiftKey ? count - 1 : 1)) % count);
+    else if (key === "ArrowDown") setActive((at) => (at + 1) % count);
     else if (key === "ArrowUp") setActive((at) => (at + count - 1) % count);
     else if (key === "Tab" || key === "Enter" && mention() !== undefined) take(matches()[Math.min(active(), count - 1)]);
     else if (key === "Escape") { setShut(true); setMention(undefined); }
@@ -557,9 +552,9 @@ export function Composer(props: {
           onFocusOut={() => { setFocused(false); setMention(undefined); }} />
         <div class="composer-bar" onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} disabled={!!editing()} onClick={() => picker.click()} />
-          <button type="button" class="stash" ref={stashButton} aria-expanded={stashes() ? "true" : "false"}
+          <button type="button" class="stash" aria-label={t.chat.stash} title={t.chat.stash} ref={stashButton} aria-expanded={stashes() ? "true" : "false"}
             onClick={() => showStashes(!stashes())}>
-            <Show when={!stashing()} fallback={<BusyDots />}><Icon name="stash" /></Show>{t.chat.stash}
+            <Show when={!stashing()} fallback={<BusyDots />}><Icon name="stash" /></Show><span>{t.chat.stash}</span>
           </button>
           <Show when={props.preset}>{(preset) => <Tune session={props.session} preset={preset()} tight={tight()} />}</Show>
           <span class="grow" />
@@ -581,9 +576,10 @@ export function Composer(props: {
               <Show when={stopping()} fallback={<Icon name="stop" />}><BusyDots /></Show>
             </button>
             <Show when={queueing()}>
-              <button type="button" class="wait-next" disabled={disabled()}
+              <button type="button" class="send wait-next" disabled={disabled()}
+                aria-label={automatic() ? t.chat.queue : t.chat.insert} title={automatic() ? t.chat.queue : t.chat.insert}
                 onClick={() => send(automatic() ? "queue" : "steer")}>
-                {automatic() ? t.chat.queue : t.chat.insert}
+                <Icon name={automatic() ? "queue" : "insert"} />
               </button>
             </Show>
           </Show>
@@ -597,7 +593,6 @@ export function Composer(props: {
           >
             <Show when={queueing()} fallback={<><Icon name={action() ? "forward" : "send"} />{goalControl() && t.chat.immediate}</>}>
               <Icon name={automatic() ? "insert" : "queue"} />
-              {sendLabel()}
             </Show>
           </button>
         </div>

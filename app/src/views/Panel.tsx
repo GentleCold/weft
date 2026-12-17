@@ -276,7 +276,6 @@ function Memory(props: { sessionId: string }): JSX.Element {
             </div>
             <Show when={usage()?.input} fallback={<p class="context-empty muted">{t.panel.contextEmpty}</p>}>
               <Show when={!windowOnly()} fallback={<p>{t.chat.window(compactNumber(usage()?.input ?? 0))}</p>}>
-                <p class="muted">{t.panel.contextInfo}</p>
                 <div class="context-totals">
                   <div>{t.panel.usage.input}<b>{compactNumber(usage()?.input ?? 0)}</b></div>
                   <div>{t.panel.usage.output}<b>{compactNumber(usage()?.output ?? 0)}</b></div>

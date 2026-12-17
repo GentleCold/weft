@@ -35,7 +35,7 @@ explanation in a note that the next thread can cite.
   <img src="docs/screenshots/phone.png" width="11.8%" alt="A session on a phone">
 </p>
 
-- **Explore a question.** Ask a side question, fork a promising approach
+- **Explore a question.** Follow a selection or fork a promising approach
   or use `@` to link threads for shared reading and follow-ups across machines.
 - **Work on a paired machine.** From a Mac thread, [approve a command
   on Linux](docs/guide.md#work-on-another-machine) or start a thread there.
@@ -44,9 +44,9 @@ explanation in a note that the next thread can cite.
 - **Build and review.** Work in a project or a Git worktree. Review a
   branch file by file and return to just the changes since your last pass.
 - **Keep what you learn.** Collect text, code and images in versioned notes.
-  Share a note with the project or archive a revision with its images.
+  Link a thread to share its note or archive a revision with its images.
 - **Pick up where you left off.** Insert a message, queue a follow-up
-  or approve a [scheduled wake](docs/guide.md#scheduled-wakes). Open the
+  or [wake one thread when another finishes](docs/guide.md#scheduled-wakes). Open the
   encrypted local copy while changes arrive in the background. Scroll up
   to fetch older pages from the machine.
 

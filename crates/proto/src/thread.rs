@@ -12,9 +12,6 @@ pub struct NoteEdit {
     pub insert: String,
     #[ts(optional)]
     pub source: Option<String>,
-    /// Only a sharing action may replace this list.
-    #[ts(optional)]
-    pub projects: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -24,7 +21,6 @@ pub struct NoteHead {
     pub title: String,
     #[ts(type = "number")]
     pub at: u64,
-    pub projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

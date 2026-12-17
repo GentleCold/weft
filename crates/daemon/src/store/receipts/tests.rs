@@ -133,10 +133,12 @@ async fn rewind_retires_prompt_keys_atomically_and_survives_reopen() -> Result<(
             Change::Cut {
                 len: 1,
                 reopened: vec![],
+                retire: vec!["gone".into()],
             },
         )
     };
     assert!(cut().await.is_err());
+    assert!(store.retired_links().await?.is_empty());
     assert!(!db.prepare("SELECT 1 FROM withdrawn")?.exists([])?);
     assert_eq!(history::bounds(&db, "s")?, (7, 7));
     db.execute_batch("DROP TRIGGER fail_cut")?;
@@ -145,6 +147,8 @@ async fn rewind_retires_prompt_keys_atomically_and_survives_reopen() -> Result<(
     drop(store);
 
     let store = open()?;
+    assert_eq!(store.retired_links().await?, ["gone"]);
+    store.forget_links(vec!["gone".into()]);
     let removed = ["ordinary", "answer", "steer", "peer-1", "control"].map(String::from);
     let mut keys = removed.to_vec();
     keys.extend(["previous".into(), "output".into(), "fresh".into()]);

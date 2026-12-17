@@ -1,3 +1,4 @@
+import { escapeHtml } from "../lib/html";
 import { writeText } from "../lib/clipboard";
 import { createEffect, createRoot, createStore, untrack } from "solid-js";
 
@@ -149,14 +150,18 @@ export function fileClipboard(scope: string, sessionId: string, saved: () => Att
       }
       parts.push(text.slice(start));
       const id = crypto.randomUUID();
-      data.setData("text/plain", parts.map((part) => typeof part === "string" ? part :
-        `【${part.attachment?.name ?? part.file?.name ?? part.missingName ?? "file"}】`).join(""));
+      const plain = parts.map((part) => typeof part === "string" ? part :
+        `【${part.attachment?.name ?? part.file?.name ?? part.missingName ?? "file"}】`).join("");
+      data.setData("text/plain", plain);
       data.setData(CLIP_TYPE, id);
+      // Async clipboard reads can omit non-standard MIME types.
+      data.setData("text/html", `<span title="weft-${id}">${escapeHtml(plain)}</span>`);
       clip = { id, machine, parts, linewise };
       return true;
     },
     paste(data: DataTransfer) {
-      if (!clip || data.getData(CLIP_TYPE) !== clip.id || owner() !== clip.machine) return;
+      if (!clip || owner() !== clip.machine) return;
+      if (data.getData(CLIP_TYPE) !== clip.id && !data.getData("text/html").includes(`title="weft-${clip.id}"`)) return;
       const added: Pending[] = [];
       const text = clip.parts.map((part) => {
         if (typeof part === "string") return part;

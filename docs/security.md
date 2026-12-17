@@ -105,11 +105,16 @@ the provider's usage before manually repeating an uncertain request.
   authenticated Noise. Provisional selections expire after ten minutes.
   Archiving, replacing a run or revoking the issuing device invalidates
   the associated links. A locator, quote or incoming message carries
-  no user authority. Only the user can force a running CLI to stop.
-- Agents may create a local thread under a registered project, optionally
-  in a separate worktree, and exchange messages with the child. Forks
-  and scheduled wakes still require approval. A schedule can start a
-  CLI with all clients closed. Restored schedules stay paused.
+  no device administration rights.
+- A live agent can list registered projects and start threads on paired,
+  non-isolated machines. The destination checks its directory and claims a
+  single-use ticket. A new thread can run tools as the destination user.
+  Direct remote commands through `weft exec` still require a command grant.
+- An agent can create or fork a local thread and schedule a future turn
+  without a confirmation dialog. Linked agents can delegate work. Inspect
+  and cancel pending continuations in the thread. Disconnects suspend
+  delivery. A restore never runs old work. An archived thread remains
+  available for explicit read references only.
 - Tool cards retain a short description. Diffs, permission details,
   questions, agent replies, stored transcripts and native histories can
   contain sensitive data. Review these before sharing or exporting.
@@ -142,7 +147,7 @@ on a backup.
 | Scope | Full backup | Project transfer |
 | --- | --- | --- |
 | Index | Per-machine projects and order, presets, threads and their archive state | Selected project and mapped thread entries |
-| Conversation | Weft history, runs, synchronized drafts, queues and paused schedules, side discussions, note revisions, referenced attachments and available native records | Selected threads and related material when history is included |
+| Conversation | Weft history, runs, synchronized drafts, queues and paused schedules, saved exchanges, note revisions, referenced attachments and available native records | Selected threads and related material when history is included |
 | Workspace | Eligible project files and associated worktrees, Git data where safe | Selected directories and associated worktrees within the transfer |
 | Providers | Machine provider configuration including keys, and used preset environments with known login variables removed | Destination presets and their local credentials |
 | Device trust | Pair again separately | Unchanged |
@@ -170,16 +175,18 @@ lasts through the system export dialog.
 ## Agent access to another machine
 
 Only an active main turn can ask. Machine discovery exposes the names,
-IDs and availability of enrolled, non-isolated peers. Reading their project
-list requires a separate decision. An execution grant permits arbitrary
+IDs and availability of enrolled, non-isolated peers. Agents can list registered projects and start
+a thread on a paired machine without a prompt. The target harness can
+run commands with the permissions of its daemon. Isolate machines that
+should not participate in delegation. An execution grant permits arbitrary
 programs as the destination daemon account, starting in one registered
 directory. That directory is **not a sandbox**. Even a single invocation
 can change files outside it, use the network or leave persistent changes.
 Use a low-privilege account. Keep secrets out of arguments and output.
 
-A paired client approves once by default. A larger grant explicitly covers
+For direct `weft exec` commands a paired client approves once by default. A larger grant explicitly covers
 one turn or the current thread and run, for the same operation, machine
-and project. Creation always requires a new exact decision. References,
+and project. References,
 notifications, transfers and provider routes confer no such access.
 Isolation on either side, device revocation, a changed source run, archive
 or removal of the destination invalidate access. Restore cannot rearm it.

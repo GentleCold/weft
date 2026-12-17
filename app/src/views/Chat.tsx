@@ -6,7 +6,7 @@ import type { JSX } from "@solidjs/web";
 
 import { type FileChange, threadEdits, visibleStep } from "../lib/changes";
 import { touch } from "../lib/device";
-import { branchLabel, clockTime, compactNumber, reasonOf, spanText } from "../lib/format";
+import { branchLabel, clockTime, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
 import { byId, lowerBound } from "../lib/list";
 import { createLoad } from "../lib/load";
@@ -14,22 +14,21 @@ import { briefPath } from "../lib/paths";
 import { firstStep, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, stepRuns } from "../lib/steps";
 import type { ContextUsage, Session, Usage } from "../proto";
 import { boundaries, followRuns, locations } from "../state/runs";
-import { closeThreadPanel, openNote, openRemote, openSide, openWakes, panelOf } from "../state/thread";
+import { closeThreadPanel, openNote, openRemote, openWakes, panelOf } from "../state/thread";
 import { followNotes } from "../state/notes";
 import { reading } from "../state/reading";
-import { related } from "../state/related";
-import { reference } from "../state/references";
+import { crossReferences, references } from "../state/references";
 import { attach, insertText } from "../state/attachments";
 import {
   archiveSession, archiving, confirmAccess, forkSession, hub, machineOf, markRead, missingMessages,
-  pinSession, remoteGrants, renameSession, targetOf, sessionOf, threadRevision,
+  remoteGrants, renameSession, targetOf, sessionOf, threadRevision,
 } from "../state/hub";
 import {
-  content, query, readTail, receivedThrough, retryMachine,
+  content, prompt, setDraft, query, readTail, receivedThrough, retryMachine,
   rewind, rewindOccupied, synchronized, syncSession, unwatch, type ViewItem, watch,
 } from "../state/sessions";
 import {
-  narrow,
+  floating, setFloating, narrow,
   opened,
   restoreViewer,
   viewerLayer,
@@ -48,10 +47,11 @@ import {
   setDialog,
   setSought,
   sought,
-  switchRun,
+  split, switchRun,
 } from "../state/ui";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
+import { Zoom } from "./Zoom";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./Context";
 import { ItemView, StepsHead } from "./items";
@@ -60,12 +60,11 @@ import { createPage } from "./page";
 import { useWorkingCopy } from "./workingCopy";
 import { WorkspaceBar } from "./WorkspaceBar";
 import { ExcerptTools } from "./ExcerptTools";
-import { SideThread, sideRunning } from "./SideThread";
-import { NoteLinks, ThreadNote } from "./ThreadNote";
+import { ThreadNote } from "./ThreadNote";
 import { RemotePanel } from "./Remote";
 import { Wakes } from "./Wakes";
 import { TurnRail } from "./TurnRail";
-import { Button, CopyMessage, Icon, IconButton, MenuList, StateMark, BusyDots, Weave } from "./ui";
+import { Button, CopyMessage, Icon, IconButton, StateMark, BusyDots, Weave } from "./ui";
 
 /** A pane and the session it shows, or none while it waits for one to be
  *  picked. A pane shows the same session for its whole life. `share` is its
@@ -169,26 +168,6 @@ function ReplyTime(props: { at: number; elapsed?: number }): JSX.Element {
   );
 }
 
-function TurnUsage(props: { usage: Usage; windowOnly: boolean }): JSX.Element {
-  const hint = createMemo(() => props.windowOnly ? undefined :
-    t.chat.usageHint(props.usage.input, props.usage.cached, props.usage.output));
-  return (
-    <Show when={props.usage.input || (!props.windowOnly && props.usage.output)}>
-      <span class="foot-facts" role="group" aria-label={hint()} title={hint()}>
-        <Show when={props.usage.input}>
-          <span>{(props.windowOnly ? t.chat.window : t.chat.shortInput)(compactNumber(props.usage.input))}</span>
-        </Show>
-        <Show when={!props.windowOnly && props.usage.input && props.usage.cached}>
-          <span>{t.chat.cached(Math.round(100 * props.usage.cached / props.usage.input))}</span>
-        </Show>
-        <Show when={!props.windowOnly && props.usage.output}>
-          <span>{t.chat.shortOutput(compactNumber(props.usage.output))}</span>
-        </Show>
-      </span>
-    </Show>
-  );
-}
-
 // The pane can unmount during a fork. Share its feedback on return and
 // guard both entry points synchronously, before Solid publishes the change.
 function forkFeedback() {
@@ -203,8 +182,8 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const machine = createMemo(() => machineOf(preset()));
   const view = () => content.views[id];
   const archived = () => !!props.session.archived;
-  const contextOptions = (reading?: ContextUsage) =>
-    setDialog({ kind: "context", thread: { ...props.session }, reading });
+  const contextOptions = (reading?: ContextUsage, usage?: Usage) =>
+    setDialog({ kind: "context", thread: { ...props.session }, reading, usage });
   const daemon = (): LinkStatus => (machine() && content.daemons[machine()!.id]) || "connecting";
   const syncing = () => machine()?.online && (daemon() === "online" || daemon() === "connecting") && view()?.syncing;
   const progress = () => view()?.rewinding ? t.chat.rewinding :
@@ -244,17 +223,13 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     <IconButton icon="network" label={t.remote.title} caption={t.remote.tab} on={tab() === "remote"}
       mark={grants() ? t.remote.granted : undefined}
       onClick={() => tab() === "remote" ? close() : openRemote(id)} />
-    <IconButton icon="side" caption={t.thread.question} showClose={!narrow()}
-      label={t.thread.question} on={tab() === "side"}
-      mark={view()?.side ? sideRunning(view().side) ? t.thread.sideRunning : t.thread.sideHistory : undefined}
-      onClick={() => tab() === "side" ? close() : openSide(id)} />
     <IconButton icon="note" caption={t.thread.noteTab} showClose={!narrow()}
       label={t.thread.note} on={tab() === "note"}
       onClick={() => tab() === "note" ? close() : openNote(id)} />
   </>;
   const Wake = () => <IconButton icon="wake" caption={narrow() ? undefined : t.wake.tab} showClose={!narrow()}
       label={t.wake.title} on={tab() === "wake"}
-      mark={wake() ? wake()?.at ? t.wake.next(clockTime(wake()!.at!)) : t.wake.paused : undefined}
+      mark={wake() ? wake()?.at ? t.wake.next(clockTime(wake()!.at!)) : t.wake.count(wake()!.count) : undefined}
       onClick={() => tab() === "wake" ? close() : openWakes(id)} />;
   createEffect(() => !!tab() && props.focused, (visible) => {
     if (!visible) return;
@@ -274,15 +249,14 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const page = createPage(id, reveal);
   // A child can keep updating earlier rows after the foreground stops.
   // Coalesce those revisions, but read a new result or rewind immediately.
-  const earlierEdits = related(id, "edits", () => !busy());
+  // Only inspect the last turn. A previous edit must not be attributed to a later answer.
   const collectEdits = () => {
-    const earlier = earlierEdits.items();
-    return readTail(id, (items) => threadEdits(earlier.length ? earlier.concat(items) : items,
+    const start = view().turns.at(-1);
+    return readTail(id, (items) => threadEdits(start === undefined ? [] : items.slice(Math.max(0, start - view().start)),
       origins().at, props.session.cwd));
   };
   type EditSnapshot = ReturnType<typeof threadEdits> & {
     rev: number; length: number; origin: ReturnType<typeof locations>; next: number;
-    older: ReturnType<typeof earlierEdits.items>;
   };
   const [due, setDue] = createSignal(0);
   const edits = createMemo<EditSnapshot | undefined>((previous) => {
@@ -293,11 +267,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const rev = current.rev;
     const length = current.items.length;
     const origin = origins();
-    const older = earlierEdits.items();
-    if (previous?.origin === origin && previous.older === older && length >= previous.length) {
+    if (previous?.origin === origin && length >= previous.length) {
       if (rev === previous.rev || performance.now() < previous.next && due() < previous.next) return previous;
     }
-    return { ...collectEdits(), rev, length, origin, older, next: performance.now() + 200 };
+    return { ...collectEdits(), rev, length, origin, next: performance.now() + 200 };
   });
   createEffect(() => {
     const snapshot = edits();
@@ -354,7 +327,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     if (files) return collectEdits().changes(files).find((one) => one.path === file.path);
   };
   // A saved file position takes the reader back to the last page.
-  const summaryId = () => !busy() && changes().length ? page.item(page.turns().at(-1) ?? view().start)?.id : undefined;
+  const summaryId = () => {
+    const last = view()?.turns.at(-1);
+    if (!busy() && last !== undefined && changes().length && page.answer(last)) return page.item(last)?.id;
+  };
   const [covered, setCovered] = createSignal(false);
   let stack!: HTMLDivElement;
   createEffect(() => !!tab(), (open) => {
@@ -663,8 +639,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   };
 
   const [renaming, setRenaming] = createSignal(false);
-  const [actions, setActions] = createSignal(false);
-  let titleBar!: HTMLDivElement;
   const title = () => props.session.title || t.side.untitled;
   const rename = (title: string | null) => {
     setRenaming(false);
@@ -679,7 +653,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   createEffect(busy, (now) => {
     if (now) setForkProblem("");
   });
-  const fork = async (through?: [number, number]) => {
+  const fork = async (through?: [number, number], follow?: { text: string; send: boolean }) => {
     if (activeForks.has(id) || archived()) return;
     const current = fromPane();
     const source = threadRevision(props.session);
@@ -695,7 +669,28 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
         setForking(through[0]);
       }
       const forked = await forkSession(source, through);
-      if (current() && selected() === id && !modal() && (!narrow() || pane() === "chat")) select(forked);
+      const show = current() && selected() === id && !modal() && (!narrow() || pane() === "chat");
+      if (!follow) {
+        if (show) select(forked);
+        return true;
+      }
+      if (show) split(id, forked, "columns");
+      if (!follow.text) return true;
+      const child = sessionOf(forked);
+      const target = targetOf(forked);
+      if (!child || !target || child.archived || child.needs_access) throw Error(t.side.changed);
+      watch(forked, target, false, child);
+      try {
+        if (follow.send) {
+          const links = crossReferences(child, references(follow.text));
+          if (typeof links === "string") throw Error(links);
+          if (await prompt(forked, follow.text, [], "queue", false, undefined, links)) return true;
+        }
+        setDraft(forked, follow.text);
+        return true;
+      } finally {
+        if (!show) unwatch(forked);
+      }
     } catch (error) {
       setForkProblem(t.chat.forkFailed(reasonOf(error)));
     } finally {
@@ -714,24 +709,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
         <Avatar index={props.session.avatar} size={34} />
         <div class="chat-title">
           <Show when={renaming() && !archived()} fallback={
-            <div class="chat-actions" ref={titleBar}>
-              <button type="button" class="chat-name" aria-haspopup="menu" aria-expanded={actions() ? "true" : "false"}
-                title={archived() ? t.side.readOnly : t.side.actions(title())}
-                disabled={archived()} onClick={() => setActions(!actions())}>
-                <strong>{title()}</strong>
-                <Show when={props.session.pinned}><Icon name="pin" /></Show>
-                <Show when={!archived()}><Icon name="down" /></Show>
-              </button>
-              <Show when={actions() && !archived()}>
-                <MenuList within={() => titleBar} onClose={() => setActions(false)} items={[
-                  { icon: "edit", label: t.chat.rename, onSelect: () => setRenaming(true) },
-                  { icon: "context", label: t.context.title, onSelect: () => contextOptions() },
-                  { icon: "pin", label: props.session.pinned ? t.side.unpin : t.side.pin,
-                    onSelect: () => pinSession(id, !props.session.pinned) },
-                  { icon: "archive", label: archiving(id) ? t.side.archiving : t.side.archive,
-                    disabled: archiving(id), onSelect: () => void archiveSession(props.session) },
-                ]} />
-              </Show>
+            <div class="chat-name" title={title()}>
+              <strong>{title()}</strong>
+              <Show when={props.session.pinned}><Icon name="pin" /></Show>
             </div>
           }>
             <TitleInput title={props.session.title} onDone={rename} />
@@ -781,7 +761,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
 
       <div class="thread-stack" ref={stack}>
       <div class="thread-main">
-      <NoteLinks id={id} head={notes.own()} shared={notes.shared()} />
+      <Show when={props.focused && floating()?.kind === "image" && floating()} keyed>
+        {(picture) => <Zoom zoomed={picture} floating onClose={() => setFloating(null)} />}
+      </Show>
       <div class="chat-body">
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick}>
           <div class="chat-column">
@@ -847,12 +829,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                         <footer class="turn-foot reply-actions">
                           <Show when={!item.source_bytes}><CopyMessage compact text={() => reply().text} /></Show>
                           <Show when={!archived()}>
-                            <IconButton icon="quote" label={t.thread.quote}
-                              onClick={() => insertText(id, reference(id, item.id) + " ")} />
-                            <Show when={!item.source_bytes}>
-                              <IconButton icon="note" label={t.thread.add}
-                                onClick={() => openNote(id, undefined, { text: reply().text, source: item.id })} />
-                            </Show>
                             <button type="button" class="icon-btn" title={t.chat.forkHere} aria-label={t.chat.forkHere}
                               aria-disabled={forking() === item.ord ? "true" : undefined}
                               aria-busy={forking() === item.ord ? "true" : undefined}
@@ -863,13 +839,12 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                             </button>
                           </Show>
                           <ReplyTime at={item.at} elapsed={facts().get(item.ord)?.stats?.elapsed_ms} />
-                          <Show when={facts().get(item.ord)?.context}>{(reading) =>
-                            <ContextMeter reading={reading()} limit={props.session.context_limit}
-                              onOpen={() => contextOptions(reading())} />
-                          }</Show>
-                          <Show when={facts().get(item.ord)?.stats?.usage}>{(usage) =>
-                            <TurnUsage usage={usage()}
-                              windowOnly={(origins().at(item.ord)?.cli ?? preset()?.cli) === "agy"} />
+                          <Show when={facts().get(item.ord)}>{(fact) =>
+                            <Show when={fact().context || fact().stats?.usage}>
+                              <ContextMeter reading={fact().context} usage={fact().stats?.usage ?? undefined}
+                                limit={props.session.context_limit}
+                                onOpen={() => contextOptions(fact().context, fact().stats?.usage ?? undefined)} />
+                            </Show>
                           }</Show>
                         </footer>
                       )}
@@ -912,11 +887,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               </Switch>
               <Show when={summaryId()}>
                 {(anchor) => <ThreadChanges sessionId={id} anchor={anchor()} changes={changes()} latest={latestFile} />}
-              </Show>
-              <Show when={!busy() && (earlierEdits.failed() || earlierEdits.more())}>
-                <button type="button" class="history-edge" onClick={earlierEdits.retry}>
-                  {earlierEdits.failed() ? t.chat.retryEdits : t.chat.moreRecords}
-                </button>
               </Show>
             </Show>
           </div>
@@ -1022,6 +992,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               // Whoever sends a message wants to see what comes of it.
               onSend={latest}
               onRename={(title) => title ? rename(title) : setRenaming(true)}
+              onBranch={async (text) => !!await fork(undefined, { text, send: true })}
               onFork={() => {
                 if (activeForks.has(id)) return true;
                 const end = busy() ? (view()?.turns.at(-1) ?? 0) : Infinity;
@@ -1044,17 +1015,32 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       </div>
       </div>
       <Show when={tab()}>
-        <aside class="thread-panel" aria-label={tab() === "side" ? t.thread.question :
-          tab() === "note" ? t.thread.note : tab() === "remote" ? t.remote.title : t.wake.title}>
+        <aside class="thread-panel" aria-label={tab() === "note" ? t.thread.note : tab() === "remote" ? t.remote.title : t.wake.title}>
           <Switch>
             <Match when={tab() === "remote"}><RemotePanel id={id} close={close} /></Match>
-            <Match when={tab() === "side"}><SideThread id={id} /></Match>
             <Match when={tab() === "note"}><ThreadNote id={id} head={notes.own()} /></Match>
             <Match when={tab() === "wake"}><Wakes session={props.session} machine={machine()?.id ?? ""} /></Match>
           </Switch>
         </aside>
       </Show>
-      <Show when={!archived()}><ExcerptTools id={id} root={() => stack} /></Show>
+      <Show when={!archived()}><ExcerptTools root={() => stack} ask={(text, source) => {
+        if (busy()) return insertText(id, text, "end");
+        if (activeForks.has(id)) return false;
+        const at = source && page.position(source);
+        const item = typeof at === "number" && page.item(at);
+        let point = item && item.body.kind === "agent" ? item : undefined;
+        if (item && item.body.kind === "user") {
+          const turns = page.turns();
+          const end = turns[lowerBound(turns, item.ord + 1)] ?? view().start + view().items.length;
+          for (let i = item.ord + 1; i < end; i++) {
+            const next = page.item(i);
+            if (next && !next.parent && next.body.kind === "agent" && next.body.done) point = next;
+          }
+          if (!point) return false;
+        }
+        void fork(point ? [point.ord, point.seq] : undefined, { text, send: false });
+        return true;
+      }} /></Show>
       </div>
     </>
   );

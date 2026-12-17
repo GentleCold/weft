@@ -55,7 +55,6 @@
   .chat-body:has(.turn-rail) .chat-column { padding-left: 25px; }
   .item[data-kind="user"] { grid-template-columns: minmax(0, 94%); }
   .user-foot .icon-btn, .reply-actions .icon-btn { width: 34px; height: 34px; }
-  .reply-actions .foot-facts { gap: 3px 7px; font-size: 12px; }
   .composer-bar { padding-inline: 5px; }
   /* The way down is a button at the edge, clear of the text. */
   .latest {

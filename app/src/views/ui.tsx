@@ -1,7 +1,7 @@
 // Building blocks every screen shares.
 
 import { writeText } from "../lib/clipboard";
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { captureDrag } from "../lib/drag";
@@ -25,6 +25,22 @@ export function Drawing(props: { shape: Glyph; class?: string }): JSX.Element {
 
 export function Icon(props: { name: IconName }): JSX.Element {
   return <Drawing class={`icon icon-${props.name}`} shape={ICONS[props.name]} />;
+}
+
+/** Leave the subtree mounted only for its exit transition. */
+export function Disclosure(props: { open: boolean; children: JSX.Element }): JSX.Element {
+  const [mounted, mount] = createSignal(false);
+  createEffect(() => props.open, (open, was) => {
+    if (open || !was || !matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+      mount(open);
+      return;
+    }
+    const timer = window.setTimeout(() => mount(false), 160);
+    return () => clearTimeout(timer);
+  });
+  return <Show when={props.open || mounted()}>
+    <div class="disclosure" inert={!props.open}><div>{props.children}</div></div>
+  </Show>;
 }
 
 export function Weave(): JSX.Element {
@@ -132,10 +148,11 @@ export interface MenuItem {
 
 /** The open list of a menu, hung from `within`: a press outside of that or
  *  Escape shuts it, and so does choosing. */
-export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; onClose: () => void }): JSX.Element {
+export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; onDismiss?: () => void; onClose: () => void }): JSX.Element {
   let list!: HTMLUListElement;
   const choices = () => Array.from(list.querySelectorAll<HTMLButtonElement>("button:enabled"));
   const dismiss = () => {
+    props.onDismiss?.();
     props.within().querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')?.focus({ preventScroll: true });
     props.onClose();
   };

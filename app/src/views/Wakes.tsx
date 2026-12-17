@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show, snapshot } from "sol
 import { reasonOf } from "../lib/format";
 import { createLoad } from "../lib/load";
 import type { Deadline, Schedule, Session, Wake } from "../proto";
+import { sessionOf } from "../state/hub";
 import { content, query, runWake, schedule } from "../state/sessions";
 import { confirm } from "../state/ui";
 import { changeWakeForms, wakeForms, type WakeForm } from "../state/thread";
@@ -262,14 +263,22 @@ export function Wakes(props: { session: Session; machine: string }) {
             <Show when={entry().problem || entry().run_id !== props.session.run_id}>
               <small class="wake-paused">{w.paused}</small>
             </Show>
-            <WakeTime when={entry().when} />
+            <Show when={entry().watch} fallback={<WakeTime when={entry().when} />}>
+              {(watch) => <div class="wake-time">
+                <strong>{Object.keys(watch().sources).length > 1 ? (watch().all ? w.all : w.any) : ""}
+                  {w.events[watch().event]} · {watch().repeat ? w.repeat : w.once}</strong>
+                <small>{Object.keys(watch().sources).map((id) => sessionOf(id)?.title || id.slice(0, 8)).join(" · ")}</small>
+              </div>}
+            </Show>
           </div>
           <p>{entry().text}</p>
           <div class="thread-tools">
+            <Show when={!entry().watch}>
             <button type="button" disabled={busy() || entries.busy() || !!entry().problem || entry().run_id !== props.session.run_id}
               onClick={() => run(entry())}><Icon name="send" />{w.run}</button>
             <span class="thread-spacer" />
             <IconButton icon="edit" label={w.edit} disabled={busy() || entries.busy()} onClick={() => start(entry())} />
+            </Show>
             <IconButton icon="trash" label={w.cancel} disabled={busy() || entries.busy()} onClick={() => cancel(entry().revision)} />
           </div>
         </article>}

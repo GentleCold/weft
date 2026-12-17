@@ -52,7 +52,7 @@ pub(super) async fn follow_edits(
     .await
 }
 
-// For drafts and side questions only the latest state matters.
+// For drafts only the latest state matters.
 async fn follow<T>(
     out: &Window,
     lane: Lane,
@@ -126,20 +126,11 @@ pub(super) async fn subscribe(
     let opened = node.open(id, after).await?;
     let state = opened.attention.clone();
     let prompts = opened.queue.clone();
-    let mut side = opened.side.clone();
-    // A matching revision is itself the initial snapshot. Mark only
-    // this value seen, so a concurrent answer is still delivered.
-    if !matches!(side.borrow_and_update().as_ref(),
-        DaemonToClient::Side { revision, .. } if retained.side.as_ref() == Some(revision))
-    {
-        side.mark_changed();
-    }
     tokio::select! {
         biased;
         result = status(id, stream, out, state.clone()) => result,
         result = controls(id, stream, out, state, retained.files) => result,
         result = queue(id, stream, out, prompts, retained.queue) => result,
-        result = follow(out, Lane::Side { side: stream }, side,Arc::unwrap_or_clone) => result,
         result = transcript(node, id, after, stream, out, opened, (retained.fork, retained.start)) => result,
     }
 }

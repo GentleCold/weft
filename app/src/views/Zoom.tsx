@@ -12,15 +12,22 @@ import { baseName } from "../lib/paths";
 import { fileOf, reloadFile } from "../state/files";
 import { openNote } from "../state/thread";
 import { ImageSelection } from "./ImageSelection";
-import { hideViewer, select, selected, setFloating, setZoomed, view, type Zoomed } from "../state/ui";
+import { hideViewer, select, selected, setFloating, setZoomed, showPane, view, type Zoomed } from "../state/ui";
 import { t } from "../strings";
 import { CopyMessage, Icon, IconButton } from "./ui";
 
+let pictureHeight = 290;
 export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () => void }): JSX.Element {
   let stage!: HTMLDivElement;
   let body!: HTMLDivElement;
   const shown = untrack(() => props.zoomed);
   const gallery = shown.kind === "image" ? shown : null;
+  const dock = !!(gallery && props.floating);
+  const resize = (height: number) => {
+    const limit = Math.max(130, (stage.parentElement?.clientHeight ?? 580) * .5);
+    pictureHeight = Math.min(Math.max(130, height), limit);
+    stage.style.height = pictureHeight + "px";
+  };
   const drawing = shown.kind === "drawing" ? shown : null;
   const viewport = () => {
     const rect = window.visualViewport;
@@ -38,10 +45,14 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
   const toggle = () => {
     props.onClose();
     if (props.floating) setZoomed({ ...shown, position: undefined });
-    else setFloating({ ...shown, position: position() });
+    else if (gallery) {
+      if (!selected() && gallery.sessionId) select(gallery.sessionId);
+      else showPane(selected());
+      setFloating(gallery);
+    } else setFloating({ ...shown, position: position() });
   };
   const drag = (event: PointerEvent) => {
-    if ((event.target as Element).closest("button, a")) return;
+    if (dock || (event.target as Element).closest("button, a")) return;
     const handle = event.currentTarget as HTMLElement;
     const left = event.clientX - stage.offsetLeft, top = event.clientY - stage.offsetTop;
     const clear = () => { handle.onpointermove = null; };
@@ -96,7 +107,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
   const several = count > 1;
   const step = (by: number) => {
     if (!gallery?.slides[index + by]) return;
-    const next = { ...gallery, index: index + by, position: props.floating ? position() : undefined };
+    const next = { ...gallery, index: index + by, position: undefined };
     if (props.floating) setFloating(next);
     else setZoomed(next);
   };
@@ -112,6 +123,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
 
   let moved = false;
   const layout = () => {
+    if (dock) return;
     const room = viewport();
     const pin = props.floating;
     const maxWidth = room.width - (pin ? 16 : 28);
@@ -119,8 +131,8 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
     stage.style.maxWidth = Math.max(1, maxWidth) + "px";
     stage.style.maxHeight = Math.max(1, maxHeight) + "px";
     if (gallery && width) {
-      const w = Math.min(maxWidth, pin ? Math.min(640, Math.max(295, room.width * .36)) : room.width * .86);
-      const h = Math.min(maxHeight, room.height * (pin ? .46 : .82));
+      const w = Math.min(maxWidth, room.width * .86);
+      const h = Math.min(maxHeight, room.height * .82);
       const factor = Math.max(.001, Math.min(1, (w - 32) / width, (h - 120) / height));
       stage.style.width = Math.max(300, width * factor + 32) + "px";
       stage.style.height = Math.max(200, height * factor + 120) + "px";
@@ -147,7 +159,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
     const most = gallery ? 1 : 3;
     const inset = gallery ? 14 : Math.min(64, Math.max(20, room.width * 0.05));
     const top = stage.querySelector<HTMLElement>(".zoom-head")?.offsetHeight ?? 0;
-    const bottom = stage.querySelector<HTMLElement>(".zoom-bar")!.offsetTop;
+    const bottom = stage.querySelector<HTMLElement>(".zoom-bar")!.offsetTop || room.height - 12;
     whole = Math.max(0.001, Math.min((room.width - 2 * inset) / width, (bottom - top - 24) / height, most));
     scale = whole;
     x = (room.width - width * scale) / 2;
@@ -249,7 +261,8 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
 
   onSettled(() => {
     const opener = document.activeElement;
-    if (!props.floating || shown.position) stage.focus({ preventScroll: true });
+    if (dock) stage.style.height = pictureHeight + "px";
+    if (!props.floating || !dock && shown.position) stage.focus({ preventScroll: true });
     layout();
     if (shown.kind === "drawing") {
       const box = body.querySelector("svg")?.viewBox.baseVal;
@@ -304,11 +317,11 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
     <>
     <Show when={!props.floating}><div class="zoom-backdrop" onClick={props.onClose} /></Show>
     <div
-      class={{ zoom: true, "diagram-window": !!drawing, floating: !!props.floating }}
+      class={{ zoom: true, "diagram-window": !!drawing, floating: !!props.floating && !dock, "picture-dock": dock }}
       ref={stage}
-      role="dialog"
+      role={dock ? "region" : "dialog"}
       tabindex={-1}
-      aria-modal={props.floating ? "false" : "true"}
+      aria-modal={props.floating ? undefined : "true"}
       aria-label={t.zoom.title}
       onPointerDown={onDown}
       onPointerMove={onMove}
@@ -353,8 +366,8 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
             </Show>
           </div>
         </Show>
-        <header class="zoom-head" title={t.zoom.move} onPointerDown={drag}>
-          <Icon name="grip" />
+        <header class="zoom-head" title={dock ? undefined : t.zoom.move} onPointerDown={drag}>
+          <Show when={!dock}><Icon name="grip" /></Show>
           <Show when={several}><small>{index + 1} / {count}</small></Show>
           <div class="zoom-title">
             <span title={label}>{label}</span>
@@ -365,7 +378,7 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
           </Show>
           <Download file={local ?? loaded()} name={name} />
           <Show when={gallery?.sessionId}>
-            <IconButton icon="pin" on={!!props.floating} label={props.floating ? t.zoom.detach : t.zoom.float}
+            <IconButton icon="pin" on={!!props.floating} label={dock ? t.zoom.unpin : t.zoom.pin}
               disabled={choosing() || !props.floating && (!source() || broken())} onClick={toggle} />
           </Show>
           <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
@@ -374,6 +387,24 @@ export function Zoom(props: { zoomed: Zoomed; floating?: boolean; onClose: () =>
       <Show when={gallery && choosing() && source() && !broken()}>
         <ImageSelection image={() => body.querySelector("img")!} id={shown.sessionId}
           cancel={() => choose(false)} done={props.onClose} />
+      </Show>
+      <Show when={dock}>
+        <button type="button" class="picture-resize" aria-label={t.zoom.height}
+          onPointerDown={(event) => {
+            event.stopPropagation();
+            const bar = event.currentTarget;
+            const top = stage.getBoundingClientRect().top;
+            const clear = () => { bar.onpointermove = null; };
+            if (!captureDrag(bar, event, clear)) return;
+            bar.onlostpointercapture = clear;
+            bar.onpointermove = (move) => resize(move.clientY - top);
+          }}
+          onKeyDown={(event) => {
+            if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+            event.preventDefault();
+            resize(stage.offsetHeight + (event.key === "ArrowUp" ? -24 : 24));
+          }}
+          onDblClick={() => resize(290)} />
       </Show>
       <div class="zoom-bar" style={{ visibility: choosing() ? "hidden" : undefined }}>
         <Show when={several}>

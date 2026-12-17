@@ -46,7 +46,7 @@ pub(crate) struct Grant {
     marker: String,
 }
 
-fn scope(owner: &str, prompt: &str, marker: &str) -> String {
+pub(crate) fn scope(owner: &str, prompt: &str, marker: &str) -> String {
     relay::hex(&Sha256::digest(format!(
         "weft reference v1\n{owner}\n{prompt}\n{marker}"
     )))
@@ -75,9 +75,16 @@ pub(crate) async fn catch_up(config: &Config, owner: &str, prompt: &str, text: &
     let access = &reader.network.access;
     // In the common case the Hub frame arrived first. Avoid a second
     // Markdown parse, including for large local-only messages.
-    let missing = |marker: &str| {
-        !config.sessions.contains_key(&marker[..32])
-            && access.permit(&scope(owner, prompt, marker)).is_none()
+    let local = access.watch_permits();
+    let missing = |marker: &str| match config.sessions.get(&marker[..32]) {
+        Some(s) => {
+            s.archived
+                && !local
+                    .borrow()
+                    .local
+                    .contains_key(&scope(owner, prompt, marker))
+        }
+        None => access.permit(&scope(owner, prompt, marker)).is_none(),
     };
     if !client_prompt(prompt) || !super::candidates(text).any(|(_, marker)| missing(marker)) {
         return;
@@ -94,8 +101,11 @@ pub(crate) async fn catch_up(config: &Config, owner: &str, prompt: &str, text: &
     if !pending.is_empty() {
         let _ = timeout(
             Duration::from_millis(1500),
-            updates
-                .wait_for(|permits| pending.iter().all(|key| permits.by_scope.contains_key(key))),
+            updates.wait_for(|permits| {
+                pending.iter().all(|key| {
+                    permits.by_scope.contains_key(key) || permits.local.contains_key(key)
+                })
+            }),
         )
         .await;
     }
@@ -135,7 +145,10 @@ fn lookup(
         return None;
     }
     let local = if incoming { &link.target } else { &link.source };
-    let spec = config.available_session(&local.id, true).ok()?;
+    let spec = config.readable_session(&local.id).ok()?;
+    if spec.needs_access || spec.archived && (!incoming || link.collaborate) {
+        return None;
+    }
     (permit.incoming == incoming
         && link.source.id == owner
         && link.target.id == other
@@ -161,7 +174,7 @@ pub(crate) fn outgoing(config: &Config, owner: &str, prompt: &str, marker: &str)
 #[derive(Default)]
 pub(crate) struct Batch {
     access: Option<Access>,
-    scopes: Vec<String>,
+    pub(crate) scopes: Vec<String>,
 }
 
 impl Batch {
@@ -171,7 +184,7 @@ impl Batch {
             let Some((id, _)) = target(value) else {
                 continue;
             };
-            if value == id || !config.sessions.contains_key(id) {
+            if value == id || config.sessions.get(id).is_none_or(|s| s.archived) {
                 self.access
                     .get_or_insert_with(|| reader.network.access.clone());
                 self.scopes.push(scope(owner, prompt, value));
@@ -275,6 +288,7 @@ pub(crate) fn reconcile(
 }
 
 pub(crate) struct Partner {
+    pub archive: u64,
     pub run: String,
     pub scope: String,
     pub remote: Option<Grant>,
@@ -311,7 +325,7 @@ pub(crate) fn partners(config: &Config, owner: &str) -> BTreeMap<String, Partner
     let access = &reader.network.access;
     let watch = access.watch_permits();
     let permits = watch.borrow();
-    for link in permits.local.values() {
+    for link in permits.local.values().filter(|l| l.collaborate) {
         let (this, other) = if link.source.id == owner {
             (&link.source, &link.target)
         } else {
@@ -321,6 +335,7 @@ pub(crate) fn partners(config: &Config, owner: &str) -> BTreeMap<String, Partner
             result.insert(
                 other.id.clone(),
                 Partner {
+                    archive: other.archive_seen,
                     run: other.run_id.clone(),
                     scope: link.scope.clone(),
                     remote: None,
@@ -340,6 +355,7 @@ pub(crate) fn partners(config: &Config, owner: &str) -> BTreeMap<String, Partner
         result.insert(
             link.target.id.clone(),
             Partner {
+                archive: link.target.archive_seen,
                 run: link.target.run_id.clone(),
                 scope: link.scope.clone(),
                 remote: Some(Grant {
@@ -369,6 +385,53 @@ pub(crate) fn delivery(id: &str) -> Option<(&str, u8)> {
     .then(|| (scope, hops.as_bytes()[0] - b'0'))
 }
 
+pub(crate) fn watching(
+    config: &Config,
+    owner: &str,
+    id: &str,
+    key: &str,
+    marks: &weft_proto::EventMarks,
+) -> bool {
+    if local(config, owner, id, key) {
+        return config
+            .sessions
+            .get(id)
+            .is_some_and(|s| s.run_id == marks.run && s.archive_revision == marks.archive);
+    }
+    let Some(reader) = &config.reader else {
+        return false;
+    };
+    reader.network.access.permit(key).is_some_and(|p| {
+        let link = &p.link;
+        p.active
+            && !p.incoming
+            && link.source.id == owner
+            && link.target.id == id
+            && live(config, &link.source)
+            && link.target.run_id == marks.run
+            && link.target.archive_seen == marks.archive
+    })
+}
+
+pub(crate) fn read_only(config: &Config, owner: &str, id: &str, scope: &str) -> bool {
+    let Some(reader) = &config.reader else {
+        return false;
+    };
+    let permits = reader.network.access.watch_permits();
+    let held = permits.borrow();
+    held.local.get(scope).is_some_and(|link| {
+        !link.collaborate
+            && link.source.id == owner
+            && link.target.id == id
+            && live(config, &link.source)
+            && config.readable_session(id).is_ok_and(|s| {
+                !s.needs_access
+                    && s.run_id == link.target.run_id
+                    && s.archive_revision == link.target.archive_seen
+            })
+    })
+}
+
 pub(crate) fn local(config: &Config, owner: &str, sender: &str, scope: &str) -> bool {
     let Some(reader) = &config.reader else {
         return false;
@@ -381,8 +444,9 @@ pub(crate) fn local(config: &Config, owner: &str, sender: &str, scope: &str) -> 
         .local
         .get(scope)
         .is_some_and(|link| {
-            ((link.source.id == owner && link.target.id == sender)
-                || (link.target.id == owner && link.source.id == sender))
+            link.collaborate
+                && ((link.source.id == owner && link.target.id == sender)
+                    || (link.target.id == owner && link.source.id == sender))
                 && live(config, &link.source)
                 && live(config, &link.target)
         })
@@ -821,12 +885,34 @@ mod tests {
         }
         config.sessions.get_mut(&b).unwrap().archived = true;
         assert!(partners(&config, &a).is_empty());
+        let mut archived = link.clone();
+        archived.collaborate = false;
+        access.thread_routes(
+            &machine,
+            true,
+            vec![],
+            vec![archived],
+            BTreeMap::new(),
+            vec![],
+        );
+        assert!(read_only(&config, &a, &b, &link.scope));
+        assert!(!read_only(&config, &b, &a, &link.scope));
+        assert!(!local(&config, &a, &b, &link.scope));
+        config.sessions.get_mut(&b).unwrap().archive_revision = 2;
+        assert!(!read_only(&config, &a, &b, &link.scope));
         config.sessions.get_mut(&b).unwrap().archived = false;
+        publish(true);
         config.sessions.get_mut(&b).unwrap().archive_revision = 2;
         assert!(!local(&config, &b, &a, &link.scope));
         config.sessions.get_mut(&b).unwrap().archive_revision = 1;
         access.drop_cloud();
         assert!(partners(&config, &a).is_empty());
+        publish(true);
+        assert!(local(&config, &a, &b, &link.scope));
+        access.retiring(std::slice::from_ref(&link.scope));
+        publish(true);
+        assert!(!local(&config, &a, &b, &link.scope));
+        access.retired(std::slice::from_ref(&link.scope));
         publish(true);
         assert!(local(&config, &a, &b, &link.scope));
         access.thread_routes(

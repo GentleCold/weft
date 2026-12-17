@@ -3,8 +3,8 @@
   flex: none;
 }
 .avatar {
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 22%;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 27%;
   overflow: hidden;
 }
 .chat-head > .avatar {

@@ -12,7 +12,10 @@ use jiff::{tz::TimeZone, Timestamp};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
-use weft_proto::{now_ms, Deadline, NextWake, Recurrence, Registration, SendStatus, Wake};
+use weft_proto::{
+    now_ms, Deadline, EventMarks, EventWatch, NextWake, Recurrence, Registration, SendStatus, Wake,
+    WakeEvent,
+};
 
 use crate::node::Node;
 use crate::session::{Cmd, Config};
@@ -127,6 +130,7 @@ pub fn deadline(at: u64, repeat: Option<Recurrence>) -> Result<Deadline> {
 /// A restored archive or a new enrollment must never inherit the power
 /// to run code on a schedule. Retain instructions for individual review.
 pub fn disarm(meta: &mut Meta) {
+    meta.timeline.events = None;
     meta.timeline.ready_wake = None;
     meta.timeline.wake_paths.clear();
     for wake in &mut meta.wakes {
@@ -190,6 +194,7 @@ struct Date {
 
 #[derive(Deserialize)]
 struct Alarm {
+    watch: Option<EventWatch>,
     revision: String,
     run_id: String,
     when: Date,
@@ -204,6 +209,18 @@ struct Entry {
 }
 
 impl Store {
+    pub(crate) async fn outcomes(&self) -> Result<Signals> {
+        self.read(|db| {
+            let mut stmt = db.prepare(
+                "SELECT id,json_extract(timeline,'$.events') FROM sessions
+                 WHERE json_type(timeline,'$.events')='object'",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, json_field(row, 1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     async fn pending(&self, ids: Option<Vec<String>>) -> Result<BTreeMap<String, Entry>> {
         let enrollment = self.enrollment.clone();
         self.read(move |db| {
@@ -262,8 +279,77 @@ impl Store {
     }
 }
 
+type Signals = BTreeMap<String, EventMarks>;
+
+fn advanced(watch: &EventWatch, marks: &Signals) -> bool {
+    let seq = |m: &EventMarks| match watch.event {
+        WakeEvent::Complete => m.complete,
+        WakeEvent::Failed => m.failed,
+        WakeEvent::Stopped => m.stopped,
+        WakeEvent::Input => m.input,
+    };
+    let mut changed = 0;
+    for (id, before) in &watch.sources {
+        let Some(after) = marks.get(id) else {
+            return false;
+        };
+        if before.run != after.run || before.archive != after.archive {
+            return false;
+        }
+        changed += usize::from(seq(after) > seq(before));
+    }
+    changed != 0 && (!watch.all || changed == watch.sources.len())
+}
+
+#[test]
+fn event_barriers_only_consume_fresh_matching_cursors() {
+    let baseline = EventMarks {
+        run: "a".into(),
+        archive: 1,
+        complete: 2,
+        failed: 0,
+        stopped: 0,
+        input: 0,
+    };
+    let mut marks = Signals::from([("a".into(), baseline.clone()), ("b".into(), baseline)]);
+    let mut watch = EventWatch {
+        event: WakeEvent::Complete,
+        sources: marks.clone(),
+        scopes: BTreeMap::new(),
+        all: true,
+        repeat: true,
+    };
+    assert!(!advanced(&watch, &marks));
+    marks.get_mut("a").unwrap().complete += 1;
+    assert!(!advanced(&watch, &marks));
+    watch.all = false;
+    assert!(advanced(&watch, &marks));
+    watch.all = true;
+    marks.get_mut("b").unwrap().complete += 1;
+    assert!(advanced(&watch, &marks));
+    watch.sources.clone_from(&marks);
+    assert!(!advanced(&watch, &marks));
+    watch.all = false;
+    marks.get_mut("a").unwrap().complete += 1;
+    marks.get_mut("a").unwrap().archive += 1;
+    assert!(!advanced(&watch, &marks));
+}
+
+pub(super) fn triggered(watch: &EventWatch, marks: &Signals, config: &Config, owner: &str) -> bool {
+    if !advanced(watch, marks) {
+        return false;
+    }
+    watch.sources.iter().all(|(id, source)| {
+        watch
+            .scopes
+            .get(id)
+            .is_some_and(|scope| crate::reader::peer::watching(config, owner, id, scope, source))
+    })
+}
+
 #[derive(Default)]
 pub struct Clock {
+    pub signals: watch::Sender<Signals>,
     pub online: watch::Sender<bool>,
     pub registrations: watch::Sender<Arc<Vec<Registration>>>,
     pub index: watch::Sender<Arc<Index>>,
@@ -320,6 +406,7 @@ impl Clock {
     pub async fn run(node: Arc<Node>, mut config: watch::Receiver<Arc<Config>>) {
         let clock = &node.clock;
         let mut status = clock.online.subscribe();
+        let mut signals = clock.signals.subscribe();
         let mut changed = node.store().agenda.subscribe();
         let mut jobs = BTreeMap::new();
         let mut retry = HashSet::new();
@@ -371,6 +458,7 @@ impl Clock {
                 previous = current.clone();
             }
             let online = *status.borrow_and_update();
+            signals.mark_unchanged();
             let mut index = Index::new();
             let mut registrations = Vec::new();
             let mut due = Vec::new();
@@ -427,7 +515,13 @@ impl Clock {
                     .wakes
                     .iter()
                     .filter(|wake| {
-                        !spec.needs_access && wake.run_id == spec.run_id && wake.problem.is_none()
+                        !spec.needs_access
+                            && wake.run_id == spec.run_id
+                            && wake.problem.is_none()
+                            && wake
+                                .watch
+                                .as_ref()
+                                .is_none_or(|w| triggered(w, &signals.borrow(), &current, id))
                     })
                     .min_by_key(|wake| wake.when.at);
                 let mut digest = DefaultHasher::new();
@@ -437,7 +531,9 @@ impl Clock {
                 index.insert(
                     id.clone(),
                     NextWake {
-                        at: earliest.map(|wake| wake.when.at),
+                        at: earliest
+                            .filter(|w| w.watch.is_none())
+                            .map(|wake| wake.when.at),
                         revision: format!("{:x}", digest.finish()),
                         count: job.wakes.len() as u32,
                     },
@@ -508,6 +604,7 @@ impl Clock {
             tokio::select! {
                 _ = config.changed() => { retry.clear(); }
                 _ = status.changed() => { retry.clear(); }
+                _ = signals.changed() => { retry.clear(); }
                 change = changed.recv() => match change {
                     Ok(Some(id)) => { dirty.insert(id); }
                     _ => full = true,

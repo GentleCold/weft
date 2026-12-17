@@ -115,8 +115,7 @@ impl Session {
             Cmd::Schedule { receipt, .. }
             | Cmd::ChangeFiles { receipt, .. }
             | Cmd::EditNote { receipt, .. }
-            | Cmd::Respond { receipt, .. }
-            | Cmd::Side { receipt, .. } => {
+            | Cmd::Respond { receipt, .. } => {
                 let _ = receipt.send(Err(problem));
             }
             Cmd::Draft { reply, .. } | Cmd::Rewind { reply, .. } | Cmd::Copy { reply, .. } => {
@@ -142,11 +141,9 @@ impl Session {
             Cmd::Propose(request) => {
                 let _ = request.reply.send(Err(problem));
             }
-            Cmd::Unqueue { .. }
-            | Cmd::SendNext { .. }
-            | Cmd::StopTask { .. }
-            | Cmd::StopSide { .. }
-            | Cmd::DismissSide { .. } => self.input_error(problem),
+            Cmd::Unqueue { .. } | Cmd::SendNext { .. } | Cmd::StopTask { .. } => {
+                self.input_error(problem)
+            }
             // Dropping a CLI request revokes it and retires any staged checkout.
             Cmd::Remote(_) | Cmd::Prepared(_) | Cmd::Dispatch(_) | Cmd::Sent { .. } => {}
         }

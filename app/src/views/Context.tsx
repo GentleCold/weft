@@ -4,11 +4,11 @@ import type { JSX } from "@solidjs/web";
 import { contextScale, tokenLimit } from "../lib/context";
 import { reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
-import type { ContextUsage, Session } from "../proto";
+import type { ContextUsage, Session, Usage } from "../proto";
 import { hub, sessionOf, setContextLimit } from "../state/hub";
 import { content } from "../state/sessions";
 import { t } from "../strings";
-import { Button, Dialog, Field, Segmented } from "./ui";
+import { Button, Dialog } from "./ui";
 import "../styles/context.css";
 
 const c = t.context;
@@ -19,31 +19,38 @@ function modelWindow(reading: ContextUsage, custom?: boolean) {
   return amount(reading.window) + (percent ? " · " + percent : "");
 }
 
-function Weave(props: { percent?: number }): JSX.Element {
+function Weave(props: { percent?: number; usage?: Usage }): JSX.Element {
+  const colors = () => {
+    const { input, cached, output } = props.usage ?? { input: 0, cached: 0, output: 0 };
+    if (!input && !output) return;
+    const hit = 100 * Math.min(input, cached) / (input + output);
+    const read = 100 * input / (input + output);
+    return "linear-gradient(90deg, #43877f " + hit + "%, var(--indigo) " + hit + "% " + read + "%, #c07640 " + read + "%)";
+  };
   return (
     <span class={{ "context-weave": true, unknown: props.percent === undefined }} aria-hidden="true">
-      <span style={{ width: Math.min(props.percent ?? 0, 100) + "%" }} />
+      <span style={{ width: Math.min(props.percent ?? (props.usage ? 100 : 0), 100) + "%", "--usage": colors() }} />
     </span>
   );
 }
 
-export function ContextMeter(props: { reading: ContextUsage; limit?: number; onOpen: () => void }): JSX.Element {
-  const scale = createMemo(() => contextScale(props.reading, props.limit));
+export function ContextMeter(props: {
+  reading?: ContextUsage; usage?: Usage; limit?: number; onOpen: () => void;
+}): JSX.Element {
+  const scale = createMemo(() => props.reading && contextScale(props.reading, props.limit));
   const hint = createMemo(() => {
-    const value = scale();
+    const value = scale(), u = props.usage, read = props.reading;
     return [
-      basis(props.reading) + " " + c.tokens(props.reading.used),
+      read && basis(read) + " " + c.tokens(read.used),
       value && c.share(value.custom ? c.threshold : c.window, value.label),
-      c.window + " " + modelWindow(props.reading, value?.custom),
-      props.limit && c.threshold + " " + amount(props.limit),
-      value?.full && c.reached,
+      u && t.chat.usageHint(u.input, u.cached, u.output),
     ].filter(Boolean).join(" · ");
   });
   return (
     <button type="button" class={{ "reply-context": true, full: scale()?.full }}
       aria-haspopup="dialog" aria-label={c.title + " · " + hint()} title={hint()} onClick={props.onOpen}>
-      <Weave percent={scale()?.percent} />
-      <span>{scale()?.custom ? c.tag + " " : ""}{scale()?.label ?? "—"}</span>
+      <Weave percent={scale()?.percent} usage={props.usage} />
+      <span>{scale()?.label}</span>
     </button>
   );
 }
@@ -58,7 +65,7 @@ function latest(thread: Session) {
   if (readings) return readings[Object.keys(readings).at(-1) ?? ""];
 }
 
-export function ContextDialog(props: { thread: Session; reading?: ContextUsage; onClose: () => void }): JSX.Element {
+export function ContextDialog(props: { thread: Session; reading?: ContextUsage; usage?: Usage; onClose: () => void }): JSX.Element {
   const thread = untrack(() => props.thread);
   const live = () => sessionOf(thread.id);
   const locked = () => !!thread.archived || !!live()?.archived;
@@ -66,7 +73,7 @@ export function ContextDialog(props: { thread: Session; reading?: ContextUsage; 
     live()?.context_limit !== thread.context_limit;
   const cli = () => byId(hub.presets, thread.preset_id)?.cli;
   const current = createMemo(() => latest(thread));
-  const reading = () => props.reading ?? current();
+  const reading = () => props.reading ?? (props.usage ? undefined : current());
   const [mode, setMode] = createSignal<"auto" | "custom">(thread.context_limit ? "custom" : "auto");
   const [text, setText] = createSignal(String(thread.context_limit ?? ""));
   const limit = () => mode() === "custom" ? tokenLimit(text()) : undefined;
@@ -112,22 +119,31 @@ export function ContextDialog(props: { thread: Session; reading?: ContextUsage; 
                 <strong>{c.share(s().custom ? c.threshold : c.window, s().label)}</strong>
               }</Show>
             </div>
-            <Weave percent={scale()?.percent} />
+            <Weave percent={scale()?.percent} usage={props.usage} />
             <div><span>{basis(sample())}</span><span>{c.tokens(sample().used)}</span></div>
             <div><span>{c.window}</span><span>{modelWindow(sample(), scale()?.custom)}</span></div>
             <Show when={limit()}><div><span>{c.threshold}</span><span>{amount(limit())}</span></div></Show>
           </section>
         }</Show>
+        <Show when={props.usage}>{(usage) =>
+          <small class="form-note">{t.chat.usageHint(usage().input, usage().cached, usage().output)}</small>
+        }</Show>
         <Show when={!locked()} fallback={<p class="form-note">{t.side.readOnly}</p>}>
-          <Segmented label={c.title} value={mode()} disabled={saving()} onChange={setMode}
-            options={[{ value: "auto", label: c.auto }, { value: "custom", label: c.custom }]} />
-          <Show when={mode() === "custom"}>
-            <Field label={c.input}>
-              <input inputmode="numeric" autocomplete="off" value={text()} disabled={saving()}
-                aria-invalid={invalid() ? "true" : "false"} onInput={(event) => setText(event.currentTarget.value)} />
-            </Field>
-          </Show>
-          <p class="form-note">{advice()} {c.sync}</p>
+          <div class="limit-bar">
+            <label for="limit">{c.threshold}</label>
+            <button type="button" disabled={saving()} aria-pressed={mode() === "auto" ? "true" : "false"}
+              onClick={() => setMode("auto")}>{c.auto}</button>
+            <input id="limit" inputmode="numeric" autocomplete="off" value={String(limit() ?? (mode() === "custom"
+              ? text() : current()?.window ?? ""))} placeholder={c.auto} disabled={saving()}
+              aria-invalid={invalid() ? "true" : "false"} onInput={(event) => {
+                setMode("custom");
+                setText(event.currentTarget.value);
+              }} />
+          </div>
+          <input type="range" min="1024" max={Math.max(1024, current()?.window ?? 1048576)} step="1024"
+            value={limit() ?? current()?.window ?? 1048576} disabled={saving()} aria-label={c.threshold}
+            onInput={(event) => { setMode("custom"); setText(event.currentTarget.value); }} />
+          <Show when={mode() !== "auto"}><small class="form-note">{advice()}</small></Show>
           <Show when={!saving() && (stale() ? t.side.changed : hub.status !== "online" ? t.link.hubOffline :
             invalid() && text().length ? c.invalid : problem())}>{(message) =>
             <p role="alert" class="problem">{message()}</p>

@@ -73,17 +73,6 @@ impl Session {
             (
                 ItemBody::Permission {
                     chosen: None,
-                    proposal: Some(_),
-                    ..
-                },
-                UserResponse::Permission(choice),
-            ) => {
-                self.decide(id, choice).await?;
-                Ok(None)
-            }
-            (
-                ItemBody::Permission {
-                    chosen: None,
                     proposal: None,
                     options,
                     ..

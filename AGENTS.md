@@ -58,14 +58,15 @@ before changing a boundary. Document changes to these rules first.
   A blank branch uses the project. Remove only unused, clean managed worktrees.
 - Serialize mutations in the daemon. Persist before acknowledging. Keep
   prompt IDs stable across retries, compare note versions, and carry the
-  observed archive revision with changes. Archived threads are read-only
-  and cannot be referenced. Restoration never starts old work.
+  observed archive revision with changes. Archived threads can be referenced for reading only.
+  Never send to or run an archived thread. Restoration never starts old work.
 - Keep CLI formats inside `agent/`. Nest subagent activity under its parent.
   Keep terminals independent of threads. A user-selected thread or a newly
   created parent and child can exchange scoped messages across turns.
   Keep passage and note selections narrow. Bind cross-machine links to
-  both live revisions and a blinded scope. Allow direct local creation
-  in registered projects. Forks and wakes still need exact approval.
+  both live revisions and a blinded scope. Let a live agent create and fork threads
+  in registered projects and schedule timed or event-driven wakes. Keep
+  the subscription and its instruction on the receiving daemon.
 - Treat agent output as untrusted. Sanitize Markdown, restrict diagrams and
   document previews, and block remote images. Encrypt caches and backups.
   Preserve installation profiles and device identity across updates.

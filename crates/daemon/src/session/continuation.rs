@@ -5,14 +5,73 @@
 use super::*;
 use crate::agenda::{self, Due};
 use crate::worktree::Identity;
-use weft_proto::{Schedule, Wake};
+use weft_proto::{EventWatch, Schedule, Wake, WakeEvent};
 
 impl Session {
+    pub(super) fn watch_events(
+        &self,
+        on: Option<String>,
+        all: Option<String>,
+        any: Option<String>,
+        repeat: bool,
+    ) -> anyhow::Result<EventWatch> {
+        use anyhow::{ensure, Context};
+        let (event, ids, all) = match (on, all, any) {
+            (Some(on), None, None) => {
+                let (event, id) = on
+                    .split_once(':')
+                    .context("use --on complete:ID, failed:ID, stopped:ID or input:ID")?;
+                let event = match event {
+                    "complete" => WakeEvent::Complete,
+                    "failed" => WakeEvent::Failed,
+                    "stopped" => WakeEvent::Stopped,
+                    "input" => WakeEvent::Input,
+                    _ => anyhow::bail!("unknown thread event"),
+                };
+                ensure!(!id.contains(','), "use --all or --any for multiple threads");
+                (event, id.to_owned(), false)
+            }
+            (None, Some(ids), None) => (WakeEvent::Complete, ids, true),
+            (None, None, Some(ids)) => (WakeEvent::Complete, ids, false),
+            _ => anyhow::bail!("choose one schedule or event"),
+        };
+        let node = self.shared.node.upgrade().context("daemon stopping")?;
+        let partners = crate::reader::peer::partners(&self.shared.config.borrow(), &self.id);
+        let marks = node.clock.signals.borrow();
+        let mut sources = BTreeMap::new();
+        for id in ids.split(',').map(str::trim) {
+            ensure!(
+                id != self.id && partners.contains_key(id),
+                "choose a linked, active thread"
+            );
+            ensure!(sources.len() < 16, "at most 16 linked threads");
+            let mark = marks.get(id).context("waiting for linked thread status")?;
+            ensure!(
+                mark.run == partners[id].run && mark.archive == partners[id].archive,
+                "thread changed"
+            );
+            ensure!(
+                sources.insert(id.to_owned(), mark.clone()).is_none(),
+                "duplicate thread"
+            );
+        }
+        Ok(EventWatch {
+            event,
+            scopes: sources
+                .keys()
+                .map(|id| (id.clone(), partners[id].scope.clone()))
+                .collect(),
+            sources,
+            all,
+            repeat,
+        })
+    }
+
     pub(super) async fn schedule(
         &mut self,
         run: &str,
         change: Schedule,
-        approval: Option<(&str, &proposal::Pending)>,
+        watch: Option<EventWatch>,
     ) -> Result<(), String> {
         self.meta.timeline.ready()?;
         if self.meta.creation.is_some() {
@@ -60,22 +119,20 @@ impl Session {
                 }
                 let config = self.shared.config.borrow().clone();
                 let spec = config.available_session(&self.id, true)?;
-                let path = if let Some((_, pending)) = approval {
-                    pending.live_directory()?.clone()
-                } else {
-                    self.check_while_running(crate::worktree::identity(&spec.cwd))
-                        .await?
-                };
+                let path = self
+                    .check_while_running(crate::worktree::identity(&spec.cwd))
+                    .await?;
                 self.check_while_running(Self::verify_directory(spec, &path))
                     .await?;
                 self.check_wake_run(run)?;
-                let first = when.at;
-                let when = agenda::deadline(first, when.repeat).map_err(|e| e.to_string())?;
-                if approval.is_some() && first != when.at {
-                    return Err("The proposed first occurrence has expired.".into());
-                }
+                let when = if watch.is_some() {
+                    when
+                } else {
+                    agenda::deadline(when.at, when.repeat).map_err(|e| e.to_string())?
+                };
                 next.timeline.wake_paths.insert(key.clone(), path);
                 let wake = Wake {
+                    watch,
                     // Edits start a new series. An older queued occurrence
                     // must never swallow the replacement instruction.
                     id: key.clone(),
@@ -118,20 +175,9 @@ impl Session {
             }
         };
         next.wakes.sort_by_key(|w| w.when.at);
-        if let Some((id, pending)) = approval {
-            // Git validation can outlive the requesting command.
-            pending.live_directory()?;
-            // A live card is single-use. Save the decision and the exact
-            // deadline together, including any earlier streamed changes.
-            self.meta = next;
-            self.save_meta();
-            self.record_input(id, Some(UserResponse::Permission("allow".into())))
-                .await?;
-        } else {
-            self.written(self.shared.store.commit(&self.id, &next, change))
-                .await?;
-            self.meta = next;
-        }
+        self.written(self.shared.store.commit(&self.id, &next, change))
+            .await?;
+        self.meta = next;
         let _ = self.shared.store.agenda.send(Some(self.id.clone()));
         Ok(())
     }
@@ -340,8 +386,17 @@ impl Session {
         let wake = &before[at];
         // A manual extra is independent of the regular occurrence, even
         // when both must wait behind the same long-running prompt.
+        if manual && wake.watch.is_some() {
+            return Err("An event wake runs only on its event.".into());
+        }
         let extra = manual && wake.when.repeat.is_some();
-        let prefix = if extra { "wake-extra" } else { "wake" };
+        let prefix = if wake.watch.is_some() {
+            "wake-event"
+        } else if extra {
+            "wake-extra"
+        } else {
+            "wake"
+        };
         let key = format!("{prefix}-{}-", wake.id);
         if wake.problem.is_some() || wake.run_id != self.run_id() {
             return Err("Review this wake in the current workspace before running it.".into());
@@ -362,7 +417,25 @@ impl Session {
         }
         // Advance a recurrence from now, never backfill every missed minute.
         // Running an upcoming instance early preserves its calendar.
-        if let Some(repeat) = &wake.when.repeat {
+        if let Some(watch) = &wake.watch {
+            let node = self.shared.node.upgrade().ok_or("daemon stopping")?;
+            let marks = node.clock.signals.borrow();
+            if !agenda::triggered(watch, &marks, &self.shared.config.borrow(), &self.id) {
+                // No mutation. Let the clock retry when the route is live again.
+                return Ok(());
+            }
+            if watch.repeat {
+                let mut advanced = watch.clone();
+                for (id, seen) in &mut advanced.sources {
+                    seen.clone_from(&marks[id]);
+                }
+                self.meta.wakes[at].watch = Some(advanced);
+                self.meta.wakes[at].revision = weft_common::new_id();
+            } else {
+                self.meta.wakes.remove(at);
+                self.meta.timeline.wake_paths.remove(&wake.id);
+            }
+        } else if let Some(repeat) = &wake.when.repeat {
             let planned = if extra {
                 wake.when.at
             } else {
@@ -387,7 +460,11 @@ impl Session {
                 route: Some(MessageRoute {
                     source: None,
                     mode: SendMode::Queue,
-                    wake_at: Some(if manual { now } else { wake.when.at }),
+                    wake_at: Some(if manual || wake.watch.is_some() {
+                        now
+                    } else {
+                        wake.when.at
+                    }),
                 }),
                 notify: None,
                 delivery: None,

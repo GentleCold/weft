@@ -34,8 +34,6 @@ const savedAt = (at: number) => new Date(at).toLocaleString(undefined, {
 });
 
 const duration = (ms: number) => spanText(ms).replace(/(\d) /g, "$1\u00a0");
-const averageInput = (totals: Totals) => Math.round(totals.context / totals.contexts);
-const averageWindow = (totals: Totals) => Math.round(totals.used / totals.windows);
 
 type Status = "reading" | "current" | "offline" | "revoked" | "failed";
 interface Report {
@@ -156,9 +154,6 @@ function Metric(props: { label: string; value?: string; caption: string; exact?:
 function Metrics(props: { totals: Totals; active: number; selected?: number; available: boolean }) {
   const all = () => props.totals;
   const reports = (n: number) => u.reports(n, all().turns);
-  const windowOnly = () => !all().contexts && all().windows > 0;
-  const average = () => windowOnly() ? averageWindow(all()) : averageInput(all());
-  const records = () => windowOnly() ? all().windows : all().contexts;
   return (
     <dl class="usage-metrics">
       <Metric label={u.turns} value={props.available ? count(all().turns) : undefined}
@@ -168,33 +163,10 @@ function Metrics(props: { totals: Totals; active: number; selected?: number; ava
         caption={reports(all().timed)} />
       <Metric label={u.output} value={all().outputs ? count(all().output) : undefined}
         exact={all().outputs ? integer.format(all().output) : undefined} caption={reports(all().outputs)} />
-      <Metric label={windowOnly() ? u.window : u.input} value={records() ? count(average()) : undefined}
-        exact={records() ? integer.format(average()) + " · " + reports(records()) : undefined}
-        caption={windowOnly() ? reports(records()) : all().cache_base ? u.cache(percent(all().cached, all().cache_base)) : u.noCache} />
+      <Metric label={u.input} value={all().contexts ? count(all().context) : undefined}
+        exact={all().contexts ? integer.format(all().context) + " · " + reports(all().contexts) : undefined}
+        caption={all().cache_base ? u.cache(percent(all().cached, all().cache_base)) : reports(all().contexts)} />
     </dl>
-  );
-}
-
-function Measurements(props: { totals: Totals }) {
-  const all = () => props.totals;
-  return (
-    <details class="usage-notes">
-      <summary>{u.measurements}<Icon name="down" /></summary>
-      <Show when={all().outputs}>
-        <p><b>{u.output} {integer.format(all().output)}</b> · {u.reports(all().outputs, all().turns)}</p>
-      </Show>
-      <Show when={all().contexts}>
-        <p><b>{u.input} {integer.format(averageInput(all()))}</b> · {u.reports(all().contexts, all().turns)}</p>
-      </Show>
-      <Show when={all().windows}>
-        <p><b>{u.window} {integer.format(averageWindow(all()))} token</b> · {u.reports(all().windows, all().turns)}</p>
-      </Show>
-      <Show when={all().cache_base}><p>{u.cacheDetail(all().cached, all().cache_base)}</p></Show>
-      <p>{u.scope}</p>
-      <p>{u.timing}</p>
-      <p>{u.tokens}</p>
-      <p>{u.snapshots}</p>
-    </details>
   );
 }
 
@@ -449,7 +421,6 @@ export function UsageDialog(props: { onClose: () => void }): JSX.Element {
             </div>
           </Show>
         </Show>
-        <Measurements totals={stats().totals} />
       </div>
     </Dialog>
   );

@@ -11,7 +11,6 @@ export interface LocalNote {
   base: number;
   text: string;
   source?: string;
-  projects?: string[];
 }
 
 interface Slot {
@@ -118,6 +117,5 @@ export function replacement(note: Note, draft: LocalNote): NoteEdit {
   if (end < old.length && /[\uDC00-\uDFFF]/.test(old[end])) { end++; last++; }
   let remove = 0;
   for (let n = first; n < end; n += old.codePointAt(n)! > 65535 ? 2 : 1) remove++;
-  return { start, remove, base: note.version, insert: next.slice(first, last), source: draft.source,
-    projects: draft.projects };
+  return { start, remove, base: note.version, insert: next.slice(first, last), source: draft.source };
 }

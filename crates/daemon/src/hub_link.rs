@@ -78,6 +78,12 @@ pub async fn run(
     // The last status of every session that reported one, replayed on each
     // connect because the hub may have missed changes or restarted.
     node.start_cleanup(identity.meeting.room.clone());
+    // An unopened thread has no writer yet. Replay its saved cursors until
+    // the first live status replaces them.
+    let mut outcomes = node.store().outcomes().await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot load thread event cursors");
+        Default::default()
+    });
     let mut last: HashMap<String, Status> = HashMap::new();
     let (send, receive) = mpsc::unbounded_channel();
     let mut answers = Answers {
@@ -95,6 +101,7 @@ pub async fn run(
             &node,
             &mut status,
             &mut last,
+            &mut outcomes,
             &mut answers,
             &local,
         )
@@ -126,6 +133,7 @@ async fn connection(
     node: &Arc<Node>,
     status: &mut mpsc::UnboundedReceiver<Status>,
     last: &mut HashMap<String, Status>,
+    outcomes: &mut std::collections::BTreeMap<String, weft_proto::EventMarks>,
     answers: &mut Answers,
     local: &str,
 ) -> anyhow::Result<()> {
@@ -159,6 +167,20 @@ async fn connection(
     tokio::pin!(listener);
     let mut remote = identity.access.remote.outgoing.subscribe();
     let mut links = identity.access.updates();
+    // Subscribe before reading the outbox so a concurrent cut cannot
+    // fall between the replay and live updates.
+    let retired = node.store().retired_links().await?;
+    if !retired.is_empty() {
+        identity.access.retiring(&retired);
+        for batch in retired.chunks(128) {
+            wire.tx
+                .send(&frame(&DaemonToHub::UpdateLinks {
+                    action: weft_proto::LinkAction::Retire,
+                    scopes: batch.to_vec(),
+                })?)
+                .await?;
+        }
+    }
     let mut registrations = node.clock.registrations.subscribe();
     registrations.mark_changed();
     let mut sent = HashSet::new();
@@ -179,11 +201,38 @@ async fn connection(
                     identity.access.remote.route(&identity.machine_id, *ticket, scope, peer),
                 HubToDaemon::RemoteClaimed { job, challenge } => identity.access.remote.claimed(&job, &challenge),
                 HubToDaemon::RemoteClosed { job, reason } => identity.access.remote.close(&job, reason),
+                HubToDaemon::LinksRetired { scopes } => {
+                    identity.access.retired(&scopes);
+                    node.store().forget_links(scopes);
+                }
+                HubToDaemon::ThreadEvents { marks } => {
+                    node.clock.signals.send_if_modified(|current| {
+                        let mut modified = false;
+                        for (id, mark) in marks {
+                            if current.get(&id) != Some(&mark) {
+                                current.insert(id, mark);
+                                modified = true;
+                            }
+                        }
+                        modified
+                    });
+                }
                 HubToDaemon::ThreadRoutes { full, revoked, links, endpoints, active } => {
                     if full {
                         crate::reader::peer::reconcile(node, identity.access.clone(), &identity.machine_id, &links, &active);
                     }
                     identity.access.thread_routes(&identity.machine_id, full, revoked, links, endpoints, active);
+                    let permits = identity.access.watch_permits();
+                    node.clock.signals.send_if_modified(|current| {
+                        let permits = permits.borrow();
+                        let keep: std::collections::HashSet<_> = permits.local.values().filter(|l| l.collaborate)
+                            .flat_map(|l| [&l.source.id, &l.target.id])
+                            .chain(permits.by_scope.values().filter(|p| p.active && !p.incoming)
+                                .map(|p| &p.link.target.id)).collect();
+                        let old = current.len();
+                        current.retain(|id, _| keep.contains(id));
+                        old != current.len()
+                    });
                 }
                 HubToDaemon::Access {
                     isolated,
@@ -256,12 +305,14 @@ async fn connection(
                             }
                             let ids = node.session_ids();
                             let config = node.config();
+                            outcomes.retain(|id, _| config.sessions.contains_key(id) && !last.contains_key(id));
                             last.retain(|id, _| config.sessions.contains_key(id));
                             for id in ids {
                                 // A session that has not reported is not running.
                                 let report = match last.get(&id) {
                                     Some(report) => status_frame(report)?,
                                     None => frame(&DaemonToHub::SessionStatus {
+                                        events: outcomes.get(&id).cloned(),
                                         id,
                                         state: SessionState::Idle,
                                         background: false,
@@ -333,7 +384,7 @@ async fn connection(
                         HubToDaemon::Rejected { .. } | HubToDaemon::Access { .. }
                         | HubToDaemon::RemoteClaimed { .. } | HubToDaemon::RemoteRoute { .. }
                         | HubToDaemon::RemoteClosed { .. }
-                        | HubToDaemon::RemotePeers { .. } | HubToDaemon::ThreadRoutes { .. } => unreachable!(),
+                        | HubToDaemon::RemotePeers { .. } | HubToDaemon::LinksRetired { .. } | HubToDaemon::ThreadEvents { .. } | HubToDaemon::ThreadRoutes { .. } => unreachable!(),
                     }
                 }
                 Ok(()) = registrations.changed(), if synced => {
@@ -388,6 +439,7 @@ async fn connection(
 fn status_frame(report: &Status) -> anyhow::Result<String> {
     frame(&DaemonToHub::SessionStatus {
         id: report.id.clone(),
+        events: report.events.clone(),
         state: report.state,
         background: report.background,
         through: Some(report.through),

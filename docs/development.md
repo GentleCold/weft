@@ -86,9 +86,13 @@ so an unrelated selection cannot cancel a read.
 A native subagent stays inside its harness. A durable thread is a separate
 conversation a person can open and continue. A live main turn may create
 a local child in a registered project, optionally with its own worktree.
-The new pair can collaborate after registration. Fork and wake proposals
-still need exact paired-client approval. Pairing and machine controls
-remain separate.
+The new pair can collaborate after registration. Agents can fork and
+schedule a continuation directly. The Hub records only the last sequence
+of each lifecycle event. A linked daemon checks the live route and revision
+before accepting a wake. The instruction, sources and consumed sequences
+stay local. Save the next cursor and accepted message together. A turn
+started by an event cannot trigger another event wake. Archived targets
+can be read through explicit references. They cannot run or receive tasks.
 
 Test a selected pair in both directions and on a later turn. Reject
 unselected peers, stale revisions, revoked routes and incoming requests
@@ -134,9 +138,15 @@ quotations and link labels do not grant access.
 A note edit checks the last version and describes one replacement in Unicode
 scalar offsets. Only the hosting machine stores revisions. Its SQLite writer
 commits changes before acknowledging them. The local `weft` reader can see
-the current discussion, topics referenced in user messages and notes pinned
-to this project. A run-scoped capability grants no installation, pairing
+the current discussion, explicitly referenced threads and their notes. A run-scoped capability grants no installation, pairing
 or file write access. Remote reads additionally require a client grant.
+
+The client saves the collaboration decision with each outgoing reference.
+Archived reads require the original scoped route, even on one machine.
+A rewind records revocations in the same transaction as the cut. The
+daemon suppresses both directions until the Hub acknowledges retirement
+and replays unacknowledged revocations after a disconnect. Event watches
+retain the exact grant. A new link cannot awaken an old watch.
 
 ## Project snapshots
 
@@ -166,7 +176,7 @@ attachment bytes. Project registration carries the destination presets as
 signed references. The Worker verifies that each CLI, authentication method,
 environment and provider still match before publishing the imported threads.
 A project archive never installs a preset. A full backup restores the local
-profiles and keeps withdrawn prompt keys, side discussions and note versions.
+profiles and keeps withdrawn prompt keys, saved exchanges and note versions.
 
 A snapshot records physical project roots once. Linked checkouts have their
 own files and index, with a shared Git object store where history is safe to
@@ -345,8 +355,7 @@ receipts after two batches. On Android the outgoing IPC call uses base64
 locally. Waking an app reuses a pending connection. Reloading the WebView
 drops all connections, including any still opening.
 
-A separate lane carries each stream's drafts, queue, side
-discussion and attention. Bulk transfers start with four credits per
+A separate lane carries each stream's drafts, queue and attention. Bulk transfers start with four credits per
 connection and adapt up to sixteen using block size and measured delay.
 Acknowledge even discarded blocks in order. Sample groups of ACKs to
 smooth jitter and forget the old rate after twenty seconds of inactivity.
@@ -414,8 +423,9 @@ the native transport and `cargo test --locked -p weft-common -p weftd`
 for the relay protocol and daemon.
 Check empty and stale completions, composition and wrapped Vim movement.
 Test a stash with interrupted uploads, a failed write, a concurrent draft
-and a reload. Verify that archived and isolated targets stay unavailable,
-a creation result opens its thread and fork and wake approvals still work.
+and a reload. Verify read-only archive references and directional isolation.
+Check automatic creation, forking and scheduling. Restart the sender after
+a completion. Verify one delivery and no replay across archive revisions.
 Test with synthetic history and an isolated profile. Measure the first
 correct text separately from remote confirmation. Report link delay per
 direction, throughput and cache state. Check rapid switching, suspended
@@ -461,8 +471,8 @@ Protocol 10 adds a separate control flow. The local reader checks the
 run ticket and the main process token and turn label on the session writer.
 The source requests one short-lived route on its signed control socket.
 The Worker resolves catalog selectors, checks both live control connections
-and binds the source thread, run and archive revision. A client decision
-matches the random request and blinded digest of the exact payload.
+and binds the source thread, run and archive revision. Project listing and creation use a
+one-use route. For remote commands a client decision matches the random request and blinded digest of the exact payload.
 Only the Worker may issue a route. A turn grant belongs to one source
 connection and turn. Thread grants live in the encrypted catalog, separate
 from transferable history. Changing either endpoint invalidates routes.
@@ -472,7 +482,7 @@ one request per ticket and retire the route on completion, cancellation,
 disconnect or timeout. No message on a reference tunnel can invoke it.
 Bound concurrency and both output streams. Persist user decisions and
 outcomes on the source writer. Remote creation stages a new private
-snapshot and registers its fresh ID only against a live exact approval.
+snapshot and registers its fresh ID only against a live ticket claimed by the destination.
 The target supplies its own harness. Never copy credentials, an inherited
 checkout, reply permissions or a native session to the new machine.
 

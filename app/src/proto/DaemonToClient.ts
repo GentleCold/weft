@@ -11,7 +11,6 @@ import type { QueueSlot } from "./QueueSlot";
 import type { Queued } from "./Queued";
 import type { Reply } from "./Reply";
 import type { SessionState } from "./SessionState";
-import type { SideNote } from "./SideNote";
 import type { TermPhase } from "./TermPhase";
 import type { Terminal } from "./Terminal";
 import type { Usage } from "./Usage";
@@ -30,7 +29,7 @@ inherited?: ForkPrefix,
  * How many items the session has. A client that holds more drops
  * the rest: the session was rewound while it was away.
  */
-len: number, } | { "type": "cut", session_id: string, len: number, } | { "type": "side", session_id: string, revision: string, side: SideNote | null, } | { "type": "delivered", session_id: string,
+len: number, } | { "type": "cut", session_id: string, len: number, } | { "type": "delivered", session_id: string,
 /**
  * Present for a snapshot, even when none of the requested keys matched.
  */

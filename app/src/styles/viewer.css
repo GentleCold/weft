@@ -58,16 +58,9 @@
   background: var(--soft);
 }
 .file-tab:not(:only-child).selected {
-  background: linear-gradient(transparent, var(--hl-soft));
+  background: var(--hl-soft);
+  border-radius: 9px;
   color: var(--link);
-}
-.file-tab.selected:not(:only-child)::after {
-  content: "";
-  position: absolute;
-  inset: auto 6px 0;
-  height: 2px;
-  background: var(--thread);
-  border-radius: 2px;
 }
 .file-tab:not(.selected)[data-slot="-1"] { color: var(--muted); }
 .file-tab button {
@@ -413,7 +406,8 @@ button.diff-no { color: var(--link); padding-block: 0; }
 /* A terminal fills its view. xterm.js lays the screen out; the app gives it
    the room and, on a phone, the keys its keyboard lacks. */
 .term-bar {
-  gap: 8px;
+  background: var(--bar);
+  gap: 4px;
 }
 .term-command:not([hidden]) {
   display: flex;

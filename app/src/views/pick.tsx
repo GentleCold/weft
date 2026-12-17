@@ -14,6 +14,7 @@ export interface Choice<T extends string = string> {
   value: T;
   label: string;
   brief?: string;
+  group?: string;
   note?: string;
   icon?: IconName;
 }
@@ -111,7 +112,7 @@ export function Choices<T extends string>(props: {
   createEffect(
     () => [props.active, props.choices[props.active]?.value] as const,
     ([at]) => {
-      const row = list.children[at] as HTMLElement | undefined;
+      const row = list.querySelectorAll<HTMLElement>('[role="option"]')[at];
       const input = finder ?? props.input;
       if (row) input?.setAttribute("aria-activedescendant", row.id);
       else input?.removeAttribute("aria-activedescendant");
@@ -140,7 +141,10 @@ export function Choices<T extends string>(props: {
       <Show when={props.caption}><span class="choice-caption">{props.caption}</span></Show>
       <ul role="listbox" id={listId} aria-label={props.label} ref={list}>
         <For each={props.choices} keyed={(item) => item.value}>
-          {(choice, at) => (
+          {(choice, at) => (<>
+            <Show when={choice().group && props.choices[at() - 1]?.group !== choice().group}>
+              <li role="presentation" class="choice-group">{choice().group}</li>
+            </Show>
             <li
               id={listId + "-" + at()}
               role="option"
@@ -165,7 +169,7 @@ export function Choices<T extends string>(props: {
                 <Icon name="check" />
               </Show>
             </li>
-          )}
+          </>)}
         </For>
       </ul>
     </div>

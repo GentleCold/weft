@@ -15,7 +15,7 @@ use super::maintenance::BYTES;
 use super::trimming::Trim;
 use super::{
     checkpoint, drafts, forks, pending_history, put_item, put_meta, put_point, review_of,
-    save_aside, upload_refs, Ack, Change, Commit, Meta,
+    upload_refs, Ack, Change, Commit, Meta,
 };
 use crate::session::json_bytes;
 use crate::uploads::Uploads;
@@ -51,6 +51,7 @@ pub(super) enum Write {
         done: Ack,
     },
     Listed(Arc<str>, Vec<String>),
+    LinksRetired(Vec<String>),
     Delete {
         session: String,
         enrollment: Arc<str>,
@@ -71,7 +72,7 @@ impl Write {
             Self::Reserve { session, .. } | Self::Delete { session, .. } => session.len(),
             Self::Review { range, .. } => json_bytes(range),
             Self::Note { change, .. } => json_bytes(change),
-            Self::Listed(_, ids) => json_bytes(ids),
+            Self::Listed(_, ids) | Self::LinksRetired(ids) => json_bytes(ids),
             Self::Save { items, commit, .. } => {
                 let meta = commit.as_ref().and_then(|c| c.meta.as_ref());
                 let bytes = meta.map_or(0, |m| json_bytes(&(m, &m.creation)));
@@ -92,13 +93,14 @@ impl Write {
             } => json_bytes(&(&meta.draft, &meta.draft_files)),
             Self::Commit { meta, change, .. } => {
                 let extra = match change {
-                    Change::Side(note) => json_bytes(note),
                     Change::Start {
                         item,
                         point,
                         answered,
                     } => json_bytes(&(item, point, answered)),
-                    Change::Cut { reopened, .. } => json_bytes(reopened),
+                    Change::Cut {
+                        reopened, retire, ..
+                    } => json_bytes(&(reopened, retire)),
                     _ => 0,
                 };
                 json_bytes(&(meta, &meta.creation)).saturating_add(extra)
@@ -274,7 +276,6 @@ impl Batch {
                         _ => &[],
                     },
                     Change::Meta
-                    | Change::Side(_)
                     | Change::Schedule(_)
                     | Change::Withdraw(_)
                     | Change::Cut { .. } => &[],
@@ -306,13 +307,6 @@ impl Batch {
                 put_meta(tx, &session, &meta)?;
                 match change {
                     Change::Meta | Change::Draft | Change::Enqueue | Change::Schedule(_) => (),
-                    Change::Side(previous) => {
-                        if let Some(note) = previous {
-                            save_aside(tx, &session, &note)?;
-                        } else {
-                            tx.execute("DELETE FROM asides WHERE session=?1", [&session])?;
-                        }
-                    }
                     Change::Withdraw(id) => {
                         tx.execute(
                             "INSERT OR IGNORE INTO withdrawn VALUES (?1, ?2)",
@@ -332,7 +326,19 @@ impl Batch {
                             put_point(tx, &session, item.ord, &point)?;
                         }
                     }
-                    Change::Cut { len, reopened } => {
+                    Change::Cut {
+                        len,
+                        reopened,
+                        retire,
+                    } => {
+                        if !retire.is_empty() {
+                            let mut stmt = tx.prepare_cached(
+                                "INSERT OR IGNORE INTO retired_links(scope) VALUES(?1)",
+                            )?;
+                            for scope in retire {
+                                stmt.execute([scope])?;
+                            }
+                        }
                         for item in reopened {
                             put_item(tx, &session, &item)?;
                         }
@@ -340,6 +346,12 @@ impl Batch {
                     }
                 }
                 self.after_cleanup(done, cleanup);
+            }
+            Write::LinksRetired(scopes) => {
+                tx.execute(
+                    "DELETE FROM retired_links WHERE scope IN (SELECT value FROM json_each(?1))",
+                    [serde_json::to_string(&scopes)?],
+                )?;
             }
             Write::Listed(enrollment, ids) => {
                 let ids = serde_json::to_string(&ids)?;

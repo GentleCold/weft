@@ -178,18 +178,18 @@ test("a stalled escaped archive index leaves the interactive lane free", { timeo
     return true;
   } };
   const request = archive(JSON.stringify(Array(100_000).fill('a "quoted" title')));
-  const side = { type: "side", session_id: "s", base: null, text: "纬".repeat(4096) };
+  const answer = { type: "respond", session_id: "s", item_id: "q", response: { text: "纬".repeat(4096) } };
   assert.ok(Buffer.byteLength(JSON.stringify(request)) > PROMPT_LIMIT + 4096);
   const sending = start(channel, request);
   await started.promise;
-  assert.equal(await start(channel, side).sent, true);
-  checkParts(parts.interactive, "interactive", side);
+  assert.equal(await start(channel, answer).sent, true);
+  checkParts(parts.interactive, "interactive", answer);
   ack(parts.archive[0]);
   assert.equal(await sending.sent, true);
   assert.ok(parts.archive.length > 1);
   checkParts(parts.archive, "archive", request);
   ack(request);
-  ack(side);
+  ack(answer);
 });
 
 test("the archive limit applies before compression and after JSON escaping", async () => {

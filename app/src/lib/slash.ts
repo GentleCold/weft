@@ -31,8 +31,8 @@ export function isNative(cli: Cli, name: string, announced?: Choice[]) {
   return owns(cli, name.slice(1)) || !!announced?.some((choice) => choice.label === name);
 }
 
-/** An empty question opens the side panel. Menu completion appends a space. */
-export function sideQuestion(text: string): string | undefined {
+/** The client owns /btw even if a harness advertises the same command. */
+export function branchQuestion(text: string): string | undefined {
   const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (match) return match[1] ?? "";
 }
@@ -61,7 +61,7 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
   const add = (choice: Suggestion) => {
     if (!items.has(choice.value)) items.set(choice.value, choice);
   };
-  add(row("/btw", c.btw, "side"));
+  add(row("/btw", c.btw, "fork"));
   for (const [name, note] of Object.entries(native[cli])) add(row("/" + name, note, "shuttle"));
   for (const name of Object.keys(local) as Local[]) {
     if (name === "effort" && !EFFORTS[cli].length || owns(cli, name)) continue;
@@ -70,7 +70,8 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
   const command = (label: string, note: string, icon: IconName) => {
     // A remote command cannot silently replace a local action. The
     // explicit spelling survives history recall, copying and offline sends.
-    if (shortcut(cli, label) || label === "/btw" || label.startsWith("/cli:")) {
+    if (label === "/btw") return;
+    if (shortcut(cli, label) || label.startsWith("/cli:")) {
       if (cli === "codex") return;
       if (["/new", "/reset", "/clear"].includes(label) && cli === "claude" && icon === "shuttle") return;
       add(row("/cli:" + label.slice(1), t.cli[cli] + " · " + (note || label), icon));

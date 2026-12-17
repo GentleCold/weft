@@ -46,6 +46,7 @@ pub struct Permit {
 
 #[derive(Default)]
 pub struct Permits {
+    retiring: HashSet<String>,
     pub local: BTreeMap<String, ThreadLink>,
     pub by_scope: BTreeMap<String, Arc<Permit>>,
     // One Noise key per peer, independent of the number of shared passages.
@@ -153,7 +154,7 @@ impl Access {
         let mut local = HashMap::new();
         for link in links {
             if link.from == this && link.to == this {
-                if link.collaborate && active.contains(&link.scope) {
+                if !link.collaborate || active.contains(&link.scope) {
                     local.insert(link.scope.clone(), link);
                 } else {
                     revoked.push(link.scope);
@@ -201,6 +202,10 @@ impl Access {
             );
         }
         self.permits.send_if_modified(|old| {
+            let allowed =
+                |key: &String| !old.retiring.contains(key.strip_prefix('r').unwrap_or(key));
+            local.retain(|key, _| allowed(key));
+            next.retain(|key, _| allowed(key));
             let before = old.by_scope.len() + old.local.len();
             if full {
                 old.by_scope.retain(|scope, _| next.contains_key(scope));
@@ -251,7 +256,32 @@ impl Access {
         self.updates.subscribe()
     }
 
+    // Block both directions immediately, including a snapshot already on
+    // the wire. Only the durable Hub acknowledgment ends this hold.
+    pub fn retiring(&self, scopes: &[String]) {
+        self.permits.send_modify(|held| {
+            for key in scopes {
+                held.retiring.insert(key.clone());
+                held.local.remove(key);
+                held.by_scope.remove(key);
+                held.by_scope.remove(&format!("r{key}"));
+            }
+        });
+    }
+
+    pub fn retired(&self, scopes: &[String]) {
+        self.permits.send_if_modified(|held| {
+            for key in scopes {
+                held.retiring.remove(key);
+            }
+            false
+        });
+    }
+
     pub fn update_links(&self, action: LinkAction, scopes: Vec<String>) {
+        if matches!(action, LinkAction::Retire) {
+            self.retiring(&scopes);
+        }
         if !scopes.is_empty() {
             let _ = self.updates.send((action, scopes));
         }
