@@ -270,7 +270,7 @@ async fn oversized_message_makes_progress_without_truncation() {
 }
 
 #[tokio::test]
-async fn legacy_tools_count_raw_bytes_but_return_only_versioned_patch_sources() {
+async fn large_tools_count_raw_bytes_but_return_only_versioned_patch_sources() {
     let mut tool = message(1, 4);
     tool.body = head("tool");
     let ItemBody::Tool { diffs, .. } = &mut tool.body else {
@@ -283,8 +283,8 @@ async fn legacy_tools_count_raw_bytes_but_return_only_versioned_patch_sources() 
     });
     let (_dir, store) = fixture(vec![message(0, 1), tool, message(2, 3)]).await;
     let db = Connection::open(&*store.path).unwrap();
-    let legacy = "UPDATE items SET body=json_set(body,'$.detail',?1) WHERE ord=1";
-    db.execute(legacy, ["x".repeat(RECENT)]).unwrap();
+    let enlarge = "UPDATE items SET body=json_set(body,'$.detail',?1) WHERE ord=1";
+    db.execute(enlarge, ["x".repeat(RECENT)]).unwrap();
 
     let (window, items) = recent(&store, 0, 0, 3).await;
     assert_eq!((window.start, window.through), (0, 4));
@@ -303,7 +303,7 @@ async fn legacy_tools_count_raw_bytes_but_return_only_versioned_patch_sources() 
     assert_eq!(delta, items[1..2]);
 
     // A single raw tool can exhaust the read budget even when its summary is tiny.
-    db.execute(legacy, ["x".repeat(READ_BYTES)]).unwrap();
+    db.execute(enlarge, ["x".repeat(READ_BYTES)]).unwrap();
     let Reply::History { items, .. } = store.scrollback("s".into(), From(1)).await.unwrap() else {
         panic!()
     };
@@ -375,15 +375,6 @@ async fn giant_deltas_use_only_indexed_excerpts_before_replacing_the_suffix() {
                 .iter()
                 .all(|row| row.source_bytes == Some(100 << 20)));
             assert_eq!(page.raw, crate::session::json_bytes(&rows[31].body));
-            // Legacy outlines must not probe the giant body for its length.
-            let mut unknown = db.prepare("SELECT 0,NULL UNION ALL SELECT 31,100")?;
-            let delta = Delta {
-                latest: 31,
-                count: 2,
-            };
-            assert!(page
-                .read(unknown.query([])?, RECENT, Some(delta))?
-                .is_empty());
             Ok(())
         })
         .await
@@ -405,7 +396,7 @@ async fn giant_deltas_use_only_indexed_excerpts_before_replacing_the_suffix() {
 }
 
 #[tokio::test]
-async fn unindexed_giant_reads_charge_one_original_and_keep_escaped_text() {
+async fn giant_reads_without_previews_charge_one_original_and_keep_escaped_text() {
     let mut rows = vec![message(0, 1), message(1, 2)];
     let original = "🧵\0\n".repeat(text::INLINE / 12 + 1);
     rows[0].body = ItemBody::Thought {
@@ -422,10 +413,6 @@ async fn unindexed_giant_reads_charge_one_original_and_keep_escaped_text() {
         .map(|it| text::long_excerpt(it).unwrap())
         .collect();
     let (_dir, store) = fixture(rows).await;
-    Connection::open(&*store.path)
-        .unwrap()
-        .execute_batch("UPDATE item_outline SET octets=NULL WHERE ord=1")
-        .unwrap();
     store
         .read_with_cancel(move |db, request| {
             for short in expected {

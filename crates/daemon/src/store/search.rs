@@ -80,13 +80,11 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{outline, schema};
     use tokio::sync::oneshot;
 
     fn database() -> anyhow::Result<Connection> {
         let mut db = Connection::open_in_memory()?;
-        schema(&db)?;
-        outline::start(&mut db, std::path::Path::new(":memory:"))?;
+        crate::store::initialize(&mut db)?;
         Ok(db)
     }
 

@@ -72,34 +72,35 @@ function database(): Promise<IDBDatabase> {
   const pending = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(NAME, VERSION);
     request.onupgradeneeded = ({ oldVersion }) => {
-      const made = request.result;
-      if (!made.objectStoreNames.contains(OUTGOING)) made.createObjectStore(OUTGOING, { keyPath: "key" });
-      if (!made.objectStoreNames.contains(EDITS)) made.createObjectStore(EDITS);
-      if (!made.objectStoreNames.contains(REVIEWS)) made.createObjectStore(REVIEWS);
-      if (!made.objectStoreNames.contains(LIFETIMES)) made.createObjectStore(LIFETIMES, { keyPath: "id" });
-      if (made.objectStoreNames.contains("replays")) made.deleteObjectStore("replays");
+      if (oldVersion !== 0) {
+        request.transaction!.abort();
+        return;
+      }
+      const db = request.result;
+      db.createObjectStore(OUTGOING, { keyPath: "key" });
+      db.createObjectStore(EDITS);
+      db.createObjectStore(REVIEWS);
+      db.createObjectStore(LIFETIMES, { keyPath: "id" });
       for (const name of DISPOSABLE) {
-        if (!made.objectStoreNames.contains(name)) {
-          made.createObjectStore(name, name === SESSIONS ? { keyPath: "id" } : undefined);
-        }
+        const store = db.createObjectStore(name, name === SESSIONS ? { keyPath: "id" } : undefined);
+        if (name === SIZES) store.createIndex("session", "sessions", { multiEntry: true });
       }
-      const tx = request.transaction!;
-      // Schema 1 (through 0.1.8) cached the catalog and transcript in plaintext.
-      if (oldVersion === 1) {
-        for (const name of [LISTS, SESSIONS, ITEMS]) tx.objectStore(name).clear();
-      }
-      const sizes = tx.objectStore(SIZES);
-      if (!sizes.indexNames.contains("session")) sizes.createIndex("session", "sessions", { multiEntry: true });
     };
     request.onsuccess = () => {
       setCacheBlocked(false);
       const db = request.result;
+      const stores = [OUTGOING, EDITS, REVIEWS, LIFETIMES, ...DISPOSABLE];
+      if (!stores.every((name) => db.objectStoreNames.contains(name))) {
+        db.close();
+        reject(new Error("incomplete cache"));
+        return;
+      }
       const forget = () => { if (opening === pending) opening = undefined; };
       db.onversionchange = () => { forget(); db.close(); };
       db.onclose = forget;
       resolve(db);
     };
-    // The same upgrade resumes once the other window closes. Do not
+    // Opening resumes once the other window closes. Do not
     // abandon its drafts, or cache a rejected promise for the entire run.
     request.onblocked = () => setCacheBlocked(true);
     request.onerror = () => reject(request.error);

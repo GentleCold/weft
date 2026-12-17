@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::{self, forks, outline, schema, Change, Meta, Write};
+use crate::store::{self, forks, Change, Meta, Write};
 use crate::uploads::Uploads;
 use std::path::Path;
 use std::sync::mpsc;
@@ -7,8 +7,7 @@ use tokio::sync::oneshot;
 
 fn fixture(path: &Path) -> Result<Connection> {
     let mut db = weft_common::open_database(path)?;
-    schema(&db)?;
-    outline::start(&mut db, path)?;
+    crate::store::initialize(&mut db)?;
     db.execute_batch(
         r#"INSERT INTO sessions(id,seq) VALUES('s',800);
            WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x<799)

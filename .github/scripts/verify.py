@@ -9,12 +9,12 @@ import tempfile
 import tomllib
 
 
-def released_digest(root):
+def released_digest(root, version):
     if (root / ".git").exists():
         notes = subprocess.check_output(["git", "-C", root, "show", "-s",
                                          "--format=%s%n%(trailers:key=SHA256SUMS,valueonly)", "HEAD"], text=True)
         subject, _, digest = notes.partition("\n")
-        if subject == "chore(release): v0.1.9":
+        if subject == f"chore(release): v{version}":
             return digest.strip()
     return None
 
@@ -27,16 +27,12 @@ def verify(files, expected=None):
     if any(file.parent != directory for file in files):
         raise SystemExit("Keep the selected files and signed manifest in one directory.")
     manifest = (directory / "SHA256SUMS.txt").read_bytes()
-    # The original protocol 8 packages also carry valid signatures for 0.1.9.
     actual = hashlib.sha256(manifest).hexdigest()
-    if actual == "25c359b6d3c53c5a267d4d8a9b68aedb71bea90353e61755b8a0aa82e54ff1b1":
-        raise SystemExit("Superseded Weft 0.1.9 build. Download the protocol 9 packages and signed checksums together.")
-    if version == "0.1.9":
-        bound = released_digest(root)
-        if not bound and not expected:
-            raise SystemExit("Use the release commit or pass --manifest-sha256 with the digest from its release notes.")
-        if bound and bound != actual:
-            raise SystemExit("The manifest does not match the release commit.")
+    bound = released_digest(root, version)
+    if not bound and not expected:
+        raise SystemExit("Use the release commit or pass --manifest-sha256 with the digest from its release notes.")
+    if bound and bound != actual:
+        raise SystemExit("The manifest does not match the release commit.")
     if expected is not None and actual != expected:
         raise SystemExit("The manifest does not match the requested digest.")
     signature = b64decode((directory / "SHA256SUMS.txt.sig").read_bytes().strip(), validate=True)

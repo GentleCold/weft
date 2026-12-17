@@ -238,38 +238,6 @@ impl Requests {
         }
         let client = self.client.clone();
         let task = tokio::spawn(async move {
-            // On upgrade, two passive panels can spend seconds waiting
-            // for old rows. Don't let them take both file/history slots.
-            // Check authorization again after the wait, as for every read.
-            if let In::Request {
-                request_id,
-                session_id,
-                query: Query::Related { section, before },
-                ..
-            } = &message
-            {
-                if !client.allowed() {
-                    return;
-                }
-                if client.node.config().readable_session(session_id).is_err()
-                    || client
-                        .node
-                        .store()
-                        .wait_for_panels(session_id, *section, *before)
-                        .await
-                        .is_err()
-                {
-                    return client
-                        .out
-                        .reply(
-                            request_id.clone(),
-                            Reply::Failed {
-                                text: "Could not read earlier messages.".into(),
-                            },
-                        )
-                        .await;
-                }
-            }
             let Some(job) = client.out.query(bulk).await else {
                 return;
             };

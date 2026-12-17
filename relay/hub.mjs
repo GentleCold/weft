@@ -118,7 +118,7 @@ function namespaces(worker) {
 }
 
 // The Worker can reply to HTTP even when the Hub cannot open its encrypted store.
-async function challenge(domain, prefix, checkRegistration = false) {
+async function challenge(domain, prefix) {
   try {
     const socket = new WebSocket("wss://" + domain + "/" + prefix + "/weft/v1");
     return await new Promise((resolve) => {
@@ -134,7 +134,7 @@ async function challenge(domain, prefix, checkRegistration = false) {
         try {
           const frame = JSON.parse(data);
           const valid = frame.type === "nonce" && /^[0-9a-f]{64}$/.test(frame.nonce);
-          finish(valid && checkRegistration && frame.upgrade_key ? "incomplete" : valid);
+          finish(valid);
         } catch { finish(false); }
       };
       socket.onerror = socket.onclose = () => finish(false);
@@ -262,7 +262,6 @@ async function run() {
   const bindings = {};
   let fence;
   let local;
-  let original;
   let versionId;
   let previous;
   let expected = deployment;
@@ -301,21 +300,12 @@ async function run() {
       prefix = saved.HUB_PREFIX?.text;
       if (!/^[a-f0-9]{32}$/.test(prefix)) throw new Error("Invalid Hub prefix. Check the Worker configuration.");
       const attached = current.references?.domains ?? [];
-      original = saved.WEFT_DOMAIN?.text ?? "";
-      if (original) {
-        if (attached.length > 1 || (attached.length && attached[0].hostname !== original) ||
-            (domain && domain !== original)) {
-          throw new Error("Check the Worker's original hostname. An update must preserve it.");
-        }
-        domain = original;
-        // During a coordinated upgrade the outgoing Hub signals incomplete
-        // device registration in its challenge. No device credentials needed.
-        if (!renew && attached.length && await challenge(domain, prefix, true) === "incomplete") {
-          throw new Error("Finish connecting all retained devices on the current Hub before updating.");
-        }
-      } else if (renew || !domain || attached.length || !current.subdomain?.enabled) {
-        throw new Error("A Worker without a custom hostname needs update --domain <hostname> first.");
+      const original = saved.WEFT_DOMAIN?.text;
+      if (!original || attached.length > 1 || (attached.length && attached[0].hostname !== original) ||
+          (domain && domain !== original)) {
+        throw new Error("Check the Worker's original hostname. An update must preserve it.");
       }
+      domain = original;
       if (renew) {
         expected = saved.WEFT_DEPLOYMENT?.text;
         if (!/^[a-f0-9]{32}$/.test(expected ?? "")) throw new Error("Update the Worker before renewing an invitation.");

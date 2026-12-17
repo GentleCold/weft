@@ -88,9 +88,15 @@ fn own_data_dir() -> anyhow::Result<PathBuf> {
 /// Opens a SQLite database tuned for one writer and frequent small writes.
 pub fn open_database(path: &Path) -> anyhow::Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    configure_database(&conn)?;
+    Ok(conn)
+}
+
+/// Enable WAL only after the caller has recognized the database.
+pub fn configure_database(conn: &Connection) -> anyhow::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
-    Ok(conn)
+    Ok(())
 }
 
 /// A random identifier: 122 random bits from the OS generator, as hex.

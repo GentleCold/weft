@@ -135,7 +135,6 @@ pub struct Store {
     text_pages: Arc<tokio::sync::Mutex<VecDeque<text::Window>>>,
     // Only for single ID seeks. Never hold a snapshot between events.
     positions: Arc<tokio::sync::Mutex<Connection>>,
-    panels: outline::Panels,
     /// Where the database is, for a reader that takes its time.
     path: Arc<PathBuf>,
 }
@@ -185,18 +184,14 @@ impl Store {
     /// Opens the database at `path`. Files in `uploads` that have waited
     /// too long for a message are removed on the way.
     pub fn open(path: &Path, uploads: Uploads, room: &str) -> anyhow::Result<Self> {
-        let mut conn = weft_common::open_database(path)?;
+        let mut conn = Connection::open(path)?;
         // Startup recovery has no foreground clients. Let SQLite's default
         // auto-checkpoint keep even a multi-gigabyte rollback bounded.
-        schema(&conn)?;
-        outline::install(&mut conn)?;
+        initialize(&mut conn)?;
         forks::recover(&mut conn)?;
         trimming::recover(&mut conn)?;
         let pacer = checkpoint::start(&mut conn, path)?;
         crate::agenda::bind(&mut conn, room)?;
-        let panels = outline::resume(&conn, path)?;
-        let usage = usage::start(&mut conn, path)?;
-        forks::exclude_inherited_usage(&conn)?;
         // An import publishes in a short transaction on another connection.
         // Give it time to commit, but report a stuck writer to the session.
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
@@ -213,13 +208,12 @@ impl Store {
             notes: tokio::sync::watch::channel(()).0,
             agenda: tokio::sync::broadcast::channel(128).0,
             writes,
-            usage,
+            usage: Arc::new(tokio::sync::Semaphore::new(1)),
             text_pages: Arc::default(),
             positions: Arc::new(tokio::sync::Mutex::new(Connection::open_with_flags(
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY,
             )?)),
-            panels,
             path: Arc::new(path.to_path_buf()),
         })
     }
@@ -587,11 +581,91 @@ impl Store {
     }
 }
 
-/// Shared by the live store and private archive staging databases.
+// Reject incompatible stores before enabling WAL, recovering writes or sweeping uploads.
+fn initialize(db: &mut Connection) -> anyhow::Result<()> {
+    let empty = !db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")?
+        .exists([])?;
+    if !empty {
+        use anyhow::Context;
+        validate_schema(db).context("unsupported or incomplete Weft database")?;
+    }
+    weft_common::configure_database(db)?;
+    if empty {
+        let tx = db.transaction()?;
+        schema(&tx)?;
+        outline::schema(&tx)?;
+        usage::schema(&tx)?;
+        forks::exclude_inherited_usage(&tx)?;
+        tx.commit()?;
+    }
+    // Check attachment ownership even on a warm open, before resuming a purge.
+    upload_refs::install(db)
+}
+
+fn validate_schema(db: &Connection) -> anyhow::Result<()> {
+    // Prepare only. Never scan user content to decide whether to open a store.
+    for query in [
+        "SELECT id,cli_session,title,seq,usage_in,usage_out,queue,side,mark,origin,
+            default_model,checkpoint,timeline,wakes,creation,usage_cached FROM sessions",
+        "SELECT id,draft,draft_files,draft_origin FROM drafts",
+        "SELECT session,ord,seq,id,body,point,upload_ids,at,parent FROM items",
+        "SELECT session,ord,id,seq,at,parent,point,kind,preview,parts,octets,activity FROM item_outline",
+        "SELECT session,rows FROM thread_counts",
+        "SELECT session,ord,nonce FROM text_revisions",
+        "SELECT session,ord,at,elapsed,context,cached,output FROM usage_turns",
+        "SELECT session,ord,at,elapsed,context,cached,output FROM usage_source",
+        "SELECT digest,required,restoration,origin,layout FROM archive_receipts",
+        "SELECT target,token,source,boundary,operation FROM pending_history",
+        "SELECT target,request,enrollment FROM unlisted_copies",
+        "SELECT session,version,at,title,projects,body FROM notes",
+        "SELECT session,version,at,start,removed,inserted,source FROM note_edits",
+        "SELECT directory,branch,target,head,at FROM review_points",
+        "SELECT session,series,number,exchange FROM asides",
+        "SELECT source,target FROM rejected_threads",
+        "SELECT session,id FROM wake_receipts",
+        "SELECT session,id FROM withdrawn",
+        "SELECT id FROM awaiting_index",
+        "SELECT cli_session FROM started",
+    ] {
+        db.prepare(query)?;
+    }
+    anyhow::ensure!(
+        db.prepare("SELECT 1 FROM archive_identity WHERE id=1 AND length(secret)=32")?
+            .exists([])?,
+        "missing archive identity"
+    );
+    // A completed store can still contain empty progress tables. A pending
+    // page means the outline or usage totals cannot be trusted.
+    for table in ["pending_panels", "usage_cursor"] {
+        if db.table_exists(None, table)? {
+            anyhow::ensure!(
+                !db.prepare(&format!("SELECT 1 FROM {table}"))?.exists([])?,
+                "unfinished index"
+            );
+        }
+    }
+    let mut present = db.prepare("SELECT 1 FROM sqlite_schema WHERE type=?1 AND name=?2")?;
+    for (kind, names) in [
+        ("index", "item_versions installation_roots agenda moved_files recent_messages message_position
+         related_items session_rows completed_replies turn_starts recovery_items linked_items prompt_items
+         search_messages usage_dates usage_forks"),
+        ("trigger", "reserve_fork_target preserve_fork_UPDATE preserve_fork_DELETE delete_draft
+         outline_insert outline_update outline_delete outline_point count_insert count_delete
+         text_insert text_update text_delete usage_delete usage_cut usage_insert usage_update skip_inherited_usage"),
+    ] {
+        for name in names.split_whitespace() {
+            anyhow::ensure!(present.exists((kind, name))?, "missing {kind} {name}");
+        }
+    }
+    Ok(())
+}
+
+/// Shared by new live stores and private archive staging databases.
 pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
     crate::notebook::schema(conn)?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS sessions (
+        "CREATE TABLE sessions (
                  id          TEXT PRIMARY KEY,
                  cli_session TEXT,
                  title       TEXT NOT NULL DEFAULT '',
@@ -601,9 +675,15 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
                  queue       TEXT NOT NULL DEFAULT '[]',
                  side        TEXT NOT NULL DEFAULT 'null',
                  mark        TEXT,
-                 origin      TEXT NOT NULL DEFAULT 'null'
+                 origin      TEXT NOT NULL DEFAULT 'null',
+                 default_model TEXT,
+                 checkpoint  TEXT,
+                 timeline    TEXT NOT NULL DEFAULT '{}',
+                 wakes       TEXT NOT NULL DEFAULT '[]',
+                 creation    TEXT,
+                 usage_cached INTEGER NOT NULL DEFAULT 0
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS review_points (
+             CREATE TABLE review_points (
                  directory TEXT NOT NULL,
                  branch TEXT NOT NULL,
                  target TEXT NOT NULL,
@@ -611,108 +691,121 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
                  at INTEGER NOT NULL,
                  PRIMARY KEY (directory, branch)
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS asides (
+             CREATE TABLE asides (
                  session TEXT NOT NULL,
                  series TEXT NOT NULL,
                  number INTEGER NOT NULL,
                  exchange TEXT NOT NULL,
                  PRIMARY KEY (session,series,number)
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS rejected_threads (
+             CREATE TABLE rejected_threads (
                  source TEXT NOT NULL,
                  target TEXT NOT NULL,
                  PRIMARY KEY (source, target)
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS wake_receipts (
+             CREATE TABLE wake_receipts (
                  session TEXT NOT NULL,
                  id TEXT NOT NULL,
                  PRIMARY KEY (session, id)
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS withdrawn (
+             CREATE TABLE withdrawn (
                  session TEXT NOT NULL,
                  id TEXT NOT NULL,
                  PRIMARY KEY (session, id)
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS items (
+             CREATE TABLE items (
                  session TEXT NOT NULL,
                  ord     INTEGER NOT NULL,
                  seq     INTEGER NOT NULL,
                  id      TEXT NOT NULL,
                  body    TEXT NOT NULL,
                  point   TEXT,
+                 upload_ids TEXT,
+                 at      INTEGER NOT NULL DEFAULT 0,
+                 parent  TEXT,
                  PRIMARY KEY (session, ord)
              ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS item_versions ON items (session, seq);
-             CREATE TABLE IF NOT EXISTS pending_history (
+             CREATE INDEX item_versions ON items (session, seq);
+             CREATE TABLE pending_history (
                  target TEXT PRIMARY KEY, token TEXT NOT NULL, source TEXT, boundary INTEGER,
                  operation TEXT NOT NULL DEFAULT 'fork' CHECK(operation IN ('fork','import','rewind','purge'))
              ) WITHOUT ROWID;
-             CREATE TRIGGER IF NOT EXISTS reserve_fork_target BEFORE INSERT ON sessions
+             CREATE TRIGGER reserve_fork_target BEFORE INSERT ON sessions
              WHEN EXISTS(SELECT 1 FROM pending_history WHERE target=new.id) BEGIN
                  SELECT raise(ABORT,'thread history update in progress');
              END;
-             CREATE TABLE IF NOT EXISTS unlisted_copies (
+             CREATE TABLE unlisted_copies (
                  target TEXT PRIMARY KEY, request TEXT NOT NULL, enrollment TEXT NOT NULL
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS awaiting_index (
+             CREATE TABLE awaiting_index (
                  id TEXT PRIMARY KEY
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS archive_identity (
+             CREATE TABLE archive_identity (
                  id INTEGER PRIMARY KEY CHECK (id=1),
                  secret BLOB NOT NULL
              );
-             INSERT OR IGNORE INTO archive_identity VALUES (1, randomblob(32));
-             CREATE TABLE IF NOT EXISTS archive_receipts (
+             INSERT INTO archive_identity VALUES (1, randomblob(32));
+             CREATE TABLE archive_receipts (
                  digest TEXT PRIMARY KEY,
                  required TEXT NOT NULL,
-                 restoration TEXT
+                 restoration TEXT,
+                 origin TEXT,
+                 layout TEXT
              );
-             CREATE TABLE IF NOT EXISTS started (
+             CREATE TABLE started (
                  cli_session TEXT PRIMARY KEY
-             ) WITHOUT ROWID;",
-    )?;
-    // Expand a saved single question into the first exchange once.
-    conn.execute_batch(
-        "UPDATE sessions SET side=json_set(side,
-        '$.series',lower(hex(randomblob(16))),'$.number',1,'$.at',0,'$.cwd','')
-        WHERE side != 'null' AND json_type(side,'$.series') IS NULL;",
-    )?;
-    add_column(conn, "archive_receipts", "required TEXT")?;
-    add_column(conn, "archive_receipts", "restoration TEXT")?;
-    add_column(conn, "archive_receipts", "origin TEXT")?;
-    add_column(conn, "archive_receipts", "layout TEXT")?;
-    conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS installation_roots ON archive_receipts(origin)",
+             ) WITHOUT ROWID;
+             CREATE UNIQUE INDEX installation_roots ON archive_receipts(origin);
+             CREATE INDEX agenda ON sessions(id)
+                 WHERE wakes != '[]' OR creation IS NOT NULL OR queue != '[]';
+             CREATE INDEX moved_files ON items(session) WHERE upload_ids IS NOT NULL;",
     )?;
     drafts::schema(conn)?;
-    add_column(conn, "sessions", "default_model TEXT")?;
-    add_column(conn, "sessions", "checkpoint TEXT")?;
-    add_column(conn, "sessions", "timeline TEXT NOT NULL DEFAULT '{}'")?;
-    add_column(conn, "sessions", "wakes TEXT NOT NULL DEFAULT '[]'")?;
-    add_column(conn, "sessions", "creation TEXT")?;
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS agenda ON sessions(id) WHERE wakes != '[]' OR creation IS NOT NULL OR queue != '[]'",
-    )?;
-    add_column(conn, "items", "upload_ids TEXT")?;
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS moved_files ON items(session) WHERE upload_ids IS NOT NULL",
-    )?;
-    add_column(conn, "sessions", "usage_cached INTEGER NOT NULL DEFAULT 0")?;
-    add_column(conn, "items", "at INTEGER NOT NULL DEFAULT 0")?;
-    add_column(conn, "items", "parent TEXT")?;
     forks::preserve_changes(conn)?;
     Ok(())
 }
 
-fn add_column(conn: &Connection, table: &str, column: &str) -> anyhow::Result<()> {
-    let name = column.split(' ').next().unwrap_or(column);
-    let known = conn
-        .prepare(&format!(
-            "SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"
-        ))?
-        .exists([name])?;
-    if !known {
-        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column}"))?;
+#[test]
+fn unrelated_schema_is_left_untouched() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir_in(".")?;
+    let path = dir.path().join("other.db");
+    let db = Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE sessions (id TEXT); INSERT INTO sessions VALUES ('s');")?;
+    drop(db);
+    let before = std::fs::read(&path)?;
+    assert!(Store::open(&path, Uploads::new(dir.path().join("uploads")), "test").is_err());
+    assert_eq!(std::fs::read(&path)?, before);
+    Ok(())
+}
+
+#[test]
+fn incomplete_indexes_stop_startup_before_recovery() -> anyhow::Result<()> {
+    for change in [
+        "DROP TABLE usage_turns",
+        "DROP INDEX turn_starts",
+        "DROP TRIGGER outline_insert",
+        "DROP TABLE thread_counts",
+        "DELETE FROM archive_identity",
+        "INSERT INTO pending_panels VALUES ('s', 0)",
+        "INSERT INTO usage_cursor VALUES ('s', 0)",
+    ] {
+        let mut db = Connection::open_in_memory()?;
+        initialize(&mut db)?;
+        db.execute_batch(
+            "CREATE TABLE pending_panels(session TEXT PRIMARY KEY, last INTEGER);
+             CREATE TABLE usage_cursor(session TEXT, ord INTEGER);
+             INSERT INTO sessions(id) VALUES('s');
+             INSERT INTO drafts VALUES('s','draft','[]','revision');",
+        )?;
+        // A completed store may retain empty cursor tables.
+        initialize(&mut db)?;
+        db.execute_batch(change)?;
+        let before = db.total_changes();
+        assert!(initialize(&mut db).is_err(), "{change}");
+        assert_eq!(db.total_changes(), before);
+        assert!(db
+            .prepare("SELECT 1 FROM drafts WHERE draft='draft'")?
+            .exists([])?);
     }
     Ok(())
 }

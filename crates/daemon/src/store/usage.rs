@@ -3,21 +3,18 @@
 //! on a fork of a fork. A cut removes its index rows in the same write.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection};
 use serde::Deserialize;
-use tokio::sync::Semaphore;
 use weft_proto::{Cli, Reply, UsageDay};
 
 use super::Store;
 use crate::session::Config;
 
 // -1 marks a fork. Omit prompts with no recorded timestamp.
-// Keep the missing measurements NULL, including cache reads in old data.
-// The view is only used on a changed prompt or during the one-time build.
+// Preserve missing measurements as NULL.
 const SCHEMA: &str = r#"
     CREATE TABLE usage_turns (
         session TEXT NOT NULL, ord INTEGER NOT NULL, at INTEGER NOT NULL,
@@ -26,8 +23,6 @@ const SCHEMA: &str = r#"
     ) WITHOUT ROWID;
     CREATE INDEX usage_dates ON usage_turns(at,ord) WHERE at>0;
     CREATE INDEX usage_forks ON usage_turns(session,ord) WHERE at=-1;
-    CREATE TABLE usage_cursor (session TEXT NOT NULL, ord INTEGER NOT NULL);
-    INSERT INTO usage_cursor VALUES ('',-1);
     CREATE VIEW usage_source AS
         SELECT session,ord,CASE json_extract(body,'$.kind') WHEN 'notice' THEN -1 ELSE at END AS at,
                json_extract(body,'$.stats.elapsed_ms') AS elapsed,
@@ -50,15 +45,13 @@ const SCHEMA: &str = r#"
     END;
 "#;
 
-pub(super) fn start(db: &mut Connection, path: &Path) -> Result<Arc<Semaphore>> {
-    if !db.table_exists(None, "usage_turns")? {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        // All live bodies are serialized with the kind first. Avoid another
-        // JSON parse on the hot path for streaming text and file patches.
-        for (name, event) in [("insert", "INSERT"), ("update", "UPDATE OF body")] {
-            tx.execute_batch(&format!(
-                r#"CREATE TRIGGER usage_{name} AFTER {event} ON items
+pub(super) fn schema(db: &Connection) -> Result<()> {
+    db.execute_batch(SCHEMA)?;
+    // All live bodies are serialized with the kind first. Avoid another
+    // JSON parse on the hot path for streaming text and file patches.
+    for (name, event) in [("insert", "INSERT"), ("update", "UPDATE OF body")] {
+        db.execute_batch(&format!(
+            r#"CREATE TRIGGER usage_{name} AFTER {event} ON items
                    WHEN new.parent IS NULL AND
                         (new.body GLOB '{{"kind":"user",*' OR new.body GLOB '{{"kind":"notice",*')
                    BEGIN
@@ -66,68 +59,9 @@ pub(super) fn start(db: &mut Connection, path: &Path) -> Result<Arc<Semaphore>> 
                        INSERT INTO usage_turns SELECT * FROM usage_source
                            WHERE session=new.session AND ord=new.ord;
                    END;"#
-            ))?;
-        }
-        tx.commit()?;
+        ))?;
     }
-    // Only dashboard readers wait for the migration. Also limit concurrent
-    // readers across devices, including a cancelled request still in SQLite.
-    let gate = Arc::new(Semaphore::new(1));
-    if db.prepare("SELECT 1 FROM usage_cursor")?.exists([])? {
-        let permit = gate.clone().try_acquire_owned()?;
-        let path = path.to_path_buf();
-        std::thread::Builder::new()
-            .name("weftd-usage".into())
-            .spawn(move || {
-                if let Err(error) = backfill(&path) {
-                    tracing::warn!("could not index usage: {error}");
-                    permit.semaphore().close();
-                }
-            })?;
-    }
-    Ok(gate)
-}
-
-// Walk the covering index in cursor order, skipping stored previews.
-const PAGE: &str = "SELECT h.session,h.ord,h.id,h.seq,f.at,f.elapsed,f.context,f.cached,f.output
-    FROM item_outline h INDEXED BY session_rows LEFT JOIN usage_source f USING(session,ord)
-    WHERE (h.session,h.ord) > (?1,?2)
-      AND h.parent IS NULL AND (h.kind IS NULL OR h.kind='user')
-    ORDER BY h.session,h.ord LIMIT ?3";
-
-// Read each page and extract the small numeric projection in a WAL snapshot
-// before taking a write lock. If a turn changed or vanished in between,
-// the live triggers already own the newer result. The cursor and its page
-// commit together, so a daemon restart can continue where it left off.
-fn backfill(path: &Path) -> Result<()> {
-    let mut db = Connection::open(path)?;
-    db.busy_timeout(std::time::Duration::from_secs(30))?;
-    db.execute(&format!("CREATE TEMP TABLE page AS {PAGE}"), ("", -1, 0))?;
-    let insert = format!("INSERT INTO page {PAGE}");
-    loop {
-        let cursor: (String, i64) =
-            db.query_row("SELECT session,ord FROM usage_cursor", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-        db.execute("DELETE FROM page", [])?;
-        db.prepare_cached(&insert)?
-            .execute((cursor.0, cursor.1, 256))?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !tx.prepare("SELECT 1 FROM page")?.exists([])? {
-            tx.execute("DELETE FROM usage_cursor", [])?;
-            tx.commit()?;
-            return Ok(());
-        }
-        tx.execute_batch(
-            "INSERT OR IGNORE INTO usage_turns
-             SELECT p.session,p.ord,p.at,p.elapsed,p.context,p.cached,p.output
-             FROM page p CROSS JOIN item_outline h INDEXED BY session_rows USING(session,ord)
-             WHERE p.at IS NOT NULL AND h.id=p.id AND h.seq=p.seq;
-             UPDATE usage_cursor SET (session,ord) =
-                 (SELECT session,ord FROM page ORDER BY session DESC,ord DESC LIMIT 1);",
-        )?;
-        tx.commit()?;
-    }
+    Ok(())
 }
 
 impl Store {
@@ -294,34 +228,37 @@ fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Rep
     })
 }
 
-#[tokio::test]
-async fn backfill_seeks_across_pages_using_the_covering_index() -> Result<()> {
+#[test]
+fn usage_tracks_completions_and_cuts_across_restarts() -> Result<()> {
     let dir = tempfile::tempdir_in(".")?;
     let path = dir.path().join("usage.db");
-    let mut db = weft_common::open_database(&path)?;
-    super::schema(&db)?;
-    super::outline::start(&mut db, &path)?;
+    let mut db = Connection::open(&path)?;
+    super::initialize(&mut db)?;
     db.execute_batch(
         r#"WITH RECURSIVE slots(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM slots WHERE n<256)
            INSERT INTO items(session,ord,id,seq,at,body)
                SELECT 't',n,'m'||n,n+1,n+1,'{"kind":"user","text":"test"}' FROM slots;"#,
     )?;
-    let gate = start(&mut db, &path)?;
-    let _permit = tokio::time::timeout(std::time::Duration::from_secs(5), gate.acquire()).await??;
-    assert!(!db.prepare("SELECT 1 FROM usage_cursor")?.exists([])?);
-    let turns: i32 = db.query_row("SELECT count(*) FROM usage_turns", [], |row| row.get(0))?;
-    assert_eq!(turns, 257);
-
-    let plan = db
-        .prepare(&format!("EXPLAIN QUERY PLAN {PAGE}"))?
-        .query_map(("", -1, 256), |row| row.get::<_, String>(3))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .join("\n");
-    assert!(
-        plan.contains("SEARCH h USING COVERING INDEX session_rows"),
-        "{plan}"
-    );
-    assert!(!plan.contains("TEMP B-TREE"), "{plan}");
-
+    drop(db);
+    let mut db = Connection::open(&path)?;
+    super::initialize(&mut db)?;
+    let turns = || {
+        db.query_row("SELECT count(*) FROM usage_turns", [], |row| {
+            row.get::<_, i32>(0)
+        })
+    };
+    assert_eq!(turns()?, 257);
+    db.execute(
+        "UPDATE items SET body=json_set(body,'$.active',1) WHERE ord=1",
+        [],
+    )?;
+    assert_eq!(turns()?, 256);
+    db.execute(
+        "UPDATE items SET body=json_set(body,'$.active',0) WHERE ord=1",
+        [],
+    )?;
+    assert_eq!(turns()?, 257);
+    db.execute("DELETE FROM items WHERE ord>=10", [])?;
+    assert_eq!(turns()?, 10);
     Ok(())
 }

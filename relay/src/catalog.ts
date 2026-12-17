@@ -82,44 +82,29 @@ export class Catalog {
   }
 
   async load() {
-    // Upgrade in one transaction. Keep every directory, configuration and
-    // hidden thread, including those hidden through a parent.
-    type Prior = Omit<Session, "archived" | "preset_id"> & { bot_id: string; archived: boolean };
-    const prior: Prior[] = [];
-    const previous = new Set<string>();
-    const changed: RecordOf[] = [];
-    for await (const row of this.vault.entries<RecordOf | Prior | Grant>()) {
-      if ("issuer" in row) { this.references.load(row); continue; }
-      if ("bot_id" in row) { prior.push(row); continue; }
-      if ("online" in row && "trash" in row) {
-        for (const id of Object.keys(row.trash ?? {})) previous.add(id);
-        delete row.trash;
-        changed.push(row);
-      } else if ("cli" in row && row.automatic === undefined) {
-        row.automatic = false;
-        if ("avatar" in row) delete row.avatar;
-        changed.push(row);
-      } else if ("machine_id" in row && "cwd" in row && row.general === undefined) {
-        row.general = false;
-        changed.push(row);
+    for await (const row of this.vault.entries<RecordOf | Grant>()) {
+      if ("issuer" in row) {
+        this.references.load(row);
+        continue;
+      }
+      key(row.id);
+      if ("preset_id" in row) {
+        key(row.preset_id);
+        key(row.project_id);
+        key(row.run_id);
+        if (row.archived !== null) key(row.archived);
+        check(typeof row.needs_access === "boolean");
+      } else if ("machine_id" in row) {
+        key(row.machine_id);
+        check("cli" in row ? typeof row.automatic === "boolean" : typeof row.general === "boolean");
+      } else {
+        check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
+        if (row.endpoint) check(typeof row.endpoint.isolated === "boolean");
       }
       this.add(row, false);
     }
     const order = await this.vault.read<string[]>("machine_order");
     if (order) this.orderMachines(order);
-    for (const [index, { bot_id, ...session }] of prior.entries()) {
-      const preset = this.presets.get(bot_id);
-      check(preset, "missing harness configuration");
-      const hidden = session.archived || [session.id, session.project_id, bot_id].some((id) => previous.has(id));
-      changed.push({ ...session, avatar: index % AVATARS, preset_id: preset.id, model: preset.model, run_id: session.id,
-        archived: hidden ? random() : null, pinned: !hidden && !!session.pinned,
-        ...(hidden ? { archive_revision: this.nextArchive(), state: "idle", background: undefined,
-          question_seq: undefined, notice_seq: undefined, unread: false, notice: undefined } as const : {}) });
-    }
-    if (changed.length) {
-      await this.vault.write(this.records(changed));
-      this.apply(changed, false);
-    }
   }
 
   /** Preserve the index for recovery, never credentials or routes to a removed machine. */

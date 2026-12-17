@@ -122,10 +122,9 @@ the provider's usage before manually repeating an uncertain request.
   schedule can start a CLI while all clients are closed. Restored plans
   are paused. Review the checkout, permissions and queued prompts before
   starting them again.
-- Tool cards retain a short description. Older databases may still
-  contain full tool inputs and outputs. Diffs, permission details,
-  questions, agent replies and native histories may contain sensitive
-  data. Review these before sharing, archiving or exporting.
+- Tool cards retain a short description. Diffs, permission details,
+  questions, agent replies, stored transcripts and native histories can
+  contain sensitive data. Review these before sharing or exporting.
 - Opening raw harness settings sends the selected settings file over the
   encrypted connection. It can contain credentials or commands. Saving
   checks the version, format and file type, then replaces the file

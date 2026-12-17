@@ -132,7 +132,7 @@ changed and any platform gaps. The browser build is for development.
   Bump `PROTOCOL_VERSION` for incompatible wire changes. Document the
   coordinated upgrade, archive format and data preservation. Deploy
   the matching Worker separately.
-- The protocol 9 reissue of 0.1.9 is bound to the original release ID,
-  signed package set and tag. Only that dispatch can use `replace_019`.
-  Retry a failed publish job with its original artifacts. Never reuse
-  another version number or overwrite assets by name.
+- Publish each version once. Never move a release tag or replace an
+  uploaded package. Retry a failed publish job with its original artifacts.
+- Maintain one current storage layout and one wire protocol. Initialize
+  new stores directly. Reject unrecognized data without rewriting it.

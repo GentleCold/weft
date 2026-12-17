@@ -4,42 +4,15 @@ use super::{Connection, Meta, Transaction};
 use rusqlite::params;
 
 pub(super) fn schema(db: &Connection) -> anyhow::Result<()> {
-    if db.table_exists(None, "drafts")? {
-        return Ok(());
-    }
-    let tx = db.unchecked_transaction()?;
-    tx.execute_batch(
-        "CREATE TABLE drafts (
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS drafts (
             id TEXT PRIMARY KEY, draft TEXT NOT NULL, draft_files TEXT NOT NULL, draft_origin TEXT NOT NULL
          ) WITHOUT ROWID;
-         CREATE TRIGGER delete_draft AFTER DELETE ON sessions BEGIN
+         CREATE TRIGGER IF NOT EXISTS delete_draft AFTER DELETE ON sessions BEGIN
              DELETE FROM drafts WHERE id=old.id;
          END;",
     )?;
 
-    if tx
-        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='draft'")?
-        .exists([])?
-    {
-        // Give each queued payload a stable revision once. Preserve its
-        // fields and order when withdrawing a neighbour on another device.
-        tx.execute_batch(
-            "INSERT INTO drafts(id,draft,draft_files,draft_origin)
-             SELECT id,draft,draft_files,draft_origin FROM sessions
-             WHERE draft!='' OR draft_files!='[]' OR draft_origin!='';
-             ALTER TABLE sessions DROP COLUMN draft;
-             ALTER TABLE sessions DROP COLUMN draft_files;
-             ALTER TABLE sessions DROP COLUMN draft_origin;
-             UPDATE sessions SET queue=(
-                 SELECT json_group_array(json_set(value,'$.revision',
-                     coalesce(nullif(value->>'$.revision',''),lower(hex(randomblob(16))))) ORDER BY key)
-                 FROM json_each(sessions.queue)
-             ) WHERE queue!='[]' AND CASE WHEN json_valid(queue)
-                 THEN json_type(queue)='array'
-                 AND NOT EXISTS (SELECT 1 FROM json_each(sessions.queue) WHERE type!='object') END;",
-        )?;
-    }
-    tx.commit()?;
     Ok(())
 }
 

@@ -3,13 +3,13 @@ use crate::store::outline::CATEGORY;
 use serde_json::{json, Value};
 use HistorySection::*;
 
-// Exercise the real mask and indexed seeks without starting a Store or a migration.
+// Exercise the real mask and indexed seeks without starting a Store.
 fn fixture() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE pending_history(target TEXT PRIMARY KEY, token TEXT NOT NULL);
          CREATE TABLE items(session, ord, id, seq, at, parent, body TEXT, PRIMARY KEY(session,ord));
-         CREATE TABLE item_outline(session, ord, id, seq, at, parent, parts, octets, PRIMARY KEY(session,ord));
+         CREATE TABLE item_outline(session, ord, id, seq, at, parent, parts, octets, preview TEXT, PRIMARY KEY(session,ord));
          CREATE INDEX prompt_items ON item_outline(session,ord) WHERE parts & 8 != 0;
          CREATE INDEX related_items ON item_outline(session,ord,parts) WHERE parts & 7 != 0;",
     ).unwrap();
@@ -24,7 +24,7 @@ fn insert(db: &Connection, ord: i64, parent: Option<&str>, body: Value) {
     .unwrap();
     db.execute(
         &format!(
-            "INSERT INTO item_outline SELECT session,ord,id,seq,at,parent,{PARTS},octet_length(body)
+            "INSERT INTO item_outline(session,ord,id,seq,at,parent,parts,octets) SELECT session,ord,id,seq,at,parent,{PARTS},octet_length(body)
                   FROM (SELECT *,{CATEGORY} AS category FROM items WHERE ord=?1)"
         ),
         [ord],
@@ -53,43 +53,6 @@ fn text(item: &Item) -> &str {
 }
 
 #[test]
-fn a_partial_index_returns_only_contiguous_history_and_never_skips_a_match() {
-    let db = fixture();
-    let link = json!({"kind":"agent","done":true,"text":"[file](/file)"});
-    for ord in [2, 5, 9] {
-        insert(&db, ord, None, link.clone());
-    }
-    // A concurrent edit has already indexed 2, with a hole at 5.
-    db.execute_batch(
-        "CREATE TABLE pending_panels(session PRIMARY KEY, last);
-        INSERT INTO pending_panels VALUES('s',7);
-        UPDATE item_outline SET parts=0 WHERE ord=5;",
-    )
-    .unwrap();
-    let partial = |before| {
-        let Reply::Related {
-            items,
-            more: false,
-            indexing: true,
-        } = read(&db, "s", Files, before).unwrap()
-        else {
-            panic!("expected an index in progress")
-        };
-        items.into_iter().map(|i| i.ord).collect::<Vec<_>>()
-    };
-    assert_eq!(partial(10), [9]);
-    assert!(partial(9).is_empty());
-    db.execute_batch(
-        "UPDATE item_outline SET parts=1 WHERE ord=5;
-        UPDATE pending_panels SET last=3",
-    )
-    .unwrap();
-    assert_eq!(partial(9), [5]);
-    db.execute("DELETE FROM pending_panels", []).unwrap();
-    assert_eq!(page(&db, Files, 5, false)[0].ord, 2);
-}
-
-#[test]
 fn a_giant_math_reply_cannot_block_earlier_files() {
     let db = fixture();
     insert(
@@ -105,8 +68,7 @@ fn a_giant_math_reply_cannot_block_earlier_files() {
         json!({"kind":"agent","done":true,"text":"$$\n[x](math)\n$$\n[real](real.pdf)"}),
     );
     // An indexed excerpt must avoid reading the body, even above the wire limit.
-    db.execute_batch("ALTER TABLE item_outline ADD COLUMN preview TEXT;
-        UPDATE item_outline SET octets=65<<20, preview='{\"kind\":\"agent\",\"done\":true,\"text\":\"$$…\"}' WHERE ord=7;
+    db.execute_batch("UPDATE item_outline SET octets=65<<20, preview='{\"kind\":\"agent\",\"done\":true,\"text\":\"$$…\"}' WHERE ord=7;
         UPDATE items SET body='do not read' WHERE ord=7;").unwrap();
     let recent = page(&db, Files, 8, true);
     assert_eq!(recent.len(), 1);
@@ -307,24 +269,18 @@ fn false_positives_do_not_copy_long_bodies_or_turn_math_into_links() {
 }
 
 #[test]
-fn existing_panel_flags_gain_a_sparse_prompt_seek_on_reopen() {
-    use crate::store::outline;
-    use std::path::Path;
-
+fn sparse_prompt_seek_survives_reopen() {
     let mut db = Connection::open_in_memory().unwrap();
-    crate::store::schema(&db).unwrap();
-    let path = Path::new(":memory:");
-    outline::start(&mut db, path).unwrap();
+    crate::store::initialize(&mut db).unwrap();
     db.execute_batch(
-        r#"DROP INDEX prompt_items;
-           INSERT INTO items(session,ord,id,seq,body)
+        r#"INSERT INTO items(session,ord,id,seq,body)
                VALUES('s',0,'u',1,'{"kind":"user","text":"old prompt"}');
            WITH RECURSIVE slots(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM slots WHERE n<1000)
            INSERT INTO items(session,ord,id,seq,body)
                SELECT 's',n,'m'||n,n+1,'{"kind":"agent","text":"reply","done":true}' FROM slots;"#,
     )
     .unwrap();
-    outline::start(&mut db, path).unwrap();
+    crate::store::initialize(&mut db).unwrap();
     // Walking the intervening replies would trip the progress handler.
     db.progress_handler(1000, Some(|| true)).unwrap();
     let prompts = page(&db, Prompts, 1001, false);

@@ -56,43 +56,8 @@ export const [outbox, setOutbox] = createStore<{ list: Outgoing[] }>({ list: [] 
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(profileKey("weft.receipts")) : undefined;
 if (channel) channel.onmessage = ({ data }) => remove(data);
 
-// One-time storage upgrade. A pending message may have reached its
-// destination already. Preserve its id but never resume an interrupt or
-// assume that an old draft authorizes a send.
-async function protectQueue() {
-  const name = profileKey("weft.outbox");
-  if (!localStorage.getItem(name)) return;
-  const move = async () => {
-    const source = localStorage.getItem(name);
-    if (!source) return;
-    const entries: Outgoing[] = JSON.parse(source);
-    if (!Array.isArray(entries)) throw new Error("invalid queue");
-    const start = Date.now() * 1000 - entries.length;
-    for (const [index, entry] of entries.entries()) {
-      const { key, sessionId, machineId, text, attachments, missingUpload } = entry;
-      if (typeof key !== "string" || !key.startsWith("p-") || typeof sessionId !== "string" ||
-          typeof text !== "string" || !Array.isArray(attachments)) throw new Error("invalid message");
-      const saved = await save({ key, sessionId, machineId, text, attachments, missingUpload,
-        revision: 1, runId: sessionId, created: start + index, posted: true, shown: true });
-      if (!saved) {
-        // A restart can fall between committing the ciphertext and
-        // removing the original. Verify the existing record before cleanup.
-        const existing = (await savedMessages()).find((item) => item.key === key);
-        const copy = existing && JSON.parse(await open(context(key), existing.sealed));
-        if (!copy || copy.sessionId !== sessionId || copy.text !== text ||
-            JSON.stringify(copy.attachments) !== JSON.stringify(attachments)) throw new Error("message changed");
-      }
-    }
-    if (localStorage.getItem(name) !== source) throw new Error("queue changed");
-    localStorage.removeItem(name);
-  };
-  if (navigator.locks) await navigator.locks.request(name, move);
-  else await move();
-}
-
 export async function restoreOutbox() {
   let failed = false;
-  await protectQueue().catch(() => { failed = true; });
   const records = await savedMessages();
   const stored: Outgoing[] = [];
   for (const { key, revision, sealed } of records) {
