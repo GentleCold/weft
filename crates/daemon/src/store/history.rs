@@ -10,8 +10,8 @@ use weft_proto::{HistoryCursor, HistoryWindow, Item, ItemBody, Reply};
 
 use super::{blocking_read, json_field, text, Read, Store};
 
-// Keep the first response small even when an old database contains large
-// unprojected tool bodies. Always make progress by one complete message.
+// Bound the first response even for large tool bodies. Always make
+// progress by one complete message.
 const RECENT: usize = 96 << 10;
 const SEEK: usize = 48 << 10;
 const SCROLLBACK: usize = 256 << 10;

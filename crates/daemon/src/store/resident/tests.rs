@@ -2,8 +2,7 @@ use super::*;
 
 fn history() -> Result<Connection> {
     let mut db = Connection::open_in_memory()?;
-    schema(&db)?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     seed_history(&db)?;
     Ok(db)
 }
@@ -197,7 +196,7 @@ async fn rewind_reads_only_the_local_history() -> Result<()> {
 }
 
 #[test]
-fn restart_recovers_outstanding_work_with_and_without_the_new_indexes() -> Result<()> {
+fn restart_recovers_outstanding_work_and_the_last_prompt() -> Result<()> {
     let db = history()?;
     db.execute_batch(r#"
         UPDATE items SET body='{"kind":"user","text":"Earlier","active":true}' WHERE ord=4;
@@ -210,18 +209,15 @@ fn restart_recovers_outstanding_work_with_and_without_the_new_indexes() -> Resul
         UPDATE items SET body='{"kind":"user","text":"Guide","route":{"source":"a","mode":"steer"}}' WHERE ord=312;
         UPDATE items SET body='{"kind":"notice","text":"Failed","level":"error"}' WHERE ord=999;
     "#)?;
-    for _ in 0..2 {
-        let (items, _) = load(&db, "s", &Meta::default())?;
-        for at in [4, 5, 6, 7, 9, 311] {
-            assert_eq!(items[at].ord, at as u64);
-        }
-        assert!(items.get(8).is_none());
-        assert!(items.get(312).is_none());
-        assert!(matches!(items[999].body, ItemBody::Notice { .. }));
-        let changes = receipts::reconcile(&db, "s", &items)?;
-        assert!(changes.iter().all(|&(at, _)| at == 7));
-        db.execute("UPDATE item_outline SET activity=NULL", [])?;
+    let (items, _) = load(&db, "s", &Meta::default())?;
+    for at in [4, 5, 6, 7, 9, 311] {
+        assert_eq!(items[at].ord, at as u64);
     }
+    assert!(items.get(8).is_none());
+    assert!(items.get(312).is_none());
+    assert!(matches!(items[999].body, ItemBody::Notice { .. }));
+    let changes = receipts::reconcile(&db, "s", &items)?;
+    assert!(changes.iter().all(|&(at, _)| at == 7));
     Ok(())
 }
 

@@ -72,13 +72,12 @@ fn lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{outline, schema, upload_refs};
+    use crate::store::upload_refs;
 
     #[test]
     fn rewinding_hides_uploads_from_readers_but_keeps_them_for_cleanup() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
-        schema(&db)?;
-        outline::install(&mut db)?;
+        crate::store::initialize(&mut db)?;
         let id = "a".repeat(32);
         let path = format!("/data/{id}.txt");
         let body = serde_json::json!({
@@ -106,8 +105,7 @@ mod tests {
     #[test]
     fn find_only_requested_uploads_on_the_correct_thread() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
-        schema(&db)?;
-        outline::install(&mut db)?;
+        crate::store::initialize(&mut db)?;
         let first = "a".repeat(32);
         let other = "b".repeat(32);
         for (thread, id) in [("s", &first), ("other", &other)] {

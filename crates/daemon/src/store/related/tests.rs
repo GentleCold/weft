@@ -270,11 +270,8 @@ fn false_positives_do_not_copy_long_bodies_or_turn_math_into_links() {
 
 #[test]
 fn sparse_prompt_seek_survives_reopen() {
-    use crate::store::outline;
-
     let mut db = Connection::open_in_memory().unwrap();
-    crate::store::schema(&db).unwrap();
-    outline::install(&mut db).unwrap();
+    crate::store::initialize(&mut db).unwrap();
     db.execute_batch(
         r#"INSERT INTO items(session,ord,id,seq,body)
                VALUES('s',0,'u',1,'{"kind":"user","text":"old prompt"}');
@@ -283,7 +280,7 @@ fn sparse_prompt_seek_survives_reopen() {
                SELECT 's',n,'m'||n,n+1,'{"kind":"agent","text":"reply","done":true}' FROM slots;"#,
     )
     .unwrap();
-    outline::install(&mut db).unwrap();
+    crate::store::initialize(&mut db).unwrap();
     // Walking the intervening replies would trip the progress handler.
     db.progress_handler(1000, Some(|| true)).unwrap();
     let prompts = page(&db, Prompts, 1001, false);

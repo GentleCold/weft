@@ -170,8 +170,7 @@ mod tests {
     #[test]
     fn restores_only_crossing_answers_and_references() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
-        schema(&db)?;
-        outline::install(&mut db)?;
+        crate::store::initialize(&mut db)?;
         db.execute_batch(r#"
            INSERT INTO items(session,ord,id,seq,body) VALUES
             ('s',0,'q',8,'{"kind":"question","delivery":"follow_up","questions":[],"answers":["yes"]}'),

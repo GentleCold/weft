@@ -8,7 +8,7 @@ fn missing_index_does_not_trigger_a_history_rewrite() -> Result<()> {
         "INSERT INTO items(session,ord,id,seq,body) VALUES('s',0,'i',1,'{}')",
         [],
     )?;
-    assert!(install(&mut db).is_err());
+    assert!(crate::store::initialize(&mut db).is_err());
     assert!(!db.table_exists(None, "item_outline")?);
     assert!(db.prepare("SELECT 1 FROM items WHERE id='i'")?.exists([])?);
     Ok(())
@@ -17,8 +17,7 @@ fn missing_index_does_not_trigger_a_history_rewrite() -> Result<()> {
 #[test]
 fn inserts_and_updates_produce_the_same_projection() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
-    crate::store::schema(&db)?;
-    install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     db.execute_batch(
         r#"INSERT INTO items(session,ord,id,seq,body)
            VALUES('t',0,'u',1,'{"kind":"user","text":"hello"}'),
@@ -41,8 +40,7 @@ fn inserts_and_updates_produce_the_same_projection() -> Result<()> {
 #[test]
 fn long_prose_matches_the_sql_projection_and_preserves_checkpoints() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
-    crate::store::schema(&db)?;
-    install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     let text = format!("{} MeRmaid", "🧵\n\"".repeat(32_000));
     let mut item = Item {
         source_bytes: None,

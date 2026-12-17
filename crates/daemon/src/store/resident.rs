@@ -185,25 +185,15 @@ fn load_rows(db: &Connection, id: &str, queue: &[Queued]) -> Result<(Resident, u
         if let Some(r) = query.query((id, first as i64))?.next()? {
             items.insert(row(db, id, r)?);
         }
-        // An old outline without the activity flags still has a complete
-        // conservative index. Keep just the newest exceptional prompt.
         let mut query = db.prepare(&format!(
             "SELECT {COLUMNS} FROM item_outline INDEXED BY recovery_items
              WHERE session=?1 AND ord<?2 AND {} ORDER BY ord DESC",
             outline::RECOVER
         ))?;
         let mut rows = query.query((id, first as i64))?;
-        let mut latest = items.last().map(|i| i.ord);
         while let Some(r) = rows.next()? {
             let value = row(db, id, r)?;
-            let item = &value.item;
-            let start = item.parent.is_none()
-                && item.body.starts_turn()
-                && latest.is_none_or(|v| item.ord > v);
-            if start {
-                latest = Some(item.ord);
-            }
-            if start || session::pending(item, id) {
+            if session::pending(&value.item, id) {
                 items.insert(value);
             }
         }

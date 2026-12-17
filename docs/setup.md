@@ -188,7 +188,10 @@ Update the Worker, daemons and clients together. All peers must use the
 same protocol. Finish active turns, terminal jobs and pending transfers.
 Keep independent access to each machine. Verify downloads and back up
 the data directories, keys, project files and CLI homes. Stop the daemon
-before copying its database.
+before copying its database. Keep the original installation and a verified
+v3 backup until you have checked the update. If Weft rejects a storage
+layout, preserve the original files and recover into a fresh profile.
+It does not import plaintext messages from client storage.
 
 - In the matching source under `relay/`, run `npm ci`, sign in as above,
   run `npm run hub -- update my-weft` and remove the temporary OAuth profile.

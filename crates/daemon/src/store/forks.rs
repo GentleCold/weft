@@ -88,8 +88,7 @@ pub(super) struct Job {
 
 // The fork notice normally excludes inherited turns, but it can arrive
 // many transactions after the first prompt. Skip those prompts on insert.
-// Keep notices (at = -1) so
-// later edits to the inherited prefix still fall behind the boundary.
+// Keep notices (at = -1) so later edits stay behind the boundary.
 pub(super) fn exclude_inherited_usage(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS skip_inherited_usage BEFORE INSERT ON usage_turns

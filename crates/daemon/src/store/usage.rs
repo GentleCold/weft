@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection};
 use serde::Deserialize;
 use weft_proto::{Cli, Reply, UsageDay};
 
@@ -45,15 +45,13 @@ const SCHEMA: &str = r#"
     END;
 "#;
 
-pub(super) fn install(db: &mut Connection) -> Result<()> {
-    if !db.table_exists(None, "usage_turns")? {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(SCHEMA)?;
-        // All live bodies are serialized with the kind first. Avoid another
-        // JSON parse on the hot path for streaming text and file patches.
-        for (name, event) in [("insert", "INSERT"), ("update", "UPDATE OF body")] {
-            tx.execute_batch(&format!(
-                r#"CREATE TRIGGER usage_{name} AFTER {event} ON items
+pub(super) fn schema(db: &Connection) -> Result<()> {
+    db.execute_batch(SCHEMA)?;
+    // All live bodies are serialized with the kind first. Avoid another
+    // JSON parse on the hot path for streaming text and file patches.
+    for (name, event) in [("insert", "INSERT"), ("update", "UPDATE OF body")] {
+        db.execute_batch(&format!(
+            r#"CREATE TRIGGER usage_{name} AFTER {event} ON items
                    WHEN new.parent IS NULL AND
                         (new.body GLOB '{{"kind":"user",*' OR new.body GLOB '{{"kind":"notice",*')
                    BEGIN
@@ -61,9 +59,7 @@ pub(super) fn install(db: &mut Connection) -> Result<()> {
                        INSERT INTO usage_turns SELECT * FROM usage_source
                            WHERE session=new.session AND ord=new.ord;
                    END;"#
-            ))?;
-        }
-        tx.commit()?;
+        ))?;
     }
     Ok(())
 }
@@ -236,18 +232,16 @@ fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Rep
 fn usage_tracks_completions_and_cuts_across_restarts() -> Result<()> {
     let dir = tempfile::tempdir_in(".")?;
     let path = dir.path().join("usage.db");
-    let mut db = weft_common::open_database(&path)?;
-    super::schema(&db)?;
-    super::outline::install(&mut db)?;
-    install(&mut db)?;
+    let mut db = Connection::open(&path)?;
+    super::initialize(&mut db)?;
     db.execute_batch(
         r#"WITH RECURSIVE slots(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM slots WHERE n<256)
            INSERT INTO items(session,ord,id,seq,at,body)
                SELECT 't',n,'m'||n,n+1,n+1,'{"kind":"user","text":"test"}' FROM slots;"#,
     )?;
     drop(db);
-    let mut db = weft_common::open_database(&path)?;
-    install(&mut db)?;
+    let mut db = Connection::open(&path)?;
+    super::initialize(&mut db)?;
     let turns = || {
         db.query_row("SELECT count(*) FROM usage_turns", [], |row| {
             row.get::<_, i32>(0)

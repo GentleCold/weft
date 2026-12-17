@@ -28,7 +28,7 @@ fn attachments(object: &str) -> String {
     )
 }
 
-// Unknown rows from a previous outline still need a check. Known prose,
+// Rows with unknown ownership still need a check. Known prose,
 // including unfinished answers with Markdown links, never owns uploads.
 fn candidate(row: &str) -> String {
     format!("(({row}kind IS NULL AND {row}activity IS NULL) OR {row}activity & 16 != 0)")
@@ -125,7 +125,7 @@ pub(crate) fn install(db: &mut Connection) -> Result<()> {
         )
     };
     // The existing sparse indexes cover all messages with attachments
-    // (including malformed arrays) and every unknown or unindexed row.
+    // (including malformed arrays) and every row with unknown ownership.
     // Avoid scanning the much larger outline to build another index.
     for (name, predicate) in [
         ("related_items", "h.parts & 1 != 0 AND h.parts & 7 != 0"),

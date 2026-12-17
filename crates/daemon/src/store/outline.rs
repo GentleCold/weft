@@ -1,7 +1,7 @@
 //! Keep conversation metadata and panel indexes separate from large payloads.
 
 use anyhow::Result;
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection};
 use weft_proto::{Item, ItemBody};
 
 use super::related;
@@ -53,18 +53,9 @@ const PREVIEW: &str = "CASE WHEN parent IS NULL THEN CASE
     WHEN octet_length(body) <= 7168 AND category IN ('user','dispatch') THEN ''
     END END";
 
-fn schema(conn: &mut Connection) -> Result<()> {
-    if conn.table_exists(None, "item_outline")? {
-        conn.prepare("SELECT parts,octets,activity FROM item_outline LIMIT 0")?;
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    anyhow::ensure!(
-        !tx.prepare("SELECT 1 FROM items")?.exists([])?,
-        "missing message index"
-    );
+pub(super) fn schema(db: &Connection) -> Result<()> {
     let parts = related::PARTS;
-    tx.execute_batch(&format!(
+    db.execute_batch(&format!(
         "CREATE TABLE item_outline (
             session TEXT NOT NULL, ord INTEGER NOT NULL, id TEXT NOT NULL,
             seq INTEGER NOT NULL, at INTEGER NOT NULL, parent TEXT, point TEXT,
@@ -95,7 +86,7 @@ fn schema(conn: &mut Connection) -> Result<()> {
         } else {
             ""
         };
-        tx.execute_batch(&format!(
+        db.execute_batch(&format!(
             "CREATE TRIGGER outline_{op} AFTER {event} ON items
              WHEN octet_length(new.body)<=65536 OR {rewrite} NOT EXISTS (
                 SELECT 1 FROM item_outline WHERE session=new.session AND ord=new.ord
@@ -110,7 +101,24 @@ fn schema(conn: &mut Connection) -> Result<()> {
              END;"
         ))?;
     }
-    tx.commit()?;
+    super::text::revisions(db)?;
+    // A maximum ordinal alone cannot expose an interior gap.
+    db.execute_batch(
+        "CREATE TABLE thread_counts (
+            session TEXT PRIMARY KEY, rows INTEGER NOT NULL CHECK(rows>0)
+         ) WITHOUT ROWID;
+         CREATE TRIGGER count_insert AFTER INSERT ON item_outline BEGIN
+            INSERT INTO thread_counts VALUES (new.session,1)
+            ON CONFLICT(session) DO UPDATE SET rows=rows+1;
+         END;
+         CREATE TRIGGER count_delete AFTER DELETE ON item_outline BEGIN
+            DELETE FROM thread_counts WHERE session=old.session AND rows=1;
+            UPDATE thread_counts SET rows=rows-1 WHERE session=old.session;
+         END;
+         CREATE INDEX prompt_items ON item_outline(session,ord) WHERE parts & 8 != 0;
+         CREATE INDEX search_messages ON item_outline(at DESC,session,ord,id)
+         WHERE parent IS NULL AND (kind IS NULL OR kind IN ('user','agent'));",
+    )?;
     Ok(())
 }
 
@@ -169,45 +177,6 @@ pub(super) fn prepare_prose(db: &Connection, id: &str, item: &Item, bytes: usize
         bytes as i64,
         rusqlite::types::Null
     ])?;
-    Ok(())
-}
-
-// A maximum ordinal alone cannot expose an interior gap. Maintain one
-// counter per non-empty history. Updating a row changes neither trigger.
-fn counts(db: &mut Connection) -> Result<()> {
-    if db.table_exists(None, "thread_counts")? {
-        return Ok(());
-    }
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(
-        "CREATE TABLE thread_counts (
-            session TEXT PRIMARY KEY, rows INTEGER NOT NULL CHECK(rows>0)
-         ) WITHOUT ROWID;
-         INSERT INTO thread_counts
-            SELECT session,count(ord) FROM item_outline INDEXED BY message_position GROUP BY session;
-         CREATE TRIGGER count_insert AFTER INSERT ON item_outline BEGIN
-            INSERT INTO thread_counts VALUES (new.session,1)
-            ON CONFLICT(session) DO UPDATE SET rows=rows+1;
-         END;
-         CREATE TRIGGER count_delete AFTER DELETE ON item_outline BEGIN
-            DELETE FROM thread_counts WHERE session=old.session AND rows=1;
-            UPDATE thread_counts SET rows=rows-1 WHERE session=old.session;
-         END;"
-    )?;
-    tx.commit()?;
-    Ok(())
-}
-
-pub(super) fn install(db: &mut Connection) -> Result<()> {
-    schema(db)?;
-    super::text::revisions(db)?;
-    counts(db)?;
-    super::upload_refs::install(db)?;
-    db.execute_batch(
-        "CREATE INDEX IF NOT EXISTS prompt_items ON item_outline(session,ord) WHERE parts & 8 != 0;
-         CREATE INDEX IF NOT EXISTS search_messages ON item_outline(at DESC,session,ord,id)
-         WHERE parent IS NULL AND (kind IS NULL OR kind IN ('user','agent'));",
-    )?;
     Ok(())
 }
 

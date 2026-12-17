@@ -1,13 +1,11 @@
 use super::*;
-use crate::store::{outline, schema};
 use rusqlite::StatementStatus;
 use serde_json::json;
 use std::path::Path;
 
 fn database() -> anyhow::Result<Connection> {
     let mut db = Connection::open_in_memory()?;
-    schema(&db)?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     Ok(db)
 }
 
@@ -24,7 +22,7 @@ fn projects_arrays_from_messages_drafts_and_queued_prompts() -> anyhow::Result<(
         "INSERT INTO items(session,ord,seq,id,body) VALUES('a',0,1,'m',?1)",
         [serde_json::to_string_pretty(&body)?],
     )?;
-    // The upload must survive cleanup while the panel worker catches up.
+    // Unknown ownership must never allow a live upload to be swept.
     db.execute("UPDATE item_outline SET parts=0,activity=NULL", [])?;
     let queue = json!([{"text":text,"id":"q1","attachments":files("/queued")},
         {"text":"plain","id":"q2"},{"text":"again","id":"q3","attachments":files("/sent")}]);
@@ -76,7 +74,7 @@ fn rebuilding_finds_indexed_unknown_and_invalid_upload_lists() -> Result<()> {
         [],
     )?;
     db.execute("DELETE FROM upload_owners", [])?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     assert!(attachments(&db, Some("indexed"))?.contains("/sent"));
     assert!(attachments(&db, Some("pending"))?.contains("/waiting"));
     for id in ["invalid", "broken"] {
@@ -129,8 +127,7 @@ fn purge_visits_only_the_current_page_and_keeps_new_holders() -> Result<()> {
     let dir = tempfile::tempdir_in(".")?;
     let path = dir.path().join("db");
     let mut db = weft_common::open_database(&path)?;
-    schema(&db)?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     let root = dir.path().canonicalize()?.join("uploads");
     std::fs::create_dir(&root)?;
     let real = |n: usize| root.join(format!("{n:032x}.jpg"));
@@ -288,8 +285,7 @@ fn rebuild_before_resuming_an_interrupted_purge_and_sweeping_old_files() -> Resu
         File::create(file)?.set_modified(stale)?;
     }
     let mut db = weft_common::open_database(&path)?;
-    schema(&db)?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     db.execute_batch(
         "INSERT INTO sessions(id) VALUES('gone'),('alive');
         INSERT INTO drafts VALUES('alive','','[]','r');",
@@ -317,13 +313,13 @@ fn rebuild_before_resuming_an_interrupted_purge_and_sweeping_old_files() -> Resu
     drop(db);
 
     let mut db = weft_common::open_database(&path)?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     assert!(db.prepare("SELECT 1 FROM released_uploads")?.exists([])?);
     trimming::recover(&mut db)?;
     let version =
         |db: &Connection| db.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0));
     let before = version(&db)?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     assert_eq!(version(&db)?, before, "warm startup must reuse the index");
     drain(&path, &uploads)?;
     sweep(&db, &uploads)?;
@@ -339,12 +335,12 @@ fn rebuild_before_resuming_an_interrupted_purge_and_sweeping_old_files() -> Resu
 #[test]
 fn malformed_arrays_allow_startup_but_never_unlink_files() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
-    schema(&db)?;
+    crate::store::initialize(&mut db)?;
     db.execute_batch(
         "INSERT INTO sessions(id,queue) VALUES('bad','broken');
         INSERT INTO drafts VALUES('draft','','[','r');",
     )?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     assert!(owners(&db).is_err());
     for value in [
         "null",

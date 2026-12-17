@@ -30,14 +30,18 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
   let bytes = 0;
   const rows = (next?: number) => ({ items: batches.slice().reverse().flat(), next });
   while (current()) {
-    const key = JSON.stringify([runId, earlier, section, start, before]);
+    const key = JSON.stringify([runId, earlier, start, section, before]);
     const cache = asset<Related>(id, owner, "related", key);
     const saved = await cache.read();
     if (!current()) return empty;
     const seq = index.seq;
-    const page = saved?.meta ?? await query(id, { kind: "related", section, before }, "related", signal);
+    // Protocol 9 can report an incomplete page. Never treat it as the end of history.
+    const cached = saved?.meta.indexing ? undefined : saved?.meta;
+    const page = cached ?? await query(id, { kind: "related", section, before }, "related", signal);
     if (!current()) return empty;
-    const { items, more } = page;
+    const { items } = page;
+    if (page.indexing && !items.length) continue;
+    const more = page.more || page.indexing;
     if (more && !items.length) throw Error("empty page");
     let last = -1;
     for (const item of items) {
@@ -45,7 +49,7 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
       last = item.ord;
       bytes += itemSize(item);
     }
-    if (!saved && index.seq === seq) void cache.write(page);
+    if (!cached && !page.indexing && index.seq === seq) void cache.write(page);
     batches.push(items);
     total += items.length;
     if (!more || section === "prompts" && total >= 10) return rows();

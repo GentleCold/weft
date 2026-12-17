@@ -289,8 +289,10 @@ absolute positions and stable IDs from the same SQLite snapshot. Check
 receipts on disk before accepting retries. Forks and rewinds restore
 the checkpoint and any questions whose answers cross the cut.
 The daemon reads a small outline before fetching large payloads.
-The store creates its current tables and indexes directly. A write updates
-the outline and usage measurements together with the message.
+A new store creates its tables and indexes in one transaction. On reopen,
+check the schema and reject unfinished indexes before recovery or upload
+cleanup. A write updates the outline and usage measurements together
+with the message.
 The same transaction marks rows that can contribute a handover, an edit,
 a review comment or a recalled prompt. A panel asks for just its own
 older entries by ordinal. It never needs a complete transcript or sends

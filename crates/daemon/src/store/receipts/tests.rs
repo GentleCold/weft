@@ -5,8 +5,7 @@ use SendStatus::*;
 
 fn fixture() -> Result<Connection> {
     let mut db = Connection::open_in_memory()?;
-    schema(&db)?;
-    outline::install(&mut db)?;
+    crate::store::initialize(&mut db)?;
     db.execute_batch(
         r#"INSERT INTO items(session,ord,id,seq,body) VALUES
            ('t',0,'a',1,'{"kind":"user","text":"a","route":{"source":"s","mode":"queue"}}'),

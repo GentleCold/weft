@@ -89,6 +89,12 @@ function database(): Promise<IDBDatabase> {
     request.onsuccess = () => {
       setCacheBlocked(false);
       const db = request.result;
+      const stores = [OUTGOING, EDITS, REVIEWS, LIFETIMES, ...DISPOSABLE];
+      if (!stores.every((name) => db.objectStoreNames.contains(name))) {
+        db.close();
+        reject(new Error("incomplete cache"));
+        return;
+      }
       const forget = () => { if (opening === pending) opening = undefined; };
       db.onversionchange = () => { forget(); db.close(); };
       db.onclose = forget;

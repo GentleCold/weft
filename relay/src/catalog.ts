@@ -87,10 +87,20 @@ export class Catalog {
         this.references.load(row);
         continue;
       }
-      check("preset_id" in row ? !!row.run_id :
-        "cli" in row ? typeof row.automatic === "boolean" :
-        "machine_id" in row ? typeof row.general === "boolean" :
-        typeof row.online === "boolean", "invalid catalog record");
+      key(row.id);
+      if ("preset_id" in row) {
+        key(row.preset_id);
+        key(row.project_id);
+        key(row.run_id);
+        if (row.archived !== null) key(row.archived);
+        check(typeof row.needs_access === "boolean");
+      } else if ("machine_id" in row) {
+        key(row.machine_id);
+        check("cli" in row ? typeof row.automatic === "boolean" : typeof row.general === "boolean");
+      } else {
+        check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
+        if (row.endpoint) check(typeof row.endpoint.isolated === "boolean");
+      }
       this.add(row, false);
     }
     const order = await this.vault.read<string[]>("machine_order");

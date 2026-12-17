@@ -39,6 +39,8 @@ async function openCache(version, stores) {
   };
   const indexes = [];
   const result = {
+    objectStoreNames: { contains: (name) => Object.hasOwn(stores, name) },
+    close() {},
     createObjectStore(name, options) {
       assert.ok(!Object.hasOwn(stores, name));
       assert.equal(options?.keyPath, ({ sessions: "id", outgoing: "key", lifetimes: "id" })[name]);
@@ -73,6 +75,7 @@ test("a fresh profile creates all stores and the download index", async () => {
 test("an unknown schema is never rewritten", async () => {
   const stores = { other: [1] };
   await assert.rejects(openCache(2, stores), /aborted/);
+  await assert.rejects(openCache(9, stores), /incomplete cache/);
   assert.deepEqual(stores, { other: [1] });
 });
 
