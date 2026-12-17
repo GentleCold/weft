@@ -65,6 +65,11 @@ export class Uplink {
       this.size = MIN;
     }
     if (background) this.size = Math.max(this.size, SHORT_PART);
+    // One file read per slab, independent of the negotiated packet size.
+    // Reads stay behind backpressure and subarrays keep the slab alive
+    // only until their writes have drained.
+    let slab: Uint8Array | undefined;
+    let base = 0;
     let offset = 0;
     let pending = 0;
     let failure: { error: unknown } | undefined;
@@ -142,12 +147,20 @@ export class Uplink {
           break;
         }
         if (failure) break;
-        const bytes = source instanceof Blob ? new Uint8Array(await source.slice(offset, end).arrayBuffer())
-          : source.subarray(offset, end);
+        let bytes: Uint8Array;
+        if (source instanceof Blob) {
+          if (!slab || offset >= base + slab.length) {
+            base = offset;
+            const until = Math.min(length, base + (512 << 10));
+            slab = new Uint8Array(await source.slice(base, until).arrayBuffer());
+            if (slab.length !== until - base) throw new Error("incomplete file");
+          }
+          end = Math.min(end, base + slab.length);
+          bytes = slab.subarray(offset - base, end - base);
+        } else bytes = source.subarray(offset, end);
         if (failure) break;
         signal?.throwIfAborted();
         const size = end - offset;
-        if (bytes.length !== size) throw new Error("incomplete file");
         const started = performance.now();
         pending += size;
         const task = write(offset, bytes, end).then(() => credit(started, size))

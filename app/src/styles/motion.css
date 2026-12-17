@@ -6,7 +6,7 @@
   .icon-btn:active > .icon, .send:active > .icon { transform: scale(.88); }
   .icon-btn[aria-pressed="true"] > .icon { animation: thread-in 160ms ease-out; }
   .first-turn .weave, .chat-empty .weave { animation: thread-in 320ms ease-out; }
-  .workspace-bar button, .space-tools button, .project-grip { transition: background-color 120ms, border-color 120ms; }
+  .workspace-bar button, .project-grip { transition: background-color 120ms, border-color 120ms; }
   .code-hits, .draft-entry, .context-group[open] > ul { animation: arrive 140ms ease-out; }
   @keyframes thread-in {
     from { clip-path: inset(0 100% 0 0); transform: translateX(-4px); }
@@ -41,40 +41,30 @@
   }
   .turn-thread { transition: top 175ms cubic-bezier(.2,.8,.2,1); }
   .turn-rail { transition: color 110ms; }
-  /* Lay one pick at a time. The shuttle and each row share their clock. */
-  .session-mark[data-state="running"] .weft path { animation: weave-first 2.8s ease-in-out infinite; }
+  /* One continuous pass across the warp and back. Leave a completed
+     swatch when the work stops or when motion is reduced. */
+  .session-mark[data-state="running"] .needle {
+    display: block;
+    animation: shuttle 1.8s ease-in-out infinite;
+  }
+  .session-mark[data-state="running"] .weft path {
+    animation: pick 1.8s ease-in-out infinite;
+    transform-origin: 2px 0;
+  }
   .session-mark[data-state="running"] .weft path:nth-child(2) {
-    transform-origin: right;
-    animation-name: weave-back;
+    animation-delay: -.9s;
+    transform-origin: 18px 0;
   }
-  .session-mark[data-state="running"] .weft path:nth-child(3) { animation-name: weave-last; }
-  .session-mark[data-state="running"] .needle { animation: shuttle 2.8s ease-in-out infinite; }
-  .session-mark svg { transition: width 240ms ease, height 240ms ease; }
-  .session-mark .warp, .session-mark .weft { transition: fill 300ms; }
-  @keyframes weave-first {
-    0%, 4% { transform: scaleX(0); }
-    26%, 88% { transform: scaleX(1); opacity: 1; }
-    100% { opacity: 0; }
-  }
-  @keyframes weave-back {
-    0%, 31% { transform: scaleX(0); }
-    53%, 88% { transform: scaleX(1); opacity: 1; }
-    100% { opacity: 0; }
-  }
-  @keyframes weave-last {
-    0%, 58% { transform: scaleX(0); }
-    80%, 88% { transform: scaleX(1); opacity: 1; }
-    100% { opacity: 0; }
+  .session-mark[data-state="running"] .weft path:nth-child(3) { animation-delay: -.45s; }
+  @keyframes pick {
+    0%, 100% { transform: scaleX(.12); opacity: .36; }
+    38%, 70% { transform: scaleX(1); opacity: 1; }
   }
   @keyframes shuttle {
-    0% { transform: translate(3px, 4px); opacity: 0; }
-    4% { transform: translate(3px, 4px); opacity: 1; }
-    26% { transform: translate(15px, 4px); }
-    31% { transform: translate(15px, 9px); }
-    53% { transform: translate(3px, 9px); }
-    58% { transform: translate(3px, 14px); }
-    80% { transform: translate(15px, 14px); opacity: 1; }
-    86%, 100% { transform: translate(15px, 14px); opacity: 0; }
+    0%, 100% { transform: translate(2px, 5px); }
+    38% { transform: translate(18px, 5px); }
+    50% { transform: translate(18px, 10px); }
+    88% { transform: translate(2px, 10px); }
   }
   .send, .wait-next { transition: background-color 140ms, color 140ms; }
   .row .thread-mark, .workspace-tools .icon, .project-head .icon-btn .icon {
@@ -106,7 +96,6 @@
   }
   .fold-head > .icon:first-child,
   .steps-head > .icon,
-  .row-shelf > .icon,
   .tree-row > .icon {
     transition: transform 0.12s ease;
   }
@@ -157,10 +146,11 @@
 @media (prefers-reduced-motion: no-preference) {
   .disclosure {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 1fr;
     transition: grid-template-rows 145ms ease, opacity 115ms ease;
   }
-  .disclosure > div { min-height: 0; }
+  .disclosure > div { min-width: 0; min-height: 0; }
   .disclosure[inert] { grid-template-rows: 0fr; opacity: 0; overflow: clip; }
   @starting-style {
     .disclosure { grid-template-rows: 0fr; opacity: 0; overflow: clip; }

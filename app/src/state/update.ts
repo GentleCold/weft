@@ -22,5 +22,5 @@ export function appUpdate(): Release | null {
 export function behind() {
   const latest = hub.release?.version ?? "";
   return hub.machines.filter((machine) => machine.endpoint && newer(latest, machine.version))
-    .map(({ name, id, version }) => ({ name, machineId: id, version, command: "weftd update" }));
+    .map(({ name, id, version, online }) => ({ name, machineId: id, version, online }));
 }

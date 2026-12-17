@@ -25,8 +25,9 @@ async function run(name, files, rtt, scenario, warm) {
   const slot = (size) => {
     busy = Math.max(now, busy);
     const drop = scenario === "drop" ? start + 1200 : Infinity;
-    const fast = Math.min(size, Math.max(0, drop - busy) * 2500);
-    busy += fast / 2500 + (size - fast) / 250;
+    const rate = scenario === "nearby" ? 125000 : scenario === "unlimited" ? Infinity : 2500;
+    const fast = Math.min(size, Math.max(0, drop - busy) * rate);
+    busy += fast / rate + (size - fast) / 250;
     return busy + rtt;
   };
   const batch = async () => {
@@ -82,6 +83,9 @@ async function run(name, files, rtt, scenario, warm) {
 }
 console.log("file rtt scenario cache firstAckMs parts peakKiB ms Mbps worstControlRttMs");
 for (const [name, files] of cases) {
+  for (const scenario of ["nearby", "unlimited"]) {
+    for (const warm of [false, true]) await run(name, files, 1, scenario, warm);
+  }
   for (const rtt of [20, 500]) {
     for (const s of ["idle","recent","busy","drop"]) await run(name, files, rtt, s, false);
     await run(name, files, rtt, "idle", true);

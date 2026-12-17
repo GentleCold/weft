@@ -152,12 +152,6 @@
     place-items: center;
     background: var(--scrim);
   }
-  .zoom-head {
-    gap: 1px;
-    padding-inline: max(6px, env(safe-area-inset-left)) max(4px, env(safe-area-inset-right));
-  }
-  .zoom-head small { padding-right: 5px; margin-right: 4px; }
-  .zoom-head .icon-btn { width: 40px; }
   .viewer-bar { gap: 4px; }
   .viewer-bar > .icon-btn { width: 40px; height: 42px; }
 }

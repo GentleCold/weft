@@ -4,16 +4,20 @@
 // is no step of the turn: it is shown inside the call that started it.
 
 import { t } from "../strings";
-import type { Item, ToolKind } from "../proto";
+import type { Item, Question, ToolKind } from "../proto";
 import { lowerBound } from "./list";
 
-/** Positions of consecutive steps in the session, excluding nested calls. */
+/** The summary and inspectable steps of a visible turn, excluding nested calls. */
 export interface Run {
   id: string;
+  start: number;
+  end: number;
+  /** Only rows with something to inspect need a place in the pager. */
   positions: number[];
   /** How many calls of each kind of tool, in the order the kinds first came up. */
   tools: [ToolKind, number][];
   failed: number;
+  running: boolean;
 }
 
 export const STEP_PAGE = 40;
@@ -23,6 +27,17 @@ export type StepPage = number | "latest" | "closed";
 export function firstStep(total: number, page: StepPage): number {
   const last = Math.max(0, total - STEP_PAGE);
   return page === "closed" ? -1 : typeof page === "number" ? Math.min(page, last) : last;
+}
+
+// A harness may serialize the same question as both prose and choices.
+// Keep any extra instructions, ordering and punctuation that differ.
+export function questionIntro(prompt: string, questions: Question[]) {
+  const text = prompt.trim();
+  if (!text) return "";
+  const lines = text.split(/\r?\n/).map((line) => line.trim().replace(/^[-*] +/, "")).filter(Boolean);
+  const fields = questions.flatMap((q) => [q.text.trim(), ...q.options.map((o) => o.label.trim())]);
+  if (questions.length === 1 && text === questions[0].text.trim()) return "";
+  return lines.length === fields.length && lines.every((line, i) => line === fields[i]) ? "" : text;
 }
 
 /** Native guidance is a user message inside the current turn. It carries
@@ -69,6 +84,10 @@ function increment(run: Run, tool: ToolKind, amount: number) {
   else run.tools.push([tool, amount]);
 }
 
+function newRun(item: Item): Run {
+  return { id: item.id, start: item.ord, end: item.ord, positions: [], tools: [], failed: 0, running: false };
+}
+
 function append(block: Block, item: Item, launcher: boolean) {
   if (launcher || !isStep(item)) {
     block.push(item.ord);
@@ -76,13 +95,18 @@ function append(block: Block, item: Item, launcher: boolean) {
   }
   let run = block.at(-1);
   if (typeof run !== "object") {
-    run = { id: item.id, positions: [], tools: [], failed: 0 };
+    run = newRun(item);
     block.push(run);
   }
-  run.positions.push(item.ord);
-  if (item.body.kind === "tool") {
-    increment(run, item.body.tool, 1);
-    if (item.body.status === "failed") run.failed++;
+  run.end = item.ord;
+  const { body } = item;
+  if (body.kind !== "tool" || body.label || body.task || body.status === "failed") {
+    run.positions.push(item.ord);
+  }
+  if (body.kind === "tool") {
+    increment(run, body.tool, 1);
+    if (body.status === "failed") run.failed++;
+    if (body.status === "running") run.running = true;
   }
 }
 
@@ -242,7 +266,7 @@ export class StepIndex {
         }
       }
       for (const entry of block) {
-        const ord = typeof entry === "number" ? entry : entry.positions[0];
+        const ord = typeof entry === "number" ? entry : entry.start;
         if (ord < from || ord >= to) continue;
         if (typeof entry !== "number") parts.set(ord, entry);
         items.push(all[ord - start]);
@@ -252,7 +276,7 @@ export class StepIndex {
   }
 }
 
-/** Join neighbouring summaries after filtering completed edits. Lookups include the
+/** Count once per visible turn, including steps between progress messages. Lookups include the
  * steps omitted from the DOM so search can reveal any page of a run. */
 export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>) {
   const runs: Run[] = [];
@@ -260,21 +284,24 @@ export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>
   for (const item of items) {
     const part = parts.get(item.ord);
     if (!part) {
-      run = undefined;
+      if (startsTurn(item)) run = undefined;
       continue;
     }
     if (!run) {
-      run = { id: item.id, positions: [], tools: [], failed: 0 };
+      run = newRun(item);
       runs.push(run);
     }
+    run.end = part.end;
     run.positions.push(...part.positions);
     for (const [tool, count] of part.tools) increment(run, tool, count);
     run.failed += part.failed;
+    run.running ||= part.running;
   }
-  const ends = runs.map((run) => run.positions.at(-1)!);
+  const ends = runs.map((run) => run.end);
   return {
     get(ord: number) {
       const found = runs[lowerBound(ends, ord)];
+      if (found?.start === ord) return found;
       const positions = found?.positions;
       return positions?.[lowerBound(positions, ord)] === ord ? found : undefined;
     },

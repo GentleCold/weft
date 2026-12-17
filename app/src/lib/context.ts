@@ -1,10 +1,12 @@
 import type { ContextUsage } from "../proto";
 
+export const MAX_TOKENS = 1_000_000;
+
 export function tokenLimit(text: string): number | undefined {
   const value = text.trim();
   if (!/^\d+$/.test(value)) return;
   const count = Number(value);
-  return count > 0 && count <= 0xffffffff ? count : undefined;
+  return count > 0 && count <= MAX_TOKENS ? count : undefined;
 }
 
 /** A preference can lower the warning point, never expand a reported window. */

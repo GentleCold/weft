@@ -391,3 +391,49 @@ test("delayed stash writes cannot clear a new edit, a remote draft or a conflict
   receive({ type: "draft", text: "elsewhere", origin: "other", attachments: [] });
   assert.equal(next(), false);
 });
+
+test("a turn counts empty calls once across progress, preserves details and resets on the next prompt", async () => {
+  const { StepIndex, stepRuns } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const index = new StepIndex(), ords = new Map(), rows = [];
+  const put = body => {
+    const ord = rows.length;
+    const row = { id: String(ord), ord, body };
+    index.put(row, undefined, ords);
+    ords.set(row.id, ord);
+    rows.push(row);
+  };
+  const tool = { kind: "tool", tool: "execute", status: "done", diffs: [], label: "" };
+  put({ kind: "user" });
+  for (let i = 0; i < 130; i++) put(tool);
+  put({ kind: "agent", text: "Working" });
+  put({ kind: "user", route: { mode: "steer" } });
+  put({ ...tool, status: "failed" });
+  put({ ...tool, label: "test" });
+  put({ kind: "user" });
+  put(tool);
+  const { items, parts } = index.page(rows, 0, rows.length);
+  const runs = stepRuns(items, parts);
+  assert.deepEqual(runs.get(1).tools, [["execute", 132]]);
+  assert.equal(runs.get(1).failed, 1);
+  assert.deepEqual(runs.get(1).positions, [133, 134]);
+  assert.equal(runs.get(134), runs.get(1));
+  assert.equal(runs.get(131), undefined);
+  assert.deepEqual(runs.get(136).positions, []);
+  assert.deepEqual(runs.get(136).tools, [["execute", 1]]);
+});
+
+test("custom context limits stop at one million tokens", async () => {
+  const { tokenLimit } = await vite.ssrLoadModule("/src/lib/context.ts");
+  assert.equal(tokenLimit("1000000"), 1_000_000);
+  for (const value of ["1000001", "0", "3.5", "1e10"]) assert.equal(tokenLimit(value), undefined);
+});
+
+test("async questions suppress an echoed bullet list and retain additional guidance", async () => {
+  const { questionIntro } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const questions = [{ text: "Which module?", options: [{ label: "A" }, { label: "B" }] }];
+  const echoed = "Which module?\n\n- A\n- B";
+  assert.equal(questionIntro(echoed, questions), "");
+  assert.equal(questionIntro("Which module?", questions), "");
+  const instruction = "Review the API first.\n" + echoed;
+  assert.equal(questionIntro(instruction, questions), instruction);
+});

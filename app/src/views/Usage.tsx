@@ -1,9 +1,9 @@
-// A device combines per-machine summaries. Only changing the period,
-// reconnecting or explicitly refreshing needs a new machine request.
+// Query the selected machines and project. Date and engine breakdowns stay local.
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { asset } from "../lib/cache";
+import { projectName } from "../lib/names";
 import { spanText } from "../lib/format";
 import {
   activity, breakdown, calendar, harnesses, midnight, shares, trend,
@@ -39,6 +39,7 @@ type Status = "reading" | "current" | "offline" | "revoked" | "failed";
 interface Report {
   span: Calendar;
   room?: string;
+  project?: string;
   status: Status;
   reading?: Reading;
 }
@@ -48,6 +49,7 @@ interface Report {
 // enrollment and time zone. A live reply always wins a race with disk.
 function History(props: {
   machine: Machine;
+  project?: string;
   span: Calendar;
   year: string;
   refresh: number;
@@ -58,12 +60,12 @@ function History(props: {
   let previous: Report | undefined;
   createEffect(
     () => ({
-      id: props.machine.id, room: props.machine.endpoint?.room, online: props.machine.online,
+      id: props.machine.id, project: props.project, room: props.machine.endpoint?.room, online: props.machine.online,
       target: target(), span: props.span, year: props.year, refresh: props.refresh, publish: props.publish,
     }),
-    ({ id, room, online, target, span, year, publish }) => {
+    ({ id, room, online, target, span, year, project, publish }) => {
       const show = (status: Status, reading?: Reading) => {
-        previous = { span, room, status, reading };
+        previous = { span, room, project, status, reading };
         publish(id, previous);
       };
       if (!room) return show("revoked");
@@ -73,10 +75,10 @@ function History(props: {
       const from = boundaries[0];
       const until = boundaries.at(-1)!;
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const cache = asset<Reading>("usage", id, "usage-v1", JSON.stringify([room, zone, year]));
+      const cache = asset<Reading>("usage", id, "usage-v1", JSON.stringify([room, zone, year, project]));
       const connected = target?.online && online;
       let status: Status = connected ? "reading" : online ? "failed" : "offline";
-      let reading = previous?.room === room && previous.span === span ? previous.reading : undefined;
+      let reading = previous?.room === room && previous.span === span && previous.project === project ? previous.reading : undefined;
       show(status, reading);
       if (!reading) {
         void cache.read().then((saved) => {
@@ -88,8 +90,9 @@ function History(props: {
         });
       }
       if (connected) {
-        void ask(target, { kind: "usage", boundaries }, "usage", signal).then((result) => {
+        void ask(target, { kind: "usage", boundaries, project_id: project }, "usage", signal).then((result) => {
           if (signal.aborted || target.valid?.() === false) return;
+          if (result.project_id !== project) throw new Error("Usage scope mismatch");
           status = "current";
           reading = { ...result, from, until, saved: Date.now() };
           show(status, reading);
@@ -332,6 +335,7 @@ function Trend(props: { days: Activity[]; selected?: number; complete: boolean }
 }
 
 export function UsageDialog(props: { onClose: () => void }): JSX.Element {
+  const [project, setProject] = createSignal("");
   const [machine, setMachine] = createSignal("");
   const [cli, setCli] = createSignal<Cli | "">("");
   const [year, setYear] = createSignal("");
@@ -355,11 +359,16 @@ export function UsageDialog(props: { onClose: () => void }): JSX.Element {
     }))];
   });
   const current = createMemo(() => hub.machines.some((m) => m.id === machine()) ? machine() : "");
-  const sources = createMemo((): MachineSource[] => hub.machines
-    .filter((m) => !current() || current() === m.id)
+  const projects = createMemo(() => hub.projects.filter((p) => !current() || p.machine_id === current()));
+  const scope = createMemo(() => projects().find((p) => p.id === project()));
+  const machines = createMemo(() => {
+    const id = scope()?.machine_id ?? current();
+    return hub.machines.filter((m) => !id || m.id === id);
+  });
+  const sources = createMemo((): MachineSource[] => machines()
     .map(({ id, name, endpoint }) => {
       const report = reports().get(id);
-      const same = report?.span === span() && report.room === endpoint?.room;
+      const same = report?.span === span() && report.room === endpoint?.room && report.project === scope()?.id;
       return { id, name, status: same ? report.status : "reading", reading: same ? report.reading : undefined };
     }));
   const loading = () => sources().some((source) => source.status === "reading");
@@ -387,20 +396,28 @@ export function UsageDialog(props: { onClose: () => void }): JSX.Element {
   return (
     <Dialog title={u.title} onClose={props.onClose}>
       <div class="usage">
-        <For each={hub.machines} keyed={(one) => one.id}>
-          {(one) => <History machine={one()} span={span()} year={year()} refresh={refresh()} publish={publish} />}
+        <For each={machines()} keyed={(one) => one.id}>
+          {(one) => <History machine={one()} project={scope()?.id} span={span()} year={year()}
+            refresh={refresh()} publish={publish} />}
         </For>
         <div class="usage-controls">
-          <Select small label={u.machines} value={current()} onChange={setMachine}
+          <Select small label={u.machines} value={current()} onChange={(id) => { setMachine(id); setProject(""); }}
             options={[{ value: "", label: u.allMachines, icon: "machine" },
               ...hub.machines.map((m) => ({ value: m.id, label: m.name, icon: "machine" as const }))]} />
+          <Select small label={u.projects} value={scope()?.id ?? ""} onChange={setProject}
+            options={[{ value: "", label: u.allProjects, icon: "folder" },
+              ...projects().map((p) => ({
+                value: p.id, icon: "folder" as const,
+                label: projectName(p),
+                note: current() ? p.cwd : hub.machines.find((m) => m.id === p.machine_id)?.name,
+              }))]} />
           <Select<Cli | ""> small label={u.harnesses} value={cli()} onChange={setCli}
             options={[{ value: "", label: u.allHarnesses, icon: "shuttle" },
               ...harnesses.map((id) => ({ value: id, label: t.cli[id], icon: "shuttle" as const }))]} />
           <Select small label={u.period} value={year()} options={years()}
             onChange={(value) => { choose(undefined); setYear(value); }} />
           <IconButton icon="refresh" label={u.refresh} onClick={() => reload((n) => n + 1)}
-            disabled={!hub.machines.some((one) => one.online && one.endpoint)} />
+            disabled={!machines().some((one) => one.online && one.endpoint)} />
         </div>
         <Show when={!complete()}><Coverage sources={sources()} /></Show>
         <Show when={available()} fallback={

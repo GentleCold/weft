@@ -28,7 +28,7 @@ import {
   rewind, rewindOccupied, synchronized, syncSession, unwatch, type ViewItem, watch,
 } from "../state/sessions";
 import {
-  floating, setFloating, narrow,
+  pinnedPreview, setPinnedPreview, narrow,
   opened,
   restoreViewer,
   viewerLayer,
@@ -47,7 +47,7 @@ import {
   setDialog,
   setSought,
   sought,
-  split, switchRun,
+  showPanel, panelTarget, split, switchRun,
 } from "../state/ui";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
@@ -58,6 +58,7 @@ import { ItemView, StepsHead } from "./items";
 import { ThreadChanges } from "./changes";
 import { createPage } from "./page";
 import { useWorkingCopy } from "./workingCopy";
+import { Switcher } from "./Switcher";
 import { WorkspaceBar } from "./WorkspaceBar";
 import { ExcerptTools } from "./ExcerptTools";
 import { ThreadNote } from "./ThreadNote";
@@ -227,7 +228,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       label={t.thread.note} on={tab() === "note"}
       onClick={() => tab() === "note" ? close() : openNote(id)} />
   </>;
-  const Wake = () => <IconButton icon="wake" caption={narrow() ? undefined : t.wake.tab} showClose={!narrow()}
+  const Wake = () => <IconButton icon="wake" caption={t.wake.tab} showClose={!narrow()}
       label={t.wake.title} on={tab() === "wake"}
       mark={wake() ? wake()?.at ? t.wake.next(clockTime(wake()!.at!)) : t.wake.count(wake()!.count) : undefined}
       onClick={() => tab() === "wake" ? close() : openWakes(id)} />;
@@ -355,9 +356,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const scan = <T,>(items: ViewItem[], project: (items: ViewItem[]) => T) => untrack(() => project(items));
   const visible = createMemo(() => scan(page.shown(), (items) => items.filter(visibleStep)));
 
-  // A run of steps reads as one line once the agent has moved on; the run
-  // it is still adding to shows its steps. A click on the line overrides
-  // either, kept by the id of the run's first item.
+  // Keep one summary per visible turn. Follow only a live detail page.
   const runs = createMemo(() => {
     const parts = page.parts();
     return scan(visible(), (items) => stepRuns(items, parts));
@@ -380,7 +379,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     return scan(visible(), (items) => {
       for (let at = items.length - 1; at >= 0; at--) {
         const item = items[at];
-        if (!item.parent) return parts.get(item.ord)?.positions.at(-1) ?? item.ord;
+        if (!item.parent) return parts.get(item.ord)?.end ?? item.ord;
       }
       return -1;
     });
@@ -460,7 +459,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const live = view()?.state === "running" ? lastOwn() : -1;
     const paused = frozen();
     return (run: Run) => firstStep(run.positions.length, paused?.id === run.id ? paused.first :
-      override.get(run.id) ?? (run.positions.at(-1) === live ? "latest" : "closed"));
+      override.get(run.id) ?? (run.end === live ? "latest" : "closed"));
   });
   // Pin the visible range as soon as someone reads an older step. New
   // output must not unmount an expanded tool, even at a page boundary.
@@ -478,13 +477,14 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   });
   const inPage = ({ positions }: Run, ord: number, first: number) =>
     first >= 0 && positions[first] <= ord && ord <= (positions[first + STEP_PAGE - 1] ?? Infinity);
+  const grouped = (run: Run) => run.start !== run.end || !run.positions.length;
   const runFrom = (ord: number) => {
     const run = runs().get(ord);
-    return run && run.positions[0] === ord && run.positions.length > 1 ? run : undefined;
+    return run?.start === ord && grouped(run) ? run : undefined;
   };
   const folded = (ord: number) => {
     const run = runs().get(ord);
-    if (!run || run.positions.length === 1) return undefined;
+    if (!run || !grouped(run)) return undefined;
     return inPage(run, ord, expanded()(run)) ? "in" : "away";
   };
 
@@ -562,6 +562,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     // Queue and controls arrive separately. Keep the keyed form until controls retire it.
     const answered = new Set(queued());
     if (answered.size) for (const request of openRequests()) answered.delete(request.id);
+    const parts = page.parts();
     const steps = runs();
     const open = expanded();
     return scan(visible(), (items) => {
@@ -571,20 +572,34 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
           if (answered.has(item.id)) rows.push(item);
           continue;
         }
-        const run = steps.get(item.ord);
-        if (!run || run.positions.length === 1) {
+        if (!parts.has(item.ord)) {
           rows.push(item);
           continue;
         }
-        if (run.positions[0] !== item.ord) continue;
+        const run = steps.get(item.ord);
+        if (run?.start !== item.ord) continue;
         rows.push(item);
         const first = open(run);
         if (first < 0) continue;
-        const end = Math.min(first + STEP_PAGE, run.positions.length);
-        for (let at = Math.max(1, first); at < end; at++) rows.push(page.item(run.positions[at]));
+        for (const ord of run.positions.slice(first, first + STEP_PAGE)) {
+          if (ord !== item.ord) rows.push(page.item(ord));
+        }
       }
       return rows;
     });
+  });
+  const [questionVisible, setQuestionVisible] = createSignal(false);
+  createEffect(() => openRequests().length === 1 && openRequests()[0].id, (only) => {
+    setQuestionVisible(false);
+    if (!only) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      setQuestionVisible(entry.isIntersecting);
+    }, { root: list });
+    const frame = requestAnimationFrame(() => {
+      const card = list.querySelector('.item[data-id="' + CSS.escape(only) + '"] .ask');
+      if (card) observer.observe(card);
+    });
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   });
   let lastRequest = "";
   const focusQuestion = (target: string) => {
@@ -749,20 +764,26 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
             </button>
           </Show>
         }><ThreadActions /></Show>
-        <Show when={!archived()}><Wake /></Show>
+        <Show when={!narrow() && !archived()}><Wake /></Show>
         <Show when={narrow()}>
           <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
+          <IconButton icon="folder" label={t.panel.groups.tree} onClick={() => showPanel(panelTarget("tree"))} />
+          <Switcher label={t.panel.title} trigger={<Icon name="tiles" />}>
+            {(dismiss) => <WorkspaceBar dismiss={dismiss}>
+              <ThreadActions />
+              <Show when={!archived()}><Wake /></Show>
+            </WorkspaceBar>}
+          </Switcher>
         </Show>
         <Show when={paneCount() > 1 && !narrow()}>
           <IconButton icon="close" label={t.chat.closePane} onClick={() => closePane(id)} />
         </Show>
       </header>
-      <Show when={narrow()}><WorkspaceBar><ThreadActions /></WorkspaceBar></Show>
 
       <div class="thread-stack" ref={stack}>
       <div class="thread-main">
-      <Show when={props.focused && floating()?.kind === "image" && floating()} keyed>
-        {(picture) => <Zoom zoomed={picture} floating onClose={() => setFloating(null)} />}
+      <Show when={props.focused && pinnedPreview()} keyed>
+        {(picture) => <Zoom zoomed={picture} pinned onClose={() => setPinnedPreview(null)} />}
       </Show>
       <div class="chat-body">
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick}>
@@ -910,7 +931,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       </div>
 
       <div class="chat-foot">
-        <Show when={openRequests().length}>
+        <Show when={!questionVisible() && openRequests().length}>
           {(count) => (
             <button type="button" class="ask-anchor" onClick={goToQuestion}>
               <StateMark state="needs_input" />{t.item.pending(count())}

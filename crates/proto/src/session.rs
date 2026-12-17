@@ -433,6 +433,9 @@ pub enum MachineQuery {
     Usage {
         #[ts(type = "number[]")]
         boundaries: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project_id: Option<String>,
     },
     /// Automatically generated titles may contain the user's first words.
     /// They travel only over the client-to-machine connection.
@@ -715,8 +718,11 @@ pub struct MemoryFile {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
     Usage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project_id: Option<String>,
         days: Vec<UsageDay>,
-        /// First retained turn on this machine, even outside the requested range.
+        /// First retained turn in this scope, even outside the requested range.
         #[ts(type = "number | null")]
         earliest: Option<u64>,
         /// Some turns could not be assigned to a harness.

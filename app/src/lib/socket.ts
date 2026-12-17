@@ -13,7 +13,7 @@ export interface Socket<Frame = string> {
 
 // A dedicated data socket can buffer a few parts. On a live socket keep
 // the queue small so a control frame never has to wait behind a file.
-const lowWater = (transfer?: boolean) => transfer ? 128 << 10 : 12 << 10;
+const lowWater = (transfer?: boolean) => transfer ? 512 << 10 : 12 << 10;
 
 export interface SocketEvents {
   /** Cancels a pending connection, including the native dial. */

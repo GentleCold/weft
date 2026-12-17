@@ -7,13 +7,19 @@ import { CopyMessage, Icon } from "./ui";
 
 interface Excerpt { raw: string; text: string; source?: string; left: number; top: number }
 
+export function excerptBlock(range: Range) {
+  const node = range.commonAncestorContainer;
+  const element = node instanceof Element ? node : node.parentElement;
+  return element?.closest<HTMLElement>(".chat-list .item[data-kind=agent] .md, .chat-list .user, .note-preview");
+}
+
 function excerpt(root: HTMLElement): Excerpt | undefined {
   const selection = window.getSelection();
   if (!selection?.rangeCount || selection.isCollapsed || !root.contains(selection.anchorNode)) return;
   const range = selection.getRangeAt(0);
   const node = range.commonAncestorContainer;
   const element = node instanceof Element ? node : node.parentElement;
-  const block = element?.closest<HTMLElement>(".chat-list .item[data-kind=agent] .md, .chat-list .user, .note-preview");
+  const block = excerptBlock(range);
   if (!block || !root.contains(block)) return;
   const raw = selection.toString().trim();
   if (!raw || raw.length > 262144) return;

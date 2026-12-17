@@ -54,7 +54,7 @@
   text-align: left;
 }
 @media (hover: hover) {
-  .steps-head:hover {
+  button.steps-head:hover {
     color: var(--ink);
   }
 }
@@ -62,6 +62,8 @@
   width: 14px;
   height: 14px;
 }
+.steps-head.summary { font-size: 13px; min-height: 22px; margin-top: 8px; }
+.steps-head.summary > .icon { color: var(--muted); --thread-color: currentColor; }
 .steps-head.open > .icon {
   transform: rotate(90deg);
 }

@@ -1,7 +1,7 @@
 import { createMemo, createSignal, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { contextScale, tokenLimit } from "../lib/context";
+import { contextScale, MAX_TOKENS, tokenLimit } from "../lib/context";
 import { reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
 import type { ContextUsage, Session, Usage } from "../proto";
@@ -84,7 +84,6 @@ export function ContextDialog(props: { thread: Session; reading?: ContextUsage; 
   const advice = () => {
     const size = current()?.window;
     const target = limit();
-    if (mode() === "auto") return size ? c.automatic : c.missing;
     if (size && target && target >= size) return c.larger;
     const engine = cli();
     if (!target || !engine || engine === "agy") return c.warning;
@@ -122,10 +121,9 @@ export function ContextDialog(props: { thread: Session; reading?: ContextUsage; 
             <Weave percent={scale()?.percent} usage={props.usage} />
             <div><span>{basis(sample())}</span><span>{c.tokens(sample().used)}</span></div>
             <div><span>{c.window}</span><span>{modelWindow(sample(), scale()?.custom)}</span></div>
-            <Show when={limit()}><div><span>{c.threshold}</span><span>{amount(limit())}</span></div></Show>
           </section>
         }</Show>
-        <Show when={props.usage}>{(usage) =>
+        <Show when={!reading() && props.usage}>{(usage) =>
           <small class="form-note">{t.chat.usageHint(usage().input, usage().cached, usage().output)}</small>
         }</Show>
         <Show when={!locked()} fallback={<p class="form-note">{t.side.readOnly}</p>}>
@@ -140,8 +138,8 @@ export function ContextDialog(props: { thread: Session; reading?: ContextUsage; 
                 setText(event.currentTarget.value);
               }} />
           </div>
-          <input type="range" min="1024" max={Math.max(1024, current()?.window ?? 1048576)} step="1024"
-            value={limit() ?? current()?.window ?? 1048576} disabled={saving()} aria-label={c.threshold}
+          <input type="range" min="1000" max={MAX_TOKENS} step="1000"
+            value={limit() ?? current()?.window ?? MAX_TOKENS} disabled={saving()} aria-label={c.threshold}
             onInput={(event) => { setMode("custom"); setText(event.currentTarget.value); }} />
           <Show when={mode() !== "auto"}><small class="form-note">{advice()}</small></Show>
           <Show when={!saving() && (stale() ? t.side.changed : hub.status !== "online" ? t.link.hubOffline :

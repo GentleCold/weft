@@ -264,16 +264,13 @@ function Memory(props: { sessionId: string }): JSX.Element {
       {(memory) => (
         <>
           <section class="context-overview">
-            <header><span class="weave" aria-hidden="true" /><strong>{t.panel.memoryTitle}</strong>
-              <span class="grow" /><IconButton icon="refresh" label={t.viewer.reload}
-                disabled={listing.busy()} onClick={reload} />
-            </header>
-            <div class="context-mode" data-mode={mode()} role="status">
+            <header class="context-mode" data-mode={mode()} role="status">
               <Icon name="context" />
-              <div><strong>{t.panel.memoryModes[mode()]}</strong>
-                <Show when={t.panel.modeHints[mode()]}>{(hint) => <p class="muted">{hint()}</p>}</Show>
-              </div>
-            </div>
+              <strong>{t.panel.memoryModes[mode()]}</strong>
+              <span class="grow" />
+              <IconButton icon="refresh" label={t.viewer.reload} disabled={listing.busy()} onClick={reload} />
+            </header>
+            <Show when={t.panel.modeHints[mode()]}>{(hint) => <p class="context-empty muted">{hint()}</p>}</Show>
             <Show when={usage()?.input} fallback={<p class="context-empty muted">{t.panel.contextEmpty}</p>}>
               <Show when={!windowOnly()} fallback={<p>{t.chat.window(compactNumber(usage()?.input ?? 0))}</p>}>
                 <div class="context-totals">
@@ -304,12 +301,11 @@ function Memory(props: { sessionId: string }): JSX.Element {
             <p class="context-pending">{t.panel.memoryPending}</p>
           </Show>
           <Show when={sources().count > 0}>
-            <div class="context-sources">
+            <div class="context-sources" title={t.panel.memoryHint}>
               <strong>{t.panel.memoryCount(sources().count, rulesOnly())}</strong>
               <span class="grow" />
               <code>{compactBytes(sources().bytes)}</code>
             </div>
-            <p class="context-caption muted">{t.panel.memoryHint}</p>
           </Show>
           <Show when={scopes().length > 0} fallback={
             <section class="context-blank"><Icon name="folder" />

@@ -464,7 +464,7 @@ export async function drawDiagram(node: HTMLElement, visible: () => boolean): Pr
   node.className = "diagram";
   node.dataset.source = source;
   node.innerHTML = `<div class="diagram-tools">${diagramButton("copy", t.zoom.copy)}` +
-    `${diagramButton("expand", t.zoom.expand)}${diagramButton("pin", t.zoom.float)}</div>${svg}`;
+    `${diagramButton("expand", t.zoom.expand)}${diagramButton("pin", t.zoom.pin)}</div>${svg}`;
 }
 
 function image(encodedPath: string, label: string, options: RenderOptions): string {

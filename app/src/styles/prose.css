@@ -109,10 +109,14 @@
   background: var(--paper);
   font: 0.85em var(--mono);
 }
-.md code {
-  padding: 1px 5px;
-  background: var(--tint);
-  border: 1px solid var(--soft);
+.md :not(pre) > code, .md > code {
+  padding: .1em .32em;
+  border-radius: .38em;
+  background: #efeff6;
+  color: #3f4569;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .md pre,
 .code {
@@ -130,8 +134,8 @@
   font-size: inherit;
 }
 .codeblock {
-  border: var(--line);
-  border-radius: 10px;
+  border: 1px solid var(--soft);
+  border-radius: 14px;
   overflow: hidden;
 }
 .codeblock-head {
@@ -180,7 +184,7 @@
   overflow-x: auto;
   padding: 4px 0;
 }
-.diagram, .diagram-window, .diagram-preview {
+.diagram, .diagram-preview {
   background-color: #fdfcf9;
   background-image: radial-gradient(#72698419 .8px, transparent 1px);
   background-size: 12px 12px;
@@ -207,6 +211,7 @@
   width: 32px;
   height: 30px;
 }
+.diagram-tools button[aria-pressed="true"] { color: var(--link); background: var(--hl-soft); border-radius: 9px; }
 .diagram-tools .icon { width: 16px; height: 16px; }
 @media (hover: hover) {
   .diagram-tools button:hover { background: var(--hl-soft); color: var(--ink); }
@@ -338,7 +343,11 @@
 .md hr {
   margin-block: 1.3em;
   border: 0;
-  border-top: 1px solid var(--soft);
+  height: 3px;
+  background: var(--selvedge) center / 24px 3px no-repeat, var(--thread-rule);
+}
+@media (forced-colors: active) {
+  .md hr { border-top: 1px solid CanvasText; }
 }
 .md.streaming > :last-child::after {
   content: "";

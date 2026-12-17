@@ -713,7 +713,7 @@ export function closeSessionViews(sessionId: string): void {
   changed();
   const current = zoomed();
   if (current?.sessionId === sessionId) setZoomed(null);
-  if (floating()?.sessionId === sessionId) setFloating(null);
+  if (pinnedPreview()?.sessionId === sessionId) setPinnedPreview(null);
   for (const entry of open) {
     if ("sessionId" in entry && entry.sessionId === sessionId) closeView(entry);
   }
@@ -755,21 +755,35 @@ export const sideWidths = () => beside(hasPanel());
 export type Picture = { path: string; label: string; name?: string };
 export type Slide = Picture | { url: string; label: string; blob?: Blob };
 export type Drawing = {
-  kind: "drawing"; svg: string; source: string; sessionId: string; position?: { x: number; y: number };
+  kind: "drawing"; svg: string; source: string; sessionId: string;
 };
 export type Zoomed =
-  | { kind: "image"; sessionId: string; slides: Slide[]; index: number; position?: { x: number; y: number } }
+  | { kind: "image"; sessionId: string; slides: Slide[]; index: number }
   | Drawing;
 
-// Keep one movable preview in memory as the reader changes threads.
-export const [floating, setFloating] = createSignal<Zoomed | null>(null);
+// Keep one pinned preview in memory as the reader changes threads.
+export const [pinnedPreview, setPinnedPreview] = createSignal<Zoomed | null>(null);
 
 export const [zoomed, setZoomed] = createSignal<Zoomed | null>(null);
 
+export function pinPreview(preview: Zoomed) {
+  const id = selected() || preview.sessionId;
+  if (id && narrow()) revealSession(id);
+  else if (!selected() && id) select(id);
+  else showPane(id);
+  setPinnedPreview(preview);
+}
+
+export function diagramPinned(sessionId: string, source: string) {
+  const preview = pinnedPreview();
+  return preview?.kind === "drawing" && preview.sessionId === sessionId && preview.source === source;
+}
+
 export function showDiagram(sessionId: string, source: string, svg: string, pin: boolean) {
   const drawing: Drawing = { kind: "drawing", sessionId, source, svg };
-  if (pin) setFloating(drawing);
-  else setZoomed(drawing);
+  if (!pin) setZoomed(drawing);
+  else if (diagramPinned(sessionId, source)) setPinnedPreview(null);
+  else pinPreview(drawing);
 }
 
 const FOLDED_KEY = profileKey("weft.folded");

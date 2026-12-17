@@ -271,8 +271,8 @@ async fn readers_cannot_observe_a_partially_copied_prefix() -> Result<()> {
         .prepare("SELECT 1 FROM usage_turns WHERE session='other'")?
         .exists([])?);
     assert!(matches!(
-        store.usage(config, vec![1, 100]).await?,
-        weft_proto::Reply::Usage { earliest: None, days, partial: false } if days.is_empty()
+        store.usage(config, vec![1, 100], None).await?,
+        weft_proto::Reply::Usage { earliest: None, days, partial: false, project_id: None } if days.is_empty()
     ));
     let mut active = Some(job);
     while let Some(job) = active {

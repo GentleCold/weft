@@ -517,16 +517,30 @@
 }
 .composer-box {
   container-type: inline-size;
-  border: 1px solid #25233638;
+  position: relative;
+  border: 1px solid #d5d5df;
   background: var(--paper);
-  border-radius: 16px;
-  box-shadow: var(--raised);
+  border-radius: 19px;
+  box-shadow: 0 2px 6px #28233f08;
+}
+.composer-box::before {
+  content: "";
+  position: absolute;
+  top: -2px;
+  left: 20px;
+  width: 36px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--selvedge);
+  pointer-events: none;
+}
+.composer-box:focus-within { border-color: #9196b2; }
+.composer-box:focus-within::before { width: 72px; }
+.composer-box:has(.stop)::before { width: 54px; }
+@media (prefers-reduced-motion: no-preference) {
+  .composer-box::before { transition: width 180ms ease-out; }
 }
 .queue + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
-.composer-box:focus-within {
-  border-color: #37304b55;
-  box-shadow: 0 0 0 2px #37304b09;
-}
 /* Files dragged over the session land in the box. */
 .chat.dropping .composer-box {
   background: var(--hl-soft);
@@ -571,7 +585,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px 8px;
+  padding: 2px 8px 6px;
+  border-radius: 0 0 19px 19px;
   cursor: var(--cursor-text, text);
 }
 /* The model and the effort of the next turns: quiet until pointed at, and
@@ -632,11 +647,11 @@
   color: var(--muted);
   opacity: .8;
 }
-.send.wait-next { background: var(--tint); color: var(--indigo); }
+.send.wait-next { background: #eaf3f2; color: #266b65; }
 .send.stop { background: var(--red-soft); color: var(--red-t); }
 .send.stop[aria-busy="true"] { cursor: progress; }
 .send.immediate { display: flex; gap: 5px; width: auto; padding-inline: 9px; font-size: 13px; font-weight: 600; }
-.send.enqueue .icon, .send.immediate .icon { width: 16px; height: 16px; }
+.send.enqueue .icon, .send.immediate .icon, .send.wait-next .icon { width: 18px; height: 18px; }
 .send:not(:disabled):active { opacity: .82; }
 @media (hover: hover) {
   .wait-next:not(:disabled):hover { background: var(--hl-soft); }
@@ -724,7 +739,7 @@
   overflow-x: hidden;
 }
 .composer-text .cm-content {
-  padding: 9px 0 6px;
+  padding: 12px 0 7px;
   caret-color: var(--link);
 }
 .composer-text .cm-line {
@@ -895,8 +910,8 @@
   border-radius: 9px;
   user-select: none;
   -webkit-user-select: none;
-  max-width: 100%;
-  margin: 2px 4px;
+  max-width: calc(100% - 8px);
+  margin: 4px;
   vertical-align: middle;
   background: var(--tint);
   border: 1px solid var(--soft);
@@ -967,7 +982,10 @@
 }
 .stash { flex: none; color: var(--muted); }
 .stash[aria-expanded="true"] { color: var(--link); background: var(--hl-soft); }
-.stash .icon, .stashes .icon { width: 16px; height: 16px; flex: none; }
+.stashes .icon { width: 16px; height: 16px; flex: none; }
+.composer-bar :is(.icon-clip, .icon-stash) { width: 20px; height: 20px; flex: none; }
+.composer-bar .icon-stash { color: #286e70; --thread-color: #458d85; }
+.composer-bar .icon-clip { --thread-color: #c46641; }
 .stashes {
   max-height: min(27dvh, 260px);
   overflow-y: auto;

@@ -34,8 +34,6 @@ import {
   selected,
   setDialog,
   setZoomed,
-  floating,
-  setFloating,
   shares,
   shown,
   sideWidths,
@@ -253,9 +251,6 @@ export function Workbench(): JSX.Element {
       </Show>
       <Show when={asking()} keyed>
         {(ask) => <Confirm text={ask.text} action={ask.action} onSettle={ask.settle} />}
-      </Show>
-      <Show when={floating()?.kind === "drawing" && floating()} keyed>
-        {(shown) => <Zoom zoomed={shown} floating onClose={() => setFloating(null)} />}
       </Show>
       <SaveStatus />
       <Show when={zoomed()} keyed>

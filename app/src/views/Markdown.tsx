@@ -10,7 +10,8 @@ import { drawDiagram, messageRenderer, proseAction, type ImageState } from "../l
 import { filePath, placeOf } from "../lib/paths";
 import { fileOf } from "../state/files";
 import { showPicture } from "../state/pictures";
-import { showDiagram, view } from "../state/ui";
+import { t } from "../strings";
+import { diagramPinned, pinnedPreview, showDiagram, view } from "../state/ui";
 
 import { observePreview } from "./visibility";
 
@@ -65,6 +66,19 @@ export function Markdown(props: {
     }} />) as HTMLDivElement;
   const shown: Shown[] = [];
   const [visible, setVisible] = createSignal<Set<string>>();
+  const [hasDiagram, markDiagram] = createSignal(false);
+  const syncPin = (node: HTMLElement) => {
+    const button = node.querySelector<HTMLElement>('.diagram-tools [data-action="pin"]');
+    if (!button) return;
+    const on = diagramPinned(props.sessionId, node.dataset.source ?? "");
+    button.setAttribute("aria-pressed", String(on));
+    button.title = on ? t.zoom.unpin : t.zoom.pin;
+    button.setAttribute("aria-label", button.title);
+  };
+  createRenderEffect(
+    () => hasDiagram() && pinnedPreview(),
+    () => { if (hasDiagram()) host.querySelectorAll<HTMLElement>(".diagram").forEach(syncPin); },
+  );
   let previews: ReturnType<typeof watchPreviews> | undefined;
   onCleanup(() => previews?.clear());
   const render = messageRenderer(() => props.text, {
@@ -82,7 +96,10 @@ export function Markdown(props: {
         queueMicrotask(() => host.dispatchEvent(new Event("prose-ready", { bubbles: true })));
       }
       if (!previews && !blocks.some((html) => html.includes('class="shot') || html.includes('class="diagram-pending"'))) return;
-      (previews ??= watchPreviews(host, setVisible)).update();
+      (previews ??= watchPreviews(host, setVisible, (node) => {
+        markDiagram(true);
+        syncPin(node);
+      })).update();
     },
   );
   return host;
@@ -90,7 +107,7 @@ export function Markdown(props: {
 
 // A streaming block can replace the same placeholder every frame. Keep
 // its file reader until the replacement has its first visibility result.
-function watchPreviews(host: Element, publish: (paths: Set<string>) => void) {
+function watchPreviews(host: Element, publish: (paths: Set<string>) => void, ready: (node: HTMLElement) => void) {
   const watched = new Map<Element, () => void>();
   const nearby = new Map<Element, string>();
   let visible = new Set<string>();
@@ -121,6 +138,7 @@ function watchPreviews(host: Element, publish: (paths: Set<string>) => void) {
           visible = near;
           if (near) void drawDiagram(node, () => visible).then(() => {
             if (node.classList.contains("diagram-pending")) return;
+            if (node.classList.contains("diagram")) ready(node);
             watched.get(node)?.();
             watched.delete(node);
           });

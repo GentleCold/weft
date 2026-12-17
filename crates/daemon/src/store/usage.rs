@@ -65,7 +65,12 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
 }
 
 impl Store {
-    pub async fn usage(&self, config: Arc<Config>, boundaries: Vec<u64>) -> Result<Reply> {
+    pub async fn usage(
+        &self,
+        config: Arc<Config>,
+        boundaries: Vec<u64>,
+        project_id: Option<String>,
+    ) -> Result<Reply> {
         ensure!(
             (2..=367).contains(&boundaries.len())
                 && boundaries[0] > 0
@@ -78,7 +83,7 @@ impl Store {
         let permit = self.usage.clone().acquire_owned().await?;
         self.read(move |db| {
             let _permit = permit;
-            summarize(&db, &config, &boundaries)
+            summarize(&db, &config, &boundaries, project_id)
         })
         .await
     }
@@ -109,7 +114,19 @@ struct Location {
     cli: Cli,
 }
 
-fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Reply> {
+fn summarize(
+    db: &Connection,
+    config: &Config,
+    boundaries: &[u64],
+    project_id: Option<String>,
+) -> Result<Reply> {
+    let session = |id: &str| {
+        config.sessions.get_key_value(id).filter(|(_, spec)| {
+            project_id
+                .as_ref()
+                .is_none_or(|project| project == &spec.project_id)
+        })
+    };
     // Include archived threads. Only the current enrollment's catalog may
     // contribute, even if a restore or purge has left other rows on disk.
     let mut first = db.prepare(
@@ -121,7 +138,7 @@ fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Rep
     let mut earliest = None;
     let mut dates = first.query([])?;
     while let Some(row) = dates.next()? {
-        if config.sessions.contains_key(row.get_ref(0)?.as_str()?) {
+        if session(row.get_ref(0)?.as_str()?).is_some() {
             earliest = Some(row.get::<_, i64>(1)? as u64);
             break;
         }
@@ -144,7 +161,7 @@ fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Rep
         boundaries[boundaries.len() - 1] as i64
     ])?;
     while let Some(row) = rows.next()? {
-        let Some((id, spec)) = config.sessions.get_key_value(row.get_ref(0)?.as_str()?) else {
+        let Some((id, spec)) = session(row.get_ref(0)?.as_str()?) else {
             continue;
         };
         // A fork rewound before the index existed can have lost its notice.
@@ -222,6 +239,7 @@ fn summarize(db: &Connection, config: &Config, boundaries: &[u64]) -> Result<Rep
         }
     }
     Ok(Reply::Usage {
+        project_id,
         days: days.into_values().collect(),
         earliest,
         partial,
@@ -260,5 +278,44 @@ fn usage_tracks_completions_and_cuts_across_restarts() -> Result<()> {
     assert_eq!(turns()?, 257);
     db.execute("DELETE FROM items WHERE ord>=10", [])?;
     assert_eq!(turns()?, 10);
+    Ok(())
+}
+
+#[test]
+fn project_usage_scopes_the_first_date_and_archived_turns() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    super::initialize(&mut db)?;
+    let mut config = Config::default();
+    for (id, at) in [("a", 12), ("b", 26)] {
+        config.sessions.insert(
+            id.to_owned(),
+            serde_json::from_value(serde_json::json!({
+                "id": id, "archived": id == "b", "preset_id":"preset", "run_id":"run",
+                "project_id":id, "root":"/fixture", "cwd":"/fixture"
+            }))?,
+        );
+        db.execute(r#"INSERT INTO sessions(id,seq,timeline) VALUES (?1,1,'{"parts":[{"location":{"cli":"codex","end":2}}]}')"#, [id])?;
+        db.execute(
+            "INSERT INTO usage_turns(session,ord,at,output) VALUES (?1,0,?2,?2)",
+            params![id, at],
+        )?;
+    }
+    for (project, first, output) in [(None, 12, 38), (Some("b"), 26, 26)] {
+        let scope = project.map(String::from);
+        let Reply::Usage {
+            earliest,
+            project_id,
+            days,
+            partial,
+        } = summarize(&db, &config, &[1, 50], scope.clone())?
+        else {
+            unreachable!()
+        };
+        assert_eq!(project_id, scope);
+        assert_eq!(earliest, Some(first));
+        assert!(!partial);
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].output, output);
+    }
     Ok(())
 }
