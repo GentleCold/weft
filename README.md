@@ -42,8 +42,9 @@ explanation in a note that the next thread can cite.
 - **Keep what you learn.** Collect text, code and images in versioned notes.
   Share a note with the project or archive a revision with its images.
 - **Pick up where you left off.** Guide a running agent, queue a follow-up
-  or approve a [scheduled wake](docs/guide.md#scheduled-wakes). Encrypted
-  local copies open first while the app catches up in the background.
+  or approve a [scheduled wake](docs/guide.md#scheduled-wakes). Open the
+  encrypted local copy while changes arrive in the background. Scroll up
+  to fetch older pages from the machine.
 
 ## Where the data lives
 

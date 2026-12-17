@@ -145,7 +145,10 @@ instead includes the project files and the selected thread's checkouts.
 Neither path changes the original thread or starts queued work.
 
 A project transfer uses the same archive stream as a backup. It contains one
-project and the selected sessions, without provider credentials. The receiving
+project and the selected sessions, without provider credentials. Large
+threads can span ordered, bounded records. Validate identity, sequence,
+ordinal continuity, references and completeness before publication. Keep
+the 128 MiB record and 8 GiB per-machine expansion limits. The receiving
 daemon stages the directory beside its destination, journals publication and
 commits one receipt with the session rows. A client checks the receipt and
 directory identities before registering the index, including on retry. If
@@ -207,25 +210,42 @@ prompt updates both records in the same transaction. On first open, move
 existing drafts and give unversioned queue entries stable revisions before
 any subscription starts. A live goal command keeps the draft until the
 daemon saves its receipt. That transaction clears only the revision sent
-with the command. Typing a new draft while waiting is safe.
+with the command. Typing a new draft while waiting is safe. A draft
+commit returns its revision and attachments to the exact subscription
+that wrote it. Other subscriptions, conflicts and reconnects receive
+the complete text. A missing local revision requires a fresh snapshot.
+Keep the outstanding revision, without its text, across a disconnect.
+Only a rejection for that revision can retire it before a snapshot.
 
-A newly paired client can ask for a small preview of up to eight recent
-threads before opening any of them. Each machine checks the run, access
-and archive revision. These in-memory previews use at most 4 KiB of
-message data per thread. They neither open a subscription nor advance
+A client can ask for previews of up to 64 recent threads. Once Noise
+authenticates the daemon, this read alone may follow the encrypted
+hello without an extra round trip. The daemon verifies hello before
+dispatch and the client still requires welcome before accepting data,
+opening a stream or sending any commands. Each machine checks the run,
+access and archive revision. Divide 32 KiB among the requested threads,
+from 512 bytes to 4 KiB each. A complete prompt or dispatch can use up
+to 1.5 KiB even when the share is smaller.
+Sealed previews are scoped to the owner's run and archive revision.
+They neither open a subscription nor advance
 the read position or the history cursor. A partial SQLite index finds
 the last six eligible messages. The outline stores an excerpt only for
-replies over 64 KiB. Opening the thread still reads the original.
-Both preview paths aim for 2 KiB. A larger newest message can use the
-whole preview budget, up to 7 KiB on a live stream. Never truncate a
-user prompt. A connection shares 24 KiB of in-flight live updates,
+replies over 64 KiB. Additional messages share the first 2 KiB of the
+budget. The newest message can use the whole allowance, up to 7 KiB on a
+live stream. Never truncate a user prompt. When a reader switches quickly
+between idle threads, defer opening a live stream. Running turns, open
+questions and pending work take priority.
+
+A connection shares 24 KiB of in-flight live updates,
 charged in 256-byte units so small control frames can travel together.
 
 A client opens from its last complete version. An idle read needs no
 write transaction. Before recovery or the first transcript change, the
 daemon reserves versions. It uses WAL with `synchronous=FULL` for
 reservations, draft edits, receipts and other committed changes. Only
-flushes of unfinished streamed text can use `NORMAL`. Recovered rows
+flushes of unfinished streamed text can use `NORMAL`. The writer signals
+a separate connection at SQLite's 1,000-page checkpoint threshold. A
+passive checkpoint can copy a large backlog to the database without
+holding up the next prompt or changing the commit durability. Recovered rows
 commit before the Hub receives their completion status.
 A cursor beyond the issued range or a replay that cannot reconstruct the
 reported rows invalidates the matching local snapshot and partial replay.
@@ -233,18 +253,117 @@ A rewind can leave the last row below a valid cursor. Windows adopt a
 repaired cache revision on a fresh read or validated open. Earlier
 encryption jobs cannot write into the repaired snapshot.
 
-The daemon reads a small outline before fetching large payloads.
+A fork reserves its prefix before accepting another write. Until the
+copy reaches a row, a change or removal first saves its original value
+in the unpublished destination, with the same reference and tool filtering
+as an ordinary copy. Page transactions can then release the WAL between
+batches. Native imports use the same page budget and commit their CLI
+ownership with the last page. Discard incomplete targets before opening
+the database to readers.
+
+For a client fork or import, commit the Hub request ID, destination and
+local enrollment with the new thread. Replay these receipts on reconnect.
+The Hub lists a successful destination or explicitly rejects an expired
+request. A rejection can discard only an exact, still unlisted receipt
+from this enrollment. A configuration listing the thread retires the
+receipt in writer order. Agent proposals have their own registration.
+
+Large rewinds and purges keep a durable boundary. Hide the thread while
+removing the suffix in batches. Retire prompt IDs in the same transaction
+as their rows. Finish pending removals on startup before accepting reads,
+collecting uploads or running scheduled work.
+
+Track attachment paths by thread and position, including drafts and
+queues. Each purge page releases just its own paths. A separate worker
+checks the file identifier across all live holders before unlinking a
+managed upload. Reserve it against a concurrent paste while the file
+system is busy. Verify the projection and its triggers on startup. Rebuild
+incomplete definitions before resuming an interrupted purge. Unreadable
+references suspend file cleanup. Only prompts with attachments and rows
+of unknown ownership need a body check. Updating streamed prose must
+never parse the previous body to look for uploads.
+
+Readers and writers share a rolling window of 512 recent positions.
+Keep the last prompt, open operations, unanswered questions and pending
+receipts even when they fall outside it. A move beyond that window uses
+absolute positions and stable IDs from the same SQLite snapshot. Check
+receipts on disk before accepting retries. Forks and rewinds restore
+the checkpoint and any questions whose answers cross the cut.
+The daemon reads a small outline before fetching large payloads. When
+upgrading an older outline, fill the newest page of every thread first,
+then rotate through older pages. An open panel takes priority. Commit
+each page with its cursor, so a restart resumes on the next older row.
+While indexing, read only the contiguous completed suffix of the same
+snapshot. Show matches as they arrive. An empty, incomplete result
+never moves the cursor or enters the cache. Closing a panel releases
+its priority.
+The same transaction marks rows that can contribute a handover, an edit,
+a review comment or a recalled prompt. A panel asks for just its own
+older entries by ordinal. It never needs a complete transcript or sends
+old tool output. The encrypted scrollback cache binds a page to its owner,
+thread, run, version, length and cursor.
 When a new reader needs more than 96 rows or a
 page of history, it first gets a recent preview from the same snapshot.
-The history stream sends changes by version, including updates to
-older rows. A separate lane carries each stream's drafts, queue, side
-discussion and attention. Large frames share four credits per connection.
+The client requests a bounded suffix by including the first retained
+ordinal in the open request. The daemon returns the latest rows and
+the version covered by that snapshot. Reconnecting asks for changes to
+the retained range. If the difference is large the daemon can replace
+the range in one reply. Older pages are read separately by position or
+message ID. They cannot advance the live cursor, acknowledge delivery or
+change the thread's read status. Keep ordinals absolute across pages,
+forks and rewinds. The client persists only contiguous, validated ranges.
+For exceptionally large prose, send a marked excerpt and offer the
+original text in bounded UTF-8 pages. Check the thread, ordinal, message
+ID and version for each page. An excerpt cannot acknowledge a completed
+reply or be written back as its source.
+
+Protocol 9 carries each Noise packet in one binary WebSocket message.
+Only relay coordination and Hub control use text on the outer connection.
+Both ends bind the handshake to `weft relay 2`, the room and the node.
+Authenticate packets in order before joining pieces into a JSON frame.
+Require every non-final text piece to be exactly 60,000 bytes. This
+bounds the fragment count as well as the payload. A direct client
+command is at most 2 MiB plus 4 KiB of framing. Larger archive indexes
+must pass the separate 16 MiB multipart check.
+Flag 4 carries a complete block. Its JSON header ends at the first line
+feed. In a daemon reply, the `chunk` header precedes up to 60 KiB of raw
+DEFLATE. Client uploads, command parts and archive writes use a header of
+at most 8 KiB followed by up to 52 KiB of raw bytes. Accept these three
+operations only as blocks. Only an empty attachment can have no payload.
+Reject a misplaced block before delivery. The relay enforces the
+65,535-byte Noise limit without opening the packet.
+
+The native shell owns a reader and a bounded writer per socket. Its ordered
+Tauri channel delivers binary packets as array buffers and waits for
+receipts after two batches. On Android the outgoing IPC call uses base64
+locally. Waking an app reuses a pending connection. Reloading the WebView
+drops all connections, including any still opening.
+
+A separate lane carries each stream's drafts, queue, side
+discussion and attention. Bulk transfers start with four credits per
+connection and adapt up to sixteen using block size and measured delay.
+Acknowledge even discarded blocks in order. Sample groups of ACKs to
+smooth jitter and forget the old rate after twenty seconds of inactivity.
 A raw DEFLATE block covers up to 384 KiB of input. Live events and control
 messages can pass between blocks. A subscriber combines consecutive row
 updates already queued in order into a single frame. It never waits for a
 batch or crosses a rewind. See `server/window.rs` and `lib/history.ts`.
 
-A checkpoint keeps an incomplete version prefix apart from readable rows.
+In the other direction, upload long commands as acknowledged parts.
+Keep text, answers and archive indexes in separate ordered lanes.
+Only the archive lane may carry a serialized transfer index. Check the
+decoded size and operation before routing it as a normal machine request.
+File data uses its own upload path. Discard partial requests on disconnect.
+Bound both outstanding bytes and part count. Pause bulk writes when
+the local socket backs up and reserve capacity briefly after user input.
+Keep answer receipts on the connection even when the transcript is evicted.
+
+Use a second authenticated connection only for large attachments,
+backups and project transfers. Its requests and receipts never enter the
+live subscription. Keep at most one such connection per machine and
+client window. Close it on loss of the primary connection or after a
+short idle period. A failed transfer must never replay a mutation.
+
 The final message supplies the current length, so a rewind drops obsolete
 rows. The client commits the cursor with the rows. Sealed 64-item pages
 reference large items by version. A short local preview never advances
@@ -267,6 +386,47 @@ exit can recover an offline connection before dispatch. Check ownership
 and isolation before identifying an exit as temporarily unavailable.
 Bound the flow of bytes in both directions and reserve space for control
 messages so a busy exit can reject one request without dropping others.
+
+## Testing and release
+
+Run `npm test` in `app` to exercise the transport with a simulated
+native bridge. Run `cargo test --locked -p weft-app` for
+the native transport and `cargo test --locked -p weft-common -p weftd`
+for the relay protocol and daemon.
+Test with synthetic history and an isolated profile. Measure the first
+correct text separately from remote confirmation. Report link delay per
+direction, throughput and cache state. Check rapid switching, suspended
+connections, rewinds and simultaneous live and bulk traffic.
+
+Release only after CI passes on the squashed master commit. The one-time
+0.1.9 reissue also requires a successful **Release** trial on that commit
+with `replace_019=true`. The workflow verifies the signed packages and
+stages the complete replacement as a draft, then updates master and the
+tag together. If publication stops, rerun the failed publish job in the
+same run immediately. Reruns and the original artifacts are available
+for at most 30 days. Only a writer can reliably see drafts. A retry
+before the push retires its own draft if master has advanced. Repeat the
+trial on the new master. Never mix builds.
+
+If the run has expired, pause releases and inspect the remote tag, master,
+original release ID and `weft-pending-019-<run>` by ID. Check the workflow
+run's source SHA, draft target, bot author and asset uploaders. Stop on
+any mismatch.
+
+- If the tag still points to the original commit, verify the original
+  release against `check_original` in `publish.py`. A maintainer can
+  discard only the matching unpublished draft and repeat the trial.
+- If the tag moved, require the release commit on master, its parent
+  equal to the dispatched SHA and matching `Replaces` and `Release-Run`
+  trailers. Download all 16 staged assets by ID. Run `verify.py` from
+  that commit on the 14 listed files. Compare the signed list with
+  `SHA256SUMS` and the entire `asset_inventory` with `Assets-SHA256`.
+  Recheck the refs and draft immediately before resuming only the
+  publication steps of `stage_reissue` and `publish`. Retire the original
+  release only if still present and verified. Publish that same draft
+  under the existing tag as latest. Never push another commit or tag.
+
+Verify the public manifest and package signatures before updating any machine.
 
 ## UI style
 

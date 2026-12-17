@@ -29,6 +29,7 @@
 | Operation | Boundary |
 | --- | --- |
 | Prompt | 2 MiB of UTF-8 JSON including escaped text and attachment metadata |
+| Long replies | Above 8 MiB of stored JSON, read or copy the original as plain text, about 128 KiB per page. Reading uncached pages needs the machine online. |
 | Answer to an agent question | 64 KiB per answer |
 | Upload or ordinary file download | 20 MiB per file |
 | References | 128 distinct selections per message, 16 notification targets |
@@ -90,8 +91,11 @@ reporting uses SGR. Input echo depends on the round trip to the machine.
   a 112 MiB working budget. Active content, pending edits and decoded
   media can need additional memory. Device quotas may evict data sooner.
 - A project snapshot allows up to 200,000 files with a 100 MiB per-file
-  limit. The project transfer and per-machine archive streams have an
-  8 GiB limit. Large files, dependency environments such as `node_modules`
+  limit. Transfers and backups allow 128 MiB per record and 8 GiB of
+  expanded data per machine. Large threads can span records. A 10 GiB
+  thread can sync in pages and still exceed the backup limit. Keep an
+  independent copy of the stopped daemon's entire data directory, CLI
+  homes and projects. Large files, dependencies such as `node_modules`
   and `.venv`, build caches, links and known sensitive paths may be
   excluded. Git history has separate safety checks. Inspect the result
   before deleting the source. Keep independent backups of valuable files.

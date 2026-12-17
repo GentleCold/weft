@@ -86,8 +86,9 @@ before changing a boundary. Document changes to these rules first.
   Gate hover on `(hover: hover)` and motion on `prefers-reduced-motion: no-preference`.
 - Use strict TypeScript, hand formatted to 120 columns. Solid 2 writes are
   deferred. Track reads in accessors or effect sources. Use `untrack` for
-  deliberate snapshots. Key refreshed rows. Use `readAll` for whole-thread
-  work. Lazy-load large libraries. Put visible strings in `app/src/strings.ts`.
+  deliberate snapshots. Key refreshed rows. Use `readTail` for live rows,
+  `related` for earlier panel entries and absolute positions for history.
+  Lazy-load large libraries. Put visible strings in `app/src/strings.ts`.
 
 ## Verify
 
@@ -98,9 +99,11 @@ in `app` and `relay`. Run before committing.
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo run --locked -p weft-proto --bin export-ts
-(cd app && npm run typecheck && npm run build)
+cargo test --locked -p weft-common -p weftd
+(cd app && npm run typecheck && npm test && npm run build)
 (cd relay && npm run typecheck && npm run hub -- check my-weft)
 cargo clippy --locked -p weft-app -- -D warnings
+cargo test --locked -p weft-app
 ```
 
 Check the generated diff. Use a local Worker and daemon, exercise a real
@@ -129,3 +132,7 @@ changed and any platform gaps. The browser build is for development.
   Bump `PROTOCOL_VERSION` for incompatible wire changes. Document the
   coordinated upgrade, archive format and data preservation. Deploy
   the matching Worker separately.
+- The protocol 9 reissue of 0.1.9 is bound to the original release ID,
+  signed package set and tag. Only that dispatch can use `replace_019`.
+  Retry a failed publish job with its original artifacts. Never reuse
+  another version number or overwrite assets by name.

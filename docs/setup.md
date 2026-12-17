@@ -96,6 +96,11 @@ selected downloads in one directory. From a trusted checkout of the
 matching release, use Python 3.11+ and `minisign`. Replace the example
 with the exact filename of each download.
 
+For the 0.1.9 reissue, check out the exact **Build** commit printed on
+the release page. An existing local `v0.1.9` tag can still point to the
+first build. If using a source archive, add `--manifest-sha256 DIGEST`
+to the command with the **SHA256SUMS.txt** digest from the release notes.
+
 ```sh
 python3 .github/scripts/verify.py downloads/Weft_0.1.9_aarch64.dmg
 ```
@@ -180,20 +185,30 @@ It starts on demand. A cold index or missing toolchain can limit results.
 
 ## Updating
 
-Before the switch, connect every retained device once on 0.1.8 and
-confirm the trusted client can see each machine online. Finish any domain
-move to a dedicated hostname on that release. Remove retired devices
-only after checking their data. An incomplete device registry stops
-the upgrade before catalog changes. If deployment was interrupted at
-this check, restore the previous Worker version with its original
-bindings, finish pairing there and retry.
+The reissued 0.1.9 uses **protocol 9** for paged history. Update the
+Worker, daemons and clients together. Peers on different protocols
+refuse to connect.
 
-Use one release across the Worker, daemons and clients. Protocol 8 requires
-a coordinated update. Peers on different protocols refuse to connect.
-Download and verify every package first. Finish turns, terminal jobs and
-pending transfers. Keep independent access to each machine. Stop the
-daemons before copying their complete data directories, including keys.
+- **From 0.1.8** — Connect every retained device on 0.1.8. Confirm that
+  the trusted client sees each machine online and finish any move to a
+  dedicated hostname. Check data on retired devices before removing them.
+  An incomplete device registry stops the upgrade before catalog changes.
+  If it stops here, restore the previous Worker with its original bindings,
+  finish pairing on 0.1.8 and retry.
+- **From the first 0.1.9 (protocol 8)** — Keep your current registration
+  and profile. Never downgrade to 0.1.8. Automatic updates skip the same
+  version number.
+
+For this reissue, install the packages manually on every device. Match
+the **Build** commit and **SHA256SUMS.txt** digest on the release page
+when verifying downloads. Both builds have the same filenames and version.
+Finish turns, terminal jobs and pending transfers. Keep independent
+access to each machine. Stop the daemons before copying their complete
+data directories, including keys.
 Preserve the matching installers, project files and CLI homes separately.
+On the first start from 0.1.8, the daemon builds local indexes before
+coming online. Allow time for it to read the existing history. A large
+database can take minutes. Keep the process running.
 The current client reads **v3 archives only**. Keep the matching app and
 keys for any earlier archive. Never run an older daemon on an upgraded
 database.
@@ -213,8 +228,8 @@ Native CLI histories can still contain these details.
 - In the matching source under `relay/`, run `npm ci`, sign in as above,
   run `npm run hub -- update my-weft` and remove the temporary OAuth profile.
   Keep the same Worker, custom domain, path, `HUB_KEY` and Durable Objects.
-- Run `weftd update` and restart the service or replace the verified binary
-  while stopped. Keep the original profile, user and directories.
+- Replace the stopped daemon with the verified binary, then start the
+  service. Keep the original profile, user and directories.
 - Update each app in place. Check the trusted badge, device network and a
   real session on each machine. A normal update retains pairings.
 
