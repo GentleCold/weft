@@ -3,6 +3,13 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.10 - 2026-12-17
+
+### Features
+
+- **workbench**: Connect threads across machines and streamline daily work (#14)
+- **threads**: Wake linked work and follow questions side by side (#15)
+
 ## 0.1.9 - 2026-12-17
 
 ### Features
