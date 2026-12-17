@@ -14,6 +14,10 @@ What changed in each Weft release, newest first.
 - **release**: Verify the installed NSIS marker and packaged backup rules (#10)
 - **release**: Verify the Android certificate independently of signer labels (#11)
 
+### Performance
+
+- **sync**: Open long threads quickly and keep live controls responsive
+
 ## 0.1.8 - 2026-12-15
 
 ### Features
