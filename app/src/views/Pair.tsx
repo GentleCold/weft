@@ -116,6 +116,8 @@ export function Leaving(): JSX.Element {
 
 export function Pair(): JSX.Element {
   const [worker, setWorker] = createSignal("");
+  const [alternatives, showAlternatives] = createSignal(false);
+  const mismatch = () => hub.status === "rejected" && hub.reason === "check protocol";
   const [replace, setReplace] = createSignal(false);
   const [code, setCode] = createSignal("");
   const [acceptTrust, setAcceptTrust] = createSignal(false);
@@ -242,100 +244,115 @@ export function Pair(): JSX.Element {
         class="pair-card"
         onSubmit={(event) => {
           event.preventDefault();
-          void use(code());
+          if (!mismatch() || alternatives()) void use(code());
         }}
       >
         <div class="pair-brand">
           <Weave />
           <h1>Weft</h1>
         </div>
-        <p class="pair-slogan">{t.slogan}</p>
-        <Show when={recovery()}>
-          <Show when={unreadableWork()}><p role="alert" class="problem">{t.settings.unreadableWork}</p></Show>
-          <Show when={[unsyncedText(), ...outbox.list.map(messageCopy)].filter(Boolean).join("\n\n")}>
-            {(text) => <Field label={t.settings.recoverDraft}><textarea readonly value={text()} /></Field>}
+        <Show when={mismatch()} fallback={<p class="pair-slogan">{t.slogan}</p>}>
+          <strong class="pair-slogan">{t.pair.update}</strong>
+          <p role="status">{t.pair.version}</p>
+          <AppUpdate />
+          <Show when={!appUpdate()}>
+            <Button kind="primary" onClick={() => openExternal("https://github.com/GentleCold/weft/releases/latest")}>
+              {t.update.page}
+            </Button>
           </Show>
-          <label><input type="checkbox" disabled={joining() || !!pending()} checked={discard()} onChange={(e) => setDiscard(e.currentTarget.checked)} />
-            {t.settings.discardDraft}</label>
+          <button class="link" type="button" aria-expanded={alternatives() ? "true" : "false"}
+            disabled={joining() || !!pending()} onClick={() => showAlternatives(!alternatives())}>
+            {t.pair.alternatives}
+          </button>
         </Show>
-        <Show when={!pending()} fallback={
-          <Show when={!pending()?.first} fallback={<p role="status">{t.pair.joining}</p>}>
-            <strong>{t.pair.matchCode}</strong>
-            <code class="approval-id">{checkDigits(pending()!.challenge)}</code>
-            <p role="status">{t.pair.approveHint}</p>
-          </Show>
-        }>
-          <NewDomain disabled={joining()} />
-          <SavedConnections disabled={joining() || recovery() && !discard()} select={async ({ id }) => {
-            setJoining(true);
-            setProblem(await restoreConnection(id, discard()));
-            setJoining(false);
-          }} />
-          <Show when={hub.status === "rejected"}>
-            <label class="trust-first"><input type="checkbox" checked={replace()}
-              onChange={(event) => setReplace(event.currentTarget.checked)} />
-              <span>{t.pair.replace}</span>
-            </label>
-          </Show>
-          <Field label={t.pair.worker} hint={t.pair.workerHint}>
-            <input class="pair-worker mono" value={worker()} maxlength={320} placeholder="relay.example.com"
-              onInput={(event) => { setWorker(event.currentTarget.value); setAcceptTrust(false); setProblem(""); }}
-              inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck={false}
-              required disabled={joining()} />
-          </Field>
-          <Field label={t.pair.code} hint={t.pair.codeHint}>
-            <input
-              class="pair-code"
-              disabled={joining()}
-              value={code()}
-              placeholder="W2-…"
-              maxlength={1024}
-              onInput={(event) => { setCode(event.currentTarget.value); setAcceptTrust(false); setProblem(""); }}
-              autocapitalize="characters"
-              autocomplete="off"
-              spellcheck={false}
-              required
-            />
-          </Field>
-          <Show when={invitation(code())?.first}>
+        <Show when={!mismatch() || alternatives()}>
+          <Show when={recovery()}>
+            <Show when={unreadableWork()}><p role="alert" class="problem">{t.settings.unreadableWork}</p></Show>
+            <Show when={[unsyncedText(), ...outbox.list.map(messageCopy)].filter(Boolean).join("\n\n")}>
+              {(text) => <Field label={t.settings.recoverDraft}><textarea readonly value={text()} /></Field>}
+            </Show>
             <label class="trust-first">
-              <input type="checkbox" checked={acceptTrust()} disabled={joining()}
-                onChange={(event) => setAcceptTrust(event.currentTarget.checked)} />
-              <span><strong>{t.pair.first}</strong><br />{t.pair.firstHint}</span>
+              <input type="checkbox" disabled={joining() || !!pending()} checked={discard()}
+                onChange={(e) => setDiscard(e.currentTarget.checked)} />
+              {t.settings.discardDraft}
             </label>
           </Show>
-        </Show>
-        <Show when={problem() || (hub.status === "rejected" && t.pair.rejected(hub.reason))}>
-          {(text) => <p class="problem">{text()}</p>}
-        </Show>
-        <AppUpdate />
-        <Show when={hub.status === "rejected" && !appUpdate()}>
-          <Button onClick={() => openExternal("https://github.com/GentleCold/weft/releases/latest")}>{t.update.page}</Button>
-        </Show>
-        <div class="form-foot">
-          <Show when={pending()}>
-            <Button disabled={joining()} onClick={cancel}>
-              {t.common.cancel}
-            </Button>
+          <Show when={!pending()} fallback={
+            <Show when={!pending()?.first} fallback={<p role="status">{t.pair.joining}</p>}>
+              <strong>{t.pair.matchCode}</strong>
+              <code class="approval-id">{checkDigits(pending()!.challenge)}</code>
+              <p role="status">{t.pair.approveHint}</p>
+            </Show>
+          }>
+            <NewDomain disabled={joining()} />
+            <SavedConnections disabled={joining() || recovery() && !discard()} select={async ({ id }) => {
+              setJoining(true);
+              setProblem(await restoreConnection(id, discard()));
+              setJoining(false);
+            }} />
+            <Show when={hub.status === "rejected"}>
+              <label class="trust-first"><input type="checkbox" checked={replace()}
+                onChange={(event) => setReplace(event.currentTarget.checked)} />
+                <span>{t.pair.replace}</span>
+              </label>
+            </Show>
+            <Field label={t.pair.worker} hint={t.pair.workerHint}>
+              <input class="pair-worker mono" value={worker()} maxlength={320} placeholder="relay.example.com"
+                onInput={(event) => { setWorker(event.currentTarget.value); setAcceptTrust(false); setProblem(""); }}
+                inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck={false}
+                required disabled={joining()} />
+            </Field>
+            <Field label={t.pair.code} hint={t.pair.codeHint}>
+              <input
+                class="pair-code"
+                disabled={joining()}
+                value={code()}
+                placeholder="W2-…"
+                maxlength={1024}
+                onInput={(event) => { setCode(event.currentTarget.value); setAcceptTrust(false); setProblem(""); }}
+                autocapitalize="characters"
+                autocomplete="off"
+                spellcheck={false}
+                required
+              />
+            </Field>
+            <Show when={invitation(code())?.first}>
+              <label class="trust-first">
+                <input type="checkbox" checked={acceptTrust()} disabled={joining()}
+                  onChange={(event) => setAcceptTrust(event.currentTarget.checked)} />
+                <span><strong>{t.pair.first}</strong><br />{t.pair.firstHint}</span>
+              </label>
+            </Show>
           </Show>
-          <Show when={canScan && !pending()}>
-            <Button onClick={() => {
-              if (!workerAddress(worker())) return setProblem(t.pair.badWorker);
-              setProblem("");
-              setScanning(true);
-            }} disabled={joining()}>
-              {t.pair.scan}
-            </Button>
+          <Show when={problem() || (hub.status === "rejected" && !mismatch() && refused(hub.reason))}>
+            {(text) => <p class="problem">{text()}</p>}
           </Show>
-          <span class="grow" />
-          <Show when={!pending()}>
-            <Button kind="primary" type="submit"
-              disabled={joining() || !worker().trim() || !code().trim() || (recovery() && !discard()) ||
-                (!!invitation(code())?.first && !acceptTrust())}>
-              {joining() ? t.pair.joining : t.pair.submit}
-            </Button>
-          </Show>
-        </div>
+          <Show when={!mismatch()}><AppUpdate /></Show>
+          <div class="form-foot">
+            <Show when={pending()}>
+              <Button disabled={joining()} onClick={cancel}>
+                {t.common.cancel}
+              </Button>
+            </Show>
+            <Show when={canScan && !pending()}>
+              <Button onClick={() => {
+                if (!workerAddress(worker())) return setProblem(t.pair.badWorker);
+                setProblem("");
+                setScanning(true);
+              }} disabled={joining()}>
+                {t.pair.scan}
+              </Button>
+            </Show>
+            <span class="grow" />
+            <Show when={!pending()}>
+              <Button kind="primary" type="submit"
+                disabled={joining() || !worker().trim() || !code().trim() || (recovery() && !discard()) ||
+                  (!!invitation(code())?.first && !acceptTrust())}>
+                {joining() ? t.pair.joining : t.pair.submit}
+              </Button>
+            </Show>
+          </div>
+        </Show>
         {import.meta.env.PROD && <VersionInfo />}
       </form>
       <Show when={scanning()}>

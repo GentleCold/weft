@@ -5,6 +5,7 @@ import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-j
 import type { JSX } from "@solidjs/web";
 
 import { ANSWER_LIMIT, type PermissionOption, type QueuedReply } from "../proto";
+import { questionIntro } from "../lib/steps";
 import { utf8 } from "../lib/bytes";
 import { answerDraft } from "../state/answers";
 import { query, type Body } from "../state/sessions";
@@ -168,10 +169,9 @@ export function Questions(props: {
         </Show>
       }
     >
-      <Show when={site()} fallback={<div class="ask">
-        <Show when={props.body.prompt}><p class="ask-prompt">{props.body.prompt}</p></Show>
-        <Show when={props.body.delivery !== "blocking"}>
-          <p class="ask-help">{props.body.delivery === "follow_up" && !props.child ? t.item.followUp : t.item.concurrent}</p>
+      <Show when={site()} fallback={<div class="ask questionnaire">
+        <Show when={questionIntro(props.body.prompt, props.body.questions)}>
+          {(intro) => <p class="ask-prompt">{intro()}</p>}
         </Show>
         <For each={props.body.questions}>
           {(question, at) => (
@@ -232,6 +232,10 @@ export function Questions(props: {
             </div>
           )}
         </For>
+        <Show when={props.body.delivery !== "blocking"}>
+          <p class="ask-timing">{props.body.delivery === "follow_up" && !props.child
+            ? t.item.followUp : t.item.concurrent}</p>
+        </Show>
         <div class="ask-foot">
           <button
             type="button"

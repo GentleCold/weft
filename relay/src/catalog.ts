@@ -440,7 +440,7 @@ export class Catalog {
       case "set_context_limit": {
         const session = this.observed(m);
         check(!session.archived && (session.context_limit ?? null) === m.previous);
-        check(m.limit === null || Number.isInteger(m.limit) && m.limit > 0 && m.limit <= 0xffffffff);
+        check(m.limit === null || Number.isInteger(m.limit) && m.limit > 0 && m.limit <= 1_000_000);
         await this.commit([{ ...session, context_limit: m.limit ?? undefined }]);
         return this.owner(session);
       }

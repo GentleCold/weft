@@ -10,7 +10,7 @@ import type { Transfer } from "./Transfer";
  * may begin with `~`, the home directory, which is also what a relative
  * path is taken from.
  */
-export type MachineQuery = { "kind": "notes" } | { "kind": "usage", boundaries: number[], } | { "kind": "titles", ids: Array<string>, } | { "kind": "previews", threads: Array<ThreadRevision>, } | { "kind": "archive",
+export type MachineQuery = { "kind": "notes" } | { "kind": "usage", boundaries: number[], project_id?: string, } | { "kind": "titles", ids: Array<string>, } | { "kind": "previews", threads: Array<ThreadRevision>, } | { "kind": "archive",
 /**
  * Digest of the original portable index, including its source machine.
  */

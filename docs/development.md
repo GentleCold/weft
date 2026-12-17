@@ -55,6 +55,13 @@ changes the run ID. Adapters may lower a native compaction threshold at a
 turn boundary. Per-reply measurements stay with the prompt's turn stats on
 the daemon, separate from the daily usage index.
 
+The client and Worker accept custom thread limits of 1 to 1,000,000 tokens.
+Automatic mode follows the reported model window.
+
+A usage request may select one project. The daemon filters both the first
+retained date and daily totals by project and echoes the selection. The
+client checks the scope before displaying or caching a result.
+
 Messages have a durable identity before delivery. A queued message can
 steer an active native turn without creating a false checkpoint. Confirm
 steering only on a matching native receipt. If guidance is unavailable or
@@ -364,7 +371,8 @@ messages can pass between blocks. A subscriber combines consecutive row
 updates already queued in order into a single frame. It never waits for a
 batch or crosses a rewind. See `server/window.rs` and `lib/history.ts`.
 
-A dedicated upload starts at 32 KiB and adjusts to acknowledgement
+Read local files in slices of up to 512 KiB and pass views into the
+current slice to the sender. A dedicated upload starts at 32 KiB and adjusts to acknowledgement
 spacing and round-trip time, up to 24 parts of 52 KiB. Recent input
 limits new writes to a 96 KiB outstanding budget. On the live connection
 each lane admits up to eight parts, with 48 KiB for files during input.
@@ -374,7 +382,9 @@ directory before replacing an existing destination.
 
 From `app`, run `node tests/uplink-bench.js [synthetic-jpeg]` to compare
 cold and warm writes, messages and Stop on a shared virtual FIFO with
-20 or 500 ms RTT and a drop from 20 to 2 Mbps. From `relay`, run
+20 or 500 ms RTT and a drop from 20 to 2 Mbps. The 1 ms scenarios model
+a gigabit link and an uncapped queue. They exclude CPU and disk costs.
+From `relay`, run
 `node --test tests/*.mjs` to check grants and account bindings.
 
 In the other direction, upload long commands as acknowledged parts.

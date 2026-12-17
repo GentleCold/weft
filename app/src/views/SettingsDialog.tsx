@@ -20,7 +20,7 @@ import { HarnessSettings } from "./HarnessSettings";
 import { JoinCommand } from "./JoinCommand";
 import { MachineProfiles } from "./MachineProfiles";
 import { Select } from "./pick";
-import { Button, Dialog, Icon, IconButton, type IconName } from "./ui";
+import { Button, CopyMessage, Dialog, Icon, IconButton, type IconName } from "./ui";
 
 export function SettingsDialog(props: { machineId?: string; onClose: () => void }): JSX.Element {
   type Tab = keyof typeof t.settings.tabs;
@@ -54,7 +54,12 @@ export function SettingsDialog(props: { machineId?: string; onClose: () => void 
         <div class="settings-page" hidden={tab() !== "backup"}><PendingTransfers /><Backups /></div>
       </Show>
       <Show when={opened("general")}>
-        <div class="settings-page" hidden={tab() !== "general"}><Updates /><Downloads active={tab() === "general"} /><NoticesSection /><Shortcuts /></div>
+        <div class="settings-page general" hidden={tab() !== "general"}>
+          <Updates />
+          <Downloads active={tab() === "general"} />
+          <NoticesSection />
+          <Shortcuts />
+        </div>
       </Show>
     </Dialog>
   );
@@ -319,12 +324,13 @@ function Shortcuts(): JSX.Element {
 function Updates(): JSX.Element {
   const [updating, setUpdating] = createSignal(false);
   const [outcome, report] = createOutcome();
+  const available = () => behind().filter((entry) => entry.online);
   const upgrade = async () => {
     const version = hub.release?.version;
-    if (!version || !await confirm(t.update.confirm, t.update.servers)) return;
+    const pending = available();
+    if (!version || !pending.length || !await confirm(t.update.confirm, t.update.servers)) return;
     setUpdating(true);
     const failures: string[] = [];
-    const pending = behind();
     for (const { name, machineId } of pending) {
       report(t.update.progress(name));
       try {
@@ -345,14 +351,21 @@ function Updates(): JSX.Element {
     <VersionInfo hubVersion={hub.version} />
     <AppUpdate />
     <Show when={behind().length > 0}>
-      <p class="muted">
-        {t.update.behind(
-          behind().map((entry) => `${entry.name} ${entry.version}`),
-          hub.release?.version ?? "",
-        )}
-      </p>
-      <Button disabled={updating()} onClick={() => upgrade()}>{t.update.servers}</Button>
-      <pre class="command">{[...new Set(behind().map((entry) => entry.command))].join("\n")}</pre>
+      <For each={behind()} keyed={(entry) => entry.machineId}>{(entry) => (
+        <div class="settings-heading version-row">
+          <Icon name="machine" /><strong>{entry().name}</strong>
+          <code>{entry().version}</code>
+          <span class="grow" />
+          <span class="muted">{entry().online ? "→ " + hub.release?.version : t.side.offline}</span>
+        </div>
+      )}</For>
+      <Show when={available().length}>
+        <Button disabled={updating()} onClick={() => upgrade()}>{t.update.servers}</Button>
+      </Show>
+      <details class="manual-update">
+        <summary>{t.update.manual}</summary>
+        <div class="settings-heading"><code>weftd update</code><CopyMessage compact text={() => "weftd update"} /></div>
+      </details>
     </Show>
     <Outcome outcome={outcome()} />
   </section>;

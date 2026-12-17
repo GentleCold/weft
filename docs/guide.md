@@ -313,6 +313,12 @@ paste with the buttons, Ctrl+Shift+C/V or Cmd+C/V on Mac. Without a
 selection Ctrl+C can interrupt a job. Ctrl/Cmd+click opens a link.
 Check multiline pastes. Restarting the daemon ends its terminals.
 
+On a phone, Search and Files sit beside the title. Open the grid for
+notes, Git, instructions, scheduled wakes and cross-machine references.
+Open a terminal from the machine heading. The archive icon beside a
+project reveals its read-only threads. Tool calls with no details share
+one count per visible turn. Expand a summary to inspect available details.
+
 ## Engines and usage
 
 In **Settings**, choose a machine. Under accounts, sign in to a CLI or
@@ -333,7 +339,7 @@ through another machine. Only the trusted client can approve invitations.
   moves them to `~/.agents/skills-disabled`. Weft maintains links for
   Claude Code. Built-in, project and separately installed skills keep
   their own scope. Restart the CLI after changes.
-- **Usage** shows daily activity by machine and engine. Select a day or
+- **Usage** shows daily activity by machine, project and engine. Select a day or
   date range. Claude Code and Codex show the last request's input tokens
   and the turn's output. Antigravity reports window occupancy separately.
   Offline machines show the last saved values. These figures cannot
@@ -343,8 +349,8 @@ through another machine. Only the trusted client can approve invitations.
   a connection.
 
 Open **Context limit** from the thread title or a reply’s woven meter.
-**Auto** uses the window reported for that reply. A custom limit syncs
-across devices. The meter uses it when the window is unknown or larger.
+**Auto** uses the window reported for that reply. A custom limit of up to
+1,000,000 tokens syncs across devices. The meter uses it when the window is unknown or larger.
 Open the meter to compare both percentages. Codex reports the last
 request, Claude Code its input including cache, and Antigravity the
 occupied window. Weft skips missing readings. Changing the limit leaves

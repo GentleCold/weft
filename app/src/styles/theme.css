@@ -206,6 +206,10 @@ textarea {
 .icon-branch, .icon-tiles, .icon-download { --thread-color: #23817b; }
 .icon-context, .icon-note, .icon-wake, .icon-extension, .icon-tabs, .icon-archive { --thread-color: #8865ad; }
 .icon-folder, .icon-openFolder { --thread-color: #bd7431; }
+.icon-copy { color: #375591; --thread-color: #6781bd; }
+.icon-fork, .icon-network { color: #266e69; --thread-color: #409484; }
+.icon-branch { color: #5d4f91; --thread-color: #9b74b9; }
+.icon-context { color: #35647a; --thread-color: #468e9b; }
 .icon-warning, .icon-trash, .icon-stop, .icon-quote, .icon-plus, .icon-minus, .icon-up, .icon-back, .icon-down,
 .icon-chevron, .icon-forward, .icon-close, .icon-more, .icon-grip, .icon-check, .icon-bolt {
   color: inherit;
@@ -551,8 +555,8 @@ textarea {
   flex: none;
 }
 .session-mark {
-  --warp: #427787;
-  --weft: #e89b67;
+  --warp: #525b8e;
+  --weft: #2f9288;
   display: inline-grid;
   flex: none;
   place-items: center;
@@ -561,15 +565,14 @@ textarea {
   color: var(--ink);
 }
 .session-mark svg { width: 18px; height: 18px; overflow: visible; }
-.session-mark .warp { fill: var(--warp); }
-.session-mark .weft { fill: var(--weft); }
-.session-mark .needle { fill: var(--ink); transform: translate(14px, 14px); }
+.session-mark .warp { stroke: var(--warp); }
+.session-mark .weft { stroke: var(--weft); }
+.session-mark .needle { display: none; fill: var(--thread); stroke: var(--paper); stroke-width: 1px; }
 .session-mark[data-state="idle"] {
   --warp: #7d898a;
   --weft: #c4cbc9;
 }
 .session-mark[data-state="idle"] svg { width: 14px; height: 14px; }
-.session-mark[data-state="idle"] .needle { display: none; }
 .session-mark[data-state="idle"].unread { --warp: #494d9a; --weft: #e28a67; }
 .session-mark.unread svg { width: 18px; height: 18px; }
 .session-mark.empty { visibility: hidden; }
@@ -850,7 +853,7 @@ textarea {
   .segmented button,
   .menu-list button,
   .choices li {
-  border-radius: 7px;
+    border-radius: 7px;
     transition:
       background-color 0.1s ease,
       border-color 0.1s ease;

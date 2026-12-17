@@ -167,6 +167,23 @@
 .backup-contents li:nth-child(2) .icon { background: var(--hl-soft); }
 .backup-contents li:last-child .icon { background: var(--yellow-soft); }
 .settings-versions { flex-wrap: wrap; gap: 8px 24px; font-size: 14px; }
+.general { background: var(--tint); }
+.general .section {
+  padding: 14px;
+  border: 1px solid var(--soft);
+  border-radius: 15px;
+  margin: 0 0 12px;
+  background: var(--paper);
+  gap: 10px;
+}
+.general .settings-versions { display: grid; gap: 10px; }
+.general .settings-versions code { margin-left: auto; }
+.general .settings-versions .link { justify-self: start; }
+.version-row { min-width: 0; }
+.version-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.version-row .muted { white-space: nowrap; }
+.manual-update { color: var(--muted); font-size: 13px; }
+.manual-update .settings-heading { margin-top: 8px; }
 .settings-versions code { font-size: 13px; color: var(--muted); }
 .licenses { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .licenses > :is(pre, .manual-copy, [role="status"]) { grid-column: 1 / -1; }
@@ -248,9 +265,9 @@
   .machine-picker .select.small > .select-field { font-size: 16px; }
   .machine-agents .harness { column-gap: 6px; }
   .harness-title label { flex-basis: auto; margin-left: auto; font-size: 12px; }
-  .harness-tools { display: grid; grid-template-columns: 1fr 1fr; }
+  .harness-tools { display: flex; justify-content: space-between; gap: 2px; }
   .harness-tools .grow { display: none; }
-  .harness-tools .profile-add { width: 100%; justify-content: center; }
+  .harness-tools .profile-add { width: auto; justify-content: center; }
   .harness-title { padding-inline: 2px; }
   .profile-row { gap: 8px; padding-inline: 4px; }
   .profile-detail .form-foot { gap: 4px; }

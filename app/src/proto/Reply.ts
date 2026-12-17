@@ -22,9 +22,9 @@ import type { SpaceIndex } from "./SpaceIndex";
 import type { UsageDay } from "./UsageDay";
 import type { Wake } from "./Wake";
 
-export type Reply = { "kind": "usage", days: Array<UsageDay>,
+export type Reply = { "kind": "usage", project_id?: string, days: Array<UsageDay>,
 /**
- * First retained turn on this machine, even outside the requested range.
+ * First retained turn in this scope, even outside the requested range.
  */
 earliest: number | null,
 /**

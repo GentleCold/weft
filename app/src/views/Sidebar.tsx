@@ -24,7 +24,6 @@ import { WindowRows } from "./WindowRows";
 import { Avatar, ProjectMark } from "./avatar";
 import { JoinCommand } from "./JoinCommand";
 import {
-  Button,
   DragLine,
   Disclosure,
   Icon,
@@ -183,14 +182,6 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
               <JoinCommand />
             </div>
           </Show>
-          <Show when={hub.machines.length > 0 && hub.projects.length === 0}>
-            <div class="hint">
-              <p>{t.side.noProjects}</p>
-              <Button kind="primary" onClick={() => setDialog({ kind: "project", project: null })}>
-                {t.side.newProject}
-              </Button>
-            </div>
-          </Show>
           <For each={hub.machines} keyed={(machine) => machine.id}>
             {(machine) => <MachineGroup machine={machine()} groups={groups()} />}
           </For>
@@ -252,19 +243,22 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
             {!props.machine.endpoint ? t.side.detached : props.machine.online ? t.side.connected : t.side.offline}
           </span>
         </button>
+        <Show when={props.machine.endpoint}>
+          <IconButton icon="terminal" label={t.term.list(props.machine.name)} on={open() && shells()}
+            mark={running()?.length && content.daemons[id()] === "online" ? String(running().length) : undefined}
+            onClick={() => {
+              if (open() || !shells()) toggleShells();
+              if (!open()) fold(id());
+            }} />
+          <IconButton icon="addProject" label={t.side.newProject}
+            onClick={() => setDialog({ kind: "project", project: null, machineId: id() })} />
+        </Show>
       </header>
       <Disclosure open={open()}>
         <Show when={props.machine.endpoint}>
-        <div class="space-tools">
-          <button type="button" title={t.term.list(props.machine.name)}
-            aria-expanded={shells() ? "true" : "false"} onClick={toggleShells}>
-            <Icon name="terminal" />{t.term.name}
-            <Show when={running()?.length && content.daemons[id()] === "online"}><small>{running().length}</small></Show>
-          </button>
-          <button type="button" title={t.side.newProject} onClick={() => setDialog({ kind: "project", project: null, machineId: id() })}>
-            <Icon name="addProject" />{t.side.newProject}
-          </button>
-        </div>
+          <Show when={!projects().length}>
+            <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
+          </Show>
         <Disclosure open={shells()}>
           <div class="shell-list">
             <div class="shell-actions">
@@ -382,7 +376,7 @@ function GroupGrip(props: {
 function ProjectGroup(props: { registered: boolean; project: Project; siblings: Project[]; sessions: Session[] }): JSX.Element {
   const sessions = createMemo(() => {
     const all = props.sessions;
-    return untrack(() => all.filter((session) => !session.pinned));
+    return untrack(() => all.filter((session) => !session.pinned || session.archived));
   });
   const members = createMemo(() => {
     const all = sessions();
@@ -405,6 +399,7 @@ function ProjectGroup(props: { registered: boolean; project: Project; siblings: 
     return hasUnread(sessions());
   };
   const start = () => {
+    setShelf(false);
     if (!open()) fold(props.project.id);
     setDialog({ kind: "session", project: props.project });
   };
@@ -432,6 +427,13 @@ function ProjectGroup(props: { registered: boolean; project: Project; siblings: 
             <span class="state-mark unread" title={t.side.unread} />
           </Show>
         </button>
+        <Show when={archived().length}>
+          <IconButton icon="archive" label={t.side.archived(archived().length)} on={open() && shelf()}
+            onClick={() => {
+              setShelf(!open() || !shelf());
+              if (!open()) fold(props.project.id);
+            }} />
+        </Show>
         <Show when={props.registered}>
           <IconButton icon="edit" label={t.side.editProject}
             onClick={() => setDialog({ kind: "project", project: props.project })} />
@@ -439,20 +441,16 @@ function ProjectGroup(props: { registered: boolean; project: Project; siblings: 
         </Show>
       </header>
       <Disclosure open={open()}>
-        <SessionRows sessions={active().order} depths={active().depths} />
-        <Show when={archived().length > 0}>
-          <button
-            type="button"
-            class={{ "row-shelf": true, open: shelf() }}
-            aria-expanded={shelf() ? "true" : "false"}
-            onClick={() => setShelf((was) => !was)}
-          >
-            <Icon name="chevron" />
-            {t.side.archived(archived().length)}
-          </button>
-          <Disclosure open={shelf()}>
-            <SessionRows sessions={archived()} />
-          </Disclosure>
+        <Show when={shelf() && archived().length} fallback={
+          <>
+            <SessionRows sessions={active().order} depths={active().depths} />
+            <Show when={!props.sessions.length && props.registered}>
+              <div class="empty-directory"><Icon name="conversation" />{t.side.noSessions}</div>
+            </Show>
+          </>
+        }>
+          <div class="archive-label">{t.side.archived(archived().length)}</div>
+          <SessionRows sessions={archived()} />
         </Show>
       </Disclosure>
     </section>

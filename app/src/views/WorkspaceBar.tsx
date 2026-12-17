@@ -111,8 +111,9 @@ function Layout() {
   );
 }
 
-export function WorkspaceBar(props: { children?: JSX.Element }): JSX.Element {
+export function WorkspaceBar(props: { children?: JSX.Element; dismiss?: () => void }): JSX.Element {
   const session = () => sessionOf(selected());
+  const groups = Object.keys(TOOLS) as PanelGroup[];
   const project = () => byId(hub.projects, session()?.project_id);
   const machine = () => selected() && targetOf(selected()!)?.machineId;
   let intent: number | undefined;
@@ -149,9 +150,9 @@ export function WorkspaceBar(props: { children?: JSX.Element }): JSX.Element {
         </Show>
       </Show>
       <Show when={session()}>
-        <div class="workspace-tools">
+        <div class="workspace-tools" onClick={(event) => { if (event.target.closest("button")) props.dismiss?.(); }}>
           {props.children}
-          <For each={Object.keys(TOOLS) as PanelGroup[]}>{(group) => {
+          <For each={groups.filter((group) => !narrow() || group !== "tree")}>{(group) => {
             const active = () => !narrow() && !!panel() && groupOf(panel()!) === group;
             return (
               <button type="button" data-panel={group} class={{ on: active() }} title={t.panel.groups[group]}
@@ -162,10 +163,12 @@ export function WorkspaceBar(props: { children?: JSX.Element }): JSX.Element {
               </button>
             );
           }}</For>
-          <button type="button" title={t.term.name} aria-label={t.term.name} disabled={!machine()}
-            onClick={() => { const id = machine(); if (id) showTerminals(id); }}>
-            <Icon name="terminal" /><span>{t.term.name}</span>
-          </button>
+          <Show when={!narrow() && (rail() || sidebarHidden())}>
+            <button type="button" title={t.term.name} aria-label={t.term.name} disabled={!machine()}
+              onClick={() => { const id = machine(); if (id) showTerminals(id); }}>
+              <Icon name="terminal" /><span>{t.term.name}</span>
+            </button>
+          </Show>
         </div>
       </Show>
     </nav>

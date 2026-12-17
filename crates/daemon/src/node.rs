@@ -810,10 +810,13 @@ impl Node {
             }
         }
         let result = match query {
-            MachineQuery::Usage { boundaries } => self
+            MachineQuery::Usage {
+                boundaries,
+                project_id,
+            } => self
                 .shared
                 .store
-                .usage(self.config(), boundaries)
+                .usage(self.config(), boundaries, project_id)
                 .await
                 .map_err(|_| "Could not read usage. Refresh and try again.".to_string()),
             MachineQuery::Notes => {

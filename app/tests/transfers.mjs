@@ -441,3 +441,24 @@ test("account choices preserve the selected legacy binding and share providers a
   assert.ok(choices.some(p => p.cli === "claude" && p.provider_id === "p"));
   assert.ok(!choices.some(p => p.id === "recent"));
 });
+
+test("background upload reads a file in bounded slices and sends exactly the original bytes", async () => {
+  const file = Buffer.alloc(5_900_000, "loom");
+  let reads = 0;
+  class Counted extends Blob {
+    slice(start, end) {
+      assert.ok(end - start <= 512 << 10);
+      reads++;
+      return super.slice(start, end);
+    }
+  }
+  const pump = new Uplink(undefined, "background");
+  let cursor = 0;
+  await pump.send(new Counted([file]), async (offset, bytes, end) => {
+    assert.equal(offset, cursor);
+    assert.deepEqual(Buffer.from(bytes), file.subarray(offset, end));
+    cursor = end;
+  });
+  assert.equal(cursor, file.length);
+  assert.equal(reads, Math.ceil(file.length / (512 << 10)));
+});

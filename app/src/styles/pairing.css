@@ -5,7 +5,7 @@
   grid-template-columns: minmax(0, 1fr);
   place-items: center;
   min-height: 100%;
-  padding: 16px;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
   background: var(--tint);
 }
 .pair-card {
@@ -13,7 +13,7 @@
   flex-direction: column;
   gap: 14px;
   width: min(400px, 100%);
-  padding: 26px;
+  padding: clamp(16px, 5vw, 26px);
   border: var(--line);
   background: var(--paper);
   border-radius: var(--card);
@@ -152,6 +152,7 @@
   overflow-wrap: anywhere;
 }
 
+.pair-card input[type="checkbox"] { flex: none; width: 17px; height: 17px; margin-top: 3px; }
 .trust-first {
   display: flex;
   align-items: flex-start;

@@ -292,19 +292,26 @@ function SentText(props: { id: string; text: string; links?: string[] }) {
  *  many of them failed. A click shows the steps. */
 export function StepsHead(props: { run: Run; first: number; onPage: (page: StepPage) => void }): JSX.Element {
   const total = () => props.run.positions.length;
-  const open = () => props.first >= 0;
+  const open = () => total() > 0 && props.first >= 0;
   const summary = () => props.run.tools.map(([kind, count]) => `${t.item.tools[kind]} ${count}`).join(" · ");
   return (
     <>
-      <button type="button" class={{ "steps-head": true, open: open() }} data-run={props.run.id}
-        aria-expanded={open() ? "true" : "false"} onClick={() => props.onPage(open() ? "closed" : "latest")}>
-        <Icon name="chevron" />
-        <span>{summary() || t.item.thought}</span>
-        <Show when={props.run.failed > 0}>
-          <span class="minus">{t.item.failed(props.run.failed)}</span>
-        </Show>
-      </button>
-      <StepPager total={total()} first={props.first} onPage={props.onPage} />
+      <Show when={total()} fallback={
+        <div class="steps-head summary" data-run={props.run.id}>
+          <Show when={props.run.running} fallback={<Icon name="terminal" />}><BusyDots /></Show>
+          {summary()}
+        </div>
+      }>
+        <button type="button" class={{ "steps-head": true, open: open() }} data-run={props.run.id}
+          aria-expanded={open() ? "true" : "false"} onClick={() => props.onPage(open() ? "closed" : "latest")}>
+          <Icon name="chevron" />
+          <span>{summary() || t.item.thought}</span>
+          <Show when={props.run.failed > 0}>
+            <span class="minus">{t.item.failed(props.run.failed)}</span>
+          </Show>
+        </button>
+        <StepPager total={total()} first={props.first} onPage={props.onPage} />
+      </Show>
     </>
   );
 }

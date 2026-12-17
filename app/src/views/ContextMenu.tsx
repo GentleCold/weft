@@ -2,6 +2,7 @@ import { createSignal, onSettled, Show } from "solid-js";
 
 import { readText, readTransfer, writeText } from "../lib/clipboard";
 import { t } from "../strings";
+import { excerptBlock } from "./ExcerptTools";
 import { MenuList, type MenuItem } from "./ui";
 
 type Menu = { x: number; y: number; items: MenuItem[]; restore: () => void };
@@ -29,6 +30,10 @@ function actions(event: MouseEvent) {
   const start = input?.selectionStart ?? 0;
   const end = input?.selectionEnd ?? 0;
   const text = input ? input.value.slice(start, end) : range?.toString();
+  if (!field && range && text?.trim() && text.length <= 262144 && excerptBlock(range)) {
+    show(undefined);
+    return;
+  }
   const restore = () => {
     if (!target.isConnected) return;
     field?.focus({ preventScroll: true });
@@ -66,10 +71,9 @@ function actions(event: MouseEvent) {
       if (value && !document.execCommand("insertText", false, value)) report(true);
     } catch { report(true); }
   } });
-  if (block) items.push({ label: c.all, onSelect: () => {
+  if (field) items.push({ label: c.all, onSelect: () => {
     if (input) input.select();
-    else if (field) document.execCommand("selectAll");
-    else selection?.selectAllChildren(block);
+    else document.execCommand("selectAll");
   } });
   if (items.length) popup(event, items, restore);
 }

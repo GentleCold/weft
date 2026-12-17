@@ -474,15 +474,15 @@ export function StateMark(props: { state: SessionState; unread?: boolean; finish
       <Show when={woven()} fallback={
         <Drawing class="session-notice" shape={props.state === "needs_input" ? ICONS.question : ICONS.warning} />
       }>
-        <svg viewBox="0 0 18 18" aria-hidden="true">
-          <path class="warp" d="M2 0h4v18H2zM7 0h4v18H7zM12 0h4v18h-4z" />
+        <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke-linecap="round" stroke-width="3">
+          <path class="warp" d="M5 2.5V17.5M10 2.5V17.5M15 2.5V17.5" />
           <g class="weft">
-            <path d="M0 2h18v4H0z" />
-            <path d="M0 7h18v4H0z" />
-            <path d="M0 12h18v4H0z" />
+            <path d="M2 5H18" />
+            <path d="M2 10H18" />
+            <path d="M2 15H18" />
           </g>
-          <path class="warp" d="M7 1h4v6H7zM2 6h4v6H2zM12 6h4v6h-4zM7 11h4v6H7z" />
-          <path class="needle" fill-rule="evenodd" d="M-5 0 -2-2H2L5 0 2 2H-2ZM-2-.7h4V.7H-2Z" />
+          <path class="warp" d="M10 3.5V6.5M5 8.5V11.5M15 8.5V11.5M10 13.5V16.5" />
+          <path class="needle" d="M-3 0Q0-4 3 0Q0 4-3 0Z" />
         </svg>
       </Show>
     </span>

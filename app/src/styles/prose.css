@@ -109,10 +109,14 @@
   background: var(--paper);
   font: 0.85em var(--mono);
 }
-.md code {
-  padding: 1px 5px;
-  background: var(--tint);
-  border: 1px solid var(--soft);
+.md :not(pre) > code, .md > code {
+  padding: .1em .32em;
+  border-radius: .38em;
+  background: #efeff6;
+  color: #3f4569;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .md pre,
 .code {
@@ -130,8 +134,8 @@
   font-size: inherit;
 }
 .codeblock {
-  border: var(--line);
-  border-radius: 10px;
+  border: 1px solid var(--soft);
+  border-radius: 14px;
   overflow: hidden;
 }
 .codeblock-head {
