@@ -96,10 +96,9 @@ selected downloads in one directory. From a trusted checkout of the
 matching release, use Python 3.11+ and `minisign`. Replace the example
 with the exact filename of each download.
 
-For the 0.1.9 reissue, check out the exact **Build** commit printed on
-the release page. An existing local `v0.1.9` tag can still point to the
-first build. If using a source archive, add `--manifest-sha256 DIGEST`
-to the command with the **SHA256SUMS.txt** digest from the release notes.
+Use the **Build** commit on the release page. If using a source archive,
+pass `--manifest-sha256 DIGEST` with the **SHA256SUMS.txt** digest from
+the release notes.
 
 ```sh
 python3 .github/scripts/verify.py downloads/Weft_0.1.9_aarch64.dmg
@@ -185,45 +184,11 @@ It starts on demand. A cold index or missing toolchain can limit results.
 
 ## Updating
 
-The reissued 0.1.9 uses **protocol 9** for paged history. Update the
-Worker, daemons and clients together. Peers on different protocols
-refuse to connect.
-
-- **From 0.1.8** — Connect every retained device on 0.1.8. Confirm that
-  the trusted client sees each machine online and finish any move to a
-  dedicated hostname. Check data on retired devices before removing them.
-  An incomplete device registry stops the upgrade before catalog changes.
-  If it stops here, restore the previous Worker with its original bindings,
-  finish pairing on 0.1.8 and retry.
-- **From the first 0.1.9 (protocol 8)** — Keep your current registration
-  and profile. Never downgrade to 0.1.8. Automatic updates skip the same
-  version number.
-
-For this reissue, install the packages manually on every device. Match
-the **Build** commit and **SHA256SUMS.txt** digest on the release page
-when verifying downloads. Both builds have the same filenames and version.
-Finish turns, terminal jobs and pending transfers. Keep independent
-access to each machine. Stop the daemons before copying their complete
-data directories, including keys.
-Preserve the matching installers, project files and CLI homes separately.
-On the first start from 0.1.8, the daemon builds local indexes before
-coming online. Allow time for it to read the existing history. A large
-database can take minutes. Keep the process running.
-The current client reads **v3 archives only**. Keep the matching app and
-keys for any earlier archive. Never run an older daemon on an upgraded
-database.
-
-Finish pending transfers in **Settings → Backups** before upgrading.
-If a receipt needs an earlier release, keep it and the original project
-until you have verified the destination. An unverified receipt cannot
-register a project. You can transfer again to a fresh directory.
-
-Existing project paths and native histories stay in place. The machine
-workspace groups the projects and threads under the same installation.
-Completed tool records stay in the local database. Recovery rewrites
-unfinished tool calls in the compact format. Weft omits command lines
-and results from display, synchronization, forks and new transcripts.
-Native CLI histories can still contain these details.
+Update the Worker, daemons and clients together. All peers must use the
+same protocol. Finish active turns, terminal jobs and pending transfers.
+Keep independent access to each machine. Verify downloads and back up
+the data directories, keys, project files and CLI homes. Stop the daemon
+before copying its database.
 
 - In the matching source under `relay/`, run `npm ci`, sign in as above,
   run `npm run hub -- update my-weft` and remove the temporary OAuth profile.
@@ -233,15 +198,8 @@ Native CLI histories can still contain these details.
 - Update each app in place. Check the trusted badge, device network and a
   real session on each machine. A normal update retains pairings.
 
-If this Worker has no custom hostname, use
-`npm run hub -- update my-weft --domain relay.example.com` with a free
-hostname in the same account. This first binding preserves its path,
-devices, keys and Durable Objects. An established hostname stays fixed.
-On each stopped machine run `weftd bind-domain relay.example.com` with the
-original profile, then start the daemon. On each offline client, open
-**Settings → Devices → Connect the same Hub at a new domain**. Enter the
-hostname you control and verify it. A failed proof leaves the saved
-address unchanged. A new Hub in another account requires fresh pairing.
+A new Hub in another account requires fresh pairing and
+[recovery](#back-up-and-recover-a-space).
 
 After reconnecting, check the general directory, project order, sample
 messages and files, then create and verify a new v3 backup. Pending sends

@@ -206,14 +206,13 @@ it lists every machine or every project on the chosen machine exactly once.
 
 The daemon keeps each draft, its attachment references and its revision
 in one small row. Typing never rewrites the queue. Sending or recalling a
-prompt updates both records in the same transaction. On first open, move
-existing drafts and give unversioned queue entries stable revisions before
-any subscription starts. A live goal command keeps the draft until the
-daemon saves its receipt. That transaction clears only the revision sent
-with the command. Typing a new draft while waiting is safe. A draft
-commit returns its revision and attachments to the exact subscription
-that wrote it. Other subscriptions, conflicts and reconnects receive
-the complete text. A missing local revision requires a fresh snapshot.
+prompt updates both records in the same transaction.
+A live goal command keeps the draft until the daemon saves its receipt.
+That transaction clears only the revision sent with the command. Typing
+a new draft while waiting is safe. A draft commit returns its revision
+and attachments to the exact subscription that wrote it. Other
+subscriptions, conflicts and reconnects receive the complete text. A
+missing local revision requires a fresh snapshot.
 Keep the outstanding revision, without its text, across a disconnect.
 Only a rejection for that revision can retire it before a snapshot.
 
@@ -289,14 +288,9 @@ receipts even when they fall outside it. A move beyond that window uses
 absolute positions and stable IDs from the same SQLite snapshot. Check
 receipts on disk before accepting retries. Forks and rewinds restore
 the checkpoint and any questions whose answers cross the cut.
-The daemon reads a small outline before fetching large payloads. When
-upgrading an older outline, fill the newest page of every thread first,
-then rotate through older pages. An open panel takes priority. Commit
-each page with its cursor, so a restart resumes on the next older row.
-While indexing, read only the contiguous completed suffix of the same
-snapshot. Show matches as they arrive. An empty, incomplete result
-never moves the cursor or enters the cache. Closing a panel releases
-its priority.
+The daemon reads a small outline before fetching large payloads.
+The store creates its current tables and indexes directly. A write updates
+the outline and usage measurements together with the message.
 The same transaction marks rows that can contribute a handover, an edit,
 a review comment or a recalled prompt. A panel asks for just its own
 older entries by ordinal. It never needs a complete transcript or sends
@@ -398,33 +392,11 @@ correct text separately from remote confirmation. Report link delay per
 direction, throughput and cache state. Check rapid switching, suspended
 connections, rewinds and simultaneous live and bulk traffic.
 
-Release only after CI passes on the squashed master commit. The one-time
-0.1.9 reissue also requires a successful **Release** trial on that commit
-with `replace_019=true`. The workflow verifies the signed packages and
-stages the complete replacement as a draft, then updates master and the
-tag together. If publication stops, rerun the failed publish job in the
-same run immediately. Reruns and the original artifacts are available
-for at most 30 days. Only a writer can reliably see drafts. A retry
-before the push retires its own draft if master has advanced. Repeat the
-trial on the new master. Never mix builds.
-
-If the run has expired, pause releases and inspect the remote tag, master,
-original release ID and `weft-pending-019-<run>` by ID. Check the workflow
-run's source SHA, draft target, bot author and asset uploaders. Stop on
-any mismatch.
-
-- If the tag still points to the original commit, verify the original
-  release against `check_original` in `publish.py`. A maintainer can
-  discard only the matching unpublished draft and repeat the trial.
-- If the tag moved, require the release commit on master, its parent
-  equal to the dispatched SHA and matching `Replaces` and `Release-Run`
-  trailers. Download all 16 staged assets by ID. Run `verify.py` from
-  that commit on the 14 listed files. Compare the signed list with
-  `SHA256SUMS` and the entire `asset_inventory` with `Assets-SHA256`.
-  Recheck the refs and draft immediately before resuming only the
-  publication steps of `stage_reissue` and `publish`. Retire the original
-  release only if still present and verified. Publish that same draft
-  under the existing tag as latest. Never push another commit or tag.
+Release only after CI passes on the squashed master commit. Choose a
+strictly higher version and an unused tag. The workflow verifies the signed
+packages before it pushes master and the new tag together. It publishes
+only a complete draft. If publication stops, rerun the failed publish job
+with the original artifacts. Never mix builds or move an existing tag.
 
 Verify the public manifest and package signatures before updating any machine.
 

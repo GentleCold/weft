@@ -135,7 +135,6 @@ pub struct Store {
     text_pages: Arc<tokio::sync::Mutex<VecDeque<text::Window>>>,
     // Only for single ID seeks. Never hold a snapshot between events.
     positions: Arc<tokio::sync::Mutex<Connection>>,
-    panels: outline::Panels,
     /// Where the database is, for a reader that takes its time.
     path: Arc<PathBuf>,
 }
@@ -194,8 +193,7 @@ impl Store {
         trimming::recover(&mut conn)?;
         let pacer = checkpoint::start(&mut conn, path)?;
         crate::agenda::bind(&mut conn, room)?;
-        let panels = outline::resume(&conn, path)?;
-        let usage = usage::start(&mut conn, path)?;
+        usage::install(&mut conn)?;
         forks::exclude_inherited_usage(&conn)?;
         // An import publishes in a short transaction on another connection.
         // Give it time to commit, but report a stuck writer to the session.
@@ -213,13 +211,12 @@ impl Store {
             notes: tokio::sync::watch::channel(()).0,
             agenda: tokio::sync::broadcast::channel(128).0,
             writes,
-            usage,
+            usage: Arc::new(tokio::sync::Semaphore::new(1)),
             text_pages: Arc::default(),
             positions: Arc::new(tokio::sync::Mutex::new(Connection::open_with_flags(
                 path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY,
             )?)),
-            panels,
             path: Arc::new(path.to_path_buf()),
         })
     }
@@ -589,8 +586,19 @@ impl Store {
 
 /// Shared by the live store and private archive staging databases.
 pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
-    crate::notebook::schema(conn)?;
-    conn.execute_batch(
+    if conn
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")?
+        .exists([])?
+    {
+        // Check structure without reading or rewriting user content.
+        conn.prepare("SELECT default_model,checkpoint,timeline,wakes,creation,usage_cached FROM sessions LIMIT 0")?;
+        conn.prepare("SELECT draft,draft_files,draft_origin FROM drafts LIMIT 0")?;
+        conn.prepare("SELECT upload_ids,at,parent FROM items LIMIT 0")?;
+        conn.prepare("SELECT required,restoration,origin,layout FROM archive_receipts LIMIT 0")?;
+    }
+    let tx = conn.unchecked_transaction()?;
+    crate::notebook::schema(&tx)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS sessions (
                  id          TEXT PRIMARY KEY,
                  cli_session TEXT,
@@ -601,7 +609,13 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
                  queue       TEXT NOT NULL DEFAULT '[]',
                  side        TEXT NOT NULL DEFAULT 'null',
                  mark        TEXT,
-                 origin      TEXT NOT NULL DEFAULT 'null'
+                 origin      TEXT NOT NULL DEFAULT 'null',
+                 default_model TEXT,
+                 checkpoint  TEXT,
+                 timeline    TEXT NOT NULL DEFAULT '{}',
+                 wakes       TEXT NOT NULL DEFAULT '[]',
+                 creation    TEXT,
+                 usage_cached INTEGER NOT NULL DEFAULT 0
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS review_points (
                  directory TEXT NOT NULL,
@@ -640,6 +654,9 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
                  id      TEXT NOT NULL,
                  body    TEXT NOT NULL,
                  point   TEXT,
+                 upload_ids TEXT,
+                 at      INTEGER NOT NULL DEFAULT 0,
+                 parent  TEXT,
                  PRIMARY KEY (session, ord)
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS item_versions ON items (session, seq);
@@ -665,55 +682,37 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
              CREATE TABLE IF NOT EXISTS archive_receipts (
                  digest TEXT PRIMARY KEY,
                  required TEXT NOT NULL,
-                 restoration TEXT
+                 restoration TEXT,
+                 origin TEXT,
+                 layout TEXT
              );
              CREATE TABLE IF NOT EXISTS started (
                  cli_session TEXT PRIMARY KEY
-             ) WITHOUT ROWID;",
+             ) WITHOUT ROWID;
+             CREATE UNIQUE INDEX IF NOT EXISTS installation_roots ON archive_receipts(origin);
+             CREATE INDEX IF NOT EXISTS agenda ON sessions(id)
+                 WHERE wakes != '[]' OR creation IS NOT NULL OR queue != '[]';
+             CREATE INDEX IF NOT EXISTS moved_files ON items(session) WHERE upload_ids IS NOT NULL;",
     )?;
-    // Expand a saved single question into the first exchange once.
-    conn.execute_batch(
-        "UPDATE sessions SET side=json_set(side,
-        '$.series',lower(hex(randomblob(16))),'$.number',1,'$.at',0,'$.cwd','')
-        WHERE side != 'null' AND json_type(side,'$.series') IS NULL;",
-    )?;
-    add_column(conn, "archive_receipts", "required TEXT")?;
-    add_column(conn, "archive_receipts", "restoration TEXT")?;
-    add_column(conn, "archive_receipts", "origin TEXT")?;
-    add_column(conn, "archive_receipts", "layout TEXT")?;
-    conn.execute_batch(
-        "CREATE UNIQUE INDEX IF NOT EXISTS installation_roots ON archive_receipts(origin)",
-    )?;
-    drafts::schema(conn)?;
-    add_column(conn, "sessions", "default_model TEXT")?;
-    add_column(conn, "sessions", "checkpoint TEXT")?;
-    add_column(conn, "sessions", "timeline TEXT NOT NULL DEFAULT '{}'")?;
-    add_column(conn, "sessions", "wakes TEXT NOT NULL DEFAULT '[]'")?;
-    add_column(conn, "sessions", "creation TEXT")?;
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS agenda ON sessions(id) WHERE wakes != '[]' OR creation IS NOT NULL OR queue != '[]'",
-    )?;
-    add_column(conn, "items", "upload_ids TEXT")?;
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS moved_files ON items(session) WHERE upload_ids IS NOT NULL",
-    )?;
-    add_column(conn, "sessions", "usage_cached INTEGER NOT NULL DEFAULT 0")?;
-    add_column(conn, "items", "at INTEGER NOT NULL DEFAULT 0")?;
-    add_column(conn, "items", "parent TEXT")?;
-    forks::preserve_changes(conn)?;
+    drafts::schema(&tx)?;
+    forks::preserve_changes(&tx)?;
+    tx.commit()?;
     Ok(())
 }
 
-fn add_column(conn: &Connection, table: &str, column: &str) -> anyhow::Result<()> {
-    let name = column.split(' ').next().unwrap_or(column);
-    let known = conn
-        .prepare(&format!(
-            "SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"
-        ))?
-        .exists([name])?;
-    if !known {
-        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column}"))?;
-    }
+#[test]
+fn unrelated_schema_is_left_untouched() -> anyhow::Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE unrelated (id TEXT); INSERT INTO unrelated VALUES ('s');")?;
+    assert!(schema(&db).is_err());
+    assert!(!db.table_exists(None, "sessions")?);
+    db.execute_batch("ALTER TABLE unrelated RENAME TO sessions;")?;
+    assert!(schema(&db).is_err());
+    assert!(!db.table_exists(None, "items")?);
+    assert!(db
+        .prepare("SELECT 1 FROM sessions WHERE id='s'")?
+        .exists([])?);
+    assert_eq!(db.total_changes(), 1);
     Ok(())
 }
 

@@ -86,7 +86,7 @@ mod tests {
     fn database() -> anyhow::Result<Connection> {
         let mut db = Connection::open_in_memory()?;
         schema(&db)?;
-        outline::start(&mut db, std::path::Path::new(":memory:"))?;
+        outline::install(&mut db)?;
         Ok(db)
     }
 

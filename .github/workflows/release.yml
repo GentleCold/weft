@@ -1,5 +1,5 @@
 name: Release
-run-name: ${{ inputs.dry_run && 'Trial' || 'Publish' }} ${{ inputs.replace_019 && 'reissue' || 'release' }} ${{ inputs.version }}
+run-name: ${{ inputs.dry_run && 'Trial' || 'Publish' }} release ${{ inputs.version }}
 
 on:
   workflow_dispatch:
@@ -12,10 +12,6 @@ on:
         description: Build all targets with throwaway keys and keep the files with the run
         type: boolean
         default: true
-      replace_019:
-        description: Reissue the original 0.1.9 once with protocol 9
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -26,7 +22,6 @@ env:
   RELEASE_VERSION: ${{ inputs.version }}
   TAG: v${{ inputs.version }}
   TRIAL: ${{ inputs.dry_run }}
-  REPLACE_019: ${{ inputs.replace_019 }}
   VITE_NATIVE_NOTICES: "1"
 
 jobs:
@@ -54,19 +49,12 @@ jobs:
             exit 1
           fi
           prev=$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)
-          if [[ "$REPLACE_019" == true ]]; then
-            test "$prev" = 0.1.9
-            test "$RELEASE_VERSION" = "$prev"
-            grep -Fxq 'pub const PROTOCOL_VERSION: u32 = 9;' crates/proto/src/lib.rs
-            grep -Fxq 'export const PROTOCOL_VERSION = 9;' app/src/proto/constants.ts
-          else
-            test "$RELEASE_VERSION" != "$prev"
-            test "$(printf '%s\n' "$RELEASE_VERSION" "$prev" | sort -V | tail -1)" = "$RELEASE_VERSION"
-            if git rev-parse "$TAG" >/dev/null 2>&1; then exit 1; fi
-          fi
+          test "$RELEASE_VERSION" != "$prev"
+          test "$(printf '%s\n' "$RELEASE_VERSION" "$prev" | sort -V | tail -1)" = "$RELEASE_VERSION"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then exit 1; fi
       # The read-only preflight may not see drafts. The publish job checks again with write access.
       - name: Require green CI on the dispatched master before building for release
-        if: ${{ !inputs.dry_run || inputs.replace_019 }}
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/publish.py --check
@@ -80,8 +68,6 @@ jobs:
           sed -i -E '/^name = "weft(-proto|-common|-app|d)"$/ { n; s/^version = ".*"/version = "'"$RELEASE_VERSION"'"/; }' Cargo.lock
           grep -Fxq 'version = "'"$RELEASE_VERSION"'"' Cargo.toml
           python3 .github/scripts/notices.py > NATIVE-NOTICES.txt
-          # Only the disposable changelog checkout omits the original tag.
-          if [[ "$REPLACE_019" == true ]]; then git tag -d "$TAG"; fi
           git-cliff --config cliff.toml --tag "$TAG" --output CHANGELOG.md
           guide="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/docs"
           cat > NOTES.md <<EOF
@@ -90,14 +76,6 @@ jobs:
           **[升级说明]($guide/zh-CN/setup.md#更新)** · 请先验签并备份数据，再一并更新 Worker、守护进程和客户端。协议版本不同的设备无法连接。
 
           EOF
-          if [[ "$REPLACE_019" == true ]]; then
-            cat >> NOTES.md <<EOF
-          **Reissued with protocol 9.** If you already installed 0.1.9, download this build and install it manually. Automatic updates skip the same version. Keep your existing data and device identity.
-
-          **本次重发使用协议 9。** 已安装 0.1.9 的设备请重新下载并手动覆盖安装。同版本不会触发自动更新。请保留原数据和设备身份。
-
-          EOF
-          fi
           git-cliff --config cliff.toml --tag "$TAG" --unreleased --strip header >> NOTES.md
           cat NOTES.md >> "$GITHUB_STEP_SUMMARY"
       - name: Record the exact tree to publish
@@ -232,18 +210,16 @@ jobs:
           if ($setup.ExitCode -ne 0) { throw 'Silent install failed' }
           python -I .github/scripts/windows.py $exe.FullName (Join-Path $destination 'weft-app.exe')
           if ($LASTEXITCODE -ne 0) { throw 'Installed executable mismatch' }
-          if ($env:REPLACE_019 -eq 'true') {
-            $profileDir = Join-Path $destination 'data/EBWebView'
-            New-Item -ItemType Directory -Force $profileDir | Out-Null
-            $sentinel = Join-Path $profileDir 'upgrade-check'
-            Set-Content $sentinel 'keep'
-            $installed = Join-Path $destination 'weft-app.exe'
-            # Distinguish the existing installation without running an old download.
-            [IO.File]::AppendAllText($installed, 'replacement-test')
-            $again = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
-            if ($again.ExitCode -ne 0 -or (Get-Content $sentinel) -ne 'keep') { throw 'Reinstall lost the profile' }
-            python -I .github/scripts/windows.py $exe.FullName $installed
-          }
+          $profileDir = Join-Path $destination 'data/EBWebView'
+          New-Item -ItemType Directory -Force $profileDir | Out-Null
+          $sentinel = Join-Path $profileDir 'upgrade-check'
+          Set-Content $sentinel 'keep'
+          $installed = Join-Path $destination 'weft-app.exe'
+          # Distinguish the existing installation without running an old download.
+          [IO.File]::AppendAllText($installed, 'replacement-test')
+          $again = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($again.ExitCode -ne 0 -or (Get-Content $sentinel) -ne 'keep') { throw 'Reinstall lost the profile' }
+          python -I .github/scripts/windows.py $exe.FullName $installed
       - name: Verify the macOS app, disk image and updater archive
         if: runner.os == 'macOS'
         shell: bash

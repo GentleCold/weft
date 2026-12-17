@@ -14,7 +14,6 @@ const profile = { id: "fixture", relay: "wss://example.org/" + "a".repeat(32), s
 const preferences = {
   "weft.pairing": JSON.stringify([profile, { ...profile, id: "other" }]),
   "weft.pictures.fixture": JSON.stringify([{ sessionId: "thread", path: "example.png", label: "pin" }]),
-  "weft.outbox.fixture": JSON.stringify([{ key: "pending", text: "unsent" }]),
 };
 Object.defineProperty(globalThis, "localStorage", {
   value: Object.freeze({ getItem: (key) => preferences[key] ?? null }),
@@ -26,61 +25,61 @@ function read(result) {
   return request;
 }
 
-// Drive the real upgrade callback with a separate connection for each starting schema.
-async function upgrade(oldVersion, stores) {
-  const { cacheUsage } = await vite.ssrLoadModule("/src/lib/cache.ts?from=" + oldVersion);
-  const sizesIndex = new Set(oldVersion === 8 ? ["session"] : []);
+async function openCache(version, stores) {
+  const { cacheUsage } = await vite.ssrLoadModule("/src/lib/cache.ts?from=" + version);
   const transaction = {
+    abort: () => { request.error = Error("aborted"); },
     objectStore(name) {
       assert.ok(Object.hasOwn(stores, name));
       return {
-        clear: () => { stores[name] = []; },
         get: (key) => read(stores[name][key]),
         getAll: () => read(stores[name]),
-        indexNames: { contains: (key) => sizesIndex.has(key) },
-        createIndex: (key) => sizesIndex.add(key),
       };
     },
   };
+  const indexes = [];
   const result = {
-    objectStoreNames: { contains: (name) => Object.hasOwn(stores, name) },
-    createObjectStore(name) {
+    createObjectStore(name, options) {
       assert.ok(!Object.hasOwn(stores, name));
+      assert.equal(options?.keyPath, ({ sessions: "id", outgoing: "key", lifetimes: "id" })[name]);
       stores[name] = [];
+      return { createIndex: (...args) => indexes.push([name, ...args]) };
     },
-    deleteObjectStore(name) { delete stores[name]; },
     transaction: () => transaction,
   };
   const request = { result, transaction };
   globalThis.indexedDB = {
-    open(name, version) {
+    open(name, current) {
       assert.equal(name, "weft.fixture");
-      assert.equal(version, 9);
+      assert.equal(current, 9);
       return request;
     },
   };
   const usage = cacheUsage();
-  request.onupgradeneeded({ oldVersion });
-  request.onsuccess();
-  assert.ok(sizesIndex.has("session"));
+  if (version !== 9) request.onupgradeneeded({ oldVersion: version });
+  if (request.error) request.onerror();
+  else request.onsuccess();
+  if (version === 0) assert.deepEqual(indexes, [["sizes", "session", "sessions", { multiEntry: true }]]);
   return usage;
 }
 
-test("0.1.8 plaintext catalog and messages are gone before the first offline read", async () => {
-  const stores = {
-    lists: [{ projects: [{ path: "/example" }] }],
-    sessions: [{ id: "thread", seq: 1, len: 1 }],
-    items: [{ ord: 0, body: { kind: "agent", text: "private reply" } }],
-  };
-  const usage = await upgrade(1, stores);
-  for (const name of ["lists", "sessions", "items"]) assert.deepEqual(stores[name], []);
-  assert.deepEqual(usage, { history: 0, assets: 0 });
+test("a fresh profile creates all stores and the download index", async () => {
+  const stores = {};
+  assert.deepEqual(await openCache(0, stores), { history: 0, assets: 0 });
+  assert.deepEqual(Object.keys(stores).sort(),
+    ["assets", "edits", "items", "lifetimes", "lists", "outgoing", "reviews", "sessions", "sizes"]);
 });
 
-test("0.1.9 retains encrypted data, unsent work, attachments and reviews across the upgrade", async () => {
+test("an unknown schema is never rewritten", async () => {
+  const stores = { other: [1] };
+  await assert.rejects(openCache(2, stores), /aborted/);
+  assert.deepEqual(stores, { other: [1] });
+});
+
+test("reopening retains encrypted data, unsent work, attachments and reviews", async () => {
   const stores = {
     lists: [Uint8Array.of(1)],
-    sessions: [{ id: "thread", protocol: 8, bytes: 2 }],
+    sessions: [{ id: "thread", protocol: 9, bytes: 2 }],
     items: [{ data: Uint8Array.of(2, 3) }],
     outgoing: [{ key: "pending", sealed: "message" }, { key: ["pending", 0], bytes: Uint8Array.of(4) }],
     edits: [{ key: "draft", sealed: "edit" }, Uint8Array.of(5)],
@@ -90,8 +89,7 @@ test("0.1.9 retains encrypted data, unsent work, attachments and reviews across 
     sizes: [{ sessions: ["thread"], bytes: 1 }],
   };
   const expected = structuredClone(stores);
-  stores.replays = [];
-  const usage = await upgrade(8, stores);
+  const usage = await openCache(9, stores);
   assert.deepEqual(stores, expected);
   assert.deepEqual(usage, { history: 3, assets: 1 });
 });

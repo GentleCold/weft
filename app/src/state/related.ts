@@ -30,20 +30,14 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
   let bytes = 0;
   const rows = (next?: number) => ({ items: batches.slice().reverse().flat(), next });
   while (current()) {
-    const key = JSON.stringify([runId, earlier, start, section, before]);
+    const key = JSON.stringify([runId, earlier, section, start, before]);
     const cache = asset<Related>(id, owner, "related", key);
     const saved = await cache.read();
     if (!current()) return empty;
     const seq = index.seq;
-    let page = saved?.meta;
-    // The daemon waits for progress outside the bulk slots. A temporary
-    // empty result proves nothing about older rows and must never be sealed.
-    while (!page || page.indexing && !page.items.length) {
-      if (!current()) return empty;
-      page = await query(id, { kind: "related", section, before }, "related", signal);
-    }
+    const page = saved?.meta ?? await query(id, { kind: "related", section, before }, "related", signal);
     if (!current()) return empty;
-    const { items, more, indexing } = page;
+    const { items, more } = page;
     if (more && !items.length) throw Error("empty page");
     let last = -1;
     for (const item of items) {
@@ -54,10 +48,10 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
     if (!saved && index.seq === seq) void cache.write(page);
     batches.push(items);
     total += items.length;
-    if (!more && !indexing || section === "prompts" && total >= 10) return rows();
+    if (!more || section === "prompts" && total >= 10) return rows();
     before = items[0].ord;
-    if (bytes >= 4 << 20 || total >= 4096 || !indexing && batches.length >= 12) return rows(before);
-    if (total === items.length || indexing && !saved) progress?.(rows(before));
+    if (bytes >= 4 << 20 || total >= 4096 || batches.length >= 12) return rows(before);
+    if (total === items.length) progress?.(rows(before));
   }
   return empty;
 }

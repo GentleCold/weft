@@ -3,7 +3,7 @@ use super::*;
 fn history() -> Result<Connection> {
     let mut db = Connection::open_in_memory()?;
     schema(&db)?;
-    outline::start(&mut db, std::path::Path::new(":memory:"))?;
+    outline::install(&mut db)?;
     seed_history(&db)?;
     Ok(db)
 }

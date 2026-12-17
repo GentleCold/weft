@@ -19,9 +19,8 @@ pub(crate) fn pending_history(db: &Connection, id: &str) -> rusqlite::Result<boo
 // to make progress on its own. Apply the same budget when rolling back.
 pub(super) fn page_end(db: &Connection, id: &str, start: u64) -> Result<Option<u64>> {
     let mut stmt = db.prepare_cached(
-        "SELECT h.ord,coalesce(h.octets,
-             (SELECT octet_length(body) FROM items WHERE session=h.session AND ord=h.ord))
-         FROM item_outline h WHERE h.session=?1 AND h.ord>=?2 ORDER BY h.ord LIMIT ?3",
+        "SELECT ord,octets FROM item_outline
+         WHERE session=?1 AND ord>=?2 ORDER BY ord LIMIT ?3",
     )?;
     let mut rows = stmt.query((id, start as i64, ROWS as i64))?;
     let mut remaining = BYTES;

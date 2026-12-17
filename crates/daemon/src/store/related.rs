@@ -3,7 +3,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use weft_proto::{HistorySection, Item, ItemBody, Reply, ToolStatus};
 
 use super::{json_field, text, Store};
@@ -28,40 +28,6 @@ const ROWS: usize = 512;
 const PROMPTS: usize = 10;
 
 impl Store {
-    /// A caller can yield its place in the file-transfer queue while
-    /// this thread's panel index is being built after an upgrade.
-    pub async fn wait_for_panels(
-        &self,
-        id: &str,
-        section: HistorySection,
-        before: u64,
-    ) -> Result<()> {
-        // A sparse panel can have no results for minutes. Hold its place
-        // in the indexer and check locally, without holding a WAL snapshot
-        // or occupying a file slot. Bound silence on the client connection.
-        let done = self.panels.wait(id);
-        tokio::pin!(done);
-        for ms in [800, 1400, 2500, 4500, 8000] {
-            if let Ok(result) =
-                tokio::time::timeout(std::time::Duration::from_millis(ms), &mut done).await
-            {
-                return result;
-            }
-            let session = id.to_owned();
-            let found = self
-                .read_with_cancel(move |mut db, request| {
-                    request.interrupt_on_cancel(&mut db)?;
-                    let (mut rows, last) = candidates(&db, &session, section)?;
-                    Ok(last < 0 || rows.exists((&session, upper(before), last))?)
-                })
-                .await?;
-            if found {
-                break;
-            }
-        }
-        Ok(())
-    }
-
     pub async fn related(&self, id: String, section: HistorySection, before: u64) -> Result<Reply> {
         self.read_with_cancel(move |mut conn, request| {
             request.interrupt_on_cancel(&mut conn)?;
@@ -80,25 +46,7 @@ fn upper(before: u64) -> i64 {
     before.min(i64::MAX as u64) as i64
 }
 
-fn candidates<'a>(
-    conn: &'a Connection,
-    id: &str,
-    section: HistorySection,
-) -> Result<(rusqlite::Statement<'a>, i64)> {
-    // Read the cursor and matching rows in one snapshot. A recent edit
-    // below the cursor may already have flags, but returning it early
-    // would skip every unindexed match between it and this suffix.
-    let last = if conn.table_exists(None, "pending_panels")? {
-        conn.query_row(
-            "SELECT last FROM pending_panels WHERE session=?1",
-            [id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?
-        .unwrap_or(-1)
-    } else {
-        -1
-    };
+fn candidates(conn: &Connection, section: HistorySection) -> Result<rusqlite::Statement<'_>> {
     let mask = match section {
         HistorySection::Files => 1,
         HistorySection::Edits => 2,
@@ -113,10 +61,10 @@ fn candidates<'a>(
     // Look ahead on the outline so "more" never loads a second patch or prompt.
     let stmt = conn.prepare(&format!(
         "SELECT id,ord,seq,at,parent,octets
-         FROM item_outline h {candidates} AND h.session=?1 AND h.ord<?2 AND h.ord>?3 AND h.parts & {mask} != 0
+         FROM item_outline h {candidates} AND h.session=?1 AND h.ord<?2 AND h.parts & {mask} != 0
          ORDER BY h.ord DESC"
     ))?;
-    Ok((stmt, last))
+    Ok(stmt)
 }
 
 fn query(
@@ -127,10 +75,10 @@ fn query(
     check: impl Fn() -> Result<()>,
 ) -> Result<Reply> {
     ensure!(!super::pending_history(conn, id)?, "incomplete thread");
-    let (mut stmt, last) = candidates(conn, id, section)?;
+    let mut stmt = candidates(conn, section)?;
     let mut body =
         conn.prepare("SELECT body FROM items WHERE session=?1 AND ord=?2 AND id=?3 AND seq=?4")?;
-    let mut rows = stmt.query((id, upper(before), last))?;
+    let mut rows = stmt.query((id, upper(before)))?;
     let mut items = Vec::new();
     let (mut raw, mut size) = (0, 0);
     let mut more = false;
@@ -190,13 +138,10 @@ fn query(
         items.push(item);
     }
     items.reverse();
-    let indexing = last >= 0
-        && before > 0
-        && !(matches!(section, HistorySection::Prompts) && items.len() == PROMPTS);
     Ok(Reply::Related {
         items,
         more,
-        indexing,
+        indexing: false,
     })
 }
 

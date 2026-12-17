@@ -1,15 +1,7 @@
 //! Keep conversation metadata and panel indexes separate from large payloads.
 
-use std::collections::{BTreeSet, VecDeque};
-use std::ops::Bound::{Excluded, Unbounded};
-use std::path::Path;
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
-
 use anyhow::Result;
-use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
 use rusqlite::{params, Connection, TransactionBehavior};
-use tokio::sync::watch;
 use weft_proto::{Item, ItemBody};
 
 use super::related;
@@ -33,7 +25,6 @@ const HEAD: &str = "CASE category
 // Recovery is independent of the client panels. A turn can also be
 // active (2), answer an earlier question (4), own a live reference (8)
 // or need its upload paths checked (16).
-// Keep unknown rows as recovery candidates until the backfill reaches them.
 // Only rows with a NULL kind need the recovery check.
 const ACTIVITY: &str = "CASE category
     WHEN 'user' THEN (parent IS NULL AND coalesce(json_extract(body,'$.route.mode'),'')!='steer')
@@ -63,65 +54,38 @@ const PREVIEW: &str = "CASE WHEN parent IS NULL THEN CASE
     END END";
 
 fn schema(conn: &mut Connection) -> Result<()> {
-    let exists = conn.table_exists(None, "item_outline")?;
-    if exists
-        && conn
-            .prepare("SELECT 1 FROM pragma_table_info('item_outline') WHERE name='activity'")?
-            .exists([])?
-    {
+    if conn.table_exists(None, "item_outline")? {
+        conn.prepare("SELECT parts,octets,activity FROM item_outline LIMIT 0")?;
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    anyhow::ensure!(
+        !tx.prepare("SELECT 1 FROM items")?.exists([])?,
+        "missing message index"
+    );
     let parts = related::PARTS;
-    if exists {
-        // Keep the existing outline readable. Backfill only the new
-        // panel flags and lengths, without rebuilding historical excerpts.
-        tx.execute_batch(
-            "ALTER TABLE item_outline ADD COLUMN parts INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE item_outline ADD COLUMN octets INTEGER;
-             ALTER TABLE item_outline ADD COLUMN activity INTEGER;
-             CREATE TABLE pending_panels (
-                session TEXT PRIMARY KEY, last INTEGER NOT NULL
-             ) WITHOUT ROWID;
-             DROP TRIGGER IF EXISTS outline_insert;
-             DROP TRIGGER IF EXISTS outline_update;",
-        )?;
-    } else {
-        // OFFSET prevents subquery flattening. Stream one row at a time and
-        // validate its JSON once across the three projections.
-        tx.execute_batch(&format!(
-            "CREATE TABLE item_outline (
-                session TEXT NOT NULL, ord INTEGER NOT NULL, id TEXT NOT NULL,
-                seq INTEGER NOT NULL, at INTEGER NOT NULL, parent TEXT, point TEXT,
-                kind TEXT, preview TEXT, parts INTEGER NOT NULL, octets INTEGER,
-                activity INTEGER, PRIMARY KEY(session,ord)
-             ) WITHOUT ROWID;
-             INSERT INTO item_outline SELECT session,ord,id,seq,at,parent,point,{HEAD},{PREVIEW},{parts},octet_length(body),{ACTIVITY}
-                FROM (SELECT *,{CATEGORY} AS category FROM items LIMIT -1 OFFSET 0);
-             CREATE INDEX recent_messages ON item_outline(session,ord) WHERE preview IS NOT NULL;
-             CREATE TRIGGER outline_delete AFTER DELETE ON items BEGIN
-                DELETE FROM item_outline WHERE session=old.session AND ord=old.ord;
-             END;
-             CREATE TRIGGER outline_point AFTER UPDATE OF point ON items BEGIN
-                UPDATE item_outline SET point=new.point WHERE session=new.session AND ord=new.ord;
-             END;"
-        ))?;
-    }
-    tx.execute_batch(
-        &format!("CREATE INDEX message_position ON item_outline(session,id);
+    tx.execute_batch(&format!(
+        "CREATE TABLE item_outline (
+            session TEXT NOT NULL, ord INTEGER NOT NULL, id TEXT NOT NULL,
+            seq INTEGER NOT NULL, at INTEGER NOT NULL, parent TEXT, point TEXT,
+            kind TEXT, preview TEXT, parts INTEGER NOT NULL, octets INTEGER NOT NULL,
+            activity INTEGER, PRIMARY KEY(session,ord)
+         ) WITHOUT ROWID;
+         CREATE INDEX recent_messages ON item_outline(session,ord) WHERE preview IS NOT NULL;
+         CREATE INDEX message_position ON item_outline(session,id);
          CREATE INDEX related_items ON item_outline(session,ord,parts) WHERE parts & 7 != 0;
          CREATE INDEX session_rows ON item_outline(session,ord,id,seq,kind,point,at,parent);
          CREATE INDEX completed_replies ON item_outline(session,ord,seq) WHERE parent IS NULL AND kind='agent';
          CREATE INDEX turn_starts ON item_outline(session,ord) WHERE {TURN};
          CREATE INDEX recovery_items ON item_outline(session,ord) WHERE {RECOVER};
-         CREATE INDEX linked_items ON item_outline(session,ord) WHERE {LINKS};"),
-    )?;
-    if exists {
-        tx.execute_batch(
-            "INSERT INTO pending_panels
-             SELECT session,max(ord) FROM item_outline INDEXED BY message_position GROUP BY session;"
-        )?;
-    }
+         CREATE INDEX linked_items ON item_outline(session,ord) WHERE {LINKS};
+         CREATE TRIGGER outline_delete AFTER DELETE ON items BEGIN
+            DELETE FROM item_outline WHERE session=old.session AND ord=old.ord;
+         END;
+         CREATE TRIGGER outline_point AFTER UPDATE OF point ON items BEGIN
+            UPDATE item_outline SET point=new.point WHERE session=new.session AND ord=new.ord;
+         END;"
+    ))?;
     let category = CATEGORY.replace("body", "new.body");
     for (op, event) in [("insert", "INSERT"), ("update", "UPDATE OF seq,body")] {
         // A same-version rewrite (e.g. a restored file path) must always
@@ -234,83 +198,6 @@ fn counts(db: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
-struct Progress {
-    pending: BTreeSet<String>,
-    failed: BTreeSet<String>,
-    priority: Mutex<VecDeque<Weak<str>>>,
-}
-
-impl Progress {
-    // One priority slot per thread. Its last active reader owns it,
-    // including when a request times out or the panel closes early.
-    fn request(&self, session: &str) -> Option<Arc<str>> {
-        if !self.pending.contains(session) {
-            return None;
-        }
-        let mut queue = self.priority.lock().unwrap();
-        if let Some(active) = queue
-            .iter()
-            .filter_map(Weak::upgrade)
-            .find(|id| &**id == session)
-        {
-            return Some(active);
-        }
-        let ticket: Arc<str> = session.into();
-        queue.push_back(Arc::downgrade(&ticket));
-        Some(ticket)
-    }
-
-    // Alternate visible panels at page boundaries. When none are open,
-    // rotate through all remaining threads, newest pages first.
-    fn next(&self, after: &str) -> Option<String> {
-        let mut queue = self.priority.lock().unwrap();
-        queue.retain(|entry| entry.strong_count() > 0);
-        if queue.len() > 1 && queue[0].upgrade().as_deref() == Some(after) {
-            queue.rotate_left(1);
-        }
-        if let Some(id) = queue
-            .iter()
-            .filter_map(Weak::upgrade)
-            .find(|id| self.pending.contains(&**id))
-        {
-            return Some(id.to_string());
-        }
-        self.pending
-            .range::<str, _>((Excluded(after), Unbounded))
-            .next()
-            .or_else(|| self.pending.first())
-            .cloned()
-    }
-}
-
-/// Only a panel that still needs old rows waits. A request for a
-/// specific thread takes precedence over indexing the rest of the disk.
-#[derive(Clone)]
-pub(super) struct Panels {
-    progress: watch::Receiver<Progress>,
-}
-
-impl Panels {
-    pub(super) async fn wait(&self, session: &str) -> Result<()> {
-        const RETRY: &str = "Could not index this thread. Restart the daemon to retry.";
-        let mut progress = self.progress.clone();
-        let _ticket = progress.borrow().request(session);
-        let state = progress
-            .wait_for(|state| !state.pending.contains(session))
-            .await
-            .map_err(|_| anyhow::anyhow!(RETRY))?;
-        anyhow::ensure!(!state.failed.contains(session), RETRY);
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-pub(super) fn start(db: &mut Connection, path: &Path) -> Result<Panels> {
-    install(db)?;
-    resume(db, path)
-}
-
 pub(super) fn install(db: &mut Connection) -> Result<()> {
     schema(db)?;
     super::text::revisions(db)?;
@@ -322,138 +209,6 @@ pub(super) fn install(db: &mut Connection) -> Result<()> {
          WHERE parent IS NULL AND (kind IS NULL OR kind IN ('user','agent'));",
     )?;
     Ok(())
-}
-
-pub(super) fn resume(db: &Connection, path: &Path) -> Result<Panels> {
-    let mut state = Progress::default();
-    if db.table_exists(None, "pending_panels")? {
-        let mut query = db.prepare("SELECT session FROM pending_panels")?;
-        state.pending = query
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-    }
-    let (sender, progress) = watch::channel(state);
-    if !progress.borrow().pending.is_empty() {
-        let path = path.to_owned();
-        std::thread::Builder::new()
-            .name("weftd-panels".into())
-            .spawn(move || {
-                if let Err(error) = backfill(&path, sender) {
-                    tracing::warn!("could not index panels: {error}");
-                }
-            })?;
-    }
-    Ok(Panels { progress })
-}
-
-fn backfill(path: &Path, progress: watch::Sender<Progress>) -> Result<()> {
-    let mut db = Connection::open(path)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    index_pending(&progress, |id| fill_page(&mut db, id));
-    Ok(())
-}
-
-fn index_pending(
-    progress: &watch::Sender<Progress>,
-    mut fill: impl FnMut(&str) -> rusqlite::Result<bool>,
-) {
-    let mut delay = 50;
-    let mut after = String::new();
-    while !progress.is_closed() {
-        let Some(id) = progress.borrow().next(&after) else {
-            break;
-        };
-        let result = fill(&id);
-        if let Err(error) = &result {
-            if matches!(
-                error.sqlite_error_code(),
-                Some(DatabaseBusy | DatabaseLocked)
-            ) {
-                // A writer can outlast the SQLite timeout. Keep the cursor
-                // and queue intact, and recheck priority after backing off.
-                std::thread::sleep(Duration::from_millis(delay));
-                delay = (delay * 2).min(800);
-                continue;
-            }
-            tracing::warn!("could not index thread panels: {error}");
-        }
-        delay = 50;
-        after.clone_from(&id);
-        if matches!(result, Ok(false)) {
-            continue;
-        }
-        // Retire failures only in memory. The last committed cursor
-        // remains in pending_panels for the next daemon start.
-        progress.send_modify(|state| {
-            state.pending.remove(&id);
-            if result.is_err() {
-                state.failed.insert(id);
-            }
-        });
-    }
-}
-
-// Parse original bodies outside the write transaction. Newer revisions
-// are maintained by triggers. A cut, replacement, or crash between the
-// read and the commit can never attach flags to a different message.
-fn fill_page(db: &mut Connection, id: &str) -> rusqlite::Result<bool> {
-    let last: i64 = db.query_row(
-        "SELECT last FROM pending_panels WHERE session=?1",
-        [id],
-        |row| row.get(0),
-    )?;
-    let mut used = 0;
-    let mut flags = Vec::new();
-    {
-        // Stream bodies in primary key order. Looking up each large
-        // payload from the smaller outline would seek through overflow
-        // pages repeatedly. Only old unclassified rows need JSON kind.
-        let mut stmt = db.prepare_cached(&format!(
-            "SELECT ord,id,seq,{},octet_length(body),{ACTIVITY} FROM (
-                 SELECT ord,id,seq,parent,body,coalesce((
-                     SELECT h.kind FROM item_outline h WHERE h.session=items.session AND h.ord=items.ord
-                 ),{CATEGORY}) AS category FROM items
-                 WHERE session=?1 AND ord<=?2 ORDER BY ord DESC LIMIT 128 OFFSET 0
-             )",
-            related::PARTS
-        ))?;
-        let mut rows = stmt.query((id, last))?;
-        while let Some(row) = rows.next()? {
-            let bytes: u32 = row.get(4)?;
-            flags.push((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-                bytes,
-                row.get::<_, i64>(5)?,
-            ));
-            used += bytes as usize;
-            if used >= super::maintenance::BYTES {
-                break;
-            }
-        }
-    }
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let more = flags.last().filter(|row| row.0 > 0).map(|row| row.0 - 1);
-    if !flags.is_empty() {
-        let mut update = tx.prepare_cached(
-            "UPDATE item_outline SET parts=?5,octets=?6,activity=?7 WHERE session=?1 AND ord=?2 AND id=?3 AND seq=?4",
-        )?;
-        for (ord, message, seq, parts, bytes, activity) in flags {
-            update.execute((id, ord, message, seq, parts, bytes, activity))?;
-        }
-    }
-    if let Some(ord) = more {
-        tx.execute(
-            "UPDATE pending_panels SET last=?2 WHERE session=?1",
-            (id, ord),
-        )?;
-    } else {
-        tx.execute("DELETE FROM pending_panels WHERE session=?1", [id])?;
-    }
-    tx.commit()?;
-    Ok(more.is_none())
 }
 
 #[cfg(test)]

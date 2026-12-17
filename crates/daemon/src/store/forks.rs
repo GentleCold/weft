@@ -87,8 +87,8 @@ pub(super) struct Job {
 }
 
 // The fork notice normally excludes inherited turns, but it can arrive
-// many transactions after the first prompt. Skip those prompts for both
-// the live triggers and the usage backfill. Keep notices (at = -1) so
+// many transactions after the first prompt. Skip those prompts on insert.
+// Keep notices (at = -1) so
 // later edits to the inherited prefix still fall behind the boundary.
 pub(super) fn exclude_inherited_usage(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -263,7 +263,7 @@ impl Job {
                 );
                 // An immutable prose row has no grants or native output
                 // to scrub. Reuse its exact projection from the frozen view.
-                if row.get::<_, Option<i64>>(11)?.is_some_and(|n| n > 65536)
+                if row.get::<_, i64>(11)? > 65536
                     && matches!(row.get_ref(8)?.as_str_or_null()?, Some("agent" | "thought"))
                 {
                     prose.execute(params![

@@ -8,7 +8,7 @@ use weft_proto::ItemBody;
 fn fixture(path: &Path) -> Result<Connection> {
     let mut db = weft_common::open_database(path)?;
     schema(&db)?;
-    outline::start(&mut db, path)?;
+    outline::install(&mut db)?;
     db.execute_batch(
         r#"INSERT INTO sessions(id,seq) VALUES('source',800);
            WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x<799)
@@ -264,7 +264,7 @@ async fn readers_cannot_observe_a_partially_copied_prefix() -> Result<()> {
     let (hits, more) = store.search(Needle::new("prompt").unwrap()).await?;
     assert!(!more && hits.len() == 1 && hits[0].session_id == "source");
 
-    // A mixed backfill batch still indexes the following ordinary row.
+    // A mixed batch still indexes the following ordinary row.
     db.execute_batch(
         "INSERT OR IGNORE INTO usage_turns(session,ord,at) VALUES ('fork',0,42),('other',0,42);",
     )?;
@@ -334,13 +334,12 @@ fn oversized_body_gets_its_own_page_and_empty_creation_keeps_its_instruction() -
 }
 
 #[test]
-fn unknown_lengths_do_not_force_one_commit_per_message() -> Result<()> {
+fn oversized_messages_do_not_fragment_adjacent_pages() -> Result<()> {
     let db = fixture(Path::new(":memory:"))?;
     db.execute(
         "UPDATE items SET body=json_object('kind','agent','done',1,'text',hex(zeroblob(?1))) WHERE ord=300",
         [(BYTES / 2) as i64],
     )?;
-    db.execute("UPDATE item_outline SET octets=NULL", [])?;
     let mut pages = vec![];
     let mut at = 0;
     while let Some(end) = page_end(&db, "source", at)? {

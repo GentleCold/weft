@@ -6,7 +6,7 @@ use SendStatus::*;
 fn fixture() -> Result<Connection> {
     let mut db = Connection::open_in_memory()?;
     schema(&db)?;
-    outline::start(&mut db, Path::new(":memory:"))?;
+    outline::install(&mut db)?;
     db.execute_batch(
         r#"INSERT INTO items(session,ord,id,seq,body) VALUES
            ('t',0,'a',1,'{"kind":"user","text":"a","route":{"source":"s","mode":"queue"}}'),
@@ -119,7 +119,6 @@ async fn rewind_retires_prompt_keys_atomically_and_survives_reopen() -> Result<(
           ('s',5,'control',6,'{"kind":"notice","text":"goal","level":"info"}'),
           ('s',6,'output',7,'{"kind":"agent","text":"ok","done":true}'),
           ('other',0,'ordinary',1,'{"kind":"user","text":"unrelated"}');
-        UPDATE item_outline SET activity=NULL,octets=NULL WHERE ord=2;
         CREATE TRIGGER fail_cut BEFORE DELETE ON items WHEN old.ord=2
           BEGIN SELECT raise(ABORT,'simulated failure'); END;
     "#,

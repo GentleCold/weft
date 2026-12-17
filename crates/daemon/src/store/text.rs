@@ -21,7 +21,6 @@ const PAGE: usize = 128 << 10;
 
 // A restore can reuse every public identifier, including the byte count.
 // Stamp the original even when the writer has already primed its outline.
-// Pre-upgrade rows need no backfill: their first rewrite replaces NULL.
 pub(super) fn revisions(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS text_revisions (
@@ -443,9 +442,7 @@ fn read_page(
     ensure!(!pending_history(db, &version.session)?, "incomplete thread");
     let key = (&version.session, version.ord, &version.id, version.seq);
     // This narrow row changes with the original in the same transaction.
-    // A legacy outline can lack the length. Use the index or measure
-    // the borrowed row once: even octet_length can walk overflow pages.
-    let (octets, nonce): (Option<u32>, _) = db.query_row(
+    let (octets, nonce): (u32, _) = db.query_row(
         "SELECT octets, (SELECT nonce FROM text_revisions WHERE session=?1 AND ord=?2)
          FROM item_outline WHERE session=?1 AND ord=?2 AND id=?3 AND seq=?4",
         key,
@@ -453,15 +450,16 @@ fn read_page(
     )?;
     version.nonce = nonce;
     request.check()?;
-    let bytes = octets.map(|n| n as usize);
-    if let Some(len) = bytes {
-        ensure!(len > INLINE && number < len.div_ceil(PAGE), "no such page");
-    }
+    let bytes = octets as usize;
+    ensure!(
+        bytes > INLINE && number < bytes.div_ceil(PAGE),
+        "no such page"
+    );
     let mut index = None;
     let mut forward = false;
     let windows = cache.blocking_lock();
     for window in windows.iter() {
-        if window.index.version == version && bytes.is_none_or(|n| n == window.index.octets) {
+        if window.index.version == version && bytes == window.index.octets {
             ensure!(number < window.index.pages, "no such page");
             if (window.first..window.first + WINDOW).contains(&number) {
                 return window.page(number);
@@ -487,7 +485,7 @@ fn read_page(
     let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     request.check()?;
     let body = row.get_ref(0)?.as_bytes()?;
-    ensure!(bytes.is_none_or(|n| n == body.len()), "message changed");
+    ensure!(bytes == body.len(), "message changed");
     ensure!(body.len() > INLINE, "no such page");
     let mut window = match index {
         Some(index) => Window::seek(index, number, body, request)?,

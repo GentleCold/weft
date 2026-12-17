@@ -131,7 +131,7 @@ fn round_trip_larger_than_one_record() -> Result<()> {
 }
 
 #[test]
-fn legacy_session_and_cross_batch_references() -> Result<()> {
+fn single_record_and_cross_batch_references() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     store::schema(&db)?;
     let tx = db.transaction()?;

@@ -276,13 +276,7 @@ impl<'a> PageReader<'a> {
             }
             let Some(row) = rows.next()? else { break };
             let ord: i64 = row.get(0)?;
-            // Before backfill the original is the only source of its
-            // length. Never probe it for lookahead or a multi-row delta.
-            let bytes = match row.get::<_, Option<u32>>(1)? {
-                Some(len) => len as usize,
-                None if single => 0, // measure the row below
-                None => break,
-            };
+            let bytes = row.get::<_, u32>(1)? as usize;
             if bytes > text::INLINE {
                 // Try the stored excerpt without reading the original.
                 // Do not follow an oversized lookahead off this page.
@@ -471,7 +465,7 @@ impl History {
             // can use stored lengths without reading overflow pages.
             if len <= 96 {
                 let bytes: i64 = reader.conn.query_row(
-                    "SELECT coalesce(sum(coalesce(octets,1048576)+128),0) FROM item_outline WHERE session=?1",
+                    "SELECT coalesce(sum(octets+128),0) FROM item_outline WHERE session=?1",
                     [&reader.session],
                     |row| row.get(0),
                 )?;

@@ -7,7 +7,7 @@ use std::path::Path;
 fn database() -> anyhow::Result<Connection> {
     let mut db = Connection::open_in_memory()?;
     schema(&db)?;
-    outline::start(&mut db, Path::new(":memory:"))?;
+    outline::install(&mut db)?;
     Ok(db)
 }
 
@@ -27,7 +27,7 @@ fn projects_arrays_from_messages_drafts_and_queued_prompts() -> anyhow::Result<(
     // The upload must survive cleanup while the panel worker catches up.
     db.execute("UPDATE item_outline SET parts=0,activity=NULL", [])?;
     let queue = json!([{"text":text,"id":"q1","attachments":files("/queued")},
-        {"text":"legacy","id":"q2"},{"text":"again","id":"q3","attachments":files("/sent")}]);
+        {"text":"plain","id":"q2"},{"text":"again","id":"q3","attachments":files("/sent")}]);
     db.execute(
         "INSERT INTO sessions(id,queue) VALUES('a',?1)",
         [serde_json::to_string_pretty(&queue)?],
@@ -130,7 +130,7 @@ fn purge_visits_only_the_current_page_and_keeps_new_holders() -> Result<()> {
     let path = dir.path().join("db");
     let mut db = weft_common::open_database(&path)?;
     schema(&db)?;
-    outline::start(&mut db, &path)?;
+    outline::install(&mut db)?;
     let root = dir.path().canonicalize()?.join("uploads");
     std::fs::create_dir(&root)?;
     let real = |n: usize| root.join(format!("{n:032x}.jpg"));
@@ -337,7 +337,7 @@ fn rebuild_before_resuming_an_interrupted_purge_and_sweeping_old_files() -> Resu
 }
 
 #[test]
-fn malformed_legacy_arrays_allow_startup_but_never_unlink_files() -> Result<()> {
+fn malformed_arrays_allow_startup_but_never_unlink_files() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     schema(&db)?;
     db.execute_batch(

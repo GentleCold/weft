@@ -239,7 +239,6 @@ fn distant_misses_share_offsets_and_decode_only_overlapping_blocks() -> Result<(
     assert!(read(pages).is_err());
     assert!(read(u32::MAX as usize).is_err());
 
-    db.execute_batch("UPDATE item_outline SET octets=NULL")?;
     for n in [0, 16, 8, 24].into_iter().chain(0..pages) {
         let Reply::TextPage { text, pages: total } = read(n)? else {
             panic!()
@@ -286,8 +285,7 @@ fn sequential_miss_packs_a_bounded_range_and_hits_skip_the_payload() -> Result<(
         (w.first + WINDOW, w.end())
     };
     db.execute_batch(
-        "UPDATE item_outline SET octets=NULL;
-         CREATE TEMP VIEW items AS
+        "CREATE TEMP VIEW items AS
          SELECT session,id,ord,seq,abs(-9223372036854775808) AS body FROM main.items",
     )?;
     for n in (first..end).rev() {

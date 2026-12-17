@@ -232,7 +232,7 @@ fn resolve(
 
 // A lost acknowledgement can be retried against the same preceding turn
 // after a rewind. Live goal controls use notices as their prompt receipts.
-// Only exceptional rows need a body lookup, even during outline backfill.
+// Only exceptional rows need a body lookup.
 pub(super) fn retire_cut(
     db: &Connection,
     session: &str,

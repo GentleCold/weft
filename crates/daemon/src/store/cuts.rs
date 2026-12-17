@@ -28,7 +28,7 @@ fn next_turn(
         .exists((id, ord, seq as i64))?,
         "the reply changed"
     );
-    let mut next: Option<i64> = db.query_row(
+    let next: Option<i64> = db.query_row(
         &format!(
             "SELECT min(ord) FROM item_outline INDEXED BY turn_starts
          WHERE session=?1 AND ord>?2 AND {}",
@@ -37,22 +37,6 @@ fn next_turn(
         (id, ord),
         |r| r.get(0),
     )?;
-    // During an upgrade, routed prompts in the unindexed range are
-    // exceptions. Check those up to the first known turn, in order.
-    let mut query = db.prepare(&format!(
-        "SELECT ord FROM item_outline INDEXED BY recovery_items
-         WHERE session=?1 AND ord>?2 AND ord<?3 AND {} AND parent IS NULL
-         AND activity IS NULL ORDER BY ord",
-        outline::RECOVER
-    ))?;
-    let mut rows = query.query((id, ord, next.unwrap_or(i64::MAX)))?;
-    while let Some(r) = rows.next()? {
-        let at: i64 = r.get(0)?;
-        if content(db, id, at)?.starts_turn() {
-            next = Some(at);
-            break;
-        }
-    }
     let Some(at) = next else { return Ok(None) };
     let point: Option<String> = db.query_row(
         "SELECT point FROM item_outline WHERE session=?1 AND ord=?2",
@@ -187,7 +171,7 @@ mod tests {
     fn restores_only_crossing_answers_and_references() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         schema(&db)?;
-        outline::start(&mut db, Path::new(":memory:"))?;
+        outline::install(&mut db)?;
         db.execute_batch(r#"
            INSERT INTO items(session,ord,id,seq,body) VALUES
             ('s',0,'q',8,'{"kind":"question","delivery":"follow_up","questions":[],"answers":["yes"]}'),
@@ -197,27 +181,24 @@ mod tests {
             ('s',4,'n',5,'{"kind":"notice","level":"info","text":"forked"}');
            UPDATE items SET point='{"session":"s","at":"turn"}' WHERE ord=3;
         "#)?;
-        for _ in 0..2 {
-            ensure!(next_turn(&db, "s", 1, 3).is_err());
-            let (end, origin) = next_turn(&db, "s", 1, 2)?.unwrap();
-            assert_eq!(end, 3);
-            assert_eq!(origin.unwrap().at.as_deref(), Some("turn"));
-            let change = cut(&db, "s", end, true)?;
-            assert_eq!(change.retire, [("p".into(), vec!["b".into()])]);
-            assert!(matches!(
-                change.reopen.as_slice(),
-                [Item {
-                    ord: 0,
-                    body: ItemBody::Question { answers: None, .. },
-                    ..
-                }]
-            ));
-            assert!(cut(&db, "s", end, false)?.retire.is_empty());
-            assert!(cut(&db, "s", 0, true)?.reopen.is_empty());
-            let all = cut(&db, "s", 5, false)?;
-            assert!(all.marked && all.reopen.is_empty());
-            db.execute("UPDATE item_outline SET activity=NULL", [])?;
-        }
+        ensure!(next_turn(&db, "s", 1, 3).is_err());
+        let (end, origin) = next_turn(&db, "s", 1, 2)?.unwrap();
+        assert_eq!(end, 3);
+        assert_eq!(origin.unwrap().at.as_deref(), Some("turn"));
+        let change = cut(&db, "s", end, true)?;
+        assert_eq!(change.retire, [("p".into(), vec!["b".into()])]);
+        assert!(matches!(
+            change.reopen.as_slice(),
+            [Item {
+                ord: 0,
+                body: ItemBody::Question { answers: None, .. },
+                ..
+            }]
+        ));
+        assert!(cut(&db, "s", end, false)?.retire.is_empty());
+        assert!(cut(&db, "s", 0, true)?.reopen.is_empty());
+        let all = cut(&db, "s", 5, false)?;
+        assert!(all.marked && all.reopen.is_empty());
         Ok(())
     }
 }
