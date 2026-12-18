@@ -3,6 +3,13 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.17 - 2026-12-18
+
+### Fixes
+
+- **daemon**: Remove the cumulative action limit per turn (#35)
+- **client**: Center project icons and separate message navigation from the sidebar (#36)
+
 ## 0.1.16 - 2026-12-18
 
 ### Features
