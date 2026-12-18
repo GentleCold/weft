@@ -360,19 +360,36 @@ export function Dialog(props: {
   title: string;
   onClose: () => void;
   children: JSX.Element;
+  back?: () => void;
   /** For a short question: stays a small box on a phone too. */
   compact?: boolean;
 }): JSX.Element {
   const opener = document.activeElement;
   let scrim!: HTMLDivElement;
   let dialog!: HTMLElement;
+  let closing = false;
+  const dismiss = () => {
+    if (closing) return;
+    if (props.back) return props.back();
+    if (!matchMedia("(prefers-reduced-motion: no-preference)").matches) return props.onClose();
+    closing = true;
+    // Keep the backdrop until the last frame so a second click cannot pass through.
+    dialog.inert = true;
+    const fade = scrim.animate({ opacity: 0 }, { duration: 110, easing: "ease-in" });
+    fade.oncancel = fade.onfinish = () => {
+      if (!scrim.isConnected) return;
+      closing = false;
+      dialog.inert = false;
+      props.onClose();
+    };
+  };
   onSettled(() => {
     const top = () => scrim === [...document.querySelectorAll(".scrim")].at(-1);
     if (top() && !scrim.contains(document.activeElement)) dialog.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.defaultPrevented || !["Tab", "Escape"].includes(event.key) || !top()) return;
-      if (event.key === "Escape") return props.onClose();
+      if (event.key === "Escape") return dismiss();
       const targets = [...scrim.querySelectorAll<HTMLElement>(
         'button, input, textarea, a[href], details > summary, [tabindex], [contenteditable="true"]',
       )].filter((node) => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
@@ -394,7 +411,7 @@ export function Dialog(props: {
     };
   });
   return (
-    <div class="scrim" ref={scrim} onClick={(event) => event.target === event.currentTarget && props.onClose()}>
+    <div class="scrim" ref={scrim} onClick={(event) => event.target === event.currentTarget && dismiss()}>
       <section
         class={{ dialog: true, compact: !!props.compact }}
         ref={dialog}
@@ -405,7 +422,7 @@ export function Dialog(props: {
       >
         <header class="dialog-head">
           <h2>{props.title}</h2>
-          <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
+          <IconButton icon="close" label={t.common.close} onClick={dismiss} />
         </header>
         <div class="dialog-body">{props.children}</div>
       </section>

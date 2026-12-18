@@ -265,9 +265,9 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
         <Disclosure open={shells()}>
           <div class="shell-list">
             <div class="shell-actions">
-              <Select small label={t.term.name} value={directory()}
-                options={[{ value: "", label: "~" }, ...projects().map((p) => (
-                  { value: p.id, label: projectName(p), note: p.cwd }))]} onChange={choose} />
+              <Select small label={t.term.directory} value={directory()} placeholder={t.term.homeDirectory}
+                options={[{ value: "", label: t.term.homeDirectory, icon: "home" }, ...projects().map((p) => (
+                  { value: p.id, label: projectName(p), note: p.cwd, icon: "folder" as const }))]} onChange={choose} />
               <IconButton icon="plus" label={t.term.another} disabled={!props.machine.online}
                 onClick={() => newTerminal(id(), projects().find((p) => p.id === directory())?.cwd)} />
             </div>
@@ -280,7 +280,7 @@ function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> 
               <For each={running()} keyed={(entry) => entry.id}>
                 {(terminal, at) => (
                   <button type="button" class="shell-row" onClick={() => resumeTerminal(id(), terminal())} title={terminal().cwd}>
-                    <span class="state-mark" data-term="running" />{t.term.numbered(at() + 1)}
+                    <span class="term-status" data-term="running" />{t.term.numbered(at() + 1)}
                     <bdi>{terminal().cwd}</bdi><time>{relativeTime(terminal().at / 1000)}</time>
                   </button>
                 )}

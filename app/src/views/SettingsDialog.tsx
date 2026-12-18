@@ -34,7 +34,7 @@ export function SettingsDialog(props: { machineId?: string; onClose: () => void 
     setVisited((old) => old.has(name) ? old : new Set(old).add(name));
   };
   return (
-    <Dialog title={t.settings.title} onClose={() => (detail() ?? props.onClose)()}>
+    <Dialog title={t.settings.title} back={detail()} onClose={props.onClose}>
       <nav class="settings-nav" aria-label={t.settings.title}>
         <For each={Object.keys(t.settings.tabs) as Tab[]}>{(name) =>
           <button aria-current={tab() === name ? "page" : undefined} onClick={() => selectTab(name)}>

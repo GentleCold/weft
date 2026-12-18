@@ -75,12 +75,10 @@
   .switch-row .switch-shut { width: 42px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .switch-list { animation: unfold 160ms cubic-bezier(.18,.84,.28,1); }
   .switch-trigger > .icon:last-child { transition: transform 160ms ease; }
   .switch-trigger[aria-expanded="true"] > .icon:last-child { transform: rotate(180deg); }
   .switch-row > button:first-child { transition: transform 165ms ease-out; }
   @media (hover: hover) {
     .switch-row:hover > button:first-child { transform: translateX(3px); }
   }
-  @keyframes unfold { from { opacity: .45; transform: scale(.985,.95); } }
 }

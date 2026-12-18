@@ -433,6 +433,10 @@ textarea {
 }
 .choices {
   position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  color: inherit;
   z-index: 40;
   display: flex;
   border: var(--line);
@@ -847,13 +851,15 @@ textarea {
       color 140ms ease,
       box-shadow 120ms ease;
   }
-  .dialog {
-    animation: rise 0.16s ease-out;
+  .dialog { animation: settle 175ms cubic-bezier(.18,.78,.28,1); }
+  @keyframes settle {
+    from { transform: translateY(6px) scale(.989); }
   }
-  .choices,
-  .menu-list {
-    animation: drop 0.12s ease-out;
+  .choices, .menu-list, .switch-list {
+    transform-origin: top;
+    animation: drop 145ms cubic-bezier(.2,.7,.25,1);
   }
+  .menu-list.above, .switch-list.above { transform-origin: bottom; }
   .select-field > .icon:last-child {
     transition: transform 0.12s ease;
   }
@@ -867,9 +873,7 @@ textarea {
       background-color 0.1s ease,
       border-color 0.1s ease;
   }
-  .scrim {
-    animation: fade 0.16s ease-out;
-  }
+  .scrim { animation: fade 145ms ease-out; }
   @keyframes loom-pick {
     0%, 100% { transform: skew(-14deg) scaleY(.48); opacity: .6; }
     48% { transform: skew(-14deg) scaleY(1); opacity: 1; }
@@ -887,7 +891,7 @@ textarea {
 @keyframes drop {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: scale(.986, .95);
   }
 }
 @keyframes fade {
