@@ -1,7 +1,7 @@
 // Building blocks every screen shares.
 
 import { writeText } from "../lib/clipboard";
-import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { captureDrag } from "../lib/drag";
@@ -54,7 +54,7 @@ export function BusyDots(): JSX.Element {
 export function Button(props: {
   children: JSX.Element;
   onClick?: () => void;
-  kind?: "primary" | "plain" | "danger";
+  kind?: "primary" | "secondary" | "plain" | "danger";
   type?: "button" | "submit";
   disabled?: boolean;
   title?: string;
@@ -148,7 +148,9 @@ export interface MenuItem {
 
 /** The open list of a menu, hung from `within`: a press outside of that or
  *  Escape shuts it, and so does choosing. */
-export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; onDismiss?: () => void; onClose: () => void }): JSX.Element {
+export function MenuList(props: {
+  items: MenuItem[]; within: () => HTMLElement; caption?: string; onDismiss?: () => void; onClose: () => void;
+}): JSX.Element {
   let list!: HTMLUListElement;
   const choices = () => Array.from(list.querySelectorAll<HTMLButtonElement>("button:enabled"));
   const dismiss = () => {
@@ -158,21 +160,35 @@ export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; 
   };
   onSettled(() => {
     const root = props.within();
-    const parent = root.closest(".side-list, .chat, .dialog-body")?.getBoundingClientRect();
-    const { top, bottom } = root.getBoundingClientRect();
+    // Directory rows can live in a one-row scroll area. Their menu uses a portal.
+    const directory = root.closest(".row")?.closest(".directory");
+    const parent = (directory ?? root.closest(".side-list, .chat, .dialog-body"))?.getBoundingClientRect();
+    const { top, bottom, right } = root.getBoundingClientRect();
     const below = (parent?.bottom ?? innerHeight) - bottom;
     const above = top - (parent?.top ?? 0);
-    if (below < list.offsetHeight + 8 && above > below) list.classList.add("above");
+    const up = below < list.offsetHeight + 8 && above > below;
+    if (up) list.classList.add("above");
+    if (directory) {
+      list.classList.add("directory-menu");
+      list.style.right = Math.max(8, Math.min(innerWidth - right + 8, innerWidth - list.offsetWidth - 8)) + "px";
+      if (up) list.style.bottom = innerHeight - top + 4 + "px";
+      else list.style.top = bottom + 4 + "px";
+      directory.addEventListener("scroll", props.onClose, true);
+      window.addEventListener("resize", props.onClose);
+    }
     list.style.maxHeight = Math.max(56, Math.max(above, below) - 10) + "px";
     choices()[0]?.focus({ preventScroll: true });
     const remove = menuLayer(dismiss);
     const outside = (event: Event) => {
-      if (!root.contains(event.target as Node)) props.onClose();
+      const target = event.target as Node;
+      if (!root.contains(target) && !list.contains(target)) props.onClose();
     };
     window.addEventListener("pointerdown", outside);
     window.addEventListener("focusin", outside);
     return () => {
       remove();
+      directory?.removeEventListener("scroll", props.onClose, true);
+      window.removeEventListener("resize", props.onClose);
       window.removeEventListener("pointerdown", outside);
       window.removeEventListener("focusin", outside);
     };
@@ -193,6 +209,7 @@ export function MenuList(props: { items: MenuItem[]; within: () => HTMLElement; 
   };
   return (
     <ul class="menu-list" role="menu" ref={list} onKeyDown={key}>
+      <Show when={props.caption}>{(caption) => <li role="presentation">{caption()}</li>}</Show>
       <For each={props.items}>
         {(item) => (
           <li>
@@ -490,14 +507,15 @@ export function ThreadLoader() {
   );
 }
 
-// The shuttle settles into a check. Keep the same footprint as the loom
-// so completion never displaces the title or time.
-function ThreadFinish() {
+// Draw the last stitch only on a live transition, never when returning to history.
+export function ThreadFinish(props: { complete: boolean }) {
+  const arrived = !untrack(() => props.complete);
   return (
-    <svg class="thread-finish" viewBox="0 0 32 20" aria-hidden="true">
-      <path d="M8 4 5 16M15 4l-1 4M12.3 14.8 12 16" />
-      <path class="stitch" d="M11 9.5 17.5 16 28 4" pathLength="1" />
-    </svg>
+    <Show when={props.complete}>
+      <svg class={{ "thread-finish": true, arrived }} viewBox="0 0 20 20" role="img" aria-label={t.chat.completed}>
+        <path d={ICONS.finish.line} pathLength="1" />
+      </svg>
+    </Show>
   );
 }
 
@@ -517,7 +535,7 @@ export function StateMark(props: Activity): JSX.Element {
       <span class={{ "session-mark": true, unread: !!props.unread }}
         data-state={state()} role="img" aria-label={activityLabel(props)} title={activityLabel(props)}>
         <Show when={state() === "running"}><ThreadLoader /></Show>
-        <Show when={state() === "idle"}><ThreadFinish /></Show>
+        <ThreadFinish complete={state() === "idle"} />
         <Show when={state() === "needs_input" || state() === "error"}>
           <Drawing class="session-notice" shape={props.state === "needs_input" ? ICONS.question : ICONS.warning} />
         </Show>

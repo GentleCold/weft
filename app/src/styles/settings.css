@@ -35,20 +35,35 @@
 }
 .settings-page { padding: 20px 24px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .settings-page :is(.section, .form, .backups) { gap: 14px; }
-.settings-heading, .network-tier h3, .network-actions, .network-bridge, .notice-preview {
+.settings-heading, .network-tier h3, .network-actions, .network-bridge {
   display: flex;
   gap: 8px;
   align-items: center;
 }
 .settings-heading { justify-content: space-between; }
 .settings-page h3 { margin: 0; font-size: 16px; }
-.machine-invite { display: grid; gap: 8px; padding: 12px; background: var(--bar); overflow-wrap: anywhere; }
+.machine-invite {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  background: var(--bar);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
 .machine-invite > * { min-width: 0; }
+.machine-invite .command {
+  border-radius: var(--corner);
+  background: var(--paper);
+  border-color: var(--soft);
+  word-break: normal;
+}
+.machine-invite .form-foot { gap: 6px 12px; }
+.machine-invite .form-foot .muted { flex: 1 1 150px; }
 .machine-tabs { display: flex; flex-basis: 100%; gap: 4px; padding-block: 3px; }
 .machine-tabs button { justify-content: center; gap: 6px; min-width: 0; padding: 9px 13px; }
 .machine-tabs button[aria-pressed=true] { color: var(--ink); background: var(--tint); border-radius: 8px; }
 .machine-picker, .machine-details, .machine-route, .harness, .harness-actions,
-.harness-title, .machine-agents label, .backup-sources, .settings-versions, .settings-versions > span {
+.harness-title, .backup-sources, .settings-versions, .settings-versions > span {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -122,11 +137,11 @@
   border-radius: 9px;
   gap: 4px 8px;
 }
-.harness-all small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.harness-all small { margin-inline-start: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .harness-tools > .btn, .harness-all > .btn { padding: 5px 8px; font-size: 13px; }
-.machine-agents label { cursor: var(--cursor-link, pointer); color: var(--muted); gap: 6px; }
-.harness-all label { color: var(--ink); flex-wrap: wrap; }
-.harness-all input { flex: none; }
+@container (max-width: 380px) {
+  .harness-all small { display: block; margin: 2px 0 0; font-size: 12px; }
+}
 @container (min-width: 346px) {
   .harness-row .harness-tools { display: flex; justify-content: space-between; }
   .harness-row .harness-tools .profile-add { width: auto; }
@@ -140,8 +155,10 @@
 }
 .backups .settings-heading { flex-wrap: wrap; }
 .backups .settings-heading small { font-size: 13px; }
-.backup-import { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
-.backup-import code { flex: 1 1 170px; overflow-wrap: anywhere; }
+.backup-import { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.backup-import code { flex: 1 1 190px; overflow-wrap: anywhere; }
+.backup-import .form-foot { flex: none; max-width: 100%; }
+.backups .form-foot .btn, .machine-invite .btn { font-size: 14px; padding-inline: 11px; }
 .backup-sources { flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
 .backup-sources .machine-status { max-width: 100%; overflow-wrap: anywhere; }
 .backup-sources .machine-status::before { flex: none; }
@@ -198,13 +215,14 @@
 .network-tier h3 { font-size: 13px; color: var(--muted); margin: 0 0 7px 3px; }
 .network-tier h3 small { font: 500 12px/1.2 var(--mono); }
 .network-nodes:not(:empty) { border: var(--frame); border-radius: 13px; overflow: clip; }
+.network-node { --inset: 10px; --mark: 32px; --gap: 9px; }
 .network-node + .network-node { border-top: var(--frame); }
 .network-node[open] { background: var(--bar); }
 .network-mark {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: var(--mark);
+  height: var(--mark);
   flex: none;
   border-radius: 10px;
   background: #555b9610;
@@ -214,8 +232,8 @@
 .network-node > summary {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 10px;
+  gap: var(--gap);
+  padding: var(--inset);
   list-style: none;
   cursor: var(--cursor-link, pointer);
 }
@@ -223,14 +241,40 @@
 .network-node > summary > .icon:last-child { width: 14px; }
 .network-node[open] > summary > .icon:last-child { transform: rotate(90deg); }
 .network-name { display: grid; flex: 1; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.network-title { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 7px; }
+.network-title small { white-space: nowrap; }
 .network-name strong { font-size: 14px; overflow-wrap: anywhere; }
 .network-name small, .network-info { font-size: 12px; color: var(--muted); }
-.network-dot { display: inline-block; margin-right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--edge); }
+.network-dot {
+  display: inline-block;
+  vertical-align: .1em;
+  margin-right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--edge);
+}
 .network-dot.online { background: var(--green-t); }
 .network-lock { display: inline-flex; gap: 4px; align-items: center; padding: 2px 6px; border-radius: 7px; background: var(--yellow-soft); font-size: 12px; }
 .network-lock .icon { width: 14px; }
-.network-info { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 8px 14px 14px 51px; overflow-wrap: anywhere; }
-.network-actions { flex: 1 1 100%; flex-wrap: wrap; margin-top: 6px; }
+.network-info {
+  display: grid;
+  gap: 10px;
+  padding: 2px 14px 14px calc(var(--inset) + var(--mark) + var(--gap));
+  overflow-wrap: anywhere;
+}
+.network-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.network-fields dd { margin: 0; color: var(--ink); user-select: text; }
+.network-fields code { font-size: 1em; }
+.network-actions { flex-wrap: wrap; }
 .network-actions .btn { font-size: 13px; padding: 6px 10px; }
 .network-bridge {
   min-width: 0;
@@ -257,7 +301,6 @@
   .machine-picker > .btn { padding-inline: 9px; font-size: 13px; }
   .machine-picker .select.small > .select-field { font-size: 16px; }
   .machine-agents .harness { column-gap: 6px; }
-  .harness-title label { flex-basis: auto; margin-left: auto; font-size: 12px; }
   .harness-tools { display: flex; justify-content: space-between; gap: 2px; }
   .harness-tools .grow { display: none; }
   .harness-tools .profile-add { width: auto; justify-content: center; }
@@ -271,8 +314,12 @@
   .harness-tools > .btn { white-space: normal; padding-inline: 4px; min-width: 0; }
   .profile-row > small { max-width: 28%; }
   .network-bridge { padding: 10px; gap: 7px; }
-  .network-info { padding-inline: 12px; }
-  .network-node > summary { gap: 7px; }
+  .network-info { padding-inline-end: 12px; }
+  .network-fields { column-gap: 12px; }
+  .network-node { --gap: 7px; }
+}
+@media (pointer: coarse) {
+  .machine-invite .btn, .network-actions .btn, .backups .btn { min-height: 44px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .settings-page:not([hidden]), .network-info { animation: arrive 140ms ease-out; }

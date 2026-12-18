@@ -155,9 +155,7 @@
   margin: 3px -4px;
   white-space: normal;
 }
-.sent-files + div {
-  margin-top: 6px;
-}
+.sent-files + .sent-source { display: block; margin-top: 6px; }
 /* A picture keeps its shape; until it is here, its place is held. */
 .thumb.sent-picture {
   min-width: 60px;
@@ -182,7 +180,7 @@
 }
 .sent-file {
   height: 44px;
-  max-width: 240px;
+  max-width: min(100%, 240px);
   border: var(--line);
   background: var(--paper);
 }

@@ -789,9 +789,9 @@ export function showDiagram(sessionId: string, source: string, svg: string, pin:
 
 const FOLDED_KEY = profileKey("weft.folded");
 
-function keptFolded(): string[] {
+function keptIds(key: string): string[] {
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "");
+    const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
     if (Array.isArray(kept)) return kept.filter((id) => typeof id === "string");
   } catch {
     // Nothing kept, or not in this form.
@@ -799,8 +799,21 @@ function keptFolded(): string[] {
   return [];
 }
 
-/** The machines and directories collapsed in this device's list. */
-let foldedNow = keptFolded();
+/** Pin membership follows the Hub. Each device arranges its own shortcuts. */
+export function pinOrder(machine: string) {
+  const key = profileKey("weft.pins." + machine);
+  const [ids, setIds] = createSignal(keptIds(key));
+  return {
+    ids,
+    save(next: string[]) {
+      setIds(next);
+      localStorage.setItem(key, JSON.stringify(next));
+    },
+  };
+}
+
+/** The groups collapsed in this device's list. */
+let foldedNow = keptIds(FOLDED_KEY);
 const [folded, setFolded] = createSignal(foldedNow);
 
 export const isFolded = (projectId: string): boolean => folded().includes(projectId);
@@ -821,7 +834,6 @@ export type Dialog =
   | { kind: "terminal"; machineId?: string }
   | { kind: "context"; thread: Session; reading?: ContextUsage; usage?: Usage }
   | { kind: "project"; project: Project | null; machineId?: string; copyId?: string }
-  | { kind: "archive"; machineId: string }
   | { kind: "fresh"; thread: Session }
   | { kind: "session"; project: Project; preset?: Preset; thread?: Session; model?: string }
   | { kind: "local"; preset: Preset; project: Project; choice?: ThreadSelection }

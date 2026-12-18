@@ -1,13 +1,16 @@
 import {
-  createEffect, createMemo, createProjection, createSignal, For, onCleanup, onSettled, Show, untrack,
+  createEffect, createMemo, createProjection, createSignal, For, onCleanup, Show, untrack,
 } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
 
+import { directory, machinePins } from "../lib/directory";
 import { mac, touch } from "../lib/device";
 import { captureDrag } from "../lib/drag";
 import { clockTime, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
+import { paneMotion } from "../lib/motion";
 import type { Machine, Project, Session } from "../proto";
+import { archiveLayer } from "../state/back";
 import {
   archiveSession, archiving, deleteArchived, hub, orderMachines, orderProjects, pinSession, targetOf,
   projectOf, sessionOf,
@@ -15,7 +18,7 @@ import {
 import { connectMachine, content } from "../state/sessions";
 import {
   allPanes, confirm, hasSessionWork, fold, isFolded, narrow, opened, pane, rail, restoreViewer, select, selected, setDialog,
-  sidebarHidden, sizeSidebar, split, toggleSidebar,
+  pinOrder, sidebarHidden, sizeSidebar, split, toggleSidebar,
 } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
@@ -32,7 +35,6 @@ import {
   IconButton,
   type MenuItem,
   MenuList,
-  Dialog,
   StateMark,
   Weave,
 } from "./ui";
@@ -83,21 +85,14 @@ function lineage(sessions: Session[]) {
 }
 
 const newestFirst = (a: Session, b: Session) => b.updated_at - a.updated_at || a.id.localeCompare(b.id);
-const firstUnread = (sessions: Session[]) => untrack(() => sessions.find((item) => item.unread && !item.archived));
+const firstUnread = (sessions: Session[]) => untrack(() => sessions.find((item) => item.unread));
+const [locating, locate] = createSignal<string>();
 
 export function Sidebar(props: { covered: boolean }): JSX.Element {
   // Build this index once. A title, unread mark or turn update leaves it intact.
   const groups = createMemo(() => {
     const sessions = hub.sessions;
-    return untrack(() => {
-      const map = new Map<string, Session[]>();
-      for (const session of sessions) {
-        const group = map.get(session.project_id);
-        if (group) group.push(session);
-        else map.set(session.project_id, [session]);
-      }
-      return map;
-    });
+    return untrack(() => directory(sessions));
   });
   const [scope, setScope] = createSignal<string>();
   const focus = createMemo(selected);
@@ -111,11 +106,69 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   });
   const machine = createMemo(() => byId(hub.machines, scope()) ?? hub.machines[0]);
   const projects = createMemo(() => hub.projects.filter((entry) => entry.machine_id === machine()?.id));
+  const machineId = createMemo(() => machine()?.id ?? "");
+  const [archive, setArchive] = createSignal(false);
+  const browsing = () => archive() && !!machineId();
+  const archiveAction = () => browsing() ? t.side.returnThreads : t.side.archive;
+  const [filter, setFilter] = createSignal("");
+  let search!: HTMLInputElement;
+  let foot!: HTMLElement;
+  const leaveArchive = () => {
+    setArchive(false);
+    foot.querySelector("button")?.focus({ preventScroll: true });
+  };
+  createEffect(() => browsing() && machineId(), (id) => {
+    setFilter("");
+    if (!id) return;
+    if (!touch) search.focus({ preventScroll: true });
+    return archiveLayer(leaveArchive);
+  });
+  const pinGroup = () => "pins:" + machineId();
+  const order = createMemo(() => pinOrder(machineId()));
+  const pins = createMemo(() => machinePins(groups().pinned, projects(), order().ids()));
+  const pinUnread = () => pins().find((session) => session.unread);
+  const inPins = createMemo(() => pins().some((item) => item.id === focus()));
+  const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
+  let pinList!: HTMLDivElement;
+  const movePins = paneMotion(".row");
+  createEffect(pins, () => movePins(pinList));
+  const togglePin = (session: Session) => {
+    const { id, pinned, project_id } = session;
+    if (!pinSession(id, !pinned)) return;
+    const ids = pins().map((s) => s.id).filter((other) => other !== id);
+    order().save(pinned ? ids : [id, ...ids]);
+    const destination = pinned ? project_id : pinGroup();
+    if (isFolded(destination)) fold(destination);
+    // Keep a moved row mounted even when it lands outside the virtual window.
+    locate(id);
+    requestAnimationFrame(() => {
+      if (locating() !== id) return;
+      const row = document.querySelector<HTMLElement>(`.directory [data-thread="${CSS.escape(id)}"]`);
+      row?.scrollIntoView({ block: "nearest" });
+      row?.querySelector<HTMLElement>(".row-main")?.focus({ preventScroll: true });
+      if (row && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+        row.animate([{ opacity: .45, translate: pinned ? "0 -8px" : "0 8px" }, { opacity: 1, translate: "0 0" }],
+          { duration: 190, easing: "ease-out" });
+      }
+      locate(undefined);
+    });
+  };
   const unread = (project: Project) => {
     void hub.readRevision[project.id];
-    return firstUnread(groups().get(project.id) ?? []);
+    return firstUnread(groups().projects.get(project.id) ?? []);
   };
+  const unreadPins = createMemo(() => {
+    const first = new Map<string, Session>();
+    for (const item of groups().pinned) {
+      if (!item.unread) continue;
+      const id = projectOf(item)?.machine_id;
+      if (id && !first.has(id)) first.set(id, item);
+    }
+    return first;
+  });
   const attention = (machine: Machine) => {
+    const pin = unreadPins().get(machine.id);
+    if (pin) return pin;
     for (const entry of hub.projects) {
       if (entry.machine_id !== machine.id) continue;
       const item = unread(entry);
@@ -130,6 +183,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     }
   });
   const jump = (id: string) => {
+    setArchive(false);
     if (isFolded(id)) fold(id);
     if (!matchMedia("(hover: hover)").matches) toggleSidebar();
     requestAnimationFrame(() => {
@@ -151,9 +205,16 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
           <IconButton icon="sidebar" label={t.side.show} onClick={toggleSidebar} />
           <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
           <div class="rail-projects">
+            <Show when={pins().length}>
+              <button type="button" title={t.side.pinned} aria-label={t.side.pinned}
+                aria-current={inPins() ? "true" : undefined} onClick={() => jump(pinGroup())}>
+                <Icon name="pin" />
+                <Show when={pinUnread()}>{(item) => <SessionMark session={item()} />}</Show>
+              </button>
+            </Show>
             <For each={projects()} keyed={(project) => project.id}>{(project) =>
               <button type="button" title={projectName(project())} aria-label={projectName(project())}
-                aria-current={project().id === activeProject()?.id ? "true" : undefined}
+                aria-current={!inPins() && project().id === activeProject()?.id ? "true" : undefined}
                 onClick={() => jump(project().id)}>
                 <ProjectMark id={project().id} />
                 <Show when={unread(project())}>{(item) => <SessionMark session={item()} />}</Show>
@@ -163,7 +224,12 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
           <IconButton icon="sliders" label={t.side.settings} onClick={() => setDialog({ kind: "settings" })} />
         </nav>
       </Show>
-      <div class="directory">
+      <div class={{ directory: true, browsing: browsing() }} onKeyDown={(event) => {
+        if (!browsing() || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+        event.preventDefault();
+        if (filter()) setFilter("");
+        else leaveArchive();
+      }}>
         <header class="side-head">
           <span class="not-narrow">
             <IconButton icon="sidebar" label={rail() ? t.side.show : t.side.hide} onClick={toggleSidebar} />
@@ -184,14 +250,20 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
             <IconButton icon="tabs" label={t.viewer.open(opened().length)} onClick={restoreViewer} />
           </Show>
         </header>
-        <button type="button" class="side-search" aria-label={t.search.open}
-          onClick={() => setDialog({ kind: "search" })}>
-          <Icon name="search" />
-          <span>{t.search.open}</span>
-          <Show when={!touch}>
-            <kbd>{mac ? "⌘F" : "Ctrl F"}</kbd>
-          </Show>
-        </button>
+        <Show when={browsing()} fallback={
+          <button type="button" class="side-search" aria-label={t.search.open}
+            onClick={() => setDialog({ kind: "search" })}>
+            <Icon name="search" />
+            <span>{t.search.open}</span>
+            <Show when={!touch}><kbd>{mac ? "⌘F" : "Ctrl F"}</kbd></Show>
+          </button>
+        }>
+          <label class="side-search archive-filter">
+            <Icon name="search" />
+            <input type="search" ref={search} value={filter()} placeholder={t.side.archiveSearch}
+              aria-label={t.side.archiveSearch} onInput={(event) => setFilter(event.currentTarget.value)} />
+          </label>
+        </Show>
         <Show when={hub.loaded} fallback={<p class="hint">{t.link.connecting}</p>}>
           <Show when={machine()} fallback={<div class="hint"><p>{t.side.noMachines}</p><JoinCommand /></div>}>
             {(current) => <>
@@ -213,28 +285,54 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
                     </div>}
                   </For>}
                 </Switcher>
-                <Show when={current().endpoint}>
+                <Show when={current().endpoint && !browsing()}>
                   <IconButton icon="addProject" label={t.side.newProject}
                     onClick={() => setDialog({ kind: "project", project: null, machineId: current().id })} />
                 </Show>
               </div>
+              <Show when={browsing() && machineId()} keyed>
+                {(id) => <ArchiveList machineId={id} filter={filter()} />}
+              </Show>
+              {/* Leave both scroll roots mounted while browsing the archive. */}
+              <Show when={pins().length}>
+                <section class="project pin-group" data-project={pinGroup()} aria-label={t.side.pinned}>
+                  <header class="project-head">
+                    <button type="button" class={{ "project-fold": true, open: !isFolded(pinGroup()) }}
+                      aria-expanded={isFolded(pinGroup()) ? "false" : "true"} onClick={() => fold(pinGroup())}>
+                      <Icon name="pin" />
+                      <strong class="project-name">{t.side.pinned}</strong>
+                      <Icon name="chevron" />
+                      <Show when={isFolded(pinGroup()) && pinUnread()}>
+                        {(item) => <SessionMark session={item()} />}
+                      </Show>
+                      <small>{pins().length}</small>
+                    </button>
+                  </header>
+                  <Disclosure open={!isFolded(pinGroup())}>
+                    <div class="side-list pin-list" ref={pinList}>
+                      <SessionRows sessions={pins()} onPin={togglePin} onOrder={(ids) => order().save(ids)} />
+                    </div>
+                  </Disclosure>
+                </section>
+              </Show>
               <div class="side-list">
                 <Show when={current().endpoint && !projects().length}>
                   <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
                 </Show>
                 <For each={projects()} keyed={(entry) => entry.id}>
                   {(project) => <ProjectGroup registered={!!current().endpoint} project={project()}
-                    siblings={projects()} sessions={groups().get(project().id) ?? []} />}
+                    siblings={projects()} sessions={groups().projects.get(project().id) ?? []}
+                    hasPins={pinnedProjects().has(project().id)} onPin={togglePin} />}
                 </For>
               </div>
             </>}
           </Show>
         </Show>
-        <footer class="side-foot">
-          <Show when={machine()}>{(current) =>
-            <IconButton icon="archive" caption={t.side.archive} label={t.side.archive}
-              onClick={() => setDialog({ kind: "archive", machineId: current().id })} />
-          }</Show>
+        <footer class="side-foot" ref={foot}>
+          <Show when={machine()}>
+            <IconButton icon={browsing() ? "back" : "archive"} caption={archiveAction()} label={archiveAction()}
+              onClick={() => setArchive(!browsing())} />
+          </Show>
           <IconButton icon="usage" caption={t.usage.title} label={t.usage.title}
             onClick={() => setDialog({ kind: "usage" })} />
           <IconButton icon="sliders" caption={t.side.settings} label={t.side.settings}
@@ -246,35 +344,25 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   );
 }
 
-export function ArchiveDialog(props: { machineId: string; onClose: () => void }): JSX.Element {
-  const [term, setTerm] = createSignal("");
-  const machine = () => byId(hub.machines, props.machineId);
-  const projects = createMemo(() => new Map(hub.projects.filter((project) => project.machine_id === props.machineId)
-    .map((project) => [project.id, projectName(project)])));
+function ArchiveList(props: { machineId: string; filter: string }): JSX.Element {
   const archived = createMemo(() =>
-    hub.sessions.filter((s) => s.archived && projects().has(s.project_id)).sort(newestFirst));
+    hub.sessions.filter((s) => s.archived && projectOf(s)?.machine_id === props.machineId).sort(newestFirst));
   const results = createMemo(() => {
-    const word = term().trim().toLowerCase();
+    const word = props.filter.trim().toLowerCase();
     return word ? archived().filter((s) =>
-      [s.title || t.side.untitled, projects().get(s.project_id)].join(" ").toLowerCase().includes(word)) : archived();
+      [s.title || t.side.untitled, projectName(projectOf(s)!)].join(" ").toLowerCase().includes(word)) : archived();
   });
-  let input!: HTMLInputElement;
-  onSettled(() => { if (!touch) input.focus(); });
   return (
-    <Dialog title={machine()?.name + " · " + t.side.archived(archived().length)} onClose={props.onClose}>
-      <div class="archive-browser">
-        <label class="search-field">
-          <Icon name="search" />
-          <input type="search" ref={input} placeholder={t.side.archiveSearch} aria-label={t.side.archiveSearch}
-            onInput={(event) => setTerm(event.currentTarget.value)} />
-        </label>
-        <div class="side-list">
-          <Show when={results().length} fallback={<p class="hint">{t.side.archiveEmpty}</p>}>
-            <SessionRows sessions={results()} onOpen={props.onClose} />
-          </Show>
-        </div>
+    <section class="archive-browser" aria-label={t.side.archive}>
+      <h3><Icon name="archive" />{t.side.archived(results().length)}</h3>
+      <div class="side-list">
+        <Show when={results().length} fallback={
+          <p class="hint">{archived().length ? t.side.archiveEmpty : t.side.noArchives}</p>
+        }>
+          <SessionRows sessions={results()} />
+        </Show>
       </div>
-    </Dialog>
+    </section>
   );
 }
 
@@ -294,12 +382,14 @@ function MachineName(props: { machine: Machine }): JSX.Element {
 }
 
 function GroupGrip(props: {
-  kind: "machine" | "project";
+  kind: "machine" | "project" | "pin";
   id: string;
   siblings: { id: string }[];
   onOrder(ids: string[]): void;
 }): JSX.Element {
-  const label = props.kind === "machine"
+  const label = props.kind === "pin"
+    ? touch ? t.side.reorderPinTouch : t.side.reorderPin
+    : props.kind === "machine"
     ? touch ? t.side.reorderMachineTouch : t.side.reorderMachine
     : touch ? t.side.reorderTouch : t.side.reorder;
   let target: HTMLElement | undefined;
@@ -342,11 +432,14 @@ function GroupGrip(props: {
         event.preventDefault();
         event.stopPropagation();
         const button = event.currentTarget;
+        const list = button.closest(".side-list, .switch-list");
+        const selector = `[data-${props.kind}="${CSS.escape(props.id)}"] .project-grip`;
         move(indexOf(props.id) + (event.key === "ArrowUp" ? -1 : 1));
         requestAnimationFrame(() => {
-          // Moving a keyed row can blur its grip on WebViews without moveBefore.
-          if (document.activeElement === document.body) button.focus({ preventScroll: true });
-          if (document.activeElement === button) button.scrollIntoView({ block: "nearest" });
+          // Crossing a virtual group creates a new handle for the same thread.
+          const grip = button.isConnected ? button : list?.querySelector<HTMLElement>(selector);
+          if (document.activeElement === document.body) grip?.focus({ preventScroll: true });
+          if (grip && document.activeElement === grip) grip.scrollIntoView({ block: "nearest" });
         });
       }}
       onPointerDown={(event) => {
@@ -367,25 +460,19 @@ function GroupGrip(props: {
   );
 }
 
-function ProjectGroup(props: { registered: boolean; project: Project; siblings: Project[]; sessions: Session[] }): JSX.Element {
-  const pins = createMemo(() => {
-    const list = props.sessions;
-    void hub.orderRevision[props.project.id];
-    return untrack(() => list.filter((s) => s.pinned && !s.archived).sort(newestFirst));
-  });
-  const members = createMemo(() => {
-    const all = props.sessions;
-    return untrack(() => all.filter((entry) => !entry.pinned && !entry.archived));
-  });
+function ProjectGroup(props: {
+  registered: boolean; project: Project; siblings: Project[]; sessions: Session[]; hasPins: boolean;
+  onPin(session: Session): void;
+}): JSX.Element {
   const active = createMemo(() => {
-    const list = members();
+    const list = props.sessions;
     void hub.orderRevision[props.project.id];
     return untrack(() => lineage(list));
   });
   const open = () => !isFolded(props.project.id);
   const unread = () => {
     void hub.readRevision[props.project.id];
-    return firstUnread(members());
+    return firstUnread(props.sessions);
   };
   const start = () => {
     if (!open()) fold(props.project.id);
@@ -419,14 +506,9 @@ function ProjectGroup(props: { registered: boolean; project: Project; siblings: 
           <IconButton icon="plus" label={t.side.newSession} onClick={start} />
         </Show>
       </header>
-      <Show when={pins().length}>
-        <section class="space-pinned" aria-label={t.side.pinned}>
-          <SessionRows sessions={pins()} />
-        </section>
-      </Show>
       <Disclosure open={open()}>
-        <SessionRows sessions={active().order} depths={active().depths} />
-        <Show when={!pins().length && !members().length && props.registered}>
+        <SessionRows sessions={active().order} depths={active().depths} onPin={props.onPin} />
+        <Show when={!props.hasPins && !props.sessions.length && props.registered}>
           <div class="empty-directory"><Icon name="conversation" />{t.side.noSessions}</div>
         </Show>
       </Disclosure>
@@ -449,15 +531,20 @@ const paneSlots = createProjection(() => {
 // Count the whole sidebar. Many short lists can cost more than one long list.
 const largeSidebar = createMemo(() => hub.sessions.length > 160);
 
-function SessionRows(props: { sessions: Session[]; depths?: Map<string, number>; onOpen?: () => void }): JSX.Element {
-  const rows = (sessions: Session[]) => (
-    <For each={sessions} keyed={(s) => s.id}>
+type RowActions = {
+  onPin?: (session: Session) => void;
+  onOrder?: (ids: string[]) => void;
+};
+
+function SessionRows(props: RowActions & { sessions: Session[]; depths?: Map<string, number> }): JSX.Element {
+  const rows = (sessions: () => Session[]) => (
+    <For each={sessions()} keyed={(s) => s.id}>
       {(session) => <SessionRow session={session()} depth={props.depths?.get(session().id) ?? 0}
-        onOpen={props.onOpen} />}
+        onPin={props.onPin} onOrder={props.onOrder} siblings={props.sessions} />}
     </For>
   );
   const chosen = createMemo(() => {
-    const id = selected();
+    const id = locating() ?? selected();
     const list = props.sessions;
     return id ? untrack(() => list.findIndex((session) => session.id === id)) : -1;
   });
@@ -474,9 +561,15 @@ function forkTitle(sourceId: string): string {
 /** A click shows the session in the pane the user is in; with Ctrl or
  *  Command held, in a new pane beside it. `depth` is how many forks lie
  *  between the session and the one its family began with: the row stands
- *  that far in, hung from the row it was copied from. Under the pointer the
- *  row's time gives way to the buttons that pin, archive and delete it. */
-function SessionRow(props: { session: Session; depth: number; onOpen?: () => void }): JSX.Element {
+ *  that far in, hung from the row it was copied from. */
+function SessionRow(props: RowActions & { session: Session; depth: number; siblings: Session[] }): JSX.Element {
+  const project = createMemo(() => projectOf(props.session));
+  const origin = () => props.onOrder && project();
+  const title = () => {
+    const project = origin();
+    const name = props.session.title || t.side.untitled;
+    return project ? name + " · " + projectName(project) : name;
+  };
   const current = () => !!paneSlots[props.session.id]?.current;
   // A long press, or the other mouse button, lists what the buttons do:
   // a finger has nothing to point with.
@@ -484,7 +577,7 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
   let row!: HTMLDivElement;
   const slot = () => paneSlots[props.session.id]?.number ?? 0;
   // A pin, search result or pane switch may move the active row out of view.
-  createEffect(() => current() && !props.onOpen && (!sidebarHidden() || rail()) &&
+  createEffect(() => current() && !props.session.archived && (!sidebarHidden() || rail()) &&
     (!narrow() || pane() === "list"), (active) => {
     if (!active) return;
     const frame = requestAnimationFrame(() => row.scrollIntoView({ block: "nearest" }));
@@ -502,17 +595,17 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
   };
   const acts = createMemo((): (MenuItem & { icon: IconName })[] => {
     const { id, pinned, archived } = props.session;
-    const project = byId(hub.projects, props.session.project_id);
+    const source = project();
     const pin = {
-      icon: "pin" as const,
+      icon: (pinned ? "unpin" : "pin") as IconName,
       label: pinned ? t.side.unpin : t.side.pin,
-      onSelect: () => pinSession(id, !pinned),
+      onSelect: () => props.onPin?.(props.session),
     };
     return [
       ...(archived ? [] : [pin]),
-      ...(!archived && project ? [{
+      ...(!archived && source ? [{
         icon: "copy" as const, label: t.project.copyThread,
-        onSelect: () => setDialog({ kind: "project", project, copyId: id }),
+        onSelect: () => setDialog({ kind: "project", project: source, copyId: id }),
       }] : []),
       {
         icon: archived ? "back" : "archive",
@@ -526,6 +619,8 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
   return (
     <div
       ref={row}
+      data-thread={props.session.id}
+      data-pin={props.onOrder ? props.session.id : undefined}
       onContextMenu={(event) => {
         event.preventDefault();
         setMenu(true);
@@ -541,6 +636,9 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
       }}
       style={{ "--depth": Math.min(props.depth, 5) }}
     >
+      <Show when={props.onOrder && props.siblings.length > 1}>
+        <GroupGrip kind="pin" id={props.session.id} siblings={props.siblings} onOrder={props.onOrder!} />
+      </Show>
       <button
         type="button"
         class="row-main"
@@ -570,23 +668,22 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
           if (menu()) return setMenu(false);
           if (event.ctrlKey || event.metaKey) split(selected(), props.session.id);
           else select(props.session.id);
-          props.onOpen?.();
         }}
       >
+        <Show when={origin()}>{(project) => <ProjectMark id={project().id} size={16} />}</Show>
         <Show when={props.depth > 0}>
           <span class="row-elbow" title={forkTitle(props.session.forked_from ?? "")} />
         </Show>
         <span class="row-body">
-          <span class="row-title" title={props.session.title || t.side.untitled}>
+          <span class="row-title" title={title()}>
             {props.session.title || t.side.untitled}
           </span>
           <SessionMark session={props.session} />
           <small>
-            <Show when={props.session.pinned && !props.session.archived}><Icon name="pin" /></Show>
             <span class="row-source">
               <Show when={!content.views[props.session.id]?.deliveryError}
                 fallback={<span class="problem" role="status">{t.chat.retryDelivery}</span>}>
-                <Show when={!!props.session.archived && byId(hub.projects, props.session.project_id)}>
+                <Show when={!!props.session.archived && project()}>
                   {(project) => <>{projectName(project())} · </>}
                 </Show>
                 <Show when={byId(hub.presets, props.session.preset_id)}>
@@ -597,7 +694,7 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
                         <Icon name="wake" />{wake().at ? clockTime(wake().at!) : t.wake.paused}
                       </span>}
                     </Show>
-                    <Show when={props.onOpen}>{t.cli[preset().cli]}</Show>
+                    <Show when={props.session.archived}>{t.cli[preset().cli]}</Show>
                   </>}
                 </Show>
               </Show>
@@ -617,7 +714,11 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
                 </span>
               )}
             </Show>
-            <Show when={slot()} fallback={<span class="row-time">{relativeTime(props.session.updated_at)}</span>}>
+            <Show when={slot()} fallback={
+              <Show when={origin()} fallback={<span class="row-time">{relativeTime(props.session.updated_at)}</span>}>
+                {(project) => <span class="pin-origin">{projectName(project())}</span>}
+              </Show>
+            }>
               {(number) => <span class="pane-number mono" aria-label={t.side.paneNumber(number())}>{number()}</span>}
             </Show>
           </small>
@@ -628,7 +729,7 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
         <Icon name="more" />
       </button>
       <span class="row-acts">
-        <For each={acts()}>
+        <For each={props.onPin ? acts().slice(0, 1) : acts()}>
           {(act) => (
             <button
               type="button"
@@ -644,7 +745,10 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
         </For>
       </span>
       <Show when={menu()}>
-        <MenuList items={acts()} within={() => row} onClose={() => setMenu(false)} />
+        <Portal>
+          <MenuList items={acts()} within={() => row} onClose={() => setMenu(false)}
+            caption={touch && origin() ? title() : undefined} />
+        </Portal>
       </Show>
     </div>
   );

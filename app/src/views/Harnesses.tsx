@@ -83,10 +83,12 @@ export function Harnesses(props: {
             prop:indeterminate={active() > 0 && active() < clis().length}
             disabled={!props.machine.online || busy() || !known()}
             onChange={(event) => setAll(event.currentTarget.checked)} />
-          {t.settings.automaticAll}
-          <Show when={known() && active() > 0 && active() < clis().length}>
-            <small>{t.settings.partial(active(), clis().length)}</small>
-          </Show>
+          <span>
+            {t.settings.automaticAll}
+            <Show when={known() && active() > 0 && active() < clis().length}>
+              <small>{t.settings.partial(active(), clis().length)}</small>
+            </Show>
+          </span>
         </label>
         <Button onClick={() => clis().forEach((cli) => void manage(cli, true))}
           disabled={!props.machine.online || busy()}>

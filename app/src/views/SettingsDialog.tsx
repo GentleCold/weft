@@ -295,7 +295,7 @@ function MachinesSection(props: { machineId?: string; active: boolean; close: ()
                   {" · "}{delayText(content.delays[machine().id])}
                 </Show>
               </span>
-              <span>{machine().os} · weftd {machine().version}</span>
+              <span>{t.settings.osName(machine().os)} · weftd {machine().version}</span>
               <Show when={machine().endpoint?.isolated}><span class="network-lock">
                 <Icon name="lock" />{t.settings.isolatedState}
               </span></Show>

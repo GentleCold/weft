@@ -104,7 +104,7 @@ export interface SessionView extends Transcript {
   commands?: import("../proto").Choice[];
   commandRun?: string;
   extensionVersion?: number;
-  switchingExtension?: boolean;
+  switchingExtension?: string;
   /** Prompts sent during a turn, waiting for it to end. */
   queue: Queued[];
   /** A receipt can overtake the matching transcript or queue row. */
@@ -748,7 +748,7 @@ export async function setExtension(sessionId: string, id: string, enabled: boole
   if (!machine || !daemons.get(machine)?.online) throw new Error("offline");
   if (content.views[sessionId]?.switchingExtension) return;
   const version = extensionVersion(sessionId);
-  setContent((draft) => { draft.views[sessionId].switchingExtension = true; });
+  setContent((draft) => { draft.views[sessionId].switchingExtension = id; });
   let result: ExtensionList | undefined;
   try {
     result = await query(sessionId, { kind: "set_extension", id, enabled }, "extensions");
@@ -756,7 +756,7 @@ export async function setExtension(sessionId: string, id: string, enabled: boole
     // A successful write can still fail to return the new list.
     if (tracks.get(sessionId) === held) {
       const current = held.machineId === machine && extensionVersion(sessionId) === version;
-      setContent((draft) => { draft.views[sessionId].switchingExtension = false; });
+      setContent((draft) => { draft.views[sessionId].switchingExtension = undefined; });
       invalidateExtensions(machine);
       if (current && result) {
         held.extensions = { until: performance.now() + EXTENSION_TTL, reply: Promise.resolve(result) };

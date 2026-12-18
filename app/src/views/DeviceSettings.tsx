@@ -92,7 +92,10 @@ function Devices(props: { active: boolean }): JSX.Element {
                 <Icon name={role === "machine" ? "machine" : /Android|iPhone|iPad/.test(label()) ? "phone" : "client"} />
               </span>
               <span class="network-name">
-                <strong>{label()}</strong>
+                <span class="network-title">
+                  <strong>{label()}</strong>
+                  <Show when={device().current}><small>{t.settings.thisDevice}</small></Show>
+                </span>
                 <small>
                   <span class={{ "network-dot": true, online: online() }} />
                   {device().pending_until ? t.settings.activating : online() ? t.settings.online : t.settings.offline}
@@ -100,7 +103,6 @@ function Devices(props: { active: boolean }): JSX.Element {
                   <Show when={online() && content.delays[device().id] !== undefined}>
                     {" · "}{delayText(content.delays[device().id])}
                   </Show>
-                  <Show when={device().current}> · {t.settings.thisDevice}</Show>
                 </small>
               </span>
               <Show when={device().trusted}><small class="chip chip-on">{t.pair.trusted}</small></Show>
@@ -108,15 +110,21 @@ function Devices(props: { active: boolean }): JSX.Element {
               <Icon name="chevron" />
             </summary>
             <div class="network-info">
-              <span>
-                {device().pending_until ? t.settings.validUntil : t.settings.added}
-                {" · "}{new Date((device().pending_until ?? device().added) * 1000).toLocaleString()}
-              </span>
-              <code>{device().id.slice(0, 8)}</code>
-              <Show when={machine()}>{(node) =>
-                <span>{node().os} · {node().clis.map((cli) => t.cli[cli]).join(" / ")}</span>
-              }</Show>
-              <Show when={exit()}>{(via) => <span>{t.settings.via} · {via().name}</span>}</Show>
+              <dl class="network-fields">
+                <dt>{device().pending_until ? t.settings.validUntil : t.settings.added}</dt>
+                <dd>{new Date((device().pending_until ?? device().added) * 1000).toLocaleString()}</dd>
+                <dt>{t.settings.deviceId}</dt>
+                <dd><code>{device().id.slice(0, 8)}</code></dd>
+                <Show when={machine()}>{(node) => <>
+                  <dt>{t.settings.os}</dt>
+                  <dd>{t.settings.osName(node().os)}</dd>
+                  <Show when={node().clis.length}>
+                    <dt>{t.preset.cli}</dt>
+                    <dd>{node().clis.map((cli) => t.cli[cli]).join(" / ")}</dd>
+                  </Show>
+                </>}</Show>
+                <Show when={exit()}>{(via) => <><dt>{t.settings.via}</dt><dd>{via().name}</dd></>}</Show>
+              </dl>
               <Show when={machine()?.endpoint && (isolated() || trusted())}>
                 <span>{t.settings.isolateHint}</span>
               </Show>

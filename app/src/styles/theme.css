@@ -35,6 +35,7 @@
     #f4efec 9px 10px, #d68856 10px 14px, #f4efec 14px 15px);
   --thread-rule: linear-gradient(90deg, transparent, var(--edge) 16% 84%, transparent) center / 100% 1px no-repeat;
   --corner: 8px;
+  --check-size: 16px;
   --card: 15px;
   --surface: 0 1px 2px #30213609, 0 4px 14px #30213605;
   --raised: 0 1px 3px #3021360b, 0 6px 20px #3021360c;
@@ -137,7 +138,7 @@ textarea:disabled {
   outline-offset: 2px;
 }
 /* A field to type in shows the caret; it gets no frame on top of its border. */
-input:focus-visible,
+input:where(:not([type="checkbox"], [type="radio"], [type="range"])):focus-visible,
 textarea:focus-visible {
   caret-color: var(--link);
   outline: 0;
@@ -153,12 +154,65 @@ textarea {
 }
 input:is([type="checkbox"], [type="radio"]) {
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: var(--check-size);
+  height: var(--check-size);
   padding: 0;
   margin: 0;
   accent-color: var(--indigo);
   vertical-align: middle;
+}
+/* Centre the mark on the first line, even when a label includes help text. */
+label:has(> input[type="checkbox"]) {
+  display: grid;
+  grid-template-columns: var(--check-size) minmax(0, 1fr);
+  align-content: center;
+  column-gap: 9px;
+  line-height: 1.55;
+  cursor: var(--cursor-link, pointer);
+}
+label:has(> input[type="checkbox"]:disabled) { cursor: var(--cursor-blocked, not-allowed); }
+input[type="checkbox"] { margin-block-start: calc((1lh - var(--check-size)) / 2); }
+@media (forced-colors: none) {
+  input[type="checkbox"] {
+    appearance: none;
+    display: grid;
+    place-items: center;
+    border: 1px solid color-mix(in srgb, var(--muted) 80%, var(--paper));
+    border-radius: 5px;
+    background: var(--paper);
+  }
+  input[type="checkbox"]:is(:checked, :indeterminate) {
+    background: var(--green-t);
+    border-color: var(--green-t);
+  }
+  input[type="checkbox"]:checked::before {
+    content: "";
+    width: 8px;
+    height: 4px;
+    border: solid var(--paper);
+    border-width: 0 0 2px 2px;
+    transform: translateY(-1px) rotate(-45deg);
+  }
+  input[type="checkbox"]:indeterminate::before {
+    content: "";
+    width: 8px;
+    height: 2px;
+    border: 0;
+    background: var(--paper);
+    transform: none;
+  }
+}
+@media (hover: hover) and (forced-colors: none) {
+  label:hover > input[type="checkbox"]:enabled {
+    box-shadow: 0 0 0 3px var(--green-soft);
+    border-color: var(--green-t);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  input[type="checkbox"] { transition: background-color 120ms, border-color 120ms, box-shadow 120ms; }
+}
+@media (pointer: coarse) {
+  label:has(> input[type="checkbox"]) { min-height: 44px; }
 }
 textarea {
   resize: vertical;
@@ -248,6 +302,8 @@ textarea {
   background: var(--ink);
   color: var(--paper);
 }
+.btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; box-shadow: none; }
+.btn-secondary .icon { width: 18px; height: 18px; }
 .btn-danger, .btn[data-style="deny"] {
   color: var(--red-t);
   border-color: transparent;
@@ -573,21 +629,21 @@ textarea {
   color: var(--ink);
 }
 .thread-finish {
-  width: 24px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   fill: none;
-  stroke: var(--indigo);
-  stroke-width: 3.2;
+  stroke: var(--green-t);
+  stroke-width: 2.25;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.thread-finish .stitch { stroke: var(--green-t); stroke-width: 3.6; }
+.session-mark .thread-finish { margin-inline: 3px; }
 .session-mark.unread .thread-loader { stroke: var(--link); }
 .session-notice { width: 17px; height: 17px; fill: var(--yellow); }
 @media (forced-colors: active) {
   .thread-loader, .session-mark.unread .thread-loader { stroke: CanvasText; }
   .thread-loader .shuttle { fill: Highlight; }
-  .thread-finish, .thread-finish .stitch { stroke: CanvasText; }
+  .thread-finish { stroke: CanvasText; }
 }
 .session-mark[data-state="error"] .session-notice { color: var(--red-t); fill: var(--red-soft); }
 .session-mark.unread .session-notice { fill: #ffcf58; }

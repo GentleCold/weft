@@ -17,7 +17,6 @@ export interface Run {
   positions: number[];
   /** How many calls of each kind of tool, in the order the kinds first came up. */
   tools: [ToolKind, number][];
-  failed: number;
 }
 
 export const STEP_PAGE = 40;
@@ -88,7 +87,7 @@ function increment(run: Run, tool: ToolKind, amount: number) {
 }
 
 function newRun(item: Item): Run {
-  return { id: item.id, start: item.ord, end: item.ord, positions: [], tools: [], failed: 0 };
+  return { id: item.id, start: item.ord, end: item.ord, positions: [], tools: [] };
 }
 
 function append(block: Block, item: Item, launcher: boolean) {
@@ -103,13 +102,10 @@ function append(block: Block, item: Item, launcher: boolean) {
   }
   run.end = item.ord;
   const { body } = item;
-  if (body.kind !== "tool" || body.label || body.task || body.status === "failed") {
+  if (body.kind !== "tool" || body.label || body.task) {
     run.positions.push(item.ord);
   }
-  if (body.kind === "tool") {
-    increment(run, body.tool, 1);
-    if (body.status === "failed") run.failed++;
-  }
+  if (body.kind === "tool") increment(run, body.tool, 1);
 }
 
 // Live and historical windows index rows in order. Until the launcher is
@@ -181,7 +177,7 @@ class ChildIndex {
     const { body, ord } = item;
     const tool = body.kind === "tool" && !body.agent && !body.diffs.length && body.tool !== "skill" &&
       body.status !== "background" ? body : undefined;
-    const compact = tool && !tool.label && !tool.task && tool.status !== "failed";
+    const compact = tool && !tool.label && !tool.task;
     if (compact) {
       const list = this.calls.get(tool.tool) ?? [];
       include(list, ord, present);
@@ -399,7 +395,6 @@ export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>
     run.end = part.end;
     run.positions.push(...part.positions);
     for (const [tool, count] of part.tools) increment(run, tool, count);
-    run.failed += part.failed;
   }
   const ends = runs.map((run) => run.end);
   return {

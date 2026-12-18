@@ -125,7 +125,7 @@
     border: 0;
     box-shadow: none;
   }
-  .dialog:has(> .dialog-body > :is(.search, .archive-browser)) {
+  .dialog:has(> .dialog-body > .search) {
     height: 100%;
   }
   .chat-title { margin-inline: 3px; }

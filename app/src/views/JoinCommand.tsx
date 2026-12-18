@@ -8,7 +8,7 @@ import { control } from "../lib/cloud";
 import { bareRelay } from "../lib/tunnel";
 import { approvals, hub } from "../state/hub";
 import { t } from "../strings";
-import { Button } from "./ui";
+import { Button, Icon } from "./ui";
 
 export function JoinCommand(): JSX.Element {
   const [isolated, setIsolated] = createSignal(false);
@@ -80,7 +80,9 @@ export function JoinCommand(): JSX.Element {
       </label>
       <pre class="command">{command(bare() ? invitation() : "••••")}</pre>
       <div class="form-foot">
-        <Button disabled={busy()} onClick={copy}>{copied() ? t.join.copied : t.join.copy}</Button>
+        <Button kind="secondary" disabled={busy()} onClick={copy}>
+          <Icon name={copied() ? "check" : "copy"} />{copied() ? t.join.copied : t.join.copy}
+        </Button>
         <span class="muted">{problem() || t.join.invitation}</span>
       </div>
     </>

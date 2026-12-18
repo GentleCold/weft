@@ -522,9 +522,9 @@ function changed(draft: HubState, old: Session, next: Session) {
 /** Changes a session here at once, where the hub is told: what the hub
  *  says of the session afterwards is what counts, and it says the same
  *  unless it never heard. */
-function change(id: string, fields: Partial<Session>, message: (thread: ThreadRevision) => ClientToHub): void {
+function change(id: string, fields: Partial<Session>, message: (thread: ThreadRevision) => ClientToHub): boolean {
   const current = sessionOf(id);
-  if (!current || !link?.send(message(threadRevision(current)))) return;
+  if (!current || !link?.send(message(threadRevision(current)))) return false;
   if (fields.effort !== undefined) selectEffort(id, fields.effort);
   setHub((draft) => {
     const session = byId(draft.sessions, id);
@@ -532,6 +532,7 @@ function change(id: string, fields: Partial<Session>, message: (thread: ThreadRe
     changed(draft, session, { ...session, ...fields });
     Object.assign(session, fields);
   });
+  return true;
 }
 
 export function renameSession(id: string, title: string): void {
@@ -554,8 +555,12 @@ export async function setContextLimit(thread: Session, limit: number | null) {
   if (error) throw new Error(error === "busy" ? t.side.busy : t.side.changed);
 }
 
-export function pinSession(id: string, pinned: boolean) {
-  if (!sessionOf(id)?.archived) change(id, { pinned }, (thread) => ({ type: "pin_session", ...thread, pinned }));
+export function pinSession(id: string, pinned: boolean): boolean {
+  const session = sessionOf(id);
+  if (!session || session.archived || pinned === session.pinned) return false;
+  if (change(id, { pinned }, (thread) => ({ type: "pin_session", ...thread, pinned }))) return true;
+  setHubError(t.link.hubOffline);
+  return false;
 }
 
 // A restore may enable sending again. Wait for the committed change to the
@@ -597,8 +602,10 @@ export async function newPairing(): Promise<{ code: string; qr: string[]; second
   return reply;
 }
 
+const projectIndex = createMemo(() => new Map(raw.projects.map((project) => [project.id, project])));
+
 export function projectOf(session: Session): Project | undefined {
-  return byId(hub.projects, session.project_id);
+  return projectIndex().get(session.project_id);
 }
 
 export function machineOf(preset: Preset | undefined): Machine | undefined {

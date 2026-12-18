@@ -39,7 +39,7 @@
   .queue { max-height: max(42px, 18cqh); }
   .draft-link { width: 36px; height: 32px; touch-action: manipulation; }
   .composer-bar .send, .composer-bar .wait-next { touch-action: manipulation; }
-  .harness-tools > .btn, .machine-agents label, .harness-all > .btn { min-height: 40px; }
+  .harness-tools > .btn, .harness-all > .btn { min-height: 44px; }
   .project-grip { min-width: 36px; min-height: 44px; }
   .code-nav input { font-size: 16px; min-width: 40px; }
   .code-controls .icon-btn, .code-controls .code-find { width: 36px; min-height: 40px; }
@@ -74,7 +74,6 @@
   .fold-head {
     min-height: 36px;
   }
-  .switch::after,
   .codeblock [data-copy]::after,
   .viewer-bar > .btn::after {
     content: "";

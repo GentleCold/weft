@@ -356,14 +356,20 @@
 }
 .reply-time {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 2px 10px;
   min-width: 0;
   margin-inline-start: 6px;
   white-space: nowrap;
 }
-.reply-time { column-gap: 6px; }
-.reply-time time + time { border-inline-start: 1px solid var(--stone); padding-inline-start: 6px; }
+.reply-duration { display: inline-flex; align-items: center; gap: 4px; }
+.reply-duration:empty { display: none; }
+.reply-duration.completed { color: var(--green-t); font-weight: 550; }
+.reply-duration .thread-finish { width: 15px; height: 15px; }
+@container (max-width: 370px) {
+  .reply-time { column-gap: 6px; margin-inline-start: 2px; }
+}
 .reply-actions .icon-btn { width: 28px; height: 28px; }
 .reply-actions .icon { width: 16px; height: 16px; }
 .reply-actions .icon-btn[aria-busy="true"] { cursor: progress; background: var(--tint); }
@@ -538,7 +544,8 @@
   outline-offset: 3px;
 }
 .sent-file {
-  display: grid;
+  display: inline-grid;
+  vertical-align: middle;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   column-gap: 8px;
@@ -770,7 +777,8 @@
   text-decoration: line-through;
 }
 .cm-code {
-  padding: 1px 0;
+  padding: 1px .25em;
+  border-radius: 4px;
   background: var(--tint);
   box-shadow: 0 0 0 1px var(--soft);
   font: 0.87em var(--mono);
@@ -815,22 +823,27 @@
 .cm-h2 {
   font-size: 1.15em;
 }
-/* A quote: the bar stands where the text would begin. */
+/* Keep the quote rail outside the hanging indent, even for a quoted task. */
 .cm-quote {
-  background: linear-gradient(var(--hl), var(--hl)) 0 0 / 4px 100% no-repeat;
+  --quote-pad: 14px;
+  background-image: linear-gradient(var(--quote-line), var(--quote-line));
+  background-position: var(--cm-pad, 0px) 0;
+  background-size: 3px 100%;
+  background-repeat: no-repeat;
   color: var(--muted);
 }
-.composer-text .cm-line.cm-quote {
-  padding-left: calc(var(--cm-pad) + 12px);
-  background-position: var(--cm-pad) 0;
+.cm-nested-quote {
+  --quote-pad: 26px;
+  background-image: linear-gradient(to right, var(--quote-line) 3px, transparent 3px 12px, var(--quote-line) 12px);
+  background-size: 15px 100%;
 }
-.user .cm-quote {
-  padding-left: 12px;
-  background-image: linear-gradient(var(--ink), var(--ink));
-  background-size: 2px 100%;
-}
+.user { --quote-line: #cc9475; }
+.composer-text { --quote-line: var(--hl); }
+.cm-line.cm-edit-quote { --quote-pad: 0px; background-image: none; }
+.cm-heading-prefix, .cm-quote-prefix, .cm-task-prefix, .cm-delimiter { display: none; }
+.sent-source .cm-quote { min-height: 1lh; }
 .cm-line.cm-fence {
-  background: oklch(21.8% 0 89.88 / 0.045);
+  background-color: oklch(21.8% 0 89.88 / 0.045);
   font: 0.87em/1.75 var(--mono);
 }
 .cm-line.cm-fence-first {
@@ -849,39 +862,34 @@
 .user .cm-fence {
   padding-inline: 8px;
 }
-/* A list's mark: a dot drawn over the dash that stands for it. */
-.composer-text,
-.user {
-  --cm-bullet: 0.8em;
+/* The composer and sent text use the same gutter, including on wrapped lines. */
+:is(.composer-text, .user) .cm-line:is(.cm-quote, .cm-item) {
+  padding-left: calc(var(--cm-pad, 0px) + var(--quote-pad, 0px) + var(--lead, 0px));
 }
-.cm-bullet {
-  position: relative;
-  display: inline-block;
-  width: var(--cm-bullet);
-  color: transparent;
-  text-indent: 0;
-}
-/* A sent message: an item's mark in a box of a set width, and the lines
-   the text wraps onto under the text. */
-.cm-item {
-  padding-left: var(--lead);
-  text-indent: calc(0px - var(--lead));
-}
+.cm-item { text-indent: calc(0px - var(--lead)); }
 .cm-lead {
   display: inline-block;
   width: var(--lead);
+  text-align: right;
   text-indent: 0;
+  white-space: pre;
+  padding-right: .16em;
 }
-.cm-item .cm-number {
-  font-variant-numeric: tabular-nums;
+.cm-bullet, .cm-task {
+  position: relative;
+  display: inline-block;
+  color: transparent;
+  width: 1em;
+  text-indent: 0;
+  text-align: left;
 }
 .cm-bullet::after {
   content: "";
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 5px;
-  height: 5px;
+  width: .34em;
+  height: .34em;
   border-radius: 50%;
   background: var(--link);
   transform: translate(-50%, -50%);
@@ -891,11 +899,18 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.cm-task {
-  color: var(--link);
-  font-family: var(--mono);
+@media (forced-colors: active) {
+  .cm-bullet, .cm-task { forced-color-adjust: none; }
+  .cm-bullet::after { background: CanvasText; }
+  .cm-quote:not(.cm-edit-quote) { position: relative; }
+  .cm-quote:not(.cm-edit-quote)::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 var(--cm-pad, 0px);
+    border-inline-start: 2px solid CanvasText;
+    pointer-events: none;
+  }
 }
-.cm-heading-prefix { display: none; }
 .inline-upload {
   display: inline-flex;
   align-items: center;
@@ -924,7 +939,7 @@
 @media (prefers-reduced-motion: reduce) {
   .composer-text .cm-cursorLayer { animation: none !important; }
 }
-.sent-source > :only-child:not(.cm-fence):not(.cm-h) { display: inline; }
+.sent-source > :only-child:not(.cm-fence, .cm-h, .cm-quote, .cm-item) { display: inline; }
 
 .composer-text:is([data-vim="normal"], [data-vim="visual"]) + .composer-bar::before {
   content: "VIM";

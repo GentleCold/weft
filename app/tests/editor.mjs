@@ -82,3 +82,41 @@ test("project marks are stable across reloads and distinguish nearby project IDs
   assert.equal(new Set(colors).size, 8);
   assert.equal(fabric("project-3"), colors[3]);
 });
+
+test("sent Markdown distinguishes quote markers from literal text and preserves source", async (t) => {
+  const { registerHooks } = await import("node:module");
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      return next(name === "./html" && context.parentURL.endsWith("/lib/source.ts") ? "./html.ts" : name, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { sourceHtml } = await import("../src/lib/source.ts");
+  const { unescapeHtml } = await import("../src/lib/html.ts");
+  const sample = [
+    "> **Compare** `a > b`", "> > Nested", "> - [X] Ready", "> - [ ] Later", "",
+    "9. One", "10. Two", "    - Child", "", "a > b", "", "```", "> literal", "```",
+  ];
+  const html = sourceHtml(sample.join("\n"));
+  const restored = html.split("</div>").slice(0, -1).map((line) => unescapeHtml(line.replace(/<[^>]*>/g, "")));
+  assert.deepEqual(restored, sample);
+  assert.equal(html.match(/cm-quote-prefix/g).length, 5);
+  assert.match(html, /cm-nested-quote/);
+  assert.match(html, /cm-task done/);
+  assert.equal(html.match(/cm-task-prefix/g).length, 2);
+  assert.equal(html.match(/cm-delimiter/g).length, 4);
+  assert.match(html, /&gt; literal/);
+  assert.match(html, /a &gt; b/);
+  const leads = (source) => [...sourceHtml(source).matchAll(/--lead: ([\d.]+)em/g)].map((m) => Number(m[1]));
+  assert.deepEqual(leads("> - [x] Item"), leads("- [ ] Item"));
+  assert.ok(leads("  - Item")[0] > leads("- Item")[0]);
+  const [nine, ten, child, separate] = leads("9. One\n10. Two\n    - Child\n\nBreak\n\n1. One");
+  assert.equal(nine, ten);
+  assert.ok(child > ten && separate < nine);
+
+  const mixed = "- Look at **\ufffc** and \ufffc\n- <span data-inline></span> \ufffc";
+  const inline = sourceHtml(mixed, [mixed.indexOf("\ufffc"), mixed.indexOf("and ") + 4]);
+  assert.equal(inline.match(/<span data-inline>/g).length, 2);
+  assert.equal(inline.match(/cm-item/g).length, 2);
+  assert.match(inline, /&lt;span data-inline&gt;&lt;\/span&gt; \ufffc/);
+});

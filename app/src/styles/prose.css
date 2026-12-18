@@ -53,54 +53,56 @@
 .md a {
   text-underline-offset: 2px;
 }
-.md ul,
-.md ol {
-  padding-left: 1.5em;
-}
-.md li + li,
-.md li > ul,
-.md li > ol {
-  margin-top: 0.25em;
-}
-.md li > p + * {
-  margin-top: 0.4em;
-}
-.md li::marker {
-  color: var(--link);
-  font-variant-numeric: tabular-nums;
-}
-.md ol > li::marker {
-  font-weight: 600;
-}
-/* A task: a box in the marker's place, filled when it is done. */
-.md li:has(> [data-task]),
-.md li:has(> p:first-child > [data-task]) {
-  margin-left: -1.5em;
-  padding-left: 1.5em;
-  list-style: none;
-}
+.md :is(ul, ol) { padding-inline-start: 1.45em; }
+.md ol { padding-inline-start: 1.7em; }
+.md ol:is([start], :has(> :nth-child(10))) { padding-inline-start: 2.25em; }
+.md li { padding-inline-start: .13em; }
+.md li + li, .md li > :is(ul, ol) { margin-top: .28em; }
+.md li > :not(ul, ol) + :not(ul, ol) { margin-top: .45em; }
+.md li::marker { color: var(--link); font-variant-numeric: tabular-nums; }
+.md ol > li::marker { font-weight: 600; }
+.md ul ul { list-style-type: circle; }
+.md :is(ul, ol) :is(ul, ol) :is(ul, ol) { padding-inline-start: 1.25em; }
+
+/* Task markers are read-only in replies. In a draft the source stays editable. */
+.md ul > li:has(> [data-task], > p:first-child > [data-task]) { list-style: none; }
 .md [data-task] {
   position: relative;
   display: inline-block;
-  width: 14px;
-  height: 14px;
-  margin: 0 0.55em 0 -1.5em;
-  border: 1.5px solid var(--ink);
-  vertical-align: -2px;
+  width: 1em;
+  height: 1em;
+  vertical-align: -.16em;
+  margin-inline-end: .2em;
 }
-.md [data-task="done"] {
-  background: var(--hl);
-}
-.md [data-task="done"]::after {
+.md ul > li > [data-task], .md ul > li > p:first-child > [data-task] { margin-inline-start: -1.2em; }
+.md [data-task]::before, .cm-task::before {
   content: "";
   position: absolute;
-  top: 0;
-  left: 3.5px;
-  width: 4px;
-  height: 8px;
-  border: solid var(--ink);
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
+  inset: 50% auto auto 50%;
+  width: .92em;
+  height: .92em;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid var(--muted);
+  border-radius: .26em;
+  box-sizing: border-box;
+}
+.md [data-task="done"]::before, .cm-task.done::before {
+  background: var(--green-t);
+  border-color: var(--green-t);
+}
+.md [data-task="done"]::after, .cm-task.done::after {
+  content: "";
+  position: absolute;
+  inset: 46% auto auto 50%;
+  width: .24em;
+  height: .46em;
+  border: solid var(--paper);
+  border-width: 0 1.6px 1.6px 0;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+@media (forced-colors: active) {
+  :is(.md [data-task], .cm-task)::before { background: Canvas; border-color: CanvasText; }
+  :is(.md [data-task], .cm-task)::after { border-color: CanvasText; }
 }
 .md kbd {
   padding: 0 5px;
@@ -299,8 +301,8 @@
 
 .md blockquote {
   margin-inline: 0;
-  padding: 2px 0 2px 14px;
-  border-left: 4px solid var(--hl);
+  padding: .1em 0 .1em 11px;
+  border-inline-start: 3px solid var(--hl);
   color: var(--muted);
 }
 .md blockquote > * + * {

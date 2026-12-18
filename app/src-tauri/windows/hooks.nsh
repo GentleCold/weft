@@ -1,3 +1,9 @@
+; Ask Explorer to re-read Weft's icon after replacing the executable.
+; SHCNE_UPDATEITEM with SHCNF_PATHW targets only this installation.
+!macro NSIS_HOOK_POSTINSTALL
+  System::Call 'shell32::SHChangeNotify(i 0x00002000, i 0x0005, w "$INSTDIR\${MAINBINARYNAME}.exe", p 0)'
+!macroend
+
 ; The daemon may share this installation directory. Only erase WebView
 ; storage and Weft client backups when the user selects data removal.
 !macro NSIS_HOOK_POSTUNINSTALL

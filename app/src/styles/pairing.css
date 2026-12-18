@@ -152,13 +152,6 @@
   overflow-wrap: anywhere;
 }
 
-.pair-card input[type="checkbox"] { flex: none; width: 17px; height: 17px; margin-top: 3px; }
-.trust-first {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  line-height: 1.55;
-}
 .trust-card {
   position: fixed;
   z-index: 58;
@@ -174,7 +167,8 @@
   gap: 12px;
   overflow-wrap: anywhere;
 }
-.trust-first small { display: block; margin-top: 4px; color: var(--muted); }
+.trust-first > span:has(small) { font-weight: 600; color: var(--ink); }
+.trust-first small { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .trust-card header { display: flex; align-items: center; gap: 10px; }
 .trust-card .weave { width: 24px; height: 24px; }
 .trust-card p { line-height: 1.55; }

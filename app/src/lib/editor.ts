@@ -20,7 +20,7 @@ import { mentionAt } from "./mention";
 import { listIndent } from "./listEditing";
 import { fileSvg, fileType } from "./filetypes";
 import { iconSvg } from "./icons";
-import { HEADING, INLINE, isCodeBlock } from "./source";
+import { HEADING, INLINE, inlineMark, isCodeBlock, listLayout, markerSpace, taskClass } from "./source";
 import { openExternal, webAddress, webLinks } from "./web";
 import { phone, touch } from "./device";
 
@@ -70,28 +70,6 @@ const line = (name: string) => {
   return made;
 };
 
-/** How wide `text` is in the editor's type, so that a list item's later
- *  lines can start under its first word. */
-function measurer(view: EditorView): (text: string) => number {
-  const canvas = document.createElement("canvas").getContext("2d");
-  const known = new Map<string, number>();
-  let font = "";
-  return (text) => {
-    if (!canvas) return 0;
-    // Spelled out: a canvas does not take every `font` the page computes.
-    const style = getComputedStyle(view.contentDOM);
-    const now = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-    if (now !== font) {
-      font = now;
-      known.clear();
-      canvas.font = now;
-    }
-    let width = known.get(text);
-    if (width === undefined) known.set(text, (width = canvas.measureText(text).width));
-    return width;
-  };
-}
-
 /** Only the link at the caret gets an action. Normal taps inside its text
  * place the caret, and copying a selection preserves the original URL. */
 class OpenLink extends WidgetType {
@@ -110,11 +88,17 @@ class OpenLink extends WidgetType {
   }
 }
 
-function decorate(view: EditorView, widthOf: (text: string) => number): DecorationSet {
+function decorate(view: EditorView): DecorationSet {
   const { doc } = view.state;
   const found: Range<Decoration>[] = [];
   const { from: first, to: last } = view.viewport;
   const links = new Map<number, string>();
+  const quotes = new Set<number>();
+  const layoutFor = listLayout();
+  const items = new Map<number, { end: number; lead: string }>();
+  const editing = (from: number, to: number) =>
+    view.state.selection.ranges.some((range) => range.empty && range.head >= from && range.head < to);
+  const after = (to: number) => to + markerSpace(doc.sliceString(to, to + 1));
   const eachLine = (from: number, to: number, add: (start: number, first: boolean, last: boolean) => void) => {
     for (let at = Math.max(first, from); at <= Math.min(last, to); ) {
       const here = doc.lineAt(at);
@@ -134,6 +118,25 @@ function decorate(view: EditorView, widthOf: (text: string) => number): Decorati
           return;
         }
       }
+      if (name === "QuoteMark") {
+        const end = after(to);
+        if (editing(from, end)) {
+          found.push(line("cm-edit-quote").range(doc.lineAt(from).from), mark("cm-mark").range(from, to));
+        } else found.push(Decoration.replace({}).range(from, end));
+        return;
+      }
+      if (name === "TaskMarker") {
+        const item = items.get(doc.lineAt(from).from);
+        if (item) {
+          item.end = after(to);
+          found.push(mark(taskClass(doc.sliceString(from, to))).range(from, to));
+        }
+        return;
+      }
+      if (inlineMark(name, node.node.parent?.name) && !editing(from, to)) {
+        found.push(Decoration.replace({}).range(from, to));
+        return;
+      }
       if (name === "URL") {
         const raw = doc.sliceString(from, to);
         const enclosed = raw.startsWith("<") && raw.endsWith(">");
@@ -144,24 +147,33 @@ function decorate(view: EditorView, widthOf: (text: string) => number): Decorati
       if (inline && to > from) found.push(mark(inline).range(from, to));
       const heading = HEADING.exec(name);
       if (heading) found.push(line(`cm-h cm-h${heading[1]}`).range(doc.lineAt(from).from));
-      else if (name === "Blockquote") eachLine(from, to, (start) => found.push(line("cm-quote").range(start)));
+      else if (name === "Blockquote") eachLine(from, to, (start) => {
+        found.push(line(quotes.has(start) ? "cm-nested-quote" : "cm-quote").range(start));
+        quotes.add(start);
+      });
       else if (isCodeBlock(name)) {
         eachLine(from, to, (start, first, last) =>
           found.push(line(`cm-fence${first ? " cm-fence-first" : ""}${last ? " cm-fence-last" : ""}`).range(start)),
         );
       } else if (name === "ListMark" && to > from) {
-        const ordered = node.node.parent?.parent?.name === "OrderedList";
-        found.push(mark(ordered ? "cm-number" : "cm-bullet").range(from, to));
-        // Lines the item wraps onto start under its text, not its mark. A
-        // bullet is as wide as the stylesheet makes it (`--cm-bullet`).
         const start = doc.lineAt(from).from;
-        const lead = doc.sliceString(start, ordered ? to : from);
-        const hang = `${widthOf(`${lead} `).toFixed(2)}px${ordered ? "" : " + var(--cm-bullet)"}`;
-        const style = `padding-left: calc(var(--cm-pad) + ${hang}); text-indent: calc(0px - (${hang}))`;
-        found.push(Decoration.line({ attributes: { style } }).range(start));
+        const layout = layoutFor(doc.sliceString(start, from), node.node);
+        const task = layout.task;
+        // Keep every source character editable, including the task box itself.
+        if (task && editing(from, task.to)) {
+          found.push(mark("cm-mark").range(from, to));
+          return;
+        }
+        if (layout.name === "cm-task-prefix") found.push(Decoration.replace({}).range(from, after(to)));
+        else found.push(mark(layout.name).range(from, to));
+        items.set(start, { end: after(to), lead: layout.lead });
       }
     },
   });
+  for (const [start, { end, lead }] of items) {
+    found.push(mark("cm-lead").range(start, end));
+    found.push(Decoration.line({ class: "cm-item", attributes: { style: `--lead: ${lead}` } }).range(start));
+  }
   for (const { from, to } of view.visibleRanges) {
     const start = doc.lineAt(from).from;
     for (const link of webLinks(doc.sliceString(start, doc.lineAt(to).to))) {
@@ -187,14 +199,12 @@ function decorate(view: EditorView, widthOf: (text: string) => number): Decorati
 const preview = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
-    private widthOf: (text: string) => number;
     constructor(view: EditorView) {
-      this.widthOf = measurer(view);
-      this.decorations = decorate(view, this.widthOf);
+      this.decorations = decorate(view);
     }
     update(update: ViewUpdate) {
       if (update.docChanged || update.selectionSet || update.viewportChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
-        this.decorations = decorate(update.view, this.widthOf);
+        this.decorations = decorate(update.view);
       }
     }
   },
