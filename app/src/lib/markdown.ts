@@ -167,7 +167,7 @@ function sanitize(parsed: string): Block {
   const clean = DOMPurify.sanitize(parsed, {
     USE_PROFILES: { html: true }, FORBID_TAGS: FORBIDDEN, FORBID_ATTR: ["style", "class", "id", "background"],
   });
-  return { clean, open: / data-(?:mermaid|lang|math)=| data-file="image"/.test(clean) };
+  return { clean, open: / data-(?:mermaid|lang|math)=| data-file="(?:image|thumbnail)"/.test(clean) };
 }
 
 function fill(clean: string, options: RenderOptions): string {
@@ -181,8 +181,8 @@ function fill(clean: string, options: RenderOptions): string {
     .replace(/<(span|div) data-math="(inline|block)">([\s\S]*?)<\/\1>/g, (_, _tag, mode: string, tex: string) =>
       math(unescapeHtml(tex), mode === "block"),
     )
-    .replace(/<span data-file="image" data-path="([^"]*)">([\s\S]*?)<\/span>/g, (_, path: string, label: string) =>
-      image(path, label, options),
+    .replace(/<span data-file="(image|thumbnail)" data-path="([^"]*)">([\s\S]*?)<\/span>/g,
+      (_, kind: string, path: string, label: string) => image(path, label, options, kind === "thumbnail"),
     );
 }
 
@@ -467,13 +467,16 @@ export async function drawDiagram(node: HTMLElement, visible: () => boolean): Pr
     `${diagramButton("expand", t.zoom.expand)}${diagramButton("pin", t.zoom.pin)}</div>${svg}`;
 }
 
-function image(encodedPath: string, label: string, options: RenderOptions): string {
+function image(encodedPath: string, label: string, options: RenderOptions, thumbnail: boolean): string {
   const path = unescapeHtml(encodedPath);
+  if (/^[\\/]{2}/.test(path)) return escapeHtml(unescapeHtml(label));
   const state = options.image(path);
   const attribute = escapeHtml(path);
   const name = escapeHtml(unescapeHtml(label) || baseName(path));
   if (state.status === "ready" && state.url) {
-    return `<img class="shot" src="${escapeHtml(state.url)}" alt="${name}" title="${attribute}" data-open="${attribute}">`;
+    const shot = `<img class="shot" src="${escapeHtml(state.url)}" alt="${name}"` +
+      ` title="${attribute}" data-open="${attribute}">`;
+    return thumbnail ? `<button type="button" class="shot-link" aria-label="${name}">${shot}${name}</button>` : shot;
   }
   const note =
     state.status === "loading"
@@ -494,7 +497,7 @@ export function proseAction(event: MouseEvent): ProseAction | null {
     const code = copy.closest(".codeblock")?.querySelector("pre");
     return code ? { kind: "copy", text: code.textContent ?? "" } : null;
   }
-  const shot = target.closest("img.shot");
+  const shot = target.closest("img.shot") ?? target.closest(".shot-link")?.querySelector("img.shot");
   if (shot instanceof HTMLImageElement && shot.dataset.open) {
     event.preventDefault();
     return { kind: "image", path: shot.dataset.open, label: shot.alt };

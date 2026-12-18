@@ -5,7 +5,7 @@ import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked"
 
 import { t } from "../strings";
 import { escapeHtml } from "./html";
-import { localPath } from "./paths";
+import { isImagePath, localPath } from "./paths";
 
 interface MathToken extends Tokens.Generic {
   tex: string;
@@ -38,6 +38,14 @@ function mathExtension(
   };
 }
 
+// An agent often offers a screenshot as a labelled file link. Keep
+// network shares, protocol-relative URLs and line references out of previews.
+function preview(path: string, label: string, link: boolean) {
+  if (/^[\\/]{2}/.test(path)) return;
+  const kind = link ? "thumbnail" : "image";
+  return `<span data-file="${kind}" data-path="${escapeHtml(path)}">${escapeHtml(label)}</span>`;
+}
+
 export const marked = new Marked({ gfm: true, breaks: false });
 marked.use({
   extensions: [
@@ -62,15 +70,18 @@ marked.use({
     },
     image({ href, text }: Tokens.Image): string {
       const path = localPath(href);
-      const label = escapeHtml(text);
       // A remote image would let a page the agent quoted track the reader:
       // it becomes a link.
-      if (!path) return `<a href="${escapeHtml(href)}">${label || escapeHtml(href)}</a>`;
-      return `<span data-file="image" data-path="${escapeHtml(path)}">${label}</span>`;
+      return (path && preview(path, text, false)) ||
+        `<a href="${escapeHtml(href)}">${escapeHtml(text || href)}</a>`;
     },
-    link({ href, tokens }: Tokens.Link): string | false {
+    link({ href, tokens, text }: Tokens.Link): string | false {
       const path = localPath(href);
       if (!path) return false;
+      if (isImagePath(path) && !tokens.some((token) => token.type === "image")) {
+        const thumbnail = preview(path, text, true);
+        if (thumbnail) return thumbnail;
+      }
       return `<a data-file="link" data-path="${escapeHtml(path)}" href="#">${this.parser.parseInline(tokens)}</a>`;
     },
   },

@@ -831,6 +831,7 @@ export type Dialog =
   | { kind: "settings"; machineId?: string }
   | { kind: "recovery" }
   | { kind: "usage" }
+  | { kind: "shared" }
   | { kind: "terminal"; machineId?: string }
   | { kind: "context"; thread: Session; reading?: ContextUsage; usage?: Usage }
   | { kind: "project"; project: Project | null; machineId?: string; copyId?: string }

@@ -2109,13 +2109,18 @@ impl Session {
         if let Some(&at) = self.blocking.iter().max() {
             return Some(&self.items[at]);
         }
-        // Follow-ups remain readable after a turn, but only a live
-        // question from this turn should trigger a new request notice.
-        if !self.in_turn() && !self.background() {
-            return None;
-        }
+        // Finishing a short turn must not replace its unanswered follow-up
+        // with a completion notice. Never revive old forms on startup.
+        let live = self.in_turn() || self.background();
         self.open_questions().next_back().filter(|item| {
-            item.ord as usize >= self.last_prompt.unwrap_or(0) || item.parent.is_some()
+            let current = item.ord as usize >= self.last_prompt.unwrap_or(0);
+            if live {
+                current || item.parent.is_some()
+            } else {
+                current
+                    && item.parent.is_none()
+                    && self.reported.and_then(|report| report.3) == Some(item.seq)
+            }
         })
     }
 

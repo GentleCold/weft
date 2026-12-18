@@ -7,6 +7,7 @@ import { createEffect, createMemo, For, Match, onSettled, Show, Switch, untrack 
 import type { JSX } from "@solidjs/web";
 
 import { followStashes } from "../state/stashSync";
+import { createInbox } from "../state/inbox";
 import { followBack } from "../state/back";
 import { hub, hubError, setHubError, targetOf, sessionOf } from "../state/hub";
 import { content } from "../state/sessions";
@@ -42,6 +43,7 @@ import {
 } from "../state/ui";
 import { paneMotion } from "../lib/motion";
 import { t } from "../strings";
+import { Inbox } from "./Inbox";
 import { Chat } from "./Chat";
 import { ContextDialog } from "./Context";
 import { CliSessions } from "./CliSessions";
@@ -81,6 +83,7 @@ function PaneLine(props: { cut: number }): JSX.Element {
 export function Workbench(): JSX.Element {
   followBack();
   followStashes();
+  const inbox = createInbox();
   const close = () => setDialog(null);
   // A delayed save must never dismiss a form opened in the meantime.
   const dismiss = (open: ReturnType<typeof dialog>) => () => setDialog((current) => current === open ? null : current);
@@ -186,7 +189,7 @@ export function Workbench(): JSX.Element {
         "--panel": `${panelFor() ? sideWidths().panel : 0}px`,
       }}
     >
-      <Sidebar covered={covered()} />
+      <Sidebar covered={inbox.active() ? narrow() : covered()} />
       <Show when={!narrow()}><WorkspaceBar /></Show>
       <div inert={panelLayer() || viewerLayer()} class={{ panes: true, split: shown().length > 1 }}>
         <For each={shown()}>
@@ -211,6 +214,9 @@ export function Workbench(): JSX.Element {
       <Switch>
         <Match when={dialog()?.kind === "terminal" && dialog()} keyed>
           {(open) => open.kind === "terminal" && <TerminalDialog machineId={open.machineId} onClose={dismiss(open)} />}
+        </Match>
+        <Match when={inbox.active()}>
+          <Inbox inbox={inbox} />
         </Match>
         <Match when={dialog()?.kind === "usage"}>
           <UsageDialog onClose={close} />

@@ -100,6 +100,8 @@ export type * from "./SendStatus";
 export type * from "./Session";
 export type * from "./SessionSpec";
 export type * from "./SessionState";
+export type * from "./SharedMessage";
+export type * from "./SharingClient";
 export type * from "./SpaceIndex";
 export type * from "./StashEdit";
 export type * from "./StashPreview";

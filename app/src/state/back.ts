@@ -36,18 +36,18 @@ function layer() {
 }
 
 const [drawer, viewerDrawer] = layer();
-const [archive, archiveLayer] = layer();
+const [directory, directoryLayer] = layer();
 const [closePreview, previewLayer] = layer();
 const [menu, menuLayer] = layer();
 const [details, settingsTrail] = createSignal<(() => void)[]>([]);
 export const detail = () => details().at(-1);
-export { archiveLayer, viewerDrawer, menuLayer, previewLayer, settingsTrail };
+export { directoryLayer, viewerDrawer, menuLayer, previewLayer, settingsTrail };
 
 /** What is open, from the bottom up: each entry shuts one. */
 function layers(): (() => void)[] {
   const open: (() => void)[] = [];
-  const leaveArchive = archive();
-  if (leaveArchive) open.push(leaveArchive);
+  const leaveDirectory = directory();
+  if (leaveDirectory) open.push(leaveDirectory);
   if (narrow() && pane() !== "list") open.push(() => setPane("list"));
   const id = selected();
   if (pinnedPreview() && (!narrow() || pane() !== "list")) open.push(() => setPinnedPreview(null));

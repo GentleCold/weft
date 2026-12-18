@@ -29,6 +29,7 @@ import type {
   RemoteRecord,
   Session,
   SpaceIndex,
+  SharedMessage,
   ThreadRevision,
 } from "../proto";
 import {
@@ -230,6 +231,18 @@ export function orderProjects(machine_id: string, ids: string[]): void {
 
 let link: Link<ClientToHub> | undefined;
 const requests = createRequests<HubToClient>();
+const [sharingHub, setSharingHub] = createSignal<string>();
+const [inboxRevision, updateInbox] = createSignal(0);
+export { inboxRevision, sharingHub };
+export const listShared = () => request(request_id => ({ type: "list_shared", request_id }), "shared_inbox");
+export const postShared = (message: SharedMessage) =>
+  request(request_id => ({ type: "post_shared", request_id, message }), "config_saved");
+export const uploadShared = (id: string, part: number, data: string) =>
+  request(request_id => ({ type: "upload_shared", request_id, id, part, data }), "config_saved");
+export const readShared = (id: string, part: number) =>
+  request(request_id => ({ type: "read_shared", request_id, id, part }), "shared_part");
+export const deleteShared = (id: string) =>
+  request(request_id => ({ type: "delete_shared", request_id, id }), "config_saved");
 
 /** Keeps the release a hub named as it refused this device, so an app that
  *  is too old for the hub can offer it. */
@@ -664,6 +677,7 @@ function connect(pairing: Pairing, version: string): void {
     hub: { url: pairing.relay, privateKey: pairing.privateKey, token: pairing.token, version, membership: pairing.membership },
     onMessage: receive,
     onStatus: (status, note) => {
+      setSharingHub(note.sharing ? note.membership?.hub_id : undefined);
       if (status === "online") {
         reportPresence();
         void finishReplacement(note.membership!, (id) => deleteCache("weft." + id))
@@ -693,6 +707,7 @@ function connect(pairing: Pairing, version: string): void {
 }
 
 function disconnect(): void {
+  setSharingHub(undefined);
   window.clearTimeout(titleTimer);
   titleTimer = undefined;
   titleMachines.clear();
@@ -810,11 +825,13 @@ async function announce(message: Extract<HubToClient, { type: "notify" }>): Prom
   const target = targetOf(id);
   const previews = noticePreviews();
   const ticket = sessionOf(id)?.notice;
-  const question = sessionOf(id)?.question_seq !== undefined;
+  const sequence = sessionOf(id)?.question_seq;
+  const question = sequence !== undefined;
   const current = () => {
     const session = sessionOf(id);
     return hub.status === "online" && !!target && targetOf(id) === target &&
-      !!session?.unread && !session.archived && session.notice === ticket && session.state === message.state && noticePreviews() === previews;
+      !!session?.unread && !session.archived && session.notice === ticket && noticePreviews() === previews &&
+      (question ? session.question_seq === sequence : session.state === message.state);
   };
   if (!target || !current()) return;
   const state = question && message.state === "running" ? t.settings.noticeQuestion :
@@ -908,6 +925,7 @@ async function fetchTitles(machine: string, sessions: Session[], origin: typeof 
 }
 
 function receive(message: HubToClient): void {
+  if (message.type === "shared_changed") return void updateInbox(n => n + 1);
   if (message.type === "connected_clients") {
     setHub((draft) => { reconcile(message.versions)(draft.clients); });
     return;

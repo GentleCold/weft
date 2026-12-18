@@ -1,6 +1,9 @@
 // Only encrypted credentials enter localStorage. The non-extractable key
 // lives in a separate IndexedDB database, independent of session caches.
+import { sha256 } from "@noble/hashes/sha2.js";
 import { fromBase64, hex, toBase64, utf8 } from "./bytes";
+
+export const signingSeed = (secret: string) => sha256(utf8.encode("weft device signing v1\n" + secret));
 
 async function loadKey(create: boolean, name: "pairing" | "address" = "pairing"): Promise<CryptoKey> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
