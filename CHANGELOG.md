@@ -3,6 +3,24 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.12 - 2026-12-18
+
+### Features
+
+- **app**: Give conversations more reading space and show live tools (#17)
+- **app**: Group subagent tools and refine macOS startup (#18)
+- **workbench**: Streamline paired machines, delivery and file review (#21)
+- **workbench**: Sync stashes and fork at a finished segment (#22)
+- **threads**: Choose models and providers per thread (#23)
+
+### Fixes
+
+- **app**: Align terminal menus and simplify picture controls (#20)
+
+### Documentation
+
+- **readme**: Illustrate data flow across devices and machines (#19)
+
 ## 0.1.11 - 2026-12-17
 
 ### Features
