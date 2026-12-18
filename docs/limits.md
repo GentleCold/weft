@@ -38,8 +38,7 @@ reported total output. Provider billing may include intermediate calls.
 | References | 128 distinct selections per message |
 | Thread links | 4,096 per Hub including parent links. Unsubmitted selections expire after ten minutes. |
 | `weft send` | 16 sends per turn, 6,144 bytes each, eight hops per chain |
-| Agent creation and wake requests | 12 total per turn. |
-| Cross-machine access | 64 outstanding jobs per Hub, four concurrent jobs per destination |
+| Cross-machine access | Three concurrent jobs per source thread, four per destination machine, 64 outstanding jobs per Hub |
 | Remote creation | 120 characters in the title, 6,144 bytes in the prompt, 40 seconds to confirm launch |
 | Remote execution | Five minutes, no interactive input. First 16 KiB of each output stream retained. Exceeding 4 MiB on either stream stops the job. |
 | Remote project list | 96 KiB of JSON |

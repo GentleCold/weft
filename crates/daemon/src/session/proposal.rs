@@ -330,10 +330,6 @@ impl Session {
             self.agent.as_ref().and_then(|a| a.request_label.as_deref()) == label,
             "Use the --turn label supplied for the current prompt. Never reuse an earlier label."
         );
-        ensure!(
-            self.remote_jobs.len() < 3 && self.proposals < 12,
-            "too many proposals in this turn"
-        );
         Ok(())
     }
 
@@ -381,7 +377,6 @@ impl Session {
         if reply.is_closed() {
             return;
         }
-        self.proposals += 1;
         if let Action::CreateProject { path, name } = action {
             let source = weft_proto::ThreadRevision {
                 id: self.id.clone(),

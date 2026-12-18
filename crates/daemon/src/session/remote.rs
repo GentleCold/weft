@@ -89,6 +89,10 @@ impl Session {
             return;
         };
         let make = || -> Result<_> {
+            ensure!(
+                self.remote_jobs.len() < 3,
+                "Three remote jobs are already running in this thread. Wait for one to finish and retry."
+            );
             ensure!(self.hub_online(), "Hub unavailable");
             let spec = config
                 .available_at(&self.id, self.issued, true)
@@ -160,7 +164,6 @@ impl Session {
             }
         };
         let (stop, stopped) = oneshot::channel();
-        self.proposals += 1;
         self.remote_turn = Some(request.turn.clone());
         self.remote_jobs.insert(job.id.clone(), stop);
         let task = Task {
