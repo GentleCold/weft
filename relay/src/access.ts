@@ -115,6 +115,11 @@ export class Access {
     return this.data.devices.filter((one) => one.role === "client" && registeredKeys(one)).map((one) => one.public_key);
   }
 
+  sharingClients() {
+    return this.data.devices.filter(one => one.role === "client" && registeredKeys(one))
+      .map(({ name, public_key, signing_key }) => ({ name, public_key, signing_key }));
+  }
+
   // Bind the proof to this deployment. A proxy can forward the signed
   // request, but cannot choose the hostname in the response.
   async verifyDomain(nonce: string, signer: string, domain?: string): Promise<CloudReply> {

@@ -7,6 +7,7 @@ import type {
 import { PROTOCOL_VERSION } from "../../app/src/proto/constants";
 import { Access, verifyProof, verifySignature } from "./access";
 import { Catalog, type Hello } from "./catalog";
+import { Inbox } from "./inbox";
 import { relayRequest, Room } from "./index";
 import type { RouteChanges } from "./references";
 import { checkRelease } from "./release";
@@ -104,6 +105,7 @@ export class CloudHub extends DurableObject<Env> {
   private hubId!: string;
   private access!: Access;
   private catalog!: Catalog;
+  private inbox!: Inbox;
   private waiting = new Map<string, Waiting>();
   private pauses = new Map<string, Pause>();
   private registrations = new Map<string, { since: number; count: number }>();
@@ -119,6 +121,7 @@ export class CloudHub extends DurableObject<Env> {
     this.check = checkRelease(vault, env.WEFT_VERSION);
     ctx.blockConcurrencyWhile(async () => {
       this.hubId = await digest("weft hub identity v1\n" + env.HUB_KEY);
+      this.inbox = new Inbox(vault, this.hubId);
       this.access = await Access.load(vault, env.BOOTSTRAP_HASH, Number(env.BOOTSTRAP_EXPIRES), env.HUB_PREFIX);
       this.catalog = new Catalog(vault, (msg) => this.broadcast(msg), (ids) => this.threadRoutes(ids),
         (id, message) => {
@@ -305,8 +308,8 @@ export class CloudHub extends DurableObject<Env> {
     }
   }
 
-  private async expireLinks() {
-    const deadline = this.catalog.references.deadline();
+  private async scheduleExpiry() {
+    const deadline = Math.min(this.catalog.references.deadline(), this.inbox.deadline());
     if (Number.isFinite(deadline) && deadline < (await this.ctx.storage.getAlarm() ?? Infinity)) {
       await this.ctx.storage.setAlarm(deadline);
     }
@@ -315,7 +318,8 @@ export class CloudHub extends DurableObject<Env> {
   async alarm() {
     const sweep = this.serial.then(async () => {
       await this.catalog.references.sweep(this.vault);
-      await this.expireLinks();
+      await this.inbox.sweep(this.access.sharingClients());
+      await this.scheduleExpiry();
     });
     this.serial = sweep.catch(() => {});
     await sweep;
@@ -490,7 +494,8 @@ export class CloudHub extends DurableObject<Env> {
       this.configure(device.id);
       if (joined) this.approvals();
     } else {
-      send(socket, { type: "welcome", version: this.env.WEFT_VERSION, hub_id: this.hubId, device_id: device.id });
+      send(socket, { type: "welcome", version: this.env.WEFT_VERSION,
+        hub_id: this.hubId, device_id: device.id, sharing: true });
       send(socket, this.catalog.snapshot());
       this.connectedClients();
       if (joined) this.approvals();
@@ -535,6 +540,23 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async client(socket: WebSocket, m: ClientToHub, parked?: WebSocket) {
+    if (m.type === "list_shared" || m.type === "post_shared" || m.type === "upload_shared" ||
+        m.type === "read_shared" || m.type === "delete_shared") {
+      const device = this.access.find(connection(socket));
+      if (device?.role !== "client" || typeof m.request_id !== "string" || m.request_id.length > 64) return;
+      if (m.type === "list_shared") socket.serializeAttachment({ ...socket.deserializeAttachment(), inbox: true });
+      try {
+        const reply = await this.inbox.handle(m, device.signing_key, this.access.sharingClients(), () => {
+          for (const peer of this.clients()) {
+            if (peer.deserializeAttachment().inbox) send(peer, { type: "shared_changed" });
+          }
+        });
+        if (m.type === "post_shared" && m.message.parts) await this.scheduleExpiry();
+        return send(socket, reply);
+      } catch {
+        return send(socket, { type: "config_saved", request_id: m.request_id, error: "unavailable" });
+      }
+    }
     if (m.type === "stop_remote") {
       const error = this.catalog.remote.stop(m.job, m.challenge) ? null : "changed";
       return send(socket, { type: "config_saved", request_id: m.request_id, error });
@@ -543,7 +565,7 @@ export class CloudHub extends DurableObject<Env> {
       let error = null;
       try {
         await this.catalog.link(connection(socket)!, m);
-        await this.expireLinks();
+        await this.scheduleExpiry();
       } catch (e) {
         error = e instanceof Error && e.message === "too many links" ? "limit" : "changed";
       }

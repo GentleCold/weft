@@ -70,6 +70,21 @@ opaque IDs of previously posted messages against the current owner's
 receipts. This check sends no text or attachments. A retry on the new
 machine requires your confirmation.
 
+## Shared inbox
+
+Only items you send from **Shared** enter the inbox. The Hub sees the
+sender and recipient keys, timing and ciphertext sizes. Message text,
+file names and file bytes are encrypted on the sending client. The Hub
+is trusted to distribute the correct enrolled public keys. Keep control
+of the Worker and revoke lost devices promptly.
+
+Every client paired when you send can retrieve the item while authorized,
+including devices that were offline. Later enrollments receive future
+items only. Machines have no inbox access. Removing an item deletes its
+stored copy for everyone. Revocation and deletion cannot recall saved
+copies or protect old ciphertext if a recipient key is compromised.
+Shared items are outside machine backups. Save important files separately.
+
 ## Machine boundaries
 
 Isolation blocks Weft project transfer and provider forwarding in both

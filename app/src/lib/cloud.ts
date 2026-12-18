@@ -4,7 +4,7 @@ import { hexToBytes } from "@noble/hashes/utils.js";
 
 import { PROTOCOL_VERSION } from "../proto";
 import type { CloudRequest, CloudReply, Endpoint, HubHandshake } from "../proto";
-import { open, prepareDevice, seal } from "./credentials";
+import { open, prepareDevice, seal, signingSeed } from "./credentials";
 import { hex, utf8 } from "./bytes";
 import { openSocket, type Socket, type SocketEvents } from "./socket";
 
@@ -46,7 +46,7 @@ export function openControl(relay: string, privateKey: string, events: SocketEve
           close: () => { closed = true; ws.close(); },
           send(body) {
             if (!nonce) return ws.send(body);
-            const seed = hash("weft device signing v1\n" + privateKey);
+            const seed = signingSeed(privateKey);
             const input = utf8.encode("weft hub proof v1\n" + nonce + "\n" + body);
             const signing_key = hex(ed25519.getPublicKey(seed));
             const signature = hex(ed25519.sign(input, seed));

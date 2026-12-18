@@ -54,9 +54,51 @@ pub enum LinkAction {
     Retire,
 }
 
+/// Only paired clients participate. The Hub checks the audience and
+/// signature without opening the description or any attachment parts.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SharedMessage {
+    pub id: String,
+    pub sender: String,
+    pub ephemeral: String,
+    pub keys: Vec<(String, String)>,
+    pub body: String,
+    pub parts: u32,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SharingClient {
+    pub name: String,
+    pub public_key: String,
+    pub signing_key: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
+    ListShared {
+        request_id: String,
+    },
+    PostShared {
+        request_id: String,
+        message: SharedMessage,
+    },
+    UploadShared {
+        request_id: String,
+        id: String,
+        part: u32,
+        data: String,
+    },
+    ReadShared {
+        request_id: String,
+        id: String,
+        part: u32,
+    },
+    DeleteShared {
+        request_id: String,
+        id: String,
+    },
     StopRemote {
         request_id: String,
         job: String,
@@ -257,6 +299,16 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
+    SharedChanged,
+    SharedInbox {
+        request_id: String,
+        clients: Vec<SharingClient>,
+        messages: Vec<SharedMessage>,
+    },
+    SharedPart {
+        request_id: String,
+        data: Option<String>,
+    },
     /// More recent windows on the same device have all the live slots.
     Suspended,
     /// Device id to client release, for the lifetime of the connection.
@@ -285,6 +337,9 @@ pub enum HubToClient {
         /// Stable across DNS changes, distinct after provisioning another Hub.
         hub_id: String,
         device_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        sharing: Option<bool>,
     },
     /// A refused client can still be directed to the current release.
     Rejected {

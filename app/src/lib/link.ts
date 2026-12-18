@@ -13,6 +13,7 @@ export type LinkStatus = "connecting" | "online" | "offline" | "rejected" | "sus
 /** What comes with a status. */
 export type Membership = Pick<Extract<HubToClient, { type: "welcome" }>, "hub_id" | "device_id">;
 export interface LinkNote {
+  sharing?: boolean;
   membership?: Membership;
   /** With "rejected": why. */
   reason?: string;
@@ -104,7 +105,9 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
 
   const receive = (text: string, block?: Uint8Array) => {
     heard = Date.now();
-    let message: Partial<Membership> & { type: string; reason?: string; release?: Release | null; version?: string };
+    let message: Partial<Membership> & {
+      sharing?: boolean; type: string; reason?: string; release?: Release | null; version?: string;
+    };
     try {
       message = JSON.parse(text);
     } catch {
@@ -137,7 +140,7 @@ export function createLink<In extends { type: string }, Out>(options: LinkOption
         const current = generation;
         ping();
         if (current !== generation) return;
-        options.onStatus("online", { version: message.version, membership });
+        options.onStatus("online", { version: message.version, membership, sharing: message.sharing === true });
         break;
       }
       case "suspended":

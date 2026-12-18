@@ -258,6 +258,25 @@ remain readable offline. See [setup](setup.md) for private bindings.
 The Hub syncs sidebar order across clients and accepts a reorder only when
 it lists every machine or every project on the chosen machine exactly once.
 
+### Shared inbox
+
+Protocol 11 clients use the optional `sharing` welcome flag on an
+authenticated client connection. The live Hub supplies the enrolled
+client keys and checks the exact set both at admission and at publication.
+Use a new random 256-bit content key and ephemeral X25519 key pair per
+message. Wrap the key for each recipient with HKDF-SHA256 and AES-GCM.
+Bind the Hub, message, signer, ephemeral key and recipient to each wrap.
+Sign the envelope with the device Ed25519 key. Use separate AES-GCM
+nonces for the encrypted description and each ordered 1 MiB part. The
+description authenticates the file digest, length and suggested name.
+
+Keep the inbox separate from the catalog and machine backups. The Hub
+stores up to 32 messages and 80 file parts. A pending upload reserves
+capacity for 15 minutes. Commit its last part and publish the message
+atomically. Only original recipients still registered can read or delete
+a message. Refresh open inboxes after a change and fetch file parts only
+on request. No daemon participates.
+
 ## Session sync
 
 Clients encrypt pending stashes with their attachment bytes before clearing
@@ -490,6 +509,8 @@ Verify the public manifest and package signatures before updating any machine.
 
 The workbench uses warm paper, deep ink and muted thread colours. Each
 project has a woven mark derived from its ID. Indent thread titles below it.
+Use the same message shape for every thread and set its colour from the
+random slot in the Hub. Keep activity marks separate from the title.
 Use alignment and paper colour to distinguish messages. Keep open files in visible tabs. A split
 changes their arrangement without remounting the readers. Give neighbours
 a shared edge or space, and reserve a fine outline for surfaces that
