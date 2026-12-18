@@ -15,16 +15,14 @@ import { firstStep, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, 
 import type { ContextUsage, Session, TurnStats, Usage } from "../proto";
 import { boundaries, followRuns, locations } from "../state/runs";
 import { closeThreadPanel, openNote, openWakes, panelOf } from "../state/thread";
-import { followNotes } from "../state/notes";
 import { reading } from "../state/reading";
-import { crossReferences, references } from "../state/references";
 import { attach, insertText } from "../state/attachments";
 import {
   archiveSession, archiving, confirmAccess, forkSession, hub, machineOf, markRead, missingMessages,
   renameSession, targetOf, sessionOf, threadRevision,
 } from "../state/hub";
 import {
-  content, prompt, setDraft, query, readTail, receivedThrough, retryMachine,
+  content, query, readTail, receivedThrough, retryMachine,
   rewind, rewindOccupied, synchronized, syncSession, unwatch, type ViewItem, watch,
 } from "../state/sessions";
 import {
@@ -219,7 +217,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   createEffect(() => props.session.id, (mounted) => () => unwatch(mounted));
 
   followRuns(id);
-  const notes = followNotes(id, () => machine()?.id);
   const tab = () => panelOf(id)?.tab;
   createEffect(() => archived() && tab() === "wake", (hide) => { if (hide) closeThreadPanel(id); });
   const wake = () => content.wakes[machine()?.id ?? ""]?.[id];
@@ -702,7 +699,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   createEffect(busy, (now) => {
     if (now) setForkProblem("");
   });
-  const fork = async (through?: [number, number], question?: string) => {
+  const fork = async (through?: [number, number]) => {
     if (activeForks.has(id) || archived()) return;
     const current = fromWorkplace();
     const source = threadRevision(props.session);
@@ -720,20 +717,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       const forked = await forkSession(source, through);
       const show = current() && selected() === id && !modal() && (!narrow() || pane() === "chat");
       if (show) split(id, forked, "columns");
-      if (!question) return true;
-      const child = sessionOf(forked);
-      const target = targetOf(forked);
-      if (!child || !target || child.archived || child.needs_access) throw Error(t.side.changed);
-      watch(forked, target, false, child);
-      try {
-        const links = crossReferences(child, references(question));
-        if (typeof links === "string") throw Error(links);
-        if (await prompt(forked, question, [], "queue", false, undefined, links)) return true;
-        setDraft(forked, question);
-        return true;
-      } finally {
-        if (!show) unwatch(forked);
-      }
     } catch (error) {
       setForkProblem(t.chat.forkFailed(reasonOf(error)));
     } finally {
@@ -756,7 +739,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
             <button type="button" class="chat-name" disabled={archived()} title={title()}
               aria-label={archived() ? title() : title() + " · " + t.chat.rename} onClick={() => setRenaming(true)}>
               <strong>{title()}</strong>
-              <Show when={props.session.pinned}><Icon name="pin" /></Show>
             </button>
           }>
             <TitleInput title={props.session.title} onDone={rename} />
@@ -842,7 +824,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                   <>
                     <Show when={starts().get(item.ord)}>{(where) => (
                       <div class="run-marker" role="separator" title={where().cwd}>
-                        <Icon name="shuttle" /><strong>{t.cli[where().cli]}</strong>
+                        <Icon name={where().cli} /><strong>{t.cli[where().cli]}</strong>
                         <Show when={where().model}>{(name) => <code>{name()}</code>}</Show>
                         <code>{where().worktree || briefPath(where().cwd)}</code>
                       </div>
@@ -851,6 +833,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                         (!item.ord || startsTurn(rows()[index() - 1])) && preset()}>
                       {(current) => (
                         <div class="speaker" data-ord={item.ord}>
+                          <Icon name={origins().at(item.ord)?.cli ?? current().cli} />
                           <strong>{t.cli[origins().at(item.ord)?.cli ?? current().cli]}</strong>
                         </div>
                       )}
@@ -1040,13 +1023,12 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               cli={preset()?.cli ?? "claude"}
               session={props.session}
               preset={preset()}
-              focus={untrack(() => props.focused)}
+              focus={props.focused}
               busy={busy()}
               queue={view()?.queue ?? []}
               // Whoever sends a message wants to see what comes of it.
               onSend={latest}
               onRename={(title) => title ? rename(title) : setRenaming(true)}
-              onBranch={async (text) => !!await fork(undefined, text)}
               onFork={() => {
                 if (activeForks.has(id)) return true;
                 const items = view()?.items ?? [];
@@ -1070,7 +1052,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       <Show when={tab()}>
         <aside class="thread-panel" aria-label={tab() === "note" ? t.thread.note : t.wake.title}>
           <Switch>
-            <Match when={tab() === "note"}><ThreadNote id={id} head={notes.own()} /></Match>
+            <Match when={tab() === "note"}><ThreadNote id={id} /></Match>
             <Match when={tab() === "wake"}><Wakes session={props.session} machine={machine()?.id ?? ""} /></Match>
           </Switch>
         </aside>

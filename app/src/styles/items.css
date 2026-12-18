@@ -34,6 +34,17 @@
   margin: 10px 0 6px;
   font-size: 13.5px;
 }
+.speaker .icon, .sender-mark .icon { width: 18px; height: 18px; }
+.item[data-kind="user"]:has(.sender-mark) {
+  grid-template-columns: minmax(0, 86%) 26px;
+}
+.sender-mark { grid-area: 1 / 2; padding-top: 12px; }
+@media (forced-colors: none) {
+  :is(.speaker, .run-marker) .icon-claude { color: #bc5b3b; }
+  :is(.speaker, .run-marker) .icon-codex { color: #344770; --thread-color: #5388a8; }
+  :is(.speaker, .run-marker) .icon-agy { color: #466eb6; --thread-color: #36867f; }
+  .sender-mark .icon { color: #50608a; --thread-color: #c36a48; }
+}
 .speaker + .steps-head,
 .speaker + .item {
   margin-top: 0;

@@ -1,6 +1,6 @@
 //! A client links a particular prompt and marker, not two whole machines.
 //! One bounded request per Noise tunnel. Never replay a notification.
-use super::{notebook, target, Config};
+use super::{target, Config};
 use crate::access::{Access, Permit};
 use crate::node::Node;
 use crate::session::{dispatch, Cmd};
@@ -76,9 +76,9 @@ pub(crate) async fn catch_up(config: &Config, owner: &str, prompt: &str, text: &
     // In the common case the Hub frame arrived first. Avoid a second
     // Markdown parse, including for large local-only messages.
     let local = access.watch_permits();
-    let missing = |marker: &str| match config.sessions.get(&marker[..32]) {
+    let missing = |marker: &str| match config.sessions.get(marker) {
         Some(s) => {
-            (s.archived || marker.len() == 32 && marker != owner)
+            (s.archived || marker != owner)
                 && !local
                     .borrow()
                     .local
@@ -116,8 +116,7 @@ fn digest(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-// A passage uses its original blinded marker. Only a committed thread
-// pair can use the route itself as its locator, including in reverse.
+// A committed thread pair can use the route itself as its locator in either direction.
 fn key(owner: &str, prompt: &str, marker: &str) -> String {
     if digest(prompt) {
         prompt.to_owned()
@@ -133,7 +132,7 @@ fn lookup(
     marker: &str,
     incoming: bool,
 ) -> Option<Arc<Permit>> {
-    let (other, _) = target(marker)?;
+    let other = target(marker)?;
     let permit = config
         .reader
         .as_ref()?
@@ -181,10 +180,7 @@ impl Batch {
     pub(crate) fn message(&mut self, config: &Config, owner: &str, prompt: &str, refs: &[String]) {
         let Some(reader) = &config.reader else { return };
         for value in refs {
-            let Some((id, _)) = target(value) else {
-                continue;
-            };
-            if value == id || config.sessions.get(id).is_none_or(|s| s.archived) {
+            if target(value).is_some() {
                 self.access
                     .get_or_insert_with(|| reader.network.access.clone());
                 self.scopes.push(scope(owner, prompt, value));
@@ -210,22 +206,7 @@ pub(crate) fn update(
     action: LinkAction,
 ) {
     let mut changes = Batch::default();
-    if matches!(action, LinkAction::Activate) {
-        // Never request collaboration for a passage, even if a client
-        // supplied inconsistent metadata for its blinded marker.
-        let mut passages = Batch::default();
-        for value in refs {
-            let batch = if value.len() == 32 {
-                &mut changes
-            } else {
-                &mut passages
-            };
-            batch.message(config, owner, prompt, std::slice::from_ref(value));
-        }
-        passages.send(LinkAction::Retain);
-    } else {
-        changes.message(config, owner, prompt, refs);
-    }
+    changes.message(config, owner, prompt, refs);
     changes.send(action);
 }
 
@@ -267,7 +248,7 @@ pub(crate) fn reconcile(
                         }
                         for marker in crate::store::json_field::<Vec<String>>(row, 1)? {
                             let key = scope(&owner, &prompt, &marker);
-                            if marker.len() == 32 && wanted.remove(&key) {
+                            if target(&marker).is_some() && wanted.remove(&key) {
                                 matches.push(key);
                             }
                         }
@@ -463,6 +444,7 @@ pub(crate) fn incoming(
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Operation {
+    Index,
     Read(ReadThread),
     Note(Option<u32>),
     Send {
@@ -489,10 +471,6 @@ pub(crate) enum Packet {
 }
 
 impl Grant {
-    pub(crate) fn run(&self) -> &str {
-        &self.permit.link.target.run_id
-    }
-
     pub(super) fn machine(&self) -> &str {
         &self.permit.link.to
     }
@@ -615,50 +593,22 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
         prompt,
         marker,
     };
-    let (id, suffix) = target(&grant.marker).context("invalid marker")?;
-    let thread = id.to_owned();
+    let thread = grant.marker.clone();
     timeout(DEADLINE, async {
         let answer = match op {
-            Operation::Read(read) => {
-                let deadline = std::time::Instant::now() + DEADLINE;
-                ensure!(
-                    suffix.is_empty()
-                        || suffix.strip_prefix('#').is_some_and(
-                            |key| read.search.is_none() && read.message.as_deref() == Some(key)
-                        ),
-                    "message outside link"
-                );
+            Operation::Read(_) | Operation::Note(_) => anyhow::bail!("unsupported lookup"),
+            Operation::Index => {
+                let snapshot = config.clone();
                 node.store()
                     .read(move |db| {
                         let _slot = slot;
-                        let rows = super::scan(&db, &thread, read, || {
-                            ensure!(
-                                std::time::Instant::now() < deadline,
-                                "read deadline reached"
-                            );
-                            Ok(())
-                        })?;
-                        Ok(json!(rows))
-                    })
-                    .await?
-            }
-            Operation::Note(version) => {
-                ensure!(
-                    version.map_or_else(|| suffix.is_empty(), |n| suffix == format!("~{n}")),
-                    "note outside link"
-                );
-                node.store()
-                    .read(move |db| {
-                        let _slot = slot;
-                        let note = notebook::read(&db, &thread, version)?;
-                        Ok(json!({"text": note.text}))
+                        Ok(json!(super::index(&db, &snapshot, &thread)?))
                     })
                     .await?
             }
             Operation::Send { id, text, mode } => {
                 ensure!(
-                    suffix.is_empty()
-                        && !matches!(mode, SendMode::Interrupt)
+                    !matches!(mode, SendMode::Interrupt)
                         && id.starts_with("peer-")
                         && delivery(&id).is_some_and(|(scope, _)| scope == grant.prompt)
                         && text.len() <= 6144
@@ -675,8 +625,7 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
             }
             Operation::Receipt { id } => {
                 ensure!(
-                    suffix.is_empty()
-                        && id.starts_with("peer-")
+                    id.starts_with("peer-")
                         && delivery(&id).is_some_and(|(scope, _)| scope == grant.prompt),
                     "invalid receipt"
                 );
@@ -964,7 +913,10 @@ mod tests {
             assert!(super::super::markers(&text).unwrap().is_empty());
         }
         let text = format!("{selected} @{{{id}#key}} @{{{id}~2}}");
-        assert_eq!(super::super::markers(&text).unwrap().len(), 3);
+        assert_eq!(
+            super::super::markers(&text).unwrap(),
+            std::collections::BTreeSet::from([id.as_str()])
+        );
     }
 
     #[test]

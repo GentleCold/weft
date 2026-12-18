@@ -113,10 +113,12 @@ the provider's usage before manually repeating an uncertain request.
   read-only viewer cannot constrain a CLI or language server. An enabled
   language server may execute build scripts.
 - Selecting a whole thread with `@` allows the two live threads to
-  read and send across turns without another confirmation. On one machine
-  the sender can read as soon as the selected message is saved and its
-  route arrives. Reverse access and sending wait for activation. A message
-  or note link shares only the selected material. Isolation still applies
+  list native CLI session IDs and send across turns. The selecting
+  thread can look up a local index when its saved prompt and route
+  agree. Reverse access and sending wait for activation. Older passage
+  and note markers are inert. The agent reader returns no notes or
+  transcript text. Local CLI files remain accessible under the daemon
+  account's OS permissions. Isolation still applies
   separately in each direction. The Hub stores encrypted routes, revision
   IDs and opaque scope digests. The source daemon resolves content over
   authenticated Noise. Provisional selections expire after ten minutes.

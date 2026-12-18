@@ -38,12 +38,6 @@ fn head(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteHead> {
     })
 }
 
-pub fn list(db: &Connection) -> Result<Vec<NoteHead>> {
-    let mut stmt = db.prepare("SELECT session,version,at,title FROM notes ORDER BY at DESC")?;
-    let heads = stmt.query_map([], head)?.collect::<rusqlite::Result<_>>()?;
-    Ok(heads)
-}
-
 fn current(db: &Connection, id: &str) -> Result<(NoteHead, String)> {
     Ok(db
         .query_row(
@@ -132,20 +126,9 @@ pub fn edit(db: &Connection, id: &str, change: &NoteEdit, at: u64) -> Result<()>
     Ok(())
 }
 
-pub fn read(db: &Connection, id: &str, version: Option<u32>) -> Result<Note> {
-    let (head, mut text) = current(db, id)?;
-    let version = version.unwrap_or(head.version);
-    ensure!(version <= head.version, "note_missing");
-    if version != head.version {
-        text.clear();
-        let mut applied = 0;
-        for_each(db, id, version, |row| {
-            ensure!(row.edit.base == applied, "note_missing");
-            applied += 1;
-            replace(&mut text, &row.edit)
-        })?;
-        ensure!(applied == version, "note_missing");
-    }
+pub fn read(db: &Connection, id: &str) -> Result<Note> {
+    let (head, text) = current(db, id)?;
+    let version = head.version;
     Ok(Note {
         head,
         version,

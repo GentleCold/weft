@@ -247,6 +247,9 @@ function UserMessage(props: {
           </For>}
         </Show>
       </div>
+      <Show when={!props.route?.source && !props.route?.wake_at}>
+        <span class="sender-mark"><Icon name="shuttle" /></span>
+      </Show>
       <div class="user-foot">
         <Show when={!props.route?.wake_at && props.route}>
           {(route) => <span class="message-route">{route().mode === "steer" ? t.thread.status.steered

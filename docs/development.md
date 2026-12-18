@@ -61,10 +61,14 @@ normal run revision, checkout reuse, idle checks and two-phase checkpoint
 commit. A model-only change still resumes the native conversation and
 an effort edit uses the separate tuning action.
 A fork copies a prefix. A completed segment inside a live turn, or before
-another reply in that turn, ends the copy at that segment. The new CLI
-can read the copied discussion through Weft. Only a verified turn boundary
-can supply a native checkpoint.
-A reference resolves a live thread by ID. Notes show the current text. Lookup is explicit and local.
+another reply in that turn, ends the copy at that segment. A visible
+copy never reveals its parent's native ID.
+Only a verified turn boundary can supply a native checkpoint.
+`weft read` returns the current and explicitly linked threads, with each
+thread's native CLI IDs in timeline order. Deduplicate model-only changes.
+Omit missing IDs and fork origins. Read from the committed timeline and
+current session. A fresh context can opt in to earlier CLI history.
+Keep the reminder in the harness briefing, outside the user's message.
 The cloud catalog never receives note bodies, native history or tool output.
 
 The optional context limit follows the thread through the Hub. It never
@@ -98,10 +102,11 @@ On one machine a committed selection and its exact provisional route
 already allow the selecting thread to read. Only an activated route
 allows a reply or a reverse read. Recheck the scope and both revisions
 after the read, including when activation races the first lookup.
-Allow both sides to read and send where isolation permits. A passage or
-note version grants only its selected content. Resolve thread and message
-IDs on the hosting daemon. A locator is never proof of access. Neither
-quoted text, imported history, copied items nor a received message creates
+Allow both sides to read and send where isolation permits. Only a
+complete thread marker can create a link. Historical message and note markers remain
+literal text and cannot grant access to an entire thread. A locator is
+never proof of access. Neither quoted text, imported history, copied
+items nor a received message creates
 a link. Keep delivery records at both ends and text off the Hub.
 
 Only a paired client can grant a cross-machine link. The encrypted Hub
@@ -137,7 +142,7 @@ Test a selected pair in both directions and on a later turn. Reject
 unselected peers, stale revisions, revoked routes and incoming requests
 to an isolated machine. Check duplicate and uncertain deliveries,
 disconnection, bounded notification chains, and creation failure before
-registration. Check that a quoted marker and a deep link grant no send.
+registration. Check that quoted or partial markers grant no access.
 
 The daemon prepares a private snapshot and any requested checkout before
 registering a new thread with the Hub. Registration is idempotent by thread
@@ -163,22 +168,12 @@ override a stop, manufacture a reference or change workspaces silently.
 Only the next deadlines, never the instructions, appear in the private
 machine-wide index. Restored schedules need fresh user confirmation.
 
-Only a paired client may archive a specific saved revision into a registered
-knowledge project. A preview binds the note and local image bytes to that
-destination. The daemon stages the article beside its target, checks the
-binding again and installs a new directory exclusively. It runs no project
-scripts and does not commit or publish the result.
-
-The revision viewer requests the edited passage and a small amount of
-surrounding text. The daemon replays replacements locally. Only a submitted
-Weft prompt can grant a read reference. CLI imports, tool output, code,
-quotations and link labels do not grant access.
-
-A note edit checks the last version and describes one replacement in Unicode
-scalar offsets. Only the hosting machine stores revisions. Its SQLite writer
-commits changes before acknowledging them. The local `weft` reader can see
-the current discussion, explicitly referenced threads and their notes. A run-scoped capability grants no installation, pairing
-or file write access. Remote reads additionally require a client grant.
+The editor uses Unicode scalar offsets and checks the last saved note
+version. Retain revisions for concurrent edits and recovery. Never serve
+notes or Weft message bodies through the agent reader. Peer index lookup
+uses the optional Index operation on the authenticated protocol 11 route.
+Unsupported operations fail closed. Update both daemons for remote
+indexes. The client transport and version 3 backup format are unchanged.
 
 The client saves the collaboration decision with each outgoing reference.
 Archived reads require the original scoped route, even on one machine.
@@ -215,7 +210,7 @@ attachment bytes. Project registration carries the destination presets as
 signed references. Verify the destination CLI and environment. A project copy
 uses the destination account and never installs providers. Full backups keep
 thread provider IDs, machine profiles, withdrawn prompt keys, saved exchanges
-and the note records needed for concurrency and fixed references.
+and the note records needed for concurrent editing and recovery.
 
 A snapshot records physical project roots once. Linked checkouts have their
 own files and index, with a shared Git object store where history is safe to

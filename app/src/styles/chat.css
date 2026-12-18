@@ -365,7 +365,7 @@
 .reply-duration { display: inline-flex; align-items: center; gap: 4px; }
 .reply-duration:empty { display: none; }
 .reply-duration.completed { color: var(--green-t); font-weight: 550; }
-.reply-duration .thread-finish { width: 15px; height: 15px; }
+.reply-duration .thread-finish { width: 16px; height: 16px; }
 @container (max-width: 370px) {
   .reply-time { column-gap: 6px; margin-inline-start: 2px; }
 }
@@ -587,7 +587,6 @@
 }
 /* Keep the mode visible as the model name yields to the send controls. */
 .composer-bar > .select.small {
-  flex: none;
   min-width: 0;
   color: var(--muted);
 }
@@ -597,44 +596,56 @@
   color: var(--muted);
   flex: none;
 }
-.composer-bar .preset-model {
+.composer-bar .model-only,
+.composer-bar > .select.small > .select-field {
   border: 0;
+  border-radius: 8px;
   background: transparent;
-  padding: 0 4px;
+  padding: 0 5px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
   min-height: 34px;
   color: var(--muted);
-  font-size: 12px;
+  line-height: 20px;
+  font-size: 13px;
 }
-.preset-model span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.model-only > .icon { width: 14px; height: 14px; }
+.composer-bar .select-lead { min-width: 0; flex: 0 1 auto; }
+.preset-model { display: flex; min-width: 0; gap: 4px; }
+.preset-model > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.preset-model .preset-effort { flex: none; }
+.composer-bar .select-field > .choice-label { color: var(--ink); flex: none; }
+.composer-bar .select-field > .choice-label::before { content: "·"; padding-right: 5px; color: var(--muted); }
+.composer-bar .select .choices li:last-child {
+  border-top: 1px solid var(--soft);
+  margin-top: 3px;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
-.preset-model .preset-effort { flex: none; color: var(--ink); }
-.preset-model .icon:first-child { display: none; }
-.preset-model svg { flex: none; width: 14px; height: 14px; }
-@media (hover: hover) {
-  .composer-bar .preset-model:hover, .chat-meta:hover { color: var(--link); }
-}
-.composer-bar > .select.small > .select-field {
+.composer-bar .choices li:last-child .choice-label { flex: none; }
+.composer-bar .choices li:last-child .choice-note { margin-left: auto; }
+.composer-bar .choices .choice-note {
   min-width: 0;
-  min-height: 34px;
-  padding: 0 4px 0 6px;
+  max-width: min(224px, 54vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.composer-bar :is(.preset-model span, .select-field, .choice-label) { line-height: 20px; font-size: 13px; }
-.composer-bar .select-field > .choice-label { color: var(--muted); }
-.composer-bar[data-plan] .select-field {
-  border-radius: 9px;
-  background: var(--green-soft);
+@media (hover: hover) {
+  .composer-bar .model-only:hover, .chat-meta:hover { color: var(--link); }
 }
-.composer-bar[data-plan] .select-field > :is(.choice-label, .icon), .plan-origin {
+.composer-bar[data-plan] .select-field > .choice-label, .plan-origin {
   color: var(--green-t);
   font-weight: 600;
 }
+.composer-bar[data-plan] .select-field > .choice-label {
+  background: var(--green-soft);
+  border-radius: 5px;
+  padding: 0 5px;
+}
+.composer-bar[data-plan] .select-field > .choice-label::before { content: none; }
 .plan-origin { display: block; font-size: 12px; }
 .send {
   display: grid;
@@ -673,13 +684,8 @@
 @container (max-width: 372px) {
   .composer .composer-bar { gap: 2px; }
   .composer-bar > .select.small > .select-field { padding-inline: 2px; }
-  .composer-bar .preset-model { padding-inline: 1px; min-height: 40px; }
-  .composer-bar:has(.stop) .preset-model { justify-content: center; min-width: 36px; }
-  .composer-bar:has(.stop) .preset-model > :not(:first-child) { display: none; }
-  .composer-bar:has(.stop) .preset-model .icon:first-child { display: block; width: 18px; height: 18px; }
-}
-@container (max-width: 340px) {
-  .composer-bar:has(.wait-next) .preset-model, .composer-bar:has(.immediate) .preset-model { display: none; }
+  .composer-bar:has(.wait-next, .immediate) .select-lead { display: none; }
+  .composer-bar:has(.wait-next, .immediate) .choice-label::before { content: none; }
 }
 /* The commands a slash calls for: the call, then what it does. */
 .choices.completions .choice-caption {

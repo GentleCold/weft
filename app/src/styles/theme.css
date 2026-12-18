@@ -633,11 +633,12 @@ textarea {
   height: 18px;
   fill: none;
   stroke: var(--green-t);
-  stroke-width: 2.25;
+  stroke-width: 2.6;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.session-mark .thread-finish { margin-inline: 3px; }
+.thread-finish path:first-child { stroke-width: 2.3; }
+.session-mark .thread-finish { width: 16px; height: 16px; }
 .session-mark.unread .thread-loader { stroke: var(--link); }
 .session-notice { width: 17px; height: 17px; fill: var(--yellow); }
 @media (forced-colors: active) {

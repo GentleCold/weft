@@ -167,7 +167,8 @@ export function readerSpace(withPanel = false) {
     height: areaHeight() - frame - 50,
   };
 }
-export const listWidth = () => sidebarHidden() ? reduced() : clampWidth(sidebarWidth());
+export const directoryWidth = () => clampWidth(sidebarWidth());
+export const listWidth = () => sidebarHidden() ? reduced() : directoryWidth();
 export const toggleSidebar = () => {
   const show = sidebarHidden();
   if (focusedViewer()) expandViewer(false);

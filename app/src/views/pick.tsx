@@ -158,8 +158,9 @@ export function Choices<T extends string>(props: {
               aria-selected={(props.current === undefined ? at() === props.active : choice().value === props.current)
                 ? "true" : "false"}
               class={{ active: at() === props.active, current: choice().value === props.current }}
-              // The field keeps the keyboard while a choice is clicked.
-              onPointerDown={(event) => event.preventDefault()}
+              // Keep mouse focus on the field. Cancelling touch pointerdown
+              // suppresses the subsequent click in WebKit.
+              onMouseDown={(event) => event.preventDefault()}
               onClick={(event) => {
                 // Inside a label a click would go on to the field and open it again.
                 event.preventDefault();
@@ -216,7 +217,7 @@ export function Select<T extends string>(props: {
   find?: string;
   custom?: (value: string) => Choice<T> | undefined;
   onOpen?: () => void;
-  lead?: string;
+  lead?: JSX.Element;
 }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const [active, setActive] = createSignal(0);

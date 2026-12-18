@@ -44,7 +44,7 @@
   .code-nav input { font-size: 16px; min-width: 40px; }
   .code-controls .icon-btn, .code-controls .code-find { width: 36px; min-height: 40px; }
   .code-hits button, .git-toggle { min-height: 44px; }
-  .wait-next, .composer-bar > .icon-btn, .composer-bar .select-field,
+  .wait-next, .composer-bar > .icon-btn, .composer-bar .select-field, .composer-bar .model-only,
   .composer-bar .send, .queue .icon-btn, .tree-nav .icon-btn { min-height: 40px; min-width: 40px; }
   .change-tree .change-rows { --row-height: 42px; }
   .row-main { -webkit-touch-callout: none; user-select: none; }
@@ -113,18 +113,18 @@
   .chat-foot:focus-within .composer-bar { background: transparent; }
   .composer-bar > .grow, .composer-bar .delivery > :not(.busy-dots) { display: none; }
   .chat-foot .composer-bar .delivery { position: static; margin-inline: 2px; }
-  .composer-bar .preset-model { max-width: 15vw; min-height: 40px; }
-  .composer-bar > .select.small { max-width: 104px; }
+  .composer-bar > :is(.model-only, .select.small) { max-width: 26vw; }
+  .composer-bar .preset-effort { display: none; }
   .composer-bar > .select.small .select-field { padding-inline: 3px; }
   .composer-text .cm-placeholder { white-space: nowrap; }
   .latest { bottom: 6px; right: 10px; }
   @container (max-width: 660px) {
-    .composer-bar .preset-model { display: none; }
+    .composer-bar .select-lead, .composer-bar .select-field > .choice-label::before { display: none; }
     .chat-meta { max-width: 33%; }
   }
   @container (max-width: 465px) {
     .chat-foot .composer-box { display: block; }
     .composer-bar > .grow { display: block; }
-    .chat-foot .composer-bar .preset-model { display: flex; max-width: 30vw; }
+    .chat-foot .composer-bar > :is(.model-only, .select.small) { max-width: none; }
   }
 }

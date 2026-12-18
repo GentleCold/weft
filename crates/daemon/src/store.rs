@@ -32,6 +32,7 @@ pub use history::History;
 pub(crate) use maintenance::pending_history;
 pub use resident::Resident;
 pub(crate) use text::{long_excerpt, Streams};
+#[cfg(test)]
 pub(crate) use upload_refs::attachments;
 use writer::{write_loop, Write};
 

@@ -21,10 +21,10 @@
   font-size: 17px;
   flex: none;
 }
-.side-tools { display: flex; margin-right: 10px; align-items: center; }
+.side-tools { display: flex; margin-left: 8px; align-items: center; }
 .side-tools .side-search { flex: 1; min-width: 0; }
 .side-tools .icon-btn { display: flex; width: auto; padding-inline: 9px; gap: 6px; font-size: 13px; margin-bottom: 5px; }
-.side-tools .icon-btn.on, .project-rail .icon-btn.on { background: var(--paper); color: var(--ink); }
+.side-tools .icon-btn.on { background: var(--paper); color: var(--ink); }
 .side-tools .icon-inbox { width: 17px; height: 17px; }
 .side-head strong { letter-spacing: -0.5px; font-size: 18px; }
 .side-status {
@@ -289,7 +289,7 @@
 .browsing > .pin-group { grid-area: 4 / 1; visibility: hidden; }
 .browsing > .side-list { grid-area: 5 / 1; visibility: hidden; }
 .browsing > .side-foot { grid-row: 6; }
-.archive-browser, .rail-browser { grid-area: 4 / 1 / 6 / -1; }
+.archive-browser { grid-area: 4 / 1 / 6 / -1; }
 .directory .archive-filter { display: flex; padding-block: 0; }
 .archive-filter:focus-within { border-color: var(--indigo); background: var(--paper); }
 .archive-filter input[type="search"] {
@@ -299,7 +299,7 @@
   color: var(--ink);
   background: none;
 }
-.archive-browser, .rail-browser { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.archive-browser { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .archive-browser h3 {
   display: flex;
   align-items: center;
@@ -334,7 +334,7 @@
   background: var(--canvas);
 }
 .project .row { margin-left: 33px; border-radius: 9px; }
-.project .row-main { padding-left: calc(9px + var(--depth, 0) * 10px); }
+.project .row-main { padding-left: 9px; }
 .project .row-body { display: flex; align-items: center; gap: 6px; }
 .project .row-title { flex: 1; }
 .project .row-body small { margin: 0; flex: none; max-width: 57%; gap: 5px; }
@@ -379,14 +379,18 @@
 .stitch .icon { width: 16px; height: 16px; color: inherit; }
 @media (forced-colors: active) { .stitch { color: CanvasText !important; } }
 /* A fork hangs from the row it was copied from. */
+.forked .stitch { margin-left: calc(var(--depth) * 16px); }
 .row-elbow {
-  width: 9px;
+  position: absolute;
+  left: calc(1px + var(--depth) * 16px);
+  bottom: 50%;
+  width: 7px;
   height: 14px;
-  margin: -12px -2px 0 -11px;
-  border-left: 1.5px solid var(--muted);
-  border-bottom: 1.5px solid var(--muted);
-  flex: none;
+  border: solid color-mix(in srgb, var(--muted) 64%, transparent);
+  border-width: 0 0 1.5px 1.5px;
+  border-bottom-left-radius: 5px;
 }
+@media (forced-colors: active) { .row-elbow { border-color: CanvasText; } }
 /* Actions replace secondary details so hovering never hides the title. */
 .row-acts {
   position: absolute;
@@ -483,8 +487,8 @@
   flex: none;
 }
 .row-branch .icon {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 /* Pinned threads stay in reach as the project tree scrolls. */
@@ -496,7 +500,6 @@
   inset: auto 12px 0;
   border-bottom: 1px solid var(--soft);
 }
-.pin-group .project-fold small { margin-left: auto; padding-right: 6px; font-size: 12px; }
 .pin-list.side-list {
   contain: layout style;
   max-height: min(27dvh, 6 * var(--row-height) + 4px);
@@ -504,7 +507,15 @@
   scroll-padding-block: 2px;
 }
 .pin-list .row { margin-left: 9px; }
-.pin-list .row-main { padding-left: 11px; }
+.pin-list .row-main { padding-left: 9px; }
+.pin-list .row-title { font-weight: 600; }
+.pin-list .stitch {
+  border-radius: 7px;
+  background: color-mix(in srgb, currentColor 11%, var(--paper));
+  padding: 5px;
+  margin: -5px 1px -5px -5px;
+}
+@media (forced-colors: active) { .pin-list .stitch { outline: 1px solid ButtonText; } }
 .pin-list .row-body small { max-width: 42%; }
 .pin-origin { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pin-list .project-grip { position: absolute; left: -9px; height: 100%; }
@@ -518,13 +529,12 @@
   overflow-wrap: anywhere;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .archive-browser, .rail-browser, .directory:not(.browsing) > :is(.side-list, .pin-group) {
+  .archive-browser, .directory:not(.browsing) > :is(.side-list, .pin-group) {
     animation: arrive 150ms ease-out;
   }
 }
 @media (pointer: coarse) {
   .archive-filter input[type="search"] { font-size: 16px; }
-  .pin-group .project-head .project-fold { padding-left: 36px; }
   .pin-list .row { margin-left: 30px; }
   .pin-list .row-main { padding-left: 8px; }
   .pin-list .project-grip { left: -30px; }
@@ -565,10 +575,10 @@
   .browsing > .pin-group { grid-area: 3 / 1; }
   .browsing > .side-list { grid-area: 3 / 2; }
   .browsing > .side-foot { grid-row: 4; }
-  .archive-browser, .rail-browser { grid-area: 3 / 1 / 4 / -1; }
+  .archive-browser { grid-area: 3 / 1 / 4 / -1; }
   .pin-group { border-right: 1px solid var(--soft); padding-bottom: 0; container-type: size; }
   .pin-group::after { display: none; }
-  .pin-list.side-list { max-height: calc(100cqh - 44px); }
+  .pin-list.side-list { max-height: 100cqh; }
 }
 .row-body small {
   display: flex;
@@ -616,109 +626,56 @@
   .side-foot .icon-btn, .project-head .project-fold { min-height: 44px; }
 }
 
-/* The rail stays still while a single directory opens alongside it. */
+/* The compact and fixed views share one directory, including both scroll
+   positions. Reveal labels horizontally without reflowing the conversation. */
 .side.rail {
   z-index: 10;
-  --rail: 52px;
+  width: var(--list);
+  overflow: clip;
 }
-.project-rail, .rail-projects {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  min-height: 0;
-}
-.project-rail { padding: 7px 0 12px; height: 100%; }
-.rail-projects { flex: 1; overflow: auto; scrollbar-width: none; padding-top: 9px; border-top: 1px solid var(--soft); }
-.project-rail button {
-  flex: none;
-  position: relative;
-  width: 38px;
-  height: 36px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  border: 0;
-  background: transparent;
-}
-.rail-projects button {
-  width: 46px;
-  height: 50px;
-  align-content: center;
-  gap: 3px;
-  border-radius: 10px;
-  color: var(--muted);
-}
-.rail-label {
-  max-width: 44px;
-  font-size: 10.5px;
-  letter-spacing: -.02em;
-  line-height: 14px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.side:not(.inspecting) .rail-projects [aria-current], .rail-projects [aria-expanded="true"] {
-  color: var(--ink);
-  background: var(--paper);
-  box-shadow: var(--surface);
-}
-.rail-projects [aria-pressed="true"]::before {
-  content: "";
-  position: absolute;
-  left: -2px;
-  top: 8px;
-  width: 3px;
-  height: 18px;
-  border-radius: 3px;
-  background: var(--thread);
-}
-.rail-browser { padding: 0; }
-.rail-browser::before { display: none; }
-.rail-browser .project-head { padding: 3px 9px; gap: 7px; font-size: 14px; }
-.rail-browser .project-name { flex: 1; }
-.rail-browser .side-list { max-height: none; padding-block: 4px; scroll-padding-top: 4px; }
-.rail-browser .side-list:not(.pin-list) .row { margin-left: 9px; }
-.rail-browser .row-body > .icon-pin { width: 14px; height: 14px; color: var(--muted); }
-.rail-browser .empty-directory { margin: 4px 6px; }
-.project-rail .session-mark {
-  position: absolute;
-  right: 0;
-  top: 1px;
-  border-radius: 4px;
-  background: var(--paper);
-  transform: scale(.8);
-  transform-origin: top right;
-}
-.rail .directory {
-  position: absolute;
-  left: var(--rail);
-  top: 0;
-  width: min(288px, 100vw - var(--rail));
-  border-left: 1px solid var(--soft);
+.rail .directory { flex: none; width: var(--directory); }
+.side.rail:has(:focus-visible, .row.pressed, .switch-list, .browsing) {
+  width: var(--directory);
   box-shadow: 8px 0 22px #201c311a;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translateX(-8px);
-}
-.rail .directory .side-head, .rail .directory .side-tools, .rail .side-foot .icon-btn:has(.icon-sliders) {
-  display: none;
-}
-.rail .machine-head { margin-top: 7px; }
-.rail.inspecting .directory { transition-property: transform, opacity; }
-.rail.inspecting .directory, .rail:has(:focus-visible, .row.pressed, .switch-list) .directory {
-  visibility: visible;
-  pointer-events: auto;
-  opacity: 1;
-  transform: none;
 }
 @media (hover: hover) {
-  .project-rail button:hover { background: var(--paper); }
-  .rail:hover .directory { visibility: visible; pointer-events: auto; opacity: 1; transform: none; }
+  .side.rail:not(.parked):hover {
+    width: var(--directory);
+    box-shadow: 8px 0 22px #201c311a;
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .rail .directory {
-    transition: transform 165ms cubic-bezier(.22,.76,.3,1), opacity 145ms, visibility 165ms;
-  }
+  .side.rail .forked .stitch { transition: margin-left 140ms ease-out; }
+  .side.rail { transition: width 170ms cubic-bezier(.22,.76,.3,1), box-shadow 160ms; }
+}
+@media (width >= 980px) and (pointer: fine) {
+  .directory .side-head .not-narrow button { width: 36px; }
+  .directory .side-tools .icon-btn { padding-inline: 9px; }
+  .directory .switch-trigger { padding-left: 6px; }
+  .directory .project::before { display: none; }
+  .directory .project-grip { width: 16px; }
+  .directory .project-fold { padding-left: 16px; }
+  .directory .project .row { margin-left: 9px; }
+  .directory .project .row-main { padding-left: 9px; gap: 9px; }
+  .directory .row.current::before { left: 0; height: 18px; top: calc(50% - 9px); }
+  .directory .project-head { padding-bottom: 1px; }
+  .directory .side-list > .project + .project { border-top: 1px solid var(--soft); }
+}
+.side.rail { container: rail / inline-size; }
+@container rail (width < 75px) {
+  .directory :is(.row-title, .project-name, .machine-name, .project-fold small, .side-head > :not(.not-narrow),
+    .empty-directory, .row-elbow, .side-tools .icon-btn span, .project-fold .icon-chevron) { visibility: hidden; }
+  .directory .project .row { margin-left: 9px; width: 34px; }
+  .directory .project .row-main { padding-left: 9px; }
+  .directory .project .project-fold { padding-left: 16px; }
+  .directory .forked .stitch { margin-left: 0; }
+  .directory .row-main { padding-right: 0; }
+  .directory .row-body { position: absolute; top: 1px; right: -5px; }
+  .directory .row-body :is(small, .row-title), .directory .row-menu, .directory .row-acts { display: none; }
+  .directory .row-body .session-mark { background: var(--canvas); border-radius: 5px; zoom: .76; }
+  .directory .side-foot .icon-btn:not(:has(.icon-sliders)) { display: none; }
+  .directory .side-foot .icon-btn { flex: none; justify-content: start; padding-left: 8px; }
+  .directory .side-foot span { visibility: hidden; }
+  .directory .project-grip { visibility: hidden; }
+  .directory .side-list { scrollbar-width: none; }
 }

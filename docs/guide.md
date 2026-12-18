@@ -9,7 +9,7 @@ the next person you ask about it.
 | Switch models, projects or branches | [Continue the thread](#choose-where-to-work) |
 | Try another approach from an earlier reply | [Fork](#follow-a-running-turn) |
 | Add an excerpt to my draft | [Quote a selection](#keep-what-you-learn) |
-| Link two agents or share a passage | [Connect threads](#connect-threads) |
+| Link two threads | [Connect threads](#connect-threads) |
 | Check on a job later | [Scheduled wakes](#scheduled-wakes) |
 | Send a comment on specific lines | [Code review](#code-review) |
 | Copy my work to another machine | [Project transfer](#moving-a-project-between-machines) |
@@ -31,7 +31,7 @@ Weft can create the directory for you. In the machine picker or project list,
 drag an entry by its handle, or focus the handle and use ↑ and ↓. The
 order syncs across devices. A woven mark identifies each project. Each thread keeps
 its own message colour across devices, even after you rename, pin or
-archive it. A green double check marks a completed turn you haven't
+archive it. A green woven check marks a completed turn you haven't
 read. Once you read it, the check stays beside the duration under the final
 reply and disappears from the sidebar.
 
@@ -46,7 +46,9 @@ reply and disappears from the sidebar.
 Choose **New session** in the thread header or send `/new` to start
 with an empty model context in the same thread. The model, working
 directory, messages and notes stay in place. The previous conversation
-is still available for explicit lookup. Wait for pending turns and
+stays in your history. On weftd 0.1.16 and later, a short hint after
+`/new` or a harness switch lets the agent decide whether to look up
+prior native sessions with `weft read`. Wait for pending turns and
 questions to finish. The machine needs weftd 0.1.14 or later. Use **+**
 beside the project for a separate thread.
 
@@ -72,7 +74,8 @@ The composer and sent messages show a bar for Markdown quotes and a box
 for each task. Move the caret into a marker to edit it. Copying the
 message keeps the original Markdown, including the quote and list markers.
 
-Tap the tray to stash the current draft. Text, references and attachments
+An orange dot on the tray means you have a saved draft. Tap the tray
+to stash the current draft. Text, references and attachments
 stay together. A pending copy is encrypted on the device until it syncs
 to the thread's machine. Open the tray with an empty composer on any
 paired device to take a draft back. This moves it out of the tray and
@@ -95,10 +98,11 @@ Temporary stashes stay out of backups and forks.
 Switching languages requires the corresponding keyboards. Weft leaves
 active IME composition alone. On phones the composer follows the keyboard.
 
-Select the model name to adjust reasoning effort. Changing only the effort
+Open the model menu below the draft to adjust the model or reasoning
+effort. Changing only the effort
 keeps the current session and leaves queued messages alone.
 
-In Codex and Claude Code, choose **Plan** next to the model to plan the
+In Codex and Claude Code, choose **Plan** in that menu to plan the
 next message. The choice travels with the draft. Sending it returns the
 composer to **Normal**. Messages into or out of plan mode wait for the
 current turn to finish. You can still type `/plan` followed by the task.
@@ -158,9 +162,9 @@ the reply read, reach the bottom of the last page. In **Files**, a
 shortcut takes you back to the full reply to check links. Weft skips
 extracting files and diagrams from incomplete Markdown.
 
-Click a thread title to rename it. **Pin** moves a thread to **Pinned**
-above the projects on that machine. The project name follows the title.
-Collapse the group or drag a handle to rearrange threads. You can also
+Click a thread title to rename it. **Pin** moves the thread above the
+projects on that machine. A tinted tile and a heavier title distinguish
+pinned threads. Drag a handle to rearrange them or
 focus a handle and press ↑ or ↓. Pins sync across devices. Each device
 keeps its own order, which stays put as replies arrive. **Unpin** takes
 the thread back to its project and opens the project if necessary.
@@ -170,7 +174,8 @@ conversation. Layout transitions follow your system motion preference.
 
 **Fork** on a finished reply keeps the original running. In the middle
 of a turn the new thread ends at the selected paragraph and starts a fresh
-CLI with access to that copy through Weft. A completed turn can reuse its
+CLI. The parent’s session ID stays out of the new thread’s index.
+A completed turn can reuse its
 native checkpoint. **Rewind** on a supported idle run
 removes a prompt and later turns, returning the prompt and its files
 to an empty composer. Changes on disk survive both actions.
@@ -179,24 +184,20 @@ to an empty composer. Changes on disk survive both actions.
 
 - **Quote a selection.** Add a passage to the current composer,
   keeping any existing draft. The fork button below a reply opens a new
-  thread to the right when space permits. Send `/btw question` to fork and
-  ask in one step.
-- **Take a note.** A note belongs to its thread. Open **Notes** to
-  edit it. If another device saves first, review its text before replacing it.
-  Agents that can read the thread can also read its note.
-- **Keep an article.** Select a saved note and a knowledge project
-  containing `taxonomy.json` and `docs/`. Check category, title, directory,
-  text and pictures. Confirm to create a new article. Publish separately.
-  Later changes to the note leave the article intact.
+  thread to the right when space permits.
+- **Take a note.** Open the note in the thread header to edit and save it.
+  If another device saves first, compare the two versions before replacing
+  the saved one. Agents cannot read the note through Weft.
 
 ## Connect threads
 
 Type `@` at a word boundary or directly after a Chinese character.
 The menus also recognize full-width `＠` and `／`. One list groups results under machine and
 project headings. Search locally, press Tab to move and Enter to insert.
-Select a creation result to open its thread. A whole-thread reference
-allows the active agents to read and send across turns. A message or
-note link shares only the chosen passage or revision.
+Select a creation result to open its thread. Sending `@{THREAD_ID}`
+links the two threads. The agents can look up their native session
+indexes and exchange messages across turns. Old message and note
+markers are plain text.
 
 To reach another machine, both machines must be online. An isolated
 machine can mention a regular machine, but cannot receive mentions from
@@ -210,15 +211,19 @@ The agent can run these commands inside Weft. Substitute the IDs it can
 see. Reuse the same key for a retry within a turn.
 
 ```sh
-weft threads
-weft read ID --message MESSAGE
-weft search 'build' --thread ID
-weft notes
-weft note ID
+weft read
+weft read ID
 weft send ID 'The build passed' --mode queue --key build-42
 weft create --project Workshop --title 'Check build' --prompt 'Review the log'
 weft create --harness agy --account --reference --title 'Review' --prompt 'Check the build'
 ```
+
+`weft read` lists the current thread and its authorized links. Add a
+thread ID to select one. Each thread lists its native CLI session IDs
+from oldest to newest. The agent decides whether to open the corresponding
+records where it has file access. Only the current thread is available
+offline. Remote lookup requires weftd 0.1.16 or later on both machines.
+An unavailable index is marked `unavailable`.
 
 By default `weft send` inserts a message. Weft tries native guidance,
 then an interruption if guidance is unavailable or refused. If the agent
@@ -235,7 +240,7 @@ checkout. No messages or native checkpoint are copied.
 
 The command returns the thread ID and registration status. Use
 `--reference` to include the source thread ID in the first instruction.
-The two threads can still find each other in `weft threads`, read and
+The two threads can still find each other in `weft read` and
 exchange messages after registration. Use the current `--turn` label
 when supplied. To copy a conversation up to a reply, use **Fork** in the client.
 
@@ -321,12 +326,10 @@ Double-click it or press Enter to reset it. Enlarge a pane from Layout
 and choose Restore to return. When space is tight Weft keeps your place
 in hidden panes.
 
-Outside text editors, Ctrl/Cmd+B collapses the sidebar. Hover over the
-rail to see the directory. Pause over a woven mark to preview one project
-with its pinned threads first. Click or press Enter to keep that list
-open. Click another mark to switch projects, or choose **Pinned** for all
-pins on the machine. Esc or the back arrow restores the full directory.
-The current thread stays open until you select a different one.
+Outside text editors, Ctrl/Cmd+B collapses the sidebar. The narrow rail
+keeps Shared and the thread icons in reach. Woven project marks separate
+the groups. Hover over the rail to reveal the full directory in place.
+Click the sidebar toggle to keep it open after the pointer leaves.
 
 - **Files.** Open Files to see the current thread’s files. Switch to the
   project tree to browse directories. Use the breadcrumb to go up. Select a tab to switch files.
@@ -481,7 +484,8 @@ Check [what it contains](security.md#client-archives).
 ## Archive and restore
 
 Archive a finished thread to keep its messages, files and notes available
-for reading. You can still use `@` to read it and its note. It cannot
+for reading. An `@` reference still gives read-only access to its session
+index. It cannot
 receive instructions or run a schedule. Restore it to continue.
 Review held messages and schedules explicitly.
 

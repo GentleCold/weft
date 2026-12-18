@@ -27,7 +27,7 @@ The same idea shapes how you work. A thread holds a question steady as
 you move between discussion, research and practice. Ask why a test
 fails on your phone. At your desk, follow a function to its definition,
 send the relevant lines to an agent and review the fix. Save the
-explanation in a note that the next thread can cite.
+explanation in a note you can revisit alongside the thread.
 
 <p align="center">
   <img src="docs/screenshots/question.png" width="41%" alt="A question from the agent and a queued follow-up">
@@ -36,15 +36,15 @@ explanation in a note that the next thread can cite.
 </p>
 
 - **Explore a question.** Follow a selection or fork a promising approach
-  or use `@` to link threads for shared reading and follow-ups across machines.
+  or use `@` to link threads for follow-ups across machines.
 - **Work on a paired machine.** From a Mac thread, [run a command
   on Linux](docs/guide.md#work-on-another-machine) or start a thread there.
   Review the result and stop running work from your phone or desktop.
 
 - **Build and review.** Work in a project or a Git worktree. Review a
   branch file by file and return to just the changes since your last pass.
-- **Keep what you learn.** Keep text, code and images in a thread note.
-  Reference the note in another thread or archive it with its images.
+- **Keep what you learn.** Write a personal note in the thread and
+  continue editing it on your other devices.
 - **Pick up where you left off.** Insert a message, queue a follow-up
   or [wake one thread when another finishes](docs/guide.md#scheduled-wakes). Open the
   encrypted local copy while changes arrive in the background. Scroll up

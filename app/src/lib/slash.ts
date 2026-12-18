@@ -7,7 +7,7 @@ import type { IconName } from "./icons";
 const local = {
   new: "fresh", resume: "history", fork: "fork", rename: "edit", model: "shuttle", effort: "bolt",
   diff: "delta", files: "clip", tree: "folder", context: "context", skills: "extension", mcp: "network",
-  plugins: "extension", note: "note", wake: "wake", usage: "usage", settings: "sliders", terminal: "terminal",
+  plugins: "extension", wake: "wake", usage: "usage", settings: "sliders", terminal: "terminal",
   search: "search", login: "lock", help: "question", memory: "context", clear: "fresh",
 } satisfies Record<keyof typeof t.command.local, IconName>;
 type Local = keyof typeof local;
@@ -46,15 +46,9 @@ export function planTask(text: string): string | undefined {
 export function planPrompt(cli: Cli, text: string, announced?: Choice[]): string {
   const input = text.trimStart();
   const token = /^\/[^/\s]+(?=\s|$)/.exec(input)?.[0];
-  if (token && (token === "/btw" || token.startsWith("/cli:") ||
+  if (token && (token.startsWith("/cli:") ||
       shortcut(cli, input) || isNative(cli, token, announced))) return text;
   return "/plan " + text;
-}
-
-/** The client owns /btw even if a harness advertises the same command. */
-export function branchQuestion(text: string): string | undefined {
-  const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim());
-  if (match) return match[1] ?? "";
 }
 
 export function shortcut(cli: Cli, text: string) {
@@ -83,7 +77,6 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
     if (!items.has(choice.value)) items.set(choice.value, choice);
   };
   add(row("/new", c.local.new, "fresh"));
-  add(row("/btw", c.btw, "fork"));
   for (const [name, note] of Object.entries(native[cli])) add(row("/" + name, note, "shuttle"));
   for (const name of Object.keys(local) as Local[]) {
     if (name === "effort" && !EFFORTS[cli].length || owns(cli, name)) continue;
@@ -92,7 +85,7 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
   const command = (label: string, note: string, icon: IconName) => {
     // A remote command cannot silently replace a local action. The
     // explicit spelling survives history recall, copying and offline sends.
-    if (label === "/btw") return;
+    if (label === "/btw" || label === "/note") return;
     if (shortcut(cli, label) || label.startsWith("/cli:")) {
       if (cli === "codex") return;
       if (["/new", "/reset", "/clear"].includes(label) && cli === "claude" && icon === "shuttle") return;
