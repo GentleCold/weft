@@ -122,7 +122,7 @@ export function WorkspaceBar(props: { children?: JSX.Element; dismiss?: () => vo
     cancel();
     const id = selected();
     const tab = panelTarget(group);
-    if (id && (tab === "tree" || tab === "git")) {
+    if (id && tab === "git") {
       intent = window.setTimeout(() => preparePanel(id, tab), 110);
     }
   };

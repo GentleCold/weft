@@ -903,6 +903,8 @@ export const t = {
   },
   term: {
     name: "终端",
+    directory: "终端起始目录",
+    homeDirectory: "主目录",
     home: "在主目录新建",
     project: (name: string) => `在 ${name} 新建`,
     list: (machine: string) => `${machine} 的终端`,

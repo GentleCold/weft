@@ -7,7 +7,7 @@ import { changeTree } from "../lib/changeTree";
 import { branchLabel, compactBytes, compactNumber, relativeTime } from "../lib/format";
 import { createLoad, type Load } from "../lib/load";
 import type { MemoryFile } from "../proto";
-import { explorer } from "../state/explorer";
+import { explorer, preparePanel } from "../state/explorer";
 import { content, extensions, extensionVersion, memory, refreshContext } from "../state/sessions";
 import { panel, panelOver, narrow, sizePanel, groupOf, PANEL_GROUPS, showPanel, view, viewing, type PanelTab } from "../state/ui";
 import { t } from "../strings";
@@ -24,7 +24,7 @@ import { useWorkingCopy } from "./workingCopy";
 export function Panel(props: { sessionId: string; covered: boolean }): JSX.Element {
   // A panel belongs to one session for its whole life.
   const sessionId = untrack(() => props.sessionId);
-  const tab = (): PanelTab => panel() ?? "tree";
+  const tab = (): PanelTab => panel() ?? "files";
   const tabs = (): readonly PanelTab[] => PANEL_GROUPS[groupOf(tab())];
   let body!: HTMLDivElement;
   const position = (name: PanelTab) => name === "tree" ? "treeTop" : name === "git" ? "gitTop" : null;
@@ -71,7 +71,10 @@ export function Panel(props: { sessionId: string; covered: boolean }): JSX.Eleme
           <div class="tabs" role="group" aria-label={t.panel.groups[groupOf(tab())]}>
             <For each={tabs()}>{(name) => (
               <button type="button" aria-pressed={tab() === name ? "true" : "false"}
-                class={{ on: tab() === name }} onClick={() => showPanel(name)}>
+                class={{ on: tab() === name }} onClick={() => showPanel(name)}
+                onPointerEnter={(event) => {
+                  if (name === "tree" && tab() !== name && event.pointerType === "mouse") preparePanel(sessionId, name);
+                }}>
                 {t.panel.tabs[name]}
               </button>
             )}</For>

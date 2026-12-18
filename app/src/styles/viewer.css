@@ -417,13 +417,10 @@ button.diff-no { color: var(--link); padding-block: 0; }
   border-top: 1px solid var(--soft);
   background: var(--tint);
 }
-.term-interrupt {
-  align-self: stretch;
-  min-width: 36px;
-  font-weight: 650;
-}
+.term-command .icon-stop { color: var(--red-t); }
+.term-command .icon-btn:has(.icon-stop) { background: var(--red-soft); }
 @media (hover: hover) {
-  .term-interrupt:enabled:hover { background: var(--hl); }
+  .term-command .icon-btn:has(.icon-stop):enabled:hover { background: var(--red); }
 }
 .term-command input {
   flex: 1;
@@ -446,16 +443,23 @@ button.diff-no { color: var(--link); padding-block: 0; }
   right: 1px;
   border-radius: 4px;
 }
-/* Whether a shell runs behind the screen. */
-.state-mark[data-term="running"] {
-  background: var(--green);
+.term-status {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline: 3px;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  color: var(--muted);
 }
-.state-mark[data-term="waiting"] {
-  background: var(--yellow);
+.term-status[data-term="running"] {
+  color: #19776f;
+  background: currentColor;
+  box-shadow: 0 0 0 3px var(--teal);
 }
-.state-mark[data-term="failed"] {
-  background: var(--red);
-}
+.term-status[data-term="waiting"] { color: var(--link); background: var(--yellow); }
+.term-status[data-term="failed"] { color: var(--red-t); background: currentColor; }
 /* How many characters wide and lines high the shell is. */
 .term-size {
   color: var(--muted);

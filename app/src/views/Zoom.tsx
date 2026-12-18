@@ -377,7 +377,6 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
         </Show>
       </Show>
       <header class="zoom-head">
-        <Show when={several}><small>{index + 1} / {count}</small></Show>
         <div class="zoom-title" title={label}>{drawing ? t.zoom.diagram : label}</div>
         <Show when={drawing}>
           <CopyMessage compact label={t.zoom.copy} text={() => drawing?.source ?? ""} />
@@ -391,10 +390,11 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
           <IconButton icon="folder" label={t.zoom.file} onClick={() => { openFile(); props.onClose(); }} />
         </Show>
         <Download file={local ?? loaded()} name={name} />
-        <Show when={dock}>
-          <IconButton icon="pin" on label={t.zoom.unpin} disabled={choosing()} onClick={toggle} />
-          <IconButton icon="close" label={t.common.close} onClick={dismiss} />
+        <Show when={shown.sessionId}>
+          <IconButton icon="pin" on={dock} label={dock ? t.zoom.unpin : t.zoom.pin}
+            disabled={choosing() || (!dock && !!gallery && (!source() || broken()))} onClick={toggle} />
         </Show>
+        <IconButton icon="close" label={t.common.close} onClick={dismiss} />
       </header>
       <Show when={gallery && choosing() && source() && !broken()}>
         <ImageSelection image={() => body.querySelector("img")!} id={shown.sessionId}
@@ -421,27 +421,20 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
       <div class="zoom-bar" style={{ visibility: choosing() ? "hidden" : undefined }}>
         <Show when={several}>
           <IconButton icon="back" label={t.zoom.previous} disabled={index === 0} onClick={() => step(-1)} />
+          <span class="zoom-count">{index + 1} / {count}</span>
+          <IconButton icon="chevron" label={t.zoom.next} disabled={index === count - 1} onClick={() => step(1)} />
+          <span class="zoom-split" aria-hidden="true" />
         </Show>
         <button type="button" title={t.zoom.smaller} aria-label={t.zoom.smaller} onClick={() => zoomMiddle(0.8)}>
           <Icon name="minus" />
         </button>
-        <button type="button" class="zoom-figure" title={t.zoom.whole} onClick={fit}>
+        <button type="button" class="zoom-figure" title={t.zoom.whole}
+          aria-label={`${t.zoom.whole} · ${percent()}%`} onClick={fit}>
           {percent()}%
         </button>
         <button type="button" title={t.zoom.larger} aria-label={t.zoom.larger} onClick={() => zoomMiddle(1.25)}>
           <Icon name="plus" />
         </button>
-        <Show when={several}>
-          <IconButton icon="chevron" label={t.zoom.next} disabled={index === count - 1} onClick={() => step(1)} />
-        </Show>
-        <Show when={!dock}>
-          <span class="zoom-split" aria-hidden="true" />
-          <Show when={shown.sessionId}>
-            <IconButton icon="pin" label={t.zoom.pin}
-              disabled={!!gallery && (!source() || broken())} onClick={toggle} />
-          </Show>
-          <IconButton icon="close" label={t.common.close} onClick={dismiss} />
-        </Show>
       </div>
     </div>
   );

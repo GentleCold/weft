@@ -54,7 +54,8 @@
   text-overflow: ellipsis;
   padding-inline: 5px;
 }
-.zoom-head small { font: 600 12px var(--mono); white-space: nowrap; padding: 3px 5px; }
+.zoom-count { font: 500 12px var(--mono); white-space: nowrap; color: var(--muted); }
+.zoom-head .icon-btn:has(.icon-close) { background: var(--tint); color: var(--ink); }
 .zoom .zoom-head .icon-btn { width: 36px; height: 36px; flex: none; }
 .zoom-message {
   position: absolute;
@@ -73,8 +74,8 @@
   display: flex;
   align-items: center;
   padding: 4px;
-  border: var(--frame);
-  border-radius: 18px;
+  border: var(--line);
+  border-radius: 16px;
   background: var(--paper);
   box-shadow: var(--raised);
   transform: translateX(-50%);
@@ -89,20 +90,13 @@
   flex: none;
   border: 0;
   border-radius: 12px;
-  color: var(--ink);
+  color: var(--indigo);
   background: transparent;
   font: 600 13px var(--mono);
   font-variant-numeric: tabular-nums;
 }
-.zoom-bar > .zoom-figure { width: 56px; }
-.zoom-split {
-  height: 16px;
-  width: 3px;
-  margin-inline: 4px;
-  background: var(--selvedge);
-  border-radius: 3px;
-  opacity: .74;
-}
+.zoom-bar > .zoom-figure { width: 58px; color: var(--ink); background: var(--tint); border-radius: 9px; }
+.zoom-split { height: 18px; width: 1px; margin-inline: 6px; background: var(--edge); }
 .zoom-bar .icon { width: 17px; height: 17px; }
 @media (hover: hover) {
   .zoom-bar > button:not(:disabled):hover { background: var(--hl-soft); }
@@ -118,17 +112,18 @@
     gap: 1px;
     padding-inline: max(7px, env(safe-area-inset-left)) max(7px, env(safe-area-inset-right));
   }
-  .zoom .zoom-head small { font-size: 11px; }
+  .zoom .zoom-count { font-size: 11px; }
   .zoom .zoom-title { font-size: 12px; }
   .zoom .zoom-split { margin-inline: 1px; }
 }
 @container (max-width: 340px) {
-  .zoom .zoom-head small { display: none; }
+  .zoom .zoom-count { font-size: 10px; }
   .zoom .zoom-bar button, .zoom .zoom-head .icon-btn { min-width: 36px; width: 36px; }
   .zoom .zoom-bar .zoom-figure { width: 52px; }
 }
 @container (max-width: 260px) {
-  .zoom .zoom-head .icon-btn { min-width: 30px; width: 30px; }
+  .zoom .zoom-head .icon-btn, .zoom .zoom-bar button { min-width: 28px; width: 28px; }
+  .zoom .zoom-count, .zoom .zoom-split { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .zoom:not(.picture-dock) { animation: reveal-sheet 150ms ease-out; }

@@ -342,15 +342,15 @@ const PANEL_KEY = profileKey("weft.panel");
 
 const savedPanel = localStorage.getItem(PANEL_KEY);
 export const PANEL_GROUPS = {
-  tree: ["tree", "files"],
+  tree: ["files", "tree"],
   git: ["git"],
   memory: ["memory", "extensions"],
 } as const;
 export type PanelGroup = keyof typeof PANEL_GROUPS;
 export type PanelTab = (typeof PANEL_GROUPS)[PanelGroup][number];
 export const groupOf = (tab: PanelTab): PanelGroup => tab === "files" ? "tree" : tab === "extensions" ? "memory" : tab;
-const lastTab = new Map<PanelGroup, PanelTab>();
-export const panelTarget = (group: PanelGroup) => lastTab.get(group) ?? group;
+let contextTab: PanelTab = "memory";
+export const panelTarget = (group: PanelGroup) => group === "memory" ? contextTab : PANEL_GROUPS[group][0];
 
 /** The tab of the side panel about the session the user is in, or null while it is shut. */
 export const [panel, setPanelTab] = createSignal<PanelTab | null>(
@@ -363,7 +363,7 @@ export function showPanel(tab: PanelTab | null, kind?: ExtensionKind): void {
   setExtensionKind(kind);
   setPanelTab(tab);
   if (tab) {
-    lastTab.set(groupOf(tab), tab);
+    if (groupOf(tab) === "memory") contextTab = tab;
     localStorage.setItem(PANEL_KEY, tab);
   } else localStorage.removeItem(PANEL_KEY);
   setPane(tab ? "panel" : "chat");

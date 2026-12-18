@@ -385,7 +385,7 @@ export function TerminalView(props: {
   return (
     <>
       <header class="viewer-bar term-bar">
-        <span class="state-mark" data-term={mark()} />
+        <span class="term-status" data-term={mark()} title={note()?.text ?? t.chat.running} />
         <Show when={note()}>{(said) => <span class={said().failed ? "problem" : "muted"}>{said().text}</span>}</Show>
         <span class="grow" />
         <Show when={size()}>{(fitted) => <span class="term-size">{`${fitted().cols}×${fitted().rows}`}</span>}</Show>
@@ -437,8 +437,7 @@ export function TerminalView(props: {
             }
           }}
         />
-        <button type="button" class="term-interrupt mono" disabled={!canEnd()}
-          aria-label={t.term.interrupt} title={t.term.interrupt} onClick={interruptCommand}>^C</button>
+        <IconButton icon="stop" label={t.term.interrupt} disabled={!canEnd()} onClick={interruptCommand} />
         <button type="submit" class="icon-btn" disabled={!ready()} aria-label={t.term.send} title={t.term.send}><Icon name="send" /></button>
       </form>
       <div class="term-keys" role="toolbar" aria-label={t.term.keys}>

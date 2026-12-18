@@ -51,6 +51,7 @@ function place(anchor: HTMLElement, width?: number): Record<string, string> {
     ...(up ? { bottom: `${window.innerHeight - box.top + 8}px` } : { top: `${box.bottom + 4}px` }),
     // Whatever narrows the list stays next to the anchor.
     "flex-direction": up ? "column-reverse" : "column",
+    "transform-origin": up ? "bottom" : "top",
   };
 }
 
@@ -76,11 +77,14 @@ export function Choices<T extends string>(props: {
   let list!: HTMLUListElement;
   let finder: HTMLInputElement | undefined;
   onSettled(() => {
+    // A contained or transformed pane would otherwise offset fixed children.
+    // Keep the DOM ancestry for focus, label and outside-click handling.
+    const popup = list.parentElement!;
+    if (popup.isConnected) popup.showPopover?.();
     const input = finder ?? props.input;
     input?.setAttribute("aria-controls", listId);
     // On a touch screen the keyboard stays down until the field is tapped.
     if (!touch) finder?.focus();
-    const popup = list.parentElement!;
     let frame = 0;
     const move = (event?: Event) => {
       if (event?.target === list || frame) return;
@@ -123,7 +127,7 @@ export function Choices<T extends string>(props: {
     },
   );
   return (
-    <div class={{ choices: true, mono: !!props.mono }} style={where()}>
+    <div popover="manual" class={{ choices: true, mono: !!props.mono }} style={where()}>
       <Show when={props.find}>
         {(find) => (
           <input
@@ -180,12 +184,14 @@ export function Choices<T extends string>(props: {
 function shutOutside(open: () => boolean, root: () => HTMLElement, shut: () => void): void {
   createEffect(open, (shown) => {
     if (!shown) return;
-    const onPointer = (event: PointerEvent) => !root().contains(event.target as Node) && shut();
-    window.addEventListener("pointerdown", onPointer, true);
+    const outside = (event: Event) => !root().contains(event.target as Node) && shut();
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("focusin", outside, true);
     const remove = menuLayer(shut);
     return () => {
       remove();
-      window.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("focusin", outside, true);
     };
   });
 }

@@ -255,7 +255,8 @@ in the layout menu by dragging or with Alt+←/→. Ctrl/Cmd+B hides the
 sidebar outside text editors. Drag a divider to resize, double-click to
 reset. When space is tight Weft keeps your place in hidden panes.
 
-- **Files.** Use the breadcrumb to go up. Select a tab to switch files.
+- **Files.** Open Files to see the current thread’s files. Switch to the
+  project tree to browse directories. Use the breadcrumb to go up. Select a tab to switch files.
   Drag tabs or use Alt+←/→ to put related files together. Choose **Arrange
   files** to compare adjacent tabs side by side, top to bottom or in a
   grid of up to four. In the project tree or thread files you can also
@@ -313,7 +314,9 @@ On touch screens, use the definition button. [Language servers](setup.md#languag
 can follow symbols across the working tree. In an older revision Weft
 checks the syntax of that file at that revision. Ambiguous links stay put.
 
-**Terminal** opens a live shell shared with your other clients. Copy or
+**Terminal** opens a live shell shared with your other clients. Choose
+a starting directory, then press **+**. The stop button sends Ctrl+C to
+the current command. The trash button ends the shell. Copy or
 paste with the buttons, Ctrl+Shift+C/V or Cmd+C/V on Mac. Without a
 selection Ctrl+C can interrupt a job. Ctrl/Cmd+click opens a link.
 Check multiline pastes. Restarting the daemon ends its terminals.
