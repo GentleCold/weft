@@ -109,7 +109,7 @@ the provider's usage before manually repeating an uncertain request.
 - A live agent can list registered projects and start threads on paired,
   non-isolated machines. The destination checks its directory and claims a
   single-use ticket. A new thread can run tools as the destination user.
-  Direct remote commands through `weft exec` still require a command grant.
+  A live turn can also run `weft exec` directly between these machines.
 - An agent can create or fork a local thread and schedule a future turn
   without a confirmation dialog. Linked agents can delegate work. Inspect
   and cancel pending continuations in the thread. Disconnects suspend
@@ -139,7 +139,7 @@ and index are authenticated. A separate recovery key opens **one backup**.
 Store it apart from the file. It grants no Hub management rights.
 
 The v3 envelope can hold a transcript split across several records.
-Restore those backups with a matching protocol 10 daemon. It checks record
+Restore those backups with a matching protocol 11 daemon. It checks record
 order, identity, lengths and completeness before installation. Review
 the [size limits](limits.md#storage-transfer-and-removal) before relying
 on a backup.
@@ -178,16 +178,16 @@ Only an active main turn can ask. Machine discovery exposes the names,
 IDs and availability of enrolled, non-isolated peers. Agents can list registered projects and start
 a thread on a paired machine without a prompt. The target harness can
 run commands with the permissions of its daemon. Isolate machines that
-should not participate in delegation. An execution grant permits arbitrary
+should not participate in delegation. Direct execution permits arbitrary
 programs as the destination daemon account, starting in one registered
 directory. That directory is **not a sandbox**. Even a single invocation
 can change files outside it, use the network or leave persistent changes.
 Use a low-privilege account. Keep secrets out of arguments and output.
 
-For direct `weft exec` commands a paired client approves once by default. A larger grant explicitly covers
-one turn or the current thread and run, for the same operation, machine
-and project. References,
-notifications, transfers and provider routes confer no such access.
+A live main turn can run `weft exec` between paired, non-isolated
+machines without a client prompt. Each command gets its own short-lived
+ticket. There are no reusable command grants. References, notifications,
+transfers and provider routes do not authorize command execution.
 Isolation on either side, device revocation, a changed source run, archive
 or removal of the destination invalidate access. Restore cannot rearm it.
 Revocation stops further use and signals active operations. It cannot undo

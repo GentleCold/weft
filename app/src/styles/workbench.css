@@ -178,6 +178,17 @@
     .workspace-name { padding-left: 0; gap: 4px; }
     .workspace-bar > .icon-btn { width: 28px; }
   }
+  .chat-head > .workspace-bar { container-type: normal; padding: 0; gap: 3px; flex: none; }
+  .chat-head .workspace-tools button, .chat-head .resume-views { padding-inline: 8px; }
+  .chat-head .workspace-tools button.on { background: #555b9614; color: var(--indigo); box-shadow: none; }
+  .chat-head:has(.switch-list) { z-index: 6; }
+  @container (max-width: 760px) {
+    .chat-head > .icon-btn > span, .chat-head .pane-layout .switch-trigger > span,
+    .chat-head .workspace-tools button span, .chat-head .resume-views span { display: none; }
+    .chat-head .workspace-tools, .chat-head > .workspace-bar { gap: 0; }
+    .chat-head .pane-layout .switch-trigger .icon-down { display: none; }
+    .chat-head .pane-layout .switch-trigger { padding: 0 7px; }
+  }
   .workbench.collapsed > .side { display: none; }
   .work-rail {
     display: flex;
@@ -222,7 +233,8 @@
   .rail-panes .session-notice { width: 14px; height: 14px; }
   .panel { position: relative; }
   .panel > .panel-line-grip { position: absolute; inset: 0 auto 0 0; }
-  .workbench { --seam: 8px; }
+  .workbench { --seam: 8px; --top: var(--seam); }
+  .workbench:has(> .workspace-bar) { --top: 48px; }
   .workbench > :is(.panes, .panel, .dock) {
     margin-bottom: var(--seam);
     margin-inline-end: var(--seam);
@@ -252,7 +264,7 @@
   .workbench {
     background: var(--canvas);
     grid-template-columns: var(--list) minmax(0, 1fr) var(--dock) var(--panel);
-    grid-template-rows: 48px minmax(0, 1fr);
+    grid-template-rows: var(--top) minmax(0, 1fr);
   }
   .workbench > .side { grid-area: 1 / 1 / -1; position: relative; min-width: 0; }
   .workbench > .workspace-bar { grid-area: 1 / 2 / 2 / -1; z-index: 9; }
@@ -260,7 +272,7 @@
   .workbench > .dock { grid-area: 2 / 3; }
   .workbench > .panel { grid-area: 2 / 4 / -1; }
   .workbench > .dock.over { grid-area: 2 / 2; }
-  .workbench.below { grid-template-rows: 48px minmax(0, 1fr) var(--lower); }
+  .workbench.below { grid-template-rows: var(--top) minmax(0, 1fr) var(--lower); }
   .workbench.below > .dock { grid-area: 3 / 2; }
   .workbench.panel-over > .panel {
     grid-area: 2 / 2 / -1 / -1;

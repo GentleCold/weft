@@ -129,7 +129,12 @@ const DOCK_HEIGHT = 238;
 const RAIL = 52;
 const SEAM = 8;
 const PAIR_WIDTH = 2 * (PANE_MIN + SEAM);
-const areaHeight = () => Math.min(height(), visibleHeight() ?? Infinity) - (typing() ? 0 : 48);
+const usableHeight = () => Math.min(height(), visibleHeight() ?? Infinity);
+// Keep the shared strip when the reader can cover the conversation, or
+// when tools control more than one pane. A single thread owns its tools.
+export const sharedBar = () => !selected() || paneCount() > 1 || focusedViewer() ||
+  !!viewing() && usableHeight() < PANE_HEIGHT + DOCK_HEIGHT + SEAM || sidebarHidden() && !rail();
+const areaHeight = (shared = sharedBar()) => usableHeight() - (typing() ? 0 : shared ? 48 : SEAM);
 const hasPanel = () => !!panel() && !!selected();
 
 // A file needs more room than a transcript. Fold the session list first,
@@ -243,7 +248,7 @@ export function evenPanes(): void {
 }
 
 export const canArrange = (mode: PaneMode) => mode === "rows"
-  ? areaHeight() >= 2 * (PANE_HEIGHT + SEAM) : width() - reduced() >= PAIR_WIDTH;
+  ? areaHeight(true) >= 2 * (PANE_HEIGHT + SEAM) : width() - reduced() >= PAIR_WIDTH;
 export const canAddPane = () => !narrow() && !allPanes().includes(null) && paneCount() < MAX_PANES &&
   (canArrange("columns") || canArrange("rows"));
 
@@ -342,13 +347,12 @@ const PANEL_KEY = profileKey("weft.panel");
 
 const savedPanel = localStorage.getItem(PANEL_KEY);
 export const PANEL_GROUPS = {
-  tree: ["files", "tree"],
-  git: ["git"],
+  tree: ["files", "tree", "git"],
   memory: ["memory", "extensions"],
 } as const;
 export type PanelGroup = keyof typeof PANEL_GROUPS;
 export type PanelTab = (typeof PANEL_GROUPS)[PanelGroup][number];
-export const groupOf = (tab: PanelTab): PanelGroup => tab === "files" ? "tree" : tab === "extensions" ? "memory" : tab;
+export const groupOf = (tab: PanelTab): PanelGroup => tab === "memory" || tab === "extensions" ? "memory" : "tree";
 let contextTab: PanelTab = "memory";
 export const panelTarget = (group: PanelGroup) => group === "memory" ? contextTab : PANEL_GROUPS[group][0];
 
@@ -522,14 +526,19 @@ export function restoreViewer() {
 }
 
 export type WorkMode = "chat" | "compare" | "review";
-export const canCompare = () => fitsBelow() || width() - reduced() >= PANE_MIN + DOCK_MIN;
+// Compare restores the viewer and clears the manual sidebar override.
+const canCompareBelow = () => {
+  const shared = !selected() || paneCount() > 1 || !reduced() && (collapsed() || preferRail(true));
+  return areaHeight(shared) >= PANE_HEIGHT + DOCK_HEIGHT;
+};
+export const canCompare = () => canCompareBelow() || width() - reduced() >= PANE_MIN + DOCK_MIN;
 export const workMode = (): WorkMode => !viewing() ? "chat" : docked() ? "compare" : "review";
 export function changeMode(mode: WorkMode) {
   if (mode === "chat") return hideViewer();
   if (!current) restoreViewer();
   if (mode === "compare") {
     reveal(false);
-    if (hasPanel() && !fitsBelow() && width() - reduced() < PANE_MIN + DOCK_MIN + PANEL_MIN) showPanel(null);
+    if (hasPanel() && !canCompareBelow() && width() - reduced() < PANE_MIN + DOCK_MIN + PANEL_MIN) showPanel(null);
   }
   expandViewer(mode === "review");
 }
@@ -759,6 +768,7 @@ export type Drawing = {
 };
 type Preview = Drawing | {
   kind: "image"; sessionId: string; slides: Slide[]; index: number; pending?: AbortController;
+  expanded?: () => Picture[] | undefined; paged?: boolean;
 };
 export type Zoomed = Preview & { origin?: { node: WeakRef<Element>; opened: boolean } };
 

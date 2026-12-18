@@ -231,36 +231,24 @@
 @media (pointer: coarse) {
   .ask-foot .btn, .ask-more summary, .thread-dispatch summary { min-height: 40px; }
 }
-.remote-panel {
-  padding: 12px;
-  font-size: 14px;
-}
-.remote-panel > * { flex: none; min-width: 0; }
-.remote-panel > h3 { margin: 14px 0 6px; font-size: inherit; }
-.remote-panel > p, .remote-panel time { font-size: 13px; color: var(--muted); margin: 5px 0; }
-.remote-panel .remote-card { margin: 6px 0 16px; }
-.remote-card, .remote-grant { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.remote-card { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
 .remote-card .ask-head { align-items: center; }
 .remote-card .ask-head .icon { width: 16px; height: 16px; }
-.remote-card:not([data-state=pending]) .ask-head { background: var(--bar); }
+.remote-card .ask-head { background: var(--bar); }
 .remote-card:is([data-state=failed], [data-state=unconfirmed]) [role=status] { color: var(--red-t); }
 .remote-card[data-state=completed] [role=status] { color: var(--green-t); }
 .remote-card :is(summary, p) { padding: 8px 12px; font-size: 13px; margin: 0; }
 .remote-card summary { cursor: var(--cursor-link, pointer); color: var(--link); }
-.remote-card .ask-foot p { padding: 0; width: 100%; color: var(--red-t); }
-.remote-card .select { min-width: 0; max-width: 100%; margin-right: auto; }
-.remote-info, .remote-grant {
+.remote-info {
   display: flex;
   flex-direction: column;
   gap: 3px;
   padding: 8px 12px;
   line-height: 1.55;
 }
-.remote-grant { border-left: 3px solid var(--link); background: var(--tint); margin-top: 6px; }
-.remote-grant .btn { align-self: end; }
 .remote-info > span, .remote-card .ask-head > span { color: var(--muted); font-size: 12px; }
 .remote-info > span:not(:first-child) { margin-top: 5px; }
-.remote-card pre, .remote-info code, .remote-grant code {
+.remote-card pre, .remote-info code {
   margin: 0;
   font: 12px/1.65 var(--mono);
   white-space: pre-wrap;
@@ -269,5 +257,5 @@
 .remote-info pre { padding: 8px; background: var(--tint); }
 .remote-card .ask-detail { max-height: 40dvh; }
 @media (pointer: coarse) {
-  .remote-card :is(summary, .btn, .select-field), .remote-grant .btn { min-height: 44px; }
+  .remote-card :is(summary, .btn) { min-height: 44px; }
 }

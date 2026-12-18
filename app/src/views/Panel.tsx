@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { byId } from "../lib/list";
@@ -26,6 +26,13 @@ export function Panel(props: { sessionId: string; covered: boolean }): JSX.Eleme
   const sessionId = untrack(() => props.sessionId);
   const tab = (): PanelTab => panel() ?? "files";
   const tabs = (): readonly PanelTab[] => PANEL_GROUPS[groupOf(tab())];
+  let intent: number | undefined;
+  const cancel = () => window.clearTimeout(intent);
+  const prepare = (name: PanelTab) => {
+    cancel();
+    if (tab() !== name && (name === "tree" || name === "git")) preparePanel(sessionId, name);
+  };
+  onCleanup(cancel);
   let body!: HTMLDivElement;
   const position = (name: PanelTab) => name === "tree" ? "treeTop" : name === "git" ? "gitTop" : null;
   createEffect(tab, (name) => {
@@ -73,8 +80,10 @@ export function Panel(props: { sessionId: string; covered: boolean }): JSX.Eleme
               <button type="button" aria-pressed={tab() === name ? "true" : "false"}
                 class={{ on: tab() === name }} onClick={() => showPanel(name)}
                 onPointerEnter={(event) => {
-                  if (name === "tree" && tab() !== name && event.pointerType === "mouse") preparePanel(sessionId, name);
-                }}>
+                  cancel();
+                  if (event.pointerType === "mouse") intent = window.setTimeout(() => prepare(name), 110);
+                }}
+                onPointerLeave={cancel} onPointerDown={cancel} onFocus={() => prepare(name)}>
                 {t.panel.tabs[name]}
               </button>
             )}</For>
@@ -139,10 +148,10 @@ function Git(props: { sessionId: string }): JSX.Element {
   const status = createLoad((refresh, signal) => state.log().load(refresh, signal), { initial: state.log().data });
   useWorkingCopy(sessionId, net, { key: state.revision });
   useWorkingCopy(sessionId, status, { history: true, key: state.revision });
-  const load = (branch: string, count: number) => {
+  const load = (branch: string, count: number, target?: string) => {
     setReference(branch);
     setLimit(count);
-    state.log(branch, count);
+    state.log(branch, count, target);
     status.reload();
   };
   const branch = () => status.data()?.branch;
@@ -166,7 +175,9 @@ function Git(props: { sessionId: string }): JSX.Element {
       </header>
       <Show when={net.problem() || !net.data()}><Waiting load={net} /></Show>
       <Show when={net.data()?.files !== null} fallback={<p class="hint">{t.panel.noRepository}</p>}>
-        <Show when={status.data()}>{(git) => <BranchReview id={sessionId} git={git()} />}</Show>
+        <Show when={status.data()}>{(git) =>
+          <BranchReview id={sessionId} git={git()} compare={(ref) => load(reference(), limit(), ref)} />}
+        </Show>
         <Show when={!net.problem() && net.data()?.files}>{(files) => <>
           <h3 class="panel-title" aria-busy={net.busy() ? "true" : "false"}>{t.panel.changed(files().length)}</h3>
           <Show when={files().length}>
@@ -190,8 +201,15 @@ function Git(props: { sessionId: string }): JSX.Element {
                 keyed={(commit) => commit.hash}
                 fallback={<p class="hint">{t.panel.noCommits}</p>}
               >
-                {(commit) => (
+                {(commit, index) => (
                   <li>
+                    <Show when={!status.busy() && !status.problem() && commit().shared !== undefined &&
+                      commit().shared !== git().commits[index() - 1]?.shared}>
+                      <div class={{ "commit-group": true, shared: commit().shared }}>
+                        {commit().shared ? t.git.shared(git().target?.replace(/^refs\/(heads|remotes)\//, "") ?? "")
+                          : t.git.unique}
+                      </div>
+                    </Show>
                     <button
                       type="button"
                       class="row-line"

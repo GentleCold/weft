@@ -342,7 +342,7 @@ original text in bounded UTF-8 pages. Check the thread, ordinal, message
 ID and version for each page. An excerpt cannot acknowledge a completed
 reply or be written back as its source.
 
-Protocol 10 carries each Noise packet in one binary WebSocket message.
+Protocol 11 carries each Noise packet in one binary WebSocket message.
 Only relay coordination and Hub control use text on the outer connection.
 Both ends bind the handshake to `weft relay 2`, the room and the node.
 Authenticate packets in order before joining pieces into a JSON frame.
@@ -489,29 +489,28 @@ Touch and forced colours keep the platform pointers.
 
 ## Cross-machine agent requests
 
-Protocol 10 adds a separate control flow. The local reader checks the
+Protocol 11 uses a separate control flow. The local reader checks the
 run ticket and the main process token and turn label on the session writer.
 The source requests one short-lived route on its signed control socket.
 The Worker resolves catalog selectors, checks both live control connections
-and binds the source thread, run and archive revision. Project listing and creation use a
-one-use route. For remote commands a client decision matches the random request and blinded digest of the exact payload.
-Only the Worker may issue a route. A turn grant belongs to one source
-connection and turn. Thread grants live in the encrypted catalog, separate
-from transferable history. Changing either endpoint invalidates routes.
+and binds the source thread, run and archive revision. The Hub issues a
+single-use route for each project listing, creation or command on
+non-isolated peers. No manual approval or persistent command grant is
+involved. Isolation requested at invitation time is enforced on first
+registration even if the approving device omits the flag.
 
 A job owns one Noise connection with a distinct key derivation. Admit
 one request per ticket and retire the route on completion, cancellation,
 disconnect or timeout. No message on a reference tunnel can invoke it.
-Bound concurrency and both output streams. Persist user decisions and
+Bound concurrency and both output streams. Persist operation progress and
 outcomes on the source writer. Remote creation stages a new private
 snapshot and registers its fresh ID only against a live ticket claimed by the destination.
 The target supplies its own harness. Never copy credentials, an inherited
 checkout, reply permissions or a native session to the new machine.
 
-The target resolves the directory before approval. Hash its canonical
-identity, compare it on reuse, and check again inside the supervisor
-after changing directory. The client recomputes the payload digest and
-the ticket binding including the Hub challenge. Derive the per-job PSK
+The target checks the canonical directory identity before routing and
+again inside the supervisor after changing directory. Both endpoints
+validate the private payload against its blinded digest. Derive the per-job PSK
 from the directional machine secret, request ID and challenge. A failed
 handshake can retry once. After posting the request, never redial it.
 The target must claim the challenge over its control connection before
@@ -530,9 +529,8 @@ Run `npm test` in `relay` for grant and route checks. For a local exercise,
 use a throwaway Worker with private storage and release polling disabled.
 Pair a fresh browser profile and two loopback daemons with separate homes,
 data directories, ports and test CLI stubs. Block external destinations.
-Try a denied command, a single approval, a reused turn grant, revocation
-during a process tree and loss of the target after a counted write. Verify
-the counter after restart. Test a narrow touch viewport and keyboard
-approval. To measure latency, delay both directions of every Worker
-connection and time the first card, approval to result and a reused grant
-separately. Never use personal device profiles for these tests.
+Check direct execution, isolation, cancellation during a process tree and
+loss of the target after a counted write. Verify the counter after restart.
+Test a narrow touch viewport and keyboard cancellation. To measure
+latency, delay both directions of every Worker connection and time
+directory inspection and execution separately. Never use personal device profiles for these tests.

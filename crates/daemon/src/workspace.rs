@@ -633,6 +633,7 @@ pub async fn git_status(
     db: &crate::store::Store,
     reference: Option<&str>,
     limit: Option<u32>,
+    target: Option<&str>,
 ) -> Result<Reply, String> {
     let (branch, branches) = tokio::try_join!(
         git(cwd, &["branch", "--show-current"], GIT_LIMIT),
@@ -676,6 +677,7 @@ pub async fn git_status(
     {
         commits.push(GitCommit {
             hash: hash.into(),
+            shared: None,
             at: at.parse().unwrap_or_default(),
             author: author.into(),
             subject: subject.into(),
@@ -683,9 +685,49 @@ pub async fn git_status(
     }
     let more = commits.len() > limit && limit < 500;
     commits.truncate(limit);
+    let branch = branch.trim_end();
+    let review = review::last(cwd, db, branch).await?;
+    let eligible =
+        |name: &str| !name.ends_with("/HEAD") && name.strip_prefix("refs/heads/") != Some(branch);
+    let target = [
+        target,
+        review.as_ref().map(|point| point.target.as_str()),
+        Some("refs/remotes/origin/main"),
+        Some("refs/remotes/origin/master"),
+        Some("refs/heads/main"),
+        Some("refs/heads/master"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|name| eligible(name) && branches.iter().any(|other| other == name))
+    .or_else(|| {
+        branches
+            .iter()
+            .find(|name| eligible(name))
+            .map(String::as_str)
+    })
+    .map(str::to_owned);
+    // Walk the same log without the target's ancestors. A merge can interleave
+    // shared and unique commits, so a single dividing hash is insufficient.
+    if let (Some(target), Some(tip)) = (&target, commits.first()) {
+        let count = commits.len().to_string();
+        if let Ok(unique) = git(
+            cwd,
+            &["rev-list", "-n", &count, &tip.hash, "--not", target, "--"],
+            GIT_LIMIT,
+        )
+        .await
+        {
+            let hashes: BTreeSet<_> = unique.lines().collect();
+            for commit in &mut commits {
+                commit.shared = Some(!hashes.contains(commit.hash.as_str()));
+            }
+        }
+    }
     Ok(Reply::Git {
-        review: review::last(cwd, db, branch.trim_end()).await?,
-        branch: branch.trim_end().to_owned(),
+        review,
+        target,
+        branch: branch.to_owned(),
         commits,
         branches,
         more,
@@ -1054,4 +1096,52 @@ async fn read_output(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("git output exceeds 12 MiB"));
     }
     Ok(bytes)
+}
+
+#[tokio::test]
+async fn history_uses_the_review_target_across_merges() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let db = crate::store::Store::open(
+        &cwd.join("history.db"),
+        crate::uploads::Uploads::new(cwd.join("uploads")),
+        "test",
+    )
+    .unwrap();
+    for args in [
+        &["init", "-b", "master"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "tester@example.invalid"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "--allow-empty", "-m", "base"],
+        &["branch", "early"],
+        &["checkout", "-b", "topic"],
+        &["commit", "--allow-empty", "-m", "unique"],
+        &["checkout", "master"],
+        &["commit", "--allow-empty", "-m", "shared"],
+        &["checkout", "topic"],
+        &["merge", "--no-ff", "-m", "merge", "master"],
+    ] {
+        git(cwd, args, GIT_LIMIT).await.unwrap();
+    }
+    for (choice, expected) in [
+        (None, "master"),
+        (Some("refs/heads/early"), "early"),
+        (Some("--all"), "master"),
+    ] {
+        let Reply::Git {
+            commits, target, ..
+        } = git_status(cwd, &db, None, None, choice).await.unwrap()
+        else {
+            panic!("expected history")
+        };
+        assert_eq!(target.unwrap(), format!("refs/heads/{expected}"));
+        assert_eq!(commits.len(), 4);
+        for row in commits {
+            assert_eq!(
+                row.shared,
+                Some(row.subject == "base" || row.subject == "shared" && expected == "master")
+            );
+        }
+    }
 }

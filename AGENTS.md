@@ -67,6 +67,8 @@ before changing a boundary. Document changes to these rules first.
   both live revisions and a blinded scope. Let a live agent create and fork threads
   in registered projects and schedule timed or event-driven wakes. Keep
   the subscription and its instruction on the receiving daemon.
+  Active main turns may run commands directly between paired, non-isolated
+  machines. Require a fresh route, directory check and one claim per job.
 - Treat agent output as untrusted. Sanitize Markdown, restrict diagrams and
   document previews, and block remote images. Encrypt caches and backups.
   Preserve installation profiles and device identity across updates.

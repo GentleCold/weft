@@ -16,15 +16,6 @@ import { t } from "../strings";
 import { NewDomain, SavedConnections } from "./Pair";
 import { Button, Icon, IconButton, QrCode } from "./ui";
 
-/** One continuous warp links the two tiers through their shared Hub. */
-function Warp(): JSX.Element {
-  return <svg class="network-warp" width="44" height="26" viewBox="0 0 44 26" fill="none" stroke-width="2" aria-hidden="true">
-    <path stroke="var(--ink)" d="M10 0V5L22 21V26M22 0V5L34 21V26" />
-    <path stroke="var(--paper)" stroke-width="6" d="M34 5 10 21" />
-    <path stroke="var(--link)" d="M34 0V5L10 21V26" />
-  </svg>;
-}
-
 function Devices(props: { active: boolean }): JSX.Element {
   const [devices, setDevices] = createSignal<DeviceInfo[]>([]);
   const [sent, setSent] = createSignal(false);
@@ -97,7 +88,9 @@ function Devices(props: { active: boolean }): JSX.Element {
           const label = () => machine()?.name || device().name;
           return <details class="network-node">
             <summary>
-              <Icon name={role === "machine" ? "machine" : /Android|iPhone|iPad/.test(label()) ? "phone" : "client"} />
+              <span class="network-mark">
+                <Icon name={role === "machine" ? "machine" : /Android|iPhone|iPad/.test(label()) ? "phone" : "client"} />
+              </span>
               <span class="network-name">
                 <strong>{label()}</strong>
                 <small>
@@ -153,27 +146,30 @@ function Devices(props: { active: boolean }): JSX.Element {
   return <>
     <div class="network-map">
       <Show when={devices().length} fallback={<p role="status" class="muted">{problem() || t.chat.loading}</p>}>
-        {nodes("client")}
-        <Warp />
         <div class="network-bridge">
-          <Icon name="shuttle" />
-          <span><strong>{t.settings.cloudHub}</strong> · {hub.version}
-            <code>{bareRelay(hub.pairing?.relay ?? "")}</code></span>
+          <span class="network-mark"><Icon name="shuttle" /></span>
+          <span class="network-name">
+            <strong>{t.settings.cloudHub} <small>{hub.version}</small></strong>
+            <code>{bareRelay(hub.pairing?.relay ?? "")}</code>
+          </span>
           <Show when={hub.delay !== null} fallback={<small>{t.settings.offline}</small>}>
             <span class="chip chip-on" title={t.link.hubDelay}>{delayText(hub.delay!)}</span>
           </Show>
+          <IconButton icon="refresh" disabled={busy() || hub.status !== "online"} label={t.settings.refreshDevices}
+            onClick={() => update({ type: "devices" })} />
         </div>
-        <Warp />
+        {nodes("client")}
         {nodes("machine")}
         <Show when={!group("machine").length}><p class="muted">{t.settings.noMachines}</p></Show>
       </Show>
     </div>
-    <div class="form-foot">
-      <span class="muted">{t.settings.networkHint}</span>
-      <IconButton icon="refresh" disabled={busy()} label={t.settings.refreshDevices} onClick={() => update({ type: "devices" })} />
-    </div>
+    <Show when={!devices().length && problem()}>
+      <Button disabled={busy() || hub.status !== "online"} onClick={() => update({ type: "devices" })}>
+        {t.settings.refreshDevices}
+      </Button>
+    </Show>
     <Show when={sent() && trusted()}><p role="status">{t.pair.transferSent}</p></Show>
-    <p class="muted">{t.pair.ownerOnly}</p>
+    <p class="muted">{trusted() ? t.settings.networkHint : t.pair.ownerOnly}</p>
     <Show when={problem() && devices().length}><p class="problem">{problem()}</p></Show>
   </>;
 }

@@ -50,7 +50,6 @@ impl Session {
             let _ = saved.send(());
             return;
         };
-        let pending = record.state == RemoteState::Pending;
         if !active(&record.state) {
             self.remote_jobs.remove(&id);
         }
@@ -69,9 +68,7 @@ impl Session {
             },
         );
         if self.persist().await {
-            if pending {
-                self.set_state(SessionState::NeedsInput);
-            } else if self.blocking.is_empty() {
+            if self.blocking.is_empty() {
                 self.set_state(SessionState::Running);
             }
             let _ = saved.send(());
@@ -198,33 +195,22 @@ impl Task {
         record: &mut Option<RemoteRecord>,
         posted: &mut bool,
     ) -> Result<Value> {
-        let route = loop {
-            let wait = if record.is_some() { 910 } else { 20 };
-            tokio::time::timeout(Duration::from_secs(wait), job.changes.changed()).await??;
-            let event = job
-                .changes
-                .borrow_and_update()
-                .clone()
-                .context("missing route")?;
-            let route = event.map_err(anyhow::Error::msg)?;
-            ensure!(route.ticket.request == self.request, "Mismatched request.");
-            let state = if route.scope.is_some() {
-                RemoteState::Connecting
-            } else {
-                RemoteState::Pending
-            };
-            *record = Some(RemoteRecord {
-                ticket: route.ticket.clone(),
-                action: self.payload.clone(),
-                scope: route.scope,
-                state,
-                result: String::new(),
-            });
-            self.save(record.clone()).await?;
-            if route.scope.is_some() {
-                break route;
-            }
-        };
+        tokio::time::timeout(Duration::from_secs(20), job.changes.changed()).await??;
+        let route = job
+            .changes
+            .borrow_and_update()
+            .clone()
+            .context("missing route")?
+            .map_err(anyhow::Error::msg)?;
+        ensure!(route.ticket.request == self.request, "Mismatched request.");
+        *record = Some(RemoteRecord {
+            ticket: route.ticket.clone(),
+            action: self.payload.clone(),
+            scope: route.scope,
+            state: RemoteState::Connecting,
+            result: String::new(),
+        });
+        self.save(record.clone()).await?;
         let mut running = record.clone().unwrap();
         running.state = RemoteState::Running;
         tokio::select! {
@@ -244,7 +230,7 @@ impl Task {
             biased;
             _ = stopped => return,
             _ = reply.closed() => Err(anyhow::anyhow!("Caller disconnected.")),
-            _ = tokio::time::sleep(Duration::from_secs(1280)) => Err(anyhow::anyhow!("Request timed out.")),
+            _ = tokio::time::sleep(Duration::from_secs(390)) => Err(anyhow::anyhow!("Request timed out.")),
             result = self.exchange(&mut job, &mut record, &mut posted) => result,
         };
         drop(job);
@@ -259,7 +245,6 @@ impl Task {
                     },
                     serde_json::to_string_pretty(value).unwrap(),
                 ),
-                Err(e) if e == "Declined." => (RemoteState::Declined, e.clone()),
                 Err(e) if e == "Cancelled." || e == "Access revoked." => {
                     (RemoteState::Cancelled, e.clone())
                 }

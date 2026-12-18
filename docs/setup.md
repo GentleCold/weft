@@ -67,7 +67,9 @@ or its storage to retry.
 Any paired **client** can create an invitation. Open **Settings → Device
 network → Add client** or **Settings → Machines → Add machine**. For a
 client, enter the domain separately and scan or paste its code. For a
-machine, follow [Machines](#machines).
+machine, choose isolation before copying the command. An isolated invitation
+cannot be downgraded at approval. Recopy after changing this option. Existing
+commands retain their original settings until expiry. See [Machines](#machines).
 
 On the trusted device, compare the role, name and six digits with the
 requesting screen. Approve within five minutes. Deny unexpected requests.
@@ -192,11 +194,13 @@ It starts on demand. A cold index or missing toolchain can limit results.
 
 ## Updating
 
-Protocol 10 adds thread collaboration, event wakes and account selection.
-Update the Worker, daemons and clients together. Different protocol
-versions refuse to connect. Keep the Hub bindings, pairing records,
-profiles, threads and version 3 backups. Existing read selections
-do not acquire permission to send. Select the thread again to collaborate.
+Protocol 11 binds isolation to invitations and gives each cross-machine
+command a single-use ticket. A running agent can use the OS permissions
+of other paired machines without a client prompt. Isolate any machine
+that should not participate before upgrading. Existing persistent command
+grants are revoked. Upgrade the Worker, daemons and clients together.
+Different protocol versions refuse to connect. Keep the Hub bindings,
+device identities, profiles, threads and version 3 backups.
 
 Finish active turns, terminal jobs and pending transfers.
 Keep independent access to each machine. Verify downloads and back up

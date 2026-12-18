@@ -244,6 +244,9 @@ pub enum Query {
     /// Branches and recent commits of the working directory.
     GitStatus {
         reference: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        target: Option<String>,
         limit: Option<u32>,
     },
     GitTree {
@@ -631,6 +634,10 @@ pub struct ReviewRange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct GitCommit {
     pub hash: String,
+    /// Reachable from the selected review target, when comparison succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shared: Option<bool>,
     pub subject: String,
     pub author: String,
     /// Seconds since the Unix epoch.
@@ -901,6 +908,9 @@ pub enum Reply {
     ReviewSaved,
     Git {
         branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        target: Option<String>,
         review: Option<ReviewPoint>,
         branches: Vec<String>,
         more: bool,

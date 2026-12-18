@@ -34,6 +34,7 @@ import {
   selected,
   setDialog,
   setZoomed,
+  sharedBar,
   shares,
   shown,
   sideWidths,
@@ -187,7 +188,7 @@ export function Workbench(): JSX.Element {
       }}
     >
       <Sidebar covered={covered()} />
-      <Show when={!narrow()}><WorkspaceBar /></Show>
+      <Show when={!narrow() && (sharedBar() || !sessionOf(selected()))}><WorkspaceBar /></Show>
       <div inert={panelLayer() || viewerLayer()} class={{ panes: true, split: shown().length > 1, stacked: rows() }}>
         <For each={shown()}>
           {(session, at) => (

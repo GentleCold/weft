@@ -30,7 +30,7 @@ import {
 } from "./edits";
 import { dropPending, filesIn, keepReferenced, moveDraft, orderedFiles, reconcileDraftFiles, restoreLocal, restoreWaiting } from "./attachments";
 import {
-  hold, markPosted, messageCopy, planPost, outbox, outgoingOf, receiptKeys, refreshUploads, refused, release,
+  reserve, markPosted, received, planPost, outbox, outgoingOf, receiptKeys, refreshUploads, refused, release,
   restoreUploads, type CrossReference,
 } from "./outbox";
 import { PROMPT_LIMIT } from "../proto";
@@ -1290,12 +1290,12 @@ export function prompt(
     dropPending(sessionId);
     showDraft(sessionId, "", [], false);
   }
+  const commit = reserve({
+    sessionId, runId, archiveSeen, text, attachments, machineId, during, draft, effort: effort ?? undefined, notify, remote,
+    review,
+  }, local, uploaded);
   return submit(sessionId, held, async () => {
-    const immediate = insert || online();
-    const entry = await hold({
-      sessionId, runId, archiveSeen, text, attachments, machineId, during, draft, effort: effort ?? undefined, notify, remote,
-      review,
-    }, !immediate, local, uploaded);
+    const entry = await commit();
     if (draft && held.reserving === draft) held.reserving = undefined;
     if (!entry) {
       if (finish) {
@@ -2561,8 +2561,7 @@ function receive(machineId: string, message: DaemonToClient): void {
     const checked = current && message.stream !== undefined ? held.checking : undefined;
     if (current) {
       const accepted = new Set(message.keys);
-      const sent = held.awaiting ? outgoingOf(sessionId).filter((q) => q.machineId === machineId &&
-        accepted.has(q.key) && !held.ords.has(q.key) && !held.queued?.has(q.key)) : [];
+      const sent = received(sessionId, machineId, accepted, message.withdrawn, held.ords, held.queued);
       if (sent.length || content.views[sessionId]?.confirmed) setContent((draft) => {
         const view = draft.views[sessionId];
         const confirmed = view.confirmed ??= [];
@@ -2570,7 +2569,7 @@ function receive(machineId: string, message: DaemonToClient): void {
           const { key } = confirmed[i];
           if (message.withdrawn.includes(key) || checked?.has(key) && !accepted.has(key)) confirmed.splice(i, 1);
         }
-        for (const entry of sent) confirmed.push({ key: entry.key, text: messageCopy(entry).slice(0, 512) });
+        confirmed.push(...sent);
         if (!confirmed.length) delete view.confirmed;
       });
     }

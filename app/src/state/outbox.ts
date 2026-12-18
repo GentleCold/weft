@@ -40,19 +40,17 @@ export interface Outgoing {
   moved?: boolean;
   text: string;
   attachments: Attachment[];
-  /** True once it has waited long enough to be worth showing: most arrive
-   *  before anyone could read that they are on their way. */
-  shown: boolean;
 }
 
 const context = (key: string) => profileKey("weft.outgoing") + "." + key;
 // A failed commit can leave the original (unsent) record in IndexedDB.
 // A separate one-bit permission is consumed before attempting that write.
 const pending = (key: string) => profileKey("weft.unsent." + key);
-const SHOW_AFTER = 700;
 let list: Outgoing[] = [];
 let sequence = 0;
-export const [outbox, setOutbox] = createStore<{ list: Outgoing[] }>({ list: [] });
+type Saving = Pick<Outgoing, "sessionId" | "key" | "text" | "attachments">;
+// These rows are visible immediately but cannot be sent until the encrypted write succeeds.
+export const [outbox, setOutbox] = createStore<{ list: Outgoing[]; saving: Saving[] }>({ list: [], saving: [] });
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(profileKey("weft.receipts")) : undefined;
 if (channel) channel.onmessage = ({ data }) => remove(data);
 
@@ -65,7 +63,7 @@ export async function restoreOutbox(read: DeviceReader) {
       const item: Outgoing = JSON.parse(await read(context(key), sealed));
       if (item.key !== key || item.revision !== revision) throw new Error("changed message");
       const failed = item.review || item.posted || !localStorage.getItem(pending(key));
-      stored.push({ ...item, failed, shown: true });
+      stored.push({ ...item, failed });
     } catch { failed = true; }
   }
   display(stored.sort((a, b) => a.created - b.created));
@@ -91,24 +89,27 @@ function display(next: Outgoing[]): void {
   });
 }
 
-/** Takes a message for a session; `waits` when it is known not to go out
- *  right now. */
-export async function hold(
+export function reserve(
   message: Pick<Outgoing, "sessionId" | "runId" | "archiveSeen" | "text" | "attachments" | "machineId" |
     "during" | "draft" | "effort" | "notify" | "remote" | "review">,
-  waits: boolean, local?: Map<string, File>, uploaded?: number,
-): Promise<Outgoing | undefined> {
+  local?: Map<string, File>, uploaded?: number,
+) {
   const key = "p-" + crypto.randomUUID();
   const created = Date.now() * 1000 + sequence++ % 1000;
   const outgoing: Outgoing = { ...message, key, revision: 1, created, posted: false,
-    failed: message.review, shown: waits || !!message.review };
+    failed: message.review };
   if (local?.size) Object.assign(outgoing, { local: [...local.keys()], uploaded });
-  if (!await save(outgoing, local).catch(() => false)) return;
-  try { if (!message.review) localStorage.setItem(pending(key), "1"); }
-  catch { /* An interrupted send will require confirmation on this device. */ }
-  display([...list, outgoing]);
-  if (!waits) window.setTimeout(() => show(key), SHOW_AFTER);
-  return outgoing;
+  const { sessionId, text, attachments } = message;
+  setOutbox((state) => { state.saving.push({ key, sessionId, text, attachments }); });
+  return async () => {
+    const saved = await save(outgoing, local).catch(() => false);
+    setOutbox((state) => { state.saving = state.saving.filter((item) => item.key !== key); });
+    if (!saved) return;
+    try { if (!message.review) localStorage.setItem(pending(key), "1"); }
+    catch { /* An interrupted send will require confirmation on this device. */ }
+    display([...list, outgoing]);
+    return outgoing;
+  };
 }
 
 // Unreferenced uploads can be cleaned up on a daemon restart. A retry
@@ -128,12 +129,6 @@ export async function refreshUploads(entry: Outgoing, upload: (file: File) => Pr
   entry.attachments = fresh;
 }
 
-function show(key: string): void {
-  if (list.some((outgoing) => outgoing.key === key && !outgoing.shown)) {
-    display(list.map((outgoing) => (outgoing.key === key ? { ...outgoing, shown: true } : outgoing)));
-  }
-}
-
 // Apply a group of receipts or queue entries in one outbox update.
 type Keys = string | { has(key: string): boolean };
 const includesKey = (keys: Keys, key: string) => typeof keys === "string" ? keys === key : keys.has(key);
@@ -142,7 +137,7 @@ export function refused(keys: Keys): void {
   display(list.map((entry) => {
     if (!includesKey(keys, entry.key)) return entry;
     localStorage.removeItem(pending(entry.key));
-    return { ...entry, failed: true, shown: true };
+    return { ...entry, failed: true };
   }));
 }
 
@@ -203,8 +198,8 @@ export async function restoreUploads(
       missing = true;
       return file;
     });
-    if (missing) return { ...entry, shown: true, failed: true, missingUpload: true };
-    return { ...entry, machineId, attachments, shown: true, moved: true, failed: true, missingUpload: false };
+    if (missing) return { ...entry, failed: true, missingUpload: true };
+    return { ...entry, machineId, attachments, moved: true, failed: true, missingUpload: false };
   }));
 }
 
@@ -235,11 +230,22 @@ export async function markPosted(next: Outgoing): Promise<boolean> {
   if (!changed) { remove(key); return false; }
   const now = list.find((entry) => entry.key === key);
   if (now?.revision !== next.revision - 1 || now.machineId !== machineId || now.missingUpload) return false;
-  display(list.map((entry) => entry === now ? { ...next, shown: now.shown } : entry));
+  display(list.map((entry) => entry === now ? next : entry));
   return true;
 }
 
-export function messageCopy(entry: Pick<Outgoing, "text" | "attachments">): string {
+type Message = Pick<Outgoing, "text" | "attachments">;
+
+// Inline markers use the file name plus a numeric suffix. Bound the work
+// before any replacements, even for a multi-megabyte message.
+export function messagePreview(entry: Message): string {
+  if (entry.text.length <= 512) return messageCopy(entry).slice(0, 512);
+  const prefix = entry.text.slice(0, 512 + 32 * entry.attachments.length);
+  if (!prefix.includes("【")) return prefix.slice(0, 512);
+  return messageCopy({ text: prefix, attachments: entry.attachments }).slice(0, 512);
+}
+
+export function messageCopy(entry: Message): string {
   let text = entry.text;
   for (const file of entry.attachments) {
     const label = `【${file.name}】`;
@@ -247,6 +253,14 @@ export function messageCopy(entry: Pick<Outgoing, "text" | "attachments">): stri
     else text += label;
   }
   return text;
+}
+
+/** Bridge a receipt that overtook the transcript or queue, including live sends. */
+export function received(id: string, machine: string, accepted: Set<string>, withdrawn: readonly string[],
+  placed: { has(key: string): boolean }, queued?: { has(key: string): boolean }) {
+  return outgoingOf(id).filter((q) => q.machineId === machine && accepted.has(q.key) &&
+    !placed.has(q.key) && !queued?.has(q.key) && !withdrawn.includes(q.key))
+    .map((q) => ({ key: q.key, text: messagePreview(q) }));
 }
 
 function remove(key: string): void {
@@ -262,7 +276,7 @@ export async function withdraw(key: string, posted: boolean) {
     channel?.postMessage(key);
   } else {
     display(list.map((entry) => entry.key === key
-      ? { ...entry, failed: true, shown: true, withdrawalFailed: true } : entry));
+      ? { ...entry, failed: true, withdrawalFailed: true } : entry));
   }
 }
 

@@ -208,12 +208,23 @@
 .shortcut-list kbd { padding: 2px 6px; background: var(--tint); font: 12px var(--mono); white-space: nowrap; }
 .shortcut-list dd { margin: 0; color: var(--muted); font-size: 13px; }
 .notice-preview { font-size: 14px; }
-.network-map { display: grid; gap: 0; grid-template-columns: minmax(0, 1fr); }
-.network-tier h3 { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+.network-map { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); }
+.network-tier h3 { font-size: 13px; color: var(--muted); margin: 0 0 7px 3px; }
 .network-tier h3 small { font: 500 12px/1.2 var(--mono); }
-.network-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); gap: 8px; }
-.network-node { border: 1px solid var(--soft); background: var(--paper); min-width: 0; align-self: start; }
-.network-node[open] { border-color: var(--ink); }
+.network-nodes:not(:empty) { border: var(--frame); border-radius: 13px; overflow: clip; }
+.network-node + .network-node { border-top: var(--frame); }
+.network-node[open] { background: var(--bar); }
+.network-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 10px;
+  background: #555b9610;
+}
+.network-mark:has(.icon-machine) { background: #e9f5ef; }
+.network-mark .icon { width: 20px; height: 20px; }
 .network-node > summary {
   display: flex;
   align-items: center;
@@ -225,32 +236,28 @@
 .network-node > summary::-webkit-details-marker { display: none; }
 .network-node > summary > .icon:last-child { width: 14px; }
 .network-node[open] > summary > .icon:last-child { transform: rotate(90deg); }
-.network-name { display: grid; flex: 1; min-width: 0; }
+.network-name { display: grid; flex: 1; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
 .network-name strong { font-size: 14px; overflow-wrap: anywhere; }
 .network-name small, .network-info { font-size: 12px; color: var(--muted); }
-.network-dot { display: inline-block; margin-right: 5px; width: 7px; height: 7px; background: var(--soft); }
+.network-dot { display: inline-block; margin-right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--edge); }
 .network-dot.online { background: var(--green-t); }
-.network-lock { display: inline-flex; gap: 4px; align-items: center; padding: 2px 6px; background: var(--yellow-soft); font-size: 12px; }
+.network-lock { display: inline-flex; gap: 4px; align-items: center; padding: 2px 6px; border-radius: 7px; background: var(--yellow-soft); font-size: 12px; }
 .network-lock .icon { width: 14px; }
-.network-info { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 10px; border-top: 1px solid var(--soft); }
+.network-info { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 8px 14px 14px 51px; overflow-wrap: anywhere; }
 .network-actions { flex: 1 1 100%; flex-wrap: wrap; margin-top: 6px; }
 .network-actions .btn { font-size: 13px; padding: 6px 10px; }
 .network-bridge {
-  justify-self: center;
-  justify-content: center;
-  max-width: 100%;
   min-width: 0;
-  padding: 10px 16px;
-  background: var(--bar);
-  border: var(--line);
-  font-size: 13px;
-  gap: 12px;
+  padding: 11px;
+  border-radius: 13px;
+  background: linear-gradient(110deg, #edecf5, #f5f6f8 70%, #eef6f2);
+  gap: 10px;
 }
-.network-bridge > .icon { width: 28px; height: 28px; }
-.network-bridge > span { min-width: 0; }
-.network-bridge code { display: block; font-size: 12px; overflow-wrap: anywhere; }
-.network-warp { justify-self: center; }
-.network-map + .form-foot > .muted { flex: 1; }
+.network-bridge .network-mark { background: var(--paper); }
+.network-bridge code { font-size: 12px; color: var(--muted); }
+.network-bridge .network-name small { font-weight: 500; }
+.network-bridge .chip { white-space: nowrap; }
+.network-bridge .icon-btn { flex: none; }
 @media (hover: hover) {
   .network-node > summary:hover, .machine-tabs button:hover, .settings-nav button:hover { background: var(--hl-soft); color: var(--ink); }
 }
@@ -279,7 +286,9 @@
   .profile-row > small { max-width: 28%; }
   .provider-row:has(.provider-bindings) > .profile-row > small { display: none; }
   .provider-bindings[open] { padding-inline: 4px; }
-  .network-bridge { padding: 10px; gap: 8px; }
+  .network-bridge { padding: 10px; gap: 7px; }
+  .network-info { padding-inline: 12px; }
+  .network-node > summary { gap: 7px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .settings-page:not([hidden]), .network-info { animation: arrive 140ms ease-out; }

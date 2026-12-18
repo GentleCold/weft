@@ -126,8 +126,8 @@
   .zoom .zoom-count, .zoom .zoom-split { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .zoom:not(.picture-dock) { animation: reveal-sheet 150ms ease-out; }
-  @keyframes reveal-sheet { from { opacity: 0; } }
+  .zoom-enter { animation: reveal-sheet 180ms ease-out; }
+  @keyframes reveal-sheet { from { background-color: transparent; } }
 }
 
 .zoom:has(.region) .zoom-head { z-index: 1; }

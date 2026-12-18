@@ -191,8 +191,7 @@ impl Control {
             || !peers.1.iter().any(|m| m.id == *other && m.online)
             || peer.isolated
             || incoming == (request.from == this)
-            || (incoming && scope.is_none())
-            || (request.kind == RemoteKind::Create && scope.is_some_and(|v| v != RemoteScope::Once))
+            || scope != Some(RemoteScope::Once)
         {
             return;
         }

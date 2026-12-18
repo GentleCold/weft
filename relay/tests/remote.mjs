@@ -9,18 +9,19 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { Remote } = await vite.ssrLoadModule("/src/remote.ts");
-const { binding } = await vite.ssrLoadModule("../app/src/lib/remote.ts");
+const { Catalog } = await vite.ssrLoadModule("/src/catalog.ts");
+const { Access } = await vite.ssrLoadModule("/src/access.ts");
 const { digest, random } = await vite.ssrLoadModule("/src/vault.ts");
 
-const from = random(), to = random(), issuer = random();
+const from = random(), to = random();
 const source = { id: random(), run_id: random(), archive_seen: 4 };
 const turn = random();
 const directory = random(32);
 const project = { id: random(), machine_id: to, cwd: "/workspace", general: true, name: "Workshop" };
 const preset = { id: random(), machine_id: to, name: "Local", cli: "codex" };
 
-function fixture(t, beforeWrite) {
-  const sent = [], saved = new Map();
+function fixture(t) {
+  const sent = [];
   const catalog = {
     owner: () => from,
     sessions: new Map([[source.id, { ...source, archive_revision: 4 }]]),
@@ -28,11 +29,7 @@ function fixture(t, beforeWrite) {
     projects: new Map([[project.id, project]]), presets: new Map([[preset.id, preset]]),
     start: () => ({ session: { project_id: project.id } }),
   };
-  const remote = new Remote(catalog, { async write(records, check) {
-    await beforeWrite?.(remote);
-    check?.();
-    for (const [id, value] of records) value ? saved.set(id, value) : saved.delete(id);
-  } }, (id, message) => sent.push({ id, ...message }), () => {});
+  const remote = new Remote(catalog, (id, message) => sent.push({ id, ...message }));
   t.after(() => remote.end(from));
   async function prepare(patch = {}, physical = directory) {
     const req = { request_id: random(), from, to, source, turn, kind: "exec", digest: random(32),
@@ -44,43 +41,30 @@ function fixture(t, beforeWrite) {
     }
     const { ticket, scope, reason } = sent.at(-1);
     if (!ticket) return { reason };
-    const reply = { type: "decide_remote", job: req.request_id, digest: await digest(binding(ticket)) };
-    return { ticket, scope, finish: () => remote.finish(from, req.request_id),
-      decide: (scope, digest = reply.digest) => remote.decide(issuer, { ...reply, digest, scope }) };
+    return { ticket, scope, finish: () => remote.finish(from, req.request_id) };
   }
-  return { catalog, saved, remote, prepare, sent };
+  return { catalog, remote, prepare, sent };
 }
 
-test("one exact decision, fresh challenge and direction per operation", async (t) => {
+test("execution gets a fresh one-use route without waiting for a client", async (t) => {
   const { remote, prepare } = fixture(t);
   const job = await prepare();
-  await assert.rejects(job.decide("once", random(32)));
-  assert(!remote.allows(from, to));
-  await job.decide("once");
+  assert.equal(job.scope, "once");
   assert(remote.allows(from, to));
   assert(!remote.allows(to, from));
-  await assert.rejects(job.decide("thread"));
   job.finish();
   assert(!remote.allows(from, to));
   const repeated = await prepare(job.ticket.request);
-  await assert.rejects(repeated.decide("once", await digest(binding(job.ticket))));
-  await repeated.decide(null);
+  assert.notEqual(job.ticket.challenge, repeated.ticket.challenge);
+  assert.equal(repeated.scope, "once");
+  remote.end(from, turn);
   assert(!remote.allows(from, to));
 });
 
-test("an exec grant never permits creation, listing, another directory or another turn", async (t) => {
-  const { remote, prepare, saved } = fixture(t);
-  const first = await prepare();
-  await first.decide("turn");
-  first.finish();
-  assert.equal(saved.size, 0);
-  const again = await prepare();
-  assert.equal(again.scope, "turn");
-  again.finish();
-  for (const job of [await prepare({ turn: random() }), await prepare({}, random(32))]) assert.equal(job.scope, null);
+test("only a claimed creation can register a thread", async (t) => {
+  const { remote, prepare } = fixture(t);
   assert.equal((await prepare({ kind: "projects" })).scope, "once");
   const create = await prepare({ kind: "create", project: await digest(project.name) });
-  await assert.rejects(create.decide("thread"));
   const receipt = { ...source, id: create.ticket.request.request_id, remote: create.ticket.challenge,
     source: source.id, project_id: project.id, cwd: project.cwd, fork: false, worktree: null, retire: false };
   assert.throws(() => remote.register(to, receipt));
@@ -92,26 +76,17 @@ test("an exec grant never permits creation, listing, another directory or anothe
   }
   assert.equal(remote.register(to, receipt).project_id, project.id);
   remote.end(from, turn);
-  assert.equal(remote.snapshot().grants.length, 0);
   assert(!remote.allows(from, to));
 });
 
-test("isolation, revocation and archive invalidate grants in the same catalog transaction", async (t) => {
-  for (const boundary of [from, to, issuer, source.id, project.id]) {
-    const { remote, saved, prepare } = fixture(t);
-    const job = await prepare();
-    await job.decide("thread");
-    assert.equal(saved.size, 1);
-    job.finish();
-    remote.end(from);
-    assert.equal((await prepare({ turn: random() })).scope, "thread");
-    const writes = new Map(boundary === project.id ? [[project.id, undefined]] : []);
-    const commit = remote.retire(writes, new Set([boundary]), new Set([boundary]), boundary === issuer ? issuer : undefined);
-    assert(writes.has([...saved.keys()][0]));
+test("both peers, the originating thread and the destination directory can invalidate a route", async (t) => {
+  for (const boundary of [from, to, source.id, project.id]) {
+    const { remote, prepare } = fixture(t);
+    await prepare();
+    const commit = remote.retire(new Map([[boundary, undefined]]), new Set([boundary]), new Set([boundary]));
     assert(remote.allows(from, to));
     commit();
     assert(!remote.allows(from, to));
-    assert.equal(remote.snapshot().grants.length, 0);
   }
 });
 
@@ -130,58 +105,36 @@ test("reject stale, archived and isolated sources, ambiguous projects and revoke
   }
   catalog.projects.set("duplicate", { ...project, id: random() });
   assert.match((await prepare({ project: await digest(project.name) })).reason, /Ambiguous/);
-  const job = await prepare({ project: await digest(project.id) });
-  await job.decide("thread");
-  await remote.decide(issuer, { type: "revoke_remote", grant: remote.snapshot().grants[0].id });
+  await prepare({ project: await digest(project.id) });
+  remote.end(to);
   assert(!remote.allows(from, to));
 });
 
-test("concurrent cards cannot leave overlapping grants or resurrect a replaced checkout", async (t) => {
-  const { prepare, remote, saved } = fixture(t);
-  const first = await prepare(), second = await prepare();
-  await first.decide("thread");
-  await assert.rejects(second.decide("turn"));
-  await second.decide(null);
-  assert.equal(saved.size, 1);
-  assert.equal((await prepare({}, random(32))).scope, null);
-  assert.equal(saved.size, 0);
+test("a directory inspection cannot be forged or replayed after disconnect", async (t) => {
+  const { remote, sent } = fixture(t);
+  const key = random();
+  await remote.prepare(from, { request_id: key, from, to, source, turn, kind: "exec", digest: random(32),
+    project: null, preset: null });
+  const challenge = sent.at(-1).challenge;
+  remote.inspected(from, key, challenge, directory);
+  remote.inspected(to, key, random(), directory);
   assert(!remote.allows(from, to));
-  assert.equal((await prepare()).scope, null);
-});
-
-test("a durable grant survives restart while active jobs and turn grants do not", async (t) => {
-  const first = fixture(t);
-  await (await first.prepare()).decide("thread");
-  assert.equal((await first.prepare({ kind: "projects" })).scope, "once");
-  const next = fixture(t);
-  for (const grant of first.saved.values()) next.remote.load(structuredClone(grant));
-  assert(!next.remote.allows(from, to));
-  assert.equal((await next.prepare({ kind: "projects" })).scope, "once");
-  assert.equal((await next.prepare({ turn: random() })).scope, "thread");
-  next.remote.end(to);
-  assert(!next.remote.allows(from, to));
-});
-
-test("a control disconnect during encryption cannot leave a durable thread grant", async (t) => {
-  const { remote, prepare, saved } = fixture(t, (hub) => hub.end(from));
-  const first = await prepare();
-  await assert.rejects(first.decide("thread"));
-  assert.equal(saved.size, 0);
-  assert.equal(remote.snapshot().grants.length, 0);
+  remote.claim(to, key, challenge);
+  assert(!sent.some((m) => m.type === "remote_claimed"));
+  remote.end(from);
+  remote.inspected(to, key, challenge, directory);
   assert(!remote.allows(from, to));
 });
 
-test("an old cancel cannot close another approval with the same request ID", async (t) => {
+test("an old cancel cannot close another job with the same request ID", async (t) => {
   const { remote, prepare } = fixture(t);
   const first = await prepare();
   const job = first.ticket.request.request_id;
   first.finish();
   const next = await prepare({ request_id: job });
-  await next.decide("once");
-  const stop = (challenge) => remote.decide(issuer, { type: "stop_remote", job, challenge });
-  await assert.rejects(stop(first.ticket.challenge));
+  assert(!remote.stop(job, first.ticket.challenge));
   assert(remote.allows(from, to));
-  await stop(next.ticket.challenge);
+  assert(remote.stop(job, next.ticket.challenge));
   assert(!remote.allows(from, to));
 });
 
@@ -190,8 +143,6 @@ test("only the target can claim a live ticket and only once, even after a relay 
   const first = await prepare();
   const { request: { request_id: key }, challenge } = first.ticket;
   const claims = () => sent.filter((m) => m.type === "remote_claimed").length;
-  remote.claim(to, key, challenge);
-  await first.decide("once");
   remote.claim(from, key, challenge);
   remote.claim(to, key, random());
   assert.equal(claims(), 0);
@@ -201,9 +152,39 @@ test("only the target can claim a live ticket and only once, even after a relay 
   assert.equal(claims(), 1);
   assert(!remote.allows(from, to));
   const second = await prepare();
-  await second.decide("thread");
   assert(remote.allows(from, to));
-  await remote.decide(issuer, { type: "revoke_remote", grant: remote.snapshot().grants[0].id });
+  second.finish();
   remote.claim(to, second.ticket.request.request_id, second.ticket.challenge);
   assert.equal(claims(), 0);
+});
+
+test("a machine invitation can require isolation before registration", async () => {
+  const owner = random(), verifier = random(32), signer = random(32);
+  const records = new Map([["accounts", { owner, devices: [], tickets: [], generation: 1 }]]);
+  const vault = {
+    read: async (id) => records.get(id),
+    write: async (rows) => { for (const [k, v] of rows) records.set(k, v); },
+  };
+  const access = await Access.load(vault, "", 0, random());
+  const code = await access.invite("machine", true);
+  const { challenge } = await access.enroll({ role: "machine", name: "Workshop", proof: await digest(verifier),
+    public_key: random(32), relay_hash: random(32), code }, signer);
+  assert.equal(access.approvals(owner).pending[0].isolated, true);
+  await access.decide(owner, challenge, true, false);
+  assert.equal((await access.verify({ challenge, verifier }, signer)).type, "enrolled");
+  assert.equal(records.get("accounts").joining[0].device.initiallyIsolated, true);
+  await assert.rejects(access.invite("client", true));
+});
+
+test("the catalog retires persistent command grants without deleting unrelated records", async () => {
+  const id = "remote-" + random();
+  const writes = [];
+  const load = (key) => new Catalog({
+    async *entries() { yield { remote: { id: key } }; },
+    read: async () => undefined,
+    write: async (changes) => writes.push(...changes),
+  }, () => {}, () => {}, () => {}).load();
+  await assert.rejects(load("accounts"));
+  await load(id);
+  assert.deepEqual(writes, [[id, undefined]]);
 });

@@ -118,24 +118,11 @@ test("interleaved chunks keep UTF-8 boundaries and a cancelled lane cannot leak 
   assert.throws(() => read(3, Buffer.alloc((384 << 10) + 1)), /invalid frame size/);
 });
 
-test("the approval binds argv, directory, destination, revision and challenge", async () => {
-  const { remoteDecision } = await vite.ssrLoadModule("/src/lib/cloud.ts");
+test("remote command progress does not block the composer", async () => {
   const { needsReply } = await vite.ssrLoadModule("/src/lib/steps.ts");
-  const action = { nonce: "f".repeat(32), argv: ["printf", "hello\n世界"], title: "", prompt: "" };
-  const request = { kind: "exec", source: { id: "source", run_id: "run", archive_seen: 1 }, to: "dest",
-    digest: (await import("node:crypto")).createHash("sha256")
-      .update(JSON.stringify([action.nonce, action.argv, "", ""])).digest("hex") };
-  const ticket = { challenge: "a", request, project: { id: "workspace", cwd: "/tmp" }, directory: "identity" };
-  const record = { action, ticket, state: "pending" };
-  const expected = remoteDecision(record);
-  assert.match(expected, /^[0-9a-f]{64}$/);
-  for (const value of [{ challenge: "b" }, { directory: "replacement" }, { project: { ...ticket.project, cwd: "/" } },
-    { request: { ...request, to: "other" } }, { request: { ...request, source: { ...request.source, archive_seen: 2 } } }]) {
-    assert.notEqual(remoteDecision({ action, ticket: { ...ticket, ...value } }), expected);
-  }
-  assert.equal(remoteDecision({ ticket, action: { ...action, argv: ["pwd"] } }), undefined);
+  const record = { state: "pending" };
   const item = { body: { kind: "permission", proposal: { action: "remote", record }, chosen: null } };
-  assert(needsReply(item));
+  assert(!needsReply(item));
   for (const state of ["connecting", "running", "declined", "cancelled", "unconfirmed", "completed", "failed"]) {
     record.state = state;
     assert(!needsReply(item));

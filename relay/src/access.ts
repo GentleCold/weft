@@ -9,6 +9,7 @@ interface Ticket {
   expires: number;
   role: DeviceRole;
   first?: boolean;
+  isolated?: boolean;
   challenge?: Keys & {
     id: string; name: string; proof: string; until: number;
     approved?: { id: string; added: number }; isolated?: boolean;
@@ -171,7 +172,7 @@ export class Access {
       for (const ticket of this.data.tickets) {
         const c = ticket.challenge;
         if (c && !c.approved && c.until > now()) {
-          pending.push({ challenge: c.id, name: c.name, expires: c.until, role: ticket.role, transfer: false });
+          pending.push({ challenge: c.id, name: c.name, expires: c.until, role: ticket.role, transfer: false, isolated: !!ticket.isolated });
         }
       }
     }
@@ -182,12 +183,13 @@ export class Access {
       transfer_until: trusted && expires && expires > now() ? expires : null };
   }
 
-  async invite(role: DeviceRole): Promise<string> {
+  async invite(role: DeviceRole, isolated = false): Promise<string> {
+    if (typeof isolated !== "boolean" || (isolated && role !== "machine")) throw new Error("invalid isolation");
     if (!this.data.owner) throw new Error("pair the trusted device first");
     const tickets = this.data.tickets.filter((one) => one.expires > now());
     if (tickets.length >= 32) throw new Error("too many invitations");
     const code = "W2-" + this.prefix + "-" + random();
-    tickets.push({ role, hash: await digest(code), expires: now() + 600 });
+    tickets.push({ role, isolated, hash: await digest(code), expires: now() + 600 });
     await this.save({ ...this.data, tickets });
     return code;
   }
@@ -250,7 +252,7 @@ export class Access {
       if (allow) {
         ticket.challenge.approved = { id: random(), added: now() };
         next.revision = this.revision + 1;
-        ticket.challenge.isolated = ticket.role === "machine" && isolated;
+        ticket.challenge.isolated = ticket.role === "machine" && (ticket.isolated === true || isolated);
       } else next.tickets = next.tickets.filter((item) => item !== ticket);
     }
     await this.save(next);

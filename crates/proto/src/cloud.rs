@@ -30,6 +30,9 @@ pub struct DeviceApproval {
     pub name: String,
     pub role: DeviceRole,
     pub transfer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub isolated: Option<bool>,
     #[ts(type = "number")]
     pub expires: u64,
 }
@@ -70,6 +73,9 @@ pub enum CloudRequest {
     InviteMachine {
         protocol: u32,
         token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        isolated: Option<bool>,
     },
     Leave {
         protocol: u32,

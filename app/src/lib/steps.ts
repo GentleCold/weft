@@ -48,7 +48,7 @@ export function startsTurn(item?: Item) {
 /** Unresolved requests stay in the conversation, even for a nested tool. */
 export function needsReply({ body }: Item): boolean {
   if (body.kind === "permission" && body.proposal?.action === "remote") {
-    return body.proposal.record.state === "pending";
+    return false;
   }
   return (body.kind === "permission" && body.chosen === null) || (body.kind === "question" && body.answers === null);
 }

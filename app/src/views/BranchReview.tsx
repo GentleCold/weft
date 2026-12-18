@@ -16,7 +16,7 @@ type Log = Extract<Reply, { kind: "git" }>;
 const label = (ref: string) => branchLabel(ref.replace(/^refs\/(heads|remotes)\//, ""));
 const trouble = (err: unknown) => t.git.errors[err instanceof Error ? err.message : ""] ?? t.git.changeError;
 
-export function BranchReview(props: { id: string; git: Log }) {
+export function BranchReview(props: { id: string; git: Log; compare: (ref: string) => void }) {
   const id = untrack(() => props.id);
   const store = explorer(id);
   const [choice, setChoice] = createSignal(store.target);
@@ -25,9 +25,8 @@ export function BranchReview(props: { id: string; git: Log }) {
   const branches = createMemo(() => props.git.branches.filter((ref) =>
     ref !== "refs/heads/" + props.git.branch && !ref.endsWith("/HEAD")));
   const target = createMemo(() => {
-    const refs = branches();
-    return [choice(), props.git.review?.target, "refs/remotes/origin/main", "refs/remotes/origin/master",
-      "refs/heads/main", "refs/heads/master"].find((ref) => ref && refs.includes(ref)) ?? refs[0] ?? "";
+    const ref = choice();
+    return ref && branches().includes(ref) ? ref : props.git.target ?? "";
   });
   const point = () => props.git.review?.target === target() ? props.git.review : undefined;
   const start = async (incremental: boolean) => {
@@ -44,22 +43,24 @@ export function BranchReview(props: { id: string; git: Log }) {
       report(trouble(error));
     } finally { setBusy(undefined); }
   };
-  return <Show when={props.git.branch && target()}>
+  return <Show when={target()}>
     <section class="branch-review">
       <Select small label={t.git.target} lead={t.git.target} value={target()} disabled={busy() !== undefined}
         options={branches().map((ref) => ({ value: ref, label: label(ref), icon: "branch" }))}
         find={branches().length > 6 ? t.git.branch : undefined}
-        onChange={(ref) => { setChoice(ref); store.target = ref; report(""); }} />
-      <div class="branch-actions">
-        <For each={point() ? [true, false] : [false]}>{(incremental) =>
-          <button disabled={busy() !== undefined} onClick={() => start(incremental)}>
-            <Show when={busy() === incremental} fallback={<Icon name={incremental ? "history" : "branch"} />}><BusyDots /></Show>
-            {incremental ? t.git.since : t.git.net}
-          </button>}
-        </For>
-      </div>
-      <Show when={point()}>{(last) =>
-        <small>{t.git.lastReview} <code>{last().head.slice(0, 8)}</code> · {clockTime(last().at)}</small>}
+        onChange={(ref) => { setChoice(ref); props.compare(ref); report(""); }} />
+      <Show when={props.git.branch}>
+        <div class="branch-actions">
+          <For each={point() ? [true, false] : [false]}>{(incremental) =>
+            <button disabled={busy() !== undefined} onClick={() => start(incremental)}>
+              <Show when={busy() === incremental} fallback={<Icon name={incremental ? "history" : "branch"} />}><BusyDots /></Show>
+              {incremental ? t.git.since : t.git.net}
+            </button>}
+          </For>
+        </div>
+        <Show when={point()}>{(last) =>
+          <small>{t.git.lastReview} <code>{last().head.slice(0, 8)}</code> · {clockTime(last().at)}</small>}
+        </Show>
       </Show>
       <Show when={problem()}><p class="problem" role="alert">{problem()}</p></Show>
     </section>
