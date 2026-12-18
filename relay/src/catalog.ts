@@ -398,7 +398,10 @@ export class Catalog {
         return;
       }
     }
-    const notify = asked || state === "error" || finished;
+    // Answering the newest form can uncover an older one. Keep its
+    // question mark without announcing the same request a second time.
+    const notify = asked && question > (session.question_seq ?? 0) || state === "error" ||
+      finished && question === undefined;
     await this.commit([{ ...session, events, state, background, question_seq: question, updated_at: now(),
       unread: notify || !resolved && session.unread,
       notice: notify ? random() : resolved ? undefined : session.notice,

@@ -367,7 +367,9 @@ function ArchiveList(props: { machineId: string; filter: string }): JSX.Element 
 }
 
 function SessionMark(props: { session: Session }): JSX.Element {
-  return <StateMark state={props.session.state} background={props.session.background} unread={props.session.unread} />;
+  const waiting = () => props.session.question_seq !== undefined && props.session.state !== "error";
+  return <StateMark state={waiting() ? "needs_input" : props.session.state}
+    background={props.session.background} unread={props.session.unread} />;
 }
 
 function MachineName(props: { machine: Machine }): JSX.Element {

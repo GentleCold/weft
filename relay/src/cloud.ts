@@ -237,9 +237,10 @@ export class CloudHub extends DurableObject<Env> {
     }
     // Give the reader time to acknowledge the turn before notifying.
     const id = message.session_id;
-    const ticket = this.catalog.sessions.get(id)?.notice;
+    const current = this.catalog.sessions.get(id);
+    const ticket = current?.notice;
     clearTimeout(this.notices.get(id) ?? null);
-    this.notices.set(id, setTimeout(() => {
+    const deliver = () => {
       this.notices.delete(id);
       const session = this.catalog.sessions.get(id);
       const machine = session && this.catalog.machines.get(this.catalog.owner(session) ?? "");
@@ -248,7 +249,11 @@ export class CloudHub extends DurableObject<Env> {
       const clients = this.clients();
       const active = clients.filter((s) => s.deserializeAttachment()?.until > Date.now());
       for (const socket of active.length ? active : clients) send(socket, message);
-    }, 1500));
+    };
+    // A non-blocking question can be acknowledged or superseded before
+    // the completion grace period ends. Deliver it with its index update.
+    if (current?.question_seq !== undefined && message.state === "running") deliver();
+    else this.notices.set(id, setTimeout(deliver, 1500));
   }
 
   private configure(id: string, grantsOnly = false) {

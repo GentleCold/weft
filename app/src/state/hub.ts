@@ -810,11 +810,13 @@ async function announce(message: Extract<HubToClient, { type: "notify" }>): Prom
   const target = targetOf(id);
   const previews = noticePreviews();
   const ticket = sessionOf(id)?.notice;
-  const question = sessionOf(id)?.question_seq !== undefined;
+  const sequence = sessionOf(id)?.question_seq;
+  const question = sequence !== undefined;
   const current = () => {
     const session = sessionOf(id);
     return hub.status === "online" && !!target && targetOf(id) === target &&
-      !!session?.unread && !session.archived && session.notice === ticket && session.state === message.state && noticePreviews() === previews;
+      !!session?.unread && !session.archived && session.notice === ticket && noticePreviews() === previews &&
+      (question ? session.question_seq === sequence : session.state === message.state);
   };
   if (!target || !current()) return;
   const state = question && message.state === "running" ? t.settings.noticeQuestion :

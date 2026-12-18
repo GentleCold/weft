@@ -96,9 +96,9 @@ test("a queued selection stays inactive until accepted and cannot be revived aft
   assert.deepEqual(routes.routes("b", machines, new Set([link.scope])).revoked, [link.scope, "r" + link.scope]);
 });
 
-function catalog() {
+function catalog(emit = () => {}) {
   const { vault, records } = fixture();
-  const hub = new Catalog(vault, () => {}, () => {});
+  const hub = new Catalog(vault, emit, () => {});
   const machine = "a".repeat(32), project = "b".repeat(32), preset = "c".repeat(32), id = "d".repeat(32);
   hub.machines.set(machine, { id: machine, endpoint: {}, clis: ["codex", "claude"], online: true, purged: [] });
   hub.projects.set(project, { id: project, machine_id: machine, cwd: "/example" });
@@ -316,4 +316,27 @@ test("archiving a mentioned thread preserves only the original client's read dir
     await hub.commit([{ ...archived, archived: null }]);
     assert.deepEqual(view().links, []);
   }
+});
+
+test("a live question survives completion and repeats do not issue another notice", async () => {
+  const notices = [];
+  const { hub, machine, parent } = catalog(message => {
+    if (message.type === "notify") notices.push(message);
+  });
+  const status = (question_seq, state = "running") =>
+    hub.status(machine, { id: parent.id, state, through: state === "running" ? 0 : 26, question_seq });
+  await status(20);
+  await status(20);
+  await status(22);
+  const ticket = hub.sessions.get(parent.id).notice;
+  await status(22, "idle");
+  assert.equal(hub.sessions.get(parent.id).notice, ticket);
+  assert.equal(hub.sessions.get(parent.id).unread, true);
+  await status(20, "idle");
+  assert.deepEqual(notices.map(n => n.state), ["running", "running"]);
+  await status(null, "idle");
+  assert.equal(hub.sessions.get(parent.id).unread, false);
+  await status(null);
+  await status(null, "idle");
+  assert.equal(notices.at(-1).state, "idle");
 });

@@ -535,7 +535,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       const version = props.session.question_seq;
       const question = version === undefined ? undefined : openRequests().find((item) => item.seq === version)?.id;
       if (version !== undefined) {
-        if (!question || (props.session.state === "needs_input" && current.blocking !== version)) return;
+        // An optional question can scroll past while work continues.
+        // Its notice lasts until an answer, dismissal or a new turn.
+        if (!question || props.session.state !== "needs_input" || current.blocking !== version) return;
       } else if (props.session.state === "running" || props.session.state === "needs_input" ||
           !page.attached() || current.state !== props.session.state || !receivedThrough(id, props.session.notice_seq)) return;
       const target = question ?? page.lastReply();
