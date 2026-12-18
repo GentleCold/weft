@@ -431,7 +431,7 @@ pub async fn serve(
             let mut rows = Vec::new();
             for key in &links.threads {
                 let spec = &snapshot.sessions[key];
-                let mut row = json!(index(&db, &snapshot, key)?);
+                let mut row = local_index(&db, &snapshot, key, key == &id)?;
                 row["id"] = json!(key);
                 row["current"] = json!(key == &id);
                 row["machine"] =
@@ -677,6 +677,14 @@ struct Index {
     sessions: Vec<Native>,
 }
 
+fn local_index(db: &Connection, config: &Config, id: &str, current: bool) -> Result<Value> {
+    match index(db, config, id) {
+        Ok(value) => Ok(json!(value)),
+        Err(_) if !current => Ok(json!({"sessions":null,"unavailable":true})),
+        Err(error) => Err(error),
+    }
+}
+
 // Only committed, owned CLI IDs are locators. A fork origin could point
 // past the copied prefix, and a pending switch still belongs to its old run.
 fn index(db: &Connection, config: &Config, id: &str) -> Result<Index> {
@@ -689,7 +697,7 @@ fn index(db: &Connection, config: &Config, id: &str) -> Result<Index> {
         .presets
         .get(&spec.preset_id)
         .context("missing harness")?;
-    let (title, timeline, current) = db
+    let (title, mut timeline, current) = db
         .query_row(
             "SELECT substr(title,1,512),timeline,cli_session FROM sessions WHERE id=?1",
             [id],
@@ -704,6 +712,7 @@ fn index(db: &Connection, config: &Config, id: &str) -> Result<Index> {
         .optional()?
         .unwrap_or_default();
     timeline.ready().map_err(anyhow::Error::msg)?;
+    crate::store::detach_fork(db, id, &mut timeline)?;
     let mut seen = std::collections::HashSet::new();
     let sessions = timeline
         .parts
@@ -752,6 +761,7 @@ fn index_lists_distinct_owned_native_sessions_in_order() -> Result<()> {
     let db = Connection::open_in_memory()?;
     db.execute_batch(
         "CREATE TABLE sessions(id TEXT,title TEXT,timeline TEXT,cli_session TEXT);
+                      CREATE TABLE usage_turns(session TEXT,ord INTEGER,at INTEGER);
                       CREATE TABLE pending_history(target TEXT);",
     )?;
     let mut config = Config::default();
@@ -783,7 +793,23 @@ fn index_lists_distinct_owned_native_sessions_in_order() -> Result<()> {
             {"cli":"claude","id":"first"},{"cli":"codex","id":"second"},{"cli":"codex","id":"active"}
         ]})
     );
+    let runs: crate::session::runs::Timeline = serde_json::from_value(timeline)?;
+    let fork = runs.prefix(3);
+    assert_eq!(fork.parts.len(), 2);
+    assert_eq!(fork.parts[1].location.end, 3);
+    assert!(fork.parts.iter().all(|part| part.native.is_none()));
+
+    // An imported fork may have lost its local inherited field.
+    db.execute("INSERT INTO usage_turns VALUES(?1,4,-1)", [&id])?;
+    assert_eq!(
+        json!(index(&db, &config, &id)?)["sessions"],
+        json!([{"cli":"codex","id":"second"},{"cli":"codex","id":"active"}])
+    );
     db.execute("INSERT INTO pending_history VALUES(?1)", [&id])?;
-    assert!(index(&db, &config, &id).is_err());
+    assert!(local_index(&db, &config, &id, true).is_err());
+    assert_eq!(
+        local_index(&db, &config, &id, false)?,
+        json!({"sessions":null,"unavailable":true})
+    );
     Ok(())
 }

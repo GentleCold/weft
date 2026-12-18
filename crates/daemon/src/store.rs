@@ -1031,12 +1031,30 @@ pub(crate) fn load_session(
     Ok((meta, items, points))
 }
 
+// Older forks could retain native IDs on complete runs. Imported
+// transcripts lose the local prefix but retain the indexed fork notice.
+pub(crate) fn detach_fork(
+    db: &Connection,
+    id: &str,
+    timeline: &mut crate::session::runs::Timeline,
+) -> anyhow::Result<()> {
+    if !timeline.parts.is_empty() {
+        let fork: i64 = db.query_row(
+            "SELECT coalesce(max(ord),0) FROM usage_turns WHERE session=?1 AND at=-1",
+            [id],
+            |row| row.get(0),
+        )?;
+        timeline.detach_prefix(fork.try_into()?);
+    }
+    Ok(())
+}
+
 pub(crate) fn read_meta(conn: &Connection, session: &str) -> anyhow::Result<Meta> {
     anyhow::ensure!(
         !pending_history(conn, session)?,
         "Thread history is being updated."
     );
-    let meta = conn
+    let mut meta = conn
         .query_row(
             "SELECT cli_session,title,seq,usage_in,usage_out,queue,coalesce(draft,''),side,mark,origin,
                     usage_cached,default_model,coalesce(draft_files,'[]'),coalesce(draft_origin,''),
@@ -1075,6 +1093,7 @@ pub(crate) fn read_meta(conn: &Connection, session: &str) -> anyhow::Result<Meta
             rusqlite::Error::QueryReturnedNoRows => Ok(Meta::default()),
             other => Err(other),
         })?;
+    detach_fork(conn, session, &mut meta.timeline)?;
     Ok(meta)
 }
 

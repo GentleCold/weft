@@ -21,6 +21,14 @@ pub(crate) struct Part {
 }
 
 impl Part {
+    fn detach(&mut self) {
+        self.native = None;
+        self.origin = None;
+        self.mark = None;
+        self.checkpoint = None;
+        self.history = None;
+    }
+
     // A visible fork starts a fresh CLI. Never export or resume a live native log.
     pub(super) fn visible(
         end: usize,
@@ -137,6 +145,15 @@ impl Timeline {
         })
     }
 
+    pub(crate) fn detach_prefix(&mut self, fork: u64) {
+        let end = self.inherited.as_ref().map_or(fork, |p| fork.max(p.len));
+        for part in &mut self.parts {
+            if part.location.end <= end {
+                part.detach();
+            }
+        }
+    }
+
     pub fn prefix(&self, end: u64) -> Self {
         let mut copy = Self {
             hidden_files: self.files_before(end),
@@ -144,15 +161,10 @@ impl Timeline {
         };
         for part in &self.parts {
             let mut part = part.clone();
-            if part.location.end > end {
-                part.location.end = end;
-                // A fork through this run must never export its later tail.
-                part.native = None;
-                part.origin = None;
-                part.mark = None;
-                part.checkpoint = None;
-                part.history = None;
-            }
+            // Even a complete run can share a native log with a later
+            // part after a model change. The fork owns neither log.
+            part.detach();
+            part.location.end = part.location.end.min(end);
             let done = part.location.end == end;
             copy.parts.push(part);
             if done {
