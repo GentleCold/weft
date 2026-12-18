@@ -109,3 +109,18 @@ test("old exact references keep their scope, prose and quotations cannot add del
   assert.equal(refs[0].message, "result");
   assert.equal(refs[1].version, 7);
 });
+
+test("the composer offers a fresh session first, including after full-width input", async () => {
+  const { completion, shortcut, slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
+  for (const cli of ["codex", "claude", "agy"]) {
+    assert.equal(completion(cli, "　／"), "/");
+    assert.equal(completion(cli, " /NE"), "/ne");
+    assert.equal(completion(cli, "text /"), null);
+    assert.equal(completion(cli, "/tmp/file"), null);
+    const menu = slashMenu(cli, [{ label: "/new", description: "native" }], []);
+    assert.equal(menu[0].value, "/new");
+    assert.equal(menu.filter(item => item.value === "/new").length, 1);
+    assert.equal(shortcut(cli, "/new").name, "new");
+    assert.equal(shortcut(cli, "/reset").name, "clear");
+  }
+});

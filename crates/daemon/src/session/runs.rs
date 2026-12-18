@@ -224,7 +224,14 @@ impl Session {
             &next.cwd,
             next.provider_id.as_deref(),
         )?;
-        let restart = preset.cli != selected.cli
+        // A continuation at the same settings is an explicit request to
+        // start over in this thread. Effort alone is tuned outside a run switch.
+        let fresh = old.preset_id == next.preset_id
+            && old.project_id == next.project_id
+            && old.model == next.model
+            && old.worktree == next.worktree;
+        let restart = fresh
+            || preset.cli != selected.cli
             || old.provider_id != next.provider_id
             || old.cwd != next.cwd
             || preset.env_id != selected.env_id;

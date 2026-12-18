@@ -5,10 +5,10 @@ import { t } from "../strings";
 import type { IconName } from "./icons";
 
 const local = {
-  new: "plus", resume: "history", fork: "fork", rename: "edit", model: "shuttle", effort: "bolt",
+  new: "fresh", resume: "history", fork: "fork", rename: "edit", model: "shuttle", effort: "bolt",
   diff: "delta", files: "clip", tree: "folder", context: "context", skills: "extension", mcp: "network",
   plugins: "extension", note: "note", wake: "wake", usage: "usage", settings: "sliders", terminal: "terminal",
-  search: "search", login: "lock", help: "question", memory: "context", clear: "plus",
+  search: "search", login: "lock", help: "question", memory: "context", clear: "fresh",
 } satisfies Record<keyof typeof t.command.local, IconName>;
 type Local = keyof typeof local;
 
@@ -61,6 +61,7 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
   const add = (choice: Suggestion) => {
     if (!items.has(choice.value)) items.set(choice.value, choice);
   };
+  add(row("/new", c.local.new, "fresh"));
   add(row("/btw", c.btw, "fork"));
   for (const [name, note] of Object.entries(native[cli])) add(row("/" + name, note, "shuttle"));
   for (const name of Object.keys(local) as Local[]) {
@@ -89,6 +90,7 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
 
 /** Only complete fixed choices. Free-form tasks stay in the editor. */
 export function completion(cli: Cli, text: string): string | null {
+  text = text.trimStart().replace(/^／/, "/");
   if (text[0] !== "/") return null;
   if (/^\/[^\s/]*$/.test(text)) return text.toLowerCase();
   if (cli === "codex" && /^\/(?:goal|review|effort) [a-z]*$/.test(text)) return text;

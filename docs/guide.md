@@ -30,6 +30,13 @@ below it belong to its threads.
 3. Choose an effort level if the harness supports it. Each message keeps
    the level it had when you sent it.
 
+Choose **New session** in the thread header or send `/new` to start
+with an empty model context in the same thread. The model, working
+directory, messages and notes stay in place. The previous conversation
+is still available for explicit lookup. Wait for pending turns and
+questions to finish. The machine needs weftd 0.1.14 or later. Use **+**
+beside the project for a separate thread.
+
 **Continue** switches the engine or working location after the turn,
 queue and questions finish. A new native run can look up the
 earlier discussion. Old links still point to the files of their own run.
@@ -118,9 +125,10 @@ the reply read, reach the bottom of the last page. In **Files**, a
 shortcut takes you back to the full reply to check links. Weft skips
 extracting files and diagrams from incomplete Markdown.
 
-Click a thread title to rename it. Collapse the sidebar to switch between
-pinned, open and recent threads. Hover over the strip or focus a thread
-with Tab to read titles without moving the conversation.
+Click a thread title to rename it. The sidebar groups threads by project.
+Pins stay at the top of their project even when it folds. Hover anywhere
+on the collapsed sidebar or press Tab to reveal the list over the
+conversation. Layout transitions follow your system motion preference.
 
 **Fork** on a finished reply keeps the original running. In the middle
 of a turn the new thread ends at the selected paragraph and starts a fresh
@@ -145,7 +153,8 @@ to an empty composer. Changes on disk survive both actions.
 
 ## Connect threads
 
-Type `@` at the start of a word. One list groups results under machine and
+Type `@` at a word boundary or directly after a Chinese character.
+The menus also recognize full-width `＠` and `／`. One list groups results under machine and
 project headings. Search locally, press Tab to move and Enter to insert.
 Select a creation result to open its thread. A whole-thread reference
 allows the active agents to read and send across turns. A message or
@@ -153,8 +162,11 @@ note link shares only the chosen passage or revision.
 
 To reach another machine, both machines must be online. An isolated
 machine can mention a regular machine, but cannot receive mentions from
-other machines. Archiving either thread or changing runs invalidates
-the link between machines. Select the target again after restoring.
+other machines. Renaming a thread keeps its links. With the 0.1.14
+Worker, archiving a thread you already linked keeps it readable from
+the original thread and stops collaboration. Archiving the sender or
+changing runs ends the link. Select the target again after restoring
+or if a previous Worker already removed the link.
 
 The agent can run these commands inside Weft. Substitute the IDs it can
 see. Reuse the same key for a retry within a turn.
@@ -336,8 +348,8 @@ Check multiline pastes. Restarting the daemon ends its terminals.
 
 On a phone, Search and Files sit beside the title. Open the grid for
 notes, instructions, terminals and scheduled wakes. Find Git under Files.
-The archive icon beside a machine reveals its read-only threads across
-projects. Archived threads appear last in the @ picker. Tool calls with no details share
+The archive icon beside a machine opens a separate list of read-only
+threads. Search by title or project, then open, restore or delete a thread. Archived threads appear last in the @ picker. Tool calls with no details share
 one count per visible turn. Expand a summary to inspect available details.
 
 ## Engines and usage

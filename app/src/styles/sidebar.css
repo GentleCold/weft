@@ -34,14 +34,14 @@
   padding-bottom: 18px;
   overscroll-behavior-y: contain;
   scroll-padding-block: 88px 16px;
-  --machine-height: 44px;
-  --row-height: max(56px, 1.48em + 34px);
+  --machine-height: 40px;
+  --row-height: max(50px, 1.48em + 28px);
 }
 @supports not selector(:popover-open) {
   .side-list:has(.choices) { contain: size style; }
 }
 .machine-group { margin-bottom: 6px; }
-.project { padding-block: 2px 7px; }
+.project { padding-bottom: 4px; }
 .project-head {
   position: sticky;
   top: var(--machine-height);
@@ -101,9 +101,9 @@
   height: 100%;
   gap: 8px;
   padding-inline: 14px 6px;
-  font-size: 16px;
+  font-size: 14px;
 }
-.machine-head .icon-machine { width: 26px; height: 26px; }
+.machine-head .icon-machine { width: 20px; height: 20px; }
 .machine-head { padding-right: 7px; }
 .machine-head > .icon-btn { width: 30px; height: 32px; }
 @media (pointer: coarse) {
@@ -203,8 +203,9 @@
   }
 }
 .project-head > .project-fold {
-  height: 44px;
-  padding-left: 26px;
+  height: 38px;
+  font-size: 14px;
+  padding-left: 22px;
   gap: 7px;
 }
 .project-name { font-weight: 650; }
@@ -220,15 +221,17 @@
   user-select: none;
   display: grid;
   place-items: center;
-  width: 26px;
+  width: 22px;
 }
 .project-grip .icon { width: 16px; height: 16px; opacity: .64; }
 @media (hover: hover) and (pointer: fine) {
-  .project-grip:not(:focus-visible):not(:active) .icon { opacity: .25; }
+  .project-grip:not(:focus-visible):not(:active) .icon { opacity: 0; }
+  .project-head:not(:hover, :focus-within) .icon-btn:has(.icon-edit) { opacity: 0; }
   :is(.project-head, .machine-head):hover .project-grip .icon { opacity: .9; }
 }
 .project-grip:active { background: var(--hl); cursor: var(--cursor-hold, grabbing); }
-.project-grip + .project-fold { padding-left: 0; }
+.project-head .project-grip + .project-fold { padding-left: 0; }
+.machine-head .project-grip + .project-fold { padding-left: 0; }
 .machine-group[data-drop="before"] > .machine-head,
 .project[data-drop="before"] > .project-head { box-shadow: inset 0 3px var(--ink); }
 .machine-group[data-drop="after"] > .machine-head,
@@ -262,7 +265,13 @@
   color: var(--muted);
 }
 .empty-directory .icon { width: 16px; height: 16px; }
-.archive-label { margin: 4px 14px 6px 24px; font-size: 13px; color: var(--indigo); }
+.dialog:has(.archive-browser) { height: min(580px, 100%); }
+.dialog-body:has(> .archive-browser) { flex: 1; padding: 0; overflow: hidden; }
+.dialog-body > .archive-browser { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.archive-browser .search-field { border-bottom: 1px solid var(--soft); }
+.archive-browser .side-list { padding-top: 6px; scroll-padding-top: 6px; }
+.archive-browser .row { background: var(--paper); }
+.archive-browser .row-main { padding-left: 10px; }
 .row.shelved .row-title {
   color: var(--muted);
 }
@@ -317,7 +326,7 @@
   gap: 10px;
   flex: 1;
   min-width: 0;
-  padding: 7px 10px 7px calc(44px + var(--depth, 0) * 10px);
+  padding: 4px 10px 4px calc(37px + var(--depth, 0) * 10px);
   line-height: 1.48;
   height: 100%;
   border: 0;
@@ -374,7 +383,7 @@
 }
 .row.current {
   background: var(--paper);
-  box-shadow: inset 0 0 0 1px #30293c12, var(--surface);
+  box-shadow: var(--surface);
 }
 .row.current::before {
   content: "";
@@ -438,20 +447,7 @@
   height: 14px;
 }
 
-.space-pinned {
-  padding-block: 4px;
-  border-bottom: 1px solid var(--soft);
-}
-.space-pinned .row:not(.current) {
-  background: #ffffff85;
-  box-shadow: inset 0 0 0 1px #30293c18;
-}
-.space-pinned .row:not(.current):is(.pressed, :focus-within) { background: var(--paper); }
-.space-pinned .row { height: calc(var(--row-height) - 4px); margin-bottom: 4px; }
-.space-pinned .row-main, .row.shelved .row-main { padding-left: 16px; }
-@media (hover: hover) {
-  .space-pinned .row:not(.current):hover { background: var(--paper); }
-}
+.space-pinned .icon-pin { width: 13px; height: 13px; color: var(--link); }
 .row-body small {
   display: flex;
   align-items: center;
@@ -466,3 +462,96 @@
 .session-directory { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
 .project-default { display: flex; align-items: center; gap: 8px; }
 .session-directory code { color: var(--muted); overflow-wrap: anywhere; }
+
+.side-foot {
+  display: flex;
+  gap: 4px;
+  flex: none;
+  margin-inline: 9px;
+  padding-block: 6px 9px;
+  border-top: 1px solid var(--soft);
+}
+.side-foot .icon-btn {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex: 1;
+  min-height: 38px;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.side-foot .icon { width: 18px; height: 18px; }
+.side-foot .marked::after { right: 6px; }
+.side :is(.machine-head, .project-head, .side-search, .side-foot, .side-head) .icon {
+  color: inherit;
+  --thread-color: currentColor;
+}
+.side :is(.icon-btn, .project-grip) { color: var(--muted); }
+@media (hover: hover) {
+  .side .icon-btn:enabled:hover { color: var(--ink); background: #ffffffb8; }
+}
+@media (pointer: coarse) {
+  .side-foot .icon-btn, .project-head .project-fold { min-height: 44px; }
+}
+
+/* Keep the same scroll root and click targets when the list folds. Only
+   the outer edge moves on hover, leaving the reading area untouched. */
+.side.rail {
+  --peek: 0;
+  --width: 288px;
+  width: calc(var(--list) + var(--peek) * (var(--width) - var(--list)));
+  overflow: clip;
+  z-index: 10;
+  box-shadow: 6px 0 20px rgb(45 42 37 / calc(var(--peek) * .1));
+}
+@media (hover: hover) {
+  .side.rail:hover { --peek: 1; }
+}
+.side.rail:has(:focus-visible, .row.pressed) { --peek: 1; }
+.rail .side-head, .rail .machine-group { width: var(--width); }
+.rail .side-head { padding-left: 9px; gap: 10px; }
+.rail .side-head > :not(.not-narrow), .rail .side-search > :not(.icon),
+.rail .side-foot span, .rail .project-fold > :not(.project-mark, .icon-machine),
+.rail .row-body, .rail .empty-directory, .rail .row-elbow { opacity: var(--peek); }
+.rail .side-search {
+  width: calc(var(--width) - 16px);
+  margin-inline: 8px;
+  padding-inline: 9px 12px;
+  gap: 14px;
+  border-color: transparent;
+  background: transparent;
+}
+.rail .side-list { scrollbar-width: none; }
+.rail .machine-head, .rail .project-head { padding-left: 0; }
+.rail .project-grip { order: 1; }
+.side.rail .project-fold { padding-left: 13px; gap: 12px; }
+.side.rail .machine-head .project-fold { padding-left: 16px; gap: 15px; }
+.rail .row { margin-inline: 6px; }
+.rail .row-main { padding-left: 9px; gap: 13px; }
+.rail .thread-mark .session-mark {
+  position: absolute;
+  right: -6px;
+  bottom: -5px;
+  background: var(--canvas);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--canvas);
+}
+.rail .row-elbow { position: absolute; left: 13px; width: 6px; }
+.rail .row.current::before { left: 0; }
+.rail .side-foot { flex-direction: column; }
+.rail .side-foot .icon-btn {
+  width: calc(var(--width) - 18px);
+  justify-content: flex-start;
+  padding-inline: 7px;
+  gap: 15px;
+}
+.rail .side-foot .marked::after { left: 22px; }
+@media (prefers-reduced-motion: no-preference) {
+  .side.rail {
+    transition: width 175ms cubic-bezier(.22,.76,.3,1) 90ms, box-shadow 160ms 90ms;
+  }
+  .rail :is(.side-head > *, .side-foot span, .side-search > *, .project-fold > *, .row-body, .empty-directory) {
+    transition: opacity 125ms 105ms;
+  }
+}

@@ -210,6 +210,7 @@ export function Search(props: { onClose: () => void }): JSX.Element {
               <button
                 type="button"
                 class={{ on: scope() === each }}
+                aria-pressed={scope() === each ? "true" : "false"}
                 onClick={() => turnTo(each)}
               >
                 {t.search.scopes[each]}

@@ -45,6 +45,7 @@ import {
   viewing,
   zoomed,
 } from "../state/ui";
+import { paneMotion } from "../lib/motion";
 import { t } from "../strings";
 import { Chat } from "./Chat";
 import { ContextDialog } from "./Context";
@@ -52,9 +53,9 @@ import { CliSessions } from "./CliSessions";
 import { Panel } from "./Panel";
 import { ProjectDialog } from "./ProjectDialog";
 import { Search } from "./Search";
-import { SessionDialog } from "./SessionDialog";
+import { FreshSession, SessionDialog } from "./SessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
-import { Sidebar } from "./Sidebar";
+import { ArchiveDialog, Sidebar } from "./Sidebar";
 import { Confirm, DragLine } from "./ui";
 import { TerminalDialog } from "./Terminal";
 import { UsageDialog } from "./Usage";
@@ -95,6 +96,11 @@ export function Workbench(): JSX.Element {
   const dismiss = (open: ReturnType<typeof dialog>) => () => setDialog((current) => current === open ? null : current);
   let root!: HTMLDivElement;
   onSettled(() => measureWorkplace(root));
+  const move = paneMotion(":scope > .panes > .chat, :scope > .dock, :scope > .panel");
+  createEffect(() => [
+    pane(), rows(), ...shown(), ...shares(), listWidth(), panel(), panelOver(), sharedBar(), dockBelow(),
+    !!viewing(), focusedViewer(), sideWidths().dock, sideWidths().lower, sideWidths().panel,
+  ], () => move(root));
   const covered = () => narrow() && viewerLayer();
   // Only overlays take focus. Remember the reader's opener for its whole
   // lifetime, even when resizing moves it between dock and overlay.
@@ -238,12 +244,18 @@ export function Workbench(): JSX.Element {
         <Match when={dialog()?.kind === "local" && dialog()} keyed>
           {(open) => open.kind === "local" && <CliSessions choice={open.choice} preset={open.preset} project={open.project} onClose={dismiss(open)} />}
         </Match>
+        <Match when={dialog()?.kind === "archive" && dialog()} keyed>
+          {(open) => open.kind === "archive" && <ArchiveDialog machineId={open.machineId} onClose={dismiss(open)} />}
+        </Match>
         <Match when={dialog()?.kind === "search"}>
           <Search onClose={close} />
         </Match>
         <Match when={dialog()?.kind === "project" && dialog()} keyed>
           {(open) => open.kind === "project" &&
             <ProjectDialog machineId={open.machineId} project={open.project} copyId={open.copyId} onClose={dismiss(open)} />}
+        </Match>
+        <Match when={dialog()?.kind === "fresh" && dialog()} keyed>
+          {(open) => open.kind === "fresh" && <FreshSession thread={open.thread} onClose={dismiss(open)} />}
         </Match>
         <Match when={dialog()?.kind === "session" && dialog()} keyed>
           {(open) => open.kind === "session" &&

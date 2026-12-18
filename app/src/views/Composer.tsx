@@ -1,5 +1,5 @@
 import { snapshot, createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
 
 import { completion, shortcut, branchQuestion, slashMenu, suggestions } from "../lib/slash";
 import { issue, runShortcut } from "../state/shortcuts";
@@ -254,7 +254,8 @@ export function Composer(props: {
     const word = typed();
     return word === null ? [] : suggestions(catalog(), word);
   });
-  const offering = () => focused() && !editing() && !shut() && matches().length > 0;
+  const offering = () => focused() && !editing() && !shut() && !history() &&
+    (mention() !== undefined || matches().length > 0);
   createEffect(offering, (open) => open ? menuLayer(() => setShut(true)) : undefined);
 
   // A remote draft does not launch a CLI to look up completions. A
@@ -458,6 +459,7 @@ export function Composer(props: {
     if (!offering() || (event.shiftKey && event.key !== "Tab") || event.isComposing || event.keyCode === 229) return false;
     const { key } = event;
     const count = matches().length;
+    if (!count && key !== "Escape") return false;
     if (key === "Tab" && mention() !== undefined) setActive((at) => (at + (event.shiftKey ? count - 1 : 1)) % count);
     else if (key === "ArrowDown") setActive((at) => (at + 1) % count);
     else if (key === "ArrowUp") setActive((at) => (at + count - 1) % count);
@@ -482,6 +484,10 @@ export function Composer(props: {
       placeholder: untrack(hint),
       onChange: edit,
       onMention: setMention,
+      onFocus: (next) => {
+        setFocused(next);
+        if (!next) setMention(undefined);
+      },
       onSubmit: send,
       onFiles: (files) => { if (!editing()) attach(sessionId, files); },
       clipboard: fileClipboard(sessionId, sessionId, savedFiles),
@@ -592,9 +598,12 @@ export function Composer(props: {
         </ul>
       </Show>
       <Show when={offering()}>
-        <Choices anchor={box} input={editor?.input} label={t.chat.suggestions}
-          choices={matches()} active={Math.min(active(), matches().length - 1)} onPick={take}
-          caption={mention() === undefined ? t.cli[cli()] + " · " + t.command.prompt : t.thread.browse} />
+        <Portal>
+          <Choices completions anchor={box} input={editor?.input} label={t.chat.suggestions}
+            choices={matches()} active={Math.min(active(), matches().length - 1)} onPick={take}
+            caption={mention() === undefined ? t.cli[cli()] + " · " + t.command.prompt :
+              matches().length ? t.thread.browse : t.thread.noMatches} />
+        </Portal>
       </Show>
       <Show when={waitForIdle()}><p class="notice-line" role="status">{t.chat.resumeIdle}</p></Show>
       <Show when={recallError()}><p class="notice-line problem" role="alert">{recallError()}</p></Show>
@@ -603,8 +612,7 @@ export function Composer(props: {
           <Stashes id={sessionId} trigger={stashButton} hasDraft={!!text()} disabled={stashBlocked()}
             pending={stashing()} apply={applyStash} close={() => showStashes(false)} failed={stashFailed} />
         </Show>
-        <div class="composer-text" inert={!!editing()} ref={holder} onFocusIn={() => setFocused(true)}
-          onFocusOut={() => { setFocused(false); setMention(undefined); }} />
+        <div class="composer-text" inert={!!editing()} ref={holder} />
         <div class="composer-bar" onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} disabled={!!editing()} onClick={() => picker.click()} />
           <button type="button" class="icon-btn stash" ref={stashButton} disabled={stashing() || stashBlocked()}

@@ -128,7 +128,6 @@ export function WorkspaceBar(props: { inline?: boolean; children?: JSX.Element; 
             <ProjectMark id={project()!.id} size={24} /><strong>{projectName(project()!)}</strong>
           </span>
         </Show>
-        <Show when={paneCount() > 1 || canAddPane() || opened().length}><Layout /></Show>
         <Show when={!props.inline}><span class="grow" /></Show>
         <Show when={opened().length && !viewing()}>
           <button type="button" class="resume-views" onClick={restoreViewer} aria-label={t.viewer.open(opened().length)} title={t.viewer.open(opened().length)}>
@@ -157,6 +156,7 @@ export function WorkspaceBar(props: { inline?: boolean; children?: JSX.Element; 
           </Show>
         </div>
       </Show>
+      <Show when={!narrow() && (paneCount() > 1 || canAddPane() || opened().length)}><Layout /></Show>
     </nav>
   );
 }

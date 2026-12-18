@@ -152,7 +152,15 @@
   box-shadow: var(--surface);
 }
 .workspace-bar button:focus-visible { outline-offset: -2px; }
-.pane-layout { flex: none; }
+.pane-layout { flex: none; border-left: var(--line); margin-left: 4px; padding-left: 5px; }
+.chat-head > .icon-btn > .icon, .workspace-tools button > .icon, .pane-layout .switch-trigger > .icon {
+  color: inherit;
+  --thread-color: currentColor;
+}
+.chat-head .workspace-tools button, .chat-head > .icon-btn:has(span) { color: #555968; }
+@media (hover: hover) {
+  .chat-head .workspace-tools button:not(.on):hover { background: var(--hl-soft); }
+}
 .pane-layout .switch-trigger { color: var(--muted); gap: 6px; }
 .pane-layout .switch-list { width: min(288px, 100vw - 16px); }
 .pane-layout .arrangements .icon + .icon { margin-left: auto; color: var(--link); }
@@ -162,7 +170,7 @@
 .work-modes button { flex: 1; gap: 6px; justify-content: center; }
 .work-modes button[aria-pressed="true"] { color: var(--indigo); background: #555b9614; font-weight: 600; }
 @media (hover: hover) {
-  .workspace-tools button:not(.on):hover, .rail-panes button:hover, .workspace-bar .resume-views:hover {
+  .workspace-tools button:not(.on):hover, .workspace-bar .resume-views:hover {
     background: #ffffffbd;
     color: var(--ink);
   }
@@ -182,101 +190,14 @@
   .chat-head .workspace-tools button, .chat-head .resume-views { padding-inline: 8px; }
   .chat-head .workspace-tools button.on { background: #555b9614; color: var(--indigo); box-shadow: none; }
   .chat-head:has(.switch-list) { z-index: 6; }
-  @container (max-width: 760px) {
+  @container (max-width: 850px) {
     .chat-head > .icon-btn > span, .chat-head .pane-layout .switch-trigger > span,
     .chat-head .workspace-tools button span, .chat-head .resume-views span { display: none; }
     .chat-head .workspace-tools, .chat-head > .workspace-bar { gap: 0; }
     .chat-head .pane-layout .switch-trigger .icon-down { display: none; }
     .chat-head .pane-layout .switch-trigger { padding: 0 7px; }
   }
-  .workbench.collapsed > .side { display: none; }
-  .work-rail {
-    display: flex;
-    flex-direction: column;
-    grid-area: 1 / 1 / -1;
-    align-items: center;
-    gap: 5px;
-    padding-bottom: 10px;
-    min-height: 0;
-    background: transparent;
-  }
-  .rail-brand {
-    display: grid;
-    place-items: center;
-    width: 100%;
-    flex: 0 0 48px;
-    background: transparent;
-  }
-  .rail-brand .weave { width: 25px; height: 25px; }
-  .rail-panes {
-    position: relative;
-    align-self: start;
-    display: flex;
-    flex-direction: column;
-    padding: 5px 4px;
-    gap: 4px;
-    border-block: 1px solid var(--soft);
-    overflow: hidden auto;
-    scrollbar-width: none;
-    overscroll-behavior: contain;
-    background: var(--canvas);
-  }
-  .rail-panes:empty { display: none; }
-  .rail-panes button {
-    position: relative;
-    display: flex;
-    align-items: center;
-    flex: none;
-    height: 44px;
-    padding: 0 calc(var(--peek, 0) * 9px) 0 8px;
-    border: 0;
-    border-radius: 11px;
-    background: none;
-    text-align: left;
-  }
-  .rail-panes button.pinned {
-    background: #ffffff85;
-    box-shadow: inset 0 0 0 1px #30293c1c;
-  }
-  .rail-panes .pinned + button:not(.pinned) { margin-top: 9px; }
-  .rail-panes .pinned + button:not(.pinned)::before {
-    position: absolute;
-    content: "";
-    inset: -7px 4px auto;
-    height: 1px;
-    background: var(--soft);
-  }
-  .rail-panes button.current {
-    background: var(--paper);
-    box-shadow: inset 3px 0 var(--thread), inset 0 0 0 1px #30293c16;
-  }
-  .rail-label {
-    display: grid;
-    overflow: hidden;
-    flex: 1;
-    opacity: var(--peek, 0);
-    padding-inline: calc(var(--peek, 0) * 10px);
-    font-size: 13px;
-  }
-  .rail-label > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rail-label small { color: var(--muted); font-size: 12px; }
-  .rail-panes .session-mark { flex: none; width: 13px; height: 14px; }
-  .rail-panes :is(.session-notice, .thread-loader) { width: 12px; height: 12px; }
-  @media (hover: hover) {
-    .rail-panes:hover { --peek: 1; }
-  }
-  .rail-panes:has(:focus-visible) { --peek: 1; }
-  .rail-panes {
-    z-index: 4;
-    width: calc(var(--list) + var(--peek, 0) * (284px - var(--list)));
-    border-radius: 0 calc(var(--peek, 0) * 14px) calc(var(--peek, 0) * 14px) 0;
-    box-shadow: 5px 6px 18px rgb(45 42 37 / calc(var(--peek, 0) * .1));
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .rail-panes { transition: width 190ms cubic-bezier(.2,.8,.25,1) 100ms, box-shadow 160ms 100ms; }
-    .rail-panes button { transition: padding-right 175ms 100ms; }
-    .rail-label { transition: opacity 130ms 115ms, padding 175ms 100ms; }
-  }
+  .workbench.collapsed > .side:not(.rail) { display: none; }
   .panel { position: relative; }
   .panel > .panel-line-grip { position: absolute; inset: 0 auto 0 0; }
   .workbench { --seam: 8px; --top: var(--seam); }
