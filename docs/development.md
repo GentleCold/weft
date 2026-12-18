@@ -209,8 +209,10 @@ docs/design      the architecture diagram and its source, logo
 docs/screenshots the pictures in the README
 ```
 
-The architecture diagram in the README is a capture of
-`docs/design/architecture.html`.
+To refresh both README diagrams, open `docs/design/architecture.html`
+at 1200 × 520 CSS pixels and capture at 2× density. Save the default view
+as `architecture.png` and the `?lang=zh-CN` view as `architecture.zh-CN.png`
+beside the source.
 
 ## Cloud Hub
 

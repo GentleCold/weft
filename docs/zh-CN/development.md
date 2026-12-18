@@ -87,7 +87,7 @@ docs/design      架构图及其源文件、logo
 docs/screenshots README 用的截图
 ```
 
-README 里的架构图由 `docs/design/architecture.html` 截图得到。
+更新两份 README 的架构图时，打开 `docs/design/architecture.html`，将视口设为 1200 × 520 CSS 像素，按 2 倍像素密度截图。默认页面保存为 `architecture.png`，在地址末尾加上 `?lang=zh-CN` 后保存为 `architecture.zh-CN.png`。两张图都放在源文件旁。
 
 ## 云端 Hub
 
