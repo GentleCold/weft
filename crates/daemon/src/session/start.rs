@@ -60,6 +60,15 @@ impl Session {
         let fresh = !wake
             && source.is_none()
             && launch.command(&mut input, !attachments.is_empty(), menu)?;
+        // Dropping just the idle transport preserves the native session ID.
+        // If a background task or answer owns it, defer the refresh.
+        if self
+            .agent
+            .as_ref()
+            .is_some_and(|agent| agent.resume_when_idle && agent.controls.is_empty())
+        {
+            self.match_agent(None);
+        }
         if !self.match_agent((!fresh).then_some(&launch)) {
             return Err(
                 "Finish or stop the background work before starting a new agent process.".into(),
@@ -201,6 +210,7 @@ impl Session {
                 .insert("WEFT_REQUEST_TOKEN".into(), request_token.clone());
             let (tx, task, events) = agent::spawn(process, history, &mut locations);
             self.agent = Some(Agent {
+                resume_when_idle: false,
                 request_token,
                 request_label: None,
                 locations,

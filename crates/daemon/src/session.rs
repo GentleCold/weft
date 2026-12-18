@@ -505,6 +505,9 @@ struct PendingControl {
 }
 
 struct Agent {
+    /// Some Codex connections accept new turns after an asynchronous question
+    /// but finish them before recording the input. Resume once it is safe.
+    resume_when_idle: bool,
     request_token: String,
     request_label: Option<String>,
     locations: crate::uploads::Locations,
@@ -1409,7 +1412,20 @@ impl Session {
                     self.save_meta();
                 }
             }
-            AgentEvent::Upsert { id, body } => self.upsert(id, body),
+            AgentEvent::Upsert { id, body } => {
+                if matches!(
+                    body,
+                    ItemBody::Question {
+                        delivery: Delivery::FollowUp,
+                        ..
+                    }
+                ) {
+                    if let Some(agent) = &mut self.agent {
+                        agent.resume_when_idle = agent.launch.cli == Cli::Codex;
+                    }
+                }
+                self.upsert(id, body);
+            }
             AgentEvent::Inside { parent, id, body } => self.place(id, body, Some(parent)),
             AgentEvent::Append { id, text } => {
                 let Some(&at) = self.items.index.get(&id) else {
@@ -1529,7 +1545,17 @@ impl Session {
         }
     }
 
-    async fn turn_end(&mut self, outcome: Outcome) {
+    fn empty_codex_turn(&self) -> bool {
+        let (Some(agent), Some(at)) = (&self.agent, self.last_prompt) else {
+            return false;
+        };
+        self.turn_usage.is_none()
+            && self.items.len() == at + 1
+            && matches!(&self.items[at].body, ItemBody::User { text, .. }
+                if agent::expects_output(agent.launch.cli, text))
+    }
+
+    async fn turn_end(&mut self, mut outcome: Outcome) {
         self.end_remote();
         self.proposals = 0;
         self.end_guidance();
@@ -1538,6 +1564,14 @@ impl Session {
         let cut = (self.stop_at.is_some() || requested.is_some())
             && matches!(outcome, Outcome::Interrupted | Outcome::Paused);
         let stopped = self.stop_at.is_some() || cut;
+        // A completion receipt alone does not prove the CLI consumed the
+        // prompt. Do not release another queued message or retry this one.
+        if !stopped && matches!(outcome, Outcome::Completed) && self.empty_codex_turn() {
+            if let Some(agent) = &mut self.agent {
+                agent.resume_when_idle = true;
+            }
+            outcome = Outcome::Failed("codex_empty_turn".into());
+        }
         let completed = matches!(outcome, Outcome::Completed);
         let error = match outcome {
             Outcome::Failed(message) | Outcome::Blocked(message) | Outcome::Limited(message) => {

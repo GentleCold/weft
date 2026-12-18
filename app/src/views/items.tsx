@@ -80,6 +80,7 @@ export function ItemView(props: {
             <UserMessage
               id={props.item.id}
               route={body().route}
+              replyTo={body().reply_to}
               text={body().text}
               references={body().references}
               attachments={body().attachments}
@@ -202,6 +203,7 @@ function Compaction(props: { body: Body<"compaction"> }) {
 function UserMessage(props: {
   id: string;
   route?: MessageRoute;
+  replyTo?: string;
   text: string;
   references?: string[];
   attachments: Attachment[];
@@ -209,6 +211,19 @@ function UserMessage(props: {
   at: number;
   onRewind?: () => void;
 }): JSX.Element {
+  // A late answer is a real turn. Use the original form when resident
+  // and keep the complete prompt available for copying and older pages.
+  const reply = createMemo(() => {
+    if (!props.replyTo) return;
+    const view = content.views[props.sessionId];
+    const at = itemPosition(props.sessionId, props.replyTo);
+    if (!view || at === undefined) {
+      void view?.rev;
+      return;
+    }
+    const body = view.items[at - view.start]?.body;
+    if (body?.kind === "question" && body.answers?.length) return body;
+  });
   const task = createMemo(() => props.route?.source || props.route?.wake_at ? undefined : planTask(props.text));
   return (
     <>
@@ -220,8 +235,17 @@ function UserMessage(props: {
           {(peer) => <PeerLink sessionId={props.sessionId} peer={peer()} message={props.id} />}
         </Show>
         <Show when={task() !== undefined}><span class="plan-origin">{t.item.plan}</span></Show>
-        <UserText sessionId={props.sessionId} text={task() ?? props.text}
-          attachments={props.attachments} links={props.references} />
+        <Show when={reply()} fallback={
+          <UserText sessionId={props.sessionId} text={task() ?? props.text}
+            attachments={props.attachments} links={props.references} />
+        }>
+          {(form) => <For each={form().questions}>
+            {(question, index) => <p class="reply-answer">
+              <span class="muted">{question.header || question.text}</span>
+              {form().answers?.[index()]}
+            </p>}
+          </For>}
+        </Show>
       </div>
       <div class="user-foot">
         <Show when={!props.route?.wake_at && props.route}>

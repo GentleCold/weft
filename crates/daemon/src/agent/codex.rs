@@ -396,6 +396,11 @@ pub(crate) fn live_control(cli: Cli, text: &str) -> Option<Control> {
     }
 }
 
+pub(crate) fn expects_output(cli: Cli, text: &str) -> bool {
+    cli == Cli::Codex
+        && !super::slash::parse(text).is_some_and(|(name, _)| commands::separate_command(name))
+}
+
 impl Launch {
     /// Goal management can succeed without starting a native turn. Every
     /// completed Codex turn, including one run for a goal, supplies a mark.
@@ -1576,5 +1581,32 @@ fn command_text(value: &Value) -> String {
             only["command"].as_str().unwrap_or("").to_string()
         }
         _ => value["command"].as_str().unwrap_or("").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_completion_is_unexpected_for_prompts_and_delayed_answers() {
+        let answer = super::super::input::follow_up(&[], &[]);
+        for text in ["", "continue", "/plan test this", "/tmp/file", &answer] {
+            assert!(expects_output(Cli::Codex, text));
+            assert!(!expects_output(Cli::Claude, text));
+            assert!(!expects_output(Cli::Agy, text));
+        }
+        for command in [
+            "/goal",
+            "/goal pause",
+            "/ps",
+            "/status",
+            "/hooks",
+            "/permissions",
+            "/review",
+            "/compact",
+        ] {
+            assert!(!expects_output(Cli::Codex, command));
+        }
     }
 }

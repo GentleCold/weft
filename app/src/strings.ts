@@ -726,6 +726,7 @@ export const t = {
       interrupted: "已中断",
       transcript_only: "对话记录已保留。原生会话缺失或无法安全续接，下一条消息会开启新上下文。",
       rewind_unavailable: "对话记录已保留，部分原生回退点不可用。",
+      codex_empty_turn: "Codex 没有返回内容，队列已暂停。请核对执行情况，再重新发送需要处理的消息。",
       daemon_restarted: "守护进程重启过，这一轮被中断",
     } as Record<string, string>,
   },
