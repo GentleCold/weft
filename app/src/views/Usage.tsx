@@ -164,11 +164,11 @@ function Metrics(props: { totals: Totals; active: number; selected?: number; ava
         caption={props.selected ? date(props.selected) : u.days(props.active)} />
       <Metric label={u.elapsed} value={all().timed ? duration(all().elapsed_ms) : undefined}
         caption={reports(all().timed)} />
-      <Metric label={u.output} value={all().outputs ? count(all().output) : undefined}
-        exact={all().outputs ? integer.format(all().output) : undefined} caption={reports(all().outputs)} />
       <Metric label={u.input} value={all().contexts ? count(all().context) : undefined}
         exact={all().contexts ? integer.format(all().context) + " · " + reports(all().contexts) : undefined}
         caption={all().cache_base ? u.cache(percent(all().cached, all().cache_base)) : reports(all().contexts)} />
+      <Metric label={u.output} value={all().outputs ? count(all().output) : undefined}
+        exact={all().outputs ? integer.format(all().output) : undefined} caption={reports(all().outputs)} />
     </dl>
   );
 }

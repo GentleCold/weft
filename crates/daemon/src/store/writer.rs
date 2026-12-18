@@ -269,7 +269,9 @@ impl Batch {
                 // session's file. Reject stale references independently
                 // of unrelated writers sharing this transaction.
                 let files: &[Attachment] = match &change {
-                    Change::Draft => &meta.draft_files,
+                    Change::SaveStash(_) | Change::RemoveStash(_) | Change::Draft => {
+                        &meta.draft_files
+                    }
                     Change::Enqueue => meta.queue.last().map_or(&[][..], |q| &q.attachments),
                     Change::Start { item, .. } => match &item.body {
                         ItemBody::User { attachments, .. } => attachments,
@@ -296,6 +298,20 @@ impl Batch {
                         return Ok(());
                     }
                 }
+                if let Change::SaveStash(key) | Change::RemoveStash(key) = &change {
+                    if drafts::stash(
+                        tx,
+                        &session,
+                        key,
+                        &meta,
+                        matches!(change, Change::SaveStash(_)),
+                    )? {
+                        self.replies.push(done);
+                    } else {
+                        let _ = done.send(Err("The stash changed or is full.".into()));
+                    }
+                    return Ok(());
+                }
                 if matches!(change, Change::Draft) {
                     self.replies.push(done);
                     tx.prepare_cached("INSERT OR IGNORE INTO sessions(id) VALUES (?1)")?
@@ -306,6 +322,7 @@ impl Batch {
                 let mut cleanup = None;
                 put_meta(tx, &session, &meta)?;
                 match change {
+                    Change::SaveStash(_) | Change::RemoveStash(_) => unreachable!(),
                     Change::Meta | Change::Draft | Change::Enqueue | Change::Schedule(_) => (),
                     Change::Withdraw(id) => {
                         tx.execute(
@@ -415,7 +432,7 @@ impl Batch {
                 tx.execute("DELETE FROM rejected_threads WHERE source=?1", [&session])?;
                 crate::notebook::remove(tx, &session)?;
                 tx.execute("DELETE FROM asides WHERE session=?1", [&session])?;
-                upload_refs::release(tx, &session, -2, 0)?;
+                upload_refs::release(tx, &session, i64::MIN, 0)?;
                 self.released = true;
                 tx.execute("DELETE FROM pending_history WHERE target=?1", [&session])?;
                 let cleanup = Trim::begin(tx, &session, None)?;

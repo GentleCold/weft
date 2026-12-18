@@ -19,10 +19,11 @@ import type { ReviewPoint } from "./ReviewPoint";
 import type { ReviewRange } from "./ReviewRange";
 import type { RunLocation } from "./RunLocation";
 import type { SpaceIndex } from "./SpaceIndex";
+import type { StashPreview } from "./StashPreview";
 import type { UsageDay } from "./UsageDay";
 import type { Wake } from "./Wake";
 
-export type Reply = { "kind": "usage", project_id?: string, days: Array<UsageDay>,
+export type Reply = { "kind": "stashes", entries: Array<StashPreview>, } | { "kind": "stash_changed" } | { "kind": "usage", project_id?: string, days: Array<UsageDay>,
 /**
  * First retained turn in this scope, even outside the requested range.
  */

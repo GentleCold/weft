@@ -97,7 +97,7 @@
   .chat-head > .icon-btn:has(span) { padding-inline: 6px; }
 }
 @media (hover: hover) {
-  .chat-name:hover { color: var(--link); }
+  .chat-name:enabled:hover { color: var(--link); }
 }
 .chat-title strong,
 .chat-meta {
@@ -216,34 +216,27 @@
 }
 .turn-ticks {
   position: absolute;
-  inset: 0 auto 0 5px;
-  width: 10px;
-  height: 100%;
-  stroke: currentColor;
-  stroke-width: 2px;
-  shape-rendering: crispEdges;
-}
-.turn-thread, .turn-tip {
-  position: absolute;
-  left: 4px;
-  width: 16px;
-  transform: translateY(-50%);
+  inset: 0 0 0 4px;
   pointer-events: none;
 }
-.turn-thread {
-  height: 8px;
-  background: var(--link);
-  clip-path: polygon(0 25%, 70% 25%, 70% 0, 100% 50%, 70% 100%, 70% 75%, 0 75%);
-}
-.turn-thread::after {
-  content: "";
+.turn-ticks i, .turn-thread, .turn-tip {
   position: absolute;
-  inset: 3px auto auto 3px;
-  width: 5px;
   height: 2px;
-  background: var(--paper);
+  margin-top: -1px;
+  background: currentColor;
+  pointer-events: none;
 }
-.turn-tip { height: 2px; background: var(--ink); }
+.turn-ticks i {
+  width: 1px;
+  transform-origin: left;
+}
+.turn-thread, .turn-tip { left: 4px; }
+.turn-thread {
+  width: 15px;
+  background: var(--thread);
+  box-shadow: 0 0 0 .5px var(--thread);
+}
+.turn-tip { width: 20px; background: var(--ink); }
 .turn-rail:focus-visible {
   color: var(--muted);
   outline: 1px dashed currentColor;
@@ -617,12 +610,12 @@
 .composer-bar .preset-model {
   border: 0;
   background: transparent;
-  padding: 2px 4px;
+  padding: 0 4px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  min-height: 28px;
+  min-height: 34px;
   color: var(--muted);
   font-size: 12px;
 }
@@ -637,8 +630,10 @@
 }
 .composer-bar > .select.small > .select-field {
   min-width: 0;
-  padding: 3px 4px 3px 6px;
+  min-height: 34px;
+  padding: 0 4px 0 6px;
 }
+.composer-bar :is(.preset-model span, .select-field, .choice-label) { line-height: 20px; font-size: 13px; }
 .composer-bar .select-field > .choice-label {
   color: var(--ink);
 }
@@ -678,6 +673,8 @@
 }
 @container (max-width: 372px) {
   .composer-bar:has(.wait-next) > .select.small { display: none; }
+  .composer .composer-bar { gap: 2px; }
+  .composer-bar > .select.small > .select-field { padding-inline: 2px; }
   .composer-bar .preset-model svg { display: none; }
   .composer-bar .preset-model { padding-inline: 1px; min-height: 40px; }
 }

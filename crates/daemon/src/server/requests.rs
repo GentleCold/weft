@@ -182,6 +182,7 @@ impl Requests {
                     !matches!(
                         query,
                         Query::SetExtension { .. }
+                            | Query::Stash { .. }
                             | Query::CompleteReview { .. }
                             | Query::Article {
                                 publish: Some(_),

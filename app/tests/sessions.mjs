@@ -376,6 +376,26 @@ test("stop and insert feedback follows one turn and never repeats an interruptio
   assert.deepEqual(stops().map((m) => m.turn), ["first", "next", "next", "third"]);
 });
 
+test("taking a stash waits for the shared draft and never overwrites another edit", async (t) => {
+  const { takeStash } = await vite.ssrLoadModule("/src/state/sessions.ts");
+  const { sent, target, receive, link, view } = await fixture(t);
+  preloadRecent(() => target);
+  const key = "a".repeat(32);
+  const requests = () => sent.filter(m => m.query?.kind === "stash");
+  const pending = takeStash("a", "run", key);
+  await tick();
+  const [request] = requests();
+  assert.deepEqual(request.query.edit, { kind: "take", base: "empty" });
+  link.onMessage({ type: "response", request_id: request.request_id, reply: { kind: "stash_changed" } });
+  await tick();
+  assert.equal(view.draft, "");
+  receive({ type: "draft", text: "restored", origin: "after", attachments: [] });
+  assert.equal(await pending, true);
+  assert.equal(view.draft, "restored");
+  assert.equal(await takeStash("a", "run", key), false);
+  assert.equal(requests().length, 1);
+});
+
 test("delayed stash writes cannot clear a new edit, a remote draft or a conflict", async (t) => {
   const { draftGuard } = await vite.ssrLoadModule("/src/state/sessions.ts");
   const { receive } = await fixture(t);

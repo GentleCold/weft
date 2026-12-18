@@ -10,8 +10,8 @@ import { pastPrompts } from "../lib/history";
 import { allowed } from "../lib/notify";
 import { EFFORTS, type Attachment, type Preset, type Cli, type Effort, type Extension, type Queued, type SendMode, type Session } from "../proto";
 import {
-  attach, bindFiles, fileClipboard, filesIn, inlineMessage, type Message, orderedFiles, pendingOf, restoreStashFiles,
-  retry, stashFiles,
+  attach, bindFiles, fileClipboard, filesIn, inlineMessage, type Message, orderedFiles, pendingOf,
+  retry, restoreStashFiles, stashFiles,
 } from "../state/attachments";
 import { menuLayer } from "../state/back";
 import { targetOf, tuneSession } from "../state/hub";
@@ -20,12 +20,15 @@ import {
   content,
   draftGuard,
   draftMachine,
+  draftStored,
+  fitsMessage,
   interrupt,
   prompt,
   defaultModel,
   resend,
   sendNext,
   recallQueued,
+  takeStash,
   readTail,
   extensions,
   extensionVersion,
@@ -33,7 +36,9 @@ import {
   unqueue,
   resolveDraft,
 } from "../state/sessions";
-import { restoreStash, saveStash, type Stash } from "../state/stashes";
+import { reserve } from "../state/pairing";
+import { deleteStash, restoreStash, saveStash } from "../state/stashes";
+import { flushStashes, syncStash, type TrayEntry } from "../state/stashSync";
 import { savedCopies } from "../state/edits";
 import { messageCopy, messagePreview, outbox, withdraw } from "../state/outbox";
 import { t } from "../strings";
@@ -133,7 +138,7 @@ function Tune(props: { session: Session; preset: Preset; tight: boolean }): JSX.
     <>
       <button type="button" class="preset-model" title={model() + " · " + t.session.change}
         aria-label={model() + " · " + t.session.change} onClick={() => switchRun(props.session)}>
-        <span class="mono">{props.tight ? compactModel() : model()}</span><Icon name="down" />
+        <span>{props.tight ? compactModel() : model()}</span><Icon name="down" />
       </button>
       <Show when={levels().length > 0}>
         <Select
@@ -313,7 +318,11 @@ export function Composer(props: {
   };
   const stashBlocked = () => !!history() || !!editing() || blocked() || !!props.session.archived;
   const stashFailed = () => setUnsent(t.chat.stashFailed);
-  const applyStash = async (entry?: Stash) => {
+  createEffect(() => content.daemons[targetOf(sessionId)?.machineId ?? ""] === "online" &&
+    !props.session.archived && !props.session.needs_access, (ready) => {
+    if (ready) void flushStashes(sessionId).catch(stashFailed);
+  });
+  const applyStash = async (entry?: TrayEntry) => {
     const value = editor?.text();
     const owner = draftMachine(sessionId);
     if (stashBlocked() || stashing() || value === undefined || !owner) return;
@@ -325,20 +334,53 @@ export function Composer(props: {
     setUnsent("");
     notice("");
     try {
-      const files = entry ? await restoreStash(entry, owner) :
-        await stashFiles(sessionId, owner, value, snapshot(savedFiles()), reads.signal);
-      if (!entry) await saveStash(sessionId, owner, value, files);
+      if (entry?.local && !entry.local.sync) {
+        // Device-only snapshots enter the shared composer only on explicit retrieval.
+        const release = await reserve("weft.stash." + entry.local.key);
+        if (!release) throw new Error("stash in use");
+        try {
+          const files = await restoreStash(entry.local, owner);
+          if (!holder.isConnected || !current() || !unchanged() || stashBlocked() || owner !== draftMachine(sessionId) ||
+              run !== props.session.run_id || !editor || editor.text() || text()) throw new Error("draft changed");
+          restoreStashFiles(sessionId, files);
+          setDraft(sessionId, entry.local.text, []);
+          editor.setText(entry.local.text);
+          editor.focus();
+          showStashes(false);
+          if (await draftStored(sessionId, [...files.keys()])) await deleteStash(entry.local);
+          else notice(t.chat.stashChanged);
+        } finally {
+          await release();
+        }
+        return;
+      }
+      if (entry) {
+        // A background delivery may already have retired the local bytes.
+        // Only the daemon can tell whether this key can still be taken.
+        if (entry.local) await syncStash(sessionId, entry.local).catch(() => {});
+        if (owner !== entry.owner || targetOf(sessionId)?.machineId !== owner || !current() ||
+            !unchanged() || stashBlocked() || editor?.text() ||
+            !await takeStash(sessionId, run, entry.key)) throw new Error("draft changed");
+        showStashes(false);
+        if (current() && holder.isConnected) editor?.focus();
+        return;
+      }
+      const saved = snapshot(savedFiles());
+      const ready = orderedFiles(sessionId, value, saved);
+      if (!fitsMessage(sessionId, value, ready ?? saved)) return;
+      const files = await stashFiles(sessionId, owner, value, saved, reads.signal);
+      const row = await saveStash(sessionId, owner, value, files);
+      void syncStash(sessionId, row, ready).catch(() => {
+        if (holder.isConnected && !editor?.text()) notice(t.chat.stashPending);
+      });
       showStashes(false);
       if (!holder.isConnected || !current() || !unchanged() || stashBlocked() || owner !== draftMachine(sessionId) ||
           run !== props.session.run_id || editor?.text() !== value || text() !== value) {
         notice(t.chat.stashChanged);
         return;
       }
-      if (entry) restoreStashFiles(sessionId, files);
-      const next = entry?.text ?? "";
-      setDraft(sessionId, next, []);
-      editor.setText(next);
-      if (!entry) notice(t.chat.stashSaved);
+      setDraft(sessionId, "", []);
+      editor.setText("");
       editor.focus();
     } catch {
       stashFailed();
@@ -565,9 +607,10 @@ export function Composer(props: {
           onFocusOut={() => { setFocused(false); setMention(undefined); }} />
         <div class="composer-bar" onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} disabled={!!editing()} onClick={() => picker.click()} />
-          <button type="button" class="icon-btn stash" aria-label={t.chat.stash} title={t.chat.stash}
-            ref={stashButton} aria-expanded={stashes() ? "true" : "false"}
-            onClick={() => showStashes(!stashes())}>
+          <button type="button" class="icon-btn stash" ref={stashButton} disabled={stashing() || stashBlocked()}
+            aria-label={text() ? t.chat.stashDraft : t.chat.stashes} title={text() ? t.chat.stashDraft : t.chat.stashes}
+            aria-expanded={stashes() ? "true" : "false"}
+            onClick={() => text() ? void applyStash() : showStashes(!stashes())}>
             <Show when={!stashing()} fallback={<BusyDots />}><Icon name="stash" /></Show>
           </button>
           <Show when={props.preset}>{(preset) => <Tune session={props.session} preset={preset()} tight={tight()} />}</Show>

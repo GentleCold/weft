@@ -46,7 +46,11 @@ A thread has a stable ID. Its current harness preset selects an account and
 environment. The thread selects its own model, reasoning effort and directory.
 Changing the harness or directory starts a new native conversation at a turn
 boundary. Keep the old checkpoints and source directories on that machine.
-A fork copies a prefix. A reference resolves a live thread by ID. A note
+A fork copies a prefix. A completed segment inside a live turn, or before
+another reply in that turn, ends the copy at that segment. The new CLI
+can read the copied discussion through Weft. Only a verified turn boundary
+can supply a native checkpoint.
+A reference resolves a live thread by ID. A note
 is a revision the reader deliberately keeps. Lookup is explicit and local.
 The cloud catalog never receives note bodies, native history or tool output.
 
@@ -228,9 +232,12 @@ it lists every machine or every project on the chosen machine exactly once.
 
 ## Session sync
 
-Stashes belong to one device profile and thread. Commit the encrypted
-text and independent attachment bytes together before clearing a matching
-draft. Restore into an empty editor and keep the saved copy until deleted.
+Clients encrypt pending stashes with their attachment bytes before clearing
+the matching draft. Sync by immutable key to the owning daemon. The daemon
+lists short previews, retains upload references and serializes each pop
+against an empty draft revision. Retire the key and write the shared draft
+together. A retry cannot restore a consumed entry. Stashes stay outside
+transcript copies, native prompts and archives.
 Opening the stash list or the reference picker sends no prompt.
 
 The daemon keeps each draft, its attachment references and its revision

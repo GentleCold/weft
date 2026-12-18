@@ -63,9 +63,28 @@ export function mentionable(id: string, thread: string) {
   return session?.archived ? undefined : session;
 }
 
+// Share one index across visible mentions. Typing a prompt or receiving
+// a progress update does not scan the catalog for each chip.
+const titleKey = (thread: Session) => thread.project_id + ":" + (thread.title || t.side.untitled);
+const repeated = createMemo(() => {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const thread of hub.sessions) {
+    const key = titleKey(thread);
+    if (seen.has(key)) duplicates.add(key);
+    else seen.add(key);
+  }
+  return duplicates;
+});
+
+function caption(thread: Session) {
+  const title = thread.title || t.side.untitled;
+  return thread.forked_from || repeated().has(titleKey(thread)) ? thread.id.slice(-8) + " · " + title : title;
+}
+
 export function address(thread: Session) {
   const project = byId(hub.projects, thread.project_id);
-  return [machine(thread.id)?.name, project && projectName(project), thread.title || t.side.untitled]
+  return [machine(thread.id)?.name, project && projectName(project), caption(thread)]
     .filter(Boolean).join(" / ");
 }
 
@@ -93,7 +112,7 @@ export function crossReferences(owner: Session, refs: Reference[]): CrossReferen
 export function label(id: string, ref: Reference) {
   const session = linkedThread(id, ref.thread);
   if (!session) return t.thread.missing;
-  const name = session.project_id === sessionOf(id)?.project_id ? session.title || t.side.untitled : address(session);
+  const name = session.project_id === sessionOf(id)?.project_id ? caption(session) : address(session);
   const location = ref.version ? t.thread.note + " v" + ref.version : ref.message ? t.thread.message : "";
   return "@" + name + (location ? " · " + location : "");
 }
@@ -133,11 +152,12 @@ export function referenceChoices(id: string, input: () => string | undefined) {
       if (!place || thread.id === id || thread.needs_access ||
           place.machine !== owners.get(thread.preset_id)) return [];
       const { note } = place;
-      const label = thread.title || t.side.untitled;
+      const label = caption(thread);
       const value = reference(thread.id);
       return [{ value, label, note, archived: !!thread.archived, search: (label + " " + note + " " + thread.id).toLowerCase(),
         local: thread.project_id === project, recent: thread.updated_at }];
-    }).sort((a, b) => Number(b.local) - Number(a.local) || a.note.localeCompare(b.note) || b.recent - a.recent));
+    }).sort((a, b) => Number(a.archived) - Number(b.archived) ||
+      Number(b.local) - Number(a.local) || a.note.localeCompare(b.note) || b.recent - a.recent));
   });
   const options = createMemo((): Option[] => {
     const word = input()?.toLowerCase();
@@ -145,7 +165,8 @@ export function referenceChoices(id: string, input: () => string | undefined) {
     const rows = catalog().filter((row) => row.search.includes(word));
     const end = page().term === word ? page().size : PAGE;
     const choices: Option[] = rows.slice(0, end).map(({ value, label, note, archived }) =>
-      ({ value, label, group: note, note: archived ? t.side.readOnly : undefined, icon: "conversation" }));
+      ({ value, label, group: note, note: archived ? t.side.readOnly : undefined,
+        icon: archived ? "archive" : "conversation" }));
     if (rows.length > end) choices.push({ value: "/more", icon: "down",
       label: t.thread.moreThreads, note: end + " / " + rows.length });
     return choices;

@@ -5,7 +5,6 @@ import type { JSX } from "@solidjs/web";
 import { byId } from "../lib/list";
 import { projectName } from "../lib/names";
 import { hub, sessionOf, targetOf } from "../state/hub";
-import { showTerminals } from "../state/terminals";
 import {
   allPanes, arrangePanes, canArrange, canAddPane, canCompare, canMoveDock, changeMode, closePane,
   dockBelow, groupOf, isFolded, moveDock, movePane, narrow, opened,
@@ -137,10 +136,10 @@ export function WorkspaceBar(props: { inline?: boolean; children?: JSX.Element; 
           </button>
         </Show>
       </Show>
-      <Show when={session()}>
+      <Show when={session() || hub.machines.some((m) => m.endpoint)}>
         <div class="workspace-tools" onClick={(event) => { if (event.target.closest("button")) props.dismiss?.(); }}>
           {props.children}
-          <For each={groups.filter((group) => !narrow() || group !== "tree")}>{(group) => {
+          <For each={session() ? groups.filter((group) => !narrow() || group !== "tree") : []}>{(group) => {
             const active = () => !narrow() && !!panel() && groupOf(panel()!) === group;
             return (
               <button type="button" data-panel={group} class={{ on: active() }} title={t.panel.groups[group]}
@@ -150,9 +149,9 @@ export function WorkspaceBar(props: { inline?: boolean; children?: JSX.Element; 
               </button>
             );
           }}</For>
-          <Show when={!narrow() && (rail() || sidebarHidden())}>
-            <button type="button" title={t.term.name} aria-label={t.term.name} disabled={!machine()}
-              onClick={() => { const id = machine(); if (id) showTerminals(id); }}>
+          <Show when={hub.machines.some((m) => m.endpoint)}>
+            <button type="button" title={t.term.name} aria-label={t.term.name}
+              onClick={() => setDialog({ kind: "terminal", machineId: machine() ?? undefined })}>
               <Icon name="terminal" /><span>{t.term.name}</span>
             </button>
           </Show>

@@ -26,7 +26,7 @@ import { hasNoteDrafts } from "./noteDraft";
 import { clearAnswers, keepAnswers, prepareAnswer } from "./answers";
 import { clearFiles } from "./files";
 import {
-  editsSaved, readEdits, removeEdit, savedCopies, saveEdit, selectCopy, takeEdit, type Edit, type UploadRef,
+  editStored, editsSaved, readEdits, removeEdit, savedCopies, saveEdit, selectCopy, takeEdit, type Edit, type UploadRef,
 } from "./edits";
 import { dropPending, filesIn, keepReferenced, moveDraft, orderedFiles, reconcileDraftFiles, restoreLocal, restoreWaiting } from "./attachments";
 import {
@@ -46,6 +46,7 @@ import type {
   NoteEdit,
   NextWake,
   Schedule,
+  StashEdit,
   Query,
   PromptIntent,
   SendMode,
@@ -1154,9 +1155,13 @@ export function suspendSession(id: string): void {
 
 /** Keep oversized edits local, including across reconnects. Only measure
  *  escaped UTF-8 when the worst-case expansion could reach the limit. */
-function fitsMessage(sessionId: string, text: string, files: Attachment[]): boolean {
-  if (text.length <= PROMPT_LIMIT && ((!files.length && text.length * 6 + 7 <= PROMPT_LIMIT)
-      || new Blob([JSON.stringify([text, files])]).size <= PROMPT_LIMIT)) {
+export function messageFits(text: string, files: Attachment[]): boolean {
+  return text.length <= PROMPT_LIMIT && ((!files.length && text.length * 6 + 7 <= PROMPT_LIMIT)
+    || new Blob([JSON.stringify([text, files])]).size <= PROMPT_LIMIT);
+}
+
+export function fitsMessage(sessionId: string, text: string, files: Attachment[]): boolean {
+  if (messageFits(text, files)) {
     if (content.views[sessionId]?.error === t.chat.tooLong) showError(sessionId, "");
     return true;
   }
@@ -1181,6 +1186,17 @@ export function setDraft(sessionId: string, text: string, files?: Attachment[]):
   // An emptied box means the text was sent or dropped: say so right away.
   if (text) held.draftTimer = window.setTimeout(() => sendDraft(sessionId, held), DRAFT_DELAY);
   else sendDraft(sessionId, held);
+}
+
+export async function draftStored(id: string, markers: string[]) {
+  const held = tracks.get(id);
+  const origin = held?.draftOrigin;
+  if (!held || !origin) return false;
+  // Run after persistDraft has collected this turn's editor and file changes.
+  if (held.editTimer !== undefined) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+  if (held.draftBase === origin) return true;
+  const saved = await editStored(id, origin, markers);
+  return held.draftBase === origin || (held.draftOrigin === origin && saved);
 }
 
 // Keep disk reservations in send order. An answer, Stop or keystroke
@@ -1693,11 +1709,14 @@ export async function writeBlock(target: Target, block: Uint8Array, start: numbe
 /** Commit a versioned edit with the original archive fence, even when
  * it needs to wait for a link or travel in several chunks. */
 async function edit(sessionId: string, change:
+  | { type: "request"; query: Extract<Query, { kind: "stash" }> }
   | { type: "edit_note"; change: NoteEdit }
   | { type: "change_files"; selection: FileSelection; restore: boolean }) {
   const archive_seen = archiveThrough;
-  const daemon = await reached(() => sessionDaemon(sessionId));
-  if (!daemon) throw new Error("offline");
+  // A stash already has a durable local retry log. Never wait for a new
+  // route here and accidentally deliver its contents to another machine.
+  const daemon = change.type === "request" ? sessionDaemon(sessionId) : await reached(() => sessionDaemon(sessionId));
+  if (!daemon?.online) throw new Error("offline");
   return daemon.requests.ask((request_id) => {
     void transmitCommand(daemon, { ...change, request_id, session_id: sessionId, archive_seen },
       () => daemon.online && sessionDaemon(sessionId) === daemon && daemon.requests.progress(request_id))
@@ -1706,6 +1725,28 @@ async function edit(sessionId: string, change:
       });
     return true;
   }, "queued");
+}
+
+export async function editStash(id: string, run: string, key: string, change: StashEdit) {
+  const reply = await edit(id, { type: "request", query: { kind: "stash", key, run_id: run, edit: change } });
+  expected(reply, "stash_changed");
+}
+
+export async function takeStash(id: string, run: string, key: string) {
+  const held = tracks.get(id);
+  const daemon = held && daemons.get(held.machineId ?? "");
+  const empty = () => !content.views[id]?.draft && !content.views[id]?.draftFiles.length;
+  if (!held || !daemon || !writable(daemon, held, id) || held.draftSettled || !empty()) return false;
+  sendDraft(id, held);
+  if (held.sendingDraft) await draftChange(held);
+  const base = held.draftBase;
+  if (base === undefined || held.unsentDraft !== null || held.conflict || !empty() || !writable(daemon, held, id)) {
+    return false;
+  }
+  await editStash(id, run, key, { kind: "take", base });
+  // The full text arrives only once, on the normal draft subscription.
+  if (held.draftBase === base && held.subscribed && !held.draftSettled) await draftChange(held, base);
+  return held.draftBase !== undefined && held.draftBase !== base;
 }
 
 export async function editNote(id: string, change: NoteEdit) {

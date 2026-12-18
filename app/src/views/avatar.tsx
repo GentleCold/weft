@@ -23,7 +23,7 @@ function Swatch(props: { pattern: Pattern; size: number; author?: boolean }): JS
     <svg class={props.author ? "avatar user-mark" : "avatar"} aria-hidden="true"
       viewBox="-2 -2 28 28" width={props.size} height={props.size}
       style={{ background: props.pattern.cloth, color: props.pattern.warp }} fill="none">
-      <g transform={`rotate(${props.pattern.angle ?? 0} 12 12)`} stroke-linecap="round" stroke-linejoin="round">
+      <g stroke-linecap="round" stroke-linejoin="round">
         <path stroke={props.pattern.warp} stroke-width="4.1" d={props.pattern.paths[0]} />
         <path stroke={props.pattern.cloth} stroke-width="5.6" d={props.pattern.paths[1]} />
         <path stroke={props.pattern.weft} stroke-width="4.1" d={props.pattern.paths[1]} />

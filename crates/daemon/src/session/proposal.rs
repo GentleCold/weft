@@ -473,7 +473,7 @@ impl Session {
         }
         let end = if registration.fork { end } else { 0 };
         let (changes, mut meta) = if registration.fork {
-            let Ok(prefix) = self.fork_prefix(end).await else {
+            let Ok(prefix) = self.fork_prefix(end, true).await else {
                 return;
             };
             prefix
@@ -490,34 +490,11 @@ impl Session {
         else {
             return;
         };
-        let Some(preset) = config.presets.get(&spec.preset_id) else {
+        if !config.presets.contains_key(&spec.preset_id)
+            || !config.projects.contains(&project)
+            || self.writable().is_err()
+        {
             return;
-        };
-        if !config.projects.contains(&project) || self.writable().is_err() {
-            return;
-        }
-        if registration.fork {
-            // The active native session is still being written. Branch
-            // only the visible conversation, never its live CLI checkpoint.
-            meta.timeline.parts.push(runs::Part {
-                location: weft_proto::RunLocation {
-                    end: end as u64,
-                    cli: preset.cli,
-                    model: spec
-                        .model
-                        .clone()
-                        .or_else(|| self.meta.default_model.clone()),
-                    root: spec.root.clone(),
-                    cwd: spec.cwd.clone(),
-                    worktree: spec.worktree.clone(),
-                },
-                env_id: preset.env_id.clone(),
-                native: None,
-                origin: None,
-                mark: None,
-                checkpoint: None,
-                history: None,
-            });
         }
         let target = crate::store::Target::proposed(registration.id.clone());
         meta.title = title;

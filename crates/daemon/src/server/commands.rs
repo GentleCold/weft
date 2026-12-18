@@ -102,6 +102,7 @@ pub async fn append(
             | Command::Draft { .. }
             | Command::ChangeFiles { .. }
             | Command::EditNote { .. }
+            | Command::Request { query: weft_proto::Query::Stash { .. }, .. }
             | Command::TermInput { .. } => CommandLane::Bulk,
             Command::Respond { .. } => CommandLane::Interactive,
             // Never let a wrapped upload bypass the write queue's byte limit.

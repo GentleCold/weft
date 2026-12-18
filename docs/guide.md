@@ -8,7 +8,7 @@ the next person you ask about it.
 | --- | --- |
 | Switch models, projects or branches | [Continue the thread](#choose-where-to-work) |
 | Try another approach from an earlier reply | [Fork](#follow-a-running-turn) |
-| Ask a question without changing the task | [Follow a selection](#keep-what-you-learn) |
+| Add an excerpt to my draft | [Quote a selection](#keep-what-you-learn) |
 | Link two agents or share a passage | [Connect threads](#connect-threads) |
 | Check on a job later | [Scheduled wakes](#scheduled-wakes) |
 | Send a comment on specific lines | [Code review](#code-review) |
@@ -49,12 +49,15 @@ the caret. Select all or use Copy on a sent message to include attachments.
 Paste into the same window on the same machine to keep their order. Other
 apps receive text. Draft conflicts let you compare both versions.
 
-Choose **Stash** and save the current draft to make room for another
-question. The text, references, images and files stay together on this
-device, including local files still uploading. A missing file or failed
-write leaves the draft in place. The saved copies belong to this thread
-and stay outside backups. Reopen **Stash** with an empty composer to
-continue editing a copy. Delete it when you no longer need it.
+Tap the tray to stash the current draft. Text, references and attachments
+stay together. A pending copy is encrypted on the device until it syncs
+to the thread's machine. Open the tray with an empty composer on any
+paired device to take a draft back. This moves it out of the tray and
+into the shared composer. Each thread has room for 64 synced stashes.
+Entries marked **On this device** stay private until you bring them
+back into the composer. This includes local drafts saved before sync was
+available and drafts whose final file paths exceed the message limit.
+Temporary stashes stay out of backups and forks.
 
 | Desktop composer | Action |
 | --- | --- |
@@ -108,19 +111,23 @@ the reply read, reach the bottom of the last page. In **Files**, a
 shortcut takes you back to the full reply to check links. Weft skips
 extracting files and diagrams from incomplete Markdown.
 
-**Fork** on a completed reply gives you a new thread with a fixed past.
-You can branch from an earlier turn while the original keeps running.
-The CLI needs a usable checkpoint. **Rewind** on a supported idle run
+Click a thread title to rename it. Collapse the sidebar to switch between
+pinned, open and recent threads. Hover over the strip or focus a thread
+with Tab to read titles without moving the conversation.
+
+**Fork** on a finished reply keeps the original running. In the middle
+of a turn the new thread ends at the selected paragraph and starts a fresh
+CLI with access to that copy through Weft. A completed turn can reuse its
+native checkpoint. **Rewind** on a supported idle run
 removes a prompt and later turns, returning the prompt and its files
 to an empty composer. Changes on disk survive both actions.
 
 ## Keep what you learn
 
-- **Follow a selection.** Select a passage and ask about it. While the
-  thread runs the quote goes into its draft. Otherwise Weft forks at the
-  reply and places the quote in the new draft. Send `/btw question` to
-  fork and ask in one step. Both threads stay available side by side
-  when space permits.
+- **Quote a selection.** Add a passage to the current composer,
+  keeping any existing draft. The fork button below a reply opens a new
+  thread to the right when space permits. Send `/btw question` to fork and
+  ask in one step.
 - **Take a note.** A note belongs to its thread. Open **Notes** for the
   latest revision. Compare an earlier version or restore it as a new one.
   Agents that can read the thread can also read its note.
@@ -308,17 +315,17 @@ On touch screens, use the definition button. [Language servers](setup.md#languag
 can follow symbols across the working tree. In an older revision Weft
 checks the syntax of that file at that revision. Ambiguous links stay put.
 
-**Terminal** opens a live shell shared with your other clients. Choose
-a starting directory, then press **+**. The stop button sends Ctrl+C to
+Open **Terminal** on the right. Select a machine and a starting directory,
+then press **+** or resume a shell shared with your other clients. The stop button sends Ctrl+C to
 the current command. The trash button ends the shell. Copy or
 paste with the buttons, Ctrl+Shift+C/V or Cmd+C/V on Mac. Without a
 selection Ctrl+C can interrupt a job. Ctrl/Cmd+click opens a link.
 Check multiline pastes. Restarting the daemon ends its terminals.
 
 On a phone, Search and Files sit beside the title. Open the grid for
-notes, instructions and scheduled wakes. Find Git under Files.
-Open a terminal from the machine heading. The archive icon beside a
-project reveals its read-only threads. Tool calls with no details share
+notes, instructions, terminals and scheduled wakes. Find Git under Files.
+The archive icon beside a machine reveals its read-only threads across
+projects. Archived threads appear last in the @ picker. Tool calls with no details share
 one count per visible turn. Expand a summary to inspect available details.
 
 ## Engines and usage

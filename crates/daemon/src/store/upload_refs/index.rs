@@ -192,5 +192,24 @@ pub(crate) fn install(db: &mut Connection) -> Result<()> {
             remove,
         );
     }
+    // Stashes occupy distinct negative slots below the queue and draft.
+    let stash = format!(
+        "INSERT INTO upload_owners(session,ord,path)
+         SELECT session,-2-slot,{PATH} FROM stashes CROSS JOIN json_each({}) f WHERE files!='[]'",
+        array("files")
+    );
+    index.fill.push(format!("{stash} ON CONFLICT DO NOTHING"));
+    index.trigger(
+        "owner_stash_insert",
+        "INSERT ON stashes WHEN new.files!='[]'",
+        format!("{stash} AND slot=new.slot ON CONFLICT DO NOTHING;"),
+    );
+    for event in ["delete", "update"] {
+        index.trigger(
+            &format!("owner_stash_{event}"),
+            &format!("{event} ON stashes WHEN old.files!='[]'"),
+            "DELETE FROM upload_owners WHERE session=old.session AND ord=-2-old.slot;".into(),
+        );
+    }
     index.install(db)
 }

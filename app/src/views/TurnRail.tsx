@@ -1,6 +1,6 @@
 // One scale for the whole conversation. The marks are samples, while the
 // pointer, wheel and keyboard address the actual turn numbers.
-import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { touch } from "../lib/device";
@@ -42,12 +42,13 @@ export function TurnRail(props: {
   const offset = (index: number) => Math.round(pitch() / 2 + clamp(index) / Math.max(1, last()) * (span() - pitch()));
   const current = () => clamp(hover() ?? active());
   const dense = () => props.turns.length > marks();
-  // A single drawing, even for thousands of prompts. Snap its edges to
-  // whole pixels and group the smaller ticks like the graduations of a ruler.
-  const ticks = createMemo(() => Array.from({ length: marks() }, (_, index) => {
-    const major = !dense() || index % 4 === 0 || index === marks() - 1;
-    return `M0 ${Math.round((index + .5) * pitch())}h${major ? 9 : 5}`;
-  }).join(""));
+  // Hover stretches only the nearest few marks, even on a very long thread.
+  const ticks = createMemo(() => Array.from({ length: marks() }, (_, i) => i));
+  const scale = (index: number) => {
+    const distance = hover() === null ? Infinity : Math.abs(index - current() * (marks() - 1) / Math.max(1, last()));
+    const base = dense() && index % 4 && index !== marks() - 1 ? 5 : 8;
+    return base + (20 - base) * Math.max(0, 1 - distance / 3) ** 2;
+  };
 
   // Look only at mounted messages, then locate the turn by ordinal.
   const find = () => {
@@ -175,7 +176,11 @@ export function TurnRail(props: {
         onPointerCancel={clear} onLostPointerCapture={clear}
         onPointerLeave={() => { if (!drag) clear(); }}
       >
-        <svg class="turn-ticks" aria-hidden="true"><path d={ticks()} /></svg>
+        <div class="turn-ticks" aria-hidden="true">
+          <For each={ticks()}>{(i) => (
+            <i style={{ top: `${Math.round((i + .5) * pitch())}px`, transform: `scaleX(${scale(i)})` }} />
+          )}</For>
+        </div>
         <i class="turn-thread" style={{ top: `${offset(active())}px` }} />
         <Show when={hover() !== null}><i class="turn-tip" style={{ top: `${offset(current())}px` }} /></Show>
       </div>

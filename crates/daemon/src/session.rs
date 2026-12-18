@@ -220,6 +220,12 @@ pub enum Cmd {
         restore: bool,
         receipt: input::Receipt,
     },
+    Stash {
+        run_id: String,
+        key: String,
+        edit: weft_proto::StashEdit,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     EditNote {
         change: weft_proto::NoteEdit,
         receipt: input::Receipt,
@@ -325,6 +331,7 @@ impl Cmd {
                 | Self::PrepareArchive { .. }
                 | Self::SnapshotReady(_)
                 | Self::Draft { .. }
+                | Self::Stash { .. }
                 | Self::EditNote { .. }
                 | Self::Unqueue { .. }
                 | Self::RecallQueued { .. }
@@ -959,6 +966,14 @@ impl Session {
             } => {
                 let _ = receipt.send(self.change_files(selection, restore).await);
             }
+            Cmd::Stash {
+                run_id,
+                key,
+                edit,
+                reply,
+            } => {
+                let _ = reply.send(self.stash(&run_id, key, edit).await);
+            }
             Cmd::EditNote { change, receipt } => {
                 let version = change.base.saturating_add(1);
                 let ok = self
@@ -995,11 +1010,7 @@ impl Session {
                 );
             }
             Cmd::ForkPoint(reply) => {
-                let end = if self.in_turn() {
-                    self.last_prompt.unwrap_or(0)
-                } else {
-                    self.items.len()
-                };
+                let end = self.items.len();
                 let result = self.shared.store.last_reply(self.id.clone(), end).await;
                 let _ = reply.send(match result {
                     Ok(through) => Reply::ForkPoint { through },
