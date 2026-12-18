@@ -634,19 +634,23 @@
   overflow: clip;
 }
 .rail .directory { flex: none; width: var(--directory); }
-.side.rail:has(:focus-visible, .row.pressed, .switch-list, .browsing) {
-  width: var(--directory);
-  box-shadow: 8px 0 22px #201c311a;
-}
-@media (hover: hover) {
-  .side.rail:not(.parked):hover {
-    width: var(--directory);
-    box-shadow: 8px 0 22px #201c311a;
-  }
-}
 @media (prefers-reduced-motion: no-preference) {
   .side.rail .forked .stitch { transition: margin-left 140ms ease-out; }
   .side.rail { transition: width 170ms cubic-bezier(.22,.76,.3,1), box-shadow 160ms; }
+}
+@media (hover: hover) {
+  /* Ignore a brief crossing from the adjacent turn rail. */
+  .side.rail:where(:not(.parked):hover) {
+    width: var(--directory);
+    box-shadow: 8px 0 22px #201c311a;
+    transition-property: width, box-shadow;
+    transition-delay: 120ms;
+  }
+}
+.side.rail:has(:focus-visible, .row.pressed, .switch-list, .browsing) {
+  width: var(--directory);
+  box-shadow: 8px 0 22px #201c311a;
+  transition-delay: 0s;
 }
 @media (width >= 980px) and (pointer: fine) {
   .directory .side-head .not-narrow button { width: 36px; }
@@ -676,6 +680,6 @@
   .directory .side-foot .icon-btn:not(:has(.icon-sliders)) { display: none; }
   .directory .side-foot .icon-btn { flex: none; justify-content: start; padding-left: 8px; }
   .directory .side-foot span { visibility: hidden; }
-  .directory .project-grip { visibility: hidden; }
+  .directory .project-grip { display: none; }
   .directory .side-list { scrollbar-width: none; }
 }
