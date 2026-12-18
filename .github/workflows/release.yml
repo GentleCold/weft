@@ -8,10 +8,6 @@ on:
         description: New version without the leading v
         required: true
         type: string
-      reissue_016:
-        description: Reissue v0.1.16 from the original signed release only
-        type: boolean
-        default: false
       dry_run:
         description: Build all targets with throwaway keys and keep the files with the run
         type: boolean
@@ -26,8 +22,6 @@ env:
   RELEASE_VERSION: ${{ inputs.version }}
   TAG: v${{ inputs.version }}
   TRIAL: ${{ inputs.dry_run }}
-  REISSUE_016: ${{ inputs.reissue_016 }}
-  PUBLISH_SCRIPT: ${{ inputs.reissue_016 && 'reissue_016.py' || 'publish.py' }}
   VITE_NATIVE_NOTICES: "1"
 
 jobs:
@@ -55,17 +49,6 @@ jobs:
             exit 1
           fi
           prev=$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)
-          if [[ "$REISSUE_016" == true ]]; then
-            test "$prev" = 0.1.16
-            test "$RELEASE_VERSION" = 0.1.16
-            original=a02edbdfdf72284c8c543990c5636e15fa43ef1f
-            git merge-base --is-ancestor "$original" HEAD
-            # Omit the old tag only in this read-only runner, so git-cliff
-            # generates one combined section for the two builds.
-            test "$(git rev-parse "refs/tags/$TAG")" = "$original"
-            git update-ref -d "refs/tags/$TAG" "$original"
-            exit 0
-          fi
           test "$RELEASE_VERSION" != "$prev"
           test "$(printf '%s\n' "$RELEASE_VERSION" "$prev" | sort -V | tail -1)" = "$RELEASE_VERSION"
           if git rev-parse "$TAG" >/dev/null 2>&1; then exit 1; fi
@@ -74,7 +57,7 @@ jobs:
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ".github/scripts/$PUBLISH_SCRIPT" --check
+        run: python3 .github/scripts/publish.py --check
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
@@ -94,15 +77,6 @@ jobs:
 
           EOF
           git-cliff --config cliff.toml --tag "$TAG" --unreleased --strip header >> NOTES.md
-          if [[ "$REISSUE_016" == true ]]; then
-            test "$(grep -c '^## 0[.]1[.]16 - ' CHANGELOG.md)" = 1
-            cat >> NOTES.md <<'EOF'
-
-          **Reissued v0.1.16** includes agent project creation and fixes for forks and plan mode. If you installed the first build, verify and install the new packages manually. Same-version updates may not be offered. The original build was `a02edbdfdf72284c8c543990c5636e15fa43ef1f` with SHA256SUMS.txt digest `5819bb9b4d4daab3ee620fa6549734f679d8eef9406d13fb40f43c02052a01c5`.
-
-          **v0.1.16 已重新发布**，新增 Agent 创建项目，修复分叉历史与计划模式。已安装首版的用户请验签后手动安装，同版本可能不会提示更新。
-          EOF
-          fi
           cat NOTES.md >> "$GITHUB_STEP_SUMMARY"
       - name: Record the exact tree to publish
         if: ${{ !inputs.dry_run }}
@@ -467,4 +441,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TREE: ${{ needs.prepare.outputs.tree }}
-        run: python3 ".github/scripts/$PUBLISH_SCRIPT" --publish
+        run: python3 .github/scripts/publish.py --publish

@@ -64,10 +64,10 @@ def release_stamp(commit, digest):
     return f"Build `{commit}` · SHA256SUMS.txt `{digest}`"
 
 
-def find_release(label=tag):
+def find_release():
     # A tag lookup alone can miss drafts. Never treat a failed list as absence.
     pages = subprocess.check_output(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"])
-    matches = [r for page in json.loads(pages) for r in page if r["tag_name"] == label]
+    matches = [r for page in json.loads(pages) for r in page if r["tag_name"] == tag]
     require(len(matches) <= 1, f"Multiple releases for {tag}")
     return matches[0] if matches else None
 
