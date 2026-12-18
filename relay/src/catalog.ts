@@ -324,7 +324,8 @@ export class Catalog {
       .map((s) => this.spec(s));
     const projects = [...this.projects.values()].filter((p) => p.machine_id === machine.id)
       .map(({ id, name, cwd }) => ({ id, name, cwd }));
-    return { type: "config", preparing, purged: machine.purged, presets, sessions, projects, via: !!machine.via };
+    return { type: "config", preparing, purged: machine.purged, presets, sessions, projects,
+      project_registration: true, via: !!machine.via };
   }
 
   async isolate(id: string, isolated: boolean) {
@@ -427,6 +428,14 @@ export class Catalog {
     return { session, machine };
   }
 
+  async registerProject(machine: string, m: Extract<DaemonToHub, { type: "register_project" }>) {
+    const source = this.observed(m.source);
+    check(this.owner(source) === machine && !source.needs_access && !source.archived);
+    // A daemon can add a directory only. Ignore any client-only fields.
+    const project = { id: null, machine_id: machine, name: m.name, cwd: m.cwd, make_general: false };
+    await this.update({ type: "save_project", request_id: source.id, project });
+  }
+
   async update(m: ClientToHub): Promise<string | undefined> {
     switch (m.type) {
       case "save_project": {
@@ -443,7 +452,8 @@ export class Catalog {
           .map((one) => ({ ...one, general: false })) : [];
         await this.commit([...reset, { id: old?.id ?? random(), name, general: p.make_general === true || !!old?.general,
           machine_id, cwd, created_at: old?.created_at ?? now() }]);
-        return old ? undefined : machine_id;
+        // The daemon resolves CLI project names from its current configuration.
+        return machine_id;
       }
       case "order_machines": {
         const ids = new Set(this.machines.keys());

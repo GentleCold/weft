@@ -757,6 +757,17 @@ export class CloudHub extends DurableObject<Env> {
       }
       return;
     }
+    if (m.type === "register_project") {
+      if ([...this.waiting.values()].some((job) => job.previous && job.session.id === m.source?.id)) return;
+      try {
+        await this.catalog.registerProject(machine, m);
+      } catch {
+        // A rejected or uncommitted request cannot confirm a registration.
+        return;
+      }
+      // Also acknowledge a retry after the original Config was lost.
+      return this.configure(machine);
+    }
     if (m.type === "register_thread") {
       const id = m.registration?.id;
       if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || typeof m.registration.retire !== "boolean") return;

@@ -109,6 +109,44 @@ function catalog(emit = () => {}) {
   return { vault, records, hub, machine, project, preset, parent };
 }
 
+test("a live machine adds a project once, preserving the default, existing names and other machines", async () => {
+  const { hub, machine, project, parent, vault } = catalog();
+  const source = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  const request = { type: "register_project", source, cwd: "/examples/new", name: "Workshop",
+    make_general: true, id: project, machine_id: "b".repeat(32) };
+  hub.projects.get(project).general = true;
+  for (const bad of [{ archive_seen: 1 }, { run_id: "f".repeat(32) }]) {
+    await assert.rejects(hub.registerProject(machine, { ...request, source: { ...source, ...bad } }));
+  }
+  await assert.rejects(hub.registerProject("b".repeat(32), request));
+  for (const key of ["archived", "needs_access"]) {
+    parent[key] = true;
+    await assert.rejects(hub.registerProject(machine, request));
+    parent[key] = false;
+  }
+  const write = vault.write;
+  vault.write = async () => { throw Error("unavailable"); };
+  await assert.rejects(hub.registerProject(machine, request));
+  assert.equal(hub.projects.size, 1);
+  vault.write = write;
+  await hub.registerProject(machine, request);
+  await hub.registerProject(machine, { ...request, name: "Ignored" });
+  assert.equal(hub.projects.size, 2);
+  assert.equal(hub.projects.get(project).general, true);
+  const added = [...hub.projects.values()].find(p => p.cwd === request.cwd);
+  assert.equal(added.name, "Workshop");
+  assert.equal(added.machine_id, machine);
+  assert.equal(added.general, false);
+  const config = hub.config(hub.machines.get(machine), []);
+  assert.equal(config.project_registration, true);
+  assert.ok(config.projects.some(p => p.id === added.id));
+  const changed = await hub.update({ type: "save_project", request_id: "rename",
+    project: { ...added, name: "Renamed", make_general: false } });
+  assert.equal(changed, machine);
+  await hub.registerProject(machine, request);
+  assert.equal(hub.config(hub.machines.get(changed), []).projects.find(p => p.id === added.id).name, "Renamed");
+});
+
 test("registration commits one local parent link with its child, never a partial or stale result", async () => {
   const { vault, hub, machine, project, parent } = catalog();
   const next = { selection: parent, id: "e".repeat(32), project_id: project, source: parent.id, run_id: parent.run_id,

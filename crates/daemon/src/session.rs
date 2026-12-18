@@ -99,6 +99,7 @@ pub struct Config {
     pub preparing: std::sync::Mutex<HashSet<String>>,
     pub presets: HashMap<String, Preset>,
     pub projects: Vec<weft_proto::ProjectLocation>,
+    pub register_project: Option<mpsc::Sender<proposal::ProjectRequest>>,
     pub sessions: HashMap<String, SessionSpec>,
     /// Last archive revision observed in this machine's configuration.
     pub archive_serial: u64,
@@ -551,6 +552,7 @@ struct Session {
     blocking: HashSet<usize>,
     submitting: HashMap<String, input::Submission>,
     proposals: usize,
+    project_turn: Option<watch::Sender<()>>,
     remote_jobs: HashMap<String, oneshot::Sender<()>>,
     remote_turn: Option<String>,
     authorizations: HashMap<String, String>,
@@ -695,6 +697,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             blocking: HashSet::new(),
             submitting: HashMap::new(),
             proposals: 0,
+            project_turn: None,
             remote_jobs: HashMap::new(),
             remote_turn: None,
             authorizations: HashMap::new(),

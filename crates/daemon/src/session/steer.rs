@@ -23,6 +23,17 @@ pub(super) fn locked(entry: &Queued) -> bool {
     entry.delivery == Some(SendStatus::Steering)
 }
 
+fn planning(text: &str) -> bool {
+    text.split_whitespace().next() == Some("/plan")
+}
+
+#[test]
+fn plan_is_a_separate_turn() {
+    assert!(planning(" /plan\noutline"));
+    assert!(!planning("/planning"));
+    assert!(!planning("please /plan this"));
+}
+
 impl Schedule {
     pub(super) fn forget(&mut self, id: &str) {
         self.interruptible.remove(id);
@@ -45,8 +56,18 @@ impl Session {
         if entry.reply.is_some() {
             return SendMode::Queue;
         }
+        let plan = self.agent.as_ref().is_some_and(|agent| {
+            let launch = &agent.launch;
+            launch.plan
+                || matches!(launch.cli, Cli::Claude | Cli::Codex) && planning(&entry.text)
+                || launch.cli == Cli::Codex && self.last_prompt.is_some_and(|at| {
+                    matches!(&self.items[at].body, ItemBody::User { text, .. } if planning(text))
+                })
+        });
         let mode = match intent {
             Some(PromptIntent::Interrupt(_)) => SendMode::Interrupt,
+            // Never steer or automatically interrupt across a plan boundary.
+            Some(PromptIntent::Steer(_)) if plan => SendMode::Queue,
             Some(PromptIntent::Steer(turn))
                 if self.is_current_turn(turn)
                     && self.stop_at.is_none()

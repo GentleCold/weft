@@ -214,6 +214,7 @@ see. Reuse the same key for a retry within a turn.
 weft read
 weft read ID
 weft send ID 'The build passed' --mode queue --key build-42
+weft create-project ~/work/workshop --name Workshop
 weft create --project Workshop --title 'Check build' --prompt 'Review the log'
 weft create --harness agy --account --reference --title 'Review' --prompt 'Check the build'
 ```
@@ -224,6 +225,14 @@ from oldest to newest. The agent decides whether to open the corresponding
 records where it has file access. Only the current thread is available
 offline. Remote lookup requires weftd 0.1.16 or later on both machines.
 An unavailable index is marked `unavailable`.
+
+A live agent can run `weft create-project PATH [--name NAME]` on its own
+machine. Use an absolute path or a path starting with `~/`. Weft creates
+missing directories and defaults to the final directory name. The command
+returns `id`, `name` and `cwd`. Pass the ID to `weft create --project` to
+start a thread there. Retry the same path if confirmation is interrupted.
+An existing project keeps its name and the default directory stays put.
+Both the Worker and daemon must support project registration.
 
 By default `weft send` inserts a message. Weft tries native guidance,
 then an interruption if guidance is unavailable or refused. If the agent

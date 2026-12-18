@@ -103,9 +103,12 @@ Agent 可以在 Weft 启动的 CLI 中使用以下命令。把示例里的 ID �
 weft read
 weft read ID
 weft send ID 'The build passed' --mode queue --key build-42
+weft create-project ~/work/workshop --name Workshop
 weft create --project Workshop --title 'Check build' --prompt 'Review the log'
 weft create --harness agy --account --reference --title 'Review' --prompt 'Check the build'
 ```
+
+运行中的 Agent 可以用 `weft create-project PATH [--name NAME]` 在本机创建项目。使用绝对路径或以 `~/` 开头的路径。缺少的目录会自动创建，项目名默认取目录名。命令返回 `id`、`name` 和 `cwd`。把 ID 传给 `weft create --project` 就能在该项目下新建话题。未收到确认时可以用相同路径重试，已有项目保留原名，通用目录也保持不变。Worker 和 daemon 都需要支持项目登记。
 
 `weft send` 默认「插入消息」，优先尝试原生引导。明确不支持或被拒绝时尝试中断插入，无法中断时转为排队。「排队消息」使用 `--mode queue`，等待当前轮次自然结束。「停止」独立保留。投递结果不明时，先核查再重试。
 

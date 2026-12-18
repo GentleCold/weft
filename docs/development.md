@@ -127,6 +127,14 @@ affected endpoints, in order on the same control socket. A lost socket
 clears the set. Keep the identity of unchanged grants during an update
 so an unrelated selection cannot cancel a read.
 
+A live main turn can register a local project. The Hub advertises support
+in its configuration. Reuse the client directory checks, validate the
+source run and archive revision on both ends, and derive the machine from
+the authenticated connection. Return a project only once it appears in
+the committed configuration. An interrupted request may leave a directory
+or a registered project. Retry the same path without renaming it. Keep
+this protocol 11 extension optional for older Workers and daemons.
+
 A native subagent stays inside its harness. A durable thread is a separate
 conversation a person can open and continue. A live main turn may create
 a local child in a registered project, optionally with its own worktree.
