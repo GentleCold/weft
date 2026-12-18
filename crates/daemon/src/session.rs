@@ -551,7 +551,6 @@ struct Session {
     open: BTreeSet<usize>,
     blocking: HashSet<usize>,
     submitting: HashMap<String, input::Submission>,
-    proposals: usize,
     project_turn: Option<watch::Sender<()>>,
     remote_jobs: HashMap<String, oneshot::Sender<()>>,
     remote_turn: Option<String>,
@@ -696,7 +695,6 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             .0,
             blocking: HashSet::new(),
             submitting: HashMap::new(),
-            proposals: 0,
             project_turn: None,
             remote_jobs: HashMap::new(),
             remote_turn: None,
@@ -1560,7 +1558,6 @@ impl Session {
 
     async fn turn_end(&mut self, mut outcome: Outcome) {
         self.end_remote();
-        self.proposals = 0;
         self.end_guidance();
         self.links = dispatch::Links::default();
         let requested = self.insert.take();
