@@ -6,7 +6,7 @@ import { asset } from "../lib/cache";
 import { projectName } from "../lib/names";
 import { spanText } from "../lib/format";
 import {
-  activity, breakdown, calendar, harnesses, midnight, shares, trend,
+  activity, breakdown, calendar, harnesses, midnight, monthly, shares, trend,
   type Activity, type Calendar, type Reading, type Source, type Totals,
 } from "../lib/usage";
 import type { Cli, Machine } from "../proto";
@@ -33,7 +33,7 @@ const savedAt = (at: number) => new Date(at).toLocaleString(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
 });
 
-const duration = (ms: number) => spanText(ms).replace(/(\d) /g, "$1\u00a0");
+const monthDate = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short" });
 
 type Status = "reading" | "current" | "offline" | "revoked" | "failed";
 interface Report {
@@ -148,7 +148,11 @@ function Metric(props: { label: string; value?: string; caption: string; exact?:
   return (
     <div class="usage-metric" title={props.exact}>
       <dt>{props.label}</dt>
-      <dd>{props.value ?? "—"}</dd>
+      <dd>
+        <For each={(props.value ?? "—").split(/([\p{L}]+)/u)}>
+          {(part) => /\p{L}/u.test(part) ? <span>{part}</span> : part}
+        </For>
+      </dd>
       <small>{props.value === undefined ? u.unknown : props.caption}</small>
     </div>
   );
@@ -162,7 +166,7 @@ function Metrics(props: { totals: Totals; active: number; selected?: number; ava
       <Metric label={u.turns} value={props.available ? count(all().turns) : undefined}
         exact={props.available ? u.count(all().turns) : undefined}
         caption={props.selected ? date(props.selected) : u.days(props.active)} />
-      <Metric label={u.elapsed} value={all().timed ? duration(all().elapsed_ms) : undefined}
+      <Metric label={u.elapsed} value={all().timed ? spanText(all().elapsed_ms) : undefined}
         caption={reports(all().timed)} />
       <Metric label={u.input} value={all().contexts ? count(all().context) : undefined}
         exact={all().contexts ? integer.format(all().context) + " · " + reports(all().contexts) : undefined}
@@ -189,7 +193,7 @@ function CalendarView(props: {
   const [preview, setPreview] = createSignal<number>();
   const [cursor, setCursor] = createSignal<number>();
   const focused = () => cursor() ?? props.selected ?? props.span.starts.at(-1);
-  const current = () => props.days.find((day) => day.start === (preview() ?? props.selected));
+  const current = createMemo(() => props.days.find((day) => day.start === (preview() ?? props.selected)));
   const weekdays = [0, 2, 4].map((i) =>
     new Date(2024, 0, i + 1).toLocaleDateString(undefined, { weekday: "short" }));
   createEffect(() => props.span, () => {
@@ -211,9 +215,13 @@ function CalendarView(props: {
   return (
     <section class="usage-activity">
       <div class="usage-heading">
-        <h3>{props.selected ? date(props.selected, true) : u.history}</h3>
-        <Show when={props.selected} fallback={<span>{u.local}</span>}>
-          <button type="button" onClick={() => props.choose()}>{u.allDays}<Icon name="close" /></button>
+        <h3>{u.history}</h3>
+        <Show when={props.selected} fallback={
+          <span>{date(props.span.starts[0], true)} – {date(props.span.starts.at(-1)!, true)}</span>
+        }>
+          {(day) => <button type="button" aria-label={u.allDays} title={u.allDays} onClick={() => props.choose()}>
+            {date(day(), true)}<Icon name="close" />
+          </button>}
         </Show>
       </div>
       <div class="usage-scroll" ref={viewport}>
@@ -249,8 +257,7 @@ function CalendarView(props: {
         </div>
       </div>
       <div class="usage-key">
-        <span>{current() ? dayLabel(current()!) :
-          date(props.span.starts[0], true) + " – " + date(props.span.starts.at(-1)!, true)}</span>
+        <span>{current() ? dayLabel(current()!) : u.local}</span>
         <span class="usage-scale" aria-hidden="true">{u.less}
           <For each={[0, 1, 2, 3, 4]}>{(level) => <i class="usage-cell" data-level={level} />}</For>
           {u.more}
@@ -268,14 +275,15 @@ function Share(props: {
 }) {
   const [group, setGroup] = createSignal<"machines" | "harnesses">("harnesses");
   const byMachine = () => props.cli || group() === "machines" && props.sources.length > 1;
-  const rows = createMemo(() => byMachine()
+  const rows = createMemo(() => (byMachine()
     ? props.sources.map(({ id, name, reading }) => ({
       id, name,
       value: reading && (props.selected === undefined ||
         props.selected >= reading.from && props.selected < reading.until)
         ? props.stats.machines.get(id) ?? 0 : undefined,
     }))
-    : harnesses.map((id) => ({ id, name: t.cli[id], value: props.stats.agents.get(id) ?? 0 })));
+    : harnesses.map((id) => ({ id, name: t.cli[id], value: props.stats.agents.get(id) ?? 0 })))
+    .sort((a, b) => (b.value ?? -1) - (a.value ?? -1)));
   const portions = createMemo(() => shares(rows().map((row) => row.value ?? 0)));
   return (
     <section class="usage-share">
@@ -291,7 +299,7 @@ function Share(props: {
       <div class="usage-proportions">
         <For each={rows()} keyed={(row) => row.id}>
           {(row, index) => (
-            <div data-cli={row().id}>
+            <div data-cli={row().id} class={{ empty: row().value === 0 }}>
               <span title={row().name}>{row().name}</span>
               <div class="usage-track" aria-hidden="true">
                 <i style={{ width: (row().value ?? 0) / (props.stats.totals.turns || 1) * 100 + "%" }} />
@@ -308,29 +316,85 @@ function Share(props: {
 }
 
 function Trend(props: { days: Activity[]; selected?: number; complete: boolean }) {
-  const series = createMemo(() => trend(props.days, props.selected));
-  const delta = () => series().change;
-  const last = () => Math.min(14, series().days.length);
+  const [mode, setMode] = createSignal<"recent" | "monthly">("recent");
+  const [preview, setPreview] = createSignal<number>();
+  const recent = createMemo(() => trend(props.days, props.selected));
+  const byMonth = () => mode() === "monthly";
+  const bars = createMemo(() => byMonth() ? monthly(props.days) : recent().days);
+  const peak = createMemo(() => byMonth()
+    ? Math.max(1, ...bars().map((bar) => bar.known ? bar.turns : 0)) : recent().peak);
+  const total = createMemo(() => bars().every((bar) => bar.known)
+    ? bars().reduce((sum, bar) => sum + bar.turns, 0) : undefined);
+  const active = () => preview() === undefined ? undefined : bars()[preview()!];
+  const label = (bar: ReturnType<typeof bars>[number]) =>
+    (byMonth() ? monthDate.format(bar.start) : date(bar.start)) + " · " + (bar.known ? u.count(bar.turns) : u.missing);
+  const last = () => bars().length - 1;
+  const range = () => byMonth() ? props.days : recent().days;
+  const seek = (event: KeyboardEvent) => {
+    const index = preview() ?? last();
+    switch (event.key) {
+      case "ArrowLeft": setPreview(Math.max(0, index - 1)); break;
+      case "ArrowRight": setPreview(Math.min(last(), index + 1)); break;
+      case "Home": setPreview(0); break;
+      case "End": setPreview(last()); break;
+      default: return;
+    }
+    event.preventDefault();
+  };
+  createEffect(bars, () => setPreview(undefined));
   return (
     <section class="usage-trend">
       <div class="usage-heading">
-        <h3>{u.daily}</h3>
-        <span>{date(series().days[0].start)} – {date(series().days.at(-1)!.start)}</span>
+        <h3>{u.trend}</h3>
+        <Select small label={u.trend} value={mode()} onChange={setMode}
+          options={[{ value: "recent", label: u.last(recent().days.length) }, { value: "monthly", label: u.monthly }]} />
       </div>
-      <div class="usage-chart" aria-hidden="true">
-        <For each={series().days} keyed={(day) => day.start}>
-          {(day, i) => <i title={dayLabel(day())} class={{
-            recent: i() >= series().days.length - 14, empty: !day().turns, missing: !day().known,
-          }} style={{ height: day().turns / series().peak * 100 + "%" }} />}
+      <div class="usage-chart" role="slider" tabindex="0" aria-orientation="horizontal"
+        aria-label={u.trend} aria-description={u.trendBrowse} aria-valuemin="1" aria-valuemax={bars().length}
+        aria-valuenow={(preview() ?? last()) + 1} aria-valuetext={label(active() ?? bars()[last()])}
+        onFocus={() => setPreview(last())} onBlur={() => setPreview(undefined)} onKeyDown={seek}
+        onPointerLeave={() => setPreview(undefined)}>
+        <For each={bars()} keyed={(bar) => bar.start}>
+          {(bar, i) => <span onPointerEnter={(event) => { if (event.pointerType === "mouse") setPreview(i()); }}
+            onClick={() => setPreview(i())} class={{
+              recent: byMonth() || i() >= bars().length - 14, empty: !bar().turns, missing: !bar().known,
+              active: preview() === i(),
+            }}><i style={{ height: bar().known ? bar().turns / peak() * 100 + "%" : "0" }} /></span>}
         </For>
       </div>
+      <div class="usage-axis" aria-hidden="true">
+        <span>{date(range()[0].start)}</span>
+        <b>{active() && label(active()!)}</b>
+        <span>{date(range().at(-1)!.start)}</span>
+      </div>
       <div class="usage-comparison">
-        <span>{u.last(last())} · <b>{series().recent === undefined ? "—" : u.count(series().recent!)}</b></span>
-        <Show when={props.complete && delta() !== undefined}>
-          <span>{u.previous(delta()!)}</span>
+        <Show when={byMonth()} fallback={
+          <>
+            <span>{u.last(Math.min(14, recent().days.length))} · <b>{recent().recent === undefined
+              ? "—" : u.count(recent().recent!)}</b></span>
+            <Show when={props.complete && recent().change !== undefined}>
+              <span>{u.previous(recent().change!)}</span>
+            </Show>
+          </>
+        }>
+          <span>{u.periodTotal} · <b>{total() === undefined ? "—" : u.count(total()!)}</b></span>
         </Show>
       </div>
     </section>
+  );
+}
+
+function Measurements(props: { totals: Totals }) {
+  return (
+    <details class="usage-notes">
+      <summary>{u.measurements}<Icon name="down" /></summary>
+      <p>{u.scope}</p>
+      <p>{u.timing}</p>
+      <p>{u.tokens}</p>
+      <Show when={props.totals.cache_base}>
+        <p>{u.cacheDetail(props.totals.cached, props.totals.cache_base)}</p>
+      </Show>
+    </details>
   );
 }
 
@@ -427,6 +491,11 @@ export function UsageDialog(props: { onClose: () => void }): JSX.Element {
         }>
           <div class="usage-main">
             <Metrics totals={stats().totals} selected={day()} active={stats().active} available={measured()} />
+            <Show when={stats().totals.windows}>
+              {(n) => <p class="usage-window">
+                {t.cli.agy} · {u.window(integer.format(Math.round(stats().totals.used / n())))} · {u.count(n())}
+              </p>}
+            </Show>
             <CalendarView span={span()} days={data().days} peak={data().peak} selected={day()} choose={choose} />
           </div>
           <Show when={data().peak > 0 && measured()} fallback={
@@ -437,6 +506,7 @@ export function UsageDialog(props: { onClose: () => void }): JSX.Element {
               <Trend days={data().days} selected={day()} complete={complete()} />
             </div>
           </Show>
+          <Measurements totals={stats().totals} />
         </Show>
       </div>
     </Dialog>

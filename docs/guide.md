@@ -398,8 +398,12 @@ through another machine. Only the trusted client can approve invitations.
   moves them to `~/.agents/skills-disabled`. Weft maintains links for
   Claude Code. Built-in, project and separately installed skills keep
   their own scope. Restart the CLI after changes.
-- **Usage** shows daily activity by machine, project and engine. Select a day or
-  date range. Claude Code and Codex show the last request's input tokens
+- **Usage** shows daily activity by machine, project and engine. Select a day
+  in the calendar to see its totals and shares. Select it again to clear it.
+  The trend compares two 14-day periods ending on the selected day or the
+  last day in view. Switch to **Monthly** for the full date range. Hover,
+  tap or use the arrow keys to inspect a bar. Expand the measurement notes
+  for details. Claude Code and Codex show the last request's input tokens
   and the turn's output. Antigravity reports window occupancy separately.
   Offline machines show the last saved values. These figures cannot
   predict charges.

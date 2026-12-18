@@ -138,3 +138,18 @@ export function trend(days: Activity[], selected?: number) {
     ? recent - previous : undefined;
   return { days: window, peak: Math.max(1, ...window.map((day) => day.turns)), recent, change };
 }
+
+/** Calendar months in the chosen range. A rolling year can contain two
+ * partial months with the same name, a year apart. */
+export function monthly(days: Activity[]) {
+  const months: { start: number; turns: number; known: boolean }[] = [];
+  for (const day of days) {
+    const date = new Date(day.start);
+    const start = new Date(date.getFullYear(), date.getMonth(), 1).getTime();
+    if (months.at(-1)?.start !== start) months.push({ start, turns: 0, known: true });
+    const month = months.at(-1)!;
+    month.turns += day.turns;
+    month.known &&= day.known;
+  }
+  return months;
+}
