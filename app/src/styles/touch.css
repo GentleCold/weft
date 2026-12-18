@@ -120,10 +120,11 @@
   .latest { bottom: 6px; right: 10px; }
   @container (max-width: 660px) {
     .composer-bar .preset-model { display: none; }
-    .composer-bar:has(.wait-next) > .select.small { display: none; }
     .chat-meta { max-width: 33%; }
   }
   @container (max-width: 465px) {
-    .composer-bar > .select.small { display: none; }
+    .chat-foot .composer-box { display: block; }
+    .composer-bar > .grow { display: block; }
+    .chat-foot .composer-bar .preset-model { display: flex; max-width: 30vw; }
   }
 }

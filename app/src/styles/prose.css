@@ -66,31 +66,33 @@
 
 /* Task markers are read-only in replies. In a draft the source stays editable. */
 .md ul > li:has(> [data-task], > p:first-child > [data-task]) { list-style: none; }
-.md [data-task] {
+[data-task] {
   position: relative;
   display: inline-block;
   width: 1em;
   height: 1em;
   vertical-align: -.16em;
-  margin-inline-end: .2em;
 }
-.md ul > li > [data-task], .md ul > li > p:first-child > [data-task] { margin-inline-start: -1.2em; }
-.md [data-task]::before, .cm-task::before {
+.md [data-task] { margin-inline-end: .2em; }
+.md ul > li > [data-task], .md ul > li > p:first-child > [data-task] {
+  margin-inline: -1.55em .55em;
+}
+[data-task]::before, .cm-task::before {
   content: "";
   position: absolute;
   inset: 50% auto auto 50%;
   width: .92em;
   height: .92em;
   transform: translate(-50%, -50%);
-  border: 1.5px solid var(--muted);
-  border-radius: .26em;
+  border: 1.5px solid color-mix(in srgb, var(--muted) 78%, var(--paper));
+  border-radius: .3em;
   box-sizing: border-box;
 }
-.md [data-task="done"]::before, .cm-task.done::before {
+[data-task="done"]::before, .cm-task.done::before {
   background: var(--green-t);
   border-color: var(--green-t);
 }
-.md [data-task="done"]::after, .cm-task.done::after {
+[data-task="done"]::after, .cm-task.done::after {
   content: "";
   position: absolute;
   inset: 46% auto auto 50%;
@@ -101,8 +103,8 @@
   transform: translate(-50%, -50%) rotate(45deg);
 }
 @media (forced-colors: active) {
-  :is(.md [data-task], .cm-task)::before { background: Canvas; border-color: CanvasText; }
-  :is(.md [data-task], .cm-task)::after { border-color: CanvasText; }
+  :is([data-task], .cm-task)::before { background: Canvas; border-color: CanvasText; }
+  :is([data-task], .cm-task)::after { border-color: CanvasText; }
 }
 .md kbd {
   padding: 0 5px;

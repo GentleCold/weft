@@ -126,40 +126,25 @@
 }
 
 .plan {
-  padding: 8px 12px;
-  border: var(--line);
+  padding-block: 4px;
+  overflow-wrap: anywhere;
 }
-.plan ol {
-  padding: 0;
-  list-style: none;
-}
+.plan strong { font-size: .92em; }
+.plan ol { padding: 0; list-style: none; }
 .plan li {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-top: 4px;
+  display: grid;
+  grid-template-columns: 1em minmax(0, 1fr);
+  gap: .55em;
+  margin-top: .35em;
 }
-.plan li[data-status="done"] {
-  color: var(--muted);
-}
-.plan li[data-status="active"] {
-  font-weight: 700;
-}
-.plan-box {
-  display: inline-grid;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-  border: 1.5px solid var(--ink);
-  flex: none;
-  transform: translateY(2px);
-}
-.plan-box .icon {
-  width: 11px;
-  height: 11px;
-}
-.plan li[data-status="active"] .plan-box {
-  background: var(--sky);
+.plan li[data-status="done"] { color: var(--muted); }
+.plan li[data-status="active"] { font-weight: 600; }
+.plan [data-task] { margin-top: calc((1lh - 1em) / 2); }
+.plan [data-task="active"]::before {
+  border-radius: 50%;
+  border: 2px solid var(--green-t);
+  border-top-color: transparent;
+  transform: translate(-50%, -50%) rotate(35deg);
 }
 
 .permission {

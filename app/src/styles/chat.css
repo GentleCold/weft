@@ -585,8 +585,7 @@
   border-radius: 0 0 19px 19px;
   cursor: var(--cursor-text, text);
 }
-/* The model and the effort of the next turns: quiet until pointed at, and
-   the model's name gives way when the bar is short. */
+/* Keep the mode visible as the model name yields to the send controls. */
 .composer-bar > .select.small {
   flex: none;
   min-width: 0;
@@ -615,6 +614,8 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.preset-model .preset-effort { flex: none; color: var(--ink); }
+.preset-model .icon:first-child { display: none; }
 .preset-model svg { flex: none; width: 14px; height: 14px; }
 @media (hover: hover) {
   .composer-bar .preset-model:hover, .chat-meta:hover { color: var(--link); }
@@ -625,9 +626,16 @@
   padding: 0 4px 0 6px;
 }
 .composer-bar :is(.preset-model span, .select-field, .choice-label) { line-height: 20px; font-size: 13px; }
-.composer-bar .select-field > .choice-label {
-  color: var(--ink);
+.composer-bar .select-field > .choice-label { color: var(--muted); }
+.composer-bar[data-plan] .select-field {
+  border-radius: 9px;
+  background: var(--green-soft);
 }
+.composer-bar[data-plan] .select-field > :is(.choice-label, .icon), .plan-origin {
+  color: var(--green-t);
+  font-weight: 600;
+}
+.plan-origin { display: block; font-size: 12px; }
 .send {
   display: grid;
   place-items: center;
@@ -657,17 +665,21 @@
   .send:not(.stop, .wait-next):not(:disabled):hover { background: var(--indigo); }
 }
 @container (max-width: 446px) {
-  .composer-bar:has(.wait-next) .preset-model { display: none; }
+  .composer-bar .preset-effort { display: none; }
   .composer-bar .immediate { padding-inline: 6px; }
   .composer-bar:has(.wait-next) { gap: 3px; }
   .composer-bar:has(.wait-next) .delivery { position: absolute; right: 8px; top: 4px; }
 }
 @container (max-width: 372px) {
-  .composer-bar:has(.wait-next) > .select.small { display: none; }
   .composer .composer-bar { gap: 2px; }
   .composer-bar > .select.small > .select-field { padding-inline: 2px; }
-  .composer-bar .preset-model svg { display: none; }
   .composer-bar .preset-model { padding-inline: 1px; min-height: 40px; }
+  .composer-bar:has(.stop) .preset-model { justify-content: center; min-width: 36px; }
+  .composer-bar:has(.stop) .preset-model > :not(:first-child) { display: none; }
+  .composer-bar:has(.stop) .preset-model .icon:first-child { display: block; width: 18px; height: 18px; }
+}
+@container (max-width: 340px) {
+  .composer-bar:has(.wait-next) .preset-model, .composer-bar:has(.immediate) .preset-model { display: none; }
 }
 /* The commands a slash calls for: the call, then what it does. */
 .choices.completions .choice-caption {

@@ -124,3 +124,27 @@ test("the composer offers a fresh session first, including after full-width inpu
     assert.equal(shortcut(cli, "/reset").name, "clear");
   }
 });
+
+test("plan mode follows a draft without masking commands or duplicating the menu", async () => {
+  const { canPlan, planPrompt, planTask, slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
+  const announced = [{ label: "/plan", description: "Plan" }, { label: "/check", description: "Check" }];
+  for (const cli of ["codex", "claude"]) {
+    assert.equal(canPlan(cli), true);
+    assert.ok(!slashMenu(cli, announced, []).some(item => item.value === "/plan"));
+    for (const text of ["topic", "  two\nlines", "/tmp", "/tmp/notes.md", "@{thread} [image]"]) {
+      const draft = planPrompt(cli, text, announced);
+      assert.equal(planTask(draft), text);
+      assert.equal(planPrompt(cli, draft), draft);
+    }
+    for (const text of ["/new", " /btw what if", "/goal pause", "/check x", "/cli:build", "/plan one"]) {
+      assert.equal(planPrompt(cli, text, announced), text);
+    }
+  }
+  assert.equal(planTask(" /plan\nfirst\nsecond"), "first\nsecond");
+  assert.equal(planTask("/planner run"), undefined);
+  assert.equal(planTask("text /plan task"), undefined);
+  assert.equal(canPlan("agy"), false);
+  assert.equal(slashMenu("agy", announced, []).filter(item => item.value === "/plan").length, 1);
+  const skill = { name: "plan", enabled: true, kind: "skill", description: "Custom skill" };
+  assert.ok(slashMenu("codex", announced, [skill]).some(item => item.value === "$plan"));
+});

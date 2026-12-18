@@ -184,6 +184,8 @@
   gap: 0 10px;
   overflow-wrap: anywhere;
 }
+.reply-answer + .reply-answer { margin-top: .5em; }
+.reply-answer .muted { display: block; font-size: .88em; }
 .answers .muted {
   font-size: inherit;
 }

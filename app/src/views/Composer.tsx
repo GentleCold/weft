@@ -1,20 +1,24 @@
 import { snapshot, createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 
-import { completion, shortcut, branchQuestion, slashMenu, suggestions } from "../lib/slash";
+import {
+  branchQuestion, canPlan, completion, planPrompt, planTask, shortcut, slashMenu, suggestions,
+} from "../lib/slash";
 import { issue, runShortcut } from "../state/shortcuts";
 import { goalAction } from "../lib/commands";
 import { phone, touch } from "../lib/device";
 import { createEditor, type Editor } from "../lib/editor";
 import { pastPrompts } from "../lib/history";
 import { allowed } from "../lib/notify";
-import { EFFORTS, type Attachment, type Preset, type Cli, type Effort, type Extension, type Queued, type SendMode, type Session } from "../proto";
+import {
+  EFFORTS, type Attachment, type Preset, type Cli, type Extension, type Queued, type SendMode, type Session,
+} from "../proto";
 import {
   attach, bindFiles, fileClipboard, filesIn, inlineMessage, type Message, orderedFiles, pendingOf,
   retry, restoreStashFiles, stashFiles,
 } from "../state/attachments";
 import { menuLayer } from "../state/back";
-import { targetOf, tuneSession } from "../state/hub";
+import { targetOf } from "../state/hub";
 import { related } from "../state/related";
 import {
   content,
@@ -128,29 +132,22 @@ function Tune(props: { session: Session; preset: Preset; tight: boolean }): JSX.
   const model = () => content.views[props.session.id]?.activeModel || props.session.model ||
     content.views[props.session.id]?.defaultModel ||
     configured() || t.chat.modelPending(props.preset.cli);
-  const levels = () => EFFORTS[props.preset.cli];
+  const effort = () => EFFORTS[props.preset.cli].length ? props.session.effort : undefined;
+  const title = () => [model(), effort() && t.chat.effort + " " + effort(), t.session.change]
+    .filter(Boolean).join(" · ");
   const compactModel = () => {
     const name = model();
     const family = /^(?:[^/]+\/)?claude-((?:opus|sonnet|haiku)-[\d.-]+?)(?:-20\d{6})?$/i.exec(name);
     return family?.[1] ?? name;
   };
   return (
-    <>
-      <button type="button" class="preset-model" title={model() + " · " + t.session.change}
-        aria-label={model() + " · " + t.session.change} onClick={() => switchRun(props.session)}>
-        <span>{props.tight ? compactModel() : model()}</span><Icon name="down" />
-      </button>
-      <Show when={levels().length > 0}>
-        <Select
-          small
-          value={props.session.effort ?? ""}
-          options={levels().map((value) => ({ value, label: value }))}
-          label={`${t.chat.effort}：${t.chat.tuneHint}`}
-          lead={props.tight ? undefined : t.chat.effort}
-          onChange={(effort) => tuneSession(props.session.id, effort as Effort)}
-        />
-      </Show>
-    </>
+    <button type="button" class="preset-model" title={title()} aria-label={title()}
+      onClick={() => switchRun(props.session)}>
+      <Icon name="shuttle" />
+      <span>{props.tight ? compactModel() : model()}</span>
+      <Show when={effort()}>{(level) => <span class="preset-effort">· {level()}</span>}</Show>
+      <Icon name="down" />
+    </button>
   );
 }
 
@@ -175,19 +172,29 @@ export function Composer(props: {
   const sessionId = untrack(() => props.sessionId);
   const cli = () => props.cli;
   const [history, showHistory] = createSignal<Message>();
-  const text = () => history()?.text ?? content.views[sessionId]?.draft ?? "";
+  const draft = () => history()?.text ?? content.views[sessionId]?.draft ?? "";
+  // An empty mode selection is local. Once typing starts the draft carries
+  // its mode across devices, stash retrieval, failed sends and queue edits.
+  const [emptyPlan, setEmptyPlan] = createSignal<string>();
+  const task = createMemo(() => canPlan(cli()) ? planTask(draft()) : undefined);
+  const planning = () => task() !== undefined ||
+    (!draft() && canPlan(cli()) && !!emptyPlan() && emptyPlan() === props.session.run_id);
+  const text = () => task() ?? draft();
   const stopping = () => !!content.views[sessionId]?.stopping;
   const savedFiles = () => history()?.attachments ?? content.views[sessionId]?.draftFiles ?? [];
   const waiting = () => filesIn(sessionId, text()).some((file) => !file.attachment);
   const blocked = () => props.session.needs_access || !!content.views[sessionId]?.conflict ||
     !!content.views[sessionId]?.syncError;
-  const waitForIdle = (value = text()) => props.busy && cli() === "codex" && goalAction(value) === "resume";
+  const waitForIdle = (value = draft()) => props.busy && cli() === "codex" && goalAction(value) === "resume";
   const disabled = () => !!editing() || blocked() || waiting() || !text().trim() || waitForIdle();
-  const goalControl = () => props.busy && cli() === "codex" && !!goalAction(text()) && !waitForIdle();
-  const action = createMemo(() => shortcut(cli(), text().trim()));
+  const goalControl = () => props.busy && cli() === "codex" && !!goalAction(draft()) && !waitForIdle();
+  const action = createMemo(() => shortcut(cli(), draft().trim()));
   const queueing = () => props.busy && !waitForIdle() && !goalControl() && !action() &&
-    branchQuestion(text()) === undefined;
-  const automatic = () => queueing() && !props.queue.length;
+    branchQuestion(draft()) === undefined;
+  // Steering shares the current turn's permissions. A change of mode
+  // needs a new turn even when the queue is empty.
+  const canInsert = () => queueing() && !planning() && !activePlan();
+  const automatic = () => canInsert() && !props.queue.length;
   const sendLabel = () => action() ? t.command.local[action()!.name] : goalControl() ? t.chat.goalNow :
     automatic() ? t.chat.insert : queueing() ? t.chat.queue : t.chat.send;
   const [editing, setEditing] = createSignal("");
@@ -275,6 +282,12 @@ export function Composer(props: {
   let cursor = -1;
   let before = 0;
   const tail = createMemo(() => readTail(sessionId, pastPrompts));
+  const activePlan = createMemo(() => props.busy && canPlan(cli()) && readTail(sessionId, (items) => {
+    const view = content.views[sessionId];
+    const at = view?.turns.at(-1);
+    const body = at !== undefined && view ? items[at - view.start]?.body : undefined;
+    return body?.kind === "user" && body.active && planTask(body.text) !== undefined;
+  }));
   const prompts = related(sessionId, "prompts", () => tail().length < 10);
   const leaveHistory = () => {
     recent = [];
@@ -290,7 +303,7 @@ export function Composer(props: {
   const browse = (delta: number, empty: boolean) => {
     if (waiting() || blocked() || editing()) return false;
     if (cursor < 0) {
-      if (delta < 0 || !empty || text() || savedFiles().length) return false;
+      if (delta < 0 || !empty || draft() || savedFiles().length) return false;
       recent = tail().map(({ body }) => inlineMessage(body));
       before = content.views[sessionId]?.start ?? 0;
     }
@@ -307,12 +320,13 @@ export function Composer(props: {
     } else return cursor >= 0;
     return true;
   };
-  const edit = (value: string) => {
+  const edit = (value: string, plan = planning()) => {
     const files = history()?.attachments;
     leaveHistory();
     setRecallError("");
     notice("");
-    setDraft(sessionId, value, files);
+    setEmptyPlan(!value && plan ? props.session.run_id : undefined);
+    setDraft(sessionId, value && plan ? planPrompt(cli(), value, announced()) : value, files);
     setUnsent("");
     setShut(false);
     setActive(0);
@@ -327,7 +341,7 @@ export function Composer(props: {
     const value = editor?.text();
     const owner = draftMachine(sessionId);
     if (stashBlocked() || stashing() || value === undefined || !owner) return;
-    if (entry ? value.length > 0 : !value) return;
+    if (entry ? value.length > 0 : !value || value !== text()) return;
     const run = props.session.run_id;
     const current = fromPane();
     const unchanged = draftGuard(sessionId);
@@ -345,7 +359,7 @@ export function Composer(props: {
               run !== props.session.run_id || !editor || editor.text() || text()) throw new Error("draft changed");
           restoreStashFiles(sessionId, files);
           setDraft(sessionId, entry.local.text, []);
-          editor.setText(entry.local.text);
+          editor.setText(canPlan(cli()) ? planTask(entry.local.text) ?? entry.local.text : entry.local.text);
           editor.focus();
           showStashes(false);
           if (await draftStored(sessionId, [...files.keys()])) await deleteStash(entry.local);
@@ -366,11 +380,12 @@ export function Composer(props: {
         if (current() && holder.isConnected) editor?.focus();
         return;
       }
+      const source = draft();
       const saved = snapshot(savedFiles());
-      const ready = orderedFiles(sessionId, value, saved);
-      if (!fitsMessage(sessionId, value, ready ?? saved)) return;
-      const files = await stashFiles(sessionId, owner, value, saved, reads.signal);
-      const row = await saveStash(sessionId, owner, value, files);
+      const ready = orderedFiles(sessionId, source, saved);
+      if (!fitsMessage(sessionId, source, ready ?? saved)) return;
+      const files = await stashFiles(sessionId, owner, source, saved, reads.signal);
+      const row = await saveStash(sessionId, owner, source, files);
       void syncStash(sessionId, row, ready).catch(() => {
         if (holder.isConnected && !editor?.text()) notice(t.chat.stashPending);
       });
@@ -404,11 +419,13 @@ export function Composer(props: {
   const send = async (mode: SendMode = automatic() ? "steer" : "queue") => {
     if (editing() || blocked()) return;
     const prior = history();
-    const message = editor?.text() ?? "";
+    const input = editor?.text() ?? "";
+    if (!input.trim()) return;
+    const message = input === text() ? draft() : planning() ? planPrompt(cli(), input, announced()) : input;
     const command = message.trim();
     const question = branchQuestion(command);
     const files = orderedFiles(sessionId, message, savedFiles());
-    if (!command || waitForIdle(command)) return;
+    if (waitForIdle(command)) return;
     if (question !== undefined && files?.length) return setUnsent(t.chat.forkFiles);
     const refs = references(message);
     const remote = crossReferences(props.session, refs);
@@ -446,7 +463,8 @@ export function Composer(props: {
       const sent = prompt(sessionId, message, files, mode, !prior, undefined, remote.length ? remote : undefined);
       if (!sent) return;
       if (prior) leaveHistory();
-      editor?.setText(prior ? content.views[sessionId]?.draft ?? "" : "");
+      setEmptyPlan(undefined);
+      if (!prior) editor?.setText("");
       if (!await sent || !holder.isConnected) return;
       props.onSend();
     }
@@ -468,8 +486,8 @@ export function Composer(props: {
     else return false;
     return true;
   };
-  const hint = () => shortHint() ? t.chat.messageHint : automatic() ? t.chat.placeholderInsert :
-    props.busy ? t.chat.placeholderBusy : t.chat.placeholder;
+  const hint = () => planning() ? t.chat.planHint : shortHint() ? t.chat.messageHint :
+    automatic() ? t.chat.placeholderInsert : props.busy ? t.chat.placeholderBusy : t.chat.placeholder;
   // A press on the bar's bare part is a press into the text.
   const onBar = (event: PointerEvent) => {
     if (editing() || (event.target as Element).closest("button, .choices")) return;
@@ -613,7 +631,7 @@ export function Composer(props: {
             pending={stashing()} apply={applyStash} close={() => showStashes(false)} failed={stashFailed} />
         </Show>
         <div class="composer-text" inert={!!editing()} ref={holder} />
-        <div class="composer-bar" onPointerDown={onBar}>
+        <div class="composer-bar" data-plan={planning() || undefined} onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} disabled={!!editing()} onClick={() => picker.click()} />
           <button type="button" class="icon-btn stash" ref={stashButton} disabled={stashing() || stashBlocked()}
             aria-label={text() ? t.chat.stashDraft : t.chat.stashes} title={text() ? t.chat.stashDraft : t.chat.stashes}
@@ -622,6 +640,20 @@ export function Composer(props: {
             <Show when={!stashing()} fallback={<BusyDots />}><Icon name="stash" /></Show>
           </button>
           <Show when={props.preset}>{(preset) => <Tune session={props.session} preset={preset()} tight={tight()} />}</Show>
+          <Show when={canPlan(cli())}>
+            <Select small value={planning() ? "plan" : "default"}
+              label={t.chat.mode(planning() ? t.item.plan : t.chat.normal)}
+              disabled={!!editing() || blocked()}
+              options={[
+                { value: "default", label: t.chat.normal, note: t.chat.normalNote },
+                { value: "plan", label: t.item.plan, note: t.chat.planNote },
+              ]}
+              onChange={(mode) => {
+                const value = editor?.text() ?? text();
+                if (value || draft()) edit(value, mode === "plan");
+                else setEmptyPlan(mode === "plan" ? props.session.run_id : undefined);
+              }} />
+          </Show>
           <span class="grow" />
           <Show when={editing()} fallback={
             <Show when={!tight() && !touch && !props.busy}><small class="send-hint">{t.chat.shortcuts}</small></Show>
@@ -643,7 +675,7 @@ export function Composer(props: {
             >
               <Show when={stopping()} fallback={<Icon name="stop" />}><BusyDots /></Show>
             </button>
-            <Show when={queueing()}>
+            <Show when={canInsert()}>
               <button type="button" class="send wait-next" disabled={disabled()}
                 aria-label={automatic() ? t.chat.queue : t.chat.insert} title={automatic() ? t.chat.queue : t.chat.insert}
                 onClick={() => send(automatic() ? "queue" : "steer")}>

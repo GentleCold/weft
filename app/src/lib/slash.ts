@@ -31,6 +31,26 @@ export function isNative(cli: Cli, name: string, announced?: Choice[]) {
   return owns(cli, name.slice(1)) || !!announced?.some((choice) => choice.label === name);
 }
 
+/** The two adapters that start a turn in the harness's native plan mode. */
+export const canPlan = (cli: Cli) => cli === "codex" || cli === "claude";
+
+/** Keep the native spelling in drafts, history and the queue. Only the
+ *  composer and the message view replace its first separator with a label. */
+export function planTask(text: string): string | undefined {
+  const prefix = /^\s*\/plan\s/.exec(text);
+  return prefix ? text.slice(prefix[0].length) : undefined;
+}
+
+/** Keep commands, including a manually typed /plan, in their own mode.
+ *  A slash alone or the first component of an absolute path stays editable. */
+export function planPrompt(cli: Cli, text: string, announced?: Choice[]): string {
+  const input = text.trimStart();
+  const token = /^\/[^/\s]+(?=\s|$)/.exec(input)?.[0];
+  if (token && (token === "/btw" || token.startsWith("/cli:") ||
+      shortcut(cli, input) || isNative(cli, token, announced))) return text;
+  return "/plan " + text;
+}
+
 /** The client owns /btw even if a harness advertises the same command. */
 export function branchQuestion(text: string): string | undefined {
   const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim());
@@ -59,6 +79,7 @@ function row(value: string, note: string, icon: IconName): Suggestion {
 export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions: Extension[]) {
   const items = new Map<string, Suggestion>();
   const add = (choice: Suggestion) => {
+    if (choice.value === "/plan" && canPlan(cli)) return;
     if (!items.has(choice.value)) items.set(choice.value, choice);
   };
   add(row("/new", c.local.new, "fresh"));

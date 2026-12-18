@@ -85,6 +85,14 @@ steering only on a matching native receipt. If guidance is unavailable or
 refused, ask the observed turn to stop and insert the message. If the CLI
 cannot stop, the message waits in the queue. Only explicit Stop can force
 termination. An uncertain receipt needs a decision before retry.
+
+Codex can end a turn with an asynchronous question still open. Keep
+in-turn answers on the live connection. After a top-level asynchronous
+question, resume the same native thread in a fresh process at the next
+safe prompt boundary. Never displace a live child, control or submission.
+If a normal Codex prompt completes with no new rows or usage, pause the
+queue and report the empty turn. Never replay the prompt automatically.
+
 A submitted thread selection links the two live runs across turns.
 On one machine a committed selection and its exact provisional route
 already allow the selecting thread to read. Only an activated route

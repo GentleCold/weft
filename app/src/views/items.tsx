@@ -3,6 +3,7 @@
 import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 
+import { planTask } from "../lib/slash";
 import { lowerBound } from "../lib/list";
 import { sourceHtml } from "../lib/source";
 import {
@@ -79,6 +80,7 @@ export function ItemView(props: {
             <UserMessage
               id={props.item.id}
               route={body().route}
+              replyTo={body().reply_to}
               text={body().text}
               references={body().references}
               attachments={body().attachments}
@@ -201,6 +203,7 @@ function Compaction(props: { body: Body<"compaction"> }) {
 function UserMessage(props: {
   id: string;
   route?: MessageRoute;
+  replyTo?: string;
   text: string;
   references?: string[];
   attachments: Attachment[];
@@ -208,6 +211,20 @@ function UserMessage(props: {
   at: number;
   onRewind?: () => void;
 }): JSX.Element {
+  // A late answer is a real turn. Use the original form when resident
+  // and keep the complete prompt available for copying and older pages.
+  const reply = createMemo(() => {
+    if (!props.replyTo) return;
+    const view = content.views[props.sessionId];
+    const at = itemPosition(props.sessionId, props.replyTo);
+    if (!view || at === undefined) {
+      void view?.rev;
+      return;
+    }
+    const body = view.items[at - view.start]?.body;
+    if (body?.kind === "question" && body.answers?.length) return body;
+  });
+  const task = createMemo(() => props.route?.source || props.route?.wake_at ? undefined : planTask(props.text));
   return (
     <>
       <div class={{ user: true, incoming: !!props.route?.source || !!props.route?.wake_at }}>
@@ -217,7 +234,18 @@ function UserMessage(props: {
         <Show when={props.route?.source}>
           {(peer) => <PeerLink sessionId={props.sessionId} peer={peer()} message={props.id} />}
         </Show>
-        <UserText sessionId={props.sessionId} text={props.text} attachments={props.attachments} links={props.references} />
+        <Show when={task() !== undefined}><span class="plan-origin">{t.item.plan}</span></Show>
+        <Show when={reply()} fallback={
+          <UserText sessionId={props.sessionId} text={task() ?? props.text}
+            attachments={props.attachments} links={props.references} />
+        }>
+          {(form) => <For each={form().questions}>
+            {(question, index) => <p class="reply-answer">
+              <span class="muted">{question.header || question.text}</span>
+              {form().answers?.[index()]}
+            </p>}
+          </For>}
+        </Show>
       </div>
       <div class="user-foot">
         <Show when={!props.route?.wake_at && props.route}>
@@ -539,12 +567,9 @@ function Plan(props: { body: Body<"plan"> }): JSX.Element {
         <For each={props.body.steps}>
           {(step) => (
             <li data-status={step.status}>
-              <span class="plan-box">
-                <Show when={step.status === "done"}>
-                  <Icon name="check" />
-                </Show>
-              </span>
-              {step.text}
+              <span data-task={step.status} role="img" aria-label={step.status === "done"
+                ? t.common.taskDone : step.status === "active" ? t.chat.running : t.common.taskOpen} />
+              <span>{step.text}</span>
             </li>
           )}
         </For>

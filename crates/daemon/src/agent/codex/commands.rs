@@ -39,6 +39,15 @@ fn review_target(args: &str) -> anyhow::Result<Value> {
     })
 }
 
+/// These commands bypass turn/start. Unlike prompts and plans they can
+/// complete without writing a reply or consuming tokens.
+pub(super) fn separate_command(name: &str) -> bool {
+    matches!(
+        name,
+        "goal" | "compact" | "review" | "ps" | "status" | "hooks" | "permissions"
+    )
+}
+
 impl Adapter {
     pub(super) async fn prompt(
         &mut self,
@@ -51,10 +60,7 @@ impl Adapter {
         let mut plan = false;
         let mut input = text;
         if let Some((name, args)) = command {
-            if matches!(
-                name,
-                "goal" | "compact" | "review" | "ps" | "status" | "hooks" | "permissions"
-            ) {
+            if separate_command(name) {
                 anyhow::ensure!(files.is_empty(), "Send /{name} without attachments.");
             }
             match name {
