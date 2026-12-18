@@ -1,12 +1,12 @@
-import { createEffect, For, onSettled, Show } from "solid-js";
+import { For, onSettled, Show } from "solid-js";
 
 import { clockTime } from "../lib/format";
-import { createLoad } from "../lib/load";
+import type { Load } from "../lib/load";
 import { menuLayer } from "../state/back";
 import { label, references } from "../state/references";
 import { sessionOf, targetOf } from "../state/hub";
 import { editStash, reachable } from "../state/sessions";
-import { flushStashes, STASH_LIMIT, tray, type TrayEntry } from "../state/stashSync";
+import { STASH_LIMIT, type TrayEntry } from "../state/stashSync";
 import { deleteStash } from "../state/stashes";
 import { confirm } from "../state/ui";
 import { t } from "../strings";
@@ -22,6 +22,7 @@ function preview(id: string, stash: TrayEntry) {
 export function Stashes(props: {
   id: string;
   trigger: HTMLButtonElement;
+  rows: Load<TrayEntry[]>;
   hasDraft: boolean;
   disabled: boolean;
   pending: boolean;
@@ -29,22 +30,13 @@ export function Stashes(props: {
   close: () => void;
   failed: () => void;
 }) {
-  const rows = createLoad((_, signal) => tray(props.id, signal));
+  const rows = props.rows;
   let panel!: HTMLElement;
   const close = () => {
     props.close();
     props.trigger.focus({ preventScroll: true });
   };
   const online = () => reachable(props.id);
-  createEffect(online, (ready) => {
-    rows.reload();
-    if (!ready) return;
-    let current = true;
-    void flushStashes(props.id).then((changed) => {
-      if (current && changed) rows.reload();
-    }).catch(props.failed);
-    return () => { current = false; };
-  });
   onSettled(() => {
     const back = menuLayer(close);
     const outside = (event: PointerEvent) => {
@@ -81,6 +73,8 @@ export function Stashes(props: {
       if (entry.local) await deleteStash(entry.local).catch(() => {});
     } catch {
       props.failed();
+    } finally {
+      if (props.trigger.isConnected) rows.reload();
     }
   };
   return <section class="stashes" tabindex={-1} ref={panel} aria-label={t.chat.stashes}>

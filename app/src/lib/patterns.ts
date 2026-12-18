@@ -8,4 +8,6 @@ export function fabric(id: string): string {
 }
 
 // Use the Hub's random slot so renaming or moving a thread never recolours it.
-export const threadColor = (slot: number) => `oklch(53% 0.105 ${(slot * 137 + 212) % 360})`;
+const inks = ["#4d6690", "#59817b", "#766495", "#46808f", "#98615f", "#57648a",
+  "#7f6683", "#417967", "#496fa0", "#85698c", "#6a715c"];
+export const threadColor = (slot: number) => inks[slot % inks.length];

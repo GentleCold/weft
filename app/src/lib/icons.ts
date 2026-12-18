@@ -17,9 +17,18 @@ const twill = "M2 10H6C10 10 10 6 15 6H18V9H15C11 9 11 13 6 13H2Z";
 const swatch = "M4 1.5H8V17Q8 19 6 19H4Z";
 const ribbon = "M1.5 4H11V8H1.5Z";
 
-export const FINISH = ["M1.5 10 5.5 14 13 5.5", "M9.5 12 11.5 14 18.8 5.5"];
+// Two short warp ends and the final stitch pulled through them.
+export const FINISH = ["M8 3 6.8 8M14 3 13.5 5M11.2 14.5 10.6 17", "M2 9 7.5 14.5 18 4"];
 
 export const ICONS = {
+  // Harness signatures, drawn at the same weight as the rest of the workbench.
+  claude: weave("M9 1H11L11.3 6.4 14 2 16 3.2 13 8 18.4 5.8 19.1 8 13.5 10 19 11.6 18.2 14 " +
+    "12.9 12.2 16 16.4 14.1 17.8 11.1 13.6 10.8 19H8.4L8.8 13.4 5.3 17.7 3.5 16 7.1 12 " +
+    "1.7 14 1 11.6 6.1 10 1.1 8 2 5.9 7 8 4.3 3.3 6.3 2.3 9 6.8Z", ""),
+  codex: weave("M2 5.8 10 1.5 18 5.8V14.2L10 18.5 2 14.2ZM5 7.8 7.7 10 5 12.3 6.3 13.7 " +
+    "10.6 10 6.3 6.3ZM10.8 11.5V13.4H15.2V11.5Z", "M10 1.5 18 5.8V8L10 3.7Z"),
+  agy: weave("M.8 16C4.6 14 4.8 3 10 3V6.8C7.7 6.8 7.5 15 3.6 17Z",
+    "M10 3C15.2 3 15.4 14 19.2 16L16.4 17C12.5 15 12.3 6.8 10 6.8Z"),
   // The workbench
   shuttle: weave("M2 13C2 7 11 1 18 2C18 8 10 15 2 13ZM6 10Q9 10 14 5Q9 6 6 10Z",
     "M1 15Q6 18 12 14Q15 12 19 14V17Q16 15 13 17Q6 21 1 17Z"),

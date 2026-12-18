@@ -21,6 +21,7 @@ import {
   panelLayer,
   measureWorkplace,
   writing,
+  directoryWidth,
   listWidth,
   panelOver,
   showPanel,
@@ -183,6 +184,7 @@ export function Workbench(): JSX.Element {
         "panel-over": panelOver(), "review-focus": focusedViewer() }}
       data-pane={pane()}
       style={{
+        "--directory": `${directoryWidth()}px`,
         "--list": `${listWidth()}px`,
         "--dock": `${sideWidths().dock}px`,
         "--lower": `${sideWidths().lower}px`,

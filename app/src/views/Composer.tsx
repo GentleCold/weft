@@ -9,6 +9,7 @@ import { goalAction } from "../lib/commands";
 import { phone, touch } from "../lib/device";
 import { createEditor, type Editor } from "../lib/editor";
 import { pastPrompts } from "../lib/history";
+import { createLoad } from "../lib/load";
 import { allowed } from "../lib/notify";
 import {
   EFFORTS, type Attachment, type Preset, type Cli, type Extension, type Queued, type SendMode, type Session,
@@ -42,7 +43,7 @@ import {
 } from "../state/sessions";
 import { reserve } from "../state/pairing";
 import { deleteStash, restoreStash, saveStash } from "../state/stashes";
-import { flushStashes, syncStash, type TrayEntry } from "../state/stashSync";
+import { flushStashes, syncStash, tray, type TrayEntry } from "../state/stashSync";
 import { savedCopies } from "../state/edits";
 import { messageCopy, messagePreview, outbox, withdraw } from "../state/outbox";
 import { t } from "../strings";
@@ -113,7 +114,14 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
   return widgets;
 }
 
-function Tune(props: { session: Session; preset: Preset; tight: boolean }): JSX.Element {
+function Tune(props: {
+  session: Session;
+  cli: Cli;
+  tight: boolean;
+  planning: boolean;
+  locked: boolean;
+  onPlan: (enabled: boolean) => void;
+}): JSX.Element {
   const [configured, setConfigured] = createSignal<string | null>(null);
   const machine = () => targetOf(props.session.id)?.machineId;
   createEffect(
@@ -131,30 +139,48 @@ function Tune(props: { session: Session; preset: Preset; tight: boolean }): JSX.
   );
   const model = () => content.views[props.session.id]?.activeModel || props.session.model ||
     content.views[props.session.id]?.defaultModel ||
-    configured() || t.chat.modelPending(props.preset.cli);
-  const effort = () => EFFORTS[props.preset.cli].length ? props.session.effort : undefined;
-  const title = () => [model(), effort() && t.chat.effort + " " + effort(), t.session.change]
+    configured() || t.chat.modelPending(props.cli);
+  const effort = () => EFFORTS[props.cli].length ? props.session.effort : undefined;
+  const mode = () => props.planning ? t.item.plan : t.chat.normal;
+  const title = () => [model(), effort() && t.chat.effort + " " + effort(),
+    canPlan(props.cli) && t.chat.mode(mode()), t.session.change]
     .filter(Boolean).join(" · ");
   const compactModel = () => {
     const name = model();
     const family = /^(?:[^/]+\/)?claude-((?:opus|sonnet|haiku)-[\d.-]+?)(?:-20\d{6})?$/i.exec(name);
     return family?.[1] ?? name;
   };
-  return (
-    <button type="button" class="preset-model" title={title()} aria-label={title()}
-      onClick={() => switchRun(props.session)}>
-      <Icon name="shuttle" />
+  const summary = () => (
+    <span class="preset-model">
       <span>{props.tight ? compactModel() : model()}</span>
       <Show when={effort()}>{(level) => <span class="preset-effort">· {level()}</span>}</Show>
-      <Icon name="down" />
-    </button>
+    </span>
+  );
+  return (
+    <Show when={canPlan(props.cli)} fallback={
+      <button type="button" class="model-only" title={title()} aria-label={title()}
+        onClick={() => switchRun(props.session)}>
+        {summary()}<Icon name="down" />
+      </button>
+    }>
+      <Select small value={props.planning ? "plan" : "default"} label={title()}
+        lead={summary()} disabled={props.locked}
+        options={[
+          { value: "default", label: t.chat.normal, note: t.chat.normalNote },
+          { value: "plan", label: t.item.plan, note: t.chat.planNote },
+          { value: "model", label: t.chat.tune, note: [model(), effort()].filter(Boolean).join(" · ") },
+        ]}
+        onChange={(choice) => {
+          if (choice === "model") switchRun(props.session);
+          else props.onPlan(choice === "plan");
+        }} />
+    </Show>
   );
 }
 
 export function Composer(props: {
   sessionId: string;
   cli: Cli;
-  /** The session and its preset, for the choices in the bar. */
   session: Session;
   preset: Preset | undefined;
   busy: boolean;
@@ -331,9 +357,28 @@ export function Composer(props: {
   };
   const stashBlocked = () => !!history() || !!editing() || blocked() || !!props.session.archived;
   const stashFailed = () => setUnsent(t.chat.stashFailed);
-  createEffect(() => content.daemons[targetOf(sessionId)?.machineId ?? ""] === "online" &&
-    !props.session.archived && !props.session.needs_access, (ready) => {
-    if (ready) void flushStashes(sessionId).catch(stashFailed);
+  const saved = createLoad((_, signal) => tray(sessionId, signal));
+  const toggleStashes = () => {
+    if (!stashes()) saved.reload();
+    showStashes(!stashes());
+  };
+  const count = () => saved.data()?.filter((row) => row.owner === draftMachine(sessionId)).length ?? 0;
+  const stashLabel = () => {
+    const action = text() ? t.chat.stashDraft : t.chat.stashes;
+    return count() ? action + " · " + t.chat.stashCount(count()) : action;
+  };
+  createEffect(() => [content.views[sessionId]?.loaded, props.session.run_id, props.focus,
+    content.daemons[targetOf(sessionId)?.machineId ?? ""] === "online" &&
+      !props.session.archived && !props.session.needs_access] as const, ([loaded, , , ready]) => {
+    if (!loaded || !draftMachine(sessionId)) return saved.cancel();
+    saved.reload();
+    if (ready) void flushStashes(sessionId).then((changed) => {
+      if (changed && holder.isConnected) saved.reload();
+    }).catch(stashFailed);
+  });
+  onSettled(() => {
+    window.addEventListener("focus", saved.reload);
+    return () => window.removeEventListener("focus", saved.reload);
   });
   const applyStash = async (entry?: TrayEntry) => {
     const value = editor?.text();
@@ -399,6 +444,7 @@ export function Composer(props: {
     } catch {
       stashFailed();
     } finally {
+      if (holder.isConnected) saved.reload();
       setStashing(false);
     }
   };
@@ -612,33 +658,26 @@ export function Composer(props: {
       <Show when={recallError()}><p class="notice-line problem" role="alert">{recallError()}</p></Show>
       <div class="composer-box" ref={box}>
         <Show when={stashes()}>
-          <Stashes id={sessionId} trigger={stashButton} hasDraft={!!text()} disabled={stashBlocked()}
+          <Stashes id={sessionId} rows={saved} trigger={stashButton} hasDraft={!!text()} disabled={stashBlocked()}
             pending={stashing()} apply={applyStash} close={() => showStashes(false)} failed={stashFailed} />
         </Show>
         <div class="composer-text" inert={!!editing()} ref={holder} />
         <div class="composer-bar" data-plan={planning() || undefined} onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} disabled={!!editing()} onClick={() => picker.click()} />
-          <button type="button" class="icon-btn stash" ref={stashButton} disabled={stashing() || stashBlocked()}
-            aria-label={text() ? t.chat.stashDraft : t.chat.stashes} title={text() ? t.chat.stashDraft : t.chat.stashes}
+          <button type="button" class={{ "icon-btn": true, stash: true, marked: count() > 0 }}
+            ref={stashButton} disabled={stashing() || stashBlocked()}
+            aria-label={stashLabel()} title={stashLabel()}
             aria-expanded={stashes() ? "true" : "false"}
-            onClick={() => text() ? void applyStash() : showStashes(!stashes())}>
+            onClick={() => text() ? void applyStash() : toggleStashes()}>
             <Show when={!stashing()} fallback={<BusyDots />}><Icon name="stash" /></Show>
           </button>
-          <Show when={props.preset}>{(preset) => <Tune session={props.session} preset={preset()} tight={tight()} />}</Show>
-          <Show when={canPlan(cli())}>
-            <Select small value={planning() ? "plan" : "default"}
-              label={t.chat.mode(planning() ? t.item.plan : t.chat.normal)}
-              disabled={!!editing() || blocked()}
-              options={[
-                { value: "default", label: t.chat.normal, note: t.chat.normalNote },
-                { value: "plan", label: t.item.plan, note: t.chat.planNote },
-              ]}
-              onChange={(mode) => {
-                const value = editor?.text() ?? text();
-                if (value || draft()) edit(value, mode === "plan");
-                else setEmptyPlan(mode === "plan" ? props.session.run_id : undefined);
-              }} />
-          </Show>
+          <Tune session={props.session} cli={cli()} tight={tight()}
+            planning={planning()} locked={!!editing() || blocked()}
+            onPlan={(plan) => {
+              const value = editor?.text() ?? text();
+              if (value || draft()) edit(value, plan);
+              else setEmptyPlan(plan ? props.session.run_id : undefined);
+            }} />
           <span class="grow" />
           <Show when={editing()} fallback={
             <Show when={!tight() && !touch && !props.busy}><small class="send-hint">{t.chat.shortcuts}</small></Show>

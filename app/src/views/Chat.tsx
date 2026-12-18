@@ -739,7 +739,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
             <button type="button" class="chat-name" disabled={archived()} title={title()}
               aria-label={archived() ? title() : title() + " · " + t.chat.rename} onClick={() => setRenaming(true)}>
               <strong>{title()}</strong>
-              <Show when={props.session.pinned}><Icon name="pin" /></Show>
             </button>
           }>
             <TitleInput title={props.session.title} onDone={rename} />
@@ -825,7 +824,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                   <>
                     <Show when={starts().get(item.ord)}>{(where) => (
                       <div class="run-marker" role="separator" title={where().cwd}>
-                        <Icon name="shuttle" /><strong>{t.cli[where().cli]}</strong>
+                        <Icon name={where().cli} /><strong>{t.cli[where().cli]}</strong>
                         <Show when={where().model}>{(name) => <code>{name()}</code>}</Show>
                         <code>{where().worktree || briefPath(where().cwd)}</code>
                       </div>
@@ -834,6 +833,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                         (!item.ord || startsTurn(rows()[index() - 1])) && preset()}>
                       {(current) => (
                         <div class="speaker" data-ord={item.ord}>
+                          <Icon name={origins().at(item.ord)?.cli ?? current().cli} />
                           <strong>{t.cli[origins().at(item.ord)?.cli ?? current().cli]}</strong>
                         </div>
                       )}
@@ -1023,7 +1023,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               cli={preset()?.cli ?? "claude"}
               session={props.session}
               preset={preset()}
-              focus={untrack(() => props.focused)}
+              focus={props.focused}
               busy={busy()}
               queue={view()?.queue ?? []}
               // Whoever sends a message wants to see what comes of it.
