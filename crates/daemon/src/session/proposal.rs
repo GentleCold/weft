@@ -1,4 +1,4 @@
-//! A live turn may create threads and schedule work. Only the session
+//! A live turn may register projects, create threads and schedule work. Only the session
 //! writer accepts the command. Slow Git operations run off that writer.
 use super::*;
 use crate::agenda::{self, Creation};
@@ -17,6 +17,125 @@ pub struct Request {
     pub label: Option<String>,
     pub action: Action,
     pub reply: Answer,
+}
+
+pub(crate) struct ProjectRequest {
+    message: weft_proto::DaemonToHub,
+    pending: oneshot::Sender<()>,
+    turn: watch::Receiver<()>,
+}
+
+impl ProjectRequest {
+    pub(crate) fn into_message(self) -> Option<weft_proto::DaemonToHub> {
+        (!self.pending.is_closed() && self.turn.has_changed().is_ok()).then_some(self.message)
+    }
+}
+
+fn project_at<'a>(projects: &'a [ProjectLocation], cwd: &str) -> Option<&'a ProjectLocation> {
+    projects.iter().find(|p| p.cwd == cwd).or_else(|| {
+        let path = crate::workspace::expand_home(cwd);
+        projects
+            .iter()
+            .find(|p| crate::workspace::expand_home(&p.cwd) == path)
+    })
+}
+
+// Only the writer can issue this lease. Stopping or ending the turn
+// invalidates it even if the Hub has not drained its send queue yet.
+fn start_registration(
+    config: watch::Receiver<Arc<Config>>,
+    source: weft_proto::ThreadRevision,
+    path: String,
+    name: Option<String>,
+    reply: Answer,
+    mut turn: watch::Receiver<()>,
+) {
+    tokio::spawn(async move {
+        let lease = turn.clone();
+        let result = tokio::select! {
+            biased;
+            _ = turn.changed() => Err(CANCELLED.into()),
+            result = register_project(config, source, &path, name, &reply, &lease) => result,
+        };
+        let _ = reply.send(result);
+    });
+}
+
+async fn register_project(
+    mut config: watch::Receiver<Arc<Config>>,
+    mut source: weft_proto::ThreadRevision,
+    path: &str,
+    name: Option<String>,
+    reply: &Answer,
+    turn: &watch::Receiver<()>,
+) -> Result<Value, String> {
+    let name = name.unwrap_or_default();
+    if name.len() > 512 || name.chars().any(char::is_control) {
+        return Err("invalid project name".into());
+    }
+    let channel = {
+        let snapshot = config.borrow();
+        let session = snapshot.available_at(&source.id, source.archive_seen, true)?;
+        if turn.has_changed().is_err() || session.run_id != source.run_id || reply.is_closed() {
+            return Err(CANCELLED.into());
+        }
+        source.archive_seen = session.archive_revision;
+        snapshot
+            .register_project
+            .clone()
+            .ok_or("Update the Worker to register projects from this machine.")?
+    };
+    if channel.is_closed() {
+        return Err("Hub unavailable".into());
+    }
+    let cwd = crate::workspace::ensure_directory(path).await?;
+    let lookup = |config: &Config| -> Result<Option<Value>, String> {
+        let session = config.available_at(&source.id, source.archive_seen, true)?;
+        if turn.has_changed().is_err()
+            || session.run_id != source.run_id
+            || reply.is_closed()
+            || channel.is_closed()
+        {
+            return Err(CANCELLED.into());
+        }
+        Ok(project_at(&config.projects, &cwd).map(|p| json!(p)))
+    };
+    if let Some(existing) = lookup(&config.borrow_and_update())? {
+        return Ok(existing);
+    }
+    let (pending, _waiting) = oneshot::channel();
+    let message = weft_proto::DaemonToHub::RegisterProject {
+        source: source.clone(),
+        // Two simultaneous CLI calls with a literal tilde and a
+        // shell-expanded path must agree before either Config arrives.
+        cwd: crate::workspace::expand_home(&cwd)
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "invalid project path")?,
+        name: name.trim().to_owned(),
+    };
+    channel
+        .try_send(ProjectRequest {
+            message,
+            pending,
+            turn: turn.clone(),
+        })
+        .map_err(|_| "Hub busy or disconnected. Retry the same project path.")?;
+    // Confirmation comes from the configuration that also makes the
+    // returned ID usable immediately by a subsequent create command.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        tokio::select! {
+            Ok(()) = config.changed() => {
+                if let Some(project) = lookup(&config.borrow_and_update())? {
+                    return Ok(project);
+                }
+            }
+            _ = channel.closed() => break,
+            _ = tokio::time::sleep_until(deadline) => break,
+        }
+    }
+    Err("Project registration not confirmed. Retry the same path.".into())
 }
 
 struct Plan {
@@ -263,6 +382,19 @@ impl Session {
             return;
         }
         self.proposals += 1;
+        if let Action::CreateProject { path, name } = action {
+            let source = weft_proto::ThreadRevision {
+                id: self.id.clone(),
+                run_id: run,
+                archive_seen: self.issued,
+            };
+            let turn = self
+                .project_turn
+                .get_or_insert_with(|| watch::channel(()).0)
+                .subscribe();
+            start_registration(self.shared.config.clone(), source, path, name, reply, turn);
+            return;
+        }
         if let Action::Wake {
             text,
             after,
@@ -551,5 +683,152 @@ impl Session {
         self.shared
             .store
             .copy(&self.id, target, 0, vec![], meta, done);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weft_proto::{DaemonToHub, ThreadRevision};
+
+    fn source() -> ThreadRevision {
+        ThreadRevision {
+            id: "source".into(),
+            run_id: "run".into(),
+            archive_seen: 7,
+        }
+    }
+
+    fn snapshot(channel: Option<mpsc::Sender<ProjectRequest>>) -> Arc<Config> {
+        let mut config = Config {
+            register_project: channel,
+            archive_serial: 7,
+            ..Default::default()
+        };
+        config.sessions.insert(
+            "source".into(),
+            serde_json::from_value(json!({
+                "id":"source","run_id":"run","archived":false,"archive_revision":3,
+                "project_id":"p","preset_id":"a","root":".","cwd":"."
+            }))
+            .unwrap(),
+        );
+        Arc::new(config)
+    }
+
+    #[test]
+    fn project_lookup_accepts_home_shorthand_but_prefers_exact_matches() {
+        let short = "~/examples";
+        let absolute = crate::workspace::expand_home(short)
+            .to_string_lossy()
+            .into_owned();
+        let project = |cwd: &str| ProjectLocation {
+            id: cwd.to_owned(),
+            name: "Workshop".to_owned(),
+            cwd: cwd.to_owned(),
+        };
+        let projects = [project(short), project(&absolute)];
+        assert_eq!(project_at(&projects[..1], &absolute), Some(&projects[0]));
+        assert_eq!(project_at(&projects[1..], short), Some(&projects[1]));
+        assert_eq!(project_at(&projects, &absolute), Some(&projects[1]));
+        assert!(project_at(&projects, "~/other").is_none());
+    }
+
+    #[tokio::test]
+    async fn project_creation_waits_for_the_committed_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("local");
+        let path = path.to_str().unwrap();
+        let (channel, mut requests) = mpsc::channel(1);
+        let (settings, view) = watch::channel(snapshot(Some(channel.clone())));
+        let (reply, _receiver) = oneshot::channel();
+        let (_active, turn) = watch::channel(());
+        let create = register_project(view.clone(), source(), path, None, &reply, &turn);
+        let hub = async {
+            let request = requests.recv().await.unwrap();
+            let Some(DaemonToHub::RegisterProject { source, cwd, name }) = request.into_message()
+            else {
+                panic!("missing registration")
+            };
+            assert_eq!(source.archive_seen, 3);
+            assert_eq!(cwd, path);
+            assert!(name.is_empty());
+            assert!(std::path::Path::new(&cwd).is_dir());
+            let mut update = snapshot(Some(channel));
+            Arc::get_mut(&mut update)
+                .unwrap()
+                .projects
+                .push(ProjectLocation {
+                    id: "saved".into(),
+                    name: "local".into(),
+                    cwd,
+                });
+            settings.send_replace(update);
+        };
+        let (result, ()) = tokio::join!(create, hub);
+        let project = result.unwrap();
+        assert_eq!(project["id"], "saved");
+        let retry =
+            register_project(view, source(), path, Some("ignored".into()), &reply, &turn).await;
+        assert_eq!(retry.unwrap(), project);
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn ending_the_turn_cancels_an_unsent_registration() {
+        let root = tempfile::tempdir().unwrap();
+        let (channel, mut requests) = mpsc::channel(1);
+        let (_settings, view) = watch::channel(snapshot(Some(channel)));
+        let (reply, mut result) = oneshot::channel();
+        let (active, turn) = watch::channel(());
+        start_registration(
+            view,
+            source(),
+            root.path().to_str().unwrap().to_owned(),
+            None,
+            reply,
+            turn,
+        );
+        let request = requests.recv().await.unwrap();
+        assert!(result.try_recv().is_err());
+        drop(active);
+        assert!(request.into_message().is_none());
+        assert_eq!(result.await.unwrap(), Err(CANCELLED.into()));
+    }
+
+    #[tokio::test]
+    async fn no_directory_for_an_unsupported_hub_or_stale_source() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("missing");
+        let (reply, _receiver) = oneshot::channel();
+        let (_active, turn) = watch::channel(());
+        let (channel, mut requests) = mpsc::channel(1);
+        let (settings, view) = watch::channel(snapshot(None));
+        let attempt = |source| {
+            register_project(
+                view.clone(),
+                source,
+                path.to_str().unwrap(),
+                None,
+                &reply,
+                &turn,
+            )
+        };
+        assert!(attempt(source()).await.is_err());
+        settings.send_replace(snapshot(Some(channel)));
+        assert!(attempt(ThreadRevision {
+            archive_seen: 2,
+            ..source()
+        })
+        .await
+        .is_err());
+        assert!(attempt(ThreadRevision {
+            run_id: "old".into(),
+            ..source()
+        })
+        .await
+        .is_err());
+        assert!(!path.exists());
+        assert!(requests.try_recv().is_err());
     }
 }

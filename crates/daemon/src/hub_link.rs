@@ -186,6 +186,10 @@ async fn connection(
                 .await?;
         }
     }
+    // Project registration belongs to one live connection. Do not replay
+    // requests from a previous turn or an earlier Worker after reconnect.
+    let (registration, mut projects) =
+        mpsc::channel::<crate::session::proposal::ProjectRequest>(16);
     let mut registrations = node.clock.registrations.subscribe();
     registrations.mark_changed();
     let mut sent = HashSet::new();
@@ -285,8 +289,8 @@ async fn connection(
                         HubToDaemon::Welcome { version } => {
                             tracing::info!("connected to the hub (weft {version})");
                         }
-                        HubToDaemon::Config { preparing, purged, presets, projects, sessions, via } => {
-                            node.apply_config(preparing, purged, presets, projects, sessions, via);
+                        config @ HubToDaemon::Config { .. } => {
+                            node.apply_config(config, &registration);
                             if synced {
                                 continue;
                             }
@@ -397,6 +401,11 @@ async fn connection(
                         | HubToDaemon::RemoteClaimed { .. } | HubToDaemon::RemoteRoute { .. }
                         | HubToDaemon::RemoteClosed { .. }
                         | HubToDaemon::RemotePeers { .. } | HubToDaemon::LinksRetired { .. } | HubToDaemon::ThreadEvents { .. } | HubToDaemon::ThreadRoutes { .. } => unreachable!(),
+                    }
+                }
+                Some(request) = projects.recv(), if synced => {
+                    if let Some(message) = request.into_message() {
+                        wire.tx.send(&frame(&message)?).await?;
                     }
                 }
                 Ok(()) = registrations.changed(), if synced => {

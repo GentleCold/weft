@@ -131,6 +131,10 @@ the provider's usage before manually repeating an uncertain request.
   non-isolated machines. The destination checks its directory and claims a
   single-use ticket. A new thread can run tools as the destination user.
   A live turn can also run `weft exec` directly between these machines.
+- A live main turn can create a directory and register it as a project
+  on its own machine without a confirmation dialog. The daemon uses its
+  OS account. The Hub receives the name and path. This command cannot
+  change an existing project or the default directory.
 - An agent can create an empty local thread and schedule a future turn
   without a confirmation dialog. Linked agents can delegate work. Inspect
   and cancel pending continuations in the thread. Disconnects suspend

@@ -25,6 +25,10 @@ peers: Array<string>, clients: Array<string>, callers: Array<string>, exit: Exit
  */
 preparing: Array<string>, purged: Array<string>, presets: Array<Preset>,
 /**
+ * Older Workers omit this and cannot accept RegisterProject.
+ */
+project_registration: boolean,
+/**
  * Include roots with independent CLI history and no Weft session.
  */
 projects: Array<ProjectLocation>, sessions: Array<SessionSpec>,

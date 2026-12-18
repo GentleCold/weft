@@ -412,6 +412,13 @@ pub enum HubToClient {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToHub {
+    /// Register a local directory for a live turn. The authenticated
+    /// connection supplies the machine. A committed Config confirms it.
+    RegisterProject {
+        source: ThreadRevision,
+        cwd: String,
+        name: String,
+    },
     /// Only opaque machine-local IDs. Names, addresses and keys stay on the daemon.
     ProviderIndex {
         request_id: String,
@@ -601,6 +608,9 @@ pub enum HubToDaemon {
         preparing: Vec<String>,
         purged: Vec<String>,
         presets: Vec<Preset>,
+        /// Older Workers omit this and cannot accept RegisterProject.
+        #[serde(default)]
+        project_registration: bool,
         /// Include roots with independent CLI history and no Weft session.
         projects: Vec<crate::ProjectLocation>,
         sessions: Vec<SessionSpec>,

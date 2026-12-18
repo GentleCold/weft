@@ -70,8 +70,10 @@ before changing a boundary. Document changes to these rules first.
   created parent and child can exchange scoped messages across turns.
   Accept whole-thread references only. Expose ordered native session IDs to agents.
   Reserve note text for the client editor. Bind cross-machine links to
-  both live revisions and a blinded scope. Let a live agent create independent threads
-  in registered projects and schedule timed or event-driven wakes. Keep
+  both live revisions and a blinded scope. A live main turn can register
+  a project directory on its own machine. Preserve existing names and the
+  general project. Let a live agent create independent threads in registered
+  projects and schedule timed or event-driven wakes. Keep
   the subscription and its instruction on the receiving daemon.
   Active main turns may run commands directly between paired, non-isolated
   machines. Require a fresh route, directory check and one claim per job.

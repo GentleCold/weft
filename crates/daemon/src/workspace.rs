@@ -119,7 +119,7 @@ pub async fn general() -> anyhow::Result<PathBuf> {
 
 /// Only a submitted project path may create other directories. Browsing, typing,
 /// and opening a session never create one. Keep the user's home shorthand.
-pub async fn ensure_directory(input: &str) -> Result<Reply, String> {
+pub async fn ensure_directory(input: &str) -> Result<String, String> {
     use std::path::Component;
     let name = input.trim();
     let path = expand_home(name);
@@ -143,13 +143,11 @@ pub async fn ensure_directory(input: &str) -> Result<Reply, String> {
             _ => problem(&path, error),
         }
     })?;
-    Ok(Reply::DirectoryReady {
-        path: Path::new(name)
-            .components()
-            .collect::<PathBuf>()
-            .to_string_lossy()
-            .into_owned(),
-    })
+    Ok(Path::new(name)
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned())
 }
 
 fn digest(data: &[u8]) -> String {

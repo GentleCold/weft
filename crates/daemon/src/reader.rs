@@ -70,6 +70,15 @@ pub enum Action {
         #[arg(last = true, required = true, num_args=1..)]
         argv: Vec<String>,
     },
+    /// Register a project on this machine, creating missing directories.
+    /// Returns its id, name and cwd. Repeating a path keeps its original name.
+    CreateProject {
+        /// Absolute directory or a path beginning with ~/.
+        path: String,
+        /// Defaults to the directory name.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Start an independent thread in a registered project.
     Create {
         #[command(flatten)]

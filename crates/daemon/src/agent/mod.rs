@@ -343,7 +343,7 @@ impl Launch {
         } else {
             ""
         };
-        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for linked threads, messages and wakes.{hint}",
+        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for projects, linked threads, messages and wakes.{hint}",
             ticket.thread, self.cwd.display(), ticket.root)
     }
 

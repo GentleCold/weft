@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
-use weft_proto::{Item, MachineQuery, Preset, Query, Reply, SessionSpec, Transfer};
+use weft_proto::{Item, MachineQuery, Query, Reply, SessionSpec, Transfer};
 
 use crate::agent;
 use crate::search::{self, Needle};
@@ -70,13 +70,21 @@ impl Node {
 
     pub fn apply_config(
         &self,
-        preparing: Vec<String>,
-        purged: Vec<String>,
-        presets: Vec<Preset>,
-        projects: Vec<weft_proto::ProjectLocation>,
-        sessions: Vec<SessionSpec>,
-        via: bool,
+        message: weft_proto::HubToDaemon,
+        registration: &mpsc::Sender<session::proposal::ProjectRequest>,
     ) {
+        let weft_proto::HubToDaemon::Config {
+            preparing,
+            purged,
+            presets,
+            projects,
+            project_registration,
+            sessions,
+            via,
+        } = message
+        else {
+            unreachable!("expected Hub configuration")
+        };
         let previous = self.config.borrow();
         let archive_serial = sessions
             .iter()
@@ -89,6 +97,7 @@ impl Node {
             preparing: Mutex::new(preparing.into_iter().collect()),
             reader: Some(self.reader.clone()),
             projects,
+            register_project: project_registration.then(|| registration.clone()),
             presets: presets
                 .into_iter()
                 .map(|preset| (preset.id.clone(), preset))
@@ -906,7 +915,9 @@ impl Node {
                     .await
                     .map(|()| Reply::Updating)
             }
-            MachineQuery::EnsureDirectory { path } => workspace::ensure_directory(&path).await,
+            MachineQuery::EnsureDirectory { path } => workspace::ensure_directory(&path)
+                .await
+                .map(|path| Reply::DirectoryReady { path }),
             MachineQuery::ListDir { path } => {
                 let home = dirs::home_dir().unwrap_or_default();
                 workspace::list_dir(&home, &path, None).await
