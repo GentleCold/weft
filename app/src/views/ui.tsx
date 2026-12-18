@@ -301,6 +301,7 @@ export function Segmented<T extends string>(props: {
  *  where the line is, in px from the window's left; `onMove` where it is
  *  wanted, and whether it was let go there; a double click is `onReset`. */
 export function DragLine(props: {
+  style?: JSX.CSSProperties;
   class?: string;
   title: string;
   horizontal?: boolean;
@@ -328,6 +329,7 @@ export function DragLine(props: {
   return (
     <div
       ref={line}
+      style={props.style}
       class={["pane-line", props.class, { dragging: dragging(), horizontal: props.horizontal }]}
       role="separator"
       tabindex={0}
@@ -488,11 +490,22 @@ export function ThreadLoader() {
   );
 }
 
+// The shuttle settles into a check. Keep the same footprint as the loom
+// so completion never displaces the title or time.
+function ThreadFinish() {
+  return (
+    <svg class="thread-finish" viewBox="0 0 32 20" aria-hidden="true">
+      <path d="M8 4 5 16M15 4l-1 4M12.3 14.8 12 16" />
+      <path class="stitch" d="M11 9.5 17.5 16 28 4" pathLength="1" />
+    </svg>
+  );
+}
+
 type Activity = { state: SessionState; unread?: boolean; background?: boolean };
 
 export function activityLabel(row: Activity) {
   const background = row.background && row.state === "idle";
-  if (row.unread && row.state === "idle" && !background) return t.side.unread;
+  if (row.unread && row.state === "idle" && !background) return t.side.finished;
   const text = background ? t.item.activity.background : t.state[row.state];
   return row.unread ? text + " · " + t.side.unread : text;
 }
@@ -504,6 +517,7 @@ export function StateMark(props: Activity): JSX.Element {
       <span class={{ "session-mark": true, unread: !!props.unread }}
         data-state={state()} role="img" aria-label={activityLabel(props)} title={activityLabel(props)}>
         <Show when={state() === "running"}><ThreadLoader /></Show>
+        <Show when={state() === "idle"}><ThreadFinish /></Show>
         <Show when={state() === "needs_input" || state() === "error"}>
           <Drawing class="session-notice" shape={props.state === "needs_input" ? ICONS.question : ICONS.warning} />
         </Show>

@@ -19,7 +19,6 @@ import { t } from "../strings";
 import { RemoteCard } from "./Remote";
 import { Permission, Questions } from "./asking";
 import { SentFile, SentFiles } from "./attachments";
-import { UserMark } from "./avatar";
 import { Dispatch, PeerLink } from "./Delivery";
 import { Markdown } from "./Markdown";
 import { PagedMessage } from "./PagedMessage";
@@ -220,7 +219,6 @@ function UserMessage(props: {
         </Show>
         <UserText sessionId={props.sessionId} text={props.text} attachments={props.attachments} links={props.references} />
       </div>
-      <Show when={!props.route?.source && !props.route?.wake_at}><UserMark /></Show>
       <div class="user-foot">
         <Show when={!props.route?.wake_at && props.route}>
           {(route) => <span class="message-route">{route().mode === "steer" ? t.thread.status.steered

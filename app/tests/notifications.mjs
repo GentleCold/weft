@@ -33,7 +33,7 @@ async function device(t, platform, agent = "") {
 }
 
 for (const [name, platform, agent, sound] of [
-  ["macOS", "MacIntel", "", "Ping"],
+  ["macOS", "MacIntel", "", "Purr"],
   ["Windows", "Win32", "", "Default"],
   ["iOS", "iPhone", "iPhone", "default"],
   ["Android", "Linux", "Android", undefined],

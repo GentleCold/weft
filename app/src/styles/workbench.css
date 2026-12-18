@@ -16,18 +16,16 @@
   min-width: 0;
   min-height: 0;
 }
-.panes.stacked {
-  flex-direction: column;
+.panes > .chat { flex: 1 1 0; }
+.panes.split { position: relative; }
+.panes.split > .chat {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--w);
+  height: var(--h);
 }
-.panes > .chat {
-  flex: 1 1 0;
-}
-.panes.split:not(.stacked) > .chat {
-  min-width: 380px;
-}
-.panes.split.stacked > .chat {
-  min-height: 288px;
-}
+.panes.split > .pane-line { position: absolute; }
 .pane-line {
   position: relative;
   z-index: 4;
@@ -152,7 +150,12 @@
   box-shadow: var(--surface);
 }
 .workspace-bar button:focus-visible { outline-offset: -2px; }
-.pane-layout { flex: none; border-left: var(--line); margin-left: 4px; padding-left: 5px; }
+.pane-layout { flex: none; border-left: var(--line); margin-left: 6px; padding-left: 9px; }
+.pane-layout .switch-trigger { background: var(--paper); box-shadow: inset 0 0 0 1px var(--soft); }
+.pane-layout .arrangements { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+.pane-layout .arrangements button { font-size: 13px; }
+.pane-layout .arrangements button[aria-pressed=true] { background: var(--hl-soft); color: var(--link); }
+.pane-layout .arrangements button:only-child { grid-column: 1 / -1; }
 .chat-head > .icon-btn > .icon, .workspace-tools button > .icon, .pane-layout .switch-trigger > .icon {
   color: inherit;
   --thread-color: currentColor;
@@ -186,17 +189,7 @@
     .workspace-name { padding-left: 0; gap: 4px; }
     .workspace-bar > .icon-btn { width: 28px; }
   }
-  .chat-head > .workspace-bar { container-type: normal; padding: 0; gap: 3px; flex: none; }
-  .chat-head .workspace-tools button, .chat-head .resume-views { padding-inline: 8px; }
-  .chat-head .workspace-tools button.on { background: #555b9614; color: var(--indigo); box-shadow: none; }
   .chat-head:has(.switch-list) { z-index: 6; }
-  @container (max-width: 850px) {
-    .chat-head > .icon-btn > span, .chat-head .pane-layout .switch-trigger > span,
-    .chat-head .workspace-tools button span, .chat-head .resume-views span { display: none; }
-    .chat-head .workspace-tools, .chat-head > .workspace-bar { gap: 0; }
-    .chat-head .pane-layout .switch-trigger .icon-down { display: none; }
-    .chat-head .pane-layout .switch-trigger { padding: 0 7px; }
-  }
   .workbench.collapsed > .side:not(.rail) { display: none; }
   .panel { position: relative; }
   .panel > .panel-line-grip { position: absolute; inset: 0 auto 0 0; }
@@ -206,7 +199,6 @@
     margin-bottom: var(--seam);
     margin-inline-end: var(--seam);
   }
-  .panes.split { gap: calc(var(--seam) / 2); }
   .panes > .chat, .workbench > .dock, .workbench > .panel {
     min-width: 0;
     background: var(--paper);
@@ -281,6 +273,7 @@
   }
   .workspace-tools button.on, .workspace-tools button:active { background: var(--hl-soft); }
   .workspace-bar .workspace-tools button span { display: inline; }
+  .chat-head .pane-choices { margin-top: 5px; padding-top: 5px; border-top: var(--line); }
   .chat-head .resume-views {
     height: 42px;
     padding: 0 5px;

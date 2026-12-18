@@ -25,18 +25,13 @@ import {
   showPanel,
   opened,
   focusedViewer,
-  evenPanes,
   pane,
-  PANE_MIN,
-  PANE_HEIGHT,
-  rows,
   panel,
-  resize,
   selected,
+  paneFrame,
+  resizePane,
   setDialog,
   setZoomed,
-  sharedBar,
-  shares,
   shown,
   sideWidths,
   sidebarHidden,
@@ -65,25 +60,20 @@ import { Viewer } from "./Viewer";
 import { SaveStatus } from "./Download";
 import { Zoom } from "./Zoom";
 
-/** The line between the pane at `at` on screen and the one to its right.
- *  Dragging it moves it, as far as both panes stay of use; a double click
- *  gives every pane the same width again. */
-function PaneLine(props: { at: number }): JSX.Element {
+function PaneLine(props: { cut: number }): JSX.Element {
+  const rect = () => paneFrame().lines.get(props.cut)!;
+  const axis = () => rect().horizontal ? "top" : "left";
   return (
     <DragLine
       title={t.chat.resizePane}
-      horizontal={rows()}
-      edge={(line) => line.nextElementSibling!.getBoundingClientRect()[rows() ? "top" : "left"]}
+      horizontal={rect().horizontal}
+      style={{ left: rect().x + "px", top: rect().y + "px", width: rect().w + "px", height: rect().h + "px" }}
+      edge={(line) => line.getBoundingClientRect()[axis()]}
       onMove={(line, position, keep) => {
-        const first = line.previousElementSibling!.getBoundingClientRect();
-        const next = line.nextElementSibling!.getBoundingClientRect();
-        const extent = rows() ? "height" : "width";
-        const both = first[extent] + next[extent];
-        const size = first[extent] + position - next[rows() ? "top" : "left"];
-        const least = Math.min(0.5, (rows() ? PANE_HEIGHT : PANE_MIN) / both);
-        resize(props.at, Math.min(Math.max(size / both, least), 1 - least), keep);
+        const start = line.parentElement!.getBoundingClientRect()[axis()];
+        resizePane(props.cut, position - start, keep);
       }}
-      onReset={evenPanes}
+      onReset={() => resizePane(props.cut, null, true)}
     />
   );
 }
@@ -98,7 +88,7 @@ export function Workbench(): JSX.Element {
   onSettled(() => measureWorkplace(root));
   const move = paneMotion(":scope > .panes > .chat, :scope > .dock, :scope > .panel");
   createEffect(() => [
-    pane(), rows(), ...shown(), ...shares(), listWidth(), panel(), panelOver(), sharedBar(), dockBelow(),
+    pane(), paneFrame(), listWidth(), panel(), panelOver(), dockBelow(),
     !!viewing(), focusedViewer(), sideWidths().dock, sideWidths().lower, sideWidths().panel,
   ], () => move(root));
   const covered = () => narrow() && viewerLayer();
@@ -197,18 +187,12 @@ export function Workbench(): JSX.Element {
       }}
     >
       <Sidebar covered={covered()} />
-      <Show when={!narrow() && (sharedBar() || !sessionOf(selected()))}><WorkspaceBar /></Show>
-      <div inert={panelLayer() || viewerLayer()} class={{ panes: true, split: shown().length > 1, stacked: rows() }}>
+      <Show when={!narrow()}><WorkspaceBar /></Show>
+      <div inert={panelLayer() || viewerLayer()} class={{ panes: true, split: shown().length > 1 }}>
         <For each={shown()}>
-          {(session, at) => (
-            <>
-              <Show when={at() > 0}>
-                <PaneLine at={at() - 1} />
-              </Show>
-              <Chat session={session} share={shares()[at()] ?? 1} />
-            </>
-          )}
+          {(session, at) => <Chat session={session} box={[...paneFrame().boxes.values()][at()]} />}
         </For>
+        <For each={[...paneFrame().lines.keys()]}>{(cut) => <PaneLine cut={cut} />}</For>
       </div>
       <Show when={opened().length}>
         <Viewer covered={panelLayer()} />

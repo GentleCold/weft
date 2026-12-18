@@ -21,11 +21,12 @@ export const ICONS = {
   // The workbench
   shuttle: weave("M2 13C2 7 11 1 18 2C18 8 10 15 2 13ZM6 10Q9 10 14 5Q9 6 6 10Z",
     "M1 15Q6 18 12 14Q15 12 19 14V17Q16 15 13 17Q6 21 1 17Z"),
-  project: weave(swatch + "M12 1.5H16V18.5H12Z", ribbon + "M17 4H19V8H17ZM1.5 12H19V16H1.5Z"),
+  project: weave("M5 2H8V11H5ZM12 9H15V18H12ZM2 12H11V15H2ZM9 5H18V8H9Z",
+    "M5 16H8V18H5ZM12 2H15V4H12ZM2 5H4V8H2ZM16 12H18V15H16Z"),
   addProject: weave(swatch + "M12 1.5H16V8H12Z", ribbon +
     "M1.5 12H7V16H1.5ZM13 9H16V12.5H19.5V15.5H16V19H13V15.5H9.5V12.5H13Z"),
   home: mark("M2 9 8 3.6Q10 1.8 12 3.6L18 9M4 9V15Q4 17 6 17H14Q16 17 16 15V9", "M8 17V12a2 2 0 0 1 4 0V17Z"),
-  machine: mark(monitor, "M1.5 7H6Q8 7 9 5.5T13 4H18.5V6.5H14Q12 6.5 11 8T7 9.5H1.5Z"),
+  machine: mark(monitor),
   phone: mark("M7 2H13Q15.5 2 15.5 4.5V15.5Q15.5 18 13 18H7Q4.5 18 4.5 15.5V4.5Q4.5 2 7 2Z" +
     "M8 15H12", "M4 5H9C11 5 11 7 13 7H16V9H13C10 9 10 7 9 7H4Z"),
   client: mark("M3 13V6Q3 3.5 5.5 3.5H14.5Q17 3.5 17 6V13M1.5 14H18.5Q18 17 15 17H5Q2 17 1.5 14Z",
@@ -38,6 +39,8 @@ export const ICONS = {
     "M9 12a1 1 0 1 1 2 0V14a1 1 0 1 1-2 0Z"),
   sidebar: mark(frame + "M9 3V17", "M3 6H7V9H3ZM3 11H7V14H3Z"),
   panel: mark(frame + "M11 3V17", "M13 6H17V9H13ZM13 11H17V14H13Z"),
+  rightStack: mark(frame + "M10 3V17M10 10H18"),
+  topPair: mark(frame + "M2 10H18M10 3V10"),
   columns: mark(frame, "M8.5 3H11.5V17H8.5Z"),
   rows: mark(frame, "M2 8.5H18V11.5H2Z"),
   tiles: mark(frame + "M10 3V7M10 13V17", "M2 8.5H18V11.5H2Z"),

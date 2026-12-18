@@ -7,7 +7,7 @@
   display: grid;
   justify-content: end;
   justify-items: end;
-  grid-template-columns: minmax(0, 86%) auto;
+  grid-template-columns: minmax(0, 86%);
   align-items: start;
 }
 .run-marker {

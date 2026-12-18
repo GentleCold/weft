@@ -121,3 +121,10 @@ your platform in [setup](setup.md#downloads).
 Browser tests at phone widths exercise layout and touch interaction.
 System file pickers, keyboard switching, camera focus, notifications and
 platform installers still need verification on each target device.
+
+## Follow-up
+
+Interactive HTML previews should let the reader explicitly run a local
+prototype, use its controls and see motion in an isolated environment
+without access to app credentials, local files, native APIs or external
+networks. The current preview remains static.

@@ -5,6 +5,10 @@ import { closeThreadPanel, forgetPanel, hasPanelDraft } from "./thread";
 
 import { createMemo, createSignal, untrack } from "solid-js";
 
+import {
+  adjust, arrangement, divide, frame, MAX_PANES, minimum, PANE_HEIGHT, PANE_MIN, sameShape, SEAM, validTree, without,
+  type Arrangement, type Axis, type Tree,
+} from "../lib/panes";
 import { t } from "../strings";
 import type { SymbolPosition } from "../lib/symbols";
 import type {
@@ -56,36 +60,32 @@ function preference(key: string) {
 
 const [bottom, setBottom] = preference(profileKey("weft.bottom"));
 
-export type PaneMode = "columns" | "rows";
-
-/** The open sessions, in order, and the one the user is in. A pane without a session waits for one to be picked; there is at
- *  most one such pane, and a session shows in at most one. `widths` has one
- *  number per pane: the panes share the room in that proportion. */
 interface Layout {
-  mode: PaneMode;
+  tree: Tree;
   panes: (string | null)[];
   focus: number;
-  widths: number[];
 }
 
-const MAX_PANES = 6;
 const PANES_KEY = profileKey("weft.panes");
 
 function keptLayout(): Layout {
   try {
-    const kept = JSON.parse(localStorage.getItem(PANES_KEY) ?? "") as Layout;
+    const kept = JSON.parse(localStorage.getItem(PANES_KEY) ?? "") as Layout & { mode?: Axis; widths?: number[] };
     const mode = kept.mode === "rows" ? "rows" : "columns";
     const panes = [...new Set(kept.panes)].filter((id) => id === null || typeof id === "string").slice(0, MAX_PANES);
     const focus = Math.min(Math.max(0, Math.trunc(kept.focus) || 0), panes.length - 1);
-    const sized =
-      Array.isArray(kept.widths) &&
-      kept.widths.length === panes.length &&
-      kept.widths.every((width) => Number.isFinite(width) && width > 0);
-    if (panes.length > 0) return { mode, panes, focus, widths: sized ? kept.widths : panes.map(() => 1) };
+    if (panes.length) {
+      const sizes = kept.widths;
+      const sized = Array.isArray(sizes) && sizes.length === panes.length &&
+        sizes.every((n) => Number.isFinite(n) && n > 0);
+      const tree = validTree(kept.tree, panes.length) ? kept.tree :
+        arrangement(mode, panes.length, sized ? sizes : undefined);
+      return { tree, panes, focus };
+    }
   } catch {
     // Nothing kept, or not in this form.
   }
-  return { mode: "columns", panes: [null], focus: 0, widths: [1] };
+  return { tree: null, panes: [null], focus: 0 };
 }
 
 /** The layout as it is; the signal follows it. */
@@ -118,28 +118,26 @@ export const selected = (): string | null => layout().panes[layout().focus] ?? n
 /** How many panes there are, on screen or not. */
 export const paneCount = (): number => layout().panes.length;
 export const allPanes = () => layout().panes;
-export const paneMode = () => layout().mode;
-export const rows = () => paneMode() === "rows";
+const [solo, setSolo] = createSignal(false);
+export const singlePane = () => solo() && paneCount() > 1;
+export function toggleSolo() {
+  if (arranged.panes.length > 1) setSolo(!solo());
+}
+export const arrangedAs = (mode: Arrangement) => sameShape(layout().tree, arrangement(mode, paneCount()));
+export const paneTree = () => layout().tree;
 const [expanded, setExpanded] = createSignal(false);
 export const focusedViewer = () => expanded() && !!viewing() && !narrow();
 export function expandViewer(value: boolean) {
   setExpanded(value);
 }
 
-export const PANE_MIN = 380;
-export const PANE_HEIGHT = 288;
 const PANEL_MIN = 296;
 const DOCK_MIN = 446;
 const DOCK_HEIGHT = 238;
 const RAIL = 52;
-const SEAM = 8;
 const PAIR_WIDTH = 2 * (PANE_MIN + SEAM);
 const usableHeight = () => Math.min(height(), visibleHeight() ?? Infinity);
-// Keep the shared strip when the reader can cover the conversation, or
-// when tools control more than one pane. A single thread owns its tools.
-export const sharedBar = () => !selected() || paneCount() > 1 || focusedViewer() ||
-  !!viewing() && usableHeight() < PANE_HEIGHT + DOCK_HEIGHT + SEAM || sidebarHidden() && !rail();
-const areaHeight = (shared = sharedBar()) => usableHeight() - (typing() ? 0 : shared ? 48 : SEAM);
+const areaHeight = () => usableHeight() - (typing() ? 0 : 48);
 const hasPanel = () => !!panel() && !!selected();
 
 // A file needs more room than a transcript. Fold the session list first,
@@ -152,7 +150,7 @@ const clampWidth = (value: number) => Math.max(246, Math.min(value, 480, width()
 function preferRail(reader: boolean) {
   const available = width() - clampWidth(sidebarWidth()) - (hasPanel() ? PANEL_MIN : 0);
   if (reader) return available < 1090;
-  return paneMode() === "columns" && paneCount() > 1 && available < PAIR_WIDTH;
+  return !singlePane() && paneCount() > 1 && available < minimum(layout().tree).w;
 }
 function compact(reader: boolean) {
   return collapsed() || (reader && expanded()) || (!revealList() && preferRail(reader));
@@ -217,43 +215,13 @@ function beside(withPanel: boolean) {
   return { panel, dock, lower };
 }
 
-function room(withPanel: boolean, mode = paneMode()): number {
-  if (narrow()) return 1;
+function space(withPanel: boolean) {
   const taken = beside(withPanel);
-  const fit = mode === "rows" ? (areaHeight() - taken.lower) / (PANE_HEIGHT + SEAM) :
-    (width() - listWidth() - taken.panel - taken.dock) / (PANE_MIN + SEAM);
-  return Math.max(1, Math.floor(fit));
+  return { w: width() - listWidth() - taken.panel - taken.dock, h: areaHeight() - taken.lower };
 }
 
-/** The panes on screen. The rest come back when the window has room again. */
-export const shown = (): (string | null)[] => layout().panes.slice(...onScreen());
-
-/** The widths of the panes on screen, as parts of the room they share. */
-export function shares(): number[] {
-  const widths = layout().widths.slice(...onScreen());
-  const sum = widths.reduce((sum, width) => sum + width, 0);
-  return widths.map((width) => width / sum);
-}
-
-/** Moves the line between the pane at `at` on screen and the one to its
- *  right: the left one takes `part` of the room the two have. The other
- *  panes stay as wide as they are. `keep` once the line is let go. */
-export function resize(at: number, part: number, keep: boolean): void {
-  const left = onScreen()[0] + at;
-  const widths = [...arranged.widths];
-  const both = widths[left] + widths[left + 1];
-  widths[left] = both * part;
-  widths[left + 1] = both - widths[left];
-  arrange({ ...arranged, widths }, keep);
-}
-
-/** Gives every pane the same width again. */
-export function evenPanes(): void {
-  arrange({ ...arranged, widths: arranged.panes.map(() => 1) });
-}
-
-export const canArrange = (mode: PaneMode) => mode === "rows"
-  ? areaHeight(true) >= 2 * (PANE_HEIGHT + SEAM) : width() - reduced() >= PAIR_WIDTH;
+export const canArrange = (axis: Axis) => axis === "rows"
+  ? areaHeight() >= 2 * (PANE_HEIGHT + SEAM) : width() - reduced() >= PAIR_WIDTH;
 export const canAddPane = () => !narrow() && !allPanes().includes(null) && paneCount() < MAX_PANES &&
   (canArrange("columns") || canArrange("rows"));
 
@@ -267,19 +235,30 @@ export function select(sessionId: string): void {
   setPane("chat");
 }
 
-/** Keep the viewer and tools open when there is room for the chosen layout. */
-export function arrangePanes(mode: PaneMode) {
-  if (mode !== arranged.mode) arrange({ ...arranged, mode });
-  if (viewing() && (!docked() || room(false, mode) < 2)) hideViewer();
-  if (panel() && (panelOver() || room(true, mode) < 2)) showPanel(null);
+// An explicit split can reclaim space from the viewer. Its tabs remain
+// open and the reader can restore them from the shared bar.
+function uncover(tree: Tree) {
+  setSolo(false);
+  const need = minimum(tree);
+  const fits = (withPanel: boolean) => {
+    const { w, h } = space(withPanel);
+    return w >= need.w && h >= need.h;
+  };
+  if (viewing() && (!docked() || !fits(false))) hideViewer();
+  if (panel() && (panelOver() || !fits(true))) showPanel(null);
   reveal(false);
   setPane("chat");
 }
 
-/** Insert after the current pane. Keep a single empty slot, and never open
- *  a second copy of a session. Fall back to the axis that fits. */
-export function split(beside: string | null, sessionId: string | null = null, mode = arranged.mode): void {
-  const { panes, widths } = arranged;
+export function arrangePanes(mode: Arrangement) {
+  const tree = arrangement(mode, arranged.panes.length);
+  arrange({ ...arranged, tree });
+  uncover(tree);
+}
+
+/** Only the source slot splits. Keep one empty slot and one view per thread. */
+export function split(beside: string | null, sessionId: string | null = null, axis: Axis = "columns"): void {
+  const { panes } = arranged;
   if (panes.includes(sessionId)) return showPane(sessionId);
   if (!canAddPane()) {
     if (sessionId) {
@@ -289,30 +268,26 @@ export function split(beside: string | null, sessionId: string | null = null, mo
     return;
   }
   const at = panes.indexOf(beside) + 1 || panes.length;
-  if (!canArrange(mode)) mode = mode === "columns" ? "rows" : "columns";
-  const mean = widths.reduce((sum, width) => sum + width, 0) / widths.length;
-  arrange({
-    mode,
-    panes: [...panes.slice(0, at), sessionId, ...panes.slice(at)],
-    focus: at,
-    widths: [...widths.slice(0, at), mean, ...widths.slice(at)],
-  });
-  arrangePanes(mode);
+  if (!canArrange(axis)) axis = axis === "columns" ? "rows" : "columns";
+  const tree = divide(arranged.tree, at - 1, axis);
+  arrange({ tree, panes: [...panes.slice(0, at), sessionId, ...panes.slice(at)], focus: at });
+  uncover(tree);
 }
 
 /** Shuts the pane that shows `sessionId`. The last pane stays, empty. */
 export function closePane(sessionId: string | null): void {
-  const { panes, focus, widths } = arranged;
+  const { panes, focus } = arranged;
   const at = panes.indexOf(sessionId);
   if (at < 0) return;
+  if (panes.length <= 2) setSolo(false);
   if (panes.length === 2 && !viewing()) reveal(false);
   if (panes.length === 1) {
     if (narrow()) setPane("list");
-    return arrange({ mode: arranged.mode, panes: [null], focus: 0, widths: [1] });
+    return arrange({ tree: null, panes: [null], focus: 0 });
   }
   const left = focus > at || focus === panes.length - 1;
   const rest = <Kind,>(all: Kind[]) => all.filter((_, index) => index !== at);
-  const next = { mode: arranged.mode, panes: rest(panes), focus: left ? focus - 1 : focus, widths: rest(widths) };
+  const next = { tree: without(arranged.tree, at), panes: rest(panes), focus: left ? focus - 1 : focus };
   if (narrow() && !next.panes[next.focus]) setPane("list");
   arrange(next);
 }
@@ -335,9 +310,9 @@ export function focusPane(sessionId: string | null): void {
   if (at >= 0 && at !== arranged.focus) arrange({ ...arranged, focus: at });
 }
 
-/** Moving a pane also moves its share of the available space. */
+/** Reorder the contents while keeping the layout in place. */
 export function movePane(from: number, to: number): void {
-  const { panes, widths, focus } = arranged;
+  const { panes, focus } = arranged;
   if (from === to || Math.min(from, to) < 0 || Math.max(from, to) >= panes.length) return;
   const moved = <T,>(source: T[]) => {
     const result = source.slice();
@@ -345,7 +320,7 @@ export function movePane(from: number, to: number): void {
     return result;
   };
   const next = moved(panes);
-  arrange({ mode: arranged.mode, panes: next, focus: next.indexOf(panes[focus]), widths: moved(widths) });
+  arrange({ ...arranged, panes: next, focus: next.indexOf(panes[focus]) });
 }
 
 const PANEL_KEY = profileKey("weft.panel");
@@ -532,10 +507,7 @@ export function restoreViewer() {
 
 export type WorkMode = "chat" | "compare" | "review";
 // Compare restores the viewer and clears the manual sidebar override.
-const canCompareBelow = () => {
-  const shared = !selected() || paneCount() > 1 || !reduced() && (collapsed() || preferRail(true));
-  return areaHeight(shared) >= PANE_HEIGHT + DOCK_HEIGHT;
-};
+const canCompareBelow = () => areaHeight() >= PANE_HEIGHT + DOCK_HEIGHT;
 export const canCompare = () => canCompareBelow() || width() - reduced() >= PANE_MIN + DOCK_MIN;
 export const workMode = (): WorkMode => !viewing() ? "chat" : docked() ? "compare" : "review";
 export function changeMode(mode: WorkMode) {
@@ -740,14 +712,21 @@ const [lowerShare, setLowerShare] = createSignal(Number(localStorage.getItem(LOW
 /** The part of the room between the list and the panel the viewer takes. */
 const [dockShare, setDockShare] = createSignal(Number(localStorage.getItem(DOCK_KEY)) || 0.59);
 
-// Keep the visible group anchored when focus moves within it. Scroll the
-// group just enough when the user explicitly chooses an off-screen pane.
-const onScreen = createMemo<[number, number]>((previous) => {
-  const { focus, panes } = layout();
-  const fit = room(hasPanel());
-  const first = Math.max(0, focus - fit + 1, Math.min(previous?.[0] ?? 0, focus, panes.length - fit));
-  return [first, first + fit];
+// Keep the split tree when a small window or a focused pane hides neighbours.
+export const paneFrame = createMemo<ReturnType<typeof frame>>((previous) => {
+  const { tree, focus } = layout();
+  const { w, h } = space(hasPanel());
+  return frame(tree, focus, narrow() || singlePane() ? 0 : w, h, previous?.mask);
 });
+export const shown = () => [...paneFrame().boxes.keys()].map((i) => layout().panes[i]);
+
+export function resizePane(cut: number, offset: number | null, keep: boolean) {
+  const line = paneFrame().lines.get(cut);
+  if (!line) return;
+  const distance = offset === null ? line.length / 2 : offset - line.start + SEAM / 2;
+  const part = Math.max(line.low, Math.min(line.high, distance)) / line.length;
+  arrange({ ...arranged, tree: adjust(arranged.tree, cut, part) }, keep);
+}
 
 /** Measure from the grid edge, including the gutters between panes. */
 export function resizeDock(distance: number | null, keep: boolean): void {
