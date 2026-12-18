@@ -78,7 +78,7 @@ pub(crate) async fn catch_up(config: &Config, owner: &str, prompt: &str, text: &
     let local = access.watch_permits();
     let missing = |marker: &str| match config.sessions.get(&marker[..32]) {
         Some(s) => {
-            s.archived
+            (s.archived || marker.len() == 32 && marker != owner)
                 && !local
                     .borrow()
                     .local
@@ -873,6 +873,29 @@ mod tests {
         };
         publish(false);
         assert!(partners(&config, &a).is_empty());
+        assert!(partners(&config, &b).is_empty());
+        // The first read can precede activation. Neither a route alone nor
+        // an unrelated prompt containing the same marker is a selection.
+        assert!(super::super::visible(&config, &a, prompt, &b, 1));
+        assert!(!super::super::visible(&config, &a, "other", &b, 1));
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE items(session TEXT,id TEXT,parent TEXT,body TEXT);")?;
+        let readable = || super::super::references(&db, &config, &a).unwrap();
+        assert!(!readable().threads.contains(&b));
+        let body = json!({"kind":"user","references":[b]}).to_string();
+        db.execute("INSERT INTO items VALUES(?1,'other',NULL,?2)", (&a, body))?;
+        assert!(!readable().threads.contains(&b));
+        db.execute("UPDATE items SET id=?1", [prompt])?;
+        let first = readable();
+        assert!(first.threads.contains(&b));
+        assert!(read_only(&config, &a, &b, &first.local[&b]));
+        assert!(!local(&config, &a, &b, &first.local[&b]));
+        assert!(!super::super::references(&db, &config, &b)?
+            .threads
+            .contains(&a));
+        access.drop_cloud();
+        assert!(!readable().threads.contains(&b));
+        publish(false);
         let wait = await_partner(&config, &a, &b);
         tokio::join!(wait, async {
             tokio::task::yield_now().await;

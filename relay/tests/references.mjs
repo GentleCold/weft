@@ -280,3 +280,40 @@ test("catalog consolidates harnesses atomically and retains each thread's source
     assert.equal(commits, 1);
   }
 });
+
+test("archiving a mentioned thread preserves only the original client's read direction", async () => {
+  for (const local of [true, false]) {
+    const { hub, vault, machine, parent, preset, records } = catalog();
+    const to = local ? machine : "e".repeat(32);
+    const other = local ? preset : "f".repeat(32);
+    if (!local) {
+      hub.machines.set(to, { id: to, endpoint: {}, online: true });
+      hub.presets.set(other, { id: other, machine_id: to });
+    }
+    const target = { ...parent, id: "1".repeat(32), preset_id: other };
+    hub.sessions.set(target.id, target);
+    const link = { scope: "2".repeat(64), source: { id: parent.id, run_id: parent.run_id, archive_seen: 0 },
+      target: { id: target.id, run_id: target.run_id, archive_seen: 0 }, from: machine, to, collaborate: true };
+    await hub.link("client", { links: [link, { ...link, scope: "3".repeat(64) }] });
+    await hub.references.update(vault, machine, "activate", [link.scope]);
+    const view = () => hub.references.routes(machine, hub.machines, new Set([link.scope]));
+    await hub.commit([{ ...target, title: parent.title }]);
+    assert.ok(view().active.length);
+    const archived = { ...target, archived: "stamp", archive_revision: 9 };
+    const write = vault.write;
+    vault.write = async () => { throw Error("unavailable"); };
+    await assert.rejects(hub.commit([archived]));
+    assert.ok(view().active.length);
+    vault.write = write;
+    await hub.commit([archived]);
+    const read = { ...link, target: { ...link.target, archive_seen: 9 }, collaborate: false };
+    assert.deepEqual(view().links, [read]);
+    assert.deepEqual(view().active, []);
+    assert.deepEqual(records.get(link.scope), { issuer: "client", link: read });
+    assert.equal(records.has("3".repeat(64)), false);
+    assert.equal(hub.references.allows(to, machine), false);
+    if (!local) assert.deepEqual(view().revoked, ["r" + link.scope]);
+    await hub.commit([{ ...archived, archived: null }]);
+    assert.deepEqual(view().links, []);
+  }
+});

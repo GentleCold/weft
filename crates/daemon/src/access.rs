@@ -152,13 +152,12 @@ impl Access {
         let mut routes = HashMap::new();
         let mut next = HashMap::with_capacity(links.len());
         let mut local = HashMap::new();
-        for link in links {
+        for mut link in links {
             if link.from == this && link.to == this {
-                if !link.collaborate || active.contains(&link.scope) {
-                    local.insert(link.scope.clone(), link);
-                } else {
-                    revoked.push(link.scope);
-                }
+                // The sender can already read with its committed selection.
+                // Only activation permits the reverse direction or delivery.
+                link.collaborate &= active.contains(&link.scope);
+                local.insert(link.scope.clone(), link);
                 continue;
             }
             let incoming = link.to == this;

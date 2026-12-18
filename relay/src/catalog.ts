@@ -235,11 +235,16 @@ export class Catalog {
       writes.set("providers-" + retire, undefined);
     }
     const threads = new Set(remove);
+    const archives = new Map<string, ThreadRevision>();
     const isolated = new Set<string>();
     const added: string[] = [];
     for (const row of rows) {
       if ("preset_id" in row) {
         const before = this.sessions.get(row.id);
+        if (before && !before.archived && row.archived && !row.needs_access && before.run_id === row.run_id &&
+            row.archive_revision && row.archive_revision > (before.archive_revision ?? 0)) {
+          archives.set(row.id, { id: row.id, run_id: row.run_id, archive_seen: row.archive_revision });
+        }
         if (before && (before.run_id !== row.run_id || before.archived !== row.archived || row.needs_access ||
             row.archive_revision !== before.archive_revision)) threads.add(row.id);
       } else if ("online" in row) {
@@ -250,7 +255,7 @@ export class Catalog {
     if (added.length || retire) {
       writes.set("machine_order", [...this.machines.keys(), ...added].filter((id) => id !== retire));
     }
-    const revoke = this.references.retire(writes, threads, isolated, retire);
+    const revoke = this.references.retire(writes, threads, isolated, retire, archives);
     const close = this.remote.retire(writes, threads, isolated, retire);
     await this.vault.write(writes);
     close();
