@@ -54,7 +54,7 @@ import { Avatar } from "./avatar";
 import { Zoom } from "./Zoom";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./Context";
-import { ItemView, StepsHead } from "./items";
+import { ItemView, StepsHead, ToolStack } from "./items";
 import { ThreadChanges } from "./changes";
 import { createPage } from "./page";
 import { useWorkingCopy } from "./workingCopy";
@@ -65,7 +65,7 @@ import { ThreadNote } from "./ThreadNote";
 import { RemotePanel } from "./Remote";
 import { Wakes } from "./Wakes";
 import { TurnRail } from "./TurnRail";
-import { Button, CopyMessage, Icon, IconButton, StateMark, BusyDots, Weave } from "./ui";
+import { Button, CopyMessage, Icon, IconButton, StateMark, BusyDots, ThreadLoader, Weave } from "./ui";
 
 /** A pane and the session it shows, or none while it waits for one to be
  *  picked. A pane shows the same session for its whole life. `share` is its
@@ -187,6 +187,8 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     setDialog({ kind: "context", thread: { ...props.session }, reading, usage });
   const daemon = (): LinkStatus => (machine() && content.daemons[machine()!.id]) || "connecting";
   const syncing = () => machine()?.online && (daemon() === "online" || daemon() === "connecting") && view()?.syncing;
+  const opening = () => !view()?.loaded && !view()?.preview?.length && machine()?.online &&
+    !view()?.syncError && !view()?.error && (daemon() === "connecting" || syncing());
   const progress = () => view()?.rewinding ? t.chat.rewinding :
     syncing() && (view()?.loaded || view()?.preview?.length) ? t.chat.syncing : undefined;
 
@@ -636,7 +638,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const historyButton = (side: "up" | "down") => (
     <button type="button" class="history-edge" data-direction={side} disabled={!!page.pending()}
       onClick={() => void page.more(side, true)}>
-      <Show when={page.pending() === side} fallback={<Icon name={side} />}><BusyDots /></Show>
+      <Show when={page.pending() === side} fallback={<Icon name={side} />}><ThreadLoader /></Show>
       {page.failed() === side ? t.attach.retry : side === "up" ? t.chat.earlier : t.chat.later}
     </button>
   );
@@ -734,9 +736,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
           <button type="button" class="chat-meta" disabled={archived()} title={archived() ? props.session.cwd : t.session.change} onClick={() => switchRun(props.session)}>
             <Show when={progress()}>{(label) => (
               <span class="sync-badge" role="status" aria-label={label()}>
-                <BusyDots />
+                <ThreadLoader />
                 <span class="sync-full">{label()}</span>
-                <span class="sync-short">{view()?.rewinding ? t.chat.rewindShort : t.chat.syncShort}</span>
+                <span class="sync-short">{view()?.rewinding ? t.chat.rewindShort : t.chat.syncing}</span>
               </span>
             )}</Show>
             <span class="chat-who">
@@ -786,13 +788,13 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
         {(picture) => <Zoom zoomed={picture} pinned onClose={() => setPinnedPreview(null)} />}
       </Show>
       <div class="chat-body">
+        <Show when={opening()}>
+          <div class="sync-placeholder" role="status"><ThreadLoader />{t.chat.waiting}</div>
+        </Show>
         <div class="chat-list" ref={list} onScroll={page.onScroll} onClick={onClick}>
           <div class="chat-column">
             <Show when={view()?.loaded} fallback={
               <>
-                <Show when={syncing() && !view()?.preview?.length}>
-                  <div class="sync-placeholder" role="status"><BusyDots />{t.chat.waiting}</div>
-                </Show>
                 <For each={(view()?.preview ?? []).filter(visibleStep)}>
                   {(item) => <ItemView item={item} sessionId={id} />}
                 </For>
@@ -891,9 +893,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               </Show>
               <Switch>
                 <Match when={view()?.state === "running"}>
-                  <p class="activity">
-                    <StateMark state="running" />
-                    {t.chat.running}
+                  <p class="activity" role="status">
+                    <Show when={page.activeTool()} fallback={<><StateMark state="running" />{t.chat.running}</>}>
+                      {(call) => <ToolStack id={call().id} tool={call().tool} label={call().label} />}
+                    </Show>
                   </p>
                 </Match>
                 <Match when={view()?.state === "needs_input" && !openRequests().length}>
@@ -920,13 +923,13 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
             }} />
         </Show>
         <Show when={page.away()}>
-          <button type="button" class="latest" title={t.chat.latest} onClick={latest}>
+          <button type="button" class="latest" aria-label={t.chat.latest} title={t.chat.latest} onClick={latest}>
             <Icon name="down" />
             <span class="not-narrow">{t.chat.latest}</span>
           </button>
         </Show>
         <Show when={page.pending() === "seek"}>
-          <span class="history-locating" role="status"><BusyDots />{t.chat.locating}</span>
+          <span class="history-locating" role="status"><ThreadLoader />{t.chat.locating}</span>
         </Show>
       </div>
 
@@ -958,7 +961,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               {text()} <Button onClick={() => retryMachine(targetOf(id))}>{t.link.reconnect}</Button>
             </div>}
           </Match>
-          <Match when={daemon() !== "online"}>
+          <Match when={daemon() !== "online" && !opening()}>
             <p class="notice-line">{t.link.machineConnecting}</p>
           </Match>
           <Match when={view()?.syncError}>

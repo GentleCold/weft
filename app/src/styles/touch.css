@@ -33,6 +33,7 @@
   .chat-foot:focus-within .composer-box { position: sticky; bottom: 0; z-index: 1; }
   .chat-foot:focus-within .side-note > .md { max-height: 20cqh; }
   .code-hits { max-height: min(35vh, calc(var(--visible-height, 100dvh) - 160px)); }
+  .chat-foot .composer-text:not(:focus-within) .cm-editor { max-height: min(24cqh, 100px); }
   .chat-foot:focus-within .composer-bar { background: var(--paper); }
   .chat-foot:focus-within .inline-upload img { max-height: min(76px, 18cqh); }
   .queue { max-height: max(42px, 18cqh); }
@@ -85,4 +86,45 @@
     position: relative;
   }
   .inline-upload button { min-height: 36px; min-width: 36px; }
+}
+
+/* A landscape phone has room beside the draft, but very little above it. */
+@media (pointer: coarse) and (max-height: 540px) and (orientation: landscape) {
+  .chat-head { height: 44px; border-bottom: var(--frame); }
+  .chat-title { flex-direction: row; align-items: center; gap: 12px; }
+  .chat-name { align-self: center; min-width: 0; }
+  .chat-meta { width: auto; max-width: 42%; flex: none; }
+  .chat-meta:has(.sync-badge) .chat-who { display: none; }
+  .chat-foot { max-width: none; padding: 3px 10px 4px; }
+  .chat-column { padding-block: 10px; }
+  .chat-foot .composer-box {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    border-radius: 16px;
+  }
+  .composer-box .stashes { grid-column: 1 / -1; max-height: 26cqh; }
+  .composer-text .cm-content { padding-block: 9px; }
+  .chat-foot .composer-text .cm-editor { max-height: clamp(42px, 24cqh, 106px); }
+  .chat-foot .composer-text:not(:focus-within) .cm-editor { max-height: 44px; }
+  .chat-foot .composer-text:not(:focus-within) .cm-scroller {
+    mask-image: linear-gradient(transparent, black 7px calc(100% - 7px), transparent);
+  }
+  .composer-bar { gap: 2px; padding: 3px; align-self: end; }
+  .chat-foot:focus-within .composer-bar { background: transparent; }
+  .composer-bar > .grow, .composer-bar .delivery > :not(.busy-dots) { display: none; }
+  .chat-foot .composer-bar .delivery { position: static; margin-inline: 2px; }
+  .composer-bar .preset-model { max-width: 15vw; min-height: 40px; }
+  .composer-bar > .select.small { max-width: 104px; }
+  .composer-bar > .select.small .select-field { padding-inline: 3px; }
+  .composer-text .cm-placeholder { white-space: nowrap; }
+  .latest { bottom: 6px; right: 10px; }
+  @container (max-width: 660px) {
+    .composer-bar .preset-model { display: none; }
+    .composer-bar:has(.wait-next) > .select.small { display: none; }
+    .chat-meta { max-width: 33%; }
+  }
+  @container (max-width: 465px) {
+    .composer-bar > .select.small { display: none; }
+  }
 }

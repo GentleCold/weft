@@ -52,8 +52,9 @@ export function SentFile(props: { sessionId: string; sent: Attachment }): JSX.El
         ref={preview.ref}
         class="thumb sent-picture"
         title={described(props.sent.name, props.sent.size)}
-        onClick={() => {
-          if (url()) showPicture(props.sessionId, { path: props.sent.path, name: props.sent.name, label: props.sent.name });
+        onClick={(event) => {
+          const { path, name } = props.sent;
+          if (url()) showPicture(props.sessionId, { path, name, label: name }, event.currentTarget.querySelector("img"));
           else open();
         }}
       >

@@ -52,11 +52,15 @@ export function Markdown(props: {
       view({ kind: "file", sessionId: props.sessionId, path: filePath(props.base, path), line });
     }
     else if (action?.kind === "link") openExternal(action.href);
-    else if (action?.kind === "drawing") showDiagram(props.sessionId, action.source, action.svg, action.pin);
+    else if (action?.kind === "drawing") {
+      const svg = (event.target as Element).closest(".diagram")?.querySelector(":scope > svg");
+      showDiagram(props.sessionId, action.source, action.svg, action.pin, svg);
+    }
     else if (action?.kind === "image" && props.base !== null) {
       const siblings = host.closest(".viewer-prose") ? Array.from(host.querySelectorAll<HTMLImageElement>("img.shot"),
         (image) => ({ path: filePath(props.base ?? undefined, image.dataset.open!), label: image.alt })) : undefined;
-      showPicture(props.sessionId, { path: filePath(props.base, action.path), label: action.label }, siblings);
+      showPicture(props.sessionId, { path: filePath(props.base, action.path), label: action.label },
+        event.target as Element, siblings);
     }
   };
   // macOS delivers a Control-click as a context menu, without a click.

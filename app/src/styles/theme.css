@@ -7,8 +7,8 @@
   --canvas: #f2f1ed;
   --tint: #f7f7f5;
   --bar: #fbfaf8;
-  --soft: #30293c1c;
-  --edge: #34303e2b;
+  --soft: #30293c24;
+  --edge: #34303e33;
   --scrim: #191a2b47;
   --link: #a44425;
   --thread: #c65d39;
@@ -30,6 +30,7 @@
   --orange: #fad6ac;
   --stone: #efeeea;
   --line: 1px solid var(--edge);
+  --frame: 2px solid var(--soft);
   --selvedge: repeating-linear-gradient(115deg, var(--indigo) 0 4px, #eceaf3 4px 5px, #39837c 5px 9px,
     #f4efec 9px 10px, #d68856 10px 14px, #f4efec 14px 15px);
   --thread-rule: linear-gradient(90deg, transparent, var(--edge) 16% 84%, transparent) center / 100% 1px no-repeat;
@@ -189,7 +190,7 @@ textarea {
   height: 20px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.72;
+  stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
   flex: none;
@@ -219,7 +220,7 @@ textarea {
   --thread-color: currentColor;
 }
 :is(.icon-folder, .icon-machine, .icon-wake, .icon-tabs, .icon-note, .icon-side, .icon-archive,
-  .icon-sidebar, .icon-conversation, .icon-terminal, .icon-copy) > path:first-child:not(.strand) {
+  .icon-sidebar, .icon-stash, .icon-conversation, .icon-terminal, .icon-copy) > path:first-child:not(.strand) {
   fill: color-mix(in srgb, var(--thread-color) 11%, transparent);
 }
 :is(.btn-primary, .btn-danger, .send, .danger, .problem) .icon { color: inherit; --thread-color: currentColor; }
@@ -557,29 +558,34 @@ textarea {
   background: var(--paper);
   flex: none;
 }
-.session-mark {
-  --warp: #525b8e;
-  --weft: #2f9288;
-  display: inline-grid;
+.thread-loader {
   flex: none;
+  width: 24px;
+  height: 16px;
+  stroke-width: 5;
+  stroke: var(--indigo);
+}
+.thread-loader path + path { stroke: #238278; }
+.session-mark {
+  display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  flex: none;
+  height: 18px;
   color: var(--ink);
 }
-.session-mark svg { width: 18px; height: 18px; overflow: visible; }
-.session-mark .warp { stroke: var(--warp); }
-.session-mark .weft { stroke: var(--weft); }
-.session-mark .needle { display: none; fill: var(--thread); stroke: var(--paper); stroke-width: 1px; }
-.session-mark[data-state="idle"] {
-  --warp: #7d898a;
-  --weft: #c4cbc9;
+.session-mark[data-state="idle"]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--indigo);
 }
-.session-mark[data-state="idle"] svg { width: 14px; height: 14px; }
-.session-mark[data-state="idle"].unread { --warp: #494d9a; --weft: #e28a67; }
-.session-mark.unread svg { width: 18px; height: 18px; }
-.session-mark.empty { visibility: hidden; }
-.session-notice { fill: var(--yellow); }
+.session-mark.unread .thread-loader path + path { stroke: var(--thread); }
+.session-notice { width: 17px; height: 17px; fill: var(--yellow); }
+@media (forced-colors: active) {
+  .thread-loader path, .thread-loader path + path { stroke: CanvasText; }
+  .session-mark[data-state="idle"]::before { outline: 2px solid Highlight; }
+}
 .session-mark[data-state="error"] .session-notice { color: var(--red-t); fill: var(--red-soft); }
 .session-mark.unread .session-notice { fill: #ffcf58; }
 .session-mark.unread[data-state="error"] .session-notice { fill: #ffa69b; }
@@ -772,7 +778,7 @@ textarea {
   flex-direction: column;
   width: min(540px, 100%);
   max-height: 100%;
-  border: var(--line);
+  border: var(--frame);
   background: var(--paper);
 }
 .dialog.compact {
@@ -786,7 +792,7 @@ textarea {
   gap: 10px;
   padding: 9px 10px 9px 20px;
   background: var(--bar);
-  border-bottom: 1px solid var(--soft);
+  border-bottom: var(--frame);
   flex: none;
 }
 .dialog-head > h2 {

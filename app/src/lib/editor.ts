@@ -211,7 +211,7 @@ export interface InlineFile {
   status: string;
   failed: boolean;
   remove: string;
-  open: () => void;
+  open: (event: MouseEvent) => void;
 }
 
 // On an insertion immediately before a replacement CodeMirror can call

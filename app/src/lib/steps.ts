@@ -17,7 +17,6 @@ export interface Run {
   /** How many calls of each kind of tool, in the order the kinds first came up. */
   tools: [ToolKind, number][];
   failed: number;
-  running: boolean;
 }
 
 export const STEP_PAGE = 40;
@@ -85,7 +84,7 @@ function increment(run: Run, tool: ToolKind, amount: number) {
 }
 
 function newRun(item: Item): Run {
-  return { id: item.id, start: item.ord, end: item.ord, positions: [], tools: [], failed: 0, running: false };
+  return { id: item.id, start: item.ord, end: item.ord, positions: [], tools: [], failed: 0 };
 }
 
 function append(block: Block, item: Item, launcher: boolean) {
@@ -106,7 +105,6 @@ function append(block: Block, item: Item, launcher: boolean) {
   if (body.kind === "tool") {
     increment(run, body.tool, 1);
     if (body.status === "failed") run.failed++;
-    if (body.status === "running") run.running = true;
   }
 }
 
@@ -145,6 +143,7 @@ export class StepIndex {
   private blocks = new Map<number, Block>();
   private children = new Map<string, number[]>();
   private answers: number[] = [];
+  private running: number[] = [];
   private rows: number[] = [];
   private foldable = new Set<number>();
 
@@ -176,6 +175,8 @@ export class StepIndex {
     // Nested rows never contribute to a top-level block, even when hidden.
     if (parent && (!old || previous)) return;
     const step = isStep(item);
+    const active = step && item.body.kind === "tool" && item.body.status === "running";
+    if (active || old?.body.kind === "tool" && old.body.status === "running") include(this.running, ord, active);
     if (step) this.foldable.add(ord);
     else if (old) this.foldable.delete(ord);
     include(this.rows, ord, !parent && (!step || this.children.has(item.id)));
@@ -205,6 +206,7 @@ export class StepIndex {
     for (const ord of this.foldable) if (ord >= len) this.foldable.delete(ord);
     this.rows.length = lowerBound(this.rows, len);
     this.answers.length = lowerBound(this.answers, len);
+    this.running.length = lowerBound(this.running, len);
     for (const key of this.blocks.keys()) if (key >= Math.floor(len / BLOCK)) this.blocks.delete(key);
   }
 
@@ -219,6 +221,12 @@ export class StepIndex {
     const count = lowerBound(this.rows, at) - base;
     const index = base + Math.max(1, Math.ceil(count / span)) * span;
     return Math.min(next, this.rows[index] ?? next);
+  }
+
+  // A tool can outlive the page on which it started.
+  activeTool(first: number) {
+    const latest = this.running.at(-1);
+    return latest !== undefined && latest >= first ? latest : undefined;
   }
 
   lastAnswer(before: number) {
@@ -295,7 +303,6 @@ export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>
     run.positions.push(...part.positions);
     for (const [tool, count] of part.tools) increment(run, tool, count);
     run.failed += part.failed;
-    run.running ||= part.running;
   }
   const ends = runs.map((run) => run.end);
   return {

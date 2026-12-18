@@ -6,7 +6,7 @@ import type { JSX } from "@solidjs/web";
 import { lowerBound } from "../lib/list";
 import { sourceHtml } from "../lib/source";
 import { briefOf, firstStep, needsReply, type ChildPage, type Run, STEP_PAGE, type StepPage } from "../lib/steps";
-import type { Attachment, ItemBody, MessageRoute } from "../proto";
+import type { Attachment, ItemBody, MessageRoute, ToolKind } from "../proto";
 import { sessionOf } from "../state/hub";
 import { label, linkedThread, mentionable, references, visit } from "../state/references";
 import { locations } from "../state/runs";
@@ -288,6 +288,20 @@ function SentText(props: { id: string; text: string; links?: string[] }) {
   </For>;
 }
 
+/** Only the face advances when a new call arrives. Keep the stack at the live edge. */
+export function ToolStack(props: { id: string; tool: ToolKind; label: string }) {
+  return <>
+    <span class="tool-stack" aria-hidden="true">
+      <Show keyed when={props.id}>
+        {(_id) => <span class="tool-face"><Icon name={TOOL_MARK[props.tool]} /></span>}
+      </Show>
+    </span>
+    <span class="tool-action" title={props.label || undefined}>
+      {t.item.working[props.tool]}{props.label && " · " + props.label}
+    </span>
+  </>;
+}
+
 /** The one line a run of steps reads as: what kinds of tools ran, and how
  *  many of them failed. A click shows the steps. */
 export function StepsHead(props: { run: Run; first: number; onPage: (page: StepPage) => void }): JSX.Element {
@@ -298,7 +312,7 @@ export function StepsHead(props: { run: Run; first: number; onPage: (page: StepP
     <>
       <Show when={total()} fallback={
         <div class="steps-head summary" data-run={props.run.id}>
-          <Show when={props.run.running} fallback={<Icon name="terminal" />}><BusyDots /></Show>
+          <Icon name="terminal" />
           {summary()}
         </div>
       }>

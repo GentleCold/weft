@@ -32,6 +32,7 @@ import {
 
   type MenuItem,
   MenuList,
+  activityLabel,
   StateMark,
   Weave,
 } from "./ui";
@@ -121,7 +122,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
             const name = () => {
               const row = session();
               if (!row) return id ? t.side.untitled : t.chat.newPane;
-              return [row.title || t.side.untitled, t.state[row.state], row.unread && t.side.unread].filter(Boolean).join(" · ");
+              return (row.title || t.side.untitled) + " · " + activityLabel(row);
             };
             return <button type="button" class={{ current: selected() === id }} title={name()} aria-label={name()}
               aria-pressed={selected() === id ? "true" : "false"}
@@ -129,7 +130,10 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
                 if (id) select(id);
                 else { focusPane(null); toggleSidebar(); }
               }}>
-              <Show when={session()} fallback={<Icon name="plus" />}>{(one) => <ThreadMark session={one()} />}</Show>
+              <Show when={session()} fallback={<Icon name="plus" />}>{(one) => <>
+                <ThreadMark session={one()} />
+                <SessionMark session={one()} />
+              </>}</Show>
             </button>;
           }}</For>
         </div>
@@ -192,8 +196,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
 }
 
 function SessionMark(props: { session: Session }): JSX.Element {
-  return <StateMark state={props.session.state} background={props.session.background} unread={props.session.unread}
-    finished={props.session.updated_at > props.session.created_at || !!props.session.title} />;
+  return <StateMark state={props.session.state} background={props.session.background} unread={props.session.unread} />;
 }
 
 function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> }): JSX.Element {
@@ -496,7 +499,6 @@ function forkTitle(sourceId: string): string {
 function ThreadMark(props: { session: Session }) {
   return <span class="thread-mark">
     <Avatar index={props.session.avatar} size={23} />
-    <SessionMark session={props.session} />
   </span>;
 }
 
@@ -609,6 +611,7 @@ function SessionRow(props: { session: Session; depth: number }): JSX.Element {
             {props.session.title || t.side.untitled}
           </span>
           <small>
+            <SessionMark session={props.session} />
             <span class="row-source">
               <Show when={!content.views[props.session.id]?.deliveryError}
                 fallback={<span class="problem" role="status">{t.chat.retryDelivery}</span>}>

@@ -38,7 +38,7 @@ import { savedCopies } from "../state/edits";
 import { messageCopy, outbox, withdraw } from "../state/outbox";
 import { t } from "../strings";
 import { fileOf } from "../state/files";
-import { confirm, fromPane, selected, setDialog, setZoomed, switchRun, view } from "../state/ui";
+import { confirm, fromPane, selected, setDialog, openPreview, switchRun, view } from "../state/ui";
 import { PeerLink } from "./Delivery";
 import { Stashes } from "./Stashes";
 import { crossReferences, label, linkedThread, mentionable, referenceChoices, references, visit } from "../state/references";
@@ -52,7 +52,7 @@ let asked = false;
 const TIGHT = 560;
 
 function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment[], text: () => string) {
-  const open = (marker: string) => {
+  const open = (marker: string, event: MouseEvent) => {
     const message = text();
     const images = widgets().filter((file) => file.image && message.includes(file.marker))
       .sort((left, right) => message.indexOf(left.marker) - message.indexOf(right.marker));
@@ -61,7 +61,8 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
       ? { path: file.path, label: file.name, name: file.name }
       : { url: file.image!, label: file.name,
           blob: pendingOf(scope).find((part) => part.marker === file.marker)?.file ?? undefined });
-    if (index >= 0) setZoomed({ kind: "image", sessionId, slides, index });
+    if (index >= 0) openPreview({ kind: "image", sessionId, slides, index },
+      (event.currentTarget as Element).querySelector("img"));
   };
   const read = (file: Attachment) => view({ kind: "file", sessionId, path: file.path, name: file.name });
   const attachments = createMemo(() => {
@@ -71,9 +72,9 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
       status: item.problem ? (item.file ? `${item.problem} · ${t.attach.retry}` : item.problem)
         : item.attachment ? "" : item.progress ? t.attach.uploading + " " + item.progress + "%" : t.attach.uploading,
       remove: t.attach.remove,
-      open: () => {
+      open: (event: MouseEvent) => {
         if (item.problem) retry(scope, item.key);
-        else if (item.url) open(item.marker);
+        else if (item.url) open(item.marker, event);
         else if (item.attachment) read(item.attachment);
       },
     }));
@@ -84,7 +85,7 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
       const image = preview?.status === "ready" ? preview.file.url : null;
       return {
         marker: file.marker!, name: file.name, image, path: file.path, failed: false, status: "", remove: t.attach.remove,
-        open: () => image ? open(file.marker!) : read(file),
+        open: (event: MouseEvent) => image ? open(file.marker!, event) : read(file),
       };
     })];
   });
@@ -211,6 +212,7 @@ export function Composer(props: {
   };
   const [unsent, setUnsent] = createSignal("");
   const [tight, setTight] = createSignal(false);
+  const [shortHint, setShortHint] = createSignal(false);
   /** The messages that have not reached the machine and have waited a while. */
   const pending = createMemo(() => outbox.list.filter((sent) => sent.sessionId === sessionId));
   const outgoing = createMemo(() => pending().filter((sent) => sent.shown));
@@ -423,7 +425,7 @@ export function Composer(props: {
     else return false;
     return true;
   };
-  const hint = () => automatic() ? t.chat.placeholderInsert :
+  const hint = () => shortHint() ? t.chat.messageHint : automatic() ? t.chat.placeholderInsert :
     props.busy ? t.chat.placeholderBusy : t.chat.placeholder;
   // A press on the bar's bare part is a press into the text.
   const onBar = (event: PointerEvent) => {
@@ -450,8 +452,14 @@ export function Composer(props: {
     made.setFiles(untrack(widgets));
     if (!touch && props.focus) made.focus();
     // A pane beside others is as short of room as a phone.
-    const watcher = new ResizeObserver(([entry]) => setTight(entry.contentRect.width < TIGHT));
+    const watcher = new ResizeObserver((entries) => {
+      for (const { target, contentRect } of entries) {
+        if (target === box) setTight(contentRect.width < TIGHT);
+        else setShortHint(contentRect.width < 208);
+      }
+    });
     watcher.observe(box);
+    watcher.observe(holder);
     return () => {
       reads.abort();
       unbind();
@@ -552,16 +560,20 @@ export function Composer(props: {
           onFocusOut={() => { setFocused(false); setMention(undefined); }} />
         <div class="composer-bar" onPointerDown={onBar}>
           <IconButton icon="clip" label={t.attach.add} disabled={!!editing()} onClick={() => picker.click()} />
-          <button type="button" class="stash" aria-label={t.chat.stash} title={t.chat.stash} ref={stashButton} aria-expanded={stashes() ? "true" : "false"}
+          <button type="button" class="icon-btn stash" aria-label={t.chat.stash} title={t.chat.stash}
+            ref={stashButton} aria-expanded={stashes() ? "true" : "false"}
             onClick={() => showStashes(!stashes())}>
-            <Show when={!stashing()} fallback={<BusyDots />}><Icon name="stash" /></Show><span>{t.chat.stash}</span>
+            <Show when={!stashing()} fallback={<BusyDots />}><Icon name="stash" /></Show>
           </button>
           <Show when={props.preset}>{(preset) => <Tune session={props.session} preset={preset()} tight={tight()} />}</Show>
           <span class="grow" />
           <Show when={editing() || pending().some((sent) => !sent.shown)} fallback={
             <Show when={!tight() && !touch && !props.busy}><small class="send-hint">{t.chat.shortcuts}</small></Show>
           }>
-            <span class="delivery" role="status"><BusyDots /><Show when={!tight()}>{editing() ? t.chat.recalling : t.chat.sending}</Show></span>
+            <span class="delivery" role="status" aria-label={editing() ? t.chat.recalling : t.chat.sending}>
+              <BusyDots />
+              <Show when={!tight()}><span>{editing() ? t.chat.recalling : t.chat.sending}</span></Show>
+            </span>
           </Show>
           <Show when={props.busy}>
             <button

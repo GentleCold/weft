@@ -1,8 +1,8 @@
 /* What the agent asks the user, a request for leave or questions, is one
    card: a band that says what is asked, the answers one a line, the buttons. */
 .ask {
-  border: var(--line);
-  border-radius: 12px;
+  border: var(--frame);
+  border-radius: 14px;
   background: var(--paper);
 }
 .request-source {
@@ -10,7 +10,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  border: var(--line);
+  border: var(--frame);
   border-bottom: 0;
   background: color-mix(in oklch, var(--sky) 24%, var(--paper));
   font-size: 12px;

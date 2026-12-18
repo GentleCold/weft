@@ -88,7 +88,9 @@ arrive. If a receipt is uncertain, check the other device and the reply
 before resending. The agent may already have the message.
 
 Open questions remain visible even while the agent works. Tap a
-notification to answer. Completed steps fold. Weft shows subagents,
+notification to answer. A small stack below the conversation shows the
+current tool. Its top card changes with each call. Completed steps fold
+into one summary per turn. Weft shows subagents,
 loaded skills and compaction when the CLI reports them. Read to the end
 of the latest reply to clear the unread mark. If you switch away early,
 this device keeps your place.
@@ -265,7 +267,8 @@ reset. When space is tight Weft keeps your place in hidden panes.
   original messages, attachments and files stay intact.
 - **Pictures and diagrams.** Click a picture to open, step through or
   pin it above the conversation. Pictures and Mermaid diagrams open on a
-  light backdrop. Pinch or use + and − to zoom, and press 0 to fit.
+  light backdrop. A visible thumbnail opens in place and the preview
+  returns to it when closed. Pinch or use + and − to zoom, and press 0 to fit.
   Click outside the image or press Escape to close. Pin either preview and
   drag its lower edge to resize. Unpin to return to the preview. Pinning
   creates no files. Select text in a Mermaid diagram or Ctrl/Cmd+click to enlarge.

@@ -1,6 +1,6 @@
 import { filesFrom } from "./runs";
 import { earlierFiles } from "./related";
-import { pinnedPreview, pinPreview, setPinnedPreview, setZoomed, zoomed, type Picture } from "./ui";
+import { openPreview, pinnedPreview, pinPreview, setPinnedPreview, setZoomed, zoomed, type Picture } from "./ui";
 
 export function isPinned(id: string, path: string) {
   const active = pinnedPreview();
@@ -17,16 +17,17 @@ export function togglePicture(sessionId: string, picture: Picture, siblings?: Pi
 }
 
 let gallery: AbortController | undefined;
-export function showPicture(sessionId: string, picture: Picture, siblings?: Picture[]): void {
+export function showPicture(sessionId: string, picture: Picture, origin?: Element | null, siblings?: Picture[]): void {
   gallery?.abort();
   const slides = siblings ?? filesFrom(sessionId, true).files.filter((file) => file.image);
   const index = slides.findIndex((file) => file.path === picture.path);
   const initial = index < 0 ? [picture] : slides;
-  setZoomed({ kind: "image", sessionId, index: Math.max(index, 0), slides: initial });
-  if (siblings) return;
+  gallery = siblings ? undefined : new AbortController();
+  openPreview({ kind: "image", sessionId, index: Math.max(index, 0), slides: initial, pending: gallery }, origin);
+  if (!gallery) return;
   // Open immediately and extend the gallery around the picture the user
   // is looking at when the older links arrive.
-  const { signal } = gallery = new AbortController();
+  const { signal } = gallery;
   void earlierFiles(sessionId, signal).then((items) => {
     if (signal.aborted || !items.length) return;
     const active = [zoomed(), pinnedPreview()].find((window) => window?.kind === "image" && window.slides === initial);
@@ -35,6 +36,8 @@ export function showPicture(sessionId: string, picture: Picture, siblings?: Pict
     if (!("path" in current)) return;
     const all = filesFrom(sessionId, true, items).files.filter((file) => file.image);
     const index = all.findIndex((file) => file.path === current.path);
-    if (index >= 0) (active === pinnedPreview() ? setPinnedPreview : setZoomed)({ ...active, slides: all, index });
+    if (index < 0) return;
+    const replace = active === pinnedPreview() ? setPinnedPreview : setZoomed;
+    replace({ ...active, slides: all, index, pending: undefined });
   }).catch(() => {});
 }

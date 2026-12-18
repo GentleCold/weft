@@ -233,7 +233,7 @@
   .usage-chart i { transition: height 160ms ease; }
   .usage-cell { transition: background-color 110ms ease; }
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
   .dialog-body:has(> .usage) { flex: 1; padding: 10px 12px; }
   .usage, .usage-split { gap: 10px; }
   .usage-activity, .usage-split > section { padding: 10px 14px 14px; }

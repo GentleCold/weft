@@ -1,21 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 120 120">
   <rect x="-10" y="-10" width="120" height="120" fill="#ffffff"/>
-  <g transform="rotate(0 50 50)" fill="#45477c">
+  <g transform="rotate(0 50 50)" fill="#444a89">
     <path d="M4 40V31Q4 18 17 18H57V40Z"/>
     <path d="M85 18Q96 19 96 31V40H85Z"/>
     <path fill="#171732" opacity=".20" d="M46 18H57V40Z"/>
   </g>
-  <g transform="rotate(90 50 50)" fill="#21887f">
+  <g transform="rotate(90 50 50)" fill="#19837d">
     <path d="M4 40V31Q4 18 17 18H57V40Z"/>
     <path d="M85 18Q96 19 96 31V40H85Z"/>
     <path fill="#171732" opacity=".20" d="M46 18H57V40Z"/>
   </g>
-  <g transform="rotate(180 50 50)" fill="#d75b38">
+  <g transform="rotate(180 50 50)" fill="#ce5038">
     <path d="M4 40V31Q4 18 17 18H57V40Z"/>
     <path d="M85 18Q96 19 96 31V40H85Z"/>
     <path fill="#171732" opacity=".20" d="M46 18H57V40Z"/>
   </g>
-  <g transform="rotate(270 50 50)" fill="#3a4268">
+  <g transform="rotate(270 50 50)" fill="#dc942e">
     <path d="M4 40V31Q4 18 17 18H57V40Z"/>
     <path d="M85 18Q96 19 96 31V40H85Z"/>
     <path fill="#171732" opacity=".20" d="M46 18H57V40Z"/>

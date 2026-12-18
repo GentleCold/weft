@@ -20,9 +20,9 @@ const [destination, setPane] = createSignal<"list" | "chat" | "panel">("list");
 export { setPane };
 export const pane = () => destination() === "panel" && !hasPanel() ? (selected() ? "chat" : "list") : destination();
 
-const narrowWindow = window.matchMedia("(max-width: 760px)");
+const narrowWindow = window.matchMedia("(max-width: 760px), (pointer: coarse) and (max-height: 540px)");
 const [narrowNow, setNarrow] = createSignal(narrowWindow.matches);
-/** Whether the window is narrow: a phone, or a window made small. */
+/** Phone navigation also applies to a wide touch screen short on reading space. */
 export const narrow = narrowNow;
 narrowWindow.addEventListener("change", () => setNarrow(narrowWindow.matches));
 
@@ -757,14 +757,21 @@ export type Slide = Picture | { url: string; label: string; blob?: Blob };
 export type Drawing = {
   kind: "drawing"; svg: string; source: string; sessionId: string;
 };
-export type Zoomed =
-  | { kind: "image"; sessionId: string; slides: Slide[]; index: number }
-  | Drawing;
+type Preview = Drawing | {
+  kind: "image"; sessionId: string; slides: Slide[]; index: number; pending?: AbortController;
+};
+export type Zoomed = Preview & { origin?: { node: WeakRef<Element>; opened: boolean } };
 
 // Keep one pinned preview in memory as the reader changes threads.
 export const [pinnedPreview, setPinnedPreview] = createSignal<Zoomed | null>(null);
 
 export const [zoomed, setZoomed] = createSignal<Zoomed | null>(null);
+
+// A preview may outlive its message, file tab or draft. Never retain their DOM.
+export function openPreview(preview: Preview, source?: Element | null) {
+  const origin = source ? { node: new WeakRef(source), opened: false } : undefined;
+  setZoomed({ ...preview, origin });
+}
 
 export function pinPreview(preview: Zoomed) {
   const id = selected() || preview.sessionId;
@@ -779,9 +786,9 @@ export function diagramPinned(sessionId: string, source: string) {
   return preview?.kind === "drawing" && preview.sessionId === sessionId && preview.source === source;
 }
 
-export function showDiagram(sessionId: string, source: string, svg: string, pin: boolean) {
+export function showDiagram(sessionId: string, source: string, svg: string, pin: boolean, origin?: Element | null) {
   const drawing: Drawing = { kind: "drawing", sessionId, source, svg };
-  if (!pin) setZoomed(drawing);
+  if (!pin) openPreview(drawing, origin);
   else if (diagramPinned(sessionId, source)) setPinnedPreview(null);
   else pinPreview(drawing);
 }

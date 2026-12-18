@@ -36,10 +36,11 @@ function layer() {
 }
 
 const [drawer, viewerDrawer] = layer();
+const [closePreview, previewLayer] = layer();
 const [menu, menuLayer] = layer();
 const [details, settingsTrail] = createSignal<(() => void)[]>([]);
 export const detail = () => details().at(-1);
-export { viewerDrawer, menuLayer, settingsTrail };
+export { viewerDrawer, menuLayer, previewLayer, settingsTrail };
 
 /** What is open, from the bottom up: each entry shuts one. */
 function layers(): (() => void)[] {
@@ -57,7 +58,7 @@ function layers(): (() => void)[] {
   open.push(...details());
   const ask = asking();
   if (ask) open.push(() => ask.settle(false));
-  if (zoomed()) open.push(() => setZoomed(null));
+  if (zoomed()) open.push(closePreview() ?? (() => setZoomed(null)));
   const dismiss = menu();
   if (dismiss) open.push(dismiss);
   return open;

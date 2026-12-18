@@ -275,7 +275,7 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
         </Match>
         <Match when={file()} keyed>
           {(loaded) => <FileBody {...props} file={loaded}
-            enlarge={() => showPicture(props.sessionId, picture(), props.siblings)} />}
+            enlarge={(image) => showPicture(props.sessionId, picture(), image, props.siblings)} />}
         </Match>
       </Switch>
     </>
@@ -283,7 +283,7 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
 }
 
 function FileBody(props: FileTab & {
-  file: LoadedFile; active: boolean; name: string; target?: FileTab; enlarge: () => void;
+  file: LoadedFile; active: boolean; name: string; target?: FileTab; enlarge: (image: HTMLImageElement) => void;
 }): JSX.Element {
   const suffix = () => extension(props.file.path) || extension(props.name);
   const [source, setSource] = createSignal(() => !!props.line);
@@ -324,7 +324,7 @@ function FileBody(props: FileTab & {
             <img
               src={props.file.url ?? ""}
               alt={baseName(props.file.path)}
-              onClick={props.enlarge}
+              onClick={(event) => props.enlarge(event.currentTarget)}
             />
           </div>
         </Match>

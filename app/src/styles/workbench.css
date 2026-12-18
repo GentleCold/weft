@@ -167,7 +167,7 @@
     color: var(--ink);
   }
 }
-@media (min-width: 761px) {
+@media (width > 760px) and (not ((pointer: coarse) and (max-height: 540px))) {
   @container (max-width: 650px) {
     .workspace-tools button { padding-inline: 8px; }
     .workspace-tools button span, .workspace-bar .resume-views span { display: none; }
@@ -207,16 +207,19 @@
     scrollbar-width: none;
   }
   .rail-panes button {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    height: 38px;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    grid-template-rows: 23px 14px;
+    gap: 2px;
+    height: 48px;
+    margin-inline: 4px;
     border: 0;
     background: none;
   }
   .rail-panes button.current { background: var(--paper); box-shadow: var(--surface); }
-  .rail-panes button { margin-inline: 4px; }
+  .rail-panes .session-mark { height: 14px; }
+  .rail-panes .session-notice { width: 14px; height: 14px; }
   .panel { position: relative; }
   .panel > .panel-line-grip { position: absolute; inset: 0 auto 0 0; }
   .workbench { --seam: 8px; }
@@ -228,7 +231,7 @@
   .panes > .chat, .workbench > .dock, .workbench > .panel {
     min-width: 0;
     background: var(--paper);
-    border: 1px solid var(--soft);
+    border: var(--frame);
     border-radius: var(--card);
     box-shadow: var(--surface);
   }
@@ -275,13 +278,13 @@
   .workbench .side-head { height: 48px; gap: 6px; padding-left: 8px; }
   .workbench .panel-head, .workbench .chat-head, .workbench .dock-head {
     background: var(--paper);
-    border-bottom: 1px solid var(--soft);
+    border-bottom: var(--frame);
   }
   .workbench .dock-head, .workbench .panel-head, .workbench .chat-head { height: 50px; }
   .workbench:not(.typing):has(> .dock.over:not([hidden])) > .panes { visibility: hidden; }
 }
 .workbench > .dock[hidden] { display: none; }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
   .chat-head:has(.switch-list) { z-index: 7; }
   .chat-head > .switcher { flex: none; }
   .chat-head .switch-trigger { width: 40px; height: 42px; justify-content: center; }
