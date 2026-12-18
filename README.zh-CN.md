@@ -40,13 +40,13 @@ Windows · macOS · Android · iOS（自行签名）
 
 ## 数据放在哪里
 
-![客户端、Cloudflare Worker 和运行 weftd 的机器](docs/design/architecture.png)
+![客户端和机器通过 Hub 同步状态，经中转服务传输端到端加密的消息](docs/design/architecture.zh-CN.png)
 
 | 组件 | 职责 |
 | --- | --- |
-| 客户端 | 操作会话、邀请设备，在本机保存加密备份。唯一的可信客户端签署新设备审批和撤销决定。 |
-| 机器 · `weftd` | 运行 CLI 和终端。项目文件、凭据、会话正文、CLI 原生历史和附件保存在机器上。 |
-| Cloudflare Worker | 在同一自定义域名提供 Hub 和中转服务。Hub 保存加密索引，校验设备签名。中转服务转发端到端加密的通信。 |
+| 客户端 | 在本机加密保存缓存和备份。唯一的可信客户端签署设备加入和撤销决定。 |
+| 机器 · `weftd` | 运行 Claude Code、Codex 或 Antigravity，连接选定的模型供应商。项目文件、凭据、Weft 会话、CLI 原生历史和附件保存在机器上。 |
+| Cloudflare Worker | Hub 校验设备签名，加密保存项目、话题和状态索引。中转服务转发消息和文件，无法读取正文。 |
 
 ## 开始使用
 

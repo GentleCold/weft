@@ -52,13 +52,13 @@ explanation in a note that the next thread can cite.
 
 ## Where the data lives
 
-![Clients, the Cloudflare Worker and the machines running weftd](docs/design/architecture.png)
+![Clients and machines sync status with the Hub and exchange end-to-end encrypted messages through the relay](docs/design/architecture.png)
 
 | Component | Responsibility |
 | --- | --- |
-| Client | Drives sessions, invites devices and saves encrypted backups locally. One trusted client signs enrollment and revocation decisions. |
-| Machine · `weftd` | Runs CLIs and terminals. Keeps files, credentials, session content, native CLI histories and attachments on the machine. |
-| Cloudflare Worker | Hosts the Hub and relay on one custom domain. The Hub keeps an encrypted index and verifies device signatures. The relay forwards end-to-end encrypted traffic. |
+| Client | Encrypts the local cache and backups. One trusted client signs device approvals and revocations. |
+| Machine · `weftd` | Runs Claude Code, Codex or Antigravity with the chosen model provider. Stores project files, credentials, Weft threads, CLI history and attachments locally. |
+| Cloudflare Worker | The Hub verifies device signatures and stores an encrypted index of projects, threads and status. The relay forwards messages and files without reading them. |
 
 ## Get started
 

@@ -1,158 +1,184 @@
 <!doctype html>
-<!-- Source of architecture.png. Open it in a browser 1200 px wide and capture
-     the page at twice the density. -->
+<!-- Capture at 1200 × 520 CSS pixels and 2× density. Use ?lang=zh-CN for the Chinese README. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Weft architecture</title>
 <style>
   :root {
-    --ink: #1c1c1c; --muted: #6b6965; --paper: #fff; --tint: #f6f6f4; --bar: #f5ebe2;
-    --sky: #88d0f5; --pink: #fabfe0; --red: #f7aca5; --yellow: #fdedae; --green: #b5e3b3;
-    --teal: #b9efe6; --violet: #c9c0f5; --orange: #fbc37e;
-    --control: #2b62b8; --data: #c2542a;
+    --ink: #222330;
+    --muted: #57596b;
+    --paper: #f5f4f0;
+    --indigo: #444a89;
+    --teal: #19776f;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; width: 1200px; padding: 28px 30px 30px; background: var(--paper); color: var(--ink);
-         font: 15px/1.5 "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif; }
-  code, .mono { font: 13px/1.5 "Noto Sans Mono", "DejaVu Sans Mono", monospace; }
-  .stage { position: relative; width: 1140px; height: 566px; }
-  .box { position: absolute; border: 2px solid var(--ink); background: var(--paper); }
-  .head { display: flex; align-items: baseline; gap: 10px; padding: 7px 14px; border-bottom: 2px solid var(--ink);
-          background: var(--bar); font-weight: 700; font-size: 17px; }
-  .head small { font-weight: 400; font-size: 13.5px; color: var(--muted); }
-  .head .port { margin-left: auto; }
-  .body { padding: 12px 14px; }
-  .chip { display: inline-block; border: 2px solid var(--ink); padding: 0 8px; margin: 0 6px 6px 0; font-size: 13px;
-          font-weight: 700; line-height: 1.65; white-space: nowrap; }
-  .note { font-size: 13.5px; color: var(--muted); margin: 2px 0 0; }
-  .label { font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted);
-           margin: 0 0 6px; }
-  .label:not(:first-child) { margin-top: 10px; }
-
-  /* The client: three devices, one state. */
-  .devices { display: grid; grid-template-columns: 1fr 1fr 0.62fr; gap: 10px; align-items: end; }
-  .device { border: 2px solid var(--ink); }
-  .device b { display: block; padding: 1px 8px; border-bottom: 2px solid var(--ink); background: var(--tint); font-size: 12.5px; }
-  .screen { display: grid; grid-template-columns: 34% 1fr; height: 74px; }
-  .phone .screen { grid-template-columns: 1fr; height: 104px; }
-  .screen i { display: block; height: 7px; margin: 7px 7px 0; background: var(--ink); opacity: 0.16; }
-  .screen .list { border-right: 2px solid var(--ink); background: var(--tint); }
-  .screen .list i:first-child { background: var(--orange); opacity: 1; }
-  .screen .chat i:nth-child(2) { width: 54%; background: var(--teal); opacity: 1; }
-  .screen .chat i:nth-child(4) { width: 70%; background: var(--green); opacity: 1; }
-
-  /* A machine: the daemon and the CLIs it starts. */
-  .rows { display: grid; gap: 8px; }
-  .row { display: grid; grid-template-columns: 112px 1fr; align-items: center; border: 2px solid var(--ink); }
-  .row > b { align-self: stretch; display: grid; align-content: center; padding: 6px 10px; border-right: 2px solid var(--ink);
-             background: var(--tint); font-size: 13.5px; }
-  .row > span { padding: 6px 10px; font-size: 13.5px; }
-  .clis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
-  .cli { border: 2px solid var(--ink); padding: 6px 10px 7px; }
-  .cli b { display: block; font-size: 14px; }
-  .cli span { font-size: 12.5px; color: var(--muted); }
-  .stack { position: absolute; border: 2px solid var(--ink); background: var(--paper); }
-
-  /* Wires. */
-  svg { position: absolute; inset: 0; width: 1140px; height: 566px; overflow: visible; pointer-events: none; }
-  .wire { fill: none; stroke-width: 3; }
-  .tag { position: absolute; font-size: 13.5px; line-height: 1.4; background: var(--paper); padding: 2px 6px; }
-  .tag b { display: block; }
-  .control { color: var(--control); }
-  .data { color: var(--data); }
-
-  .legend { display: flex; gap: 26px; margin-top: 18px; font-size: 13.5px; }
-  .legend span { display: inline-flex; align-items: center; gap: 8px; }
-  .legend i { width: 34px; border-top: 3px solid; }
+  body {
+    margin: 0;
+    width: 1200px;
+    height: 520px;
+    background: var(--paper);
+    color: var(--ink);
+    font: 500 20px/1.4 system-ui, "PingFang SC", sans-serif;
+    text-align: center;
+  }
+  main {
+    display: grid;
+    grid-template-columns: 310px 348px 310px;
+    justify-content: space-between;
+    padding: 30px 30px 0;
+  }
+  section {
+    height: 393px;
+    padding: 24px 12px;
+    border-radius: 27px;
+    border: 2px solid #dfdee2;
+    background: white;
+  }
+  h2, h3, p { margin: 0; }
+  h2 { font-size: 28px; letter-spacing: -.7px; line-height: 36px; }
+  h3 { font-size: 24px; line-height: 34px; }
+  p { color: var(--muted); }
+  .platform { font-size: 17px; line-height: 30px; }
+  .device { display: block; margin: 14px auto 18px; width: 246px; height: 172px; }
+  .worker { padding-inline: 23px; }
+  .role {
+    height: 112px;
+    border-radius: 18px;
+    padding-top: 10px;
+    margin-top: 17px;
+    font-size: 18px;
+  }
+  .hub { background: #f0f0fa; color: var(--indigo); }
+  .relay { background: #eaf6f2; color: var(--teal); }
+  .role svg { width: 26px; height: 26px; vertical-align: -5px; margin-right: 7px; }
+  .threads { position: absolute; inset: 0; width: 1200px; pointer-events: none; }
+  footer { display: flex; height: 97px; align-items: center; justify-content: center; gap: 55px; }
+  footer span { display: flex; align-items: center; gap: 12px; font-size: 19px; font-weight: 600; }
+  footer svg { width: 52px; height: 22px; }
+  .control { color: var(--indigo); }
+  .content { color: var(--teal); }
+  svg { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  :lang(zh-CN) h2 { letter-spacing: 0; }
 </style>
 </head>
 <body>
-<div class="stage">
-  <svg viewBox="0 0 1140 566">
-    <defs>
-      <marker id="control" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M0 0L10 5L0 10z" fill="#2b62b8"/>
-      </marker>
-      <marker id="data" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M0 0L10 5L0 10z" fill="#c2542a"/>
-      </marker>
-      <marker id="ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M0 0L10 5L0 10z" fill="#1c1c1c"/>
-      </marker>
-    </defs>
-    <!-- The cloud Hub terminates both TLS control connections. -->
-    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M191 250V215H412V78H438"/>
-    <path class="wire" stroke="#2b62b8" marker-start="url(#control)" marker-end="url(#control)" d="M870 152V250"/>
-    <!-- app and daemon to the relay: session content -->
-    <path class="wire" stroke="#c2542a" marker-start="url(#data)" marker-end="url(#data)" d="M384 400H432"/>
-    <path class="wire" stroke="#c2542a" marker-start="url(#data)" marker-end="url(#data)" d="M550 400H598"/>
-    <!-- CLIs to the provider -->
-    <path class="wire" stroke="#1c1c1c" stroke-dasharray="6 5" marker-end="url(#ink)" d="M598 490H562"/>
-  </svg>
-
-  <!-- Hub -->
-  <section class="box" style="left:440px; top:0; width:700px; height:150px;">
-    <div class="head" style="background:var(--green)">Hub <small>Cloudflare Worker · Durable Object</small></div>
-    <div class="body">
-      <p class="label">Encrypted index</p>
-      <span class="chip">machines</span><span class="chip">presets</span><span class="chip">threads</span><span class="chip">status · unread</span><span class="chip">projects</span><span class="chip">notices</span>
-      <p class="note">One trusted client approves peers. Each device signs a fresh challenge.</p>
+<main>
+  <section>
+    <h2 data-zh="客户端">Clients</h2>
+    <p class="platform">macOS · Windows · iOS · Android</p>
+    <svg class="device" viewBox="0 0 246 172" aria-hidden="true">
+      <!-- Desktop and phone display the same thread. -->
+      <g stroke="#404777" stroke-width="4">
+        <rect x="17" y="15" width="184" height="123" rx="13" fill="#f4f3f0"/>
+        <path d="M6 138H212Q212 152 196 152H22Q6 152 6 138Z" fill="#d9dcef"/>
+      </g>
+      <rect x="70" y="23" width="123" height="107" rx="6" fill="white"/>
+      <image href="logo.svg" x="32" y="29" width="23" height="23"/>
+      <g stroke-width="7">
+        <path stroke="#444a89" d="M32 70H55"/>
+        <path stroke="#cac9d0" d="M32 88H50M32 106H54"/>
+        <path stroke="#df9383" d="M125 41H178"/>
+        <path stroke="#babed5" d="M116 72H167M116 87H143"/>
+      </g>
+      <g id="motif">
+        <rect x="81" y="62" width="26" height="26" rx="7" fill="#dceee8"/>
+        <path stroke="#21756c" stroke-width="4" d="M87 79V74Q87 68 94 68"/>
+        <path stroke="#434882" stroke-width="4" d="M101 71V76Q101 82 94 82"/>
+      </g>
+      <rect x="81" y="103" width="91" height="17" rx="8.5" stroke="#c9cbe1" stroke-width="2.5"/>
+      <rect x="167" y="48" width="70" height="112" rx="14" fill="white" stroke="#404777" stroke-width="4"/>
+      <path stroke="#404777" stroke-width="4" d="M195 57H209M194 151H210"/>
+      <path stroke="#df9383" stroke-width="7" d="M196 76H223"/>
+      <use href="#motif" x="98" y="29"/>
+      <path stroke="#babed5" stroke-width="6" d="M182 130H220M213 104H221"/>
+    </svg>
+    <h3 data-zh="邀请设备，跟进话题">Invite devices &amp; chat</h3>
+    <p data-zh="本机加密缓存与备份">Encrypted cache &amp; backups</p>
+  </section>
+  <section class="worker">
+    <h2>Cloudflare Worker</h2>
+    <p class="platform" data-zh="一个域名，两项服务">One domain · two services</p>
+    <div class="role hub">
+      <h3><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.3">
+        <path d="M4 7V17C4 22 20 22 20 17V7M4 12C4 17 20 17 20 12"/>
+        <ellipse cx="12" cy="7" rx="8" ry="3.8" fill="#c9cbee"/>
+      </svg>Hub</h3>
+      <p data-zh="验证设备签名">Verifies device signatures</p>
+      <p data-zh="保存加密索引">Stores an encrypted index</p>
+    </div>
+    <div class="role relay">
+      <h3><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+        <path d="M3 8H21L16 3M21 16H3L8 21"/>
+      </svg><span data-zh="中转">Relay</span></h3>
+      <p data-zh="转发加密消息与文件">Forwards encrypted traffic</p>
+      <p data-zh="无法读取正文">Cannot read the payload</p>
     </div>
   </section>
-
-  <!-- App -->
-  <section class="box" style="left:0; top:252px; width:382px; height:284px;">
-    <div class="head" style="background:var(--sky)">App <small>Tauri 2 shell · SolidJS client</small></div>
-    <div class="body">
-      <div class="devices">
-        <div class="device"><b>Windows</b><div class="screen"><div class="list"><i></i><i></i><i></i></div><div class="chat"><i></i><i></i><i></i><i></i></div></div></div>
-        <div class="device"><b>macOS</b><div class="screen"><div class="list"><i></i><i></i><i></i></div><div class="chat"><i></i><i></i><i></i><i></i></div></div></div>
-        <div class="device phone"><b>Mobile</b><div class="screen"><div class="chat"><i></i><i></i><i></i><i></i><i></i></div></div></div>
-      </div>
-      <p class="note" style="margin-top:12px">Clients invite devices, review code and follow threads. Each keeps an encrypted local cache and can save encrypted backups.</p>
-    </div>
+  <section>
+    <h2 data-zh="工作机器">Machines</h2>
+    <p class="platform">weftd · macOS · Windows · Linux</p>
+    <svg class="device" viewBox="0 0 246 172" aria-hidden="true">
+      <!-- The daemon owns the workspace and launches the CLI. -->
+      <g stroke="#404777" stroke-width="4">
+        <rect x="16" y="16" width="180" height="112" rx="15" fill="#eeeff9"/>
+        <path d="M16 71H195"/>
+      </g>
+      <g stroke-linecap="round" stroke-width="8">
+        <path stroke="#19837d" d="M37 43H38M37 99H38"/>
+        <path stroke="#dc942e" d="M55 43H56M55 99H56"/>
+        <path stroke="#a7adce" d="M122 43H175"/>
+      </g>
+      <rect x="83" y="58" width="147" height="96" rx="13" fill="#363b68" stroke="white" stroke-width="5"/>
+      <path stroke="#fbf5e8" stroke-width="5" d="M105 82L116 92L105 102"/>
+      <path stroke="#76d7c2" stroke-width="5" d="M129 101H147"/>
+      <path stroke="#9fa8df" stroke-width="7" d="M107 127H130M145 127H177"/>
+      <path stroke="#f4b06a" stroke-width="7" d="M192 127H203"/>
+    </svg>
+    <h3 data-zh="运行 Agent 和终端">Run agents &amp; shells</h3>
+    <p data-zh="项目文件、凭据与会话历史">Files, credentials &amp; history</p>
   </section>
-
-  <!-- Machines -->
-  <div class="stack" style="left:612px; top:264px; width:540px; height:284px;"></div>
-  <div class="stack" style="left:606px; top:258px; width:540px; height:284px;"></div>
-  <section class="box" style="left:600px; top:252px; width:540px; height:284px;">
-    <div class="head" style="background:var(--pink)">Daemon <small>weftd · every machine that runs agents</small></div>
-    <div class="body">
-      <div class="rows">
-        <div class="row"><b>Threads</b><span>runs, queue, side discussions and notes</span></div>
-        <div class="row"><b>Store</b><span>local history, uploads and encrypted credentials</span></div>
-        <div class="row"><b>Workspace</b><span>files, git and worktrees, skills and plugins</span></div>
-      </div>
-      <div class="clis">
-        <div class="cli" style="background:var(--orange)"><b>Claude Code</b><span class="mono">stream-json</span></div>
-        <div class="cli" style="background:var(--teal)"><b>Codex</b><span class="mono">app-server</span></div>
-        <div class="cli" style="background:var(--violet)"><b>Antigravity</b><span class="mono">ACP</span></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Relay -->
-  <section class="box" style="left:434px; top:200px; width:114px; height:246px;">
-    <div class="head" style="background:var(--violet)">Relay</div>
-    <div class="body" style="padding:9px 11px;">
-      <p class="label" style="margin:0 0 6px">Same Worker</p>
-      <p class="note" style="margin:0">Forwards encrypted frames between the app and a machine.</p>
-    </div>
-  </section>
-
-  <!-- Provider -->
-  <section class="box" style="left:420px; top:470px; width:140px; height:40px; border-style:dashed; display:grid; place-content:center; font-weight:700; font-size:13.5px;">Model provider</section>
-
-  <div class="tag control" style="left:0; top:38px; width:400px;"><b>Control plane</b>Device registration, snapshot and updates over TLS</div>
-  <div class="tag data" style="left:0; top:128px; width:400px;"><b>Session content</b>Noise encryption between devices. Reconnects resume from the last version.</div>
-  <div class="tag" style="left:392px; top:514px; width:196px; text-align:center; color:var(--muted);">chosen by the preset</div>
-</div>
-<div class="legend">
-  <span class="control"><i></i>control plane</span>
-  <span class="data"><i></i>session content</span>
-  <span>Session content is encrypted end to end between the app and daemon.</span>
-</div>
+</main>
+<svg class="threads" viewBox="0 0 1200 520" aria-hidden="true">
+  <defs>
+    <g id="link" stroke-width="6">
+      <path stroke="#444a89" d="M0 195C39 195 47 176 86 176"/>
+      <g stroke="#444a89" stroke-width="4" fill="white">
+        <circle cy="195" r="6"/><circle cx="86" cy="176" r="6"/>
+      </g>
+      <path stroke="#19837d" d="M0 294C36 294 49 314 86 314"/>
+      <path stroke="#f5f4f0" stroke-width="13" d="M31 308L55 300"/>
+      <path stroke="#19837d" d="M0 314C36 314 50 294 86 294"/>
+      <g stroke="#19837d" stroke-width="4" fill="white">
+        <circle cy="294" r="5"/><circle cx="86" cy="294" r="5"/>
+        <circle cy="314" r="5"/><circle cx="86" cy="314" r="5"/>
+      </g>
+    </g>
+  </defs>
+  <use href="#link" x="340"/>
+  <use href="#link" transform="translate(860 0) scale(-1 1)"/>
+</svg>
+<footer>
+  <span class="control">
+    <svg viewBox="0 0 52 22" stroke="currentColor" stroke-width="5">
+      <path d="M4 15C26 15 25 7 48 7"/>
+    </svg>
+    <b data-zh="TLS  ·  配对与状态同步">TLS · Pairing and status</b>
+  </span>
+  <span class="content">
+    <svg viewBox="0 0 52 22" stroke="currentColor" stroke-width="4">
+      <path d="M4 5C25 5 27 17 48 17"/>
+      <path d="M18 14L34 8" stroke="#f5f4f0" stroke-width="9"/>
+      <path d="M4 17C25 17 27 5 48 5"/>
+    </svg>
+    <b data-zh="Noise  ·  消息与文件端到端加密">Noise · End-to-end encrypted messages and files</b>
+  </span>
+</footer>
+<script>
+  if (new URLSearchParams(location.search).get("lang") === "zh-CN") {
+    document.documentElement.lang = "zh-CN";
+    for (const element of document.querySelectorAll("[data-zh]")) element.textContent = element.dataset.zh;
+  }
+</script>
 </body>
 </html>
