@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.14 - 2026-12-18
+
+### Features
+
+- **threads**: Start fresh sessions and keep archived references readable (#25)
+
 ## 0.1.13 - 2026-12-18
 
 ### Features
