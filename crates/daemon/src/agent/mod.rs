@@ -338,7 +338,12 @@ impl Launch {
         let Some(ticket) = &self.reader else {
             return BRIEFING.to_owned();
         };
-        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for history, notes, linked threads, messages and wakes.",
+        let hint = if ticket.previous {
+            " If earlier context would help, use `weft read` to find this thread's previous native CLI sessions."
+        } else {
+            ""
+        };
+        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for linked threads, messages and wakes.{hint}",
             ticket.thread, self.cwd.display(), ticket.root)
     }
 

@@ -8,14 +8,13 @@ use std::sync::Arc;
 use anyhow::{ensure, Context, Result};
 use axum::{extract::State, http::StatusCode, Json};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use futures_util::{stream, StreamExt};
 use ring::hmac;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use weft_proto::{Passage, ReadThread, SessionSpec};
+use weft_proto::{Cli, SessionSpec};
 
-use crate::notebook;
-use crate::search::Needle;
 use crate::session::{dispatch, proposal, Cmd, Config};
 
 pub(crate) mod peer;
@@ -115,13 +114,12 @@ pub enum Action {
 }
 
 #[derive(clap::Subcommand, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Command {
     #[command(flatten)]
     Propose(Action),
     /// List schedules of the current thread.
     Wakes,
-    /// Show the current thread and explicit references, with stable ids.
-    Threads,
     /// Insert a message in a linked thread, or queue it for later.
     Send {
         thread: String,
@@ -132,35 +130,8 @@ pub enum Command {
         #[arg(long)]
         key: Option<String>,
     },
-    /// Read recent messages or one message by id.
-    Read {
-        thread: Option<String>,
-        #[arg(long)]
-        message: Option<String>,
-        #[arg(long)]
-        before: Option<u32>,
-        #[arg(long)]
-        offset: Option<u32>,
-        #[arg(long)]
-        limit: Option<u32>,
-    },
-    /// Search a single thread and return matching excerpts.
-    Search {
-        text: String,
-        #[arg(long)]
-        thread: Option<String>,
-        #[arg(long)]
-        before: Option<u32>,
-    },
-    /// List available thread notes.
-    Notes,
-    /// Read a thread note, or a specific note marker returned by weft threads.
-    Note {
-        thread: Option<String>,
-        #[arg(skip)]
-        #[serde(skip)]
-        version: Option<u32>,
-    },
+    /// List current and linked threads with native CLI session IDs, oldest first.
+    Read { thread: Option<String> },
 }
 
 pub struct Reader {
@@ -174,6 +145,7 @@ pub struct Reader {
 pub struct Ticket {
     pub thread: String,
     pub root: String,
+    pub previous: bool,
     token: String,
     bin: PathBuf,
     address: SocketAddr,
@@ -229,6 +201,7 @@ impl Reader {
         Ticket {
             thread: spec.id.clone(),
             root: spec.root.clone(),
+            previous: false,
             token: format!("{}.{}", spec.id, URL_SAFE_NO_PAD.encode(signature)),
             bin: self.bin.clone(),
             address: self.address,
@@ -344,30 +317,15 @@ pub async fn serve(
     let bytes = axum::body::to_bytes(request.into_body(), 8192)
         .await
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let mut command = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
-    if let Command::Note {
-        thread: Some(marker),
-        version,
-    } = &mut command
-    {
-        if let Some((id, suffix)) = target(marker) {
-            if let Some(raw) = suffix.strip_prefix('~') {
-                *version = Some(raw.parse().map_err(|_| StatusCode::BAD_REQUEST)?);
-                marker.truncate(id.len());
-            }
-        }
-    }
-    // A disconnected daemon still owns this run's history. Only a live
-    // Hub can confirm that another thread hasn't been archived.
+    let command: Command = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let online = node.clock.online.subscribe();
+    let connected = *online.borrow();
     let local = match &command {
-        Command::Read { thread, .. }
-        | Command::Search { thread, .. }
-        | Command::Note { thread, .. } => thread.as_ref().is_none_or(|target| target == &id),
+        Command::Read { thread } => thread.as_ref().map_or(!connected, |target| target == &id),
         Command::Wakes => true,
         _ => false,
     };
-    let online = node.clock.online.subscribe();
-    if !local && !*online.borrow() {
+    if !local && !connected {
         return Err(StatusCode::FORBIDDEN);
     }
     let config = node.config();
@@ -436,102 +394,74 @@ pub async fn serve(
         return Ok(Json(json!({"id":id,"status":status})));
     }
     let snapshot = config.clone();
-    let remote = match &command {
-        Command::Read { thread, .. }
-        | Command::Search { thread, .. }
-        | Command::Note { thread, .. } => thread
-            .as_ref()
-            .filter(|id| !config.sessions.contains_key(*id))
-            .cloned(),
-        _ => None,
-    };
     let owner = id.clone();
-    let mut local_links = BTreeMap::new();
-    let value = if let Some(other) = remote {
-        let (grant, op) = node
-            .store()
-            .read(move |db| {
-                let links = references(&db, &snapshot, &id)?;
-                let (marker, op) = match command {
-                    Command::Read {
-                        message,
-                        before,
-                        offset,
-                        limit,
-                        ..
-                    } => (
-                        message.as_ref().map(|key| format!("{other}#{key}")),
-                        peer::Operation::Read(ReadThread {
-                            message,
-                            before,
-                            offset,
-                            limit,
-                            search: None,
-                        }),
-                    ),
-                    Command::Search { text, before, .. } => (
-                        None,
-                        peer::Operation::Read(ReadThread {
-                            search: Some(text),
-                            before,
-                            ..Default::default()
-                        }),
-                    ),
-                    Command::Note { version, .. } => (
-                        version.map(|v| format!("{other}~{v}")),
-                        peer::Operation::Note(version),
-                    ),
-                    _ => anyhow::bail!("unavailable command"),
-                };
-                let exact = marker.as_ref().and_then(|m| links.remote.get(m));
-                let grant = if matches!(op, peer::Operation::Note(Some(_))) {
-                    exact
-                } else {
-                    exact.or_else(|| links.remote.get(&other))
-                }
-                .context("no reference")?;
-                Ok((grant.clone(), op))
-            })
-            .await
-            .map_err(|_| StatusCode::FORBIDDEN)?;
-        grant
-            .request(node, op)
-            .await
-            .map_err(|_| StatusCode::FORBIDDEN)?
-    } else {
-        let (value, guards) = node
-            .store()
-            .read(move |db| {
-                let mut links = read_scope(&db, &snapshot, &id, &command, local)?;
-                if let Command::Read {
-                    thread: Some(target),
-                    ..
-                }
-                | Command::Search {
-                    thread: Some(target),
-                    ..
-                }
-                | Command::Note {
-                    thread: Some(target),
-                    ..
-                } = &command
-                {
-                    links.local.retain(|key, _| key == target);
-                }
-                let value = answer(&db, &snapshot, &id, command, &links)?;
-                Ok((value, links.local))
-            })
-            .await
-            .map_err(|_| StatusCode::FORBIDDEN)?;
-        local_links = guards;
-        value
-    };
+    let (mut rows, links) = node
+        .store()
+        .read(move |db| {
+            let mut links = References::default();
+            if matches!(command, Command::Wakes) {
+                return Ok((wakes(&db, &snapshot, &id)?, links));
+            }
+            let Command::Read { thread } = command else {
+                anyhow::bail!("unsupported command")
+            };
+            if local {
+                links.threads.insert(id.clone());
+            } else {
+                links = references(&db, &snapshot, &id)?;
+            }
+            if let Some(target) = thread {
+                links.local.retain(|key, _| *key == target);
+                links.remote.retain(|key, _| *key == target);
+                links.threads.retain(|key| *key == target);
+                ensure!(
+                    !links.threads.is_empty() || !links.remote.is_empty(),
+                    "thread not referenced"
+                );
+            }
+            let mut rows = Vec::new();
+            for key in &links.threads {
+                let spec = &snapshot.sessions[key];
+                let mut row = json!(index(&db, &snapshot, key)?);
+                row["id"] = json!(key);
+                row["current"] = json!(key == &id);
+                row["machine"] =
+                    json!(snapshot.presets.get(&spec.preset_id).map(|p| &p.machine_id));
+                rows.push(row);
+            }
+            rows.sort_by_key(|row| row["current"] != true);
+            Ok((rows, links))
+        })
+        .await
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    // A slow or older peer must not hide the local index. All peer results
+    // still require the exact same live grants when the batch completes.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut remote = stream::iter(links.remote.clone())
+        .map(|(id, grant)| async move {
+            let request = grant.request(node, peer::Operation::Index);
+            let result = tokio::time::timeout_at(deadline, request).await;
+            let mut row = match result {
+                Ok(Ok(value)) => serde_json::from_value::<Index>(value)
+                    .ok()
+                    .map(|index| json!(index)),
+                _ => None,
+            }
+            .unwrap_or_else(|| json!({"sessions": null, "unavailable": true}));
+            row["id"] = json!(id);
+            row["machine"] = json!(grant.machine());
+            row["current"] = json!(false);
+            row
+        })
+        .buffered(4);
+    while let Some(row) = remote.next().await {
+        rows.push(row);
+    }
     let latest = node.config();
-    // Lists, individual passages and shared notes were authorized against
-    // the same snapshot. Do not return stale context after an archive.
     if (!local && online.has_changed().unwrap_or(true))
         || latest.archive_serial != config.archive_serial
-        || local_links.iter().any(|(id, scope)| {
+        || links.remote.values().any(|grant| !grant.current(&latest))
+        || links.local.iter().any(|(id, scope)| {
             !peer::local(&latest, &owner, id, scope) && !peer::read_only(&latest, &owner, id, scope)
         })
         || latest
@@ -542,34 +472,18 @@ pub async fn serve(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(Json(value))
+    Ok(Json(Value::Array(rows)))
 }
 
 #[derive(Default)]
 struct References {
     threads: BTreeSet<String>,
     local: BTreeMap<String, String>,
-    messages: BTreeSet<(String, String)>,
-    versions: BTreeSet<(String, u32)>,
     remote: BTreeMap<String, peer::Grant>,
 }
 
-fn target(value: &str) -> Option<(&str, &str)> {
-    let (id, suffix) = value.split_at_checked(32)?;
-    if !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let message = suffix.strip_prefix('#').is_some_and(|key| {
-        !key.is_empty()
-            && key.len() <= 512
-            && !key.contains(['{', '}'])
-            && !key.contains(char::is_whitespace)
-    });
-    let version = suffix.strip_prefix('~').is_some_and(|n| {
-        n.parse::<u32>()
-            .is_ok_and(|v| v > 0 && v <= 8192 && v.to_string() == n)
-    });
-    (suffix.is_empty() || message || version).then_some((id, suffix))
+fn target(value: &str) -> Option<&str> {
+    (value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
 }
 
 /// Freeze the visible scope when a client prompt is accepted. Never infer
@@ -598,10 +512,8 @@ pub(crate) fn selected(
 
 fn candidates(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.match_indices("@{").filter_map(|(at, _)| {
-        let rest = &text[at + 2..];
-        let end = rest.bytes().take(546).position(|b| b == b'}')?;
-        let value = &rest[..end];
-        target(value).map(|_| (at, value))
+        let value = text[at + 2..].get(..33)?.strip_suffix('}')?;
+        target(value).map(|id| (at, id))
     })
 }
 
@@ -651,7 +563,7 @@ pub(crate) fn visible(
     marker: &str,
     issued: u64,
 ) -> bool {
-    let Some((id, _)) = target(marker) else {
+    let Some(id) = target(marker) else {
         return false;
     };
     if config.sessions.contains_key(id) {
@@ -659,7 +571,7 @@ pub(crate) fn visible(
             if s.needs_access || s.archive_revision > issued {
                 return false;
             }
-            if !s.archived && (owner == id || marker != id) {
+            if !s.archived && owner == id {
                 return true;
             }
             // Do not acknowledge a whole-thread mention if its exact route
@@ -675,30 +587,6 @@ pub(crate) fn visible(
 const REFERENCE_ROWS: &str = "SELECT id,json_extract(body,'$.references') FROM items
         WHERE session=?1 AND parent IS NULL AND body LIKE '{\"kind\":\"user\"%'
         AND instr(body,',\"references\":[')>0";
-
-fn read_scope(
-    db: &Connection,
-    config: &Config,
-    owner: &str,
-    command: &Command,
-    local: bool,
-) -> Result<References> {
-    if local
-        && !matches!(
-            command,
-            Command::Note {
-                version: Some(_),
-                ..
-            }
-        )
-    {
-        return Ok(References {
-            threads: BTreeSet::from([owner.into()]),
-            ..Default::default()
-        });
-    }
-    references(db, config, owner)
-}
 
 fn references(db: &Connection, config: &Config, owner: &str) -> Result<References> {
     let mut allowed = References::default();
@@ -720,7 +608,7 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
     })? {
         let (prompt, markers) = row?;
         for value in markers {
-            let Some((id, suffix)) = target(&value) else {
+            let Some(id) = target(&value) else {
                 continue;
             };
             if !config.sessions.contains_key(id) {
@@ -732,286 +620,161 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
             if !config.readable_session(id).is_ok_and(|s| !s.needs_access) {
                 continue;
             }
-            if config.sessions[id].archived || suffix.is_empty() && !allowed.threads.contains(id) {
+            if !allowed.threads.contains(id) {
                 let scope = peer::scope(owner, &prompt, &value);
                 if !peer::read_only(config, owner, id, &scope) {
                     continue;
                 }
                 allowed.local.insert(id.into(), scope);
-                if suffix.is_empty() {
-                    allowed.threads.insert(id.into());
-                }
-            }
-            if let Some(key) = suffix.strip_prefix('#') {
-                allowed.messages.insert((id.into(), key.into()));
-            } else if let Some(version) = suffix.strip_prefix('~') {
-                allowed.versions.insert((id.into(), version.parse()?));
+                allowed.threads.insert(id.into());
             }
         }
     }
     Ok(allowed)
 }
 
-fn answer(
-    db: &Connection,
-    config: &Config,
-    owner: &str,
-    command: Command,
-    links: &References,
-) -> Result<Value> {
+fn wakes(db: &Connection, config: &Config, owner: &str) -> Result<Vec<Value>> {
     let scope = config
         .available_session(owner, true)
         .map_err(anyhow::Error::msg)?;
-    let allowed = |thread: Option<String>, message: Option<&str>| -> Result<String> {
-        let id = thread.unwrap_or_else(|| owner.into());
-        if id != owner {
-            ensure!(
-                links.threads.contains(&id)
-                    || message
-                        .is_some_and(|key| links.messages.contains(&(id.clone(), key.into()))),
-                "thread not referenced"
-            );
-        }
-        Ok(id)
-    };
-    match command {
-        Command::Send { .. } | Command::Propose(_) => {
-            anyhow::bail!("delivery requires a live author")
-        }
-        Command::Wakes => {
-            let data = db.query_row("SELECT wakes FROM sessions WHERE id=?1", [owner], |r| {
-                r.get::<_, String>(0)
-            })?;
-            let entries: Vec<weft_proto::Wake> = serde_json::from_str(&data)?;
-            let mut output = Vec::with_capacity(entries.len());
-            for wake in entries {
-                let mut row = serde_json::to_value(&wake)?;
-                let reason = wake.problem.as_deref().or_else(|| {
-                    (wake.run_id != scope.run_id)
-                        .then_some("Review this wake in the current workspace.")
-                });
-                row["paused"] = json!(reason.is_some());
-                if let Some(reason) = reason {
-                    row["problem"] = json!(reason);
-                }
-                output.push(row);
-            }
-            Ok(Value::Array(output))
-        }
-        Command::Read {
-            thread,
-            message,
-            before,
-            offset,
-            limit,
-        } => {
-            let id = allowed(thread, message.as_deref())?;
-            let read = ReadThread {
-                message,
-                before,
-                offset,
-                limit,
-                search: None,
-            };
-            Ok(json!(passages(db, &id, read)?))
-        }
-        Command::Search {
-            text,
-            thread,
-            before,
-        } => {
-            let read = ReadThread {
-                search: Some(text),
-                before,
-                ..Default::default()
-            };
-            Ok(json!(passages(db, &allowed(thread, None)?, read)?))
-        }
-        Command::Threads => {
-            let mut out = Vec::new();
-            let partners = peer::partners(config, owner);
-            for id in &links.threads {
-                let s = &config.sessions[id];
-                let title: Option<String> = db
-                    .query_row(
-                        "SELECT substr(title,1,512) FROM sessions WHERE id=?1",
-                        [&id],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                out.push(json!({"id": id, "current": id == owner, "project": s.root,
-                    "machine": config.presets.get(&s.preset_id).map(|p| &p.machine_id),
-                    "run": s.run_id, "read": true, "notify": partners.contains_key(id),
-                    "directory": s.cwd, "branch": s.worktree, "title": if s.title.is_empty() {
-                        title.as_deref().unwrap_or("")
-                    } else { &s.title }}));
-            }
-            let passages = links
-                .messages
-                .iter()
-                .map(|(id, key)| (id, format!("{id}#{key}")))
-                .chain(
-                    links
-                        .versions
-                        .iter()
-                        .map(|(id, version)| (id, format!("{id}~{version}"))),
-                );
-            for (id, marker) in passages {
-                if links.threads.contains(id) {
-                    continue;
-                }
-                let s = &config.sessions[id];
-                out.push(json!({"id":id, "machine":config.presets.get(&s.preset_id).map(|p| &p.machine_id),
-                    "run":s.run_id, "read":false, "marker":marker, "notify":false}));
-            }
-            for (marker, grant) in &links.remote {
-                let (id, scope) = target(marker).context("invalid marker")?;
-                out.push(
-                    json!({"id":id, "machine":grant.machine(), "run": grant.run(),
-                    "read":scope.is_empty(), "marker":marker, "notify":partners.contains_key(id)}),
-                );
-            }
-            Ok(Value::Array(out))
-        }
-        Command::Notes | Command::Note { .. } => {
-            let mut notes = notebook::list(db)?;
-            notes.retain(|n| {
-                config
-                    .readable_session(&n.thread)
-                    .is_ok_and(|s| !s.needs_access)
-                    && links.threads.contains(&n.thread)
-            });
-            if let Command::Note { thread, version } = command {
-                let target = thread.as_deref().unwrap_or(owner);
-                ensure!(
-                    match version {
-                        None => notes.iter().any(|n| n.thread == target),
-                        Some(n) => links.versions.contains(&(target.into(), n)),
-                    },
-                    "no accessible note"
-                );
-                let note = notebook::read(db, target, version)?;
-                return Ok(json!({"text":note.text}));
-            }
-            Ok(json!(notes
-                .iter()
-                .map(|n| json!({"thread":n.thread, "title":n.title}))
-                .collect::<Vec<_>>()))
-        }
-    }
-}
-
-/// Seek by ordinal, only decoding matching top-level messages. The default
-/// page and each excerpt are bounded even for a many-megabyte answer.
-fn passages(db: &Connection, id: &str, read: ReadThread) -> Result<Vec<Passage>> {
-    scan(db, id, read, || Ok(()))
-}
-
-pub(crate) fn scan(
-    db: &Connection,
-    id: &str,
-    read: ReadThread,
-    check: impl Fn() -> Result<()>,
-) -> Result<Vec<Passage>> {
-    ensure!(!crate::store::pending_history(db, id)?, "incomplete thread");
-    let limit = read.limit.unwrap_or(8).clamp(1, 32) as usize;
-    let offset = read.offset.unwrap_or(0) as usize;
-    let needle = read
-        .search
-        .as_deref()
-        .map(|v| Needle::new(v).context("empty search"))
-        .transpose()?;
-    // A separate plan for exact references avoids scanning a long thread
-    // backwards. Filter known tool rows before touching their payloads.
-    let (index, filter) = if read.message.is_some() {
-        ("message_position", "h.id=?3")
-    } else {
-        ("session_rows", "?3 IS NULL")
-    };
-    let mut stmt = db.prepare(&format!(
-        "SELECT h.id,h.ord,h.at,json_extract(i.body,'$.kind')='user' AND json_extract(i.body,'$.route.wake_at') IS NULL,
-                json_extract(i.body,'$.text'),json_extract(i.body,'$.route.source')
-         FROM item_outline h INDEXED BY {index} CROSS JOIN items i USING(session,ord)
-         WHERE h.session=?1 AND h.ord < ?2 AND h.parent IS NULL AND {filter}
-           AND (h.kind IN ('user','agent') OR (h.kind IS NULL AND json_extract(i.body,'$.kind') IN ('user','agent')))
-         ORDER BY h.ord DESC"
-    ))?;
-    let mut rows = stmt.query(params![id, read.before.unwrap_or(u32::MAX), read.message])?;
-    let mut out = Vec::new();
-    loop {
-        check()?;
-        let Some(row) = rows.next()? else { break };
-        let raw = row.get::<_, String>(4)?;
-        let (text, more) = if let Some(needle) = &needle {
-            let Some(excerpt) = needle.excerpt(&raw) else {
-                continue;
-            };
-            (excerpt, true)
-        } else {
-            let mut chars = raw.chars().skip(offset);
-            let text: String = chars
-                .by_ref()
-                .take(if read.message.is_some() { 32768 } else { 4096 })
-                .collect();
-            (text, chars.next().is_some())
-        };
-        let source = row.get::<_, Option<String>>(5)?;
-        out.push(Passage {
-            id: row.get(0)?,
-            ordinal: row.get(1)?,
-            at: row.get::<_, i64>(2)? as u64,
-            user: source.is_none() && row.get(3)?,
-            source,
-            text,
-            more,
+    let data = db.query_row("SELECT wakes FROM sessions WHERE id=?1", [owner], |r| {
+        r.get::<_, String>(0)
+    })?;
+    let entries: Vec<weft_proto::Wake> = serde_json::from_str(&data)?;
+    let mut output = Vec::with_capacity(entries.len());
+    for wake in entries {
+        let mut row = serde_json::to_value(&wake)?;
+        let reason = wake.problem.as_deref().or_else(|| {
+            (wake.run_id != scope.run_id).then_some("Review this wake in the current workspace.")
         });
-        if out.len() >= limit {
-            break;
+        row["paused"] = json!(reason.is_some());
+        if let Some(reason) = reason {
+            row["problem"] = json!(reason);
         }
+        output.push(row);
     }
-    out.reverse();
-    Ok(out)
+    Ok(output)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Native {
+    cli: Cli,
+    id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Index {
+    title: String,
+    sessions: Vec<Native>,
+}
+
+// Only committed, owned CLI IDs are locators. A fork origin could point
+// past the copied prefix, and a pending switch still belongs to its old run.
+fn index(db: &Connection, config: &Config, id: &str) -> Result<Index> {
+    let spec = config.readable_session(id).map_err(anyhow::Error::msg)?;
+    ensure!(
+        !spec.needs_access && !crate::store::pending_history(db, id)?,
+        "unavailable thread"
+    );
+    let preset = config
+        .presets
+        .get(&spec.preset_id)
+        .context("missing harness")?;
+    let (title, timeline, current) = db
+        .query_row(
+            "SELECT substr(title,1,512),timeline,cli_session FROM sessions WHERE id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    crate::store::json_field::<crate::session::runs::Timeline>(row, 1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .unwrap_or_default();
+    timeline.ready().map_err(anyhow::Error::msg)?;
+    let mut seen = std::collections::HashSet::new();
+    let sessions = timeline
+        .parts
+        .into_iter()
+        .map(|p| (p.location.cli, p.native))
+        .chain([(preset.cli, current)])
+        .filter_map(|(cli, id)| Some(Native { cli, id: id? }))
+        .filter(|n| !n.id.is_empty() && seen.insert((n.cli, n.id.clone())))
+        .collect();
+    Ok(Index {
+        title: if spec.title.is_empty() {
+            title
+        } else {
+            spec.title.clone()
+        },
+        sessions,
+    })
 }
 
 #[test]
-fn local_fixed_note_reads_only_the_exact_submitted_reference() -> Result<()> {
-    let db = Connection::open_in_memory()?;
-    notebook::schema(&db)?;
-    db.execute_batch("CREATE TABLE items(session TEXT,id TEXT,parent TEXT,body TEXT);")?;
-    let owner = "1".repeat(32);
-    let mut config = Config::default();
-    config.sessions.insert(owner.clone(), serde_json::from_value(json!({
-        "id": owner, "run_id":"r","archived":false,"project_id":"project","preset_id":"preset","root":".","cwd":"."
-    }))?);
-    let read = |version| {
-        let command = Command::Note {
-            thread: Some(owner.clone()),
-            version: Some(version),
-        };
-        let links = read_scope(&db, &config, &owner, &command, true)?;
-        answer(&db, &config, &owner, command, &links)
-    };
-    for base in 0..2 {
-        notebook::edit(
-            &db,
-            &owner,
-            &weft_proto::NoteEdit {
-                base,
-                start: 0,
-                remove: 0,
-                insert: "saved".into(),
-                source: None,
-            },
-            5,
-        )?;
+fn reader_accepts_only_thread_indexes_for_history() {
+    use clap::Parser;
+
+    for args in [
+        vec!["read", "--message", "item"],
+        vec!["read", "--limit", "5"],
+        vec!["note"],
+        vec!["notes"],
+        vec!["search", "text"],
+    ] {
+        assert!(
+            crate::Args::try_parse_from(["weftd", "workspace"].into_iter().chain(args)).is_err()
+        );
     }
-    assert!(read(1).is_err());
-    let body = json!({"kind":"user","references":[format!("{owner}~1")]});
-    db.execute(
-        "INSERT INTO items VALUES(?1,'prompt',NULL,?2)",
-        params![owner, body.to_string()],
+    for args in [vec!["read"], vec!["read", "thread"]] {
+        assert!(
+            crate::Args::try_parse_from(["weftd", "workspace"].into_iter().chain(args)).is_ok()
+        );
+    }
+    let old = json!({"Read": {"thread": "thread", "message": "item"}});
+    assert!(serde_json::from_value::<Command>(old).is_err());
+}
+
+#[test]
+fn index_lists_distinct_owned_native_sessions_in_order() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE sessions(id TEXT,title TEXT,timeline TEXT,cli_session TEXT);
+                      CREATE TABLE pending_history(target TEXT);",
     )?;
-    assert_eq!(read(1)?["text"], "saved");
-    assert!(read(2).is_err());
+    let mut config = Config::default();
+    let id = "a".repeat(32);
+    config.sessions.insert(id.clone(), serde_json::from_value(json!({
+        "id":id,"run_id":"r","archived":false,"project_id":"project","preset_id":"p","root":".","cwd":"."
+    }))?);
+    config.presets.insert(
+        "p".into(),
+        serde_json::from_value(json!({
+            "id":"p","machine_id":"machine","cli":"codex","created_at":1
+        }))?,
+    );
+    let part = |end: u64, cli: &str, native: Option<&str>| {
+        json!({
+            "location":{"end":end, "cli":cli, "root":".","cwd":"."}, "native": native,
+            "env_id":"private"
+        })
+    };
+    let timeline = json!({"parts":[part(2,"claude",Some("first")),part(4,"claude",Some("first")),
+                                 part(6,"codex",None),part(9,"codex",Some("second"))]});
+    db.execute(
+        "INSERT INTO sessions VALUES(?1,'Example',?2,'active')",
+        (&id, timeline.to_string()),
+    )?;
+    assert_eq!(
+        json!(index(&db, &config, &id)?),
+        json!({"title":"Example","sessions":[
+            {"cli":"claude","id":"first"},{"cli":"codex","id":"second"},{"cli":"codex","id":"active"}
+        ]})
+    );
+    db.execute("INSERT INTO pending_history VALUES(?1)", [&id])?;
+    assert!(index(&db, &config, &id).is_err());
     Ok(())
 }

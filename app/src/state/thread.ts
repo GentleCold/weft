@@ -21,8 +21,6 @@ export const [wakeForms, changeWakeForms] = createStore<Record<string, WakeForm>
 
 interface Panel {
   tab: "note" | "wake";
-  version?: number;
-  addition?: { text: string; source?: string };
 }
 
 const [panels, change] = createStore<Record<string, Panel>>({});
@@ -34,15 +32,12 @@ export function hasPanelDraft(id?: string): boolean {
   return Object.values(wakeForms).some(edited);
 }
 
-function openPanel(id: string, tab: Panel["tab"], version?: number, addition?: Panel["addition"]) {
-  change((state) => {
-    if (!state[id]) state[id] = { tab, version, addition };
-    else Object.assign(state[id], { tab, version, addition });
-  });
+function openPanel(id: string, tab: Panel["tab"]) {
+  change((state) => { state[id] = { tab }; });
 }
 
-export function openNote(id: string, version?: number, addition?: Panel["addition"]) {
-  openPanel(id, "note", version, addition);
+export function openNote(id: string) {
+  openPanel(id, "note");
 }
 
 export function openWakes(id: string) {

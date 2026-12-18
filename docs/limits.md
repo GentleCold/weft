@@ -44,7 +44,6 @@ reported total output. Provider billing may include intermediate calls.
 | Remote execution | Five minutes, no interactive input. First 16 KiB of each output stream retained. Exceeding 4 MiB on either stream stops the job. |
 | Remote project list | 96 KiB of JSON |
 | Scheduled wakes | 16 plans per thread, 6,144 bytes per instruction |
-| Knowledge article | 48 local pictures, 64 MiB combined |
 | Search | 100 message results or 200 matching code lines |
 | Terminals | 16 per machine, last 1 MiB of each available for replay |
 

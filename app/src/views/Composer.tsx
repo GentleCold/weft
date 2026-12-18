@@ -2,7 +2,7 @@ import { snapshot, createEffect, createMemo, createSignal, For, onSettled, Show,
 import { Portal, type JSX } from "@solidjs/web";
 
 import {
-  branchQuestion, canPlan, completion, planPrompt, planTask, shortcut, slashMenu, suggestions,
+  canPlan, completion, planPrompt, planTask, shortcut, slashMenu, suggestions,
 } from "../lib/slash";
 import { issue, runShortcut } from "../state/shortcuts";
 import { goalAction } from "../lib/commands";
@@ -165,7 +165,6 @@ export function Composer(props: {
   onSend: () => void;
   onRename: (title?: string) => void;
   onFork: () => boolean;
-  onBranch: (question: string) => Promise<boolean>;
   onEditAnswer: (question: string, current: () => boolean) => void;
 }): JSX.Element {
   // A composer serves one session for its whole life.
@@ -189,8 +188,7 @@ export function Composer(props: {
   const disabled = () => !!editing() || blocked() || waiting() || !text().trim() || waitForIdle();
   const goalControl = () => props.busy && cli() === "codex" && !!goalAction(draft()) && !waitForIdle();
   const action = createMemo(() => shortcut(cli(), draft().trim()));
-  const queueing = () => props.busy && !waitForIdle() && !goalControl() && !action() &&
-    branchQuestion(draft()) === undefined;
+  const queueing = () => props.busy && !waitForIdle() && !goalControl() && !action();
   // Steering shares the current turn's permissions. A change of mode
   // needs a new turn even when the queue is empty.
   const canInsert = () => queueing() && !planning() && !activePlan();
@@ -423,10 +421,8 @@ export function Composer(props: {
     if (!input.trim()) return;
     const message = input === text() ? draft() : planning() ? planPrompt(cli(), input, announced()) : input;
     const command = message.trim();
-    const question = branchQuestion(command);
     const files = orderedFiles(sessionId, message, savedFiles());
     if (waitForIdle(command)) return;
-    if (question !== undefined && files?.length) return setUnsent(t.chat.forkFiles);
     const refs = references(message);
     const remote = crossReferences(props.session, refs);
     if (typeof remote === "string") return setUnsent(remote);
@@ -450,24 +446,13 @@ export function Composer(props: {
       }
       return;
     }
-    if (question !== undefined) {
-      const unchanged = draftGuard(sessionId);
-      if (!await props.onBranch(question)) return;
-      if (!prior && unchanged() && content.views[sessionId]?.draft === message) {
-        setDraft(sessionId, "");
-        if (holder.isConnected && editor?.text() === message) editor.setText("");
-      }
-      if (!holder.isConnected) return;
-      if (prior && history() === prior) leaveHistory();
-    } else {
-      const sent = prompt(sessionId, message, files, mode, !prior, undefined, remote.length ? remote : undefined);
-      if (!sent) return;
-      if (prior) leaveHistory();
-      setEmptyPlan(undefined);
-      if (!prior) editor?.setText("");
-      if (!await sent || !holder.isConnected) return;
-      props.onSend();
-    }
+    const sent = prompt(sessionId, message, files, mode, !prior, undefined, remote.length ? remote : undefined);
+    if (!sent) return;
+    if (prior) leaveHistory();
+    setEmptyPlan(undefined);
+    if (!prior) editor?.setText("");
+    if (!await sent || !holder.isConnected) return;
+    props.onSend();
     // A turn is under way: the moment to ask for leave to say when it ends.
     if (!asked) void allowed(true);
     asked = true;

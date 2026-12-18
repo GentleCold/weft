@@ -7,7 +7,6 @@ mod access;
 mod agenda;
 mod agent;
 mod archive;
-mod article;
 mod harness;
 mod harness_config;
 mod hub_link;
@@ -75,7 +74,7 @@ struct Args {
 enum Command {
     #[command(hide = true)]
     Supervise,
-    /// Read thread context or request an authorized action from a running turn.
+    /// List native sessions or request an authorized action from a running turn.
     Workspace {
         /// Turn label supplied when the CLI is reused.
         #[arg(long, global = true)]

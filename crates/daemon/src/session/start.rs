@@ -355,6 +355,14 @@ impl Session {
         self.writable()?;
         self.meta.timeline.ready()?;
         let mut launch = launch(&self.shared.config.borrow(), &self.id, true)?;
+        if let Some(ticket) = &mut launch.reader {
+            ticket.previous = self
+                .meta
+                .timeline
+                .parts
+                .iter()
+                .any(|part| part.native.is_some());
+        }
         if let Some(limit) = self.context_limit() {
             if let Some(window) = self.last_window() {
                 launch.context_limit(limit, window);

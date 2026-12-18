@@ -3,7 +3,7 @@ import { isNative, shortcut } from "../lib/slash";
 import { t } from "../strings";
 import { projectOf, tuneSession } from "./hub";
 import { newTerminal } from "./terminals";
-import { openNote, openWakes } from "./thread";
+import { openWakes } from "./thread";
 import { setDialog, showPanel, switchRun } from "./ui";
 
 export function issue(cli: Cli, text: string, files: boolean, announced?: Choice[]) {
@@ -55,7 +55,6 @@ export function runShortcut(command: NonNullable<ReturnType<typeof shortcut>>, p
     case "skills": case "mcp": case "plugins":
       showPanel("extensions", name === "skills" ? "skill" : name === "plugins" ? "plugin" : "mcp");
       break;
-    case "note": openNote(session.id); break;
     case "wake": openWakes(session.id); break;
     case "model": switchRun(session, args || undefined); break;
     case "terminal": newTerminal(preset.machine_id, session.cwd); break;

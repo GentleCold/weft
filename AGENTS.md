@@ -68,7 +68,8 @@ before changing a boundary. Document changes to these rules first.
 - Keep CLI formats inside `agent/`. Nest subagent activity under its parent.
   Keep terminals independent of threads. A user-selected thread or a newly
   created parent and child can exchange scoped messages across turns.
-  Keep passage and note selections narrow. Bind cross-machine links to
+  Accept whole-thread references only. Expose ordered native session IDs to agents.
+  Reserve note text for the client editor. Bind cross-machine links to
   both live revisions and a blinded scope. Let a live agent create independent threads
   in registered projects and schedule timed or event-driven wakes. Keep
   the subscription and its instruction on the receiving daemon.

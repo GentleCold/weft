@@ -10,7 +10,6 @@ import { content, reachable } from "../state/sessions";
 import { view, viewing, viewTogether } from "../state/ui";
 import { t } from "../strings";
 import { FileIcon, FolderIcon } from "./fileicon";
-import { organize } from "./organize";
 import { BusyDots, Icon, IconButton } from "./ui";
 
 const internal = new Set([".git", ".weft", "node_modules", "venv", ".venv", "__pycache__"]);
@@ -236,11 +235,6 @@ function TreeDir(props: TreeState & {
 }
 
 function SelectedFiles(props: { id: string; files: ReadonlySet<string>; choose: (path?: string) => void }) {
-  const [blocked, warn] = createSignal(false);
-  const prepare = () => {
-    if (organize(props.id, props.files)) props.choose();
-    else warn(true);
-  };
   const compare = () => {
     viewTogether(props.id, Array.from(props.files, (path) => ({ path })));
     props.choose();
@@ -251,12 +245,8 @@ function SelectedFiles(props: { id: string; files: ReadonlySet<string>; choose: 
       <Show when={props.files.size >= 2 && props.files.size <= 4}>
         <button type="button" class="link" onClick={compare}>{t.viewer.together}</button>
       </Show>
-      <Show when={props.files.size}>
-        <button type="button" class="link" title={t.thread.organizeTip} onClick={prepare}>{t.thread.organize}</button>
-      </Show>
       <IconButton icon="close" label={t.common.cancel} onClick={() => props.choose()} />
     </div>
-    <Show when={blocked()}><p class="problem" role="alert">{t.thread.noInput}</p></Show>
     <div class="tree-sources">
       <For each={Array.from(props.files)}>{(file) =>
         <button type="button" title={file} onClick={() => props.choose(file)}>

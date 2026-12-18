@@ -101,13 +101,12 @@ test("a flat picker tracks live access, disambiguates titles and inserts one exa
   });
 });
 
-test("old exact references keep their scope, prose and quotations cannot add delivery grants", () => {
+test("retired references are inert, prose and quotations cannot add delivery grants", () => {
   const base = "@{" + id(1);
   const exact = [base + "#result}", base + "~7}"];
   const refs = references([...exact, base + "!}", "`" + base + "}`", "\n> " + base + "}"].join(" "));
-  assert.deepEqual(refs.map(r => r.marker), exact);
-  assert.equal(refs[0].message, "result");
-  assert.equal(refs[1].version, 7);
+  assert.deepEqual(refs, []);
+  assert.deepEqual(references(base + "} " + exact.join(" ")).map(r => r.marker), [base + "}"]);
 });
 
 test("the composer offers a fresh session first, including after full-width input", async () => {
@@ -119,6 +118,7 @@ test("the composer offers a fresh session first, including after full-width inpu
     assert.equal(completion(cli, "/tmp/file"), null);
     const menu = slashMenu(cli, [{ label: "/new", description: "native" }], []);
     assert.equal(menu[0].value, "/new");
+    assert.ok(!menu.some(item => item.value === "/btw" || item.value === "/note"));
     assert.equal(menu.filter(item => item.value === "/new").length, 1);
     assert.equal(shortcut(cli, "/new").name, "new");
     assert.equal(shortcut(cli, "/reset").name, "clear");
@@ -136,7 +136,7 @@ test("plan mode follows a draft without masking commands or duplicating the menu
       assert.equal(planTask(draft), text);
       assert.equal(planPrompt(cli, draft), draft);
     }
-    for (const text of ["/new", " /btw what if", "/goal pause", "/check x", "/cli:build", "/plan one"]) {
+    for (const text of ["/new", "/goal pause", "/check x", "/cli:build", "/plan one"]) {
       assert.equal(planPrompt(cli, text, announced), text);
     }
   }

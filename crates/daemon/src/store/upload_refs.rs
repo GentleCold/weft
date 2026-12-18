@@ -1,12 +1,13 @@
 //! Collect only files released by a purge. The index retains the other
 //! holders, including staged preimages, drafts and queued messages.
 
+#[cfg(test)]
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc;
 
 use anyhow::{ensure, Result};
-use rusqlite::{params_from_iter, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 use crate::uploads::{References, Uploads};
 
@@ -16,6 +17,7 @@ pub(super) use index::install;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 pub(crate) fn attachments(db: &Connection, session: Option<&str>) -> Result<HashSet<String>> {
     let mut sql = "SELECT path FROM upload_owners WHERE session NOT IN
         (SELECT target FROM pending_history WHERE operation!='rewind')"
@@ -25,7 +27,7 @@ pub(crate) fn attachments(db: &Connection, session: Option<&str>) -> Result<Hash
     }
     let mut stmt = db.prepare(&sql)?;
     let paths = stmt
-        .query_map(params_from_iter(session), |r| r.get(0))?
+        .query_map(rusqlite::params_from_iter(session), |r| r.get(0))?
         .collect::<rusqlite::Result<HashSet<String>>>()?;
     ensure!(!paths.contains(""), "invalid attachment");
     Ok(paths)

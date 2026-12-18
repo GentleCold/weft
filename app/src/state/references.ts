@@ -8,28 +8,24 @@ import type { Session } from "../proto";
 import { t } from "../strings";
 import { hub, sessionOf, threadRevision } from "./hub";
 import type { CrossReference } from "./outbox";
-import { openNote } from "./thread";
-import { seek, select } from "./ui";
+import { select } from "./ui";
 
 export interface Reference {
   marker: string;
   at: number;
   thread: string;
-  message?: string;
-  version?: number;
 }
 
-export const reference = (id: string, message?: string) => "@{" + id + (message ? "#" + message : "") + "}";
-export const noteReference = (id: string, version: number) => "@{" + id + "~" + version + "}";
+export const reference = (id: string) => "@{" + id + "}";
 
 export function references(text: string): Reference[] {
   if (!text.includes("@{")) return [];
   const tree = markdownLanguage.parser.parse(text);
   const refs: Reference[] = [];
-  for (const match of text.matchAll(/@\{([0-9a-f]{32})(?:#([^{}\s]{1,512})|~([1-9][0-9]{0,3}))?\}/g)) {
-    const [marker, thread, message, number] = match;
+  for (const match of text.matchAll(/@\{([0-9a-f]{32})\}/g)) {
+    const [marker, thread] = match;
     const at = match.index;
-    if (text[at - 1] === "\\" || Number(number) > 8192) continue;
+    if (text[at - 1] === "\\") continue;
     const node = tree.resolveInner(at, 1);
     let hidden = false;
     for (let here: typeof node | null = node; here; here = here.parent) {
@@ -39,13 +35,13 @@ export function references(text: string): Reference[] {
       }
     }
     if (hidden) continue;
-    refs.push({ marker, at, thread, message, version: number ? Number(number) : undefined });
+    refs.push({ marker, at, thread });
   }
   return refs;
 }
 
 // A link from an isolated workspace may point out. Other machines cannot
-// browse it as a target. Same-machine passages do not need a relay grant.
+// browse it as a target.
 function machine(id: string) {
   return byId(hub.machines, byId(hub.presets, sessionOf(id)?.preset_id)?.machine_id);
 }
@@ -99,11 +95,10 @@ export function crossReferences(owner: Session, refs: Reference[]): CrossReferen
     if (thread?.needs_access) return t.thread.referenceChanged;
     const to = machine(ref.thread);
     if (!thread || !from || !to) return t.thread.referenceChanged;
-    if (from.id === to.id && (ref.thread === owner.id ||
-      !thread.archived && ref.marker !== reference(ref.thread))) continue;
+    if (from.id === to.id && ref.thread === owner.id) continue;
     if (from.id !== to.id && (!from.online || !to.online)) return t.thread.needOnline;
-    const marker = ref.marker.slice(2, -1);
-    unique.set(marker, { from: from.id, to: to.id, marker, collaborate: marker === thread.id && !thread.archived,
+    const marker = ref.thread;
+    unique.set(marker, { from: from.id, to: to.id, marker, collaborate: !thread.archived,
       source: threadRevision(owner), target: threadRevision(thread) });
   }
   return [...unique.values()];
@@ -113,17 +108,11 @@ export function label(id: string, ref: Reference) {
   const session = linkedThread(id, ref.thread);
   if (!session) return t.thread.missing;
   const name = session.project_id === sessionOf(id)?.project_id ? caption(session) : address(session);
-  const location = ref.version ? t.thread.note : ref.message ? t.thread.message : "";
-  return "@" + name + (location ? " · " + location : "");
+  return "@" + name;
 }
 
 export function visit(id: string, ref: Reference) {
-  if (!linkedThread(id, ref.thread)) return;
-  if (ref.message) seek(ref.thread, ref.message);
-  else {
-    select(ref.thread);
-    if (ref.version) openNote(ref.thread, ref.version);
-  }
+  if (linkedThread(id, ref.thread)) select(ref.thread);
 }
 
 type Option = { value: string; label: string; group?: string; note?: string; icon: IconName };

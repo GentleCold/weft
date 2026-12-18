@@ -608,31 +608,14 @@ impl Node {
                 .scrollback(id.to_string(), cursor)
                 .await
                 .map_err(|_| "Could not read the history page.".to_string()),
-            Query::Article {
-                project,
-                version,
-                publish,
-            } => {
-                let id = id.to_owned();
-                let issued = config.issued(&id).min(mutation.unwrap_or(u64::MAX));
-                let config = self.config.subscribe();
-                // Bound image decoding independently of cancelled client requests.
-                static IMAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-                let permit = IMAGES.acquire().await.expect("image semaphore stays open");
-                self.shared
-                    .store
-                    .read(move |db| {
-                        let _permit = permit;
-                        crate::article::archive(db, &id, config, issued, &project, version, publish)
-                    })
-                    .await
-                    .map_err(|error| error.to_string())
+            Query::Article { .. } | Query::Note { version: Some(_) } => {
+                Err("Unsupported note operation.".into())
             }
-            Query::Note { version } => {
+            Query::Note { version: None } => {
                 let id = id.to_owned();
                 self.shared
                     .store
-                    .read(move |db| crate::notebook::read(&db, &id, version))
+                    .read(move |db| crate::notebook::read(&db, &id))
                     .await
                     .map(|note| Reply::Note { note })
                     .map_err(|e| e.to_string())
@@ -860,18 +843,7 @@ impl Node {
                 .usage(self.config(), boundaries, project_id)
                 .await
                 .map_err(|_| "Could not read usage. Refresh and try again.".to_string()),
-            MachineQuery::Notes => {
-                let config = self.config();
-                self.shared
-                    .store
-                    .read(move |db| {
-                        let mut notes = crate::notebook::list(&db)?;
-                        notes.retain(|n| config.sessions.contains_key(&n.thread));
-                        Ok(Reply::Notes { notes })
-                    })
-                    .await
-                    .map_err(|e| e.to_string())
-            }
+            MachineQuery::Notes => Err("Open the note from its thread.".into()),
             MachineQuery::Archive { index, action } => {
                 self.transfers
                     .run(
