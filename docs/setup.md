@@ -96,6 +96,11 @@ Use the [release assets](../../../releases) for your platform.
 | `Weft-…-ios-arm64-unsigned.ipa` | iPhone or iPad arm64, iOS 16.4+ | Sign with your own Apple identity and provisioning profile. |
 | `Weft_….app.tar.gz`, `latest.json` | Desktop updater | Used by the installed app. |
 
+On Windows, the installer asks Explorer to refresh the Weft icon. If the
+taskbar still shows the old icon, quit Weft from the tray, reopen the
+updated app and check its version. If only the pinned shortcut still has
+the old icon, unpin it and pin the running app again.
+
 On macOS, WebKit may ask to use the app’s WebCrypto master key in
 Keychain after an update. Weft uses device keys to unlock local pairing
 data and encrypted caches. Verify the app and key name before allowing

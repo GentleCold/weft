@@ -50,7 +50,7 @@ import { ProjectDialog } from "./ProjectDialog";
 import { Search } from "./Search";
 import { FreshSession, SessionDialog } from "./SessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
-import { ArchiveDialog, Sidebar } from "./Sidebar";
+import { Sidebar } from "./Sidebar";
 import { Confirm, DragLine } from "./ui";
 import { TerminalDialog } from "./Terminal";
 import { UsageDialog } from "./Usage";
@@ -227,9 +227,6 @@ export function Workbench(): JSX.Element {
         </Match>
         <Match when={dialog()?.kind === "local" && dialog()} keyed>
           {(open) => open.kind === "local" && <CliSessions choice={open.choice} preset={open.preset} project={open.project} onClose={dismiss(open)} />}
-        </Match>
-        <Match when={dialog()?.kind === "archive" && dialog()} keyed>
-          {(open) => open.kind === "archive" && <ArchiveDialog machineId={open.machineId} onClose={dismiss(open)} />}
         </Match>
         <Match when={dialog()?.kind === "search"}>
           <Search onClose={close} />

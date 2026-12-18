@@ -41,7 +41,7 @@
   .turn-rail { transition: color 110ms; }
   .turn-ticks i { transition: transform 155ms cubic-bezier(.2,.75,.25,1), color 110ms; }
   .thread-loader .shuttle { animation: pass-thread 1.2s ease-in-out infinite alternate; }
-  .thread-finish .stitch { stroke-dasharray: 1; animation: finish-thread 240ms ease-out; }
+  .thread-finish.arrived path { stroke-dasharray: 1; animation: finish-thread 350ms ease-out; }
   @keyframes finish-thread { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
   @keyframes pass-thread {
     from { transform: translateX(-8px); }

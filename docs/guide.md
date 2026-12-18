@@ -20,7 +20,9 @@ Switch machines above the project list. Use the general directory or add a proje
 Weft can create the directory for you. In the machine picker or project list,
 drag an entry by its handle, or focus the handle and use ↑ and ↓. The
 order syncs across devices. A woven mark identifies each project. Its threads appear below
-by title. A check beside the warp threads marks an unread completion.
+by title. A green check in the sidebar marks a finished turn you haven't
+read. Once you read it, the check stays beside the duration under the final
+reply and disappears from the sidebar.
 
 1. In the project, choose a harness, its account or model provider, and
    a model. Check the account when changing harnesses.
@@ -54,6 +56,10 @@ Enter adds a line. **Shift+Enter sends.** Paste, drop or insert files at
 the caret. Select all or use Copy on a sent message to include attachments.
 Paste into the same window on the same machine to keep their order. Other
 apps receive text. Draft conflicts let you compare both versions.
+
+The composer and sent messages show a bar for Markdown quotes and a box
+for each task. Move the caret into a marker to edit it. Copying the
+message keeps the original Markdown, including the quote and list markers.
 
 Tap the tray to stash the current draft. Text, references and attachments
 stay together. A pending copy is encrypted on the device until it syncs
@@ -106,8 +112,8 @@ A small stack below the conversation shows the
 current tool. Its top card changes with each call. Completed steps fold
 into one summary per turn. Each subagent has its own stack and counts.
 Running subagents stay at the end of the thread. Each card returns to
-its original step when the subagent stops. Expand it for replies, failures
-and individual steps with details.
+its original step when the subagent stops. Expand it for replies and steps with details. Calls without details
+contribute only to the counts, even if a call failed.
 Weft also shows skills and compaction when the CLI reports them. Read to the end
 of the latest reply to clear the unread mark. If you switch away early,
 this device keeps your place.
@@ -126,9 +132,14 @@ the reply read, reach the bottom of the last page. In **Files**, a
 shortcut takes you back to the full reply to check links. Weft skips
 extracting files and diagrams from incomplete Markdown.
 
-Click a thread title to rename it. The sidebar groups threads by project.
-Pins stay at the top of their project even when it folds. Hover anywhere
-on the collapsed sidebar or press Tab to reveal the list over the
+Click a thread title to rename it. **Pin** moves a thread to **Pinned**
+above the projects on that machine. Its woven mark identifies the project.
+Collapse the group or drag a handle to rearrange threads. You can also
+focus a handle and press ↑ or ↓. Pins sync across devices. Each device
+keeps its own order, which stays put as replies arrive. **Unpin** takes
+the thread back to its project and opens the project if necessary.
+
+Hover anywhere on the collapsed sidebar or press Tab to reveal the list over the
 conversation. Layout transitions follow your system motion preference.
 
 **Fork** on a finished reply keeps the original running. In the middle
@@ -357,8 +368,12 @@ Check multiline pastes. Restarting the daemon ends its terminals.
 On a phone, Search and Files sit beside the title. Open the grid for
 notes, instructions, terminals, scheduled wakes and other open panes.
 Find Git under Files.
-Choose Archive at the foot of the sidebar to see read-only threads on
-the selected machine. Search by title or project, then open, restore or delete a thread. Archived threads appear last in the @ picker. Tool calls with no details share
+Choose Archive at the foot of the sidebar to replace the project list
+with archived threads on the selected machine. The current conversation
+and draft stay open. Search by title or project, then open, restore or
+delete a thread. Choose Back to threads in the same spot or use system
+Back to return to your place in the list. Archived threads appear last
+in the @ picker. Tool calls with no details share
 one count per visible turn. Expand a summary to inspect available details.
 
 ## Engines and usage

@@ -4,6 +4,7 @@
 // (`lib/editor.ts`); `sourceHtml` does it for a message that was sent.
 
 import { markdownLanguage } from "@codemirror/lang-markdown";
+import type { SyntaxNode } from "@lezer/common";
 
 import type { ReviewRange } from "../proto";
 import { escapeHtml } from "./html";
@@ -21,13 +22,47 @@ export const INLINE: Record<string, string> = {
   LinkMark: "cm-mark",
   StrikethroughMark: "cm-mark",
   HeaderMark: "cm-mark",
-  QuoteMark: "cm-mark",
   CodeInfo: "cm-mark",
   HorizontalRule: "cm-mark",
-  TaskMarker: "cm-task",
 };
 export const HEADING = /^ATXHeading(\d)$/;
 export const isCodeBlock = (name: string) => name === "FencedCode" || name === "CodeBlock";
+export const inlineMark = (name: string, parent?: string) =>
+  name === "EmphasisMark" || name === "StrikethroughMark" || (name === "CodeMark" && parent === "InlineCode");
+
+// Only call these for parser-confirmed markers. A literal ">" in code
+// or in a comparison occupies its normal place in the text.
+export const markerSpace = (next?: string) => Number(next === " " || next === "\t");
+export const taskClass = (marker: string) => marker.toLowerCase() === "[x]" ? "cm-task done" : "cm-task";
+
+/** Measure sibling numbers once per list, independently of nested lists. */
+export function listLayout() {
+  const widths = new Map<number, number>();
+  return (prefix: string, mark: SyntaxNode) => {
+    const next = mark.nextSibling;
+    const task = next?.name === "Task" ? next.getChild("TaskMarker") : null;
+    const list = mark.parent?.parent;
+    const ordered = list?.name === "OrderedList";
+    let width = 1.45;
+    if (ordered) {
+      let digits = widths.get(list.from);
+      if (!digits) {
+        digits = 1;
+        for (let item = list.firstChild; item; item = item.nextSibling) {
+          const number = item.getChild("ListMark");
+          if (number) digits = Math.max(digits, number.to - number.from - 1);
+        }
+        widths.set(list.from, digits);
+      }
+      width = Math.max(1.55, digits * .65 + .8) + (task ? 1.45 : 0);
+    }
+    // Quote rails have their own padding. Cap deep nesting in narrow panes.
+    const indent = prefix.replace(/>[ \t]?/g, "").replace(/\t/g, "    ").length;
+    const lead = (width + Math.min(6, indent * .6)).toFixed(2) + "em";
+    const name = ordered ? "cm-number" : task ? "cm-task-prefix" : "cm-bullet";
+    return { name, lead, task };
+  };
+}
 
 interface Span {
   from: number;
@@ -37,7 +72,8 @@ interface Span {
 
 /** `text` as lines of escaped text in spans: no markup of the text's own
  *  gets through. */
-export function sourceHtml(text: string): string {
+export function sourceHtml(text: string, slots: readonly number[] = []): string {
+  const layoutFor = listLayout();
   const starts = [0];
   for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
   const lineAt = (position: number) => {
@@ -67,6 +103,20 @@ export function sourceHtml(text: string): string {
         spans.push({ from, to: text[to] === " " ? to + 1 : to, name: "cm-heading-prefix" });
         return;
       }
+      if (name === "QuoteMark") {
+        spans.push({ from, to: to + markerSpace(text[to]), name: "cm-quote-prefix" });
+        return;
+      }
+      if (inlineMark(name, node.node.parent?.name)) {
+        spans.push({ from, to, name: "cm-delimiter" });
+        return;
+      }
+      if (name === "TaskMarker") {
+        spans.push({ from, to, name: taskClass(text.slice(from, to)) });
+        const item = items.get(lineAt(from));
+        if (item) item.text = to + markerSpace(text[to]);
+        return;
+      }
       const inline = INLINE[name];
       if (inline && to > from) spans.push({ from, to, name: inline });
       const heading = HEADING.exec(name);
@@ -75,16 +125,27 @@ export function sourceHtml(text: string): string {
       else if (isCodeBlock(name)) {
         eachLine(from, to, (first, last) => `cm-fence${first ? " cm-fence-first" : ""}${last ? " cm-fence-last" : ""}`);
       } else if (name === "ListMark" && to > from) {
-        const ordered = node.node.parent?.parent?.name === "OrderedList";
-        spans.push({ from, to, name: ordered ? "cm-number" : "cm-bullet" });
         const line = lineAt(from);
-        const indent = `${from - starts[line]} * 0.28em + 0.3em`;
-        const lead = ordered ? `${to - from - 1}ch + ${indent} + 0.3em` : `var(--cm-bullet) + ${indent}`;
-        items.set(line, { text: to + 1, lead });
+        const layout = layoutFor(text.slice(starts[line], from), node.node);
+        const end = to + markerSpace(text[to]);
+        spans.push({ from, to: layout.name === "cm-task-prefix" ? end : to, name: layout.name });
+        items.set(line, { text: end, lead: layout.lead });
       }
     },
   });
   // The spans come outer first, in the order they begin: a stack closes them.
+  // Only the caller's object positions become slots. Literal characters in
+  // a message, including an object replacement character, remain plain text.
+  let slot = 0;
+  const escaped = (from: number, to: number) => {
+    let result = "";
+    while (slots[slot] < to) {
+      result += escapeHtml(text.slice(from, slots[slot])) + "<span data-inline></span>";
+      from = slots[slot++] + 1;
+    }
+    return result + escapeHtml(text.slice(from, to));
+  };
+  let firstSpan = 0;
   const emit = (from: number, to: number) => {
     let html = "";
     let at = from;
@@ -92,32 +153,36 @@ export function sourceHtml(text: string): string {
     const shut = (until: number) => {
       while (open.length > 0 && open[open.length - 1] <= until) {
         const end = open.pop()!;
-        html += `${escapeHtml(text.slice(at, end))}</span>`;
+        html += `${escaped(at, end)}</span>`;
         at = end;
       }
     };
-    for (const span of spans) {
-      if (span.to <= from || span.from >= to) continue;
+    while (firstSpan < spans.length && spans[firstSpan].to <= from) firstSpan++;
+    for (let i = firstSpan; i < spans.length && spans[i].from < to; i++) {
+      const span = spans[i];
+      if (span.to <= from) continue;
       const start = Math.max(span.from, from);
       shut(start);
-      html += `${escapeHtml(text.slice(at, start))}<span class="${span.name}">`;
+      html += `${escaped(at, start)}<span class="${span.name}">`;
       at = start;
       open.push(Math.min(span.to, to));
     }
     shut(to);
-    return html + escapeHtml(text.slice(at, to));
+    return html + escaped(at, to);
   };
   return starts
     .map((start, index) => {
       const end = index + 1 < starts.length ? starts[index + 1] - 1 : text.length;
       const item = items.get(index);
-      const name = ["cm-line", ...classes[index]].join(" ");
+      const row = classes[index];
+      const nested = row.indexOf("cm-quote") !== row.lastIndexOf("cm-quote");
+      const name = ["cm-line", ...row, ...(nested ? ["cm-nested-quote"] : [])].join(" ");
       if (!item) return `<div class="${name}">${emit(start, end) || "<br>"}</div>`;
       // A list item: its mark in a box of a set width, so that the lines the
       // text wraps onto start under the text.
       const split = Math.min(item.text, end);
       const lead = `<span class="cm-lead">${emit(start, split)}</span>`;
-      return `<div class="${name} cm-item" style="--lead: calc(${item.lead})">${lead}${emit(split, end)}</div>`;
+      return `<div class="${name} cm-item" style="--lead: ${item.lead}">${lead}${emit(split, end)}</div>`;
     })
     .join("");
 }

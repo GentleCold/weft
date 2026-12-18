@@ -1,7 +1,7 @@
 // How each kind of session item looks.
 
 import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
 
 import { lowerBound } from "../lib/list";
 import { sourceHtml } from "../lib/source";
@@ -10,7 +10,7 @@ import {
 } from "../lib/steps";
 import type { Attachment, ItemBody, MessageRoute } from "../proto";
 import { sessionOf } from "../state/hub";
-import { label, linkedThread, mentionable, references, visit } from "../state/references";
+import { label, linkedThread, mentionable, type Reference, references, visit } from "../state/references";
 import { locations } from "../state/runs";
 import { content, itemPosition, reachable, respond, stopTask, type Body, type ViewItem } from "../state/sessions";
 import { reading } from "../state/reading";
@@ -240,52 +240,52 @@ function UserMessage(props: {
 function UserText(props: { sessionId: string; text: string; attachments: Attachment[]; links?: string[] }): JSX.Element {
   const parts = createMemo(() => {
     const missing = props.attachments.filter((file) => !file.marker || !props.text.includes(file.marker));
-    const pieces: (string | Attachment)[] = [];
-    let tail = props.text;
-    while (tail) {
-      let next: Attachment | undefined;
-      let at = tail.length;
-      for (const file of props.attachments) {
-        if (!file.marker) continue;
-        const found = tail.indexOf(file.marker);
+    const files = props.attachments.filter((file) => file.marker);
+    const links = new Set(props.links);
+    const refs = links.size ? references(props.text).filter((ref) => links.has(ref.marker.slice(2, -1))) : [];
+    const inline: (Reference | Attachment)[] = [];
+    const slots: number[] = [];
+    let source = "";
+    let from = 0;
+    let index = 0;
+    // Parse the full message so a button inside a list, quote or emphasis
+    // stays on the same line and keeps the surrounding Markdown layout.
+    while (from < props.text.length) {
+      while (index < refs.length && refs[index].at < from) index++;
+      let next: Reference | Attachment | undefined = refs[index];
+      let at = refs[index]?.at ?? props.text.length;
+      for (const file of files) {
+        const found = props.text.indexOf(file.marker!, from);
         if (found >= 0 && found < at) { at = found; next = file; }
       }
-      if (at) pieces.push(tail.slice(0, at));
+      source += props.text.slice(from, at);
       if (!next) break;
-      pieces.push(next);
-      tail = tail.slice(at + next.marker!.length);
+      slots.push(source.length);
+      inline.push(next);
+      source += "\ufffc";
+      from = at + next.marker!.length;
     }
-    return { missing, pieces };
+    const root = document.createElement("span");
+    root.className = "sent-source";
+    if (source) root.innerHTML = sourceHtml(source, slots);
+    const targets = slots.length ? Array.from(root.querySelectorAll<HTMLElement>("[data-inline]")) : [];
+    return { missing, root, targets, inline };
   });
   return <>
     <Show when={parts().missing.length}><SentFiles sessionId={props.sessionId} attachments={parts().missing} /></Show>
-    <For each={parts().pieces}>{(part) => typeof part === "string"
-      ? <SentText id={props.sessionId} text={part} links={props.links} />
-      : <SentFile sessionId={props.sessionId} sent={part} />}</For>
+    {parts().root}
+    <For each={parts().targets}>{(target, index) => {
+      const part = parts().inline[index()];
+      return <Portal mount={target}>
+        {"thread" in part
+          ? <button class={{ "sent-reference": true, archived: !mentionable(props.sessionId, part.thread) }}
+              disabled={!linkedThread(props.sessionId, part.thread)}
+              title={linkedThread(props.sessionId, part.thread)?.archived ? t.side.readOnly : part.marker}
+              onClick={() => visit(props.sessionId, part)}>{label(props.sessionId, part)}</button>
+          : <SentFile sessionId={props.sessionId} sent={part} />}
+      </Portal>;
+    }}</For>
   </>;
-}
-
-function SentText(props: { id: string; text: string; links?: string[] }) {
-  const parts = createMemo(() => {
-    const refs = props.links?.length ? references(props.text).filter((r) => props.links!.includes(r.marker.slice(2, -1))) : [];
-    const pieces: (string | typeof refs[number])[] = [];
-    let from = 0;
-    for (const ref of refs) {
-      const at = ref.at;
-      if (at > from) pieces.push(props.text.slice(from, at));
-      pieces.push(ref);
-      from = at + ref.marker.length;
-    }
-    if (from < props.text.length) pieces.push(props.text.slice(from));
-    return pieces;
-  });
-  return <For each={parts()}>{(part) => typeof part === "string"
-    ? <span class="sent-source" innerHTML={sourceHtml(part)} />
-    : <button class={{ "sent-reference": true, archived: !mentionable(props.id, part.thread) }}
-        disabled={!linkedThread(props.id, part.thread)}
-        title={linkedThread(props.id, part.thread)?.archived ? t.side.readOnly : part.marker}
-        onClick={() => visit(props.id, part)}>{label(props.id, part)}</button>}
-  </For>;
 }
 
 // Limit the width even when a turn contains hundreds of commands.
@@ -316,8 +316,7 @@ function ToolSummary(props: { tools: Run["tools"]; id?: string }) {
   </div>;
 }
 
-/** The one line a run of steps reads as: what kinds of tools ran, and how
- *  many of them failed. A click shows the steps. */
+/** Count every call. Only open the summary if there are details to inspect. */
 export function StepsHead(props: { run: Run; first: number; onPage: (page: StepPage) => void }): JSX.Element {
   const total = () => props.run.positions.length;
   const open = () => total() > 0 && props.first >= 0;
@@ -330,9 +329,6 @@ export function StepsHead(props: { run: Run; first: number; onPage: (page: StepP
           aria-expanded={open() ? "true" : "false"} onClick={() => props.onPage(open() ? "closed" : "latest")}>
           <Icon name="chevron" />
           <span>{toolSummary(props.run.tools) || t.item.thought}</span>
-          <Show when={props.run.failed > 0}>
-            <span class="minus">{t.item.failed(props.run.failed)}</span>
-          </Show>
         </button>
         <StepPager total={total()} first={props.first} onPage={props.onPage} />
       </Show>
@@ -504,11 +500,11 @@ function Tool(props: {
             </span>
           )}</Show>
           <Show when={doing()}>{(what) => <span class="tool-doing">{what()}</span>}</Show>
-          <Show when={!active() && (running() || props.body.status === "failed")}>
+          <Show when={!active() && (running() || !props.body.agent && props.body.status === "failed")}>
             <span class="tool-status" data-status={props.body.status} role="img"
               aria-label={props.body.status === "failed" ? t.item.toolFailed : t.item.activity[props.body.status]}>
               <Show when={props.body.status === "failed"} fallback={<ThreadLoader />}>
-                <Icon name="close" />
+                <small>{t.item.toolFailed}</small>
               </Show>
             </span>
           </Show>

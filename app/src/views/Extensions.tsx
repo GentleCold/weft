@@ -11,7 +11,7 @@ import type { Extension } from "../proto";
 import { content, extensions, extensionVersion, reachable, setExtension } from "../state/sessions";
 import { extensionKind, setExtensionKind, view } from "../state/ui";
 import { t } from "../strings";
-import { Icon, IconButton } from "./ui";
+import { Icon } from "./ui";
 
 const KINDS = ["plugin", "skill", "command", "mcp"] as const;
 
@@ -20,10 +20,12 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
   const list = () => listing.data()?.extensions;
   const [failure, setFailure] = createSignal("");
   const problem = () => listing.problem() || failure();
-  const switching = () => !!content.views[props.sessionId]?.switchingExtension;
+  const switching = () => content.views[props.sessionId]?.switchingExtension;
+  const pending = () => !!switching() || listing.busy();
   const [sought, setSought] = createSignal("");
   createEffect(() => extensionVersion(props.sessionId), listing.reload);
   const flip = async (extension: Extension, local?: string) => {
+    if (pending() || !reachable(props.sessionId)) return;
     setFailure("");
     try {
       await setExtension(props.sessionId, local ?? extension.id, local ? true : !extension.enabled);
@@ -82,7 +84,9 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
             <h3 class="panel-title">
               {t.panel.extensionKinds[kind]} · {groups()[kind].length}
               <Show when={extensionKind()}>
-                <IconButton icon="close" label={t.panel.showExtensions} onClick={() => setExtensionKind(undefined)} />
+                <button type="button" class="link" onClick={() => setExtensionKind(undefined)}>
+                  {t.panel.showExtensions}
+                </button>
               </Show>
             </h3>
             <ul class="extensions">
@@ -113,7 +117,9 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
                           class={{ switch: true, on: extension().enabled }}
                           aria-checked={extension().enabled ? "true" : "false"}
                           aria-label={extension().name}
-                          disabled={switching() || listing.busy() || !reachable(props.sessionId)}
+                          aria-busy={switching() === extension().id ? "true" : undefined}
+                          disabled={!reachable(props.sessionId)}
+                          aria-disabled={pending() || !reachable(props.sessionId) ? "true" : undefined}
                           onClick={() => flip(extension())}
                         >
                           <i />
@@ -122,7 +128,7 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
                     </div>
                     <Show when={extension().disabled_by_cli}>
                       {(id) => <p class="muted">{t.panel.localOff} <button type="button" class="link"
-                        disabled={switching() || listing.busy() || !reachable(props.sessionId)}
+                        disabled={pending() || !reachable(props.sessionId)}
                         onClick={() => flip(extension(), id())}>{t.panel.localOn}</button></p>}
                     </Show>
                     <Show when={extension().description}>

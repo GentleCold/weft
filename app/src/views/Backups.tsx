@@ -17,6 +17,7 @@ const labels = t.backup;
 type Preview = Awaited<ReturnType<typeof inspect>>;
 
 export function Backups(): JSX.Element {
+  let picker!: HTMLInputElement;
   const [mode, setMode] = createSignal<"save" | "restore">("save");
   const [needed, setNeeded] = createSignal(false);
   const [recovery, setRecovery] = createSignal("");
@@ -180,37 +181,37 @@ export function Backups(): JSX.Element {
     </Show>
     <Show when={mode() === "restore"}>
       <p class="muted">{labels.restoreHint}</p>
-      <Show when={imported()} fallback={
-        <Show when={list().length}>
-          <Field label={labels.local}>
-            <Select value={active() as string} disabled={busy()} onChange={(value) => { reset(); choose(value); }}
-              options={list().map((item) => ({ value: item.name, label: item.name }))} />
-          </Field>
-          <div class="form-foot">
-            <Button disabled={busy() || savingFile()} onClick={download}>{inTauri && !phone ? labels.reveal : labels.export}</Button>
-          </div>
-        </Show>
-      }>
-        {(file) => <div class="backup-import">
-          <code>{file().name}</code>
-          <Button disabled={busy()} onClick={() => { reset(); choose(undefined); }}>
-            {list().length ? labels.useLocal : labels.clearFile}
+      <Show when={!imported() && list().length}>
+        <Field label={labels.local}>
+          <Select value={active() as string} disabled={busy()} onChange={(value) => { reset(); choose(value); }}
+            options={list().map((item) => ({ value: item.name, label: item.name }))} />
+        </Field>
+      </Show>
+      <div class="backup-import">
+        <input ref={picker} type="file" hidden accept={android ? undefined : ".weft"} disabled={busy()}
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            if (file) { reset(); choose(file); }
+            event.currentTarget.value = "";
+          }} />
+        <Show when={imported()}>{(file) => <code role="status">{file().name}</code>}</Show>
+        <div class="form-foot">
+          <Button kind="secondary" disabled={busy()} onClick={() => picker.click()}>
+            <Icon name="openFolder" />{imported() ? labels.changeFile : labels.import}
           </Button>
-        </div>}
-      </Show>
-      <Field label={labels.import}>
-        <input type="file" accept={android ? undefined : ".weft"} disabled={busy()} onChange={(event) => {
-          const file = event.currentTarget.files?.[0];
-          if (file) { reset(); choose(file); }
-          event.currentTarget.value = "";
-        }} />
-      </Field>
-      <Show when={!needed() && active()}>
-        <Button disabled={busy()} onClick={reveal}>{secret() ? labels.hideKey : labels.revealKey}</Button>
-      </Show>
-      <Show when={secret()}>{(key) => <Field label={labels.key} hint={labels.keyWarning}>
-        <input class="mono" readonly spellcheck={false} value={key()} onFocus={(event) => event.currentTarget.select()} />
-      </Field>}</Show>
+          <Show when={imported()} fallback={
+            <Show when={list().length}>
+              <Button disabled={busy() || savingFile()} onClick={download}>
+                {inTauri && !phone ? labels.reveal : labels.export}
+              </Button>
+            </Show>
+          }>
+            <Button disabled={busy()} onClick={() => { reset(); choose(undefined); }}>
+              {list().length ? labels.useLocal : labels.clearFile}
+            </Button>
+          </Show>
+        </div>
+      </div>
     </Show>
     <Show when={needed()}>
       <Field label={labels.key} hint={labels.keyHint}>
@@ -243,8 +244,14 @@ export function Backups(): JSX.Element {
     <Show when={status()}><p role="status">{status()}</p></Show>
     <Show when={path()}><pre class="command">{path()}</pre></Show>
     <Show when={error()}><p role="alert" class="problem">{error()}</p></Show>
+    <Show when={mode() === "restore" && secret()}>{(key) => <Field label={labels.key} hint={labels.keyWarning}>
+      <input class="mono" readonly spellcheck={false} value={key()} onFocus={(event) => event.currentTarget.select()} />
+    </Field>}</Show>
     <footer class="form-foot">
       <Show when={preview()}><Button onClick={reset} disabled={busy()}>{t.common.cancel}</Button></Show>
+      <Show when={mode() === "restore" && !needed() && active()}>
+        <Button disabled={busy()} onClick={reveal}>{secret() ? labels.hideKey : labels.revealKey}</Button>
+      </Show>
       <span class="grow" />
       <Button kind="primary" type="submit" disabled={unavailable()}>
         {busy() ? t.settings.waiting : mode() === "save" ? labels.make : preview() ? labels.restore : labels.inspect}

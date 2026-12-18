@@ -62,7 +62,7 @@ export function ChangeTree(props: {
     });
     return () => cancelAnimationFrame(frame);
   });
-  const rows = (items: ChangeRow[]): JSX.Element => <For each={items} keyed={(row) => row.path}>{(row) => {
+  const rows = (items: () => ChangeRow[]): JSX.Element => <For each={items()} keyed={(row) => row.path}>{(row) => {
     const path = () => row().path;
     const file = () => row().file;
     const open = () => !closed().has(path());

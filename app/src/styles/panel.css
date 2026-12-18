@@ -84,6 +84,9 @@
 }
 .git-summary { font-size: 12px; color: var(--muted); }
 .panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin: 12px 10px 4px;
   color: var(--muted);
   font-size: 12px;
@@ -305,7 +308,7 @@
   font-size: 13.5px;
 }
 .extensions li {
-  padding: 6px 10px;
+  padding: 7px 12px 10px;
   border-bottom: 1px solid var(--soft);
 }
 .extensions li.off strong {
@@ -331,18 +334,15 @@
   background: none;
   font: inherit;
   text-align: left;
-  text-decoration: underline;
-  text-decoration-color: var(--soft);
-  text-decoration-thickness: 2px;
   text-underline-offset: 3px;
 }
 @media (hover: hover) {
   .extension-name:hover {
-    text-decoration-color: var(--ink);
+    text-decoration: underline;
   }
 }
 .extension-source {
-  max-width: 45%;
+  max-width: 34%;
   color: var(--muted);
   font-size: 12px;
   overflow: hidden;
@@ -351,6 +351,7 @@
   flex: none;
 }
 .extensions p {
+  overflow-wrap: anywhere;
   display: -webkit-box;
   margin: 2px 0 0;
   font-size: 12.5px;
@@ -359,42 +360,63 @@
   -webkit-line-clamp: 2;
   line-clamp: 2;
 }
-/* On or off: a tile that slides along its slot. */
+/* A full hit target surrounds the track. The thumb stays inside it. */
 .switch {
   position: relative;
-  width: 34px;
-  height: 18px;
-  margin: 2px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 28px;
   padding: 0;
-  border: var(--line);
-  background: var(--stone);
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
   flex: none;
 }
+.switch::before {
+  content: "";
+  width: 34px;
+  height: 20px;
+  border-radius: inherit;
+  background: #88888e;
+}
+.switch.on::before { background: var(--green-t); }
 .switch i {
   position: absolute;
-  top: -4px;
-  left: -4px;
-  width: 22px;
-  height: 22px;
-  border: var(--line);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
   background: var(--paper);
+  box-shadow: 0 1px 2px #18162426;
+  transform: translateX(-7px);
 }
-.switch.on {
-  background: var(--green);
+.switch.on i { transform: translateX(7px); }
+.switch[aria-disabled="true"]:enabled { cursor: progress; }
+.switch[aria-disabled="true"]:not([aria-busy]) { opacity: .6; }
+.switch[aria-busy] i::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 2px solid var(--ink);
+  border-top-color: transparent;
+  border-radius: 50%;
 }
-.switch.on i {
-  left: 12px;
+@media (hover: hover) {
+  .switch:not([aria-disabled]):hover::before { filter: brightness(.91); }
 }
-.switch:disabled {
-  opacity: 0.5;
+@media (pointer: coarse) {
+  .switch { width: 44px; height: 44px; }
+}
+@media (forced-colors: active) {
+  .switch::before { outline: 1px solid ButtonText; }
+  .switch i { background: ButtonText; }
+  .switch.on i { background: Highlight; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .switch,
-  .switch i {
-    transition:
-      left 0.14s ease,
-      background-color 0.14s ease;
-  }
+  @keyframes switch-pending { to { rotate: 1turn; } }
+  .switch[aria-busy] i::before { animation: switch-pending 800ms linear infinite; }
+  .switch::before { transition: background-color 145ms; }
+  .switch i { transition: transform 155ms cubic-bezier(.22,.76,.3,1); }
 }
 
 .tree-nav { position: sticky; top: -6px; z-index: 1; padding: 4px 6px 0; background: var(--paper); }

@@ -26,13 +26,14 @@ function watch(part: HTMLElement, scroller: string, show: (visible: boolean) => 
 
 // Keep the scroll geometry and the selected or keyboard-focused group.
 // The container supplies the row height and is the observer's scroll root.
+// Pass the list as an accessor so reordering updates the keyed rows in place.
 export function WindowRows<T>(props: {
-  items: T[]; chosen: number; scroller: string; grouped?: boolean; render: (rows: T[]) => JSX.Element;
+  items: T[]; chosen: number; scroller: string; grouped?: boolean; render: (rows: () => T[]) => JSX.Element;
 }): JSX.Element {
   const size = 16;
   const ranges = createMemo(() => Array.from({ length: Math.ceil(props.items.length / size) }, (_, i) => i * size));
   return (
-    <Show when={props.grouped || props.items.length > 80} fallback={props.render(props.items)}>
+    <Show when={props.grouped || props.items.length > 80} fallback={props.render(() => props.items)}>
       <For each={ranges()}>{(start) => {
         let part!: HTMLDivElement;
         const [near, setNear] = createSignal(start === 0 && !untrack(() => props.grouped));
@@ -43,7 +44,7 @@ export function WindowRows<T>(props: {
           <div ref={part} class="row-group" style={{ "--count": list().length }}
             onFocusIn={() => setFocus(true)} onFocusOut={() => setFocus(false)}>
             <Show when={near() || focus() || (props.chosen >= start && props.chosen < start + size)}>
-              {props.render(list())}
+              {props.render(list)}
             </Show>
           </div>
         );

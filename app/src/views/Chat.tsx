@@ -12,7 +12,7 @@ import { byId, lowerBound } from "../lib/list";
 import { createLoad } from "../lib/load";
 import { briefPath } from "../lib/paths";
 import { firstStep, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, stepRuns } from "../lib/steps";
-import type { ContextUsage, Session, Usage } from "../proto";
+import type { ContextUsage, Session, TurnStats, Usage } from "../proto";
 import { boundaries, followRuns, locations } from "../state/runs";
 import { closeThreadPanel, openNote, openWakes, panelOf } from "../state/thread";
 import { followNotes } from "../state/notes";
@@ -64,7 +64,7 @@ import { ExcerptTools } from "./ExcerptTools";
 import { ThreadNote } from "./ThreadNote";
 import { Wakes } from "./Wakes";
 import { TurnRail } from "./TurnRail";
-import { Button, CopyMessage, Icon, IconButton, StateMark, BusyDots, ThreadLoader, Weave } from "./ui";
+import { Button, CopyMessage, Icon, IconButton, StateMark, BusyDots, ThreadFinish, ThreadLoader, Weave } from "./ui";
 
 /** A pane and the session it shows, or none while it waits for one to be
  *  picked. A pane shows the same session for its whole life. `box` positions it within
@@ -158,17 +158,22 @@ export function Chat(props: {
 }
 
 /** Keep the duration beside the clock even when there are no token counts. */
-function ReplyTime(props: { at: number; elapsed?: number }): JSX.Element {
-  const duration = () => Math.max(0, props.elapsed ?? 0);
+function ReplyTime(props: { at: number; stats?: TurnStats }): JSX.Element {
+  const duration = () => Math.max(0, props.stats?.elapsed_ms ?? 0);
+  const completed = () => props.stats?.completed === true;
   return (
-    <Show when={props.at || duration()}>
+    <Show when={props.at || duration() || completed()}>
       <span class="reply-time">
+        <span class={{ "reply-duration": true, completed: completed() }}
+          title={completed() ? t.chat.completed : undefined}>
+          <ThreadFinish complete={completed()} />
+          <Show when={duration()}>{(ms) => (
+            <time datetime={`PT${ms() / 1000}S`} aria-label={t.chat.took(spanText(ms()))}>{spanText(ms())}</time>
+          )}</Show>
+        </span>
         <Show when={props.at}>
           <time title={new Date(props.at).toLocaleString()}>{clockTime(props.at)}</time>
         </Show>
-        <Show when={duration()}>{(ms) => (
-          <time datetime={`PT${ms() / 1000}S`} aria-label={t.chat.took(spanText(ms()))}>{spanText(ms())}</time>
-        )}</Show>
       </span>
     </Show>
   );
@@ -880,7 +885,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                               <Show when={forking() === item.ord} fallback={<Icon name="fork" />}><BusyDots /></Show>
                             </button>
                           </Show>
-                          <ReplyTime at={item.at} elapsed={facts().get(item.ord)?.stats?.elapsed_ms} />
+                          <ReplyTime at={item.at} stats={facts().get(item.ord)?.stats} />
                           <Show when={facts().get(item.ord)}>{(fact) =>
                             <Show when={fact().context || fact().stats?.usage}>
                               <ContextMeter reading={fact().context} usage={fact().stats?.usage ?? undefined}

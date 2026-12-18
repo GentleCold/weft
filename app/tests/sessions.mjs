@@ -429,14 +429,14 @@ test("a turn counts empty calls once across progress, preserves details and rese
   put({ kind: "agent", text: "Working" });
   put({ kind: "user", route: { mode: "steer" } });
   put({ ...tool, status: "failed" });
-  put({ ...tool, label: "test" });
+  put({ ...tool, status: "failed", label: "test" });
   put({ kind: "user" });
   put(tool);
   const { items, parts } = index.page(rows, 0, rows.length);
   const runs = stepRuns(items, parts);
   assert.deepEqual(runs.get(1).tools, [["execute", 132]]);
-  assert.equal(runs.get(1).failed, 1);
-  assert.deepEqual(runs.get(1).positions, [133, 134]);
+  assert.deepEqual(runs.get(1).positions, [134]);
+  assert.equal(runs.get(133), undefined);
   assert.equal(runs.get(134), runs.get(1));
   assert.equal(runs.get(131), undefined);
   assert.deepEqual(runs.get(136).positions, []);
@@ -550,7 +550,7 @@ test("the live tool follows progress, completion out of order and turn boundarie
   assert.equal(active(0).count, 129);
 });
 
-test("subagents fold anonymous tools independently and keep nested work and failures inspectable", async () => {
+test("subagents count anonymous failures and keep nested work and labeled failures inspectable", async () => {
   const { StepIndex } = await vite.ssrLoadModule("/src/lib/steps.ts");
   const steps = new StepIndex(), ords = new Map(), rows = [];
   const inside = steps.inside(rows, ords);
@@ -581,6 +581,9 @@ test("subagents fold anonymous tools independently and keep nested work and fail
   put(205, "0", { kind: "agent", text: "Notes" });
   put(206, "0", { ...call, tool: "skill", label: "review" });
   put(207, "0", { kind: "question", answers: null });
+  assert.deepEqual(inside("0").positions, [205, 206]);
+  assert.deepEqual(inside("0").tools, [["execute", 201], ["read", 1]]);
+  put(202, "0", { ...call, status: "failed", label: "test" });
   assert.deepEqual(inside("0").positions, [202, 205, 206]);
   assert.deepEqual(inside("0").tools, [["execute", 200], ["read", 1]]);
   assert.equal(inside("0").active, undefined);

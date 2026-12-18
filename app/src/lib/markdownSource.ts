@@ -3,6 +3,7 @@
 
 import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked";
 
+import { t } from "../strings";
 import { escapeHtml } from "./html";
 import { localPath } from "./paths";
 
@@ -51,7 +52,8 @@ marked.use({
   renderer: {
     // A box the stylesheet draws: the sanitizer lets no input through.
     checkbox({ checked }: Tokens.Checkbox): string {
-      return `<span data-task="${checked ? "done" : "open"}"></span>`;
+      const label = checked ? t.common.taskDone : t.common.taskOpen;
+      return `<span data-task="${checked ? "done" : "open"}" role="img" aria-label="${escapeHtml(label)}"></span>`;
     },
     code({ text, lang }: Tokens.Code): string {
       const language = (lang ?? "").trim().split(/\s+/)[0].toLowerCase();

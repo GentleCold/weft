@@ -170,7 +170,7 @@ export function ProjectDialog(props: {
           existing={existing()} cwd={cwd()} name={name()}>
           <Field label={t.project.destination}>
             <Select value={machineId()} options={destinations().map((entry) => ({
-              value: entry.id, label: entry.name, note: entry.os,
+              value: entry.id, label: entry.name, note: t.settings.osName(entry.os),
             }))} onChange={chooseMachine}
               placeholder={isolated() ? t.project.isolated : t.project.otherMachine} />
           </Field>
@@ -198,7 +198,7 @@ export function ProjectDialog(props: {
               options={hub.machines.map((entry) => ({
                 value: entry.id,
                 label: entry.name,
-                note: entry.online ? entry.os : t.settings.offline,
+                note: entry.online ? t.settings.osName(entry.os) : t.settings.offline,
               }))}
               onChange={setMachineId}
               disabled={editing || saving()}
@@ -217,7 +217,7 @@ export function ProjectDialog(props: {
               onInput={(event) => setName(event.currentTarget.value)}
             />
           </Field>
-          <label class="project-default">
+          <label>
             <input type="checkbox" disabled={saving() || props.project?.general}
               checked={props.project?.general || general()} onChange={(e) => setGeneral(e.currentTarget.checked)} />
             {t.project.useGeneral}
