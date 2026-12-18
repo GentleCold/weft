@@ -40,14 +40,7 @@
     height: 42px;
   }
   /* A phone's title bar has room for who and which branch, not for where. */
-  .chat-head > .avatar { width: 25px; height: 25px; margin-right: 5px; }
   .chat-dir {
-    display: none;
-  }
-  @media (max-width: 410px) {
-    .chat-head > .avatar { display: none; }
-  }
-  .user-mark {
     display: none;
   }
   .chat-column,

@@ -611,3 +611,76 @@ test("async questions suppress an echoed bullet list and retain additional guida
   const instruction = "Review the API first.\n" + echoed;
   assert.equal(questionIntro(instruction, questions), instruction);
 });
+
+test("a small upward scroll holds its row while history prepends and the live end changes", async (t) => {
+  const { receive } = await fixture(t);
+  receive({ type: "attention", state: "running", usage: {}, turn: "turn", run_id: "run" });
+  const rows = Array.from({ length: 29 }, (_, i) => ({
+    id: "m" + i, ord: i + 1, seq: i + 2, body: i % 2
+      ? { kind: "user", text: "question", attachments: [] }
+      : { kind: "agent", text: "answer", done: true },
+  }));
+  receive({ type: "upsert", items: rows });
+  const { createPage } = await vite.ssrLoadModule("/src/views/page.ts");
+  const page = createRoot((dispose) => {
+    t.after(dispose);
+    return createPage("a", () => {});
+  });
+  flush();
+  let resize;
+  const mocks = {
+    ResizeObserver: class {
+      constructor(callback) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    CSS: { escape: String },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  };
+  for (const [key, value] of Object.entries(mocks)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => saved ? Object.defineProperty(globalThis, key, saved) : delete globalThis[key]);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  document.documentElement = { hasAttribute: () => false };
+  t.after(() => { delete document.documentElement; });
+  const first = page.shown()[0].ord;
+  let top = 0;
+  let growth = 0;
+  const elements = () => page.shown().map(({ id }, i) => ({
+    dataset: { id }, offsetHeight: 300,
+    getBoundingClientRect: () => ({ top: 300 * i - top, bottom: 300 * (i + 1) - top, height: 300 }),
+  }));
+  const list = Object.assign(new EventTarget(), {
+    isConnected: true, clientHeight: 500,
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelectorAll: elements,
+    querySelector: (selector) => elements().find(({ dataset }) => selector === '[data-id="' + dataset.id + '"]'),
+  });
+  Object.defineProperties(list, {
+    scrollHeight: { get: () => 300 * page.shown().length + growth + (page.shown()[0].ord < first ? 600 : 0) },
+    scrollTop: { get: () => top, set: (value) => { top = Math.min(value, list.scrollHeight - list.clientHeight); } },
+  });
+  const stop = page.watch(list);
+  try {
+    resize();
+    list.scrollTop -= 18;
+    const row = elements().find((node) => node.getBoundingClientRect().bottom > 0);
+    const before = row.getBoundingClientRect().top;
+    growth = 50;
+    page.onScroll();
+    flush();
+    resize();
+    assert(page.away());
+    assert(page.shown()[0].ord < first);
+    assert.equal(list.querySelector('[data-id="' + row.dataset.id + '"]').getBoundingClientRect().top, before);
+    page.toEnd();
+    growth += 74;
+    resize();
+    assert.equal(top, list.scrollHeight - list.clientHeight);
+  } finally {
+    page.toEnd();
+    stop();
+  }
+});

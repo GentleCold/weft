@@ -99,13 +99,20 @@ export function createPage(sessionId: string, reveal: Reveal) {
   const nodeOf = (itemId: string) => list.querySelector<HTMLElement>(`[data-id="${CSS.escape(itemId)}"]`);
   const nodeAt = (ord: number) => (ord >= firstLoaded() && ord < count() ? nodeOf(item(ord).id) : null);
 
+  let previousTop = 0;
   /** Has the page begin at `at`, with what is in sight held where it is. */
   const begin = (at: number) => {
     const restoring = pendingFile?.top === list.scrollTop && pendingFile;
+    // The live end can grow or collapse during the same flush. Only the
+    // displacement of the row in view belongs to this page change.
+    const held = anchor();
     const height = list.scrollHeight;
     extend(at);
     flush();
-    list.scrollTop += list.scrollHeight - height;
+    const node = held && find(held.id, held.run, held.file);
+    if (held && node) align(node, held);
+    else list.scrollTop += list.scrollHeight - height;
+    previousTop = list.scrollTop;
     if (restoring) restoring.top = list.scrollTop;
   };
   /** Adds the turns beyond an end of the page the reader is near, and lets
@@ -142,17 +149,19 @@ export function createPage(sessionId: string, reveal: Reveal) {
   let viewportHeight = 0;
   let readingHeight = 0;
   let readFromStart: string | undefined;
-  const lastReply = () => {
+  const lastReply = (latestOnly = false) => {
     const recent = shown();
     for (let index = recent.length - 1; index >= 0; index--) {
       const item = recent[index];
       if (item.parent) continue;
       if (startsTurn(item)) return;
       if (item.body.kind === "agent" || item.body.kind === "notice" && item.body.level === "error") return item.id;
+      if (latestOnly) return;
     }
   };
   const lastAnswer = () => {
-    const id = lastReply();
+    // Do not jump to an earlier progress message when live steps grow.
+    const id = lastReply(content.views[sessionId]?.state === "running");
     return id ? nodeOf(id) : undefined;
   };
   const toEnd = () => {
@@ -167,6 +176,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     flush();
     readFromStart = lastAnswer()?.dataset.id;
     list.scrollTop = list.scrollHeight;
+    previousTop = list.scrollTop;
   };
   const firstVisible = (nodes: ArrayLike<Element>, edge: number) => {
     let from = 0, to = nodes.length;
@@ -207,7 +217,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     if (!resume && !travelling && list.clientHeight) {
       // Lazy layout can temporarily put a different passage under the
       // same scroll offset. Keep the original target until the reader moves.
-      if (!pinned && saved.anchor?.passage && list.scrollTop === heldTop) return;
+      if (!pinned && saved.anchor && list.scrollTop === heldTop) return;
       saved.anchor = pinned ? undefined : pendingFile?.top === list.scrollTop ? pendingFile.anchor : anchor();
       heldTop = list.scrollTop;
     }
@@ -346,7 +356,6 @@ export function createPage(sessionId: string, reveal: Reveal) {
       if (after) align(after, before);
     });
   };
-  let previousTop = 0;
   const onScroll = () => {
     if (!list.clientHeight || resume && (saved.anchor || content.views[sessionId]?.loaded)) return;
     // Transforms during the entrance animation can round overflow up by
@@ -354,9 +363,10 @@ export function createPage(sessionId: string, reveal: Reveal) {
     const moved = Math.abs(list.scrollHeight - seen) <= 1 && list.clientHeight === viewportHeight;
     const direction = list.scrollTop - previousTop;
     previousTop = list.scrollTop;
-    if (moved) {
-      pinned = attached() && fromBottom() < AT_BOTTOM;
-    }
+    // A small upward gesture must win even if a stream update changed
+    // the height in the same frame. Only approach the tail from above.
+    if (direction < 0 && fromBottom() > 1) pinned = false;
+    else if (moved && direction > 0) pinned = attached() && fromBottom() < AT_BOTTOM;
     setAway(!pinned);
     if (!content.views[sessionId]?.loaded) {
       // A preview has no positions in the full list. Follow a visible
@@ -546,11 +556,11 @@ export function createPage(sessionId: string, reveal: Reveal) {
             pendingFile = { anchor: saved, top: list.scrollTop };
           }
         }, saved.run || saved.file !== undefined ? undefined : reveal, saved);
-      } else if (!pinned && !travelling && heldTop === list.scrollTop && saved.anchor?.passage) {
-        const node = nodeOf(saved.anchor.id);
+      } else if (!pinned && !travelling && heldTop === list.scrollTop && saved.anchor && !pendingFile) {
+        const node = find(saved.anchor.id, saved.anchor.run, saved.anchor.file);
         if (node) {
           align(node, saved.anchor);
-          heldTop = list.scrollTop;
+          previousTop = heldTop = list.scrollTop;
         }
       }
       if (pinned) {
@@ -565,6 +575,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
           if (start() === null) extend(from());
         } else {
           list.scrollTop = list.scrollHeight;
+          previousTop = list.scrollTop;
           trim();
         }
       }

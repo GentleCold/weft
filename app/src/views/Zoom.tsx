@@ -11,9 +11,8 @@ import { Download } from "./Download";
 import { baseName } from "../lib/paths";
 import { previewLayer } from "../state/back";
 import { fileOf, reloadFile } from "../state/files";
-import { openNote } from "../state/thread";
 import { ImageSelection } from "./ImageSelection";
-import { hideViewer, pinPreview, select, selected, setPinnedPreview, setZoomed, view, type Slide, type Zoomed } from "../state/ui";
+import { pinPreview, selected, setPinnedPreview, setZoomed, type Slide, type Zoomed } from "../state/ui";
 import { t } from "../strings";
 import { CopyMessage, Icon, IconButton } from "./ui";
 
@@ -92,22 +91,7 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
   const blob = slide && "url" in slide && slide.blob;
   const local = blob ? { blob, url: URL.createObjectURL(blob) } : undefined;
   if (local) onCleanup(() => URL.revokeObjectURL(local.url));
-  const openFile = () => {
-    if (!gallery || !picture) return;
-    const { path } = picture;
-    const siblings = page()!.slides.filter((entry) => "path" in entry);
-    view({ kind: "file", sessionId: gallery.sessionId, path, name, siblings });
-  };
   const [choosing, choose] = createSignal(false);
-  const collect = () => {
-    if (!gallery || !picture) return;
-    const title = label.replace(/[\[\]\r\n]/g, " ");
-    const text = "![" + title + "](<" + encodeURI(picture.path).replaceAll("%5C", "/") + ">)";
-    props.onClose();
-    hideViewer();
-    select(gallery.sessionId);
-    openNote(gallery.sessionId, undefined, { text });
-  };
   const [broken, setBroken] = createSignal(false);
   const file = () => gallery && picture ? fileOf(gallery.sessionId, picture.path) : null;
   const loaded = () => {
@@ -396,10 +380,6 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
         <Show when={gallery?.sessionId && selected() === gallery.sessionId && !!source() && !broken()}>
           <IconButton icon="crop" label={t.zoom.crop} on={choosing()}
             onClick={() => { transition?.cancel(); choose(!choosing()); }} />
-          <Show when={picture}><IconButton icon="note" label={t.thread.add} onClick={collect} /></Show>
-        </Show>
-        <Show when={picture}>
-          <IconButton icon="folder" label={t.zoom.file} onClick={() => { openFile(); props.onClose(); }} />
         </Show>
         <Download file={local ?? loaded()} name={name} />
         <Show when={shown.sessionId}>

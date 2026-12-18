@@ -84,8 +84,8 @@ before changing a boundary. Document changes to these rules first.
 - Light theme, warm paper, readable ink and quiet separators. Use one
   surface per task. Keep icons together in `lib/icons.ts` on a 20-unit grid.
   Map names and languages in `lib/filetypes.ts`. Check marks at 16 px
-  and in forced colours. Give projects a distinct fabric swatch. Use smaller, softly edged
-  rounded tiles for the 64 thread patterns. Keep desktop cursors
+  and in forced colours. Use a small woven mark for each project. Identify
+  threads by title and people by message position. Keep desktop cursors
   sharp, white with slate edges. Use mono for code.
 - Keep files read-only. Preserve source when previewing, editing a prompt
   or copying attachments. Use `view()` for files and diffs, `confirm()`

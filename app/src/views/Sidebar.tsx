@@ -10,7 +10,7 @@ import { byId } from "../lib/list";
 import type { Machine, Project, Session } from "../proto";
 import {
   archiveSession, archiving, deleteArchived, hub, orderMachines, orderProjects, pinSession, targetOf,
-  sessionOf,
+  projectOf, sessionOf,
 } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import {
@@ -21,7 +21,8 @@ import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
 import { projectName } from "../lib/names";
 import { WindowRows } from "./WindowRows";
-import { Avatar, ProjectMark } from "./avatar";
+import { ProjectMark } from "./ProjectMark";
+import { Switcher } from "./Switcher";
 import { JoinCommand } from "./JoinCommand";
 import {
   DragLine,
@@ -82,7 +83,7 @@ function lineage(sessions: Session[]) {
 }
 
 const newestFirst = (a: Session, b: Session) => b.updated_at - a.updated_at || a.id.localeCompare(b.id);
-const hasUnread = (sessions: Session[]) => untrack(() => sessions.some((item) => item.unread));
+const firstUnread = (sessions: Session[]) => untrack(() => sessions.find((item) => item.unread && !item.archived));
 
 export function Sidebar(props: { covered: boolean }): JSX.Element {
   // Build this index once. A title, unread mark or turn update leaves it intact.
@@ -98,6 +99,45 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
       return map;
     });
   });
+  const [scope, setScope] = createSignal<string>();
+  const focus = createMemo(selected);
+  const activeProject = createMemo(() => {
+    const thread = sessionOf(focus());
+    return thread && projectOf(thread);
+  });
+  // Browsing another machine must not replace the conversation.
+  createEffect(() => [focus(), activeProject()?.machine_id] as const, ([, id]) => {
+    if (id) setScope(id);
+  });
+  const machine = createMemo(() => byId(hub.machines, scope()) ?? hub.machines[0]);
+  const projects = createMemo(() => hub.projects.filter((entry) => entry.machine_id === machine()?.id));
+  const unread = (project: Project) => {
+    void hub.readRevision[project.id];
+    return firstUnread(groups().get(project.id) ?? []);
+  };
+  const attention = (machine: Machine) => {
+    for (const entry of hub.projects) {
+      if (entry.machine_id !== machine.id) continue;
+      const item = unread(entry);
+      if (item) return item;
+    }
+  };
+  const elsewhere = createMemo(() => {
+    for (const entry of hub.machines) {
+      if (entry.id === machine()?.id) continue;
+      const item = attention(entry);
+      if (item) return item;
+    }
+  });
+  const jump = (id: string) => {
+    if (isFolded(id)) fold(id);
+    if (!matchMedia("(hover: hover)").matches) toggleSidebar();
+    requestAnimationFrame(() => {
+      const entry = document.querySelector<HTMLElement>(`.project[data-project="${CSS.escape(id)}"] .project-fold`);
+      entry?.scrollIntoView({ block: "nearest" });
+      entry?.focus({ preventScroll: true });
+    });
+  };
   return (
     <aside class={{ side: true, rail: rail() }} inert={props.covered}>
       <Show when={!narrow() && !rail()}>
@@ -106,53 +146,102 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
           onMove={(line, position, keep) => sizeSidebar(position - line.parentElement!.getBoundingClientRect().left, keep)}
           onReset={() => sizeSidebar(0, true)} />
       </Show>
-      <header class="side-head">
-        <span class="not-narrow">
-          <IconButton icon="sidebar" label={rail() ? t.side.show : t.side.hide} onClick={toggleSidebar} />
-        </span>
-        <Weave />
-        <strong>Weft</strong>
-        <Show when={hub.loaded && hub.status !== "online"}>
-          <span class="side-status" role="status" title={hub.status === "suspended" ? t.link.resume : t.link.hubOffline}>
-            {hub.status === "suspended" ? t.link.parked : t.link.hubRetrying}
+      <Show when={rail()}>
+        <nav class="project-rail" aria-label={t.side.projects}>
+          <IconButton icon="sidebar" label={t.side.show} onClick={toggleSidebar} />
+          <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
+          <div class="rail-projects">
+            <For each={projects()} keyed={(project) => project.id}>{(project) =>
+              <button type="button" title={projectName(project())} aria-label={projectName(project())}
+                aria-current={project().id === activeProject()?.id ? "true" : undefined}
+                onClick={() => jump(project().id)}>
+                <ProjectMark id={project().id} />
+                <Show when={unread(project())}>{(item) => <SessionMark session={item()} />}</Show>
+              </button>
+            }</For>
+          </div>
+          <IconButton icon="sliders" label={t.side.settings} onClick={() => setDialog({ kind: "settings" })} />
+        </nav>
+      </Show>
+      <div class="directory">
+        <header class="side-head">
+          <span class="not-narrow">
+            <IconButton icon="sidebar" label={rail() ? t.side.show : t.side.hide} onClick={toggleSidebar} />
           </span>
-        </Show>
-        <span class="grow" />
-        <Show when={narrow() && hub.machines.some((m) => m.endpoint)}>
-          <IconButton icon="terminal" label={t.term.name} onClick={() => setDialog({ kind: "terminal" })} />
-        </Show>
-        <Show when={narrow() && !selected() && opened().length}>
-          <IconButton icon="tabs" label={t.viewer.open(opened().length)} onClick={restoreViewer} />
-        </Show>
-      </header>
-      <button type="button" class="side-search" aria-label={t.search.open}
-        onClick={() => setDialog({ kind: "search" })}>
-        <Icon name="search" />
-        <span>{t.search.open}</span>
-        <Show when={!touch}>
-          <kbd>{mac ? "⌘F" : "Ctrl F"}</kbd>
-        </Show>
-      </button>
-      <div class="side-list">
-        <Show when={hub.loaded} fallback={<p class="hint">{t.link.connecting}</p>}>
-          <Show when={hub.machines.length === 0}>
-            <div class="hint">
-              <p>{t.side.noMachines}</p>
-              <JoinCommand />
-            </div>
+          <Weave />
+          <strong>Weft</strong>
+          <Show when={hub.loaded && hub.status !== "online"}>
+            <span class="side-status" role="status"
+              title={hub.status === "suspended" ? t.link.resume : t.link.hubOffline}>
+              {hub.status === "suspended" ? t.link.parked : t.link.hubRetrying}
+            </span>
           </Show>
-          <For each={hub.machines} keyed={(machine) => machine.id}>
-            {(machine) => <MachineGroup machine={machine()} groups={groups()} />}
-          </For>
+          <span class="grow" />
+          <Show when={narrow() && hub.machines.some((m) => m.endpoint)}>
+            <IconButton icon="terminal" label={t.term.name} onClick={() => setDialog({ kind: "terminal" })} />
+          </Show>
+          <Show when={narrow() && !selected() && opened().length}>
+            <IconButton icon="tabs" label={t.viewer.open(opened().length)} onClick={restoreViewer} />
+          </Show>
+        </header>
+        <button type="button" class="side-search" aria-label={t.search.open}
+          onClick={() => setDialog({ kind: "search" })}>
+          <Icon name="search" />
+          <span>{t.search.open}</span>
+          <Show when={!touch}>
+            <kbd>{mac ? "⌘F" : "Ctrl F"}</kbd>
+          </Show>
+        </button>
+        <Show when={hub.loaded} fallback={<p class="hint">{t.link.connecting}</p>}>
+          <Show when={machine()} fallback={<div class="hint"><p>{t.side.noMachines}</p><JoinCommand /></div>}>
+            {(current) => <>
+              <div class="machine-head">
+                <Switcher label={t.side.switchMachine} trigger={<>
+                  <MachineName machine={current()} />
+                  <Show when={elsewhere()}>{(item) => <SessionMark session={item()} />}</Show>
+                </>}>
+                  {(dismiss) => <For each={hub.machines} keyed={(entry) => entry.id}>
+                    {(entry) => <div class="switch-row machine-group" data-machine={entry().id}>
+                      <button type="button" aria-current={entry().id === current().id ? "true" : undefined}
+                        onClick={() => { setScope(entry().id); dismiss(); }}>
+                        <MachineName machine={entry()} />
+                        <Show when={attention(entry())}>{(item) => <SessionMark session={item()} />}</Show>
+                      </button>
+                      <Show when={hub.machines.length > 1}>
+                        <GroupGrip kind="machine" id={entry().id} siblings={hub.machines} onOrder={orderMachines} />
+                      </Show>
+                    </div>}
+                  </For>}
+                </Switcher>
+                <Show when={current().endpoint}>
+                  <IconButton icon="addProject" label={t.side.newProject}
+                    onClick={() => setDialog({ kind: "project", project: null, machineId: current().id })} />
+                </Show>
+              </div>
+              <div class="side-list">
+                <Show when={current().endpoint && !projects().length}>
+                  <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
+                </Show>
+                <For each={projects()} keyed={(entry) => entry.id}>
+                  {(project) => <ProjectGroup registered={!!current().endpoint} project={project()}
+                    siblings={projects()} sessions={groups().get(project().id) ?? []} />}
+                </For>
+              </div>
+            </>}
+          </Show>
         </Show>
+        <footer class="side-foot">
+          <Show when={machine()}>{(current) =>
+            <IconButton icon="archive" caption={t.side.archive} label={t.side.archive}
+              onClick={() => setDialog({ kind: "archive", machineId: current().id })} />
+          }</Show>
+          <IconButton icon="usage" caption={t.usage.title} label={t.usage.title}
+            onClick={() => setDialog({ kind: "usage" })} />
+          <IconButton icon="sliders" caption={t.side.settings} label={t.side.settings}
+            mark={appUpdate() || behind().length > 0 ? t.update.mark : undefined}
+            onClick={() => setDialog({ kind: "settings" })} />
+        </footer>
       </div>
-      <footer class="side-foot">
-        <IconButton icon="usage" caption={t.usage.title} label={t.usage.title}
-          onClick={() => setDialog({ kind: "usage" })} />
-        <IconButton icon="sliders" caption={t.side.settings} label={t.side.settings}
-          mark={appUpdate() || behind().length > 0 ? t.update.mark : undefined}
-          onClick={() => setDialog({ kind: "settings" })} />
-      </footer>
     </aside>
   );
 }
@@ -193,58 +282,15 @@ function SessionMark(props: { session: Session }): JSX.Element {
   return <StateMark state={props.session.state} background={props.session.background} unread={props.session.unread} />;
 }
 
-function MachineGroup(props: { machine: Machine; groups: Map<string, Session[]> }): JSX.Element {
-  const id = () => props.machine.id;
-  const projects = createMemo(() => hub.projects.filter((project) => project.machine_id === id()));
-  const sessions = createMemo(() => projects().flatMap((project) => props.groups.get(project.id) ?? []));
-  const unread = () => {
-    for (const project of projects()) void hub.readRevision[project.id];
-    return hasUnread(sessions());
-  };
-  const open = () => !isFolded(id());
-  const archived = createMemo(() => sessions().filter((s) => s.archived).length);
-  return (
-    <section class="machine-group" data-machine={id()}>
-      <header class="machine-head">
-        <Show when={hub.machines.length > 1}>
-          <GroupGrip kind="machine" id={id()} siblings={hub.machines} onOrder={orderMachines} />
-        </Show>
-        <button type="button" class={{ "project-fold": true, open: open() }} title={props.machine.name}
-          aria-expanded={open() ? "true" : "false"} onClick={() => fold(id())}>
-          <Icon name="machine" />
-          <strong class="machine-name">{props.machine.name}</strong>
-          <Show when={props.machine.endpoint?.isolated}><Icon name="lock" /></Show>
-          <Icon name="chevron" />
-          <Show when={!open() && unread()}>
-            <span class="state-mark unread" title={t.side.unread} />
-          </Show>
-          <span class="grow" />
-          <span class={{ "machine-status": true, online: props.machine.online }}>
-            {!props.machine.endpoint ? t.side.detached : props.machine.online ? t.side.connected : t.side.offline}
-          </span>
-        </button>
-        <Show when={archived()}>
-          <IconButton icon="archive" label={t.side.archived(archived())}
-            onClick={() => setDialog({ kind: "archive", machineId: id() })} />
-        </Show>
-        <Show when={props.machine.endpoint}>
-          <IconButton icon="addProject" label={t.side.newProject}
-            onClick={() => setDialog({ kind: "project", project: null, machineId: id() })} />
-        </Show>
-      </header>
-      <Disclosure open={open()}>
-        <Show when={props.machine.endpoint}>
-          <Show when={!projects().length}>
-            <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
-          </Show>
-        </Show>
-        <For each={projects()} keyed={(entry) => entry.id}>
-          {(project) => <ProjectGroup registered={!!props.machine.endpoint} project={project()}
-            siblings={projects()} sessions={props.groups.get(project().id) ?? []} />}
-        </For>
-      </Disclosure>
-    </section>
-  );
+function MachineName(props: { machine: Machine }): JSX.Element {
+  return <>
+    <Icon name="machine" />
+    <strong class="machine-name">{props.machine.name}</strong>
+    <Show when={props.machine.endpoint?.isolated}><Icon name="lock" /></Show>
+    <span class={{ "machine-status": true, online: props.machine.online }}>
+      {!props.machine.endpoint ? t.side.detached : props.machine.online ? t.side.connected : t.side.offline}
+    </span>
+  </>;
 }
 
 function GroupGrip(props: {
@@ -274,7 +320,7 @@ function GroupGrip(props: {
   onCleanup(clear);
   const drag = (button: HTMLElement, clientX: number, clientY: number) => {
     clear();
-    const list = button.closest<HTMLElement>(".side-list");
+    const list = button.closest<HTMLElement>(".side-list, .switch-list");
     if (!list) return;
     const bounds = list.getBoundingClientRect();
     const speed = clientY < bounds.top + 32 ? -8 : clientY > bounds.bottom - 32 ? 8 : 0;
@@ -294,6 +340,7 @@ function GroupGrip(props: {
       onKeyDown={(event) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         event.preventDefault();
+        event.stopPropagation();
         const button = event.currentTarget;
         move(indexOf(props.id) + (event.key === "ArrowUp" ? -1 : 1));
         requestAnimationFrame(() => {
@@ -338,7 +385,7 @@ function ProjectGroup(props: { registered: boolean; project: Project; siblings: 
   const open = () => !isFolded(props.project.id);
   const unread = () => {
     void hub.readRevision[props.project.id];
-    return hasUnread(members());
+    return firstUnread(members());
   };
   const start = () => {
     if (!open()) fold(props.project.id);
@@ -364,9 +411,7 @@ function ProjectGroup(props: { registered: boolean; project: Project; siblings: 
           <Show when={props.project.general && projectName(props.project) !== t.project.general}>
             <small>{t.project.general}</small>
           </Show>
-          <Show when={!open() && unread()}>
-            <span class="state-mark unread" title={t.side.unread} />
-          </Show>
+          <Show when={!open() && unread()}>{(item) => <SessionMark session={item()} />}</Show>
         </button>
         <Show when={props.registered}>
           <IconButton icon="edit" label={t.side.editProject}
@@ -424,13 +469,6 @@ function SessionRows(props: { sessions: Session[]; depths?: Map<string, number>;
 function forkTitle(sourceId: string): string {
   const source = sessionOf(sourceId);
   return source ? t.side.forkOf(source.title || t.side.untitled) : t.side.fork;
-}
-
-function ThreadMark(props: { session: Session; status: boolean }) {
-  return <span class="thread-mark">
-    <Avatar index={props.session.avatar} size={23} />
-    <Show when={props.status}><SessionMark session={props.session} /></Show>
-  </span>;
 }
 
 /** A click shows the session in the pane the user is in; with Ctrl or
@@ -538,14 +576,13 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
         <Show when={props.depth > 0}>
           <span class="row-elbow" title={forkTitle(props.session.forked_from ?? "")} />
         </Show>
-        <ThreadMark session={props.session} status={rail() && !props.onOpen} />
         <span class="row-body">
           <span class="row-title" title={props.session.title || t.side.untitled}>
             {props.session.title || t.side.untitled}
           </span>
+          <SessionMark session={props.session} />
           <small>
             <Show when={props.session.pinned && !props.session.archived}><Icon name="pin" /></Show>
-            <Show when={!rail() || props.onOpen}><SessionMark session={props.session} /></Show>
             <span class="row-source">
               <Show when={!content.views[props.session.id]?.deliveryError}
                 fallback={<span class="problem" role="status">{t.chat.retryDelivery}</span>}>
@@ -560,7 +597,7 @@ function SessionRow(props: { session: Session; depth: number; onOpen?: () => voi
                         <Icon name="wake" />{wake().at ? clockTime(wake().at!) : t.wake.paused}
                       </span>}
                     </Show>
-                    {t.cli[preset().cli]}
+                    <Show when={props.onOpen}>{t.cli[preset().cli]}</Show>
                   </>}
                 </Show>
               </Show>

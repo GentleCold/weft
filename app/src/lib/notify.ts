@@ -69,7 +69,7 @@ let channel: Promise<string | undefined> | undefined;
 
 async function soundOptions(api: Awaited<ReturnType<typeof plugin>>) {
   if (!android) {
-    const sound = mac ? "Ping" : ios ? "default" : /Win/i.test(navigator.platform) ? "Default" : "message-new-instant";
+    const sound = mac ? "Purr" : ios ? "default" : /Win/i.test(navigator.platform) ? "Default" : "message-new-instant";
     return { sound };
   }
   // Android owns sound on the channel. Leaving its URI unset uses the

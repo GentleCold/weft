@@ -76,10 +76,9 @@ test("thread completion only takes an entire token at the caret", async () => {
   for (const after of ["word", "续", ".org", "{id}", "@"]) assert.equal(mentionAt("@test", after), undefined);
 });
 
-test("thread avatars cover 64 distinct, stable pattern and palette combinations", async () => {
-  const { PATTERNS } = await import("../src/lib/patterns.ts");
-  assert.equal(PATTERNS.length, 64);
-  assert.equal(new Set(PATTERNS.map(pattern => JSON.stringify(pattern))).size, 64);
-  assert.equal(new Set(PATTERNS.map(pattern => pattern.cloth)).size, 8);
-  assert.equal(new Set(PATTERNS.map(pattern => JSON.stringify(pattern.paths))).size, 8);
+test("project marks are stable across reloads and distinguish nearby project IDs", async () => {
+  const { fabric } = await import("../src/lib/patterns.ts");
+  const colors = Array.from({ length: 8 }, (_, i) => fabric("project-" + i));
+  assert.equal(new Set(colors).size, 8);
+  assert.equal(fabric("project-3"), colors[3]);
 });

@@ -556,14 +556,6 @@ textarea {
   color: var(--muted);
   border-color: var(--muted);
 }
-.state-mark {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border: 1.5px solid var(--ink);
-  background: var(--paper);
-  flex: none;
-}
 .thread-loader {
   flex: none;
   width: 24px;
@@ -580,31 +572,26 @@ textarea {
   height: 18px;
   color: var(--ink);
 }
-.session-mark[data-state="idle"]::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--indigo);
+.thread-finish {
+  width: 24px;
+  height: 16px;
+  fill: none;
+  stroke: var(--indigo);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
+.thread-finish .stitch { stroke: var(--green-t); stroke-width: 3.6; }
 .session-mark.unread .thread-loader { stroke: var(--link); }
 .session-notice { width: 17px; height: 17px; fill: var(--yellow); }
 @media (forced-colors: active) {
   .thread-loader, .session-mark.unread .thread-loader { stroke: CanvasText; }
   .thread-loader .shuttle { fill: Highlight; }
-  .session-mark[data-state="idle"]::before { outline: 2px solid Highlight; }
+  .thread-finish, .thread-finish .stitch { stroke: CanvasText; }
 }
 .session-mark[data-state="error"] .session-notice { color: var(--red-t); fill: var(--red-soft); }
 .session-mark.unread .session-notice { fill: #ffcf58; }
 .session-mark.unread[data-state="error"] .session-notice { fill: #ffa69b; }
-.state-mark.unread {
-  width: 9px;
-  height: 9px;
-  border: none;
-  border-radius: 50%;
-  background: #5562be;
-}
-
 .weave {
   display: inline-block;
   width: 22px;

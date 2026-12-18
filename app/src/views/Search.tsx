@@ -14,7 +14,6 @@ import { hub, projectOf, targetOfMachine, sessionOf } from "../state/hub";
 import { ask, query } from "../state/sessions";
 import { seek, select, selected, view } from "../state/ui";
 import { t } from "../strings";
-import { Avatar } from "./avatar";
 import { FileIcon, PathLabel } from "./fileicon";
 import { Dialog, Icon, Marked } from "./ui";
 
@@ -362,7 +361,6 @@ function SessionName(props: { session: Session; needle: string }): JSX.Element {
   const preset = () => byId(hub.presets, props.session.preset_id);
   return (
     <>
-      <Avatar index={props.session.avatar} size={24} />
       <strong class="row-name">
         <Marked text={props.session.title || t.side.untitled} needle={props.needle} />
       </strong>

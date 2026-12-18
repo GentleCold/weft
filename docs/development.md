@@ -481,8 +481,8 @@ Verify the public manifest and package signatures before updating any machine.
 ## UI style
 
 The workbench uses warm paper, deep ink and muted thread colours. Each
-project has a fabric swatch derived from its ID. Its threads have smaller
-patterns, indented below it. Keep open files in visible tabs. A split
+project has a woven mark derived from its ID. Indent thread titles below it.
+Use alignment and paper colour to distinguish messages. Keep open files in visible tabs. A split
 changes their arrangement without remounting the readers. Give neighbours
 a shared edge or space, and reserve a fine outline for surfaces that
 need separation. Use curves at a turn of a
@@ -491,11 +491,15 @@ the same hierarchy must remain clear without movement.
 
 Code, commands, paths, branches and model ids are set in
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (OFL-1.1), which ships
-with the app so they look the same on every device, without ligatures. A
-thread keeps one of 64 fabric patterns across changes of project, model
-and harness. Pair eight quilt motifs with eight palettes on
-borderless tiles. Round
-the corners by 29% of the tile width. Projects use a folded fabric swatch.
+with the app so they look the same on every device, without ligatures.
+
+The layout stores a split tree separately from the ordered list of threads.
+Each divider belongs to one split. Render the visible leaves as siblings
+so a change of geometry keeps mounted readers. At smaller sizes, fit the
+largest subset containing the active thread and keep the full tree for
+when the window grows. Keep project tools and layout above the panes,
+and notes and wakes inside the owning thread.
+
 The logo uses four distinct ribbon colours, including the desktop and
 mobile sources in `docs/design`. Keep Windows icon corners transparent.
 For the macOS ICNS use the white `logo-app.svg` on a `-25 -25 150 150`

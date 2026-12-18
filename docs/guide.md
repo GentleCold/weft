@@ -16,11 +16,11 @@ the next person you ask about it.
 
 ## Choose where to work
 
-Each machine has a workspace. Use the general directory or add a project.
-Weft can create the directory for you. Drag a machine or project by its
-handle, or focus the handle and use ↑ and ↓. The order syncs across
-devices. A fabric swatch identifies each project. The smaller patterns
-below it belong to its threads.
+Switch machines above the project list. Use the general directory or add a project.
+Weft can create the directory for you. In the machine picker or project list,
+drag an entry by its handle, or focus the handle and use ↑ and ↓. The
+order syncs across devices. A woven mark identifies each project. Its threads appear below
+by title. A check beside the warp threads marks an unread completion.
 
 1. In the project, choose a harness, its account or model provider, and
    a model. Check the account when changing harnesses.
@@ -98,7 +98,8 @@ before resending. The agent may already have the message.
 
 Open questions remain visible even while the agent works. Tap a
 notification to answer. Use **Settings → General → Notifications → Test notification**
-to check the system tone on each device. Sound follows the device's
+to check the sound on each device. Weft requests the softer Purr tone on
+macOS. Other platforms use their native tones. Sound follows the device's
 notification and focus settings.
 
 A small stack below the conversation shows the
@@ -274,10 +275,17 @@ of run. Review held messages separately.
 
 ## Arrange the workspace
 
-Use **Layout** to split threads horizontally or vertically. Reorder them
-in the layout menu by dragging or with Alt+←/→. Ctrl/Cmd+B hides the
-sidebar outside text editors. Drag a divider to resize, double-click to
-reset. When space is tight Weft keeps your place in hidden panes.
+The shared bar holds project tools and **Layout**. Each thread has its
+own new session, notes and wake controls. Split the active pane to the
+right, choose another thread and split that pane below to keep one tall
+pane next to two stacked panes. Arrange up to six threads and drag them
+in the layout menu or use Alt+←/→. Drag a divider or use its arrow keys.
+Double-click it or press Enter to reset it. Enlarge a pane from Layout
+and choose Restore to return. When space is tight Weft keeps your place
+in hidden panes.
+
+Outside text editors, Ctrl/Cmd+B collapses the sidebar. Hover over the
+rail to see the directory or select a woven mark to jump to its project.
 
 - **Files.** Open Files to see the current thread’s files. Switch to the
   project tree to browse directories. Use the breadcrumb to go up. Select a tab to switch files.
@@ -347,9 +355,10 @@ selection Ctrl+C can interrupt a job. Ctrl/Cmd+click opens a link.
 Check multiline pastes. Restarting the daemon ends its terminals.
 
 On a phone, Search and Files sit beside the title. Open the grid for
-notes, instructions, terminals and scheduled wakes. Find Git under Files.
-The archive icon beside a machine opens a separate list of read-only
-threads. Search by title or project, then open, restore or delete a thread. Archived threads appear last in the @ picker. Tool calls with no details share
+notes, instructions, terminals, scheduled wakes and other open panes.
+Find Git under Files.
+Choose Archive at the foot of the sidebar to see read-only threads on
+the selected machine. Search by title or project, then open, restore or delete a thread. Archived threads appear last in the @ picker. Tool calls with no details share
 one count per visible turn. Expand a summary to inspect available details.
 
 ## Engines and usage

@@ -41,7 +41,7 @@ import {
   looking,
   pane,
   paneCount,
-  sharedBar,
+  toggleSolo,
   selected,
   setPane,
   setDialog,
@@ -51,7 +51,6 @@ import {
 } from "../state/ui";
 import { paneMotion } from "../lib/motion";
 import { t } from "../strings";
-import { Avatar } from "./avatar";
 import { Zoom } from "./Zoom";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./Context";
@@ -68,9 +67,12 @@ import { TurnRail } from "./TurnRail";
 import { Button, CopyMessage, Icon, IconButton, StateMark, BusyDots, ThreadLoader, Weave } from "./ui";
 
 /** A pane and the session it shows, or none while it waits for one to be
- *  picked. A pane shows the same session for its whole life. `share` is its
- *  part of the room the panes on screen have. */
-export function Chat(props: { session: string | null; share: number }): JSX.Element {
+ *  picked. A pane shows the same session for its whole life. `box` positions it within
+ *  the visible part of the split tree. */
+export function Chat(props: {
+  session: string | null;
+  box?: { x: number; y: number; w: number; h: number };
+}): JSX.Element {
   const id = untrack(() => props.session);
   const session = createMemo(() => sessionOf(id));
   const focused = createMemo(() => selected() === id);
@@ -105,7 +107,10 @@ export function Chat(props: { session: string | null; share: number }): JSX.Elem
     <main
       ref={root}
       class={{ chat: true, focused: focused(), dropping: dropping() }}
-      style={{ "flex-grow": props.share }}
+      style={props.box && {
+        "--x": props.box.x + "px", "--y": props.box.y + "px",
+        "--w": props.box.w + "px", "--h": props.box.h + "px",
+      }}
       onDragOver={onDragOver}
       onDragLeave={(event) => root.contains(event.relatedTarget as Node | null) || setDropping(false)}
       onPointerDown={() => focusPane(id)}
@@ -463,9 +468,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     },
   );
 
+  const [following, setFollowing] = createSignal(!saved.anchor);
   const expanded = createMemo(() => {
     const override = toggled();
-    const live = view()?.state === "running" ? lastOwn() : -1;
+    const live = following() && view()?.state === "running" ? lastOwn() : -1;
     const paused = frozen();
     return (run: Run) => firstStep(run.positions.length, paused?.id === run.id ? paused.first :
       override.get(run.id) ?? (run.end === live ? "latest" : "closed"));
@@ -482,7 +488,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     }
   };
   createEffect(page.away, (away) => {
+    // Freeze the open steps before disabling automatic expansion. A later
+    // tool can otherwise reopen a whole group above the visible message.
     if (away) untrack(() => freezeRun(lastOwn()));
+    setFollowing(!away);
   });
   const inPage = ({ positions }: Run, ord: number, first: number) =>
     first >= 0 && positions[first] <= ord && ord <= (positions[first + STEP_PAGE - 1] ?? Infinity);
@@ -728,12 +737,13 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
 
   return (
     <>
-      <header class="chat-head">
+      <header class="chat-head" onDblClick={(event) => {
+        if (!narrow() && !event.target.closest("button, input, textarea")) toggleSolo();
+      }}>
         <span class="only-narrow">
           <IconButton icon="back" label={tab() ? t.thread.main : t.chat.back}
             onClick={() => tab() ? close() : setPane("list")} />
         </span>
-        <Avatar index={props.session.avatar} size={34} />
         <div class="chat-title">
           <Show when={renaming() && !archived()} fallback={
             <button type="button" class="chat-name" disabled={archived()} title={title()}
@@ -778,7 +788,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
           </Show>
         }><ThreadActions /></Show>
         <Show when={!narrow() && !archived()}><Wake /></Show>
-        <Show when={!narrow() && !sharedBar()}><WorkspaceBar inline /></Show>
         <Show when={narrow()}>
           <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
           <IconButton icon="folder" label={t.panel.groups.tree} onClick={() => showPanel(panelTarget("tree"))} />
@@ -835,7 +844,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                         (!item.ord || startsTurn(rows()[index() - 1])) && preset()}>
                       {(current) => (
                         <div class="speaker" data-ord={item.ord}>
-                          <Avatar index={props.session.avatar} size={24} />
                           <strong>{t.cli[origins().at(item.ord)?.cli ?? current().cli]}</strong>
                         </div>
                       )}
@@ -902,7 +910,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               <Show when={awaited() && preset()}>
                 {(current) => (
                   <div class="speaker fresh">
-                    <Avatar index={props.session.avatar} size={24} />
                     <strong>{t.cli[current().cli]}</strong>
                   </div>
                 )}
