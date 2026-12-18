@@ -2,7 +2,7 @@
 // public answer, keep an encrypted recovery copy until the question closes.
 // A secret lives only in the mounted form, never in a draft.
 import { writeEdit } from "../lib/cache";
-import { open, seal } from "../lib/credentials";
+import { type DeviceReader, seal } from "../lib/credentials";
 import type { Question, QueuedReply } from "../proto";
 import { profileKey, reserve } from "./pairing";
 
@@ -51,8 +51,9 @@ function recovery(key: string, unlock: () => Promise<void>) {
   };
 }
 
-export async function restoreAnswer(session: string, key: string, sealed: string, unlock: () => Promise<void>) {
-  const reply: QueuedReply = JSON.parse(await open(context(session, key), sealed));
+export async function restoreAnswer(session: string, key: string, sealed: string,
+  unlock: () => Promise<void>, read: DeviceReader) {
+  const reply: QueuedReply = JSON.parse(await read(context(session, key), sealed));
   const release = recovery(key, unlock);
   if (bySession.get(session)?.has(reply.question)) return release();
   save(session, reply.question, { recalled: reply.answers, recalling: false, release });

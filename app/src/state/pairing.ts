@@ -51,22 +51,22 @@ const receipts = (id: string) => "weft.transfers." + id;
 export const receiptStore = saved ? receipts(saved.id) : "unpaired";
 const membershipKey = (id: string) => "weft.membership." + id;
 
-async function membership(id: string): Promise<Membership | undefined> {
+async function membership(id: string, read = open): Promise<Membership | undefined> {
   const key = membershipKey(id);
   const body = localStorage.getItem(key);
-  return body ? JSON.parse(await open(key, body)) : undefined;
+  return body ? JSON.parse(await read(key, body)) : undefined;
 }
 
 const context = (entry: Pick<Profile, "id" | "relay">) => JSON.stringify(["weft device v1", entry.id, entry.relay]);
 
-async function identity(profile: Profile): Promise<Pairing> {
-  const { token, privateKey } = JSON.parse(await open(context(profile), profile.sealed));
+async function identity(profile: Profile, read = open): Promise<Pairing> {
+  const { token, privateKey } = JSON.parse(await read(context(profile), profile.sealed));
   if (!/^[a-f0-9]{64}$/.test(token) || !/^[a-f0-9]{64}$/.test(privateKey)) throw new Error("invalid device identity");
   return { relay: profile.relay, token, privateKey };
 }
 
-export async function loadPairing(): Promise<Pairing | null> {
-  return saved ? { ...await identity(saved), membership: await membership(saved.id) } : null;
+export async function loadPairing(read = open): Promise<Pairing | null> {
+  return saved ? { ...await identity(saved, read), membership: await membership(saved.id, read) } : null;
 }
 
 // A second window may have paired, signed out or selected a different

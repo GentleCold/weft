@@ -96,3 +96,37 @@ test("reopening retains encrypted data, unsent work, attachments and reviews", a
   assert.deepEqual(stores, expected);
   assert.deepEqual(usage, { history: 3, assets: 1 });
 });
+
+test("startup shares one device key read, including denial, without caching it for writes", async () => {
+  const { deviceReader, seal } = await vite.ssrLoadModule("/src/lib/credentials.ts");
+  const generate = () => crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  let key = await generate(), reads = 0;
+  globalThis.indexedDB = {
+    open(name) {
+      assert.equal(name, "weft.identity");
+      reads++;
+      return read({
+        close() {},
+        transaction() {
+          const tx = { objectStore: () => ({ get: () => read(key) }) };
+          queueMicrotask(() => queueMicrotask(() => tx.oncomplete()));
+          return tx;
+        },
+      });
+    },
+  };
+  const message = await seal("pair", "ok");
+  const restore = deviceReader();
+  assert.equal(reads, 1);
+  await Promise.all(Array.from({ length: 100 }, async () => assert.equal(await restore("pair", message), "ok")));
+  assert.equal(reads, 2);
+  await assert.rejects(restore("other", message));
+  key = undefined;
+  const denied = deviceReader();
+  await assert.rejects(denied("pair", message));
+  await assert.rejects(denied("pair", message));
+  assert.equal(reads, 3);
+  key = await generate();
+  await assert.rejects(seal("pair", "new"));
+  assert.equal(reads, 4);
+});

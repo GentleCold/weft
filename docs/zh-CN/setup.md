@@ -52,6 +52,8 @@ npm run hub -- init my-weft --domain relay.example.com
 | `Weft-…-ios-arm64-unsigned.ipa` | iPhone 或 iPad arm64，iOS 16.4 及以上 | 需用自己的 Apple 身份和描述文件签名。 |
 | `Weft_….app.tar.gz`、`latest.json` | 桌面更新器 | 供已安装的应用更新。 |
 
+macOS 更新后，WebKit 可能提示访问钥匙串中属于 Weft 的 WebCrypto 主密钥。Weft 需要设备密钥解锁本机配对资料和加密缓存。请核对应用和密钥名称后再允许访问，无需另行申请证书或加密账号。
+
 安装前，把 `SHA256SUMS.txt`、`SHA256SUMS.txt.sig` 和下载的安装包放在同一目录。准备 Python 3.11 或以上版本和 `minisign`，在对应发行版的可信源码根目录执行以下命令。把示例改为实际文件名，可同时指定多个文件。
 
 请检出发布页 **Build** 对应的提交。使用源码压缩包时，在命令中加入 `--manifest-sha256 DIGEST`，将 DIGEST 换为发布说明里的 **SHA256SUMS.txt** 摘要。

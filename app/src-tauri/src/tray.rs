@@ -12,7 +12,10 @@ pub(super) fn show(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn template_icon() -> tauri::image::Image<'static> {
-    let mut pixels = vec![0; 36 * 36 * 4];
+    // AppKit scales this template to 22 pt. Keep the ink at 16 pt with
+    // three points of transparent padding, on a two-pixel grid.
+    const SIZE: usize = 44;
+    let mut pixels = vec![0; SIZE * SIZE * 4];
     for row in 2..34 {
         for column in 2..34 {
             let ribbon = |point| (6..13).contains(&point) || (23..30).contains(&point);
@@ -21,11 +24,11 @@ fn template_icon() -> tauri::image::Image<'static> {
             if (ribbon(row) && (across || !gap(column)))
                 || (ribbon(column) && (!across || !gap(row)))
             {
-                pixels[(row * 36 + column) * 4 + 3] = 255;
+                pixels[((row + 4) * SIZE + column + 4) * 4 + 3] = 255;
             }
         }
     }
-    tauri::image::Image::new_owned(pixels, 36, 36)
+    tauri::image::Image::new_owned(pixels, SIZE as u32, SIZE as u32)
 }
 
 pub(super) fn install(app: &App) -> tauri::Result<()> {

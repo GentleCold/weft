@@ -3,7 +3,7 @@
 import { createSignal } from "solid-js";
 
 import { writeEdit } from "../lib/cache";
-import { open, seal } from "../lib/credentials";
+import { type DeviceReader, seal } from "../lib/credentials";
 import type { Note, NoteEdit } from "../proto";
 import { profileKey, reserve } from "./pairing";
 
@@ -42,8 +42,9 @@ function change(id: string, fn: (current: Slot[]) => Slot[]) {
   });
 }
 
-export async function restoreNote(id: string, key: string, revision: number, sealed: string, release: () => Promise<void>) {
-  const value: LocalNote = JSON.parse(await open(context(id, key), sealed));
+export async function restoreNote(id: string, key: string, revision: number, sealed: string,
+  release: () => Promise<void>, read: DeviceReader) {
+  const value: LocalNote = JSON.parse(await read(context(id, key), sealed));
   change(id, (list) => [...list, { key, id, revision, value, saved: value, unlock: Promise.resolve(release) }]);
 }
 

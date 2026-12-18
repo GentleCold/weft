@@ -90,8 +90,9 @@ before resending. The agent may already have the message.
 Open questions remain visible even while the agent works. Tap a
 notification to answer. A small stack below the conversation shows the
 current tool. Its top card changes with each call. Completed steps fold
-into one summary per turn. Weft shows subagents,
-loaded skills and compaction when the CLI reports them. Read to the end
+into one summary per turn. Each subagent has its own stack and counts.
+Expand its card for replies, failures and individual steps with details.
+Weft also shows skills and compaction when the CLI reports them. Read to the end
 of the latest reply to clear the unread mark. If you switch away early,
 this device keeps your place.
 

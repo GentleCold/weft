@@ -92,6 +92,18 @@
 }
 /* What the sub-agent said and did, as the steps of a run are set. */
 .subagent > .fold-head { color: var(--link); gap: 8px; }
+.tool > .fold-head:has(.tool-live) { flex-wrap: wrap; row-gap: 4px; }
+.tool-live {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 100%;
+  min-width: 0;
+  padding: 2px 0 4px 22px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.tool-made > .steps-head.summary { margin-top: 0; }
 .subagent > .fold-head strong { flex: none; font-size: 12px; }
 .subagent > .fold-head small { flex: none; margin-left: auto; color: var(--muted); }
 .subagent > .fold-body:empty { display: none; }

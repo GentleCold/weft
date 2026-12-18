@@ -131,7 +131,47 @@ function include(positions: number[], ord: number, present = true) {
   } else if (present) positions.splice(at, 0, ord);
 }
 
+// Keep anonymous calls out of the detail pager. Their absolute positions
+// let completion, rewind and reparenting update just the affected counts.
+class ChildIndex {
+  positions: number[] = [];
+  running: number[] = [];
+  calls = new Map<ToolKind, number[]>();
+
+  update(item: Item, present: boolean, launcher: boolean) {
+    const { body, ord } = item;
+    const tool = body.kind === "tool" && !body.agent && !body.diffs.length && body.tool !== "skill" &&
+      body.status !== "background" ? body : undefined;
+    const compact = tool && !tool.label && !tool.task && tool.status !== "failed";
+    if (compact) {
+      const list = this.calls.get(tool.tool) ?? [];
+      include(list, ord, present);
+      if (list.length) this.calls.set(tool.tool, list);
+      else this.calls.delete(tool.tool);
+    }
+    include(this.positions, ord, present && (!compact || launcher));
+    if (tool?.status === "running") include(this.running, ord, present);
+    return compact;
+  }
+
+  cut(end: number) {
+    for (const [kind, list] of this.calls) {
+      list.length = lowerBound(list, end);
+      if (!list.length) this.calls.delete(kind);
+    }
+    this.positions.length = lowerBound(this.positions, end);
+    this.running.length = lowerBound(this.running, end);
+  }
+}
+
+export function toolActivity({ id, body }: Item) {
+  if (body.kind === "tool") return { id, tool: body.tool, label: body.label };
+}
+
 export interface ChildPage<T> {
+  last: number;
+  active: ReturnType<typeof toolActivity>;
+  tools: [ToolKind, number][];
   positions: readonly number[];
   item: (ord: number) => T;
   position: (id: string) => number | undefined;
@@ -141,7 +181,8 @@ export interface ChildPage<T> {
  * one block. Pages break at standalone rows, never inside a run. */
 export class StepIndex {
   private blocks = new Map<number, Block>();
-  private children = new Map<string, number[]>();
+  private children = new Map<string, ChildIndex>();
+  private compact = new Map<number, ChildIndex>();
   private answers: number[] = [];
   private running: number[] = [];
   private rows: number[] = [];
@@ -153,22 +194,26 @@ export class StepIndex {
     const before = old && previous && visibleStep(old) ? previous : undefined;
     const after = parent && visibleStep(item) ? parent : undefined;
     const ord = item.ord;
-    if (before !== after) {
-      if (before) {
-        const positions = this.children.get(before)!;
-        positions.splice(lowerBound(positions, ord), 1);
-        if (!positions.length) this.forget(before, ords);
+    // Streaming a child's prose changes no positions or tool counts.
+    const reindex = before !== after || old?.body.kind === "tool" || item.body.kind === "tool";
+    if (reindex && before && old) {
+      const group = this.children.get(before)!;
+      if (group.update(old, false, false)) this.compact.delete(ord);
+      if (before !== after && !group.positions.length && !group.calls.size) this.forget(before, ords);
+    }
+    if (reindex && after) {
+      let group = this.children.get(after);
+      if (!group) {
+        group = new ChildIndex();
+        this.children.set(after, group);
+        const owner = ords.get(after)!;
+        if (this.foldable.has(owner)) include(this.rows, owner);
+        // A previously anonymous tool can acquire a nested conversation.
+        const outer = this.compact.get(owner);
+        if (outer) include(outer.positions, owner);
+        this.invalidate(owner);
       }
-      if (after) {
-        const positions = this.children.get(after);
-        if (positions) include(positions, ord);
-        else {
-          this.children.set(after, [ord]);
-          const owner = ords.get(after);
-          if (owner !== undefined && this.foldable.has(owner)) include(this.rows, owner, true);
-          this.invalidate(owner);
-        }
-      }
+      if (group.update(item, true, this.children.has(item.id))) this.compact.set(ord, group);
     }
     const key = Math.floor(ord / BLOCK);
     if (!old && !(ord % BLOCK)) this.blocks.set(key, []);
@@ -194,14 +239,19 @@ export class StepIndex {
   private forget(id: string, ords: ReadonlyMap<string, number>) {
     this.children.delete(id);
     const owner = ords.get(id);
-    if (owner !== undefined && this.foldable.has(owner)) include(this.rows, owner, false);
+    if (owner !== undefined) {
+      if (this.foldable.has(owner)) include(this.rows, owner, false);
+      const outer = this.compact.get(owner);
+      if (outer) include(outer.positions, owner, false);
+    }
     this.invalidate(owner);
   }
 
   cut(len: number, ords: ReadonlyMap<string, number>) {
-    for (const [id, positions] of this.children) {
-      positions.length = lowerBound(positions, len);
-      if (!positions.length) this.forget(id, ords);
+    for (const ord of this.compact.keys()) if (ord >= len) this.compact.delete(ord);
+    for (const [id, group] of this.children) {
+      group.cut(len);
+      if (!group.positions.length && !group.calls.size) this.forget(id, ords);
     }
     for (const ord of this.foldable) if (ord >= len) this.foldable.delete(ord);
     this.rows.length = lowerBound(this.rows, len);
@@ -249,8 +299,15 @@ export class StepIndex {
     const item = (ord: number) => at(all, ord);
     const position = (id: string) => ords.get(id);
     return (parent: string): ChildPage<T> | undefined => {
-      const positions = this.children.get(parent);
-      if (positions) return { positions, item, position };
+      const group = this.children.get(parent);
+      if (!group) return;
+      const ord = group.running.at(-1);
+      const active = ord === undefined ? undefined : toolActivity(item(ord));
+      const tools = [...group.calls].sort((a, b) => a[1][0] - b[1][0])
+        .map(([kind, list]): [ToolKind, number] => [kind, list.length]);
+      let last = group.positions.at(-1) ?? -1;
+      for (const list of group.calls.values()) last = Math.max(last, list[list.length - 1]);
+      return { positions: group.positions, item, position, active, tools, last };
     };
   }
 

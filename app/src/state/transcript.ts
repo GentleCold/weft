@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, snapshot, untrack } from "solid
 import { asset } from "../lib/cache";
 import { itemSize } from "../lib/history";
 import { lowerBound } from "../lib/list";
-import { startsTurn, StepIndex } from "../lib/steps";
+import { startsTurn, StepIndex, toolActivity } from "../lib/steps";
 import type { HistoryCursor, Reply } from "../proto";
 import { content, historyRun, liveIndex, query, type SessionView, type Transcript, type ViewItem } from "./sessions";
 
@@ -171,9 +171,7 @@ export function createTranscript(id: string, reading: () => string | undefined) 
   };
   const activeTool = () => {
     const ord = current()?.index.steps.activeTool(turns().at(-1) ?? start());
-    if (ord === undefined) return;
-    const { id, body } = item(ord);
-    if (body.kind === "tool") return { id, tool: body.tool, label: body.label };
+    if (ord !== undefined) return toolActivity(item(ord));
   };
   const children = () => {
     const view = current();
