@@ -5,7 +5,7 @@ import type { JSX } from "@solidjs/web";
 import { cacheUsage, clearDownloads } from "../lib/cache";
 import { phone } from "../lib/device";
 import { compactBytes, delayText, reasonOf } from "../lib/format";
-import { allowed, noticePreviews, showNoticePreviews } from "../lib/notify";
+import { allowed, noticePreviews, showNoticePreviews, testNotification } from "../lib/notify";
 import type { Machine } from "../proto";
 import { approvals, hub, renameMachine, routeMachine, targetOf, targetOfMachine } from "../state/hub";
 import { ask, content } from "../state/sessions";
@@ -144,6 +144,9 @@ function NoticesSection(): JSX.Element {
           </span>
         </Show>
         <span class="grow" />
+        <Show when={notices()}>
+          <Button onClick={() => void testNotification()}>{t.settings.noticeTest}</Button>
+        </Show>
         <Show when={notices() === false}>
           <Button onClick={allow}>{t.settings.noticesAllow}</Button>
         </Show>

@@ -102,7 +102,7 @@ function catalog() {
   const machine = "a".repeat(32), project = "b".repeat(32), preset = "c".repeat(32), id = "d".repeat(32);
   hub.machines.set(machine, { id: machine, endpoint: {}, clis: ["codex", "claude"], online: true, purged: [] });
   hub.projects.set(project, { id: project, machine_id: machine, cwd: "/example" });
-  hub.presets.set(preset, { id: preset, machine_id: machine, cli: "codex", native_auth: true, model: null });
+  hub.presets.set(preset, { id: preset, machine_id: machine, cli: "codex" });
   const parent = { id, project_id: project, preset_id: preset, run_id: id, avatar: 0, worktree: null,
     model: "sample", effort: "medium", cwd: "/example", state: "idle", archived: null };
   hub.sessions.set(id, parent);
@@ -111,8 +111,8 @@ function catalog() {
 
 test("registration commits one local parent link with its child, never a partial or stale result", async () => {
   const { vault, hub, machine, project, parent } = catalog();
-  const next = { id: "e".repeat(32), project_id: project, source: parent.id, run_id: parent.run_id,
-    archive_seen: 0, cwd: "/example/.weft/worktrees/test", worktree: "test", fork: false };
+  const next = { selection: parent, id: "e".repeat(32), project_id: project, source: parent.id, run_id: parent.run_id,
+    archive_seen: 0, cwd: "/example/.weft/worktrees/test", worktree: "test" };
   for (const bad of [{ cwd: "/other" }, { archive_seen: 1 }, { project_id: "f".repeat(32) }]) {
     assert.throws(() => hub.registerThread(machine, { ...next, ...bad }));
   }
@@ -132,20 +132,37 @@ test("registration commits one local parent link with its child, never a partial
   assert.deepEqual(view().active, []);
 });
 
-test("repeated provider binding is idempotent, separate by engine and never rewrites an active account", async () => {
+test("a provider belongs to one thread and can be chosen with any installed harness", async () => {
   const { hub, machine, preset, parent, project } = catalog();
-  const selection = { type: "use_account", machine_id: machine, cli: "codex", provider_id: "e".repeat(32) };
-  const id = await hub.useAccount(selection);
-  assert.equal(await hub.useAccount(selection), id);
-  assert.notEqual(await hub.useAccount({ ...selection, cli: "claude" }), id);
-  assert.equal(await hub.useAccount({ ...selection, provider_id: null }), preset);
-  await assert.rejects(hub.update({ type: "save_preset", preset: { ...hub.presets.get(preset),
-    provider_id: selection.provider_id, native_auth: false, name: "test" } }));
-  assert.equal(hub.sessions.get(parent.id).preset_id, preset);
-  const choice = { type: "create_session", preset_id: id, project_id: project, model: "sample",
-    worktree: null, effort: "medium" };
-  assert.equal(hub.start(choice, "r").session.effort, "medium");
+  const other = "f".repeat(32), provider_id = "e".repeat(32);
+  hub.presets.set(other, { id: other, machine_id: machine, cli: "claude" });
+  const choice = { type: "create_session", preset_id: preset, project_id: project, model: "sample",
+    worktree: null, effort: "medium", provider_id };
+  assert.throws(() => hub.start(choice, "r"));
+  await hub.providerIndex(machine, [provider_id], null, []);
+  for (const preset_id of [preset, other]) {
+    const { session } = hub.start({ ...choice, preset_id }, "r");
+    assert.equal(session.provider_id, provider_id);
+    assert.equal(session.effort, "medium");
+  }
+  assert.equal(hub.presets.size, 2);
+  assert.equal(parent.provider_id, undefined);
   assert.throws(() => hub.start({ ...choice, effort: "invalid" }, "r"));
+  assert.throws(() => hub.start({ ...choice, provider_id: "" }, "r"));
+  const next = { id: "1".repeat(32), source: parent.id, run_id: parent.run_id, archive_seen: 0,
+    project_id: project, cwd: parent.cwd, worktree: null, selection: { ...choice, preset_id: other } };
+  const registered = hub.registerThread(machine, next);
+  assert.equal(registered.preset_id, other);
+  assert.equal(registered.forked_from, null);
+  assert.equal(registered.provider_id, provider_id);
+  assert.equal(await hub.providerIndex(machine, [], provider_id, [registered]), false);
+  hub.sessions.set(registered.id, registered);
+  assert.equal(await hub.providerIndex(machine, [], provider_id, []), false);
+  hub.sessions.delete(registered.id);
+  assert.equal(await hub.providerIndex(machine, [], provider_id, []), true);
+  assert.throws(() => hub.start(choice, "stale"));
+  assert.throws(() => hub.registerThread(machine, next));
+  assert.throws(() => hub.registerThread(machine, { ...next, selection: { ...choice, preset_id: provider_id } }));
 });
 
 test("a child on another machine links to the actual parent machine in both directions", async () => {
@@ -230,4 +247,36 @@ test("a local archive selection never becomes a partner and is revoked with the 
   assert.equal(routes.listeners("y", machines).size, 0);
   routes.retire(new Map(), new Set(), new Set(), "client")();
   assert.deepEqual(view().links, []);
+});
+
+test("catalog consolidates harnesses atomically and retains each thread's source across reloads", async () => {
+  const { hub, machine, project, preset, parent } = catalog();
+  const bound = "1".repeat(32), provider_id = "2".repeat(32), second = "3".repeat(32);
+  const records = new Map([
+    [machine, { ...hub.machines.get(machine), endpoint: { isolated: false }, online: false, project_order: [] }],
+    [project, { ...hub.projects.get(project), general: true }],
+    [preset, { ...hub.presets.get(preset), created_at: 1, native_auth: true, name: "Local" }],
+    [bound, { ...hub.presets.get(preset), id: bound, created_at: 2, native_auth: false, provider_id, name: "Lab" }],
+    [parent.id, { ...parent, needs_access: false }],
+    [second, { ...parent, id: second, preset_id: bound, needs_access: false, archived: "4".repeat(32) }],
+  ]);
+  let commits = 0;
+  const vault = {
+    async *entries() { yield* structuredClone([...records.values()]); },
+    async read() {},
+    async write(changes) {
+      commits++;
+      for (const [id, value] of changes) value ? records.set(id, value) : records.delete(id);
+    },
+  };
+  for (let i = 0; i < 2; i++) {
+    const index = new Catalog(vault, () => assert.fail("premature snapshot"), () => {});
+    await index.load();
+    assert.equal(index.presets.size, 1);
+    assert.equal(index.sessions.get(second).preset_id, preset);
+    assert.equal(index.sessions.get(second).provider_id, provider_id);
+    assert.equal(index.sessions.get(parent.id).provider_id, undefined);
+    assert.equal(index.presets.get(preset).name, undefined);
+    assert.equal(commits, 1);
+  }
 });

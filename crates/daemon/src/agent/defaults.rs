@@ -51,3 +51,55 @@ pub async fn model(launch: &Launch) -> Option<String> {
     let model = configured.trim();
     (!model.is_empty()).then(|| model.to_string())
 }
+
+/// Read the CLI's local suggestions without starting a model session.
+pub async fn native_models(launch: &Launch) -> Vec<String> {
+    let mut models = model(launch).await.into_iter().collect::<Vec<_>>();
+    let mut add = |id: &str| {
+        let id = id.trim();
+        if !id.is_empty()
+            && id.len() <= 512
+            && !id.chars().any(char::is_control)
+            && !models.iter().any(|m| m == id)
+        {
+            models.push(id.to_owned());
+        }
+    };
+    match launch.cli {
+        Cli::Claude => ["sonnet", "opus", "haiku"].into_iter().for_each(add),
+        Cli::Codex => {
+            use tokio::io::{AsyncReadExt, BufReader};
+            let path = codex::config_dir(launch).join("models_cache.json");
+            if let Ok(file) = tokio::fs::File::open(path).await {
+                let mut bytes = Vec::new();
+                if BufReader::new(file)
+                    .take(4 << 20)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .is_ok()
+                {
+                    if let Ok(cache) = serde_json::from_slice::<Value>(&bytes) {
+                        for row in cache["models"].as_array().into_iter().flatten().take(256) {
+                            if row["visibility"] == "list" {
+                                if let Some(slug) = row["slug"].as_str() {
+                                    add(slug);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Cli::Agy => {
+            if let Some(list) = launch
+                .env
+                .get("AGY_LLM_GATEWAY_MODELS")
+                .cloned()
+                .or_else(|| std::env::var("AGY_LLM_GATEWAY_MODELS").ok())
+            {
+                list.split(',').take(256).for_each(add);
+            }
+        }
+    }
+    models
+}

@@ -276,7 +276,7 @@ impl Terminal {
                 let preset = config
                     .presets
                     .get(&id)
-                    .filter(|preset| preset.native_auth && preset.cli == cli)
+                    .filter(|preset| preset.cli == cli)
                     .ok_or_else(|| anyhow::anyhow!("choose a preset using this CLI's account"))?;
                 // Login needs only the effective CLI directory. Never copy provider
                 // secrets or arbitrary executable overrides into its environment.

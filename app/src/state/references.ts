@@ -113,7 +113,7 @@ export function label(id: string, ref: Reference) {
   const session = linkedThread(id, ref.thread);
   if (!session) return t.thread.missing;
   const name = session.project_id === sessionOf(id)?.project_id ? caption(session) : address(session);
-  const location = ref.version ? t.thread.note + " v" + ref.version : ref.message ? t.thread.message : "";
+  const location = ref.version ? t.thread.note : ref.message ? t.thread.message : "";
   return "@" + name + (location ? " · " + location : "");
 }
 

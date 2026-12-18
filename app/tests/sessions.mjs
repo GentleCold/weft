@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 // Use the client's deferred stores with synthetic streams and no device storage.
 const solid = new URL("solid.js", import.meta.resolve("solid-js"));
-const { flush } = await import(solid);
+const { flush, createRoot } = await import(solid);
 const vite = await createServer({
   configFile: false, envDir: false,
   server: { middlewareMode: true, watch: null, hmr: false, ws: false },
@@ -23,6 +23,7 @@ const vite = await createServer({
         export const onClearDownloads = () => {}, readSession = async () => {}, writeSession = async () => "saved";
         export const acceptHistory = readSession, rejectHistory = readSession;
         export const recentSessions = async () => [];
+        export const asset = () => ({ read: async () => undefined, write: async () => {} });
       `;
     },
   }],
@@ -440,6 +441,68 @@ test("a turn counts empty calls once across progress, preserves details and rese
   assert.equal(runs.get(131), undefined);
   assert.deepEqual(runs.get(136).positions, []);
   assert.deepEqual(runs.get(136).tools, [["execute", 1]]);
+});
+
+test("the rail includes insertions and excludes automated and nested messages across cuts", async () => {
+  const { StepIndex } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const steps = new StepIndex(), ords = new Map(), rows = [];
+  const put = (ord, body, parent) => {
+    const item = { id: String(ord), ord, body, parent };
+    steps.put(item, rows[ord], ords);
+    rows[ord] = item;
+    ords.set(item.id, ord);
+  };
+  const user = { kind: "user" };
+  const agent = { kind: "tool", agent: {}, status: "running", diffs: [] };
+  put(0, user);
+  put(1, agent);
+  put(2, { ...user, route: { mode: "steer" } });
+  put(3, { ...user, route: { mode: "interrupt" } });
+  put(4, { ...user, route: { wake_at: 0 } });
+  put(5, { ...user, route: { source: "other" } });
+  put(6, user, "1");
+  put(7, agent, "1");
+  put(8, { ...agent, status: "background" });
+  assert.deepEqual(steps.prompts, [0, 2, 3]);
+  assert.deepEqual(steps.agents, [1, 8]);
+  put(1, { ...agent, status: "done" });
+  assert.deepEqual(steps.agents, [8]);
+  assert.deepEqual(steps.inside(rows, ords)("1").positions, [6, 7]);
+  put(8, { ...agent, status: "failed" });
+  assert.deepEqual(steps.agents, []);
+  put(8, agent);
+  steps.cut(3, ords);
+  assert.deepEqual(steps.prompts, [0, 2]);
+  assert.deepEqual(steps.agents, []);
+});
+
+test("a launcher before the live window is not a question and retires independently", async (t) => {
+  const { view, receive, sent } = await fixture(t, 1000);
+  const launcher = { id: "child", ord: 17, seq: 18, body: { kind: "tool", label: "Test", status: "running", agent: {}, diffs: [] } };
+  const form = { id: "ask", ord: 20, seq: 21, body: { kind: "question", answers: null } };
+  receive({ type: "attention", state: "running", usage: {}, turn: "turn", run_id: "run" });
+  receive({ type: "controls", order: [21, 18], items: [form, launcher] });
+  assert.deepEqual([...view.attention].map((item) => item.id), ["ask"]);
+  assert.deepEqual([...view.activeAgents].map((item) => item.id), ["child"]);
+  const { createTranscript } = await vite.ssrLoadModule("/src/state/transcript.ts");
+  const timeline = createRoot((dispose) => {
+    t.after(dispose);
+    return createTranscript("a", () => undefined);
+  });
+  const body = { kind: "tool", status: "running", tool: "execute", label: "Tests", diffs: [] };
+  receive({ type: "upsert", items: [{ id: "running", ord: 1001, seq: 1002, parent: "child", body }] });
+  assert.equal(timeline.position("child"), undefined);
+  assert.equal(timeline.children()("child").active.id, "running");
+  assert.deepEqual(timeline.page(1000, 1002).items.map((item) => item.id), ["turn"]);
+  const cursor = view.positionsAt;
+  for (let i = 0; i < 30; ++i) receive({ type: "append", item_id: "old", seq: 1003 + i, text: "." });
+  assert.equal(view.positionsAt, cursor);
+  assert.equal(view.earlier, 1032);
+  await respond("a", "child", { text: "no" });
+  assert.equal(sent.some((m) => m.type === "respond"), false);
+  receive({ type: "controls", order: [21], items: [] });
+  assert.equal(view.activeAgents.length, 0);
+  assert.equal(view.attention[0].id, "ask");
 });
 
 test("the live tool follows progress, completion out of order and turn boundaries", async () => {

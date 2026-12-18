@@ -22,7 +22,7 @@ pub use slash::Commands;
 pub static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) use codex::{live_control, Control};
-pub use defaults::model as default_model;
+pub use defaults::{model as default_model, native_models};
 pub use extensions::{list as extensions, set as set_extension};
 pub use local::{list as cli_sessions, read as cli_session, Continuation};
 pub use memory::list as memory;

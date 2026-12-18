@@ -1,30 +1,25 @@
-import type { Cli, Preset, ProviderInfo } from "../proto";
+import type { Preset, Session } from "../proto";
 
-// Old named presets remain valid foreign keys. Prefer the thread's own ID,
-// then the last-used binding. Environment IDs identify distinct accounts.
-export function accountChoices(
-  machine: string, clis: Cli[], presets: Preset[], providers: ProviderInfo[], current?: string,
-) {
-  const seen = new Set<string>();
-  const result: Preset[] = [];
-  const add = (p: Preset) => {
-    const key = JSON.stringify([p.cli, p.native_auth, p.provider_id, p.env_id]);
-    if (seen.has(key)) return;
-    seen.add(key);
-    result.push(p);
-  };
-  const own = presets.find((p) => p.id === current);
-  if (own) add(own);
-  for (const preset of presets) add(preset);
-  const sources = new Set(providers.map((p) => p.id));
-  for (const p of presets) if (p.provider_id) sources.add(p.provider_id);
-  for (const cli of clis) {
-    // A virtual choice becomes a binding only when the user submits.
-    for (const provider of [undefined, ...sources]) {
-      add({ id: "+" + cli + "/" + (provider ?? ""), cli, machine_id: machine,
-        automatic: !provider, native_auth: !provider, provider_id: provider,
-        name: "", model: null, created_at: 0 });
-    }
+// Snapshot once when the dialog opens. A live update must not reorder choices
+// or replace the selection under a pointer.
+export function threadChoices(machine: string, presets: Preset[], sessions: Session[], current?: Session) {
+  const active = presets.find((p) => p.machine_id === machine && p.id === current?.preset_id);
+  const available = presets.filter((p) => p.machine_id === machine &&
+    (active && p.cli === active.cli ? p.id === active.id : !p.env_id));
+  const recent = new Map<string, Session>();
+  const models = new Map<string, Session>();
+  for (const s of sessions) {
+    if (s.archived || s.needs_access) continue;
+    const key = s.preset_id + "/" + (s.provider_id ?? "");
+    if ((recent.get(s.preset_id)?.updated_at ?? -1) < s.updated_at) recent.set(s.preset_id, s);
+    if ((models.get(key)?.updated_at ?? -1) < s.updated_at) models.set(key, s);
   }
-  return result;
+  available.sort((a, b) => (recent.get(b.id)?.updated_at ?? 0) - (recent.get(a.id)?.updated_at ?? 0));
+  return {
+    order: available.map((p) => p.id),
+    provider: (id: string) => recent.get(id)?.provider_id,
+    model: (id: string, provider: string | undefined) =>
+      current?.preset_id === id && current.provider_id === provider ? current.model :
+        models.get(id + "/" + (provider ?? ""))?.model,
+  };
 }

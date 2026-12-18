@@ -315,9 +315,9 @@ fn oversized_body_gets_its_own_page_and_empty_creation_keeps_its_instruction() -
     copy.meta.creation = Some(serde_json::from_value(serde_json::json!({
         "issued": 1, "enrollment":"test", "prompt":"instruction", "reply":false,
         "directory":{"path":"/fixture","node":[1,2],"created":1},
-        "root":"/fixture","preset_id":"preset",
+        "root":"/fixture","reference":false,
         "registration":{"id":"new","retire":false,"source":"source","run_id":"run",
-                         "archive_seen":1,"project_id":"p","fork":false,"cwd":"/fixture","worktree":null}
+                         "archive_seen":1,"project_id":"p","selection":{"preset_id":"preset","model":null,"effort":null},"cwd":"/fixture","worktree":null}
     }))?);
     let mut streaming = false;
     let job = copy.start(&mut db, &path, &mut streaming).unwrap();

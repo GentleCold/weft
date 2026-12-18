@@ -6,6 +6,10 @@ use weft_proto::ThreadRevision;
 
 pub(crate) fn fixture() -> (RemoteTicket, RemoteAction) {
     let action = RemoteAction {
+        reference: false,
+        provider: None,
+        model: None,
+        effort: None,
         nonce: "f".repeat(32),
         argv: vec!["printf".into(), "hello\n世界".into()],
         title: String::new(),
@@ -35,6 +39,19 @@ pub(crate) fn fixture() -> (RemoteTicket, RemoteAction) {
         challenge: weft_common::new_id(),
     };
     (ticket, action)
+}
+
+#[test]
+fn saved_commands_do_not_implicitly_attach_a_thread_index() {
+    let stored = serde_json::json!({"nonce":"n","argv":["pwd"],"title":"","prompt":""});
+    let mut action: RemoteAction = serde_json::from_value(stored).unwrap();
+    assert!(!action.reference);
+    let plain = digest(&action);
+    action.reference = true;
+    assert_ne!(plain, digest(&action));
+    let linked = digest(&action);
+    action.provider = Some("lab".into());
+    assert_ne!(linked, digest(&action));
 }
 
 #[test]
@@ -133,9 +150,21 @@ fn local_and_remote_proposals_require_explicit_argument_boundaries() {
     assert_eq!(argv, ["tool", "a b", "--turn", "unchanged"]);
     assert!(parse(&["exec", "machine", "tool"]).is_err());
     assert!(parse(&["machines"]).is_ok());
+    assert!(parse(&["note", "--version", "2"]).is_err());
     assert!(parse(&["projects", "--machine", "device"]).is_ok());
     let create = ["create", "--title", "title", "--prompt", "prompt"];
     assert!(parse(&create).is_ok());
+    assert!(parse(&["fork", "--title", "x", "--prompt", "y"]).is_err());
+    assert!(parse(
+        &[
+            &create[..],
+            &["--harness", "agy", "--account", "--reference"]
+        ]
+        .concat()
+    )
+    .is_ok());
+    assert!(parse(&[&create[..], &["--provider", "local", "--account"]].concat()).is_err());
+    assert!(parse(&[&create[..], &["--harness", "unknown"]].concat()).is_err());
     assert!(parse(&[&create[..], &["--worktree", "branch"]].concat()).is_ok());
     let remote = [&create[..], &["--machine", "b"]].concat();
     assert!(parse(&remote).is_err());

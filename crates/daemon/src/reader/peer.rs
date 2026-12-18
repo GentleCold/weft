@@ -644,14 +644,14 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
             }
             Operation::Note(version) => {
                 ensure!(
-                    suffix.is_empty() || version.is_some_and(|n| suffix == format!("~{n}")),
+                    version.map_or_else(|| suffix.is_empty(), |n| suffix == format!("~{n}")),
                     "note outside link"
                 );
                 node.store()
                     .read(move |db| {
                         let _slot = slot;
                         let note = notebook::read(&db, &thread, version)?;
-                        Ok(json!({"text": note.text, "version": note.version}))
+                        Ok(json!({"text": note.text}))
                     })
                     .await?
             }

@@ -964,7 +964,7 @@ pub fn restore(
 ) -> Result<()> {
     ensure!(
         selection.is_some()
-            || config.presets.values().all(|p| p.automatic) && config.sessions.is_empty(),
+            || config.presets.values().all(|p| p.env_id.is_none()) && config.sessions.is_empty(),
         "restore requires an empty machine"
     );
     authorize()?;

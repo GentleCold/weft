@@ -18,7 +18,18 @@ pub struct ProjectLocation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ThreadSelection {
+    pub preset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<crate::Effort>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Registration {
+    pub selection: ThreadSelection,
     /// Hub challenge of the exact cross-machine creation.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -31,7 +42,6 @@ pub struct Registration {
     #[ts(type = "number")]
     pub archive_seen: u64,
     pub project_id: String,
-    pub fork: bool,
     pub cwd: String,
     pub worktree: Option<String>,
 }

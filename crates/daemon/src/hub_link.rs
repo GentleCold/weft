@@ -165,6 +165,11 @@ async fn connection(
         ready,
     );
     tokio::pin!(listener);
+    let mut providers = node.profiles.updates();
+    let initial = providers.borrow_and_update().clone();
+    if let Some(index) = initial {
+        wire.tx.send(&frame(&index)?).await?;
+    }
     let mut remote = identity.access.remote.outgoing.subscribe();
     let mut links = identity.access.updates();
     // Subscribe before reading the outbox so a concurrent cut cannot
@@ -257,6 +262,12 @@ async fn connection(
         loop {
             tokio::select! {
                 _ = &mut listener, if synced => anyhow::bail!("relay listener stopped"),
+                Ok(()) = providers.changed() => {
+                    let index = providers.borrow_and_update().clone();
+                    if let Some(index) = index {
+                        wire.tx.send(&frame(&index)?).await?;
+                    }
+                }
                 next = remote.recv(), if synced => {
                     wire.tx.send(&frame(&next?)?).await?;
                 }
@@ -270,6 +281,7 @@ async fn connection(
                 }
                 Some(message) = inbox.recv() => {
                     match message {
+                        HubToDaemon::ProvidersChecked { request_id, ok } => node.profiles.checked(request_id, ok),
                         HubToDaemon::Welcome { version } => {
                             tracing::info!("connected to the hub (weft {version})");
                         }

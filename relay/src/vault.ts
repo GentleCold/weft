@@ -30,7 +30,7 @@ export class Vault {
 
   async *entries<T>() {
     const keys = this.sql.exec<{ id: string }>(
-      "SELECT id FROM records WHERE id NOT IN ('accounts', 'release', 'operations', 'machine_order')",
+      "SELECT id FROM records WHERE id NOT IN ('accounts', 'release', 'operations', 'machine_order') AND id NOT GLOB 'providers-*'",
     ).toArray();
     for (let i = 0; i < keys.length; i += 32) {
       const rows = await Promise.all(keys.slice(i, i + 32).map(({ id }) => this.read<T>(id)));

@@ -43,8 +43,8 @@ explanation in a note that the next thread can cite.
 
 - **Build and review.** Work in a project or a Git worktree. Review a
   branch file by file and return to just the changes since your last pass.
-- **Keep what you learn.** Collect text, code and images in versioned notes.
-  Link a thread to share its note or archive a revision with its images.
+- **Keep what you learn.** Keep text, code and images in a thread note.
+  Reference the note in another thread or archive it with its images.
 - **Pick up where you left off.** Insert a message, queue a follow-up
   or [wake one thread when another finishes](docs/guide.md#scheduled-wakes). Open the
   encrypted local copy while changes arrive in the background. Scroll up
@@ -62,19 +62,14 @@ explanation in a note that the next thread can cite.
 
 ## Get started
 
-1. Follow [setup](docs/setup.md#cloud-hub) to deploy your Worker with a
-   WAF rule. Use the source matching your [release](../../releases).
-2. Enter the Worker domain in the app. Use the first invitation on a
-   device you plan to keep. Only the trusted client can approve peers.
-3. Invite a machine from a client, run `weftd` there and compare the
-   six digits. Sign in to a CLI or add a provider. Start in the general
-   directory or open a project. Choose the model on the thread.
+1. **Deploy the Hub.** Follow the [setup guide](docs/setup.md#cloud-hub)
+   with the source matching your release.
+2. **Pair your first device.** Enter the Worker domain and accept the
+   invitation on a device you plan to keep. It approves other devices.
+3. **Connect a machine.** Invite it from the client, run `weftd` and
+   compare the six digits. Sign in to a CLI or save a provider once.
+   Open a thread and choose its harness, account and model.
 
-Weft is for one person. Every approved client has extensive access to the
-machines. Read [the trust model and backup contents](docs/security.md)
-before pairing a device. Keep a recovery key separately if you plan to
-restore on another device.
-
-[Guide](docs/guide.md) · [Setup and updates](docs/setup.md) ·
-[Limits](docs/limits.md) · [Development](docs/development.md) ·
-[Contributing](AGENTS.md) · [Apache-2.0](LICENSE)
+Each approved client has extensive access to your machines. Review
+[trust and backups](docs/security.md) before pairing. Store your recovery
+key separately from the backup.

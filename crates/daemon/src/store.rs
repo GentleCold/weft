@@ -589,6 +589,20 @@ fn initialize(db: &mut Connection) -> anyhow::Result<()> {
         "CREATE TABLE IF NOT EXISTS retired_links(scope TEXT PRIMARY KEY) WITHOUT ROWID",
     )?;
     drafts::stash_schema(db)?;
+    // Keep checkout ownership while resolving a lost registration receipt.
+    // The Hub retires unpublished copies. A committed thread instead holds
+    // its original instruction for review, without guessing credentials.
+    db.execute(
+        "UPDATE sessions SET creation=json_remove(json_set(creation,
+            '$.registration.retire',json('true'),'$.reference',json('false'),
+            '$.registration.selection',json_object('preset_id',json_extract(creation,'$.preset_id'))
+        ),'$.registration.fork','$.preset_id')
+        WHERE creation IS NOT NULL AND json_type(creation,'$.registration.selection') IS NULL
+          AND json_type(creation,'$.registration.fork') IN ('true','false')
+          AND json_extract(creation,'$.registration.id')=id
+          AND json_type(creation,'$.preset_id')='text'",
+        [],
+    )?;
     // Check attachment ownership even on a warm open, before resuming a purge.
     upload_refs::install(db)
 }
@@ -752,6 +766,36 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
     )?;
     drafts::schema(conn)?;
     forks::preserve_changes(conn)?;
+    Ok(())
+}
+
+#[test]
+fn interrupted_creation_is_held_once_without_replaying_the_instruction() -> anyhow::Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db)?;
+    let old = serde_json::json!({
+        "enrollment":"test", "prompt":"Keep me","preset_id":"old",
+        "directory":{"path":"/fixture","node":[1,2],"created":1},"root":"/fixture",
+        "registration":{"id":"s","retire":false,"source":"parent","run_id":"run","archive_seen":1,
+                        "project_id":"p","fork":false,"cwd":"/fixture","worktree":null}
+    });
+    db.execute(
+        "INSERT INTO sessions(id,creation) VALUES('s',?1)",
+        [old.to_string()],
+    )?;
+    initialize(&mut db)?;
+    initialize(&mut db)?;
+    let held: crate::agenda::Creation =
+        db.query_row("SELECT creation FROM sessions WHERE id='s'", [], |row| {
+            json_field(row, 0)
+        })?;
+    assert!(held.registration.retire);
+    assert_eq!(held.registration.selection.preset_id, "old");
+    assert_eq!(held.instruction(false).text, "Keep me");
+    assert_eq!(
+        held.instruction(false).delivery,
+        Some(weft_proto::SendStatus::Review)
+    );
     Ok(())
 }
 

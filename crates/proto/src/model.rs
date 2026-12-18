@@ -145,22 +145,11 @@ impl Effort {
     }
 }
 
-/// Authentication and launch defaults for a harness on one machine.
+/// An installed harness and its native history location on one machine.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Preset {
-    /// A machine can run its installed CLIs without a configuration step.
-    #[serde(default)]
-    pub automatic: bool,
     pub id: String,
-    pub name: String,
     pub machine_id: String,
-    #[serde(default)]
-    pub native_auth: bool,
-    /// An explicit model, or the CLI default.
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub env_id: Option<String>,
@@ -171,25 +160,6 @@ pub struct Preset {
     pub last_effort: Option<Effort>,
     #[ts(type = "number")]
     pub created_at: u64,
-}
-
-/// What a client sends to create or edit a preset. `id: None` creates one.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct PresetInput {
-    pub id: Option<String>,
-    pub name: String,
-    pub machine_id: String,
-    #[serde(default)]
-    pub native_auth: bool,
-    /// Null selects the CLI default.
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub provider_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub env_id: Option<String>,
-    pub cli: Cli,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -205,6 +175,9 @@ pub struct Session {
     pub project_id: String,
     pub id: String,
     pub preset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_id: Option<String>,
     /// The model for this thread. Null uses the selected CLI's default.
     pub model: Option<String>,
     /// A compare-and-set token for changes to the execution context.

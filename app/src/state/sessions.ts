@@ -12,7 +12,7 @@ import {
   type ObservedTurn, writeSession,
 } from "../lib/cache";
 import type { DeviceReader } from "../lib/credentials";
-import { needsReply, startsTurn, StepIndex } from "../lib/steps";
+import { activeAgent, needsReply, startsTurn, StepIndex } from "../lib/steps";
 import { lowerBound } from "../lib/list";
 import { forkItems, itemSize, messageSize, queueSize, streamOf } from "../lib/history";
 import { createLink, type Link, type LinkStatus, type PreviewRequest } from "../lib/link";
@@ -78,12 +78,15 @@ export interface SessionView extends Transcript {
   epoch: number;
   /** Last change before start. A new reply in the live tail leaves this alone. */
   earlier: number;
+  /** Only a replacement of the prefix can move its user messages. */
+  positionsAt?: number;
   runId?: string;
   historyEnd?: number;
   timeline?: { id: string; runs: RunLocation[] };
   preview?: ViewItem[];
   /** Latest requests, independent of transcript catch-up and pagination. */
   attention?: ViewItem[];
+  activeAgents?: ViewItem[];
   controlsReady?: boolean;
   hiddenFiles?: FileSelection;
   blocking?: number | null;
@@ -1552,7 +1555,7 @@ export async function respond(sessionId: string, itemId: string, response: UserR
   const held = tracks.get(sessionId);
   const daemon = held?.machineId ? daemons.get(held.machineId) : undefined;
   if (!daemon?.online || !held?.control || held.control !== held.stream ||
-      !held.forms || !Array.from(held.forms.values()).some((item) => item.id === itemId)) {
+      !held.forms || !Array.from(held.forms.values()).some((item) => item.id === itemId && item.body.kind !== "tool")) {
     return showError(sessionId, t.item.retryAnswer);
   }
   if (content.views[sessionId]?.submitting.includes(itemId)) return;
@@ -2425,6 +2428,7 @@ function restore(sessionId: string, held: Track, kept: Restored): void {
   setContent((draft) => {
     draft.views[sessionId].start = start;
     draft.views[sessionId].earlier = held.earlier;
+    draft.views[sessionId].positionsAt = held.earlier;
     draft.views[sessionId].loaded = true;
     delete draft.views[sessionId].preview;
   });
@@ -2520,6 +2524,7 @@ function trimTail(id: string, held: Track) {
     held.cached = undefined;
     view.start = held.start;
     view.earlier = held.earlier;
+    view.positionsAt = held.earlier;
     view.items.splice(0, cut);
     view.turns.splice(0, lowerBound(view.turns, held.start));
     view.unanswered = view.unanswered.filter((ord) => ord >= held.start);
@@ -2699,7 +2704,9 @@ function receive(machineId: string, message: DaemonToClient): void {
       if (!items.every((item) => !!item)) return resync(sessionId, held);
       held.forms = new Map(items.map((item) => [item.seq, item]));
       held.formBytes = items.reduce((n, item) => n + itemSize(item), 0);
-      keepAnswers(sessionId, new Set(items.map((item) => item.id)), first);
+      const forms = items.filter((item) => item.body.kind !== "tool");
+      const agents = items.filter(activeAgent);
+      keepAnswers(sessionId, new Set(forms.map((item) => item.id)), first);
       setContent((draft) => {
         const view = draft.views[sessionId];
         view.controlsReady = held.control === held.stream;
@@ -2709,7 +2716,10 @@ function receive(machineId: string, message: DaemonToClient): void {
           view.commandRun = message.run_id;
           view.commands = message.commands;
         }
-        const rows = items.map((item) => ({ ...item, fresh: false }));
+        const cards = agents.map((item) => ({ ...item, fresh: false }));
+        if (view.activeAgents) reconcile(cards, "id")(view.activeAgents);
+        else view.activeAgents = cards;
+        const rows = forms.map((item) => ({ ...item, fresh: false }));
         if (view.attention) reconcile(rows, "id")(view.attention);
         else view.attention = rows;
       });
@@ -2773,7 +2783,7 @@ function receive(machineId: string, message: DaemonToClient): void {
       cut(sessionId, held, message.len);
       place(sessionId, held, message.items, false);
       if (start && (moved || edited)) {
-        changedEarlier(sessionId, held, range.through, !moved && edited && !!held.reading);
+        changedEarlier(sessionId, held, range.through, !moved && edited && !!held.reading, true);
       }
       held.seq = range.through;
       // Start sealing a finished snapshot now. Only live edits need
@@ -2950,13 +2960,14 @@ function setQueue(sessionId: string, held: Track, queue: Queued[]): void {
 }
 
 // Only streamed text modifies a row in place.
-function changedEarlier(id: string, held: Track, seq: number, refresh = false) {
+function changedEarlier(id: string, held: Track, seq: number, refresh = false, replaced = false) {
   held.seq = Math.max(held.seq, seq);
   if (seq <= held.earlier) return;
   held.earlier = seq;
   setContent((draft) => {
     const view = draft.views[id];
     view.earlier = seq;
+    if (replaced) view.positionsAt = seq;
     if (refresh) view.epoch++;
   });
   keepSoon(id, held);
@@ -3157,6 +3168,7 @@ function clearRows(sessionId: string, held: Track, start: number, unchanged = 0)
     if (!keepPages) draft.views[sessionId].epoch++;
     draft.views[sessionId].start = start;
     draft.views[sessionId].earlier = 0;
+    delete draft.views[sessionId].positionsAt;
     draft.views[sessionId].rev++;
     draft.views[sessionId].items = [];
     draft.views[sessionId].turns = [];
@@ -3176,6 +3188,7 @@ function resetHistory(sessionId: string, held: Track): void {
     delete draft.views[sessionId].runId;
     delete draft.views[sessionId].historyEnd;
     delete draft.views[sessionId].attention;
+    delete draft.views[sessionId].activeAgents;
     delete draft.views[sessionId].controlsReady;
     delete draft.views[sessionId].hiddenFiles;
     delete draft.views[sessionId].confirmed;

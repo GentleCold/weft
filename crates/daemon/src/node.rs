@@ -25,7 +25,7 @@ pub struct Node {
     shared: Shared,
     pub clock: crate::agenda::Clock,
     transfers: crate::transfer::Transfers,
-    profiles: crate::profiles::Profiles,
+    pub(crate) profiles: crate::profiles::Profiles,
     reader: Arc<crate::reader::Reader>,
     data_dir: PathBuf,
     /// See `Config::door`.
@@ -397,7 +397,7 @@ impl Node {
         if self.available(&target.id) {
             return Err("This thread already exists.".into());
         }
-        let launch = session::preset_launch(&self.config.borrow(), preset_id, cwd)?;
+        let launch = session::preset_launch(&self.config.borrow(), preset_id, cwd, None)?;
         let read = agent::cli_session(&launch, cli_session).await?;
         let mut points = Points::new();
         let mut items: Vec<Item> = read
@@ -517,7 +517,10 @@ impl Node {
             Ok(spec) => spec,
             Err(text) => return Reply::Failed { text: text.into() },
         };
-        if matches!(query, Query::History { .. } | Query::Related { .. }) {
+        if matches!(
+            query,
+            Query::History { .. } | Query::Related { .. } | Query::PromptPositions { .. }
+        ) {
             let flush = self
                 .live
                 .lock()
@@ -536,6 +539,7 @@ impl Node {
             query,
             Query::Related { .. }
                 | Query::History { .. }
+                | Query::PromptPositions { .. }
                 | Query::ReadThread { .. }
                 | Query::ResolveUploads { .. }
                 | Query::Stashes
@@ -594,6 +598,11 @@ impl Node {
                 .related(id.to_string(), section, before)
                 .await
                 .map_err(|_| "Could not read earlier messages.".to_string()),
+            Query::PromptPositions { before } => self
+                .store()
+                .prompt_positions(id.to_string(), before)
+                .await
+                .map_err(|_| "Could not locate earlier messages.".to_string()),
             Query::History { cursor } => self
                 .store()
                 .scrollback(id.to_string(), cursor)
@@ -626,14 +635,6 @@ impl Node {
                     .read(move |db| crate::notebook::read(&db, &id, version))
                     .await
                     .map(|note| Reply::Note { note })
-                    .map_err(|e| e.to_string())
-            }
-            Query::NoteDelta { version } => {
-                let id = id.to_owned();
-                self.shared
-                    .store
-                    .read(move |db| crate::notebook::delta(&db, &id, version))
-                    .await
                     .map_err(|e| e.to_string())
             }
             Query::ReadThread { read } => self
@@ -1034,7 +1035,7 @@ impl Node {
         cwd: &str,
         text: String,
     ) -> Result<Reply, String> {
-        let launch = session::preset_launch(&self.config.borrow(), preset_id, cwd)?;
+        let launch = session::preset_launch(&self.config.borrow(), preset_id, cwd, None)?;
         let (sessions, more) = agent::cli_sessions(&launch, text).await?;
         Ok(Reply::CliSessions { sessions, more })
     }

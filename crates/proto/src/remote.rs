@@ -53,6 +53,11 @@ pub struct RemoteTicket {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct RemoteAction {
+    #[serde(default)]
+    pub reference: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub nonce: String,
     pub argv: Vec<String>,
     pub title: String,

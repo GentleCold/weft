@@ -2,6 +2,6 @@
 import type { Cli } from "./Cli";
 
 /**
- * The references selecting the provider and native history for this preset.
+ * Native history location at the time of transfer.
  */
-export type TransferPreset = { id: string, cli: Cli, env_id: string | null, provider_id: string | null, };
+export type TransferPreset = { id: string, cli: Cli, env_id: string | null, };

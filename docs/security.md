@@ -45,7 +45,7 @@ Public requests can consume Cloudflare quota.
 
 | Location | Data and protection |
 | --- | --- |
-| Hub | Device public keys, credential hashes, machine and project paths, preset references, model choices, user-set context limits, thread index, user-set titles, status and unread state. The Worker processes this metadata over TLS. Durable Object records are sealed with AES-GCM under the deployment key. Protect the Cloudflare account and Worker secrets. |
+| Hub | Device public keys, credential hashes, machine and project paths, harness IDs and opaque machine provider IDs, model choices, user-set context limits, thread index, user-set titles, status and unread state. The Worker processes this metadata over TLS. Durable Object records are sealed with AES-GCM under the deployment key. Protect the Cloudflare account and Worker secrets. |
 | Relay | Endpoint addresses, room identifiers, timing and traffic sizes. The live Hub authorizes socket upgrades. Each client and machine authenticate their peer with enrolled Noise keys. Session data crosses the relay as ciphertext. |
 | Daemon | Weft transcripts, file changes, drafts, synchronized stashes, questions, notes, uploads, local files and native CLI data. Protect these with OS permissions and disk encryption. Provider keys and preset environments are encrypted separately with a key in the data directory. Someone with the complete directory can recover them. |
 | Client | Pairing credentials, cached index and conversation pages, file and directory data, local drafts, pending stashes including their files and pending sends use a non-exportable device encryption key. Layout preferences and bookkeeping such as IDs, sizes and timestamps may be visible locally. Software running as the device user may still use the key. |
@@ -110,7 +110,7 @@ the provider's usage before manually repeating an uncertain request.
   non-isolated machines. The destination checks its directory and claims a
   single-use ticket. A new thread can run tools as the destination user.
   A live turn can also run `weft exec` directly between these machines.
-- An agent can create or fork a local thread and schedule a future turn
+- An agent can create an empty local thread and schedule a future turn
   without a confirmation dialog. Linked agents can delegate work. Inspect
   and cancel pending continuations in the thread. Disconnects suspend
   delivery. A restore never runs old work. An archived thread remains
@@ -149,7 +149,7 @@ on a backup.
 | Index | Per-machine projects and order, presets, threads and their archive state | Selected project and mapped thread entries |
 | Conversation | Weft history, runs, synchronized drafts, queues and paused schedules, saved exchanges, note revisions, referenced attachments and available native records | Selected threads and related material when history is included |
 | Workspace | Eligible project files and associated worktrees, Git data where safe | Selected directories and associated worktrees within the transfer |
-| Providers | Machine provider configuration including keys, and used preset environments with known login variables removed | Destination presets and their local credentials |
+| Providers | Machine provider configuration including keys, and used preset environments with known login variables removed | Destination CLI account only. No source provider ID or key |
 | Device trust | Pair again separately | Unchanged |
 
 The backup covers connected machine data. A revoked machine's cached index,

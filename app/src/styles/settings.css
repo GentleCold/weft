@@ -95,20 +95,9 @@
 .profile-row + .profile-row, .provider-row + .provider-row { border-top: 1px solid var(--soft); }
 .provider-row { flex-wrap: wrap; gap: 0 8px; }
 .provider-row > .profile-row { flex: 1; padding-block: 8px; }
-.provider-bindings { flex: 0 0 auto; min-width: 0; max-width: 100%; }
-.provider-bindings[open] { flex-basis: 100%; padding: 0 4px 8px 24px; }
-.provider-bindings summary {
-  width: fit-content;
-  cursor: var(--cursor-link, pointer);
-  padding: 6px 4px;
-  color: var(--link);
-  font-size: 13px;
-}
-.provider-bindings .profile-row { justify-content: space-between; font-size: 13px; }
-.account-list .profile-row { overflow-wrap: anywhere; font-size: 13px; }
 .provider-row > .icon-btn { flex: none; }
 .provider-list > .profile-add { margin-top: 10px; }
-.harness-tools { flex: 1 1 100%; flex-wrap: wrap; gap: 4px; }
+.harness-tools { flex: 1 1 100%; justify-content: flex-end; gap: 4px; }
 @media (hover: hover) {
   .profile-row:hover, .profile-add:hover { background: var(--hl-soft); }
 }
@@ -138,9 +127,6 @@
 .machine-agents label { cursor: var(--cursor-link, pointer); color: var(--muted); gap: 6px; }
 .harness-all label { color: var(--ink); flex-wrap: wrap; }
 .harness-all input { flex: none; }
-@media (pointer: coarse) {
-  .provider-bindings summary { padding-block: 10px; min-height: 42px; }
-}
 @container (min-width: 346px) {
   .harness-row .harness-tools { display: flex; justify-content: space-between; }
   .harness-row .harness-tools .profile-add { width: auto; }
@@ -284,8 +270,6 @@
   .machine-tabs .icon { flex: none; width: 16px; height: 16px; }
   .harness-tools > .btn { white-space: normal; padding-inline: 4px; min-width: 0; }
   .profile-row > small { max-width: 28%; }
-  .provider-row:has(.provider-bindings) > .profile-row > small { display: none; }
-  .provider-bindings[open] { padding-inline: 4px; }
   .network-bridge { padding: 10px; gap: 7px; }
   .network-info { padding-inline: 12px; }
   .network-node > summary { gap: 7px; }

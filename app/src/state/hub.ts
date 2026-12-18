@@ -19,7 +19,7 @@ import { dismiss, noticePreviews, notify } from "../lib/notify";
 import { createRequests } from "../lib/requests";
 import type {
   Preset,
-  PresetInput,
+  ThreadSelection,
   ClientToHub,
   HubToClient,
   Machine,
@@ -467,44 +467,23 @@ export function executing(s: Session): boolean {
   return !!s.background || s.state === "running" || s.state === "needs_input";
 }
 
-export async function useAccount(machine_id: string, cli: Preset["cli"], provider?: string) {
-  const saved = await request((request_id) => ({
-    type: "use_account", request_id, machine_id, cli, provider_id: provider ?? null,
-  }), "config_saved");
-  if (saved.error || !saved.preset_id) throw new Error(t.preset.failed);
-  return saved.preset_id;
-}
-
-export async function savePreset(preset: PresetInput) {
-  const saved = await request((request_id) => ({ type: "save_preset", preset, request_id }), "config_saved");
-  if (saved.error) throw new Error(t.preset.failed);
-}
-
-export function presetInUse(id: string) {
-  return raw.sessions.some((s) => s.preset_id === id);
-}
-
-/** Creates a session in the directory of the preset's project; with
- *  `worktree`, in a new git worktree on that branch. Resolves with the id of
- *  the new session; rejects with the reason there is none. */
 export function createSession(
-  presetId: string, projectId: string, worktree: string | null = null, model = byId(hub.presets, presetId)?.model ?? null,
-  reuse: string | null = null, effort?: Preset["last_effort"],
+  presetId: string, projectId: string, worktree: string | null = null, model: string | null = null,
+  reuse: string | null = null, effort?: Preset["last_effort"], provider_id?: string,
 ): Promise<string> {
-  const branch = worktree?.trim() || "";
   return sessionFrom((request_id) => ({
-    type: "create_session", request_id, preset_id: presetId, project_id: projectId, worktree: branch, model, effort,
-    reuse: reuse ? currentRevision(reuse) : null,
+    type: "create_session", request_id, preset_id: presetId, project_id: projectId,
+    worktree: worktree?.trim() || null, model, effort, provider_id, reuse: reuse ? currentRevision(reuse) : null,
   }));
 }
 
 export function continueSession(
   session: Session, preset: string, model: string | null, project: string, branch: string | null, reuse: string | null,
-  effort?: Preset["last_effort"],
+  effort?: Preset["last_effort"], provider_id?: string,
 ) {
   return sessionFrom((request_id) => ({
     type: "continue_session", request_id, ...threadRevision(session), project_id: project,
-    preset_id: preset, model, effort, worktree: branch, reuse: reuse ? currentRevision(reuse) : null,
+    preset_id: preset, provider_id, model, effort, worktree: branch, reuse: reuse ? currentRevision(reuse) : null,
   }));
 }
 
@@ -520,13 +499,9 @@ export function forkSession(source: ThreadRevision, through: [number, number]): 
 /** Opens a conversation the preset's CLI keeps by itself as a session of the
  *  preset, which begins with a copy of it. Resolves with the id of the
  *  session; rejects with the reason there is none. */
-export function importSession(presetId: string, projectId: string, cliSession: string): Promise<string> {
+export function importSession(project_id: string, cli_session: string, choice: ThreadSelection) {
   return sessionFrom((request_id) => ({
-    type: "import_session",
-    request_id,
-    preset_id: presetId,
-    project_id: projectId,
-    cli_session: cliSession,
+    type: "import_session", request_id, project_id, cli_session, ...choice, effort: choice.effort ?? undefined,
   }));
 }
 
@@ -735,7 +710,7 @@ async function request<K extends HubToClient["type"]>(
 
 export function emptyMachines() {
   const used = new Set(raw.sessions.map((s) => s.project_id));
-  const occupied = new Set([...raw.presets.filter((p) => !p.automatic),
+  const occupied = new Set([...raw.presets.filter((p) => p.env_id),
     ...raw.projects.filter((p) => !p.general || used.has(p.id))].map((one) => one.machine_id));
   return raw.machines.filter((m) => m.online && !!m.endpoint && !occupied.has(m.id));
 }
@@ -743,7 +718,6 @@ export function emptyMachines() {
 export function transferPresets(machineId: string) {
   return raw.presets.filter((b) => b.machine_id === machineId).map((b) => ({
     id: b.id, cli: b.cli, env_id: b.env_id ?? null,
-    provider_id: b.provider_id ?? null,
   }));
 }
 

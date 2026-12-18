@@ -94,6 +94,10 @@ impl Session {
                 .available_at(&self.id, self.issued, true)
                 .map_err(anyhow::Error::msg)?;
             let mut payload = RemoteAction {
+                reference: false,
+                provider: None,
+                model: None,
+                effort: None,
                 nonce: weft_common::new_id(),
                 title: String::new(),
                 prompt: String::new(),
@@ -113,7 +117,7 @@ impl Session {
                     machine: Some(machine),
                     project: Some(project),
                     start,
-                    preset,
+                    options,
                 } => {
                     ensure!(
                         start.worktree.is_none(),
@@ -121,7 +125,11 @@ impl Session {
                     );
                     payload.title = start.title;
                     payload.prompt = start.prompt;
-                    (RemoteKind::Create, machine, Some(project), preset)
+                    payload.reference = options.reference;
+                    payload.provider = options.provider;
+                    payload.model = options.model;
+                    payload.effort = options.effort;
+                    (RemoteKind::Create, machine, Some(project), options.harness)
                 }
                 _ => anyhow::bail!("Choose a destination project."),
             };

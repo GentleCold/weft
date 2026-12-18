@@ -92,18 +92,23 @@ pub async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) -> Result
             return execute::run(&project.cwd, &directory, &action.argv).await;
         }
         let preset_id = ticket.preset_id.clone().context("missing preset")?;
-        ensure!(
-            node.config().presets.contains_key(&preset_id),
-            "Preset unavailable."
-        );
+        let selection = crate::session::proposal::selection(
+            &node.config(),
+            preset_id,
+            None,
+            action.provider.as_deref(),
+            action.model.as_deref(),
+            action.effort.as_deref(),
+        )?;
         let mut started = route.started.subscribe();
         let creation = crate::agenda::Creation {
+            reference: action.reference,
             issued: config.archive_serial,
             enrollment: node.store().enrollment.to_string(),
             directory,
             root: project.cwd.clone(),
-            preset_id,
             registration: Registration {
+                selection,
                 remote: Some(ticket.challenge.clone()),
                 id: job.clone(),
                 retire: false,
@@ -111,7 +116,6 @@ pub async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) -> Result
                 run_id: request.source.run_id.clone(),
                 archive_seen: request.source.archive_seen,
                 project_id: project.id.clone(),
-                fork: false,
                 cwd: project.cwd.clone(),
                 worktree: None,
             },

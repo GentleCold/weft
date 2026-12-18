@@ -21,17 +21,22 @@ function text(turn: ViewItem) {
 export function TurnRail(props: {
   turns: number[];
   initialOrd?: number;
-  item: (ord: number) => ViewItem;
+  attached: boolean;
+  item: (ord: number) => ViewItem | undefined;
   list: () => HTMLElement;
   answer: (turn: ViewItem) => string;
-  onGo: (turn: ViewItem) => void;
+  onGo: (ord: number) => void;
 }): JSX.Element {
   let rail!: HTMLDivElement;
   // Match the page before its first layout. Starting every rail at zero
   // animates across the entire thread each time the user switches tabs.
   const turnAt = (ord: number) => Math.max(0, lowerBound(props.turns, ord + 1) - 1);
   const [active, setActive] = createSignal(untrack(() => turnAt(props.initialOrd ?? Infinity)));
-  const [hover, setHover] = createSignal<number | null>(null);
+  // A late index page can prepend many positions while a finger is down.
+  // Keep the selected ordinal stable through that change.
+  const [target, setTarget] = createSignal<number | null>(null);
+  const hover = () => target() === null ? null : turnAt(target()!);
+  const setHover = (at: number | null) => setTarget(at === null ? null : props.turns[at]);
   const [fine, setFine] = createSignal(false);
   const [height, setHeight] = createSignal(342);
   const last = () => props.turns.length - 1;
@@ -55,7 +60,7 @@ export function TurnRail(props: {
     const list = props.list();
     const box = list.getBoundingClientRect();
     if (box.height) setHeight(Math.min(342, box.height * 0.72));
-    if (list.scrollHeight - list.scrollTop - list.clientHeight < 4) return setActive(last());
+    if (props.attached && list.scrollHeight - list.scrollTop - list.clientHeight < 4) return setActive(last());
     const line = box.top + Math.max(32, box.height * 0.08);
     let ord = -1;
     for (const node of list.querySelectorAll<HTMLElement>('.item[data-kind="user"]')) {
@@ -91,14 +96,15 @@ export function TurnRail(props: {
         drag.fineY = event.clientY;
         setFine(true);
       }
-      return clamp(drag.anchor + Math.round((event.clientY - drag.fineY) / (touch ? 13 : 8)));
+      return clamp(turnAt(drag.anchor) + Math.round((event.clientY - drag.fineY) / (touch ? 13 : 8)));
     }
     if (drag.fineY !== undefined) {
       drag.fineY = undefined;
       setFine(false);
     }
-    drag.anchor = Math.abs(event.clientY - drag.y) < 2 ? drag.at : under(event);
-    return drag.anchor;
+    const at = Math.abs(event.clientY - drag.y) < 2 ? turnAt(drag.at) : under(event);
+    drag.anchor = props.turns[at];
+    return at;
   };
   const clear = () => {
     drag = undefined;
@@ -108,8 +114,7 @@ export function TurnRail(props: {
   const jump = (at: number) => {
     clear();
     setActive(clamp(at));
-    const turn = props.item(props.turns[clamp(at)]);
-    if (turn) props.onGo(turn);
+    props.onGo(props.turns[clamp(at)]);
   };
   const key = (event: KeyboardEvent) => {
     const at = current();
@@ -147,7 +152,7 @@ export function TurnRail(props: {
       cancelAnimationFrame(frame);
     };
   });
-  createEffect(() => props.turns.length, later, { defer: true });
+  createEffect(() => [props.turns, props.attached], later, { defer: true });
   return (
     <>
       <div class="turn-rail" ref={rail} role="slider" tabindex="0" aria-label={t.chat.turns}
@@ -160,7 +165,7 @@ export function TurnRail(props: {
           if (event.button || !event.isPrimary) return;
           rail.setPointerCapture(event.pointerId);
           const at = hover() ?? under(event);
-          drag = { x: event.clientX, y: event.clientY, at, anchor: at };
+          drag = { x: event.clientX, y: event.clientY, at: props.turns[at], anchor: props.turns[at] };
           setHover(at);
         }}
         onPointerMove={(event) => {
@@ -184,18 +189,20 @@ export function TurnRail(props: {
         <i class="turn-thread" style={{ top: `${offset(active())}px` }} />
         <Show when={hover() !== null}><i class="turn-tip" style={{ top: `${offset(current())}px` }} /></Show>
       </div>
-      <Show when={hover() !== null && props.item(props.turns[current()])}>
-        {(turn) => (
-          <div class="turn-card" style={{ top: `calc(50% + ${offset(current()) - span() / 2}px)`,
-            transform: `translateY(-${offset(current()) / span() * 100}%)` }} aria-hidden="true">
-            <div class="turn-index">
-              <b class="mono">{current() + 1} / {props.turns.length}</b>
-              <Show when={dense()}><small>{fine() ? t.chat.preciseActive : t.chat.precise}</small></Show>
-            </div>
-            <strong>{text(turn())}</strong>
-            <Show when={props.answer(turn())}>{(said) => <span>{said()}</span>}</Show>
+      <Show when={hover() !== null}>
+        <div class="turn-card" style={{ top: `calc(50% + ${offset(current()) - span() / 2}px)`,
+          transform: `translateY(-${offset(current()) / span() * 100}%)` }} aria-hidden="true">
+          <div class="turn-index">
+            <b class="mono">{current() + 1} / {props.turns.length}</b>
+            <Show when={dense()}><small>{fine() ? t.chat.preciseActive : t.chat.precise}</small></Show>
           </div>
-        )}
+          <Show when={props.item(props.turns[current()])} fallback={<span>{t.chat.earlier}</span>}>
+            {(turn) => <>
+              <strong>{text(turn())}</strong>
+              <Show when={props.answer(turn())}>{(said) => <span>{said()}</span>}</Show>
+            </>}
+          </Show>
+        </div>
       </Show>
     </>
   );

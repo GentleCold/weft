@@ -427,19 +427,25 @@ test("a cancelled background window drains before retry and acknowledges every b
   assert.equal(cursor, file.length);
 });
 
-test("account choices preserve the selected legacy binding and share providers across engines", async () => {
-  const { accountChoices } = await vite.ssrLoadModule("/src/lib/accounts.ts");
-  const preset = { machine_id: "a", cli: "codex", native_auth: false, provider_id: "p" };
-  const active = { ...preset, id: "active", model: "custom" };
-  const choices = accountChoices("a", ["codex", "claude"], [
-    { ...preset, id: "recent" }, active, { ...preset, id: "other", env_id: "private" },
-  ], [{ id: "p" }], active.id);
-  assert.equal(choices[0], active);
-  assert.equal(choices.filter(p => p.native_auth).length, 2);
-  assert.equal(choices.filter(p => p.provider_id === "p").length, 3);
-  assert.ok(choices.some(p => p.id === "other"));
-  assert.ok(choices.some(p => p.cli === "claude" && p.provider_id === "p"));
-  assert.ok(!choices.some(p => p.id === "recent"));
+test("model suggestions follow a thread's harness and provider without creating bindings", async () => {
+  const { threadChoices } = await vite.ssrLoadModule("/src/lib/accounts.ts");
+  const presets = ["a", "b"].map((id) => ({ machine_id: "m", id, cli: id }));
+  const current = { preset_id: "a", provider_id: "p", model: "current", updated_at: 1 };
+  const choices = threadChoices("m", presets, [current, { ...current, model: "later", updated_at: 3 },
+    { ...current, provider_id: undefined, model: "native", updated_at: 2 },
+    { ...current, preset_id: "b", model: "other", updated_at: 4 }], current);
+  assert.deepEqual(choices.order, ["b", "a"]);
+  assert.equal(choices.provider("a"), "p");
+  assert.equal(choices.model("a", "p"), "current");
+  assert.equal(choices.model("b", "p"), "other");
+  assert.equal(choices.model("a", undefined), "native");
+  assert.equal(choices.model("b", undefined), undefined);
+
+  const legacy = { ...presets[0], id: "legacy", env_id: "isolated" };
+  const list = [...presets, legacy];
+  const sessions = [{ ...current, updated_at: 2 }, { ...current, preset_id: legacy.id }];
+  assert.deepEqual(threadChoices("m", list, sessions, sessions[1]).order, ["legacy", "b"]);
+  assert.deepEqual(threadChoices("m", list, sessions).order, ["a", "b"]);
 });
 
 test("background upload reads a file in bounded slices and sends exactly the original bytes", async () => {

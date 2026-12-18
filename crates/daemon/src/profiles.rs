@@ -10,8 +10,9 @@ use anyhow::{bail, ensure, Context};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use weft_common::new_id;
-use weft_proto::{Preset, ProfileAction, Provider, ProviderInfo, Reply};
+use weft_proto::{DaemonToHub, Preset, ProfileAction, Provider, ProviderInfo, Reply};
 
 use crate::{archive::FileId, session::Config};
 
@@ -207,7 +208,11 @@ pub(crate) struct Contents {
 /// Disk writes are serialized separately. Launching a preset only takes a
 /// snapshot, even while a slow filesystem is committing a change.
 #[derive(Default, Clone)]
-pub struct Profiles(Arc<RwLock<Arc<Contents>>>);
+pub struct Profiles {
+    data: Arc<RwLock<Arc<Contents>>>,
+    updates: watch::Sender<Option<DaemonToHub>>,
+    checked: watch::Sender<(String, bool)>,
+}
 
 pub fn destination(provider: &Provider) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -254,16 +259,60 @@ impl Profiles {
         }
         let mut data: Contents = crate::sealed::read(dir, FILE)?.unwrap_or_default();
         data.normalize();
-        Ok(Self(Arc::new(RwLock::new(Arc::new(data)))))
+        let profiles = Self::default();
+        profiles.install(data);
+        Ok(profiles)
+    }
+
+    fn publish(&self, data: &Contents, removing: Option<String>) -> String {
+        let request_id = new_id();
+        self.updates.send_replace(Some(DaemonToHub::ProviderIndex {
+            request_id: request_id.clone(),
+            ids: data.providers.keys().cloned().collect(),
+            removing,
+        }));
+        request_id
+    }
+
+    pub fn updates(&self) -> watch::Receiver<Option<DaemonToHub>> {
+        self.updates.subscribe()
+    }
+
+    pub fn checked(&self, request_id: String, ok: bool) {
+        self.checked.send_replace((request_id, ok));
+    }
+
+    fn install(&self, data: Contents) -> String {
+        let data = Arc::new(data);
+        *self.data.write().unwrap() = data.clone();
+        self.publish(&data, None)
+    }
+
+    async fn accepted(&self, id: &str) -> anyhow::Result<()> {
+        let mut replies = self.checked.subscribe();
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            replies.wait_for(|(request, _)| request == id),
+        )
+        .await
+        .context("wait for the Hub to reconnect")??;
+        ensure!(reply.1, "a thread is using this provider");
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Arc<Contents> {
-        self.0.read().unwrap().clone()
+        self.data.read().unwrap().clone()
     }
 
     pub(crate) fn backup(&self, config: &Config) -> anyhow::Result<Contents> {
         let mut copy = self.snapshot().as_ref().clone();
-        copy.validate(config.presets.values())?;
+        copy.validate(
+            config.presets.values(),
+            config
+                .sessions
+                .values()
+                .filter_map(|s| s.provider_id.as_ref()),
+        )?;
         let used: std::collections::HashSet<_> = config
             .presets
             .values()
@@ -305,7 +354,9 @@ impl Profiles {
         );
         let journal = Restoration::begin(dir, root, existing)?;
         match unpack(&journal) {
-            Ok(Some(data)) => *self.0.write().unwrap() = Arc::new(data),
+            Ok(Some(data)) => {
+                self.install(data);
+            }
             Ok(None) => (),
             Err(error) => {
                 let committed = crate::archive::committed(dir, &journal.id)?;
@@ -332,8 +383,21 @@ impl Profiles {
         Ok(())
     }
 
+    pub fn resolve_provider(&self, name: &str) -> anyhow::Result<String> {
+        let saved = self.data.read().unwrap();
+        let mut ids = saved
+            .providers
+            .iter()
+            .filter(|(id, p)| id.as_str() == name || p.name == name);
+        let (id, _) = ids
+            .next()
+            .context("unknown provider on the selected machine")?;
+        ensure!(ids.next().is_none(), "ambiguous provider, use its ID");
+        Ok(id.clone())
+    }
+
     pub fn provider(&self, id: &str) -> Result<Provider, String> {
-        self.0
+        self.data
             .read()
             .unwrap()
             .providers
@@ -343,7 +407,7 @@ impl Profiles {
     }
 
     pub fn approved_root(&self, target: &str) -> Option<String> {
-        self.0
+        self.data
             .read()
             .unwrap()
             .providers
@@ -353,7 +417,7 @@ impl Profiles {
     }
 
     pub fn env(&self, id: &str) -> Result<Env, String> {
-        self.0
+        self.data
             .read()
             .unwrap()
             .environments
@@ -365,7 +429,7 @@ impl Profiles {
     pub fn env_at(&self, id: Option<&str>, cwd: &Path) -> Result<Env, String> {
         let mut env = id.map(|key| self.env(key)).transpose()?.unwrap_or_default();
         check_home(&env)?;
-        let data = self.0.read().unwrap();
+        let data = self.data.read().unwrap();
         let dirs = data.relocated.get(id.unwrap_or_default());
         if dirs.is_some() || !data.relative.is_empty() {
             let canonical = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
@@ -399,27 +463,55 @@ impl Profiles {
                 })?;
                 Ok(Reply::ProviderModels { models })
             }
-            ProfileAction::ReadEnv { id } => {
-                ensure!(
-                    config
-                        .presets
-                        .values()
-                        .any(|preset| preset.env_id.as_ref() == Some(&id)),
-                    "unknown environment"
-                );
-                let env = self.env(&id).map_err(anyhow::Error::msg)?;
-                Ok(Reply::Environment { id, env })
+            ProfileAction::NativeModels {
+                preset_id,
+                project_id,
+            } => {
+                let project = config
+                    .projects
+                    .iter()
+                    .find(|p| p.id == project_id)
+                    .context("unknown project")?;
+                let launch = crate::session::preset_launch(&config, &preset_id, &project.cwd, None)
+                    .map_err(anyhow::Error::msg)?;
+                Ok(Reply::ProviderModels {
+                    models: crate::agent::native_models(&launch).await,
+                })
             }
-            ProfileAction::List => Ok(self.0.read().unwrap().list(None)),
+            ProfileAction::List => Ok(self.data.read().unwrap().list(None)),
             _ => {
-                let guard = WRITER.lock().await;
                 let store = self.clone();
-                tokio::task::spawn_blocking(move || {
-                    let _guard = guard;
-                    let mut data = store.0.read().unwrap().as_ref().clone();
+                // Finish the decision even if the requesting client disconnects.
+                tokio::spawn(async move {
+                    let _guard = WRITER.lock().await;
+                    let before = store.snapshot();
+                    let mut data = before.as_ref().clone();
+                    let removing = match &action {
+                        ProfileAction::Delete { id, .. } => Some(id.clone()),
+                        _ => None,
+                    };
                     let reply = data.change(&config, action)?;
-                    crate::sealed::write(&config.data_dir, FILE, &data)?;
-                    *store.0.write().unwrap() = Arc::new(data);
+                    if removing.is_some() {
+                        let id = store.publish(&data, removing);
+                        if let Err(error) = store.accepted(&id).await {
+                            store.publish(&before, None);
+                            return Err(error);
+                        }
+                    }
+                    let written = tokio::task::spawn_blocking(move || {
+                        crate::sealed::write(&config.data_dir, FILE, &data)?;
+                        Ok::<_, anyhow::Error>(data)
+                    })
+                    .await?;
+                    let data = written.inspect_err(|_| {
+                        store.publish(&before, None);
+                    })?;
+                    let added = data.providers.len() > before.providers.len();
+                    let id = store.install(data);
+                    // A quick creation immediately after saving must see the new ID.
+                    if added {
+                        let _ = store.accepted(&id).await;
+                    }
                     Ok(reply)
                 })
                 .await?
@@ -457,15 +549,13 @@ impl Contents {
     pub(crate) fn validate<'a>(
         &self,
         presets: impl Iterator<Item = &'a Preset>,
+        mut providers: impl Iterator<Item = &'a String>,
     ) -> anyhow::Result<()> {
+        ensure!(
+            providers.all(|id| self.providers.contains_key(id)),
+            "A thread provider is missing. Restore the machine from backup."
+        );
         for preset in presets {
-            ensure!(
-                preset
-                    .provider_id
-                    .as_ref()
-                    .is_none_or(|id| self.providers.contains_key(id)),
-                "The provider for a preset is missing. Restore the machine from backup."
-            );
             if let Some(id) = &preset.env_id {
                 let env = self.environments.get(id).context(
                     "The environment for a preset is missing. Restore the machine from backup.",
@@ -585,10 +675,10 @@ impl Contents {
             ProfileAction::Delete { id, revision } => {
                 ensure!(
                     !config
-                        .presets
+                        .sessions
                         .values()
-                        .any(|preset| preset.provider_id.as_ref() == Some(&id)),
-                    "select another provider for the presets using this one first"
+                        .any(|s| s.provider_id.as_ref() == Some(&id)),
+                    "select another provider for the threads using this one first"
                 );
                 ensure!(
                     self.providers
@@ -598,50 +688,6 @@ impl Contents {
                 );
                 self.providers.remove(&id);
                 Ok(self.list(None))
-            }
-            ProfileAction::SaveEnv { base, mut env } => {
-                normalize_env(&mut env);
-                check_home(&env).map_err(anyhow::Error::msg)?;
-                ensure!(
-                    env.len() <= 256
-                        && env.iter().all(|(k, v)| !k.is_empty()
-                            && !k.contains(['=', '\0'])
-                            && !v.contains('\0')
-                            && k.len() + v.len() <= 65536),
-                    "invalid preset environment"
-                );
-                let base = base.as_deref().unwrap_or_default();
-                let original = self.environments.get(base);
-                ensure!(
-                    base.is_empty()
-                        || original.is_some()
-                            && config
-                                .presets
-                                .values()
-                                .any(|preset| preset.env_id.as_deref() == Some(base)),
-                    "unknown environment"
-                );
-                // A restored relative home can differ per project. Preserve
-                // that mapping only while its specific override is unchanged.
-                let mut homes = self.relocated.get(base).cloned().unwrap_or_default();
-                homes.retain(|_, paths| {
-                    paths.retain(|key, _| original.and_then(|old| old.get(key)) == env.get(key));
-                    !paths.is_empty()
-                });
-                let id = self
-                    .environments
-                    .iter()
-                    .find(|(id, value)| {
-                        **value == env
-                            && self.relocated.get(*id) == (!homes.is_empty()).then_some(&homes)
-                    })
-                    .map(|(key, _)| key.clone())
-                    .unwrap_or_else(new_id);
-                if !homes.is_empty() {
-                    self.relocated.insert(id.clone(), homes);
-                }
-                self.environments.insert(id.clone(), env.clone());
-                Ok(Reply::Environment { id, env })
             }
             _ => bail!("invalid profile operation"),
         }

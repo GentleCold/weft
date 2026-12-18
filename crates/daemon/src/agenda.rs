@@ -30,10 +30,10 @@ pub struct Creation {
     pub issued: u64,
     pub enrollment: String,
     pub registration: Registration,
+    pub reference: bool,
     pub prompt: String,
     pub directory: crate::worktree::Identity,
     pub root: String,
-    pub preset_id: String,
 }
 
 // Registration belongs to one source run and archive revision. A purge

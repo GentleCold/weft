@@ -21,6 +21,26 @@ use crate::session::{dispatch, proposal, Cmd, Config};
 pub(crate) mod peer;
 
 #[derive(clap::Args, Serialize, Deserialize)]
+pub struct Options {
+    /// Include the source thread ID for on-demand lookup. No history is copied.
+    #[arg(long)]
+    pub reference: bool,
+    /// Installed CLI on the executing machine.
+    #[arg(long, value_parser = ["codex", "claude", "agy"])]
+    pub harness: Option<String>,
+    /// Use the CLI's own login.
+    #[arg(long, conflicts_with = "provider")]
+    pub account: bool,
+    /// Provider name or ID on the executing machine.
+    #[arg(long)]
+    pub provider: Option<String>,
+    #[arg(long)]
+    pub model: Option<String>,
+    #[arg(long)]
+    pub effort: Option<String>,
+}
+
+#[derive(clap::Args, Serialize, Deserialize)]
 pub struct Start {
     #[arg(long)]
     pub title: String,
@@ -53,20 +73,14 @@ pub enum Action {
     },
     /// Start an independent thread in a registered project.
     Create {
+        #[command(flatten)]
+        options: Box<Options>,
         /// Paired machine name or ID. Requires --project.
         #[arg(long, requires = "project", conflicts_with = "worktree")]
         machine: Option<String>,
-        /// Destination preset name or ID for a remote thread.
-        #[arg(long, requires = "machine")]
-        preset: Option<String>,
         /// A project name or id. Defaults to this thread's project.
         #[arg(long)]
         project: Option<String>,
-        #[command(flatten)]
-        start: Start,
-    },
-    /// Fork the visible discussion, sharing the checkout unless specified.
-    Fork {
         #[command(flatten)]
         start: Start,
     },
@@ -138,12 +152,13 @@ pub enum Command {
         #[arg(long)]
         before: Option<u32>,
     },
-    /// List available notes and their current versions.
+    /// List available thread notes.
     Notes,
-    /// Read the note of a thread, optionally at a specific version.
+    /// Read a thread note, or a specific note marker returned by weft threads.
     Note {
         thread: Option<String>,
-        #[arg(long)]
+        #[arg(skip)]
+        #[serde(skip)]
         version: Option<u32>,
     },
 }
@@ -329,7 +344,19 @@ pub async fn serve(
     let bytes = axum::body::to_bytes(request.into_body(), 8192)
         .await
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let command = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let mut command = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Command::Note {
+        thread: Some(marker),
+        version,
+    } = &mut command
+    {
+        if let Some((id, suffix)) = target(marker) {
+            if let Some(raw) = suffix.strip_prefix('~') {
+                *version = Some(raw.parse().map_err(|_| StatusCode::BAD_REQUEST)?);
+                marker.truncate(id.len());
+            }
+        }
+    }
     // A disconnected daemon still owns this run's history. Only a live
     // Hub can confirm that another thread hasn't been archived.
     let local = match &command {
@@ -456,11 +483,13 @@ pub async fn serve(
                     ),
                     _ => anyhow::bail!("unavailable command"),
                 };
-                let grant = marker
-                    .as_ref()
-                    .and_then(|m| links.remote.get(m))
-                    .or_else(|| links.remote.get(&other))
-                    .context("no reference")?;
+                let exact = marker.as_ref().and_then(|m| links.remote.get(m));
+                let grant = if matches!(op, peer::Operation::Note(Some(_))) {
+                    exact
+                } else {
+                    exact.or_else(|| links.remote.get(&other))
+                }
+                .context("no reference")?;
                 Ok((grant.clone(), op))
             })
             .await
@@ -473,14 +502,7 @@ pub async fn serve(
         let (value, guards) = node
             .store()
             .read(move |db| {
-                let mut links = if local {
-                    References {
-                        threads: BTreeSet::from([id.clone()]),
-                        ..Default::default()
-                    }
-                } else {
-                    references(&db, &snapshot, &id)?
-                };
+                let mut links = read_scope(&db, &snapshot, &id, &command, local)?;
                 if let Command::Read {
                     thread: Some(target),
                     ..
@@ -647,6 +669,30 @@ pub(crate) fn visible(
 const REFERENCE_ROWS: &str = "SELECT id,json_extract(body,'$.references') FROM items
         WHERE session=?1 AND parent IS NULL AND body LIKE '{\"kind\":\"user\"%'
         AND instr(body,',\"references\":[')>0";
+
+fn read_scope(
+    db: &Connection,
+    config: &Config,
+    owner: &str,
+    command: &Command,
+    local: bool,
+) -> Result<References> {
+    if local
+        && !matches!(
+            command,
+            Command::Note {
+                version: Some(_),
+                ..
+            }
+        )
+    {
+        return Ok(References {
+            threads: BTreeSet::from([owner.into()]),
+            ..Default::default()
+        });
+    }
+    references(db, config, owner)
+}
 
 fn references(db: &Connection, config: &Config, owner: &str) -> Result<References> {
     let mut allowed = References::default();
@@ -832,16 +878,18 @@ fn answer(
             if let Command::Note { thread, version } = command {
                 let target = thread.as_deref().unwrap_or(owner);
                 ensure!(
-                    notes.iter().any(|n| n.thread == target)
-                        || version.is_some_and(|n| links.versions.contains(&(target.into(), n))),
+                    match version {
+                        None => notes.iter().any(|n| n.thread == target),
+                        Some(n) => links.versions.contains(&(target.into(), n)),
+                    },
                     "no accessible note"
                 );
                 let note = notebook::read(db, target, version)?;
-                return Ok(json!({"version":note.version, "text":note.text}));
+                return Ok(json!({"text":note.text}));
             }
             Ok(json!(notes
                 .iter()
-                .map(|n| json!({"thread":n.thread, "title":n.title, "version":n.version}))
+                .map(|n| json!({"thread":n.thread, "title":n.title}))
                 .collect::<Vec<_>>()))
         }
     }
@@ -917,4 +965,47 @@ pub(crate) fn scan(
     }
     out.reverse();
     Ok(out)
+}
+
+#[test]
+fn local_fixed_note_reads_only_the_exact_submitted_reference() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    notebook::schema(&db)?;
+    db.execute_batch("CREATE TABLE items(session TEXT,id TEXT,parent TEXT,body TEXT);")?;
+    let owner = "1".repeat(32);
+    let mut config = Config::default();
+    config.sessions.insert(owner.clone(), serde_json::from_value(json!({
+        "id": owner, "run_id":"r","archived":false,"project_id":"project","preset_id":"preset","root":".","cwd":"."
+    }))?);
+    let read = |version| {
+        let command = Command::Note {
+            thread: Some(owner.clone()),
+            version: Some(version),
+        };
+        let links = read_scope(&db, &config, &owner, &command, true)?;
+        answer(&db, &config, &owner, command, &links)
+    };
+    for base in 0..2 {
+        notebook::edit(
+            &db,
+            &owner,
+            &weft_proto::NoteEdit {
+                base,
+                start: 0,
+                remove: 0,
+                insert: "saved".into(),
+                source: None,
+            },
+            5,
+        )?;
+    }
+    assert!(read(1).is_err());
+    let body = json!({"kind":"user","references":[format!("{owner}~1")]});
+    db.execute(
+        "INSERT INTO items VALUES(?1,'prompt',NULL,?2)",
+        params![owner, body.to_string()],
+    )?;
+    assert_eq!(read(1)?["text"], "saved");
+    assert!(read(2).is_err());
+    Ok(())
 }

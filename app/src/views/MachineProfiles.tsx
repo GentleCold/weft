@@ -7,7 +7,6 @@ import { settingsTrail } from "../state/back";
 import { profiles } from "../state/profiles";
 import { t } from "../strings";
 import { Harnesses } from "./Harnesses";
-import { type PresetChoice, PresetForm } from "./PresetForm";
 import { Providers, ProviderForm } from "./Providers";
 import { BusyDots, Icon, IconButton } from "./ui";
 
@@ -22,7 +21,6 @@ export function MachineProfiles(props: {
   const [busy, loading] = createSignal(false);
   const [problem, warn] = createSignal("");
   const [providers, tab] = createSignal(false);
-  const [preset, edit] = createSignal<PresetChoice>();
   const [provider, change] = createSignal<ProviderChoice>();
   let request = 0;
   const load = async () => {
@@ -53,13 +51,10 @@ export function MachineProfiles(props: {
     change(undefined);
   };
   const title = () => provider() ? provider()!.item ? t.settings.editProvider : t.settings.newProvider
-    : preset() ? preset()!.preset ? t.preset.edit : t.preset.create : "";
-  const leave = () => provider() ? change(undefined) : edit(undefined);
-  createEffect(() => props.active ? [!!preset(), !!provider()] : [], ([editing, adding]) => {
-    const trail: (() => void)[] = [];
-    if (editing) trail.push(() => edit(undefined));
-    if (adding) trail.push(() => change(undefined));
-    settingsTrail(trail);
+    : "";
+  const leave = () => change(undefined);
+  createEffect(() => props.active && !!provider(), (adding) => {
+    settingsTrail(adding ? [leave] : []);
     return () => { settingsTrail([]); };
   });
   return <>
@@ -73,8 +68,7 @@ export function MachineProfiles(props: {
         </button>
       </nav>
       <div class="machine-agents machine-accounts" hidden={providers()}>
-        <p class="muted">{t.settings.profileHint}</p>
-        <Harnesses machine={props.machine} edit={edit} close={props.close} />
+        <Harnesses machine={props.machine} close={props.close} />
       </div>
       <Show when={providers()}>
         <div class="machine-providers">
@@ -84,8 +78,7 @@ export function MachineProfiles(props: {
               <Show when={!problem()} fallback={
                 <p class="problem" role="alert">{problem()} <button class="link" onClick={load}>{t.attach.retry}</button></p>
               }>
-                <Providers machine={machine} items={items()} edit={(item) => change({ item })}
-                  configure={(preset) => edit({ cli: preset.cli, preset })} />
+                <Providers items={items()} edit={(item) => change({ item })} />
               </Show>
             </Show>
           </Show>
@@ -97,12 +90,6 @@ export function MachineProfiles(props: {
         <div class="profile-heading">
           <IconButton icon="back" label={t.chat.back} onClick={leave} /><h3>{title()}</h3>
         </div>
-        <Show when={preset()} keyed>{(choice) =>
-          <div hidden={!!provider()}>
-            <PresetForm machineId={machine} choice={choice}
-              onClose={() => { if (preset() === choice) edit(undefined); }} />
-          </div>}
-        </Show>
         <Show when={provider()} keyed>{(choice) =>
           <ProviderForm machine={machine} item={choice.item} close={leave}
             changed={(rows) => changed(choice, rows)} />}

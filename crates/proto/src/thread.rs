@@ -24,24 +24,13 @@ pub struct NoteHead {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct NoteVersion {
-    #[ts(type = "number")]
-    pub at: u64,
-    pub removed: u32,
-    pub added: u32,
-    pub source: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Note {
     pub head: NoteHead,
     pub version: u32,
     pub text: String,
-    /// Only the selected version travels with the body. Versions are consecutive.
-    pub revision: Option<NoteVersion>,
 }
 
-/// A reviewed note version and the destination metadata chosen by the
+/// A saved note and the destination metadata chosen by the
 /// reader. The digest binds the preview to the exact local image bytes.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Article {

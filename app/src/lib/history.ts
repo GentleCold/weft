@@ -137,13 +137,17 @@ export class Frames {
   }
 }
 
-/** Newest first. Successive panel results overlap while the index fills.
- *  Use positions rather than text, since sending the same prompt twice is valid. */
+export function ownPrompt(item?: Item) {
+  return !!item && !item.parent && item.body.kind === "user" &&
+    item.body.route?.source == null && item.body.route?.wake_at == null;
+}
+
+/** Newest first. Repeated text at different positions is intentional. */
 export function pastPrompts(items: readonly Item[], before = Infinity, limit = 10) {
   const rows: { ord: number; body: Extract<Item["body"], { kind: "user" }> }[] = [];
   for (let i = items.length - 1; i >= 0 && rows.length < limit; i--) {
-    const { body, ord, parent } = items[i];
-    if (ord < before && !parent && body.kind === "user" && !body.route?.source && !body.route?.wake_at) {
+    const { body, ord } = items[i];
+    if (ord < before && body.kind === "user" && ownPrompt(items[i])) {
       rows.push({ ord, body });
     }
   }

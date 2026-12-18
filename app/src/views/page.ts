@@ -8,6 +8,7 @@
 import { createEffect, createMemo, createSignal, flush, untrack } from "solid-js";
 
 import { calm } from "../lib/device";
+import { ownPrompt } from "../lib/history";
 import { needsReply, startsTurn } from "../lib/steps";
 import { lowerBound } from "../lib/list";
 import { reading, type Anchor } from "../state/reading";
@@ -243,7 +244,9 @@ export function createPage(sessionId: string, reveal: Reveal) {
   const [pending, setPending] = createSignal<Direction>();
   const [failed, setFailed] = createSignal<Direction>();
   let request: AbortController | undefined;
+  let retryPrompt: number | undefined;
   const cancel = () => {
+    retryPrompt = undefined;
     request?.abort();
     request = undefined;
     setPending(undefined);
@@ -297,20 +300,28 @@ export function createPage(sessionId: string, reveal: Reveal) {
     remember();
     scheduleFill();
   };
-  const seek = async (id: string, cursor?: HistoryCursor, wanted = () => true) => {
+  const seek = async (id: string | number, cursor?: HistoryCursor, wanted = () => true) => {
     cancel();
-    if (position(id) !== undefined) return true;
-    if (itemPosition(sessionId, id) !== undefined) {
+    const loaded = () => typeof id === "number" ? ownPrompt(item(id)) : position(id) !== undefined;
+    if (loaded()) return true;
+    const recent = content.views[sessionId]?.start ?? 0;
+    if (typeof id === "number" ? id >= recent : itemPosition(sessionId, id) !== undefined) {
       source.latest();
     } else {
-      if (!content.views[sessionId]?.start) return false;
-      let apply = await fetchPage(cursor ?? { around: id }, "seek");
+      if (!recent) return false;
+      let apply = await fetchPage(typeof id === "number" ? { from: id } : cursor ?? { around: id }, "seek");
       // A rewind may have removed the old edge and kept the message.
-      if (apply === false && cursor && !("around" in cursor) && wanted()) {
+      if (typeof id === "string" && apply === false && cursor && !("around" in cursor) && wanted()) {
         apply = await fetchPage({ around: id }, "seek");
       }
-      if (!wanted()) return;
-      if (!apply) return apply;
+      if (!wanted() || !list.isConnected) return;
+      if (!apply) {
+        if (typeof id === "number" && (apply === false || failed() === "seek")) {
+          retryPrompt = id;
+          setFailed("seek");
+        }
+        return apply;
+      }
       apply();
     }
     pinned = false;
@@ -318,7 +329,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     setStart(null);
     setStop(null);
     flush();
-    return position(id) !== undefined;
+    return loaded();
   };
   const preserve = () => {
     if (!list || pinned || travelling || !list.isConnected) return;
@@ -403,8 +414,10 @@ export function createPage(sessionId: string, reveal: Reveal) {
     onScroll();
     return true;
   };
-  const toTurn = (turn: ViewItem) =>
-    bring(turn.id, (found, was) => {
+  const toTurn = async (ord: number) => {
+    const epoch = content.views[sessionId]?.epoch;
+    if (!await seek(ord) || epoch !== content.views[sessionId]?.epoch || !list.isConnected || !ownPrompt(item(ord))) return;
+    bring(item(ord).id, (found, was) => {
       const top = list.scrollTop + under(found) - 12;
       if (!was || calm.matches) return void (list.scrollTop = top);
       travelling = true;
@@ -419,6 +432,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
       list.addEventListener("scrollend", arrived);
       list.scrollTo({ top, behavior: "smooth" });
     });
+  };
   // Resuming a pane can wait on a history page whose arrival does not
   // change the column height, for example a collapsed run of tools.
   const [waiting, setWaiting] = createSignal("");
@@ -426,6 +440,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
   let locating: string | undefined;
   let retryAnchor: Anchor | undefined;
   const retry = () => {
+    if (retryPrompt !== undefined) return void toTurn(retryPrompt);
     if (!retryAnchor) return;
     cancel();
     resume = retryAnchor;
@@ -574,7 +589,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     };
   };
 
-  return { turns: starts, item, shown, parts: () => page().parts, attached, lastReply, away, watch, onScroll, preserve,
+  return { turns: source.prompts, activeAgents: source.activeAgents, item, shown, parts: () => page().parts, attached, lastReply, away, watch, onScroll, preserve,
     hold: () => (pinned = false), toEnd, bring, toTurn, position, facts: source.facts, answer: source.answer,
     children: source.children, activeTool: source.activeTool, earlier, later, more, pending, failed, seek, retry };
 }

@@ -199,6 +199,11 @@ pub enum Query {
         edit: StashEdit,
     },
     Wakes,
+    /// Ordinals only. Loading the thread rail never fetches message bodies.
+    PromptPositions {
+        #[ts(type = "number")]
+        before: u64,
+    },
     History {
         cursor: HistoryCursor,
     },
@@ -229,9 +234,6 @@ pub enum Query {
     Note {
         #[ts(optional)]
         version: Option<u32>,
-    },
-    NoteDelta {
-        version: u32,
     },
     ReadThread {
         read: crate::ReadThread,
@@ -344,13 +346,12 @@ pub enum Query {
     ModelDefault,
 }
 
-/// The references selecting the provider and native history for this preset.
+/// Native history location at the time of transfer.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TransferPreset {
     pub id: String,
     pub cli: Cli,
     pub env_id: Option<String>,
-    pub provider_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -364,8 +365,8 @@ pub enum Transfer {
     Prepare {
         /// The source project root.
         roots: Vec<String>,
-        /// Session, preset and working directory at the client's snapshot.
-        expected: Vec<(String, String, String)>,
+        /// Session, harness, provider and working directory at the client's snapshot.
+        expected: Vec<(String, String, Option<String>, String)>,
         presets: Vec<TransferPreset>,
     },
     Receive {
@@ -444,13 +445,9 @@ pub enum ProfileAction {
     Models {
         id: String,
     },
-    ReadEnv {
-        id: String,
-    },
-    SaveEnv {
-        /// Existing immutable environment, if the user is editing a preset.
-        base: Option<String>,
-        env: std::collections::BTreeMap<String, String>,
+    NativeModels {
+        preset_id: String,
+        project_id: String,
     },
 }
 
@@ -772,6 +769,11 @@ pub enum Reply {
     Wakes {
         entries: Vec<crate::Wake>,
     },
+    PromptPositions {
+        #[ts(type = "number[]")]
+        positions: Vec<u64>,
+        more: bool,
+    },
     History {
         items: Vec<Item>,
         #[ts(type = "number")]
@@ -795,13 +797,6 @@ pub enum Reply {
     },
     Note {
         note: crate::Note,
-    },
-    NoteDelta {
-        version: u32,
-        before: String,
-        after: String,
-        removed: String,
-        inserted: String,
     },
     ArticlePreview {
         folder: String,
@@ -854,10 +849,6 @@ pub enum Reply {
     },
     ProviderModels {
         models: Vec<String>,
-    },
-    Environment {
-        id: String,
-        env: std::collections::BTreeMap<String, String>,
     },
     HarnessConfig {
         path: String,
@@ -1440,7 +1431,7 @@ pub enum DaemonToClient {
         #[ts(type = "number | null")]
         blocking: Option<u64>,
     },
-    /// A separate, flow-controlled lane for the bodies of native forms.
+    /// A separate, flow-controlled lane for the open forms and running subagent cards.
     /// A usage or model change does not repeat any of these bytes.
     Controls {
         stream: u32,

@@ -200,7 +200,9 @@ of other paired machines without a client prompt. Isolate any machine
 that should not participate before upgrading. Existing persistent command
 grants are revoked. Upgrade the Worker, daemons and clients together.
 Different protocol versions refuse to connect. Keep the Hub bindings,
-device identities, profiles, threads and version 3 backups.
+device identities, profiles, threads and version 3 backups. The Worker
+moves each provider ID to the threads using it in one encrypted transaction.
+Provider addresses and keys remain on the machine.
 
 Finish active turns, terminal jobs and pending transfers.
 Keep independent access to each machine. Verify downloads and back up
@@ -233,5 +235,5 @@ whose delivery was uncertain stay available for manual review.
 | WebSocket 403 | Verify the domain, private path, WAF and network proxy. |
 | No approval prompt | Open the trusted client and check invitation expiry. |
 | No machine after pairing | Start the service with the same profile and check its PATH. |
-| Memory status unknown | Check the preset's CLI home and project overrides. |
+| Memory status unknown | Check the CLI home and project overrides. |
 | Restore refused | Check the target, parent directory, exact copy and recovery key. |

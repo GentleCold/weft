@@ -165,10 +165,10 @@ impl Requests {
                     Query::History { .. }
                         | Query::TextPage { .. }
                         | Query::Related { .. }
+                        | Query::PromptPositions { .. }
                         | Query::ResolveUploads { .. }
                         | Query::ReadFile { .. }
                         | Query::Note { .. }
-                        | Query::NoteDelta { .. }
                         | Query::ReadThread { .. }
                         | Query::GitBlob { .. }
                         | Query::Patch { .. }

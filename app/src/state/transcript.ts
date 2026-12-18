@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, snapshot, untrack } from "solid
 
 import { asset } from "../lib/cache";
 import { itemSize } from "../lib/history";
+import { promptPositions } from "./positions";
 import { lowerBound } from "../lib/list";
 import { startsTurn, StepIndex, toolActivity } from "../lib/steps";
 import type { HistoryCursor, Reply } from "../proto";
@@ -83,18 +84,24 @@ export function createTranscript(id: string, reading: () => string | undefined) 
 
   // Reuse the incremental live index until the user actually scrolls back.
   // Text streams in place. Only structural changes rebuild a joined page.
+  const outside = createMemo(() => {
+    const first = retained()?.[0]?.rows[0].ord ?? recent();
+    return reachesLive() ? live()?.activeAgents?.filter((card) => card.ord < first) ?? [] : [];
+  }, { equals: (a, b) => a.length === b.length && a.every((row, i) => row.id === b[i].id && row.ord === b[i].ord) });
   const current = createMemo(() => {
     const chunks = retained();
     const view = live();
     if (!chunks || reachesLive()) void view?.rev;
     const index = liveIndex(id);
     if (!view || !index) return;
-    if (!chunks) return { data: view as Transcript, index };
+    const parents = outside();
+    if (!chunks && !parents.length) return { data: view as Transcript, index };
     const joined = reachesLive();
     return untrack(() => {
-      const items = chunks.flatMap((chunk) => chunk.rows);
+      const items = chunks?.flatMap((chunk) => chunk.rows) ?? [];
       if (joined) for (const item of view.items) items.push(item);
-      const ords = new Map<string, number>();
+      // Resolve ownership without pretending an off-page card is navigable.
+      const ords = new Map(parents.map((card) => [card.id, card.ord]));
       const steps = new StepIndex();
       const sizes: number[] = [];
       const turns: number[] = [];
@@ -104,7 +111,8 @@ export function createTranscript(id: string, reading: () => string | undefined) 
         sizes.push(itemSize(item));
         if (startsTurn(item)) turns.push(item.ord);
       }
-      return { data: { items, turns, start: items[0].ord }, index: { ords, steps, sizes } };
+      for (const card of parents) ords.delete(card.id);
+      return { data: { items, turns, start: items[0]?.ord ?? view.start }, index: { ords, steps, sizes } };
     });
   });
   const start = () => current()?.data.start ?? 0;
@@ -169,6 +177,13 @@ export function createTranscript(id: string, reading: () => string | undefined) 
     const view = current();
     return untrack(() => view?.index.steps.page(view.data.items, from, to) ?? { items: [], parts: new Map() });
   };
+  // Use the resident item for its nested work. Controls also carry cards
+  // that started before the oldest resident row, even on a cold open.
+  const activeAgents = () => {
+    const agents = current()?.index.steps.agents ?? [];
+    return outside().concat(agents.map(item));
+  };
+  const prompts = promptPositions(id);
   const activeTool = () => {
     const ord = current()?.index.steps.activeTool(turns().at(-1) ?? start());
     if (ord !== undefined) return toolActivity(item(ord));
@@ -187,5 +202,5 @@ export function createTranscript(id: string, reading: () => string | undefined) 
     return stats || context ? { stats, context } : undefined;
   };
   return { start, end, items, item, turns, position, load, latest, reachesLive, before, boundary, page, pageAt, children,
-    answer, facts, activeTool };
+    answer, facts, activeTool, prompts, activeAgents };
 }

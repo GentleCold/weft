@@ -34,7 +34,7 @@ function historyIndex(project: ProjectInput, sessions: Session[], presets: Map<s
       const worktree = thread_only ? null : s.worktree;
       links.push({ source: s.id, target, thread_only, project_id, run_id: s.run_id, worktree,
         preset_id: preset.id, cli: preset.cli });
-      return { ...s, id: target, project_id, worktree, preset_id: preset.id, cwd: project.cwd,
+      return { ...s, id: target, provider_id: undefined, model: s.provider_id ? null : s.model, project_id, worktree, preset_id: preset.id, cwd: project.cwd,
         title: s.named ? s.title : "", forked_from: ids.get(s.forked_from ?? "") ?? null,
         needs_access: true, notice: undefined, notice_seq: undefined, question_seq: undefined, unread: false };
     }),
@@ -140,7 +140,8 @@ export function projectTransfer(
       (copying && (sessions.length !== 1 || (copyId && sessions[0].id !== copyId)))) {
     throw new Error(t.project.targetChanged);
   }
-  const expected = sessions.map((s): [string, string, string] => [s.id, s.preset_id, s.cwd]);
+  const expected = sessions.map((s): [string, string, string | null, string] =>
+    [s.id, s.preset_id, s.provider_id ?? null, s.cwd]);
   const source = copying ? { ...sessions[0] } : undefined;
   if (source && (source.archived ||
       !hub.presets.some((b) => b.id === source.preset_id && b.machine_id === from.machineId))) {
@@ -158,8 +159,7 @@ export function projectTransfer(
           current.worktree !== source.worktree) return t.project.sourceChanged;
       if (executing(current)) return t.project.activeThread;
       const live = hub.presets.find((b) => b.id === preset.id);
-      if (!live || live.machine_id !== project.machine_id || live.cli !== preset.cli || live.env_id !== preset.env_id ||
-          live.provider_id !== preset.provider_id || live.native_auth !== preset.native_auth) {
+      if (!live || live.machine_id !== project.machine_id || live.cli !== preset.cli || live.env_id !== preset.env_id) {
         return t.project.targetChanged;
       }
     }

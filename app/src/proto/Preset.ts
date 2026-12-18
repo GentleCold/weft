@@ -3,17 +3,9 @@ import type { Cli } from "./Cli";
 import type { Effort } from "./Effort";
 
 /**
- * Authentication and launch defaults for a harness on one machine.
+ * An installed harness and its native history location on one machine.
  */
-export type Preset = {
-/**
- * A machine can run its installed CLIs without a configuration step.
- */
-automatic: boolean, id: string, name: string, machine_id: string, native_auth: boolean,
-/**
- * An explicit model, or the CLI default.
- */
-model: string | null, provider_id?: string, env_id?: string, cli: Cli,
+export type Preset = { id: string, machine_id: string, env_id?: string, cli: Cli,
 /**
  * Only seeds new sessions. Each existing session has its own effort.
  */

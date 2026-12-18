@@ -2,7 +2,7 @@ import { createSignal, For, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { reasonOf } from "../lib/format";
-import type { Preset, ProfileAction, ProviderInfo } from "../proto";
+import type { ProfileAction, ProviderInfo } from "../proto";
 import { hub } from "../state/hub";
 import { profiles, providerModels } from "../state/profiles";
 import { confirm } from "../state/ui";
@@ -21,13 +21,11 @@ function explain(error: unknown): string {
 }
 
 export function Providers(props: {
-  machine: string; items: ProviderInfo[]; edit: (item?: ProviderInfo) => void; configure: (preset: Preset) => void;
+  items: ProviderInfo[]; edit: (item?: ProviderInfo) => void;
 }): JSX.Element {
   return <div class="provider-list">
     <p class="muted">{labels.providerHint}</p>
     <For each={props.items} keyed={(provider) => provider.id}>{(item) => {
-      const used = () => hub.presets.filter((p) => p.machine_id === props.machine && p.provider_id === item().id);
-      const harnesses = () => [...new Set(used().map((p) => t.cli[p.cli]))].join(" · ");
       return <div class="provider-row">
         <button type="button" class="profile-row" onClick={() => props.edit(item())}>
           <Icon name="globe" />
@@ -35,22 +33,8 @@ export function Providers(props: {
             <strong>{item().name}</strong>
             <small class="mono" title={item().base_url}>{item().base_url}</small>
           </span>
-          <Show when={used().length}>
-            <small>{harnesses()}</small>
-          </Show>
           <Icon name="edit" />
         </button>
-        <Show when={used().length}>
-          <details class="provider-bindings">
-            <summary>{labels.bindings}</summary>
-            <For each={used()} keyed={(p) => p.id}>{(preset) =>
-              <button type="button" class="profile-row" onClick={() => props.configure({ ...preset() })}>
-                {t.cli[preset().cli]} · {labels.account(preset().name, preset().id)}
-                <Icon name="edit" />
-              </button>}
-            </For>
-          </details>
-        </Show>
       </div>;
     }}</For>
     <button type="button" class="profile-add" onClick={() => props.edit()}>

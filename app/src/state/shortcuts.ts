@@ -45,7 +45,8 @@ export function runShortcut(command: NonNullable<ReturnType<typeof shortcut>>, p
   }
   switch (name) {
     case "clear": case "new": setDialog({ kind: "session", project, preset }); break;
-    case "resume": setDialog({ kind: "local", project, preset }); break;
+    case "resume": setDialog({ kind: "local", project, preset, choice: { preset_id: preset.id,
+      provider_id: session.provider_id, model: session.model, effort: session.effort } }); break;
     case "usage": case "search": setDialog({ kind: name }); break;
     case "login": case "settings": setDialog({ kind: "settings", machineId: preset.machine_id }); break;
     case "context": case "memory": showPanel("memory"); break;
