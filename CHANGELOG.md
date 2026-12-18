@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.15 - 2026-12-18
+
+### Features
+
+- **workbench**: Mix split directions and keep live conversations steady (#26)
+
 ## 0.1.14 - 2026-12-18
 
 ### Features
