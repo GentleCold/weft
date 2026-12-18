@@ -418,8 +418,10 @@ export function createPage(sessionId: string, reveal: Reveal) {
     const epoch = content.views[sessionId]?.epoch;
     if (!await seek(ord) || epoch !== content.views[sessionId]?.epoch || !list.isConnected || !ownPrompt(item(ord))) return;
     bring(item(ord).id, (found, was) => {
-      const top = list.scrollTop + under(found) - 12;
-      if (!was || calm.matches) return void (list.scrollTop = top);
+      const distance = under(found) - 12;
+      const top = list.scrollTop + distance;
+      // Even adjacent prompts can be separated by many screens of output.
+      if (!was || calm.matches || Math.abs(distance) > list.clientHeight) return void (list.scrollTop = top);
       travelling = true;
       const arrived = () => {
         list.removeEventListener("scrollend", arrived);

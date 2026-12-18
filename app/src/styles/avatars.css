@@ -3,8 +3,7 @@
   flex: none;
 }
 .avatar {
-  border: 1px solid color-mix(in srgb, currentColor 21%, transparent);
-  border-radius: 27%;
+  border-radius: 29%;
   overflow: hidden;
 }
 .chat-head > .avatar {
@@ -12,4 +11,8 @@
 }
 .user-mark {
   margin-left: 8px;
+}
+@media (forced-colors: active) {
+  .avatar path { fill: CanvasText; }
+  .avatar path + path { fill: LinkText; }
 }

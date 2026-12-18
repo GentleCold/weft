@@ -568,10 +568,11 @@ textarea {
   flex: none;
   width: 24px;
   height: 16px;
-  stroke-width: 5;
+  fill: none;
+  stroke-width: 3.2;
   stroke: var(--indigo);
 }
-.thread-loader path + path { stroke: #238278; }
+.thread-loader .shuttle { stroke: none; fill: var(--thread); }
 .session-mark {
   display: inline-grid;
   place-items: center;
@@ -586,10 +587,11 @@ textarea {
   border-radius: 50%;
   background: var(--indigo);
 }
-.session-mark.unread .thread-loader path + path { stroke: var(--thread); }
+.session-mark.unread .thread-loader { stroke: var(--link); }
 .session-notice { width: 17px; height: 17px; fill: var(--yellow); }
 @media (forced-colors: active) {
-  .thread-loader path, .thread-loader path + path { stroke: CanvasText; }
+  .thread-loader, .session-mark.unread .thread-loader { stroke: CanvasText; }
+  .thread-loader .shuttle { fill: Highlight; }
   .session-mark[data-state="idle"]::before { outline: 2px solid Highlight; }
 }
 .session-mark[data-state="error"] .session-notice { color: var(--red-t); fill: var(--red-soft); }

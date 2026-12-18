@@ -39,15 +39,13 @@
       color 0.1s ease,
       opacity 0.1s ease;
   }
-  .turn-thread { transition: top 175ms cubic-bezier(.2,.8,.2,1); }
   .turn-rail { transition: color 110ms; }
-  .turn-ticks i { transition: transform 155ms cubic-bezier(.2,.75,.25,1); }
-  .thread-loader path {
-    stroke-dasharray: .77 .23;
-    animation: pass-thread 1.45s linear infinite;
+  .turn-ticks i { transition: transform 155ms cubic-bezier(.2,.75,.25,1), color 110ms; }
+  .thread-loader .shuttle { animation: pass-thread 1.2s ease-in-out infinite alternate; }
+  @keyframes pass-thread {
+    from { transform: translateX(-8px); }
+    to { transform: translateX(8px); }
   }
-  .thread-loader path + path { animation-delay: -.56s; }
-  @keyframes pass-thread { to { stroke-dashoffset: -1; } }
   .send, .wait-next { transition: background-color 140ms, color 140ms; }
   .row .thread-mark, .workspace-tools .icon, .project-head .icon-btn .icon {
     transition: transform 190ms cubic-bezier(.18,.72,.32,1);

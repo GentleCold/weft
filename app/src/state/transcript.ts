@@ -6,7 +6,7 @@ import { asset } from "../lib/cache";
 import { itemSize } from "../lib/history";
 import { promptPositions } from "./positions";
 import { lowerBound } from "../lib/list";
-import { startsTurn, StepIndex, toolActivity } from "../lib/steps";
+import { startsTurn, StepIndex } from "../lib/steps";
 import type { HistoryCursor, Reply } from "../proto";
 import { content, historyRun, liveIndex, query, type SessionView, type Transcript, type ViewItem } from "./sessions";
 
@@ -184,10 +184,7 @@ export function createTranscript(id: string, reading: () => string | undefined) 
     return outside().concat(agents.map(item));
   };
   const prompts = promptPositions(id);
-  const activeTool = () => {
-    const ord = current()?.index.steps.activeTool(turns().at(-1) ?? start());
-    if (ord !== undefined) return toolActivity(item(ord));
-  };
+  const activeTool = () => current()?.index.steps.activeTool(turns().at(-1) ?? start(), item);
   const children = () => {
     const view = current();
     return view?.index.steps.inside(view.data.items, view.index.ords);

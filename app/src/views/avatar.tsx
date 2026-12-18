@@ -21,13 +21,9 @@ export function ProjectMark(props: { id: string; size?: number }): JSX.Element {
 function Swatch(props: { pattern: Pattern; size: number; author?: boolean }): JSX.Element {
   return (
     <svg class={props.author ? "avatar user-mark" : "avatar"} aria-hidden="true"
-      viewBox="-2 -2 28 28" width={props.size} height={props.size}
-      style={{ background: props.pattern.cloth, color: props.pattern.warp }} fill="none">
-      <g stroke-linecap="round" stroke-linejoin="round">
-        <path stroke={props.pattern.warp} stroke-width="4.1" d={props.pattern.paths[0]} />
-        <path stroke={props.pattern.cloth} stroke-width="5.6" d={props.pattern.paths[1]} />
-        <path stroke={props.pattern.weft} stroke-width="4.1" d={props.pattern.paths[1]} />
-      </g>
+      viewBox="-4 -4 32 32" width={props.size} height={props.size} style={{ background: props.pattern.cloth }}>
+      <path fill={props.pattern.warp} d={props.pattern.paths[0]} />
+      <path fill={props.pattern.weft} d={props.pattern.paths[1]} />
     </svg>
   );
 }

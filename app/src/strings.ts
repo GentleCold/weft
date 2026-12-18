@@ -116,15 +116,14 @@ export const t = {
   },
   remote: {
     source: "来源话题", destination: "目标机器", directory: "工作目录", preset: "运行配置",
-    operations: { exec: "执行命令", projects: "读取项目列表", create: "创建话题" },
+    operations: { projects: "读取项目列表", create: "创建话题" },
     states: { pending: "准备中", connecting: "正在连接", running: "执行中", completed: "已完成",
       declined: "已拒绝", failed: "失败", cancelled: "已取消请求", unconfirmed: "结果未确认" },
-    command: "程序与参数", prompt: "初始指令", thread: "话题标题", stop: "取消操作",
+    prompt: "初始指令", thread: "话题标题", stop: "取消操作",
     open: "打开新话题", changed: "请求已变化或连接中断，请查看最新状态。",
     unknown: "操作可能已执行。请先核对目标机器，避免重复执行。",
     stopping: "已请求取消，已有的变更可能保留。", result: "查看结果", details: "操作详情",
     wait: "正在提交…",
-    exit: "退出码", truncated: "输出已截断", output: "标准输出", error: "标准错误",
   },
   wake: {
     title: "唤醒计划",

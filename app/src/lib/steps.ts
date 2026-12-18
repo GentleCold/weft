@@ -57,6 +57,9 @@ export function needsReply({ body }: Item): boolean {
 /** Completed edits have a single home below the conversation. Keep live
  * activity, failures and the calls that own nested work in the transcript. */
 export function visibleStep({ body }: Item): boolean {
+  if (body.kind === "permission" && body.proposal?.action === "remote") {
+    return body.proposal.record.ticket.request.kind !== "exec";
+  }
   return body.kind !== "tool" || body.tool !== "edit" || !body.diffs.length || !!body.agent ||
     body.status !== "done" && body.status !== "inactive";
 }
@@ -137,11 +140,41 @@ function include(positions: number[], ord: number, present = true) {
   } else if (present) positions.splice(at, 0, ord);
 }
 
+// Track only positions. A finished command still contributes to the stack
+// while another command runs, even if the two finish out of order.
+class LiveTools {
+  private running: number[] = [];
+  private commands: number[] = [];
+
+  update(item: Item, present: boolean) {
+    const { body, ord } = item;
+    if (body.kind !== "tool") return;
+    if (body.tool === "execute") include(this.commands, ord, present);
+    if (body.status === "running") include(this.running, ord, present);
+  }
+
+  cut(end: number) {
+    this.running.length = lowerBound(this.running, end);
+    this.commands.length = lowerBound(this.commands, end);
+  }
+
+  active(item: (ord: number) => Item, first = 0) {
+    const ord = this.running.at(-1);
+    if (ord === undefined || ord < first) return;
+    const { id, body } = item(ord);
+    if (body.kind !== "tool") return;
+    const count = body.tool === "execute" ? this.commands.length - lowerBound(this.commands, first) : 1;
+    return { id, tool: body.tool, label: body.label, count };
+  }
+}
+
+export type ToolActivity = NonNullable<ReturnType<LiveTools["active"]>>;
+
 // Keep anonymous calls out of the detail pager. Their absolute positions
 // let completion, rewind and reparenting update just the affected counts.
 class ChildIndex {
   positions: number[] = [];
-  running: number[] = [];
+  live = new LiveTools();
   calls = new Map<ToolKind, number[]>();
 
   update(item: Item, present: boolean, launcher: boolean) {
@@ -156,7 +189,7 @@ class ChildIndex {
       else this.calls.delete(tool.tool);
     }
     include(this.positions, ord, present && (!compact || launcher));
-    if (tool?.status === "running") include(this.running, ord, present);
+    if (tool) this.live.update(item, present);
     return compact;
   }
 
@@ -166,17 +199,13 @@ class ChildIndex {
       if (!list.length) this.calls.delete(kind);
     }
     this.positions.length = lowerBound(this.positions, end);
-    this.running.length = lowerBound(this.running, end);
+    this.live.cut(end);
   }
-}
-
-export function toolActivity({ id, body }: Item) {
-  if (body.kind === "tool") return { id, tool: body.tool, label: body.label };
 }
 
 export interface ChildPage<T> {
   last: number;
-  active: ReturnType<typeof toolActivity>;
+  active: ToolActivity | undefined;
   tools: [ToolKind, number][];
   positions: readonly number[];
   item: (ord: number) => T;
@@ -192,7 +221,7 @@ export class StepIndex {
   readonly agents: number[] = [];
   readonly prompts: number[] = [];
   private answers: number[] = [];
-  private running: number[] = [];
+  private live = new LiveTools();
   private rows: number[] = [];
   private foldable = new Set<number>();
 
@@ -228,11 +257,12 @@ export class StepIndex {
     // Nested rows never contribute to a top-level block, even when hidden.
     if (parent && (!old || previous)) return;
     const step = isStep(item);
-    const active = step && item.body.kind === "tool" && item.body.status === "running";
-    if (active || old?.body.kind === "tool" && old.body.status === "running") include(this.running, ord, active);
-    if (step) this.foldable.add(ord);
-    else if (old) this.foldable.delete(ord);
-    include(this.rows, ord, !parent && (!step || this.children.has(item.id)));
+    if (old && this.foldable.has(ord)) this.live.update(old, false);
+    if (step) {
+      this.live.update(item, true);
+      this.foldable.add(ord);
+    } else if (old) this.foldable.delete(ord);
+    include(this.rows, ord, !parent && (!step || this.children.has(item.id)) && visibleStep(item));
     if (ownPrompt(item) !== ownPrompt(old)) include(this.prompts, ord, ownPrompt(item));
     if (item.body.kind === "tool" || old?.body.kind === "tool") include(this.agents, ord, activeAgent(item));
     if (isAnswer(item) !== isAnswer(old)) include(this.answers, ord, isAnswer(item));
@@ -268,7 +298,7 @@ export class StepIndex {
     this.answers.length = lowerBound(this.answers, len);
     this.prompts.length = lowerBound(this.prompts, len);
     this.agents.length = lowerBound(this.agents, len);
-    this.running.length = lowerBound(this.running, len);
+    this.live.cut(len);
     for (const key of this.blocks.keys()) if (key >= Math.floor(len / BLOCK)) this.blocks.delete(key);
   }
 
@@ -286,9 +316,8 @@ export class StepIndex {
   }
 
   // A tool can outlive the page on which it started.
-  activeTool(first: number) {
-    const latest = this.running.at(-1);
-    return latest !== undefined && latest >= first ? latest : undefined;
+  activeTool(first: number, item: (ord: number) => Item) {
+    return this.live.active(item, first);
   }
 
   lastAnswer(before: number) {
@@ -313,8 +342,7 @@ export class StepIndex {
     return (parent: string): ChildPage<T> | undefined => {
       const group = this.children.get(parent);
       if (!group) return;
-      const ord = group.running.at(-1);
-      const active = ord === undefined ? undefined : toolActivity(item(ord));
+      const active = group.live.active(item);
       const tools = [...group.calls].sort((a, b) => a[1][0] - b[1][0])
         .map(([kind, list]): [ToolKind, number] => [kind, list.length]);
       let last = group.positions.at(-1) ?? -1;
@@ -375,6 +403,7 @@ export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>
   }
   const ends = runs.map((run) => run.end);
   return {
+    current: run,
     get(ord: number) {
       const found = runs[lowerBound(ends, ord)];
       if (found?.start === ord) return found;

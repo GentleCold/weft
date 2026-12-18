@@ -5,8 +5,10 @@ import type { JSX } from "@solidjs/web";
 
 import { lowerBound } from "../lib/list";
 import { sourceHtml } from "../lib/source";
-import { briefOf, firstStep, needsReply, type ChildPage, type Run, STEP_PAGE, type StepPage } from "../lib/steps";
-import type { Attachment, ItemBody, MessageRoute, ToolKind } from "../proto";
+import {
+  briefOf, firstStep, needsReply, type ChildPage, type Run, STEP_PAGE, type StepPage, type ToolActivity,
+} from "../lib/steps";
+import type { Attachment, ItemBody, MessageRoute } from "../proto";
 import { sessionOf } from "../state/hub";
 import { label, linkedThread, mentionable, references, visit } from "../state/references";
 import { locations } from "../state/runs";
@@ -23,7 +25,7 @@ import { Markdown } from "./Markdown";
 import { PagedMessage } from "./PagedMessage";
 import { copySent } from "../state/attachments";
 import { messageCopy } from "../state/outbox";
-import { BusyDots, CopyMessage, Icon, IconButton } from "./ui";
+import { BusyDots, CopyMessage, Icon, IconButton, ThreadLoader } from "./ui";
 
 const TOOL_MARK = {
   skill: "extension", execute: "terminal", edit: "edit", read: "file", search: "search", fetch: "globe", other: "shuttle",
@@ -288,16 +290,21 @@ function SentText(props: { id: string; text: string; links?: string[] }) {
   </For>;
 }
 
-/** Only the face advances when a new call arrives. Keep the stack at the live edge. */
-export function ToolStack(props: { id: string; tool: ToolKind; label: string }) {
+// Limit the width even when a turn contains hundreds of commands.
+const layers = [1, 2, 3, 4];
+
+export function ToolStack(props: { call: ToolActivity }) {
   return <>
     <span class="tool-stack" aria-hidden="true">
-      <Show keyed when={props.id}>
-        {(_id) => <span class="tool-face"><Icon name={TOOL_MARK[props.tool]} /></span>}
+      <For each={layers.filter((layer) => layer < props.call.count)}>{() => <i />}</For>
+      <Show keyed when={props.call.id}>
+        {(_id) => <span class="tool-face"><Icon name={TOOL_MARK[props.call.tool]} /></span>}
       </Show>
     </span>
-    <span class="tool-action" title={props.label || undefined}>
-      {t.item.working[props.tool]}{props.label && " · " + props.label}
+    <span class="tool-action" title={props.call.label || undefined}>
+      {t.item.working[props.call.tool]}
+      <Show when={props.call.count > layers.length + 1}><span class="tool-count">{props.call.count}</span></Show>
+      {props.call.label && " · " + props.call.label}
     </span>
   </>;
 }
@@ -495,14 +502,14 @@ function Tool(props: {
           </small>}</Show>
           <Show when={active()}>{(call) => (
             <span class="tool-live" role="status">
-              <ToolStack id={call().id} tool={call().tool} label={call().label} />
+              <ToolStack call={call()} />
             </span>
           )}</Show>
           <Show when={doing()}>{(what) => <span class="tool-doing">{what()}</span>}</Show>
           <Show when={!active() && (running() || props.body.status === "failed")}>
             <span class="tool-status" data-status={props.body.status} role="img"
               aria-label={props.body.status === "failed" ? t.item.toolFailed : t.item.activity[props.body.status]}>
-              <Show when={props.body.status === "failed"} fallback={<BusyDots />}>
+              <Show when={props.body.status === "failed"} fallback={<ThreadLoader />}>
                 <Icon name="close" />
               </Show>
             </span>

@@ -476,8 +476,13 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     first >= 0 && positions[first] <= ord && ord <= (positions[first + STEP_PAGE - 1] ?? Infinity);
   const grouped = (run: Run) => run.start !== run.end || !run.positions.length;
   const runFrom = (ord: number) => {
-    const run = runs().get(ord);
-    return run?.start === ord && grouped(run) ? run : undefined;
+    const steps = runs();
+    const run = steps.get(ord);
+    if (run?.start !== ord || !grouped(run)) return;
+    // The live stack already shows these commands. Publish the count once the turn settles.
+    if (run === steps.current && !run.positions.length && run.tools.length === 1 && run.tools[0][0] === "execute" &&
+        page.attached() && view()?.state === "running") return;
+    return run;
   };
   const folded = (ord: number) => {
     const run = runs().get(ord);
@@ -889,7 +894,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                 <Match when={view()?.state === "running"}>
                   <p class="activity" role="status">
                     <Show when={page.activeTool()} fallback={<><StateMark state="running" />{t.chat.running}</>}>
-                      {(call) => <ToolStack id={call().id} tool={call().tool} label={call().label} />}
+                      {(call) => <ToolStack call={call()} />}
                     </Show>
                   </p>
                 </Match>
