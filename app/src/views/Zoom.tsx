@@ -2,7 +2,7 @@
 // move it, pinched or scrolled to change its size, tapped twice to switch
 // between the whole of it and its real size.
 
-import { createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { captureDrag } from "../lib/drag";
@@ -13,7 +13,7 @@ import { previewLayer } from "../state/back";
 import { fileOf, reloadFile } from "../state/files";
 import { openNote } from "../state/thread";
 import { ImageSelection } from "./ImageSelection";
-import { hideViewer, pinPreview, select, selected, setPinnedPreview, setZoomed, view, type Zoomed } from "../state/ui";
+import { hideViewer, pinPreview, select, selected, setPinnedPreview, setZoomed, view, type Slide, type Zoomed } from "../state/ui";
 import { t } from "../strings";
 import { CopyMessage, Icon, IconButton } from "./ui";
 
@@ -62,7 +62,7 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
     if (!small) return;
     const large = { transform: "none", clipPath: "inset(0px 0px)" };
     transition = media.animate(out ? [large, small] : [small, large], {
-      duration: out ? 200 : 270, easing: "cubic-bezier(.22,.74,.24,1)", fill: out ? "forwards" : "none",
+      duration: out ? 200 : 270, easing: "cubic-bezier(.22,.74,.24,1)", fill: out ? "forwards" : "backwards",
     });
   };
   const dismiss = () => {
@@ -95,7 +95,7 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
   const openFile = () => {
     if (!gallery || !picture) return;
     const { path } = picture;
-    const siblings = gallery.slides.filter((entry) => "path" in entry);
+    const siblings = page()!.slides.filter((entry) => "path" in entry);
     view({ kind: "file", sessionId: gallery.sessionId, path, name, siblings });
   };
   const [choosing, choose] = createSignal(false);
@@ -124,12 +124,19 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
     if (state?.status === "ready" && !state.file.url) return t.viewer.tooLarge;
     return t.zoom.failed;
   };
-  const count = gallery?.slides.length ?? 0;
-  const index = gallery?.index ?? 0;
-  const several = count > 1;
+  const page = createMemo<{ slides: Slide[]; index: number } | null>(() => {
+    const all = gallery?.expanded?.();
+    const index = all && picture ? all.findIndex((file) => file.path === picture.path) : -1;
+    return all && index >= 0 ? { slides: all, index } : gallery;
+  });
+  const count = () => page()?.slides.length ?? 0;
+  const index = () => page()?.index ?? 0;
+  const several = () => count() > 1;
   const step = (by: number) => {
-    if (closing || !gallery?.slides[index + by]) return;
-    const next = { ...gallery, index: index + by, origin: undefined };
+    const at = index() + by;
+    const slides = page()?.slides;
+    if (closing || !gallery || !slides?.[at]) return;
+    const next = { ...gallery, slides, index: at, origin: undefined, paged: true };
     if (dock) setPinnedPreview(next);
     else setZoomed(next);
   };
@@ -198,12 +205,12 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
     width = w;
     height = h;
     layout();
-    body.classList.add("ready");
     fit();
     if (shown.origin && !shown.origin.opened && !closing) {
       shown.origin.opened = true;
       travel(false);
     }
+    body.classList.add("ready");
   };
 
   const fingers = new Map<number, { x: number; y: number }>();
@@ -222,7 +229,7 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
     if ((event.target as Element).closest("button, .zoom-head, .zoom-bar")) return;
     if (event.target !== stage) transition?.cancel();
     stage.focus({ preventScroll: true });
-    swipe = several && !fingers.size && event.pointerType === "touch" && scale <= whole
+    swipe = several() && !fingers.size && event.pointerType === "touch" && scale <= whole
       ? { x: event.clientX, y: event.clientY } : null;
     if (fingers.size === 0) {
       startX = event.clientX;
@@ -301,8 +308,8 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
         const next = focused < 0 ? (event.shiftKey ? -1 : 0) : focused + (event.shiftKey ? -1 : 1);
         controls.at(next % controls.length)?.focus();
       } else if (choosing() || event.altKey || event.metaKey || event.ctrlKey) return;
-      else if (several && event.key === "ArrowLeft") step(-1);
-      else if (several && event.key === "ArrowRight") step(1);
+      else if (several() && event.key === "ArrowLeft") step(-1);
+      else if (several() && event.key === "ArrowRight") step(1);
       else if (event.key === "+" || event.key === "=") zoomMiddle(1.25);
       else if (event.key === "-") zoomMiddle(0.8);
       else if (event.key === "0") fit();
@@ -340,7 +347,7 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
 
   return (
     <div
-      class={{ zoom: true, "picture-dock": dock }}
+      class={{ zoom: true, "picture-dock": dock, "zoom-enter": !dock && !gallery?.paged }}
       ref={stage}
       role={dock ? "region" : "dialog"}
       tabindex={-1}
@@ -359,8 +366,13 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
           <Show when={source()} keyed>{(url) => (
             <img src={url} alt={label} draggable={false} onError={() => setBroken(true)}
               onLoad={(event) => {
-                setBroken(false);
-                measured(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight);
+                const img = event.currentTarget;
+                const ready = () => {
+                  if (closing || !img.isConnected || !body.contains(img)) return;
+                  setBroken(false);
+                  measured(img.naturalWidth, img.naturalHeight);
+                };
+                void img.decode().then(ready, ready);
               }} />
           )}</Show>
         </div>
@@ -419,10 +431,10 @@ export function Zoom(props: { zoomed: Zoomed; pinned?: boolean; onClose: () => v
           onDblClick={() => resize(290)} />
       </Show>
       <div class="zoom-bar" style={{ visibility: choosing() ? "hidden" : undefined }}>
-        <Show when={several}>
-          <IconButton icon="back" label={t.zoom.previous} disabled={index === 0} onClick={() => step(-1)} />
-          <span class="zoom-count">{index + 1} / {count}</span>
-          <IconButton icon="chevron" label={t.zoom.next} disabled={index === count - 1} onClick={() => step(1)} />
+        <Show when={several()}>
+          <IconButton icon="back" label={t.zoom.previous} disabled={index() === 0} onClick={() => step(-1)} />
+          <span class="zoom-count">{index() + 1} / {count()}</span>
+          <IconButton icon="chevron" label={t.zoom.next} disabled={index() === count() - 1} onClick={() => step(1)} />
           <span class="zoom-split" aria-hidden="true" />
         </Show>
         <button type="button" title={t.zoom.smaller} aria-label={t.zoom.smaller} onClick={() => zoomMiddle(0.8)}>

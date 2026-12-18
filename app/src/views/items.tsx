@@ -105,7 +105,7 @@ export function ItemView(props: {
         </Match>
         <Match when={as("plan")}>{(body) => <Plan body={body()} />}</Match>
         <Match when={remote()}>
-          {(record) => <RemoteCard session={props.sessionId} record={record()} ready={live()} />}
+          {(record) => <RemoteCard session={props.sessionId} record={record()} />}
         </Match>
         <Match when={as("permission")}>
           {(body) => (

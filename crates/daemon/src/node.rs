@@ -653,8 +653,19 @@ impl Node {
                 _ => Err("the previous run is unavailable".into()),
             },
             Query::NetChanges => workspace::net_changes(cwd, &self.data_dir).await,
-            Query::GitStatus { reference, limit } => {
-                workspace::git_status(cwd, &self.shared.store, reference.as_deref(), limit).await
+            Query::GitStatus {
+                reference,
+                limit,
+                target,
+            } => {
+                workspace::git_status(
+                    cwd,
+                    &self.shared.store,
+                    reference.as_deref(),
+                    limit,
+                    target.as_deref(),
+                )
+                .await
             }
             Query::GitTree { commit, path } => workspace::git_tree(cwd, &commit, &path).await,
             Query::GitBlob { commit, path } => workspace::git_blob(cwd, &commit, &path).await,

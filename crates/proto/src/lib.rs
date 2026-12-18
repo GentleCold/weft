@@ -27,7 +27,7 @@ pub use thread::*;
 
 /// Bumped on every incompatible wire change. Nodes exchange it in `Hello` and
 /// refuse to talk when it differs.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 pub const DEFAULT_DAEMON_PORT: u16 = 7718;
 

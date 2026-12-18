@@ -35,7 +35,7 @@ import {
 } from "../state/sessions";
 import { restoreStash, saveStash, type Stash } from "../state/stashes";
 import { savedCopies } from "../state/edits";
-import { messageCopy, outbox, withdraw } from "../state/outbox";
+import { messageCopy, messagePreview, outbox, withdraw } from "../state/outbox";
 import { t } from "../strings";
 import { fileOf } from "../state/files";
 import { confirm, fromPane, selected, setDialog, openPreview, switchRun, view } from "../state/ui";
@@ -213,9 +213,8 @@ export function Composer(props: {
   const [unsent, setUnsent] = createSignal("");
   const [tight, setTight] = createSignal(false);
   const [shortHint, setShortHint] = createSignal(false);
-  /** The messages that have not reached the machine and have waited a while. */
-  const pending = createMemo(() => outbox.list.filter((sent) => sent.sessionId === sessionId));
-  const outgoing = createMemo(() => pending().filter((sent) => sent.shown));
+  const saving = createMemo(() => outbox.saving.filter((sent) => sent.sessionId === sessionId));
+  const outgoing = createMemo(() => outbox.list.filter((sent) => sent.sessionId === sessionId));
   const confirmed = createMemo(() => {
     const view = content.views[sessionId];
     return view?.confirmed?.filter((q) => !view.preview?.some((i) => i.id === q.key)) ?? [];
@@ -494,7 +493,7 @@ export function Composer(props: {
       <Show when={unsent()}>
         <p class="notice-line problem">{unsent()}</p>
       </Show>
-      <Show when={props.queue.length + outgoing().length + confirmed().length > 0}>
+      <Show when={props.queue.length + saving().length + outgoing().length + confirmed().length > 0}>
         <ul class="queue">
           <For each={confirmed()} keyed={(q) => q.key}>
             {(sent) => <li><span class="queue-status">{t.chat.received}</span>
@@ -506,7 +505,7 @@ export function Composer(props: {
                 <span class={sent().failed ? "problem" : "muted"}>
                   {sent().failed ? t.chat.failed : sent().posted ? t.chat.sending : t.chat.outgoing}
                 </span>
-                <span class="queue-text">{messageCopy(sent())}</span>
+                <span class="queue-text">{messagePreview(sent())}</span>
                 <Show when={sent().failed}>
                   <CopyMessage compact text={() => messageCopy(sent())} />
                   <Show when={sent().posted && !sent().moved && !sent().missingUpload}>
@@ -535,6 +534,12 @@ export function Composer(props: {
                 </Show>
               </li>
             )}
+          </For>
+          <For each={saving()} keyed={(entry) => entry.key}>
+            {(entry) => <li aria-busy="true">
+              <span class="queue-status">{t.context.saving}</span>
+              <span class="queue-text">{messagePreview(entry())}</span>
+            </li>}
           </For>
           <For each={props.queue} keyed={(item) => item.id}>
             {(queued, at) => <QueueEntry queued={queued()} session={props.session} busy={props.busy} first={at() === 0}
@@ -567,12 +572,12 @@ export function Composer(props: {
           </button>
           <Show when={props.preset}>{(preset) => <Tune session={props.session} preset={preset()} tight={tight()} />}</Show>
           <span class="grow" />
-          <Show when={editing() || pending().some((sent) => !sent.shown)} fallback={
+          <Show when={editing()} fallback={
             <Show when={!tight() && !touch && !props.busy}><small class="send-hint">{t.chat.shortcuts}</small></Show>
           }>
-            <span class="delivery" role="status" aria-label={editing() ? t.chat.recalling : t.chat.sending}>
+            <span class="delivery" role="status" aria-label={t.chat.recalling}>
               <BusyDots />
-              <Show when={!tight()}><span>{editing() ? t.chat.recalling : t.chat.sending}</span></Show>
+              <Show when={!tight()}><span>{t.chat.recalling}</span></Show>
             </span>
           </Show>
           <Show when={props.busy}>
@@ -669,7 +674,7 @@ function QueueEntry(props: {
           </span>
         </Show>
       </div>
-      <span class="queue-text">{messageCopy(entry())}</span>
+      <span class="queue-text">{messagePreview(entry())}</span>
     </div>
     <div class="queue-actions">
       <Show when={entry().delivery !== "steering" && !inserting()} fallback={<BusyDots />}>

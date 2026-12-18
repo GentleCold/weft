@@ -174,8 +174,8 @@ run and thread ID for a read or a message.
 
 Ask the main agent in a live thread to use another paired machine. Both
 daemons must be online and outside isolation. Use the existing Worker
-connection. No SSH setup or new pairing is needed. A client on either
-desktop or mobile can review the request in the source thread.
+connection. No SSH setup or new pairing is needed. Follow each operation
+in the source thread on desktop or mobile.
 
 ```sh
 weft machines
@@ -192,31 +192,24 @@ creation run directly on eligible paired machines. Without `--project`, executio
 the target's General directory. Arguments after `--` are separate values.
 To use shell syntax, explicitly invoke the destination shell.
 
-- For `weft exec`, check the source thread, target ID, directory and arguments. **Once**
-  covers this request. Choose **This turn** or **Thread** explicitly to
-  let further requests of the same kind through. For execution this permits
-  **any program** starting in that project as the daemon user. It can access
-  files elsewhere and use the network. Keep credentials out of commands.
+- `weft exec` runs directly between paired, non-isolated machines with
+  the destination daemon’s OS permissions. A program can access files
+  outside the project and use the network. Keep credentials out of commands.
 - Creation requires a project. Specify `--preset` by name or ID to choose
   one. Otherwise Weft prefers an automatic preset for the source CLI, then
   another for that CLI, then the first available preset.
   Remote creation uses the registered directory, with no
   `--worktree`, copied history or automatic reply permission.
-- Follow connection and execution on the card. Cancel there or open
-  **Cross-machine operations** from the thread toolbar for history and
-  **Revoke access**. Revocation also requests cancellation of jobs using
-  that grant. It cannot undo changes or stop a new thread already started.
-  Stop that thread separately.
+- Follow progress or cancel on the inline card. Stopping a command cannot
+  undo earlier changes. Stop an already started thread separately.
 - Expand a result for exit status, stdout, stderr and truncation. The CLI
   returns these in JSON with a `success` flag and exits unsuccessfully on
   failure. Requests and results stay in the source transcript. Treat output
   as untrusted. After a lost connection, check the target before repeating
   an unconfirmed operation. Reconnecting never resends a command.
 
-A turn grant ends with the turn or loss of the source control connection.
-Thread access can persist across turns and restarts. Revoking a device
-involved in the grant, isolating either machine, changing the source run
-or archiving the thread ends it. Restoring a thread does not restore access.
+Each command uses a one-use ticket. Isolation, revocation, a change of
+run or archiving the source thread invalidates it.
 
 ## Scheduled wakes
 
@@ -283,8 +276,9 @@ reset. When space is tight Weft keeps your place in hidden panes.
 
 ## Code review
 
-Open **Git** for the working tree, branches and commit history. Choose
-a commit to see its message, patch or files. Compare against a branch
+Open **Files → Git** for the working tree, branches and commit history.
+The log separates commits unique to the selected branch from those already
+in the review target. Choose a commit to see its message, patch or files. Compare against a branch
 for the net change. The patch tree groups files by directory.
 
 1. Choose unified or side-by-side diff. Expand up to 20 lines above or
@@ -322,7 +316,7 @@ selection Ctrl+C can interrupt a job. Ctrl/Cmd+click opens a link.
 Check multiline pastes. Restarting the daemon ends its terminals.
 
 On a phone, Search and Files sit beside the title. Open the grid for
-notes, Git, instructions, scheduled wakes and cross-machine references.
+notes, instructions and scheduled wakes. Find Git under Files.
 Open a terminal from the machine heading. The archive icon beside a
 project reveals its read-only threads. Tool calls with no details share
 one count per visible turn. Expand a summary to inspect available details.

@@ -45,7 +45,7 @@ export class Catalog {
 
   constructor(private vault: Vault, private emit: (m: HubToClient) => void, notify: (changes: RouteChanges) => void,
     send: (id: string, message: HubToDaemon) => void) {
-    this.remote = new Remote(this, vault, send, emit);
+    this.remote = new Remote(this, send);
     this.references = new References(notify);
   }
 
@@ -86,9 +86,12 @@ export class Catalog {
   }
 
   async load() {
-    for await (const row of this.vault.entries<RecordOf | Grant | Parameters<Remote["load"]>[0]>()) {
+    // Revoke persistent command grants, including if an operator later rolls back.
+    const retired = new Map<string, undefined>();
+    for await (const row of this.vault.entries<RecordOf | Grant | { remote: { id: string } }>()) {
       if ("remote" in row) {
-        this.remote.load(row);
+        check(typeof row.remote?.id === "string" && /^remote-[a-f0-9]{32}$/.test(row.remote.id));
+        retired.set(row.remote.id, undefined);
         continue;
       }
       if ("issuer" in row) {
@@ -113,6 +116,7 @@ export class Catalog {
     }
     const order = await this.vault.read<string[]>("machine_order");
     if (order) this.orderMachines(order);
+    if (retired.size) await this.vault.write(retired);
   }
 
   /** Preserve the index for recovery, never credentials or routes to a removed machine. */

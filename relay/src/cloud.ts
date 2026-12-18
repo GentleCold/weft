@@ -363,7 +363,7 @@ export class CloudHub extends DurableObject<Env> {
       return { type: "rejected", reason: "Use the trusted device." };
     }
     switch (message.type) {
-      case "invite_machine": return { type: "invitation", code: await this.access.invite("machine") };
+      case "invite_machine": return { type: "invitation", code: await this.access.invite("machine", message.isolated) };
       case "devices": return this.access.list(device.id);
       case "leave": {
         if (this.access.trusted(device.id)) return { type: "rejected", reason: "transfer trust" };
@@ -487,7 +487,6 @@ export class CloudHub extends DurableObject<Env> {
     } else {
       send(socket, { type: "welcome", version: this.env.WEFT_VERSION, hub_id: this.hubId, device_id: device.id });
       send(socket, this.catalog.snapshot());
-      send(socket, this.catalog.remote.snapshot());
       this.connectedClients();
       if (joined) this.approvals();
       else send(socket, this.access.approvals(device.id));
@@ -531,8 +530,8 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async client(socket: WebSocket, m: ClientToHub, parked?: WebSocket) {
-    if (m.type === "decide_remote" || m.type === "stop_remote" || m.type === "revoke_remote") {
-      const error = await this.catalog.remote.decide(connection(socket)!, m).then(() => null, () => "changed");
+    if (m.type === "stop_remote") {
+      const error = this.catalog.remote.stop(m.job, m.challenge) ? null : "changed";
       return send(socket, { type: "config_saved", request_id: m.request_id, error });
     }
     if (m.type === "link_threads") {

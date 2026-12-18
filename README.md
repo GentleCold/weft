@@ -37,9 +37,9 @@ explanation in a note that the next thread can cite.
 
 - **Explore a question.** Follow a selection or fork a promising approach
   or use `@` to link threads for shared reading and follow-ups across machines.
-- **Work on a paired machine.** From a Mac thread, [approve a command
+- **Work on a paired machine.** From a Mac thread, [run a command
   on Linux](docs/guide.md#work-on-another-machine) or start a thread there.
-  Review the result and revoke access from your phone or desktop.
+  Review the result and stop running work from your phone or desktop.
 
 - **Build and review.** Work in a project or a Git worktree. Review a
   branch file by file and return to just the changes since your last pass.

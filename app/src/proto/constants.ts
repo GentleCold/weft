@@ -2,7 +2,7 @@
 import type { Cli } from "./Cli";
 import type { Effort } from "./Effort";
 
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 export const AVATARS = 64;
 export const PROMPT_LIMIT = 2097152;
 export const ANSWER_LIMIT = 65536;

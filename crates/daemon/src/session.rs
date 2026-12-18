@@ -403,8 +403,8 @@ fn needs_reply(item: &Item) -> bool {
         ..
     } = &item.body
     {
-        if let weft_proto::Proposal::Remote { record } = plan.as_ref() {
-            return record.state == weft_proto::RemoteState::Pending;
+        if matches!(plan.as_ref(), weft_proto::Proposal::Remote { .. }) {
+            return false;
         }
     }
     matches!(

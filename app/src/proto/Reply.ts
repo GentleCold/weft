@@ -59,7 +59,7 @@ path: string, mime: string, size: number,
 /**
  * Base64. Omitted on a digest match, or above the file limit.
  */
-digest?: string, data: string | null, } | { "kind": "dir", path: string, digest?: string, entries: Array<DirEntry>, truncated: boolean, } | { "kind": "net_changes", head: string | null, files: Array<NetChange> | null, truncated: boolean, } | { "kind": "comparison", range: ReviewRange, } | { "kind": "review_saved" } | { "kind": "git", branch: string, review: ReviewPoint | null, branches: Array<string>, more: boolean, commits: Array<GitCommit>, } | { "kind": "source", text: string, } | { "kind": "navigation", definitions: Array<LineHit>, references: Array<LineHit>, more: boolean, semantic: boolean, } | { "kind": "commit", message: string, files: Array<NetChange>, truncated: boolean, } | { "kind": "diff", parent: string | null,
+digest?: string, data: string | null, } | { "kind": "dir", path: string, digest?: string, entries: Array<DirEntry>, truncated: boolean, } | { "kind": "net_changes", head: string | null, files: Array<NetChange> | null, truncated: boolean, } | { "kind": "comparison", range: ReviewRange, } | { "kind": "review_saved" } | { "kind": "git", branch: string, target?: string, review: ReviewPoint | null, branches: Array<string>, more: boolean, commits: Array<GitCommit>, } | { "kind": "source", text: string, } | { "kind": "navigation", definitions: Array<LineHit>, references: Array<LineHit>, more: boolean, semantic: boolean, } | { "kind": "commit", message: string, files: Array<NetChange>, truncated: boolean, } | { "kind": "diff", parent: string | null,
 /**
  * Present only for a working file that stayed stable while Git read it.
  */

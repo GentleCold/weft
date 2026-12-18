@@ -2,8 +2,6 @@ import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 
-import { binding } from "./remote";
-import type { RemoteRecord } from "../proto";
 import { PROTOCOL_VERSION } from "../proto";
 import type { CloudRequest, CloudReply, Endpoint, HubHandshake } from "../proto";
 import { open, prepareDevice, seal } from "./credentials";
@@ -11,12 +9,6 @@ import { hex, utf8 } from "./bytes";
 import { openSocket, type Socket, type SocketEvents } from "./socket";
 
 const hash = (value: string) => sha256(utf8.encode(value));
-export function remoteDecision({ ticket, action }: RemoteRecord) {
-  const { nonce, argv, title, prompt } = action;
-  const digest = hex(hash(JSON.stringify([nonce, argv, title, prompt])));
-  return digest === ticket.request.digest ? hex(hash(binding(ticket))) : undefined;
-}
-
 export const relayKey = (privateKey: string) => hex(hash("weft relay access\n" + privateKey));
 export const referenceScope = (owner: string, prompt: string, marker: string) =>
   hex(hash(`weft reference v1\n${owner}\n${prompt}\n${marker}`));

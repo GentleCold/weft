@@ -14,7 +14,7 @@ export type Query = { "kind": "wakes" } | { "kind": "history", cursor: HistoryCu
 /**
  * An earlier run's exclusive end. A client cannot invent a directory.
  */
-end?: number, paths: Array<string>, } | { "kind": "git_status", reference: string | null, limit: number | null, } | { "kind": "git_tree", commit: string, path: string, } | { "kind": "git_blob", commit: string, path: string, } | { "kind": "symbols", name: string, commit: string | null, } | { "kind": "navigate", path: string, name: string, commit: string | null,
+end?: number, paths: Array<string>, } | { "kind": "git_status", reference: string | null, target?: string, limit: number | null, } | { "kind": "git_tree", commit: string, path: string, } | { "kind": "git_blob", commit: string, path: string, } | { "kind": "symbols", name: string, commit: string | null, } | { "kind": "navigate", path: string, name: string, commit: string | null,
 /**
  * For a working-tree patch, require the file revision shown in the diff.
  */

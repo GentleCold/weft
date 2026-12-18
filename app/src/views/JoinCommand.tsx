@@ -11,6 +11,7 @@ import { t } from "../strings";
 import { Button } from "./ui";
 
 export function JoinCommand(): JSX.Element {
+  const [isolated, setIsolated] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const [bare, setBare] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -40,7 +41,9 @@ export function JoinCommand(): JSX.Element {
     setBusy(true);
     setProblem("");
     try {
-      const result = await control(pairing.relay, pairing.privateKey, { type: "invite_machine", token: pairing.token });
+      const result = await control(pairing.relay, pairing.privateKey, {
+        type: "invite_machine", token: pairing.token, isolated: isolated(),
+      });
       if (closed || generation !== mine) return;
       if (result.type !== "invitation") throw new Error();
       window.clearTimeout(expiry);
@@ -65,6 +68,16 @@ export function JoinCommand(): JSX.Element {
   };
   return (
     <>
+      <label class="trust-first">
+        <input type="checkbox" checked={isolated()} disabled={busy()} onChange={(event) => {
+          setIsolated(event.currentTarget.checked);
+          if (invitation()) setProblem(t.join.recopy);
+          setCopied(false);
+          setInvitation("");
+          setBare(false);
+        }} />
+        <span>{t.settings.isolate}<small>{t.settings.isolateHint}</small></span>
+      </label>
       <pre class="command">{command(bare() ? invitation() : "••••")}</pre>
       <div class="form-foot">
         <Button disabled={busy()} onClick={copy}>{copied() ? t.join.copied : t.join.copy}</Button>

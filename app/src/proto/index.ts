@@ -85,7 +85,6 @@ export type * from "./Recurrence";
 export type * from "./Registration";
 export type * from "./Release";
 export type * from "./RemoteAction";
-export type * from "./RemoteGrant";
 export type * from "./RemoteKind";
 export type * from "./RemoteRecord";
 export type * from "./RemoteRequest";

@@ -52,17 +52,6 @@ pub struct RemoteTicket {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct RemoteGrant {
-    pub id: String,
-    pub from: String,
-    pub to: String,
-    pub source: ThreadRevision,
-    pub kind: RemoteKind,
-    pub project: Option<ProjectLocation>,
-    pub turn: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct RemoteAction {
     pub nonce: String,
     pub argv: Vec<String>,

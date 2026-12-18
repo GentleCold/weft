@@ -1,15 +1,11 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import type { Item, RemoteRecord, RemoteScope } from "../proto";
-import { decideRemote, hub, remoteGrants, revokeRemote, sessionOf, stopRemote } from "../state/hub";
-import { related } from "../state/related";
-import { content, readTail } from "../state/sessions";
+import { createMemo, createSignal, Show } from "solid-js";
+import type { RemoteRecord } from "../proto";
+import { hub, sessionOf, stopRemote } from "../state/hub";
 import { select } from "../state/ui";
 import { t } from "../strings";
-import { Select } from "./pick";
-import { Icon, IconButton } from "./ui";
+import { Icon } from "./ui";
 
 const r = t.remote;
-const scopeOptions = (["once", "turn", "thread"] as const).map((value) => ({ value, label: r.scopes[value] }));
 const machine = (id: string) => hub.machines.find((m) => m.id === id);
 const available = (id: string) => {
   const m = machine(id);
@@ -39,13 +35,12 @@ function Result(props: { record: RemoteRecord }) {
   return <pre class="code ask-detail" dir="ltr">{visible(output())}</pre>;
 }
 
-export function RemoteCard(props: { session: string; record: RemoteRecord; ready: boolean }) {
+export function RemoteCard(props: { session: string; record: RemoteRecord }) {
   const ticket = () => props.record.ticket;
   const job = () => ticket().request;
   const operation = () => job().kind;
   const action = () => props.record.action;
   const state = () => props.record.state;
-  const pending = () => state() === "pending";
   const running = () => state() === "running" || state() === "connecting";
   const source = () => sessionOf(job().source.id);
   const valid = () => {
@@ -55,14 +50,13 @@ export function RemoteCard(props: { session: string; record: RemoteRecord; ready
       hub.presets.find((p) => p.id === s.preset_id)?.machine_id === job().from &&
       available(job().from) && available(job().to);
   };
-  const [scope, setScope] = createSignal<RemoteScope>("once");
   const [expanded, setExpanded] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  const submit = async (decision?: RemoteScope | null) => {
-    if (busy() || !valid() || (decision !== undefined && !props.ready)) return;
+  const submit = async () => {
+    if (busy() || !valid()) return;
     setBusy(true);
-    const ok = await (decision === undefined ? stopRemote(props.record) : decideRemote(props.record, decision));
+    const ok = await stopRemote(props.record);
     setFailed(!ok);
     setBusy(false);
   };
@@ -94,28 +88,13 @@ export function RemoteCard(props: { session: string; record: RemoteRecord; ready
       <Icon name="network" />
       <strong class="ask-text">{r.operations[operation()]} · <bdi>{ticket().machine}</bdi></strong>
       <span role="status">{r.states[state()]}</span>
-      <Show when={props.record.scope}>{(held) => <span>{r.scopes[held()]}</span>}</Show>
     </div>
-    <Show when={pending() || running()} fallback={
+    <Show when={running()} fallback={
       <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
         <summary>{props.record.result ? r.result : r.details}</summary>
         <Show when={expanded()}>{details()}</Show>
       </details>
     }>{details()}</Show>
-    <Show when={pending()}>
-      <p>{r.warning}</p>
-      <div class="ask-foot">
-        <Select value={scope()} options={scopeOptions} label={r.scope} lead={r.scope}
-          onChange={setScope} disabled={busy()} small />
-        <Show when={operation() === "exec" && scope() !== "once"}><p>{r.wide}</p></Show>
-        <button type="button" class="btn" data-style="deny" disabled={busy() || !props.ready || !valid()}
-          onClick={() => void submit(null)}>{r.deny}</button>
-        <button type="button" class="btn" data-style="allow" disabled={busy() || !props.ready || !valid()}
-          onClick={() => void submit(scope())}>
-          {busy() ? r.wait : r.allow + " · " + r.scopes[scope()]}
-        </button>
-      </div>
-    </Show>
     <Show when={running()}>
       <div class="ask-foot"><button class="btn" type="button" disabled={busy() || !valid()}
         onClick={() => void submit()}>{busy() ? r.wait : r.stop}</button></div>
@@ -125,59 +104,4 @@ export function RemoteCard(props: { session: string; record: RemoteRecord; ready
     </Show>
     <Show when={state() === "cancelled"}><p>{r.stopping}</p></Show>
   </section>;
-}
-
-function recordOf(item: Item) {
-  return item.body.kind === "permission" && item.body.proposal?.action === "remote"
-    ? item.body.proposal.record : undefined;
-}
-
-export function RemotePanel(props: { id: string; close: () => void }) {
-  const earlier = related(props.id, "remote");
-  const [revoking, setRevoking] = createSignal("");
-  const [failed, setFailed] = createSignal(false);
-  const revoke = async (id: string) => {
-    setRevoking(id);
-    setFailed(!await revokeRemote(id));
-    setRevoking("");
-  };
-  const grants = createMemo(() => remoteGrants().filter((grant) => grant.source.id === props.id));
-  const history = createMemo(() => {
-    const past = earlier.items();
-    return readTail(props.id, (items) => past.concat(items.filter(recordOf)).reverse());
-  });
-  return <div class="thread-scroll remote-panel">
-    <div class="thread-tools">
-      <strong>{r.title}</strong><span class="thread-spacer" />
-      <IconButton icon="close" label={t.common.close} onClick={props.close} />
-    </div>
-    <h3>{r.grants}</h3>
-    <Show when={hub.status === "online"} fallback={<p>{t.link.hubOffline}</p>}>
-      <For each={grants()} keyed={(g) => g.id} fallback={<p>{r.none}</p>}>{(g) =>
-        <div class="remote-grant">
-          <strong>{r.operations[g().kind]} · {r.scopes[g().turn ? "turn" : "thread"]}</strong>
-          <bdi>{machine(g().to)?.name}</bdi><code>{g().to}</code>
-          <Show when={g().project}>{(project) => <code>{visible(project().cwd)}</code>}</Show>
-          <button class="btn" type="button" disabled={!!revoking()} onClick={() => void revoke(g().id)}>
-            {revoking() === g().id ? r.wait : r.revoke}
-          </button>
-        </div>
-      }</For>
-    </Show>
-    <Show when={failed()}><p class="problem" role="alert">{r.changed}</p></Show>
-    <Show when={grants().length}><p>{r.grantHint}</p></Show>
-    <h3>{r.history}</h3>
-    <For each={history()} keyed={(item) => item.id}>{(item) =>
-      <Show when={recordOf(item())}>{(record) => <>
-        <time>{new Date(item().at).toLocaleString()}</time>
-        <RemoteCard session={props.id} record={record()}
-          ready={!!content.views[props.id]?.attention?.some((row) => row.id === item().id)} />
-      </>}</Show>
-    }</For>
-    <Show when={earlier.pending()}><p>{r.loading}</p></Show>
-    <Show when={!earlier.pending() && !history().length && !earlier.failed()}><p>{r.empty}</p></Show>
-    <Show when={earlier.more() || earlier.failed()}>
-      <button type="button" class="btn" onClick={earlier.retry}>{earlier.failed() ? t.wake.retry : r.earlier}</button>
-    </Show>
-  </div>;
 }

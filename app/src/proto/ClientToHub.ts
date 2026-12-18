@@ -3,12 +3,11 @@ import type { Cli } from "./Cli";
 import type { Effort } from "./Effort";
 import type { PresetInput } from "./PresetInput";
 import type { ProjectInput } from "./ProjectInput";
-import type { RemoteScope } from "./RemoteScope";
 import type { SpaceIndex } from "./SpaceIndex";
 import type { ThreadLink } from "./ThreadLink";
 import type { ThreadRevision } from "./ThreadRevision";
 
-export type ClientToHub = { "type": "decide_remote", request_id: string, job: string, digest: string, scope: RemoteScope | null, } | { "type": "stop_remote", request_id: string, job: string, challenge: string, } | { "type": "revoke_remote", request_id: string, grant: string, } | { "type": "link_threads", request_id: string, links: Array<ThreadLink>, } | { "type": "import_project", request_id: string, source: string, space: SpaceIndex,
+export type ClientToHub = { "type": "stop_remote", request_id: string, job: string, challenge: string, } | { "type": "link_threads", request_id: string, links: Array<ThreadLink>, } | { "type": "import_project", request_id: string, source: string, space: SpaceIndex,
 /**
  * Preflight without a receipt. The destination signs the installed index.
  */

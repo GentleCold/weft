@@ -22,6 +22,16 @@
 .panel-head .tabs button { min-height: 34px; border: 0; font-size: 13px; color: var(--muted); }
 .panel-head .tabs button.on { color: var(--indigo); background: #555b9614; font-weight: 600; }
 .git-branches { padding: 6px 12px; }
+.commit-group {
+  margin: 8px 12px 4px;
+  padding-inline-start: 8px;
+  border-inline-start: 3px solid var(--thread);
+  color: var(--link);
+  font-weight: 600;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.commit-group.shared { border-color: var(--edge); color: var(--muted); }
 .panel-line .chip-branch { min-width: 0; flex: 0 1 auto; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .panel-line .chip-branch + .muted { flex: none; white-space: nowrap; }
 .commit-summary { display: grid; min-width: 0; gap: 4px; padding: 3px 0; }

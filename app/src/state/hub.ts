@@ -12,7 +12,7 @@ import {
 import { deviceReader } from "../lib/credentials";
 import { clientVersion } from "../lib/update";
 import { t } from "../strings";
-import { control, machineSecret, referenceScope, relayKey, remoteDecision } from "../lib/cloud";
+import { control, machineSecret, referenceScope, relayKey } from "../lib/cloud";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
 import { byId, removeById, upsertById } from "../lib/list";
 import { dismiss, noticePreviews, notify } from "../lib/notify";
@@ -26,9 +26,7 @@ import type {
   Project,
   ProjectInput,
   Release,
-  RemoteGrant,
   RemoteRecord,
-  RemoteScope,
   Session,
   SpaceIndex,
   ThreadRevision,
@@ -164,21 +162,9 @@ export const missingDrafts = createMemo(() => {
 });
 export const recoveryCount = () => missingMessages().length + missingDrafts().length + savedCopies().length;
 
-export const [remoteGrants, setRemoteGrants] = createSignal<RemoteGrant[]>([]);
-
-export function decideRemote(record: RemoteRecord, scope: RemoteScope | null) {
-  const digest = remoteDecision(record);
-  if (!digest) return Promise.resolve(false);
-  return editIndex((request_id) => ({
-    type: "decide_remote", request_id, job: record.ticket.request.request_id, digest, scope,
-  }));
-}
-
 export const stopRemote = ({ ticket }: RemoteRecord) => editIndex((request_id) => ({
   type: "stop_remote", job: ticket.request.request_id, challenge: ticket.challenge, request_id,
 }));
-export const revokeRemote = (grant: string) =>
-  editIndex((request_id) => ({ type: "revoke_remote", grant, request_id }));
 
 export const [approvals, setApprovals] = createSignal<Extract<HubToClient, { type: "device_approvals" }>>();
 export const [hubError, setHubError] = createSignal("");
@@ -702,7 +688,6 @@ function connect(pairing: Pairing, version: string): void {
           .catch(() => setHubError(t.settings.cleanupFailed));
       } else {
         setApprovals(undefined);
-        setRemoteGrants([]);
         requests.abandon();
         authorize([], true);
       }
@@ -726,7 +711,6 @@ function connect(pairing: Pairing, version: string): void {
 }
 
 function disconnect(): void {
-  setRemoteGrants([]);
   window.clearTimeout(titleTimer);
   titleTimer = undefined;
   titleMachines.clear();
@@ -943,10 +927,6 @@ async function fetchTitles(machine: string, sessions: Session[], origin: typeof 
 }
 
 function receive(message: HubToClient): void {
-  if (message.type === "remote_grants") {
-    setRemoteGrants(message.grants);
-    return;
-  }
   if (message.type === "connected_clients") {
     setHub((draft) => { reconcile(message.versions)(draft.clients); });
     return;

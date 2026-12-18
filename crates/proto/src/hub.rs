@@ -59,20 +59,10 @@ pub enum LinkAction {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientToHub {
-    DecideRemote {
-        request_id: String,
-        job: String,
-        digest: String,
-        scope: Option<crate::RemoteScope>,
-    },
     StopRemote {
         request_id: String,
         job: String,
         challenge: String,
-    },
-    RevokeRemote {
-        request_id: String,
-        grant: String,
     },
     LinkThreads {
         request_id: String,
@@ -267,9 +257,6 @@ pub struct Release {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToClient {
-    RemoteGrants {
-        grants: Vec<crate::RemoteGrant>,
-    },
     /// More recent windows on the same device have all the live slots.
     Suspended,
     /// Device id to client release, for the lifetime of the connection.

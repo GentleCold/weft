@@ -31,7 +31,7 @@ export function DeviceApproval(): JSX.Element {
     try {
       const result = await control(pairing.relay, pairing.privateKey, {
         type: "decide", token: pairing.token, challenge, allow,
-        isolated: allow && item.role === "machine" && isolate() === challenge,
+        isolated: allow && item.role === "machine" && (!!item.isolated || isolate() === challenge),
       });
       if (result.type !== "devices") throw new Error();
     } catch {
@@ -50,7 +50,7 @@ export function DeviceApproval(): JSX.Element {
         <Show when={item.role === "client"}><p>{t.pair.clientAccess}</p></Show>
         <Show when={item.role === "machine"}>
           <label class="trust-first">
-            <input type="checkbox" disabled={busy()} checked={isolate() === item.challenge}
+            <input type="checkbox" disabled={busy() || item.isolated} checked={item.isolated || isolate() === item.challenge}
               onChange={(e) => setIsolate(e.currentTarget.checked ? item.challenge : "")} />
             <span>{t.settings.isolate}<small>{t.settings.isolateHint}</small></span>
           </label>

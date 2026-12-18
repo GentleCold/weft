@@ -78,11 +78,13 @@ export class Explorer {
   changes = new Read((signal) => query(this.id, { kind: "net_changes" }, "net_changes", signal));
   private commits?: Read<Extract<Reply, { kind: "git" }>>;
 
-  log(history = this.history, limit = this.limit) {
-    if (this.commits && this.history === history && this.limit === limit) return this.commits;
+  log(history = this.history, limit = this.limit, target = this.target) {
+    if (this.commits && this.history === history && this.limit === limit && target === this.target) return this.commits;
+    this.target = target;
     this.history = history;
     this.limit = limit;
-    return this.commits = new Read((signal) => query(this.id, { kind: "git_status", reference: history, limit }, "git", signal));
+    const request = { kind: "git_status", reference: history, limit, target } as const;
+    return this.commits = new Read((signal) => query(this.id, request, "git", signal));
   }
 }
 
