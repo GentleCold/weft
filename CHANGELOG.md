@@ -3,6 +3,17 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.16 - 2026-12-18
+
+### Features
+
+- **client**: Organize pinned threads and browse archives in place (#27)
+- **client**: Give each prompt its own scrollable rail tick (#28)
+- **client**: Clarify usage metrics and compare monthly activity (#29)
+- **client**: Choose plan mode and resume Codex after questions (#30)
+- **client**: Share encrypted messages and navigate projects from the rail (#31)
+- **workbench**: Simplify thread history, navigation and composer controls (#32)
+
 ## 0.1.15 - 2026-12-18
 
 ### Features
