@@ -38,10 +38,10 @@ export function DiagramCard(props: {
     if (panelOver()) showPanel(null);
     seek(props.sessionId, props.figure.message);
   };
-  const open = (pin: boolean) => {
+  const open = (pin: boolean, origin?: Element | null) => {
     const image = svg();
     if (!image) return locate();
-    showDiagram(props.sessionId, props.figure.source, image, pin);
+    showDiagram(props.sessionId, props.figure.source, image, pin, origin);
   };
   const title = () => props.figure.title || props.figure.name;
   const pinned = () => diagramPinned(props.sessionId, props.figure.source);
@@ -49,7 +49,8 @@ export function DiagramCard(props: {
   return <article class="diagram-card" ref={preview.ref}>
     <button type="button" class="diagram-preview"
       aria-pressed={choosing() ? props.selected ? "true" : "false" : undefined}
-      onClick={() => choosing() ? props.onSelect() : open(false)} title={title()}
+      onClick={(event) => choosing() ? props.onSelect() : open(false, event.currentTarget.querySelector("svg"))}
+      title={title()}
       aria-label={choosing() ? title() : `${svg() ? t.zoom.expand : t.panel.diagramSource} · ${title()}`}>
       <Show when={svg()} fallback={<span>{svg() === "" ? t.panel.diagramFallback : t.item.diagramDrawing}</span>}>
         {(image) => <span inert aria-hidden="true" innerHTML={image()} />}

@@ -65,7 +65,7 @@
   text-align: right;
   user-select: none;
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
   .diff-lines:not(.diff-pairs) > .diff-line { grid-template-columns: var(--diff-gutter, 3em) 1.4em 1fr; }
 }
 .patch-browser :is(.diff-line, .diff-no, .diff-gap button) { scroll-margin-block-start: 104px; }

@@ -422,6 +422,38 @@ test("a turn counts empty calls once across progress, preserves details and rese
   assert.deepEqual(runs.get(136).tools, [["execute", 1]]);
 });
 
+test("the live tool follows progress, completion out of order and turn boundaries", async () => {
+  const { StepIndex } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const index = new StepIndex(), ords = new Map(), rows = [];
+  function put(ord, body) {
+    const item = { id: String(ord), ord, body };
+    index.put(item, rows[ord], ords);
+    ords.set(item.id, ord);
+    rows[ord] = item;
+  }
+  const call = { kind: "tool", tool: "execute", status: "running", diffs: [], label: "" };
+  put(0, call);
+  for (let i = 1; i < 128; i++) put(i, { ...call, status: "done" });
+  put(128, { kind: "agent", text: "Progress" });
+  put(129, { ...call, tool: "search" });
+  put(130, { kind: "user", route: { mode: "steer" } });
+  assert.equal(index.activeTool(0), 129);
+  put(129, { ...call, tool: "search", status: "done" });
+  for (let i = 131; i < 170; i++) put(i, { kind: "agent", text: "Progress" });
+  const start = index.boundary(0, 169);
+  assert.ok(start > 0);
+  assert.ok(index.page(rows, start, rows.length).items.every(item => item.ord >= start));
+  assert.equal(index.activeTool(0), 0);
+  put(0, { ...call, status: "failed" });
+  assert.equal(index.activeTool(0), undefined);
+  put(170, call);
+  put(171, { kind: "user" });
+  assert.equal(index.activeTool(171), undefined);
+  put(172, call);
+  index.cut(172, ords);
+  assert.equal(index.activeTool(0), 170);
+});
+
 test("custom context limits stop at one million tokens", async () => {
   const { tokenLimit } = await vite.ssrLoadModule("/src/lib/context.ts");
   assert.equal(tokenLimit("1000000"), 1_000_000);

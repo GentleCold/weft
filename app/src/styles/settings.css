@@ -254,7 +254,7 @@
 @media (hover: hover) {
   .network-node > summary:hover, .machine-tabs button:hover, .settings-nav button:hover { background: var(--hl-soft); color: var(--ink); }
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
   .dialog:has(.settings-nav) { height: 100%; }
   .dialog-body:has(> .settings-nav) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0; gap: 0; border: 0; }

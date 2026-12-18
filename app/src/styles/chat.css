@@ -18,7 +18,7 @@
   overflow: auto;
 }
 .chat-empty strong { font-size: 26px; color: var(--ink); letter-spacing: -1px; }
-.first-turn, .sync-placeholder {
+.first-turn {
   display: grid;
   justify-items: center;
   align-content: center;
@@ -116,6 +116,23 @@
   color: var(--muted);
   font-size: 13px;
 }
+.sync-placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+  pointer-events: none;
+}
+.sync-placeholder .thread-loader { width: 54px; height: 36px; }
+@media (prefers-reduced-motion: no-preference) {
+  .sync-placeholder { animation: show-loader 140ms 110ms backwards; }
+  @keyframes show-loader { from { opacity: 0; } }
+}
 /* Keep progress in the fixed header so it never covers a line being read. */
 .sync-badge {
   display: inline-flex;
@@ -132,7 +149,7 @@
   .sync-short { display: inline; }
 }
 @container (max-width: 66px) {
-  .sync-badge .busy-dots { display: none; }
+  .sync-badge .thread-loader { display: none; }
 }
 /* When the title bar is short of room, the preset and machine names give way. */
 .chat-meta > * {
@@ -319,7 +336,7 @@
 }
 /* Size the draft against its own pane, including a pair of stacked chats
    or the space above a docked viewer. Notices scroll behind the editor. */
-@media (min-width: 761px) {
+@media (width > 760px) and (not ((pointer: coarse) and (max-height: 540px))) {
   .chat { container-type: size; }
   .chat-foot {
     max-height: 66cqh;
@@ -518,28 +535,23 @@
 .composer-box {
   container-type: inline-size;
   position: relative;
-  border: 1px solid #d5d5df;
+  border: 2px solid #d5d6e1;
   background: var(--paper);
   border-radius: 19px;
-  box-shadow: 0 2px 6px #28233f08;
+  box-shadow: none;
 }
 .composer-box::before {
   content: "";
   position: absolute;
-  top: -2px;
-  left: 20px;
-  width: 36px;
-  height: 4px;
-  border-radius: 4px;
-  background: var(--selvedge);
+  inset: 13px auto 13px -2px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--indigo);
   pointer-events: none;
+  opacity: 0;
 }
-.composer-box:focus-within { border-color: #9196b2; }
-.composer-box:focus-within::before { width: 72px; }
-.composer-box:has(.stop)::before { width: 54px; }
-@media (prefers-reduced-motion: no-preference) {
-  .composer-box::before { transition: width 180ms ease-out; }
-}
+.composer-box:focus-within { border-color: #939bb9; }
+.composer-box:focus-within::before { opacity: 1; }
 .queue + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
 /* Files dragged over the session land in the box. */
 .chat.dropping .composer-box {
@@ -597,8 +609,8 @@
   color: var(--muted);
 }
 .composer-bar > .icon-btn {
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   color: var(--muted);
   flex: none;
 }
@@ -647,7 +659,7 @@
   color: var(--muted);
   opacity: .8;
 }
-.send.wait-next { background: #eaf3f2; color: #266b65; }
+.send.wait-next:enabled { background: #eaf3f2; color: #266b65; }
 .send.stop { background: var(--red-soft); color: var(--red-t); }
 .send.stop[aria-busy="true"] { cursor: progress; }
 .send.immediate { display: flex; gap: 5px; width: auto; padding-inline: 9px; font-size: 13px; font-weight: 600; }
@@ -666,9 +678,8 @@
 }
 @container (max-width: 372px) {
   .composer-bar:has(.wait-next) > .select.small { display: none; }
-  .composer-bar .stash > span:not(.busy-dots), .composer-bar .preset-model svg { display: none; }
+  .composer-bar .preset-model svg { display: none; }
   .composer-bar .preset-model { padding-inline: 1px; min-height: 40px; }
-  .composer-bar .stash { justify-content: center; padding: 0; width: 32px; }
 }
 /* The commands a slash calls for: the call, then what it does. */
 .composer > .choices .choice-caption {
@@ -968,7 +979,7 @@
 .paged-message.expanded pre, .paged-message > .problem { height: min(48dvh, 33rem); max-height: none; }
 .paged-message > .problem { margin-block: 8px; padding: 0; }
 
-.stash, .stashes button {
+.stashes button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -980,12 +991,10 @@
   min-height: 32px;
   color: var(--link);
 }
-.stash { flex: none; color: var(--muted); }
 .stash[aria-expanded="true"] { color: var(--link); background: var(--hl-soft); }
 .stashes .icon { width: 16px; height: 16px; flex: none; }
 .composer-bar :is(.icon-clip, .icon-stash) { width: 20px; height: 20px; flex: none; }
-.composer-bar .icon-stash { color: #286e70; --thread-color: #458d85; }
-.composer-bar .icon-clip { --thread-color: #c46641; }
+.composer-bar .icon-stash, .composer-bar .icon-clip { color: var(--indigo); --thread-color: var(--thread); }
 .stashes {
   max-height: min(27dvh, 260px);
   overflow-y: auto;
@@ -1004,7 +1013,7 @@
 .stash-row time, .stash-row small { color: var(--muted); font-size: 12px; }
 .stashes .icon-btn { width: 34px; flex: none; color: var(--muted); }
 @media (pointer: coarse) {
-  .stash, .stashes button { min-height: 42px; min-width: 40px; }
+  .stashes button { min-height: 42px; min-width: 40px; }
 }
 @media (hover: hover) {
   .stash:hover, .stashes button:enabled:hover { color: var(--link); background: var(--hl-soft); }

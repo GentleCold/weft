@@ -460,32 +460,37 @@ export function Marked(props: { text: string; needle: string }): JSX.Element {
   );
 }
 
-export function StateMark(props: { state: SessionState; unread?: boolean; finished?: boolean; background?: boolean }): JSX.Element {
-  const idle = () => props.state === "idle";
-  const woven = () => props.state === "running" || idle();
-  const background = () => props.background && idle();
-  const label = () => {
-    const state = background() ? t.item.activity.background : t.state[props.state];
-    return props.unread ? (idle() && !background() ? t.side.unread : state + " · " + t.side.unread) : state;
-  };
+/** Two threads crossing in a single pass, from the directory to the loading screen. */
+export function ThreadLoader() {
   return (
-    <span class={{ "session-mark": true, unread: !!props.unread, empty: idle() && !background() && !props.unread && !props.finished }}
-      data-state={background() ? "running" : props.state} role="img" aria-label={label()} title={label()}>
-      <Show when={woven()} fallback={
-        <Drawing class="session-notice" shape={props.state === "needs_input" ? ICONS.question : ICONS.warning} />
-      }>
-        <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke-linecap="round" stroke-width="3">
-          <path class="warp" d="M5 2.5V17.5M10 2.5V17.5M15 2.5V17.5" />
-          <g class="weft">
-            <path d="M2 5H18" />
-            <path d="M2 10H18" />
-            <path d="M2 15H18" />
-          </g>
-          <path class="warp" d="M10 3.5V6.5M5 8.5V11.5M15 8.5V11.5M10 13.5V16.5" />
-          <path class="needle" d="M-3 0Q0-4 3 0Q0 4-3 0Z" />
-        </svg>
-      </Show>
-    </span>
+    <svg class="thread-loader" viewBox="0 0 48 28" aria-hidden="true" fill="none" stroke-linecap="round">
+      <path pathLength="1" d="M3 18C12 18 13 5 22 5S34 23 45 23" />
+      <path pathLength="1" d="M45 7C35 7 33 22 23 22S13 10 3 10" />
+    </svg>
+  );
+}
+
+type Activity = { state: SessionState; unread?: boolean; background?: boolean };
+
+export function activityLabel(row: Activity) {
+  const background = row.background && row.state === "idle";
+  if (row.unread && row.state === "idle" && !background) return t.side.unread;
+  const text = background ? t.item.activity.background : t.state[row.state];
+  return row.unread ? text + " · " + t.side.unread : text;
+}
+
+export function StateMark(props: Activity): JSX.Element {
+  const state = () => props.background && props.state === "idle" ? "running" : props.state;
+  return (
+    <Show when={state() !== "idle" || props.unread}>
+      <span class={{ "session-mark": true, unread: !!props.unread }}
+        data-state={state()} role="img" aria-label={activityLabel(props)} title={activityLabel(props)}>
+        <Show when={state() === "running"}><ThreadLoader /></Show>
+        <Show when={state() === "needs_input" || state() === "error"}>
+          <Drawing class="session-notice" shape={props.state === "needs_input" ? ICONS.question : ICONS.warning} />
+        </Show>
+      </span>
+    </Show>
   );
 }
 

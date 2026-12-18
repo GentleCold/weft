@@ -41,31 +41,12 @@
   }
   .turn-thread { transition: top 175ms cubic-bezier(.2,.8,.2,1); }
   .turn-rail { transition: color 110ms; }
-  /* One continuous pass across the warp and back. Leave a completed
-     swatch when the work stops or when motion is reduced. */
-  .session-mark[data-state="running"] .needle {
-    display: block;
-    animation: shuttle 1.8s ease-in-out infinite;
+  .thread-loader path {
+    stroke-dasharray: .77 .23;
+    animation: pass-thread 1.45s linear infinite;
   }
-  .session-mark[data-state="running"] .weft path {
-    animation: pick 1.8s ease-in-out infinite;
-    transform-origin: 2px 0;
-  }
-  .session-mark[data-state="running"] .weft path:nth-child(2) {
-    animation-delay: -.9s;
-    transform-origin: 18px 0;
-  }
-  .session-mark[data-state="running"] .weft path:nth-child(3) { animation-delay: -.45s; }
-  @keyframes pick {
-    0%, 100% { transform: scaleX(.12); opacity: .36; }
-    38%, 70% { transform: scaleX(1); opacity: 1; }
-  }
-  @keyframes shuttle {
-    0%, 100% { transform: translate(2px, 5px); }
-    38% { transform: translate(18px, 5px); }
-    50% { transform: translate(18px, 10px); }
-    88% { transform: translate(2px, 10px); }
-  }
+  .thread-loader path + path { animation-delay: -.56s; }
+  @keyframes pass-thread { to { stroke-dashoffset: -1; } }
   .send, .wait-next { transition: background-color 140ms, color 140ms; }
   .row .thread-mark, .workspace-tools .icon, .project-head .icon-btn .icon {
     transition: transform 190ms cubic-bezier(.18,.72,.32,1);

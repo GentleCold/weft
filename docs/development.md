@@ -465,7 +465,14 @@ Code, commands, paths, branches and model ids are set in
 with the app so they look the same on every device, without ligatures. A
 thread keeps one of 64 fabric patterns across changes of project, model
 and harness. Give each tile a faint edge in its own dye and round its
-corners by 22% of the tile width.
+corners by 27% of the tile width. Projects use a folded fabric swatch.
+The logo uses four distinct ribbon colours, including the desktop and
+mobile sources in `docs/design`. Keep Windows icon corners transparent.
+
+Use phone navigation in narrow windows and on touch screens up to 540 px
+high. In landscape put the controls beside short drafts. Keep initial
+loading inside the reading area and subsequent sync in the header. Animate
+a preview from a visible source only when motion is enabled.
 
 Draw icons on the 20-unit grid in `lib/icons.ts`. Give each file type a
 recognizable silhouette at 16 px. Let a second strand carry colour across

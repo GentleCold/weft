@@ -169,6 +169,12 @@ export function createTranscript(id: string, reading: () => string | undefined) 
     const view = current();
     return untrack(() => view?.index.steps.page(view.data.items, from, to) ?? { items: [], parts: new Map() });
   };
+  const activeTool = () => {
+    const ord = current()?.index.steps.activeTool(turns().at(-1) ?? start());
+    if (ord === undefined) return;
+    const { id, body } = item(ord);
+    if (body.kind === "tool") return { id, tool: body.tool, label: body.label };
+  };
   const children = () => {
     const view = current();
     return view?.index.steps.inside(view.data.items, view.index.ords);
@@ -183,5 +189,5 @@ export function createTranscript(id: string, reading: () => string | undefined) 
     return stats || context ? { stats, context } : undefined;
   };
   return { start, end, items, item, turns, position, load, latest, reachesLive, before, boundary, page, pageAt, children,
-    answer, facts };
+    answer, facts, activeTool };
 }

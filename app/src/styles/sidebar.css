@@ -100,7 +100,7 @@
   padding-inline: 14px 6px;
   font-size: 16px;
 }
-.machine-head .icon-machine { width: 23px; height: 23px; }
+.machine-head .icon-machine { width: 26px; height: 26px; }
 .machine-head { padding-right: 7px; }
 .machine-head > .icon-btn { width: 30px; height: 32px; }
 @media (pointer: coarse) {
@@ -265,21 +265,6 @@
   place-items: center;
   flex: none;
 }
-.thread-mark > .session-mark {
-  position: absolute;
-  right: -5px;
-  bottom: -5px;
-  border-radius: 7px;
-  background: var(--paper);
-  outline: 2px solid var(--paper);
-}
-.thread-mark > .session-mark[data-state="idle"]:not(.unread) {
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-.thread-mark > .session-mark svg { width: 16px; height: 16px; }
 .row.pressed { z-index: 4; }
 .row.current .row-title { font-weight: 650; }
 .row.current .pane-number { color: var(--link); background: var(--hl-soft); }

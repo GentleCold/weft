@@ -39,6 +39,48 @@
   margin-top: 0;
 }
 
+.tool-stack {
+  position: relative;
+  width: 30px;
+  height: 25px;
+  flex: none;
+  color: var(--indigo);
+}
+.tool-stack::before, .tool-stack::after, .tool-face {
+  position: absolute;
+  inset: auto 0 0 auto;
+  width: 23px;
+  height: 19px;
+  border-radius: 5px;
+}
+.tool-stack::before, .tool-stack::after {
+  content: "";
+  background: #268375;
+  transform: translate(-6px, -6px);
+}
+.tool-stack::after {
+  background: #a3add9;
+  transform: translate(-3px, -3px);
+}
+.tool-face {
+  display: grid;
+  place-items: center;
+  z-index: 1;
+  border: 1.5px solid currentColor;
+  background: var(--paper);
+}
+.tool-face .icon { width: 15px; height: 15px; }
+.tool-action { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--indigo); }
+@media (prefers-reduced-motion: no-preference) {
+  .tool-stack::after { animation: spread-stack 1.6s ease-in-out infinite; }
+  .tool-face { animation: deal-tool 220ms cubic-bezier(.2,.7,.2,1); }
+  @keyframes spread-stack { 50% { transform: translate(-4px, -5px) rotate(-6deg); } }
+  @keyframes deal-tool { from { transform: translate(6px, -4px) rotate(8deg); opacity: .35; } }
+}
+@media (forced-colors: active) {
+  .tool-stack::before, .tool-stack::after { border: 1px solid CanvasText; }
+}
+
 /* A run of steps as one line, and the steps under it once it is opened. */
 .steps-head {
   display: flex;

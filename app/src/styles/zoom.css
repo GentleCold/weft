@@ -15,7 +15,6 @@
   top: 0;
   left: 0;
   visibility: hidden;
-  transform-origin: 0 0;
 }
 .zoom-body.ready { visibility: visible; }
 .zoom-body > img,
@@ -74,7 +73,7 @@
   display: flex;
   align-items: center;
   padding: 4px;
-  border: 1px solid var(--edge);
+  border: var(--frame);
   border-radius: 18px;
   background: var(--paper);
   box-shadow: var(--raised);
@@ -133,9 +132,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .zoom:not(.picture-dock) { animation: reveal-sheet 150ms ease-out; }
-  .zoom:not(.picture-dock) .zoom-body.ready > * { animation: reveal-picture 220ms cubic-bezier(.2,.75,.25,1); }
   @keyframes reveal-sheet { from { opacity: 0; } }
-  @keyframes reveal-picture { from { opacity: 0; transform: scale(.9); } }
 }
 
 .zoom:has(.region) .zoom-head { z-index: 1; }

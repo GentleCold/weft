@@ -186,7 +186,8 @@ export function SharedFiles(props: { sessionId: string }) {
             return (
               <button ref={preview.ref} type="button" class="thumb" title={file().path}
                 aria-pressed={list.pressed(file().slot)}
-                onClick={() => list.active() ? list.toggle(file().slot) : showPicture(id, file(), images())}>
+                onClick={(event) => list.active() ? list.toggle(file().slot)
+                  : showPicture(id, file(), event.currentTarget.querySelector("img"), images())}>
                 <Show when={url()} fallback={<span class="muted">{baseName(file().path)}</span>}>
                   {(source) => <img src={source()} alt={file().label} />}
                 </Show>

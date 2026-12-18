@@ -1,6 +1,6 @@
 /* Narrow windows: the list, the session or the panel, one at a time. */
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
   html, body, #root, .workbench {
     overflow: hidden;
     overscroll-behavior: none;
@@ -33,15 +33,19 @@
   .chat-head {
     gap: 2px;
     padding-inline: 4px;
+    border-bottom: var(--frame);
   }
   .chat-head .icon-btn {
     width: 38px;
     height: 42px;
   }
   /* A phone's title bar has room for who and which branch, not for where. */
-  .chat-head > .avatar,
+  .chat-head > .avatar { width: 25px; height: 25px; margin-right: 5px; }
   .chat-dir {
     display: none;
+  }
+  @media (max-width: 410px) {
+    .chat-head > .avatar { display: none; }
   }
   .user-mark {
     display: none;

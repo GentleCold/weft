@@ -576,5 +576,5 @@ export function createPage(sessionId: string, reveal: Reveal) {
 
   return { turns: starts, item, shown, parts: () => page().parts, attached, lastReply, away, watch, onScroll, preserve,
     hold: () => (pinned = false), toEnd, bring, toTurn, position, facts: source.facts, answer: source.answer,
-    children: source.children, earlier, later, more, pending, failed, seek, retry };
+    children: source.children, activeTool: source.activeTool, earlier, later, more, pending, failed, seek, retry };
 }
