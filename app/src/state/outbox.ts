@@ -9,7 +9,7 @@ import { createStore } from "solid-js";
 import { uploadId } from "../lib/paths";
 import { goalAction } from "../lib/commands";
 import { messageFile, savedMessages, writeMessage } from "../lib/cache";
-import { open, openBytes, seal, sealBytes } from "../lib/credentials";
+import { type DeviceReader, openBytes, seal, sealBytes } from "../lib/credentials";
 
 import type { Attachment, Cli, Effort, Item, PromptIntent, Queued, ThreadLink } from "../proto";
 import { profileKey } from "./pairing";
@@ -56,13 +56,13 @@ export const [outbox, setOutbox] = createStore<{ list: Outgoing[] }>({ list: [] 
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(profileKey("weft.receipts")) : undefined;
 if (channel) channel.onmessage = ({ data }) => remove(data);
 
-export async function restoreOutbox() {
+export async function restoreOutbox(read: DeviceReader) {
   let failed = false;
   const records = await savedMessages();
   const stored: Outgoing[] = [];
   for (const { key, revision, sealed } of records) {
     try {
-      const item: Outgoing = JSON.parse(await open(context(key), sealed));
+      const item: Outgoing = JSON.parse(await read(context(key), sealed));
       if (item.key !== key || item.revision !== revision) throw new Error("changed message");
       const failed = item.review || item.posted || !localStorage.getItem(pending(key));
       stored.push({ ...item, failed, shown: true });

@@ -11,6 +11,7 @@ import {
   type CacheWrite, type Restored, acceptHistory, asset, onClearDownloads, readSession, recentSessions, rejectHistory,
   type ObservedTurn, writeSession,
 } from "../lib/cache";
+import type { DeviceReader } from "../lib/credentials";
 import { needsReply, startsTurn, StepIndex } from "../lib/steps";
 import { lowerBound } from "../lib/list";
 import { forkItems, itemSize, messageSize, queueSize, streamOf } from "../lib/history";
@@ -1981,8 +1982,8 @@ function pendingEdit(id: string, pending: boolean) {
 
 /** Recover pending edits before the first subscription. An unresolved conflict
  * must be compared again, never promoted to an unconditional overwrite. */
-export function restoreEdits() {
-  return readEdits(restoreEdit);
+export function restoreEdits(read: DeviceReader) {
+  return readEdits(restoreEdit, read);
 }
 
 function restoreEdit({ id, owner, text, files, waiting, origin, base, sending, shared, conflict }: Edit, selected = false) {

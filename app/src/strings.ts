@@ -284,7 +284,7 @@ export const t = {
       "使用「" + domain + " · " + label + "」重新连接？当前凭据和会话缓存会保留在本机，随时可以切回。",
     unfinishedTabs: "请先处理未提交的唤醒计划、回答、评审留言和配置修改，再关闭终端标签。",
     restoreConnection: (domain: string) => "恢复之前的连接 · " + domain,
-    keyLost: "当前设备无法读取配对凭据，请重新配对。",
+    keyLost: "无法读取配对凭据。请检查系统授权，完全退出 Weft 后重启，仍无法恢复时再配对。",
     worker: "Worker 域名",
     workerHint: "请手动输入部署时得到的域名，或在已配对设备的「设置 → 设备网络」里查看。",
     newDomain: "连接同一 Hub 的新域名",

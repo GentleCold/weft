@@ -94,6 +94,11 @@ Use the [release assets](../../../releases) for your platform.
 | `Weft-…-ios-arm64-unsigned.ipa` | iPhone or iPad arm64, iOS 16.4+ | Sign with your own Apple identity and provisioning profile. |
 | `Weft_….app.tar.gz`, `latest.json` | Desktop updater | Used by the installed app. |
 
+On macOS, WebKit may ask to use the app’s WebCrypto master key in
+Keychain after an update. Weft uses device keys to unlock local pairing
+data and encrypted caches. Verify the app and key name before allowing
+access. No separate certificate or crypto account is required.
+
 Before installing, put `SHA256SUMS.txt`, `SHA256SUMS.txt.sig` and the
 selected downloads in one directory. From a trusted checkout of the
 matching release, use Python 3.11+ and `minisign`. Replace the example

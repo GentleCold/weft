@@ -468,6 +468,9 @@ and harness. Give each tile a faint edge in its own dye and round its
 corners by 27% of the tile width. Projects use a folded fabric swatch.
 The logo uses four distinct ribbon colours, including the desktop and
 mobile sources in `docs/design`. Keep Windows icon corners transparent.
+For the macOS ICNS use the white `logo-app.svg` on a `-25 -25 150 150`
+viewBox with a 27-unit corner radius on the background. Keep the menu
+bar mark within 16 pt of the 22 pt template.
 
 Use phone navigation in narrow windows and on touch screens up to 540 px
 high. In landscape put the controls beside short drafts. Keep initial

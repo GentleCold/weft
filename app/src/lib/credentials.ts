@@ -100,6 +100,16 @@ export async function seal(context: string, plain: string) {
   return toBase64(await sealBytes(context, utf8.encode(plain)));
 }
 
-export async function open(context: string, sealed: string) {
-  return new TextDecoder().decode(await openBytes(context, fromBase64(sealed)));
+// A single restore can read hundreds of records. WebKit may ask Keychain
+// for access on each key load, including repeated denials. Share one read
+// for this batch only. Writes still recheck the stored key independently.
+export function deviceReader() {
+  let cipher: ReturnType<typeof deviceCipher> | undefined;
+  return async (context: string, sealed: string) => {
+    const reader = await (cipher ??= deviceCipher());
+    return new TextDecoder().decode(await reader.open(context, fromBase64(sealed)));
+  };
 }
+
+export type DeviceReader = ReturnType<typeof deviceReader>;
+export const open: DeviceReader = (context, sealed) => deviceReader()(context, sealed);

@@ -9,6 +9,7 @@ import { createMemo, createSignal, createStore, merge, reconcile, snapshot, untr
 import {
   asset, assetScope, catalogCache, clearCache, deleteCache, onClearDownloads, pendingWork, readLists, writeLists,
 } from "../lib/cache";
+import { deviceReader } from "../lib/credentials";
 import { clientVersion } from "../lib/update";
 import { t } from "../strings";
 import { control, machineSecret, referenceScope, relayKey, remoteDecision } from "../lib/cloud";
@@ -390,8 +391,9 @@ export async function resume(): Promise<void> {
     return void setLeaving(t.settings.otherWindows);
   }
   if (leavePending() === "cleanup") return finishLeave();
+  const read = deviceReader();
   if (!leavePending()) {
-    const restored = await Promise.allSettled([restoreEdits(), restoreOutbox()]);
+    const restored = await Promise.allSettled([restoreEdits(read), restoreOutbox(read)]);
     if (restored.some((result) => result.status === "rejected")) {
       setUnreadableWork(true);
       setHubError(t.chat.draftRead);
@@ -399,7 +401,7 @@ export async function resume(): Promise<void> {
   }
   let pairing: Pairing | null;
   try {
-    pairing = await loadPairing();
+    pairing = await loadPairing(read);
   } catch {
     setHub((draft) => { draft.status = "rejected"; draft.reason = t.pair.keyLost; });
     return;

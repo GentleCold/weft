@@ -302,24 +302,29 @@ export function ToolStack(props: { id: string; tool: ToolKind; label: string }) 
   </>;
 }
 
+const toolSummary = (tools: Run["tools"]) =>
+  tools.map(([kind, count]) => `${t.item.tools[kind]} ${count}`).join(" · ");
+
+function ToolSummary(props: { tools: Run["tools"]; id?: string }) {
+  return <div class="steps-head summary" data-run={props.id}>
+    <Icon name="terminal" />{toolSummary(props.tools)}
+  </div>;
+}
+
 /** The one line a run of steps reads as: what kinds of tools ran, and how
  *  many of them failed. A click shows the steps. */
 export function StepsHead(props: { run: Run; first: number; onPage: (page: StepPage) => void }): JSX.Element {
   const total = () => props.run.positions.length;
   const open = () => total() > 0 && props.first >= 0;
-  const summary = () => props.run.tools.map(([kind, count]) => `${t.item.tools[kind]} ${count}`).join(" · ");
   return (
     <>
       <Show when={total()} fallback={
-        <div class="steps-head summary" data-run={props.run.id}>
-          <Icon name="terminal" />
-          {summary()}
-        </div>
+        <ToolSummary tools={props.run.tools} id={props.run.id} />
       }>
         <button type="button" class={{ "steps-head": true, open: open() }} data-run={props.run.id}
           aria-expanded={open() ? "true" : "false"} onClick={() => props.onPage(open() ? "closed" : "latest")}>
           <Icon name="chevron" />
-          <span>{summary() || t.item.thought}</span>
+          <span>{toolSummary(props.run.tools) || t.item.thought}</span>
           <Show when={props.run.failed > 0}>
             <span class="minus">{t.item.failed(props.run.failed)}</span>
           </Show>
@@ -422,16 +427,18 @@ function ChildSteps(props: { sessionId: string; id: string; items: ChildPage<Vie
     const ord = props.items.positions[first];
     return ord === undefined ? undefined : { id: props.items.item(ord).id, offset: 0 };
   };
-  const initial = untrack(() => anchor("latest"));
-  // Keep a search hit on screen as earlier child steps finish.
+  // A card can open with only counts. Anchor the first page with details
+  // as soon as one exists, unless the reader has selected another page.
+  let initial: ReturnType<typeof anchor>;
   const first = createMemo(() => {
-    const at = saved.fold(props.id)?.anchor ?? initial;
+    const at = saved.fold(props.id)?.anchor ?? (initial ??= anchor("latest"));
     const ord = at && props.items.position(at.id);
     const index = at && ord !== undefined ? Math.max(0, lowerBound(props.items.positions, ord) - at.offset) : "latest";
     return firstStep(length(), index);
   });
   const choose = (next: StepPage) => saved.show(props.id, true, anchor(next));
   return <div class="tool-made">
+    <Show when={props.items.tools.length}><ToolSummary tools={props.items.tools} /></Show>
     <StepPager total={length()} first={first()} onPage={choose} />
     <For each={props.items.positions.slice(first(), first() + STEP_PAGE).map(props.items.item)}>
       {(item) => props.render?.(item)}
@@ -451,12 +458,15 @@ function Tool(props: {
   made?: ChildPage<ViewItem>;
   children?: (made: ViewItem) => JSX.Element;
 }): JSX.Element {
+  const running = () => props.body.status === "running" || props.body.status === "background";
+  const active = () => running() && props.made?.active;
   const doing = () => {
-    if (props.body.status !== "running" && props.body.status !== "background") return "";
+    if (!running() || active()) return "";
     const page = props.made;
-    if (!page?.positions.length) return "";
-    const last = page.item(page.positions[page.positions.length - 1]);
-    return last.body.kind === "tool" && last.body.diffs.length ? t.item.tools[last.body.tool] : briefOf(last);
+    if (!page) return "";
+    const last = page.item(page.last);
+    if (last.body.kind === "tool") return last.body.status === "running" ? t.item.tools[last.body.tool] : "";
+    return briefOf(last);
   };
   const label = () => props.body.diffs.length && !props.body.agent ? "" : props.body.label;
   // A line too long for its row shows in full once the step is open.
@@ -477,14 +487,19 @@ function Tool(props: {
           <Show when={props.body.agent}><strong>{t.item.subagent}</strong></Show>
           <Show when={props.body.tool === "skill"}><strong>{t.item.tools.skill}</strong></Show>
           <code class="tool-title" title={label()}>{label() || t.item.tools[props.body.tool]}</code>
-          <Show when={props.body.agent}>{(agent) => <small>
+          <Show when={!active() && props.body.agent}>{(agent) => <small>
             {t.item.activity[props.body.status]}
             <Show when={agent().finished_at && agent().finished_at! > props.item.at}>
               {" · "}{spanText(agent().finished_at! - props.item.at)}
             </Show>
           </small>}</Show>
+          <Show when={active()}>{(call) => (
+            <span class="tool-live" role="status">
+              <ToolStack id={call().id} tool={call().tool} label={call().label} />
+            </span>
+          )}</Show>
           <Show when={doing()}>{(what) => <span class="tool-doing">{what()}</span>}</Show>
-          <Show when={props.body.status !== "done" && props.body.status !== "inactive"}>
+          <Show when={!active() && (running() || props.body.status === "failed")}>
             <span class="tool-status" data-status={props.body.status} role="img"
               aria-label={props.body.status === "failed" ? t.item.toolFailed : t.item.activity[props.body.status]}>
               <Show when={props.body.status === "failed"} fallback={<BusyDots />}>

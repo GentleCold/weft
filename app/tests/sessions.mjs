@@ -454,6 +454,50 @@ test("the live tool follows progress, completion out of order and turn boundarie
   assert.equal(index.activeTool(0), 170);
 });
 
+test("subagents fold anonymous tools independently and keep nested work and failures inspectable", async () => {
+  const { StepIndex } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const steps = new StepIndex(), ords = new Map(), rows = [];
+  const inside = steps.inside(rows, ords);
+  function put(ord, parent, body) {
+    const item = { id: String(ord), parent, ord, body };
+    steps.put(item, rows[ord], ords);
+    ords.set(item.id, ord);
+    rows[ord] = item;
+  }
+  const call = { kind: "tool", tool: "execute", status: "done", diffs: [], label: "" };
+  put(0, undefined, { ...call, agent: {} });
+  put(1, undefined, { ...call, agent: {} });
+  for (let i = 2; i < 202; i++) put(i, "0", call);
+  put(202, "0", { ...call, status: "running" });
+  put(203, "0", { ...call, status: "running", tool: "read" });
+  put(204, "1", { ...call, status: "running" });
+  assert.equal(inside("0").active.id, "203");
+  assert.equal(inside("0").last, 203);
+  assert.equal(inside("1").active.id, "204");
+  assert.equal(steps.activeTool(0), undefined);
+  assert.deepEqual(inside("0").positions, []);
+  assert.deepEqual(inside("0").tools, [["execute", 201], ["read", 1]]);
+  put(203, "0", { ...call, tool: "read" });
+  assert.equal(inside("0").active.id, "202");
+  put(202, "0", { ...call, status: "failed" });
+  put(205, "0", { kind: "agent", text: "Notes" });
+  put(206, "0", { ...call, tool: "skill", label: "review" });
+  put(207, "0", { kind: "question", answers: null });
+  assert.deepEqual(inside("0").positions, [202, 205, 206]);
+  assert.deepEqual(inside("0").tools, [["execute", 200], ["read", 1]]);
+  assert.equal(inside("0").active, undefined);
+  put(208, "2", { kind: "agent", text: "Nested reply" });
+  put(209, "0", call);
+  assert.equal(inside("0").last, 209);
+  assert.equal(inside("0").positions.at(-1), 206);
+  assert.deepEqual(inside("0").positions, [2, 202, 205, 206]);
+  put(204, "0", call);
+  assert.equal(inside("1"), undefined);
+  steps.cut(204, ords);
+  assert.deepEqual(inside("0").positions, [202]);
+  assert.deepEqual(inside("0").tools, [["execute", 200], ["read", 1]]);
+});
+
 test("custom context limits stop at one million tokens", async () => {
   const { tokenLimit } = await vite.ssrLoadModule("/src/lib/context.ts");
   assert.equal(tokenLimit("1000000"), 1_000_000);

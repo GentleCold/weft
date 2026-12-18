@@ -2,7 +2,7 @@
 // Store file bytes separately so a keystroke never rewrites a whole upload.
 import { createSignal } from "solid-js";
 import { editFile, savedEdits, writeEdit } from "../lib/cache";
-import { open, openBytes, seal, sealBytes } from "../lib/credentials";
+import { type DeviceReader, openBytes, seal, sealBytes } from "../lib/credentials";
 import { UPLOAD_LIMIT, type Attachment } from "../proto";
 import { profileKey, reserve } from "./pairing";
 import { notesSafe, restoreNote } from "./noteDraft";
@@ -52,7 +52,7 @@ export { copies as savedCopies };
 
 // Two windows can type offline in the same session. Recover the latest
 // unclaimed edit, keeping each additional version and its own files intact.
-export async function readEdits(restore: (edit: Edit) => void) {
+export async function readEdits(restore: (edit: Edit) => void, read: DeviceReader) {
   const saved = await savedEdits();
   let failed = false;
   for (const { id, key, revision, sealed, kind } of saved.sort((a, b) => b.at - a.at)) {
@@ -60,16 +60,16 @@ export async function readEdits(restore: (edit: Edit) => void) {
     if (!release) continue;
     try {
       if (kind === "note") {
-        if (await writeEdit(key, revision, () => {})) await restoreNote(id, key, revision, sealed, release);
+        if (await writeEdit(key, revision, () => {})) await restoreNote(id, key, revision, sealed, release, read);
         else release();
         continue;
       }
       if (kind === "answer") {
-        if (await writeEdit(key, revision, () => {})) await restoreAnswer(id, key, sealed, release);
+        if (await writeEdit(key, revision, () => {})) await restoreAnswer(id, key, sealed, release, read);
         else release();
         continue;
       }
-      const edit: Edit = JSON.parse(await open(context(key), sealed));
+      const edit: Edit = JSON.parse(await read(context(key), sealed));
       if (edit.id !== id) throw new Error("invalid draft");
       if (!await writeEdit(key, revision, () => {})) {
         release();
