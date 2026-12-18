@@ -67,9 +67,19 @@ test("thread completion only takes an entire token at the caret", async () => {
   assert.equal(mentionAt("@", ""), "");
   assert.equal(mentionAt("长输入".repeat(1000) + "，@方案-2", "。下一句"), "方案-2");
   assert.equal(mentionAt("开始\n@项目", " "), "项目");
+  assert.equal(mentionAt("接手@方案", ""), "方案");
+  assert.equal(mentionAt("接手＠", ""), "");
   for (const before of [
-    "name@host", "我在@之后", "中@文", "url/@foo", "@!", "@!a", "@{id}", "@@", "@foo ",
+    "name@host", "name＠host", "url/@foo", "@!", "@!a", "@{id}", "@@", "@foo ",
     "@foo\n", "@之后，", "@foo.bar!", "@a@b", "\\@literal", "@" + "x".repeat(81),
   ]) assert.equal(mentionAt(before, ""), undefined, before);
   for (const after of ["word", "续", ".org", "{id}", "@"]) assert.equal(mentionAt("@test", after), undefined);
+});
+
+test("thread avatars cover 64 distinct, stable pattern and palette combinations", async () => {
+  const { PATTERNS } = await import("../src/lib/patterns.ts");
+  assert.equal(PATTERNS.length, 64);
+  assert.equal(new Set(PATTERNS.map(pattern => JSON.stringify(pattern))).size, 64);
+  assert.equal(new Set(PATTERNS.map(pattern => pattern.cloth)).size, 8);
+  assert.equal(new Set(PATTERNS.map(pattern => JSON.stringify(pattern.paths))).size, 8);
 });

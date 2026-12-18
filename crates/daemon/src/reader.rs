@@ -656,10 +656,16 @@ pub(crate) fn visible(
     };
     if config.sessions.contains_key(id) {
         config.readable_session(id).is_ok_and(|s| {
-            !s.needs_access
-                && s.archive_revision <= issued
-                && (!s.archived
-                    || peer::read_only(config, owner, id, &peer::scope(owner, prompt, marker)))
+            if s.needs_access || s.archive_revision > issued {
+                return false;
+            }
+            if !s.archived && (owner == id || marker != id) {
+                return true;
+            }
+            // Do not acknowledge a whole-thread mention if its exact route
+            // never arrived. Keep it available for retry in the composer.
+            let scope = peer::scope(owner, prompt, marker);
+            peer::read_only(config, owner, id, &scope) || peer::local(config, owner, id, &scope)
         })
     } else {
         peer::outgoing(config, owner, prompt, marker).is_some()
@@ -726,7 +732,7 @@ fn references(db: &Connection, config: &Config, owner: &str) -> Result<Reference
             if !config.readable_session(id).is_ok_and(|s| !s.needs_access) {
                 continue;
             }
-            if config.sessions[id].archived {
+            if config.sessions[id].archived || suffix.is_empty() && !allowed.threads.contains(id) {
                 let scope = peer::scope(owner, &prompt, &value);
                 if !peer::read_only(config, owner, id, &scope) {
                     continue;

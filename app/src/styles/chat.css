@@ -87,7 +87,7 @@
   font-size: 13px;
 }
 .chat-head > .icon-btn:has(span).on { color: var(--link); }
-.chat-head > .icon-btn .icon { width: 18px; height: 18px; }
+.chat-head > .icon-btn .icon { width: 17px; height: 17px; }
 .chat-head > .icon-btn.on .icon-close { width: 14px; height: 14px; }
 @media (forced-colors: active) {
   .chat-head > .icon-btn.on, .workspace-tools > .icon-btn.on { border-bottom: 3px solid Highlight; }
@@ -524,23 +524,12 @@
 .composer-box {
   container-type: inline-size;
   position: relative;
-  border: 2px solid #d5d6e1;
+  border: 1px solid #d5d6e1;
   background: var(--paper);
   border-radius: 19px;
   box-shadow: none;
 }
-.composer-box::before {
-  content: "";
-  position: absolute;
-  inset: 13px auto 13px -2px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--indigo);
-  pointer-events: none;
-  opacity: 0;
-}
 .composer-box:focus-within { border-color: #939bb9; }
-.composer-box:focus-within::before { opacity: 1; }
 .queue + .composer-box { border-top-left-radius: 0; border-top-right-radius: 0; }
 /* Files dragged over the session land in the box. */
 .chat.dropping .composer-box {
@@ -675,7 +664,7 @@
   .composer-bar .preset-model { padding-inline: 1px; min-height: 40px; }
 }
 /* The commands a slash calls for: the call, then what it does. */
-.composer > .choices .choice-caption {
+.choices.completions .choice-caption {
   padding: 6px 10px;
   color: var(--muted);
   font-size: 11.5px;
@@ -685,12 +674,12 @@
   white-space: nowrap;
   flex: none;
 }
-.composer > .choices .choice-label {
+.choices.completions .choice-label {
   flex: none;
   max-width: 60%;
   font: 600 13px var(--mono);
 }
-.composer > .choices .choice-note {
+.choices.completions .choice-note {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -700,29 +689,29 @@
   white-space: nowrap;
 }
 
-.composer > .choices li:has(> .icon) {
+.choices.completions li:has(> .icon) {
   padding-block: 8px;
   gap: 9px;
 }
-.composer > .choices li:has(> .icon) .choice-label {
+.choices.completions li:has(> .icon) .choice-label {
   font: 550 13px var(--sans);
 }
-.composer > .choices li > .icon {
+.choices.completions li > .icon {
   width: 17px;
   height: 17px;
   flex: none;
   color: var(--indigo);
 }
-.composer > .choices li:has(> .icon) .choice-note {
+.choices.completions li:has(> .icon) .choice-note {
   margin-left: auto;
   text-align: right;
   font-size: 12px;
 }
-.composer > .choices {
+.choices.completions {
   overflow: hidden;
 }
 @media (hover: hover) {
-  .composer > .choices ul:has(li:hover) li.active:not(:hover) { background: none; }
+  .choices.completions ul:has(li:hover) li.active:not(:hover) { background: none; }
 }
 
 /* The editor in the message box: Markdown, set as it will read. */

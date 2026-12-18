@@ -49,6 +49,7 @@ import {
   sought,
   showPanel, panelTarget, split, switchRun,
 } from "../state/ui";
+import { paneMotion } from "../lib/motion";
 import { t } from "../strings";
 import { Avatar } from "./avatar";
 import { Zoom } from "./Zoom";
@@ -220,7 +221,13 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     }
     closeThreadPanel(id);
   };
+  const move = paneMotion(":scope > .thread-main");
+  createEffect(tab, () => move(stack));
   const ThreadActions = () => <>
+    <Show when={!archived()}>
+      <IconButton icon="fresh" label={t.session.freshTitle} caption={t.session.fresh}
+        onClick={() => setDialog({ kind: "fresh", thread: { ...props.session } })} />
+    </Show>
     <IconButton icon="note" caption={t.thread.noteTab} showClose={!narrow()}
       label={t.thread.note} on={tab() === "note"}
       onClick={() => tab() === "note" ? close() : openNote(id)} />
@@ -241,6 +248,11 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     return () => window.removeEventListener("keydown", escape);
   });
   const origins = createMemo(() => locations(id));
+  const awaitingFirstPrompt = () => {
+    const current = view();
+    return current?.runId === props.session.run_id && !!current?.historyEnd &&
+      current.historyEnd === current.start + current.items.length;
+  };
   const starts = createMemo(() => boundaries(props.session, preset()?.cli ?? "claude"));
   const busy = () => view()?.state === "running" || view()?.state === "needs_input";
   // Git only affects the summary. Paging never waits for file status.
@@ -881,6 +893,11 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
             </For>
             {/* What stands under the end of the session, where the page reaches it. */}
             <Show when={page.attached()}>
+              <Show when={awaitingFirstPrompt()}>
+                <div class="run-marker" role="status">
+                  <Icon name="shuttle" /><strong>{t.session.ready}</strong><code>{props.session.model}</code>
+                </div>
+              </Show>
               {/* The agent has the word before it has said anything. */}
               <Show when={awaited() && preset()}>
                 {(current) => (

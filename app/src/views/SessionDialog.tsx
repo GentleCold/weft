@@ -2,12 +2,13 @@ import { createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "s
 import type { JSX } from "@solidjs/web";
 
 import { threadChoices } from "../lib/accounts";
+import { newer } from "../lib/update";
 import { projectName } from "../lib/names";
 import { reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
 import { EFFORTS, type Effort, type Preset, type Project, type ProviderInfo, type Session } from "../proto";
 import { hasUnfinishedAnswers } from "../state/answers";
-import { continueSession, createSession, executing, hub, sessionOf, tuneSession } from "../state/hub";
+import { continueSession, createSession, executing, hub, machineOf, sessionOf, tuneSession } from "../state/hub";
 import { profiles } from "../state/profiles";
 import { outbox } from "../state/outbox";
 import { content } from "../state/sessions";
@@ -16,6 +17,63 @@ import { t } from "../strings";
 import { Select } from "./pick";
 import { ModelPicker } from "./ModelPicker";
 import { Button, Dialog, Field, Segmented } from "./ui";
+
+function switchWarning(thread: Session) {
+  const live = sessionOf(thread.id);
+  if (!live || live.run_id !== thread.run_id || live.archive_revision !== thread.archive_revision) {
+    return t.session.moved;
+  }
+  if (live.archived) return t.side.readOnly;
+  if (live.needs_access) return t.chat.restricted;
+  const view = content.views[thread.id];
+  return executing(live) || view?.queue.length || view?.state === "running" || view?.state === "needs_input" ||
+    outbox.saving.some((entry) => entry.sessionId === thread.id) ||
+    outbox.list.some((entry) => entry.sessionId === thread.id && !entry.failed) || hasUnfinishedAnswers(thread.id)
+    ? t.session.freshWait : "";
+}
+
+export function FreshSession(props: { thread: Session; onClose: () => void }): JSX.Element {
+  const thread = untrack(() => props.thread);
+  const [saving, setSaving] = createSignal(false);
+  const [problem, setProblem] = createSignal("");
+  const warning = () => {
+    const machine = machineOf(byId(hub.presets, thread.preset_id));
+    if (!machine?.online || hub.status !== "online") return t.link.machineOffline;
+    // Earlier daemons accept an unchanged continuation but resume its checkpoint.
+    if (machine.version !== "0.1.14" && !newer(machine.version, "0.1.14")) return t.session.freshUpdate;
+    return switchWarning(thread);
+  };
+  const start = async () => {
+    if (saving() || warning()) return;
+    setSaving(true);
+    setProblem("");
+    try {
+      await continueSession(thread, thread.preset_id, thread.model, thread.project_id, null,
+        thread.worktree ? thread.id : null, thread.effort ?? undefined, thread.provider_id);
+      props.onClose();
+    } catch (error) {
+      setProblem(t.session.switchFailed(reasonOf(error)));
+      setSaving(false);
+    }
+  };
+  return (
+    <Dialog compact title={t.session.freshTitle} onClose={props.onClose}>
+      <div class="form">
+        <p>{t.session.freshExplain}</p>
+        <p class="muted">{t.session.freshLinks}</p>
+        <Show when={!saving() && (warning() || problem())}>
+          {(text) => <p role="alert" class="problem">{text()}</p>}
+        </Show>
+        <footer class="form-foot">
+          <Button onClick={props.onClose}>{t.common.cancel}</Button>
+          <Button kind="primary" disabled={saving() || !!warning()} onClick={start}>
+            {saving() ? t.session.switching : t.session.fresh}
+          </Button>
+        </footer>
+      </div>
+    </Dialog>
+  );
+}
 
 export function SessionDialog(props: {
   model?: string; preset?: Preset; project: Project; thread?: Session; onClose: () => void;
@@ -99,13 +157,7 @@ export function SessionDialog(props: {
     if (!chosen()) return t.preset.failed;
     if (missing() && providersLoaded()) return t.settings.unavailableProvider;
     if (!thread) return "";
-    const live = sessionOf(thread.id);
-    if (!live || live.run_id !== thread.run_id || live.archive_revision !== thread.archive_revision) return t.session.moved;
-    if (live.archived) return t.side.readOnly;
-    const view = content.views[thread.id];
-    return executing(live) || view?.queue.length || view?.state === "running" || view?.state === "needs_input" ||
-      outbox.list.some((entry) => entry.sessionId === thread.id && !entry.failed) || hasUnfinishedAnswers(thread.id)
-      ? t.session.wait : "";
+    return switchWarning(thread);
   };
   const unchanged = () => thread && thread.project_id === projectId() && presetId() === thread.preset_id && provider() === thread.provider_id &&
     (model().trim() || null) === thread.model && (reuse()?.cwd ?? project()?.cwd) === thread.cwd &&

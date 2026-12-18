@@ -7,13 +7,11 @@ export function ProjectMark(props: { id: string; size?: number }): JSX.Element {
   const design = createMemo(() => fabric(props.id));
   return (
     <svg class="project-mark" aria-hidden="true" viewBox="0 0 32 28"
-      width={props.size ?? 32} height={(props.size ?? 32) * 7 / 8} fill={design().warp}>
-      <rect x="5" y="6" width="25" height="20" rx="5" fill={design().weft} />
-      <rect x="1" y="1" width="26" height="22" rx="5" stroke={design().cloth} stroke-width="1.5" />
-      <g transform="translate(2 2) scale(.9)">
-        <path d={design().paths[0]} fill={design().cloth} opacity=".9" />
-        <path d={design().paths[1]} fill={design().weft} />
-      </g>
+      width={props.size ?? 26} height={(props.size ?? 26) * 7 / 8} fill={design().warp}>
+      <path d="M2 7Q2 3 6 3H12L16 7H26Q30 7 30 11V21Q30 25 26 25H6Q2 25 2 21Z" />
+      <path d="M2 11H30V21Q30 25 26 25H6Q2 25 2 21Z" fill={design().weft} />
+      <path d="M5 19H27" fill="none" stroke={design().cloth} stroke-width="2.5"
+        stroke-dasharray="4 3" stroke-dashoffset={design().offset} />
     </svg>
   );
 }
@@ -21,9 +19,10 @@ export function ProjectMark(props: { id: string; size?: number }): JSX.Element {
 function Swatch(props: { pattern: Pattern; size: number; author?: boolean }): JSX.Element {
   return (
     <svg class={props.author ? "avatar user-mark" : "avatar"} aria-hidden="true"
-      viewBox="-4 -4 32 32" width={props.size} height={props.size} style={{ background: props.pattern.cloth }}>
-      <path fill={props.pattern.warp} d={props.pattern.paths[0]} />
+      viewBox="0 0 32 32" width={props.size} height={props.size} style={{ background: props.pattern.cloth }}>
       <path fill={props.pattern.weft} d={props.pattern.paths[1]} />
+      <path fill={props.pattern.warp} d={props.pattern.paths[0]} />
+      <path fill="#fffaf2" d={props.pattern.paths[2]} />
     </svg>
   );
 }

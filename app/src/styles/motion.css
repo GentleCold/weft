@@ -47,11 +47,10 @@
     to { transform: translateX(8px); }
   }
   .send, .wait-next { transition: background-color 140ms, color 140ms; }
-  .row .thread-mark, .workspace-tools .icon, .project-head .icon-btn .icon {
+  .workspace-tools .icon, .project-head .icon-btn .icon {
     transition: transform 190ms cubic-bezier(.18,.72,.32,1);
   }
   @media (hover: hover) {
-    .row:hover .thread-mark { transform: translateX(2px); }
     .workspace-tools button:not(:disabled):hover .icon, .project-head .icon-btn:hover .icon {
       transform: translateY(-1px);
     }
@@ -137,5 +136,18 @@
   .disclosure[inert] { grid-template-rows: 0fr; opacity: 0; overflow: clip; }
   @starting-style {
     .disclosure { grid-template-rows: 0fr; opacity: 0; overflow: clip; }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .workbench > .workspace-bar, .run-marker[role="status"], .thread-panel > *:first-child {
+    animation: arrive 155ms ease-out;
+  }
+  @media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
+    .workbench[data-pane="list"] > .side { animation: list-in 170ms ease-out; }
+    .workbench[data-pane="chat"] > .panes, .workbench[data-pane="panel"] > .panel {
+      animation: slide-in 170ms ease-out;
+    }
+    @keyframes list-in { from { opacity: .5; transform: translateX(-12px); } }
   }
 }

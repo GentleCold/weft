@@ -30,6 +30,7 @@ export interface EditorOptions {
   /** The text changed under the user's hands. */
   onChange: (text: string) => void;
   onMention?: (part?: string) => void;
+  onFocus?: (focused: boolean) => void;
   onSubmit: () => void;
   onFiles?: (files: FileList) => void;
   /** A key before the editor acts on it; true when it was taken. */
@@ -363,6 +364,8 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
       extensions: [
         Prec.highest(
           EditorView.domEventHandlers({
+            focus() { options.onFocus?.(true); },
+            blur() { options.onFocus?.(false); },
             compositionstart() {
               composing = true;
               options.onMention?.();
@@ -464,7 +467,9 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
         }),
         hint.of(placeholder(options.placeholder)),
         EditorView.updateListener.of((update) => {
-          if (options.onMention && (update.selectionSet || update.docChanged)) {
+          // Some IMEs repeat the same caret after committing a character.
+          const moved = update.selectionSet && !update.startState.selection.eq(update.state.selection);
+          if (options.onMention && (moved || update.docChanged)) {
             // A click or an arrow only dismisses. Moving back across old
             // text must not reopen the menu, even at a previous trigger.
             options.onMention(update.docChanged && update.view.hasFocus ? mention(update.state) : undefined);

@@ -126,21 +126,31 @@ export class References {
 
   // Revoke in the same durable transaction as the change that invalidates
   // either endpoint. No update becomes observable before that commit.
-  retire(writes: Map<string, unknown>, threads: Set<string>, isolated: Set<string>, device?: string) {
-    const revoked: string[] = [];
+  retire(writes: Map<string, unknown>, threads: Set<string>, isolated: Set<string>, device?: string,
+    archives?: Map<string, ThreadRevision>) {
+    const changes = new Map<string, Grant | undefined>();
     const affected: RouteChanges = new Map();
     if (threads.size || isolated.size || device) {
-      for (const [key, { issuer, link }] of this.grants) {
-        if (device !== issuer && device !== link.from && device !== link.to &&
-            (link.from === link.to || !isolated.has(link.to) && !isolated.has(link.from)) &&
-            !threads.has(link.source.id) && !threads.has(link.target.id)) continue;
-        writes.set(key, undefined);
-        revoked.push(key);
+      for (const [key, { issuer, link, active }] of this.grants) {
+        const revoked = device === issuer || device === link.from || device === link.to ||
+          link.from !== link.to && (isolated.has(link.to) || isolated.has(link.from)) || threads.has(link.source.id);
+        if (!revoked && !threads.has(link.target.id)) continue;
+        // Only a committed client selection survives a target archive.
+        // Parent links are issued by the source machine, not a client.
+        const target = archives?.get(link.target.id);
+        const read = !revoked && active && link.collaborate && issuer !== link.from && target &&
+          target.run_id === link.target.run_id && target.archive_seen > link.target.archive_seen
+          ? { issuer, link: { ...link, target, collaborate: false } } : undefined;
+        writes.set(key, read);
+        changes.set(key, read);
         mark(affected, link);
       }
     }
     return () => {
-      for (const key of revoked) this.grants.delete(key);
+      for (const [key, grant] of changes) {
+        if (grant) this.load(grant);
+        else this.grants.delete(key);
+      }
       if (affected.size) this.changed(affected);
     };
   }
@@ -204,7 +214,10 @@ export class References {
       }
       links.push(link);
       if (other !== id) endpoints[other] = machine.endpoint;
-      if (!grant.active || !link.collaborate) continue;
+      if (!grant.active || !link.collaborate) {
+        if (changed && other !== id) revoked.push("r" + key);
+        continue;
+      }
       active.push(key);
       if (other !== id && !machines.get(link.from)?.endpoint?.isolated) {
         const scope = "r" + key;

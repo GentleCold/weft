@@ -38,6 +38,7 @@ import {
   viewing,
   type Viewing,
 } from "../state/ui";
+import { paneMotion } from "../lib/motion";
 import { t } from "../strings";
 import { FileTabs, FileArrangement, nameOf } from "./FileTabs";
 import { Diff } from "./Diff";
@@ -76,6 +77,8 @@ const hasJumps = () => viewing()?.kind !== "terminal" && (historySize().back > 0
 export function Viewer(props: { covered: boolean }): JSX.Element {
   let body!: HTMLDivElement;
   const layout = fileLayout(() => body);
+  const move = paneMotion(":scope > .dock-view");
+  createEffect(() => [layout.mode(), ...opened().map(layout.slot)], () => move(body));
   onSettled(() => {
     // A viewer that lies over the sessions is left with Escape, as a dialog is.
     const onKey = (event: KeyboardEvent) => {

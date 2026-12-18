@@ -842,6 +842,8 @@ export type Dialog =
   | { kind: "terminal"; machineId?: string }
   | { kind: "context"; thread: Session; reading?: ContextUsage; usage?: Usage }
   | { kind: "project"; project: Project | null; machineId?: string; copyId?: string }
+  | { kind: "archive"; machineId: string }
+  | { kind: "fresh"; thread: Session }
   | { kind: "session"; project: Project; preset?: Preset; thread?: Session; model?: string }
   | { kind: "local"; preset: Preset; project: Project; choice?: ThreadSelection }
   | { kind: "search" }

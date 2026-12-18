@@ -65,6 +65,7 @@ export function Choices<T extends string>(props: {
   input?: HTMLElement;
   label?: string;
   choices: Choice<T>[];
+  completions?: boolean;
   caption?: string;
   active: number;
   current?: T;
@@ -80,7 +81,7 @@ export function Choices<T extends string>(props: {
     // A contained or transformed pane would otherwise offset fixed children.
     // Keep the DOM ancestry for focus, label and outside-click handling.
     const popup = list.parentElement!;
-    if (popup.isConnected) popup.showPopover?.();
+    if (!props.completions && popup.isConnected) popup.showPopover?.();
     const input = finder ?? props.input;
     input?.setAttribute("aria-controls", listId);
     // On a touch screen the keyboard stays down until the field is tapped.
@@ -127,7 +128,8 @@ export function Choices<T extends string>(props: {
     },
   );
   return (
-    <div popover="manual" class={{ choices: true, mono: !!props.mono }} style={where()}>
+    <div popover={props.completions ? undefined : "manual"}
+      class={{ choices: true, completions: !!props.completions, mono: !!props.mono }} style={where()}>
       <Show when={props.find}>
         {(find) => (
           <input

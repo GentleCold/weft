@@ -55,6 +55,11 @@ creations without an explicit selection, resolve the Hub receipt first.
 Hold committed instructions for review and retire unpublished copies.
 Changing the harness or directory starts a new native conversation at a turn
 boundary. Keep the old checkpoints and source directories on that machine.
+A continuation with the same harness, account, model and working location
+requests a fresh context. Only send it to weftd 0.1.14 or later. Use the
+normal run revision, checkout reuse, idle checks and two-phase checkpoint
+commit. A model-only change still resumes the native conversation and
+an effort edit uses the separate tuning action.
 A fork copies a prefix. A completed segment inside a live turn, or before
 another reply in that turn, ends the copy at that segment. The new CLI
 can read the copied discussion through Weft. Only a verified turn boundary
@@ -81,6 +86,10 @@ refused, ask the observed turn to stop and insert the message. If the CLI
 cannot stop, the message waits in the queue. Only explicit Stop can force
 termination. An uncertain receipt needs a decision before retry.
 A submitted thread selection links the two live runs across turns.
+On one machine a committed selection and its exact provisional route
+already allow the selecting thread to read. Only an activated route
+allows a reply or a reverse read. Recheck the scope and both revisions
+after the read, including when activation races the first lookup.
 Allow both sides to read and send where isolation permits. A passage or
 note version grants only its selected content. Resolve thread and message
 IDs on the hosting daemon. A locator is never proof of access. Neither
@@ -92,8 +101,11 @@ record binds both machine identities, both thread revisions and a digest
 of the random prompt id and exact scope. The daemons verify the scope
 inside a separate directional Noise channel. The Hub never receives the
 prompt id, selection, search terms or payload. Only a non-isolated target
-may receive a request. Check both endpoints at use, invalidate links on
-archive or run replacement and drop routes on disconnect. A receipt
+may receive a request. Check both endpoints at use and drop routes on
+disconnect. When a target is archived, atomically replace active client
+selections with one-way read routes bound to the new revision of the
+same run. Revoke other routes and all links on source archive, restore
+or run replacement. A receipt
 lookup can observe a past delivery but cannot submit another message.
 
 Presence changes replace the machine's full set of reference routes.
@@ -481,7 +493,8 @@ Code, commands, paths, branches and model ids are set in
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (OFL-1.1), which ships
 with the app so they look the same on every device, without ligatures. A
 thread keeps one of 64 fabric patterns across changes of project, model
-and harness. Draw two filled bands on a borderless tinted tile. Round
+and harness. Pair eight quilt motifs with eight palettes on
+borderless tiles. Round
 the corners by 29% of the tile width. Projects use a folded fabric swatch.
 The logo uses four distinct ribbon colours, including the desktop and
 mobile sources in `docs/design`. Keep Windows icon corners transparent.

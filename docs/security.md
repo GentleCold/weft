@@ -98,13 +98,17 @@ the provider's usage before manually repeating an uncertain request.
   read-only viewer cannot constrain a CLI or language server. An enabled
   language server may execute build scripts.
 - Selecting a whole thread with `@` allows the two live threads to
-  read and send across turns without another confirmation. A message
+  read and send across turns without another confirmation. On one machine
+  the sender can read as soon as the selected message is saved and its
+  route arrives. Reverse access and sending wait for activation. A message
   or note link shares only the selected material. Isolation still applies
   separately in each direction. The Hub stores encrypted routes, revision
   IDs and opaque scope digests. The source daemon resolves content over
   authenticated Noise. Provisional selections expire after ten minutes.
-  Archiving, replacing a run or revoking the issuing device invalidates
-  the associated links. A locator, quote or incoming message carries
+  Archiving the target of an active user selection ends collaboration.
+  The original sender keeps read access to that same run at its new archive
+  revision. Archiving the source, restoring either end, switching runs or
+  revoking the issuing device invalidates the link. A locator, quote or incoming message carries
   no device administration rights.
 - A live agent can list registered projects and start threads on paired,
   non-isolated machines. The destination checks its directory and claims a

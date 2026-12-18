@@ -497,11 +497,11 @@ textarea {
 }
 @media (forced-colors: active) {
   .choices li.active { outline: 2px solid Highlight; outline-offset: -2px; }
-  .file-tab.selected, .rail-panes button.current, .segmented button.on {
+  .file-tab.selected, .row.current, .segmented button.on {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
-  .file-tab.selected button:focus-visible, .rail-panes button.current:focus-visible, .segmented button.on:focus-visible {
+  .file-tab.selected button:focus-visible, .row.current button:focus-visible, .segmented button.on:focus-visible {
     outline: 2px dashed ButtonText;
     outline-offset: -4px;
     text-decoration: underline;
