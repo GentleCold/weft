@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.13 - 2026-12-18
+
+### Features
+
+- **threads**: Align turn navigation and weave live command activity (#24)
+
 ## 0.1.12 - 2026-12-18
 
 ### Features
