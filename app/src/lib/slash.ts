@@ -1,6 +1,6 @@
 // Resolve shortcuts from a fixed vocabulary. The daemon can suggest a
 // spelling and description, never a client action or a shell command.
-import { EFFORTS, type Choice, type Cli, type Extension } from "../proto";
+import { EFFORTS, type Choice, type Cli, type Extension, type Item } from "../proto";
 import { t } from "../strings";
 import type { IconName } from "./icons";
 
@@ -39,6 +39,12 @@ export const canPlan = (cli: Cli) => cli === "codex" || cli === "claude";
 export function planTask(text: string): string | undefined {
   const prefix = /^\s*\/plan\s/.exec(text);
   return prefix ? text.slice(prefix[0].length) : undefined;
+}
+
+/** A long turn can open without its prompt or with only an excerpt. */
+export function canGuide(cli: Cli, row?: Item) {
+  return !canPlan(cli) || !!row && !row.source_bytes && row.body.kind === "user" &&
+    row.body.active && planTask(row.body.text) === undefined;
 }
 
 /** Keep commands, including a manually typed /plan, in their own mode.

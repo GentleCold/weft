@@ -125,6 +125,19 @@ test("the composer offers a fresh session first, including after full-width inpu
   }
 });
 
+test("a partial or missing turn prompt cannot authorize automatic guidance", async () => {
+  const { canGuide } = await vite.ssrLoadModule("/src/lib/slash.ts");
+  const prompt = { body: { kind: "user", text: "Continue", active: true } };
+  for (const cli of ["codex", "claude"]) {
+    assert.equal(canGuide(cli), false);
+    assert.equal(canGuide(cli, { ...prompt, source_bytes: 130000 }), false);
+    assert.equal(canGuide(cli, { body: { ...prompt.body, active: false } }), false);
+    assert.equal(canGuide(cli, { body: { ...prompt.body, text: "/plan draft" } }), false);
+    assert.equal(canGuide(cli, prompt), true);
+  }
+  assert.equal(canGuide("agy"), true);
+});
+
 test("plan mode follows a draft without masking commands or duplicating the menu", async () => {
   const { canPlan, planPrompt, planTask, slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
   const announced = [{ label: "/plan", description: "Plan" }, { label: "/check", description: "Check" }];
