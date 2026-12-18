@@ -13,6 +13,7 @@ What changed in each Weft release, newest first.
 - **client**: Choose plan mode and resume Codex after questions (#30)
 - **client**: Share encrypted messages and navigate projects from the rail (#31)
 - **workbench**: Simplify thread history, navigation and composer controls (#32)
+- **cli**: Let agents create local projects and protect thread context (#33)
 
 ## 0.1.15 - 2026-12-18
 
