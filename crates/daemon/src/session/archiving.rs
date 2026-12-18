@@ -118,7 +118,10 @@ impl Session {
             | Cmd::Respond { receipt, .. } => {
                 let _ = receipt.send(Err(problem));
             }
-            Cmd::Draft { reply, .. } | Cmd::Rewind { reply, .. } | Cmd::Copy { reply, .. } => {
+            Cmd::Stash { reply, .. }
+            | Cmd::Draft { reply, .. }
+            | Cmd::Rewind { reply, .. }
+            | Cmd::Copy { reply, .. } => {
                 let _ = reply.send(Err(problem));
             }
             Cmd::PrepareArchive {

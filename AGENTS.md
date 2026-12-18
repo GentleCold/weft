@@ -16,6 +16,11 @@ bring evidence back to a discussion, a reviewed change or a note.
   Cite a live source with a reference. Keep a chosen revision in a note.
   Use these plain action names. Let the weave show through relationships,
   patterns and motion.
+- **Give the conversation room.** Use one entrance per task. Keep related
+  controls together. Align recurring shapes and reserve accent colours for
+  identity and state. Reveal labels in place without moving the text.
+  Support the same actions by keyboard and touch. Motion should explain
+  where an item went or which turn the reader is pointing at.
 - **Make the next action obvious.** Keep common actions visible. Group
   related choices, reveal detail on demand and give errors a way forward.
   Fold finished steps. Leave unanswered questions visible. Show copy,

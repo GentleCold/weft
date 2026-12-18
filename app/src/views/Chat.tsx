@@ -36,13 +36,12 @@ import {
   closePane,
   confirm,
   focusPane,
-  fromPane,
+  fromPane, fromWorkplace,
   modal,
   looking,
   pane,
   paneCount,
   sharedBar,
-  select,
   selected,
   setPane,
   setDialog,
@@ -666,9 +665,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   createEffect(busy, (now) => {
     if (now) setForkProblem("");
   });
-  const fork = async (through?: [number, number], follow?: { text: string; send: boolean }) => {
+  const fork = async (through?: [number, number], question?: string) => {
     if (activeForks.has(id) || archived()) return;
-    const current = fromPane();
+    const current = fromWorkplace();
     const source = threadRevision(props.session);
     setForkProblem("");
     activeForks.set(id, feedback);
@@ -683,23 +682,17 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       }
       const forked = await forkSession(source, through);
       const show = current() && selected() === id && !modal() && (!narrow() || pane() === "chat");
-      if (!follow) {
-        if (show) select(forked);
-        return true;
-      }
       if (show) split(id, forked, "columns");
-      if (!follow.text) return true;
+      if (!question) return true;
       const child = sessionOf(forked);
       const target = targetOf(forked);
       if (!child || !target || child.archived || child.needs_access) throw Error(t.side.changed);
       watch(forked, target, false, child);
       try {
-        if (follow.send) {
-          const links = crossReferences(child, references(follow.text));
-          if (typeof links === "string") throw Error(links);
-          if (await prompt(forked, follow.text, [], "queue", false, undefined, links)) return true;
-        }
-        setDraft(forked, follow.text);
+        const links = crossReferences(child, references(question));
+        if (typeof links === "string") throw Error(links);
+        if (await prompt(forked, question, [], "queue", false, undefined, links)) return true;
+        setDraft(forked, question);
         return true;
       } finally {
         if (!show) unwatch(forked);
@@ -722,10 +715,11 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
         <Avatar index={props.session.avatar} size={34} />
         <div class="chat-title">
           <Show when={renaming() && !archived()} fallback={
-            <div class="chat-name" title={title()}>
+            <button type="button" class="chat-name" disabled={archived()} title={title()}
+              aria-label={archived() ? title() : title() + " · " + t.chat.rename} onClick={() => setRenaming(true)}>
               <strong>{title()}</strong>
               <Show when={props.session.pinned}><Icon name="pin" /></Show>
-            </div>
+            </button>
           }>
             <TitleInput title={props.session.title} onDone={rename} />
           </Show>
@@ -852,8 +846,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                             <button type="button" class="icon-btn" title={t.chat.forkHere} aria-label={t.chat.forkHere}
                               aria-disabled={forking() === item.ord ? "true" : undefined}
                               aria-busy={forking() === item.ord ? "true" : undefined}
-                              disabled={(forking() !== undefined && forking() !== item.ord) ||
-                                (busy() && item.ord >= (view().turns.at(-1) ?? view().start))}
+                              disabled={forking() !== undefined && forking() !== item.ord}
                               onClick={() => void fork([item.ord, item.seq])}>
                               <Show when={forking() === item.ord} fallback={<Icon name="fork" />}><BusyDots /></Show>
                             </button>
@@ -1013,12 +1006,11 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               // Whoever sends a message wants to see what comes of it.
               onSend={latest}
               onRename={(title) => title ? rename(title) : setRenaming(true)}
-              onBranch={async (text) => !!await fork(undefined, { text, send: true })}
+              onBranch={async (text) => !!await fork(undefined, text)}
               onFork={() => {
                 if (activeForks.has(id)) return true;
-                const end = busy() ? (view()?.turns.at(-1) ?? 0) : Infinity;
                 const items = view()?.items ?? [];
-                for (let at = Math.min(end - (view()?.start ?? 0), items.length) - 1; at >= 0; at--) {
+                for (let at = items.length - 1; at >= 0; at--) {
                   const item = items[at];
                   if (!item.parent && item.body.kind === "agent" && item.body.done) {
                     void fork([item.ord, item.seq]);
@@ -1043,24 +1035,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
           </Switch>
         </aside>
       </Show>
-      <Show when={!archived()}><ExcerptTools root={() => stack} ask={(text, source) => {
-        if (busy()) return insertText(id, text, "end");
-        if (activeForks.has(id)) return false;
-        const at = source && page.position(source);
-        const item = typeof at === "number" && page.item(at);
-        let point = item && item.body.kind === "agent" ? item : undefined;
-        if (item && item.body.kind === "user") {
-          const turns = page.turns();
-          const end = turns[lowerBound(turns, item.ord + 1)] ?? view().start + view().items.length;
-          for (let i = item.ord + 1; i < end; i++) {
-            const next = page.item(i);
-            if (next && !next.parent && next.body.kind === "agent" && next.body.done) point = next;
-          }
-          if (!point) return false;
-        }
-        void fork(point ? [point.ord, point.seq] : undefined, { text, send: false });
-        return true;
-      }} /></Show>
+      <Show when={!archived()}>
+        <ExcerptTools root={() => stack} ask={(text) => insertText(id, text, "end")} />
+      </Show>
       </div>
     </>
   );
@@ -1088,7 +1065,10 @@ function TitleInput(props: { title: string; onDone: (title: string | null) => vo
       aria-label={t.chat.rename}
       onKeyDown={(event) => {
         if (event.isComposing || event.keyCode === 229) return;
-        if (event.key === "Enter") finish(event.currentTarget.value);
+        if (event.key === "Enter") {
+          event.preventDefault();
+          finish(event.currentTarget.value);
+        }
         else if (event.key === "Escape") {
           event.preventDefault();
           finish(null);

@@ -6,6 +6,7 @@
 import { createEffect, createMemo, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import { followStashes } from "../state/stashSync";
 import { followBack } from "../state/back";
 import { hub, hubError, setHubError, targetOf, sessionOf } from "../state/hub";
 import { content } from "../state/sessions";
@@ -55,6 +56,7 @@ import { SessionDialog } from "./SessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { Confirm, DragLine } from "./ui";
+import { TerminalDialog } from "./Terminal";
 import { UsageDialog } from "./Usage";
 import { RecoveryDialog } from "./RecoveryDialog";
 import { WorkspaceBar } from "./WorkspaceBar";
@@ -87,6 +89,7 @@ function PaneLine(props: { at: number }): JSX.Element {
 
 export function Workbench(): JSX.Element {
   followBack();
+  followStashes();
   const close = () => setDialog(null);
   // A delayed save must never dismiss a form opened in the meantime.
   const dismiss = (open: ReturnType<typeof dialog>) => () => setDialog((current) => current === open ? null : current);
@@ -216,6 +219,9 @@ export function Workbench(): JSX.Element {
         )}
       </Show>
       <Switch>
+        <Match when={dialog()?.kind === "terminal" && dialog()} keyed>
+          {(open) => open.kind === "terminal" && <TerminalDialog machineId={open.machineId} onClose={dismiss(open)} />}
+        </Match>
         <Match when={dialog()?.kind === "usage"}>
           <UsageDialog onClose={close} />
         </Match>

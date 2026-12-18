@@ -1,0 +1,102 @@
+// Pending snapshots survive a restart. Only the owning machine can
+// receive them. All accepted saves and removals use the same immutable key.
+import { createEffect } from "solid-js";
+import { pendingStashThreads } from "../lib/cache";
+import type { Attachment } from "../proto";
+import { hub, sessionOf, targetOf } from "./hub";
+import { connectMachine, content, draftMachine, editStash, messageFits, query, upload } from "./sessions";
+import { deleteStash, keepOnDevice, listStashes, restoreStash, type Stash } from "./stashes";
+
+const sending = new Map<string, Promise<void>>();
+const stashKey = (row: Stash) => row.key.slice(row.key.lastIndexOf(":") + 1).replaceAll("-", "");
+const previews = async (id: string, signal?: AbortSignal) =>
+  (await query(id, { kind: "stashes" }, "stashes", signal)).entries;
+export const STASH_LIMIT = 64;
+
+export function syncStash(id: string, row: Stash, ready?: Attachment[] | null) {
+  const pending = sending.get(row.key);
+  if (pending) return pending;
+  const session = sessionOf(id);
+  const run = session?.run_id;
+  const revision = session?.archive_revision;
+  const valid = () => {
+    const s = sessionOf(id);
+    return !!run && s?.run_id === run && s.archive_revision === revision && !s.archived && !s.needs_access &&
+      targetOf(id)?.machineId === row.owner && content.daemons[row.owner] === "online";
+  };
+  const send = async () => {
+    if (!row.sync || !run || !valid()) throw new Error("offline");
+    const key = stashKey(row);
+    const attachments = ready ?? [];
+    if (!ready && row.parts.length) {
+      // Check quota and a lost acknowledgement before transferring any bytes.
+      const saved = await previews(id);
+      if (!valid()) throw new Error("thread changed");
+      if (saved.some((entry) => entry.key === key)) return deleteStash(row);
+      if (saved.length >= STASH_LIMIT) throw new Error("full");
+      for (const [marker, file] of await restoreStash(row, row.owner)) {
+        const stored = await upload(id, file, valid, () => {});
+        attachments.push({ ...stored, marker });
+      }
+      if (!messageFits(row.text, attachments)) return keepOnDevice(id, row);
+    }
+    if (!valid()) throw new Error("thread changed");
+    await editStash(id, run, key, { kind: "save", text: row.text, attachments });
+    await deleteStash(row);
+  };
+  const job = send().finally(() => sending.delete(row.key));
+  sending.set(row.key, job);
+  return job;
+}
+
+export async function flushStashes(id: string) {
+  const owner = targetOf(id)?.machineId;
+  if (!owner || content.daemons[owner] !== "online") return false;
+  const rows = (await listStashes(id)).filter((row) => row.sync && row.owner === owner);
+  for (const row of rows.reverse()) {
+    try {
+      await syncStash(id, row);
+    } catch {
+      if (content.daemons[owner] !== "online") break;
+    }
+  }
+  return rows.length > 0;
+}
+
+// Follow connections, independent of which composers are mounted. Reading
+// only IndexedDB keys avoids opening large conversations just to retry edits.
+export function followStashes() {
+  createEffect(() => hub.loaded && hub.status === "online" && hub.machines
+    .filter((m) => m.online).map((m) => m.id + ":" + content.daemons[m.id]).join(","), (online) => {
+    if (!online) return;
+    let current = true;
+    void pendingStashThreads().then(async (ids) => {
+      for (const id of ids) {
+        if (!current) break;
+        const s = sessionOf(id);
+        const target = targetOf(id);
+        if (!s || s.archived || s.needs_access || !target?.online) continue;
+        if (content.daemons[target.machineId] !== "online") connectMachine(target);
+        else await flushStashes(id);
+      }
+    }).catch(() => {}); // The tray surfaces storage errors and allows retry.
+    return () => { current = false; };
+  });
+}
+
+export async function tray(id: string, signal: AbortSignal) {
+  const owner = draftMachine(id);
+  const pending = (await listStashes(id)).filter((row) => row.owner === owner);
+  const remote = owner && targetOf(id)?.machineId === owner && content.daemons[owner] === "online"
+    ? await previews(id, signal) : [];
+  if (owner !== draftMachine(id)) throw new Error("machine changed");
+  const saved = new Set(remote.map((entry) => entry.key));
+  return [
+    ...pending.filter((row) => !saved.has(stashKey(row))).map((row) => ({
+      owner, key: stashKey(row), at: row.at, text: row.text.slice(0, 300), files: row.parts.length, local: row,
+    })),
+    ...remote.map((entry) => ({ ...entry, owner, local: undefined })),
+  ];
+}
+
+export type TrayEntry = Awaited<ReturnType<typeof tray>>[number];

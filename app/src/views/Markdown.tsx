@@ -46,7 +46,24 @@ export function Markdown(props: {
 }): JSX.Element {
   const onClick = (event: MouseEvent) => {
     const action = proseAction(event);
-    if (action?.kind === "copy") writeText(action.text).catch(() => {});
+    if (action?.kind === "copy") {
+      const button = (event.target as Element).closest<HTMLButtonElement>("button");
+      if (!button || button.disabled) return;
+      button.disabled = true;
+      const original = [...button.childNodes];
+      button.setAttribute("aria-live", "polite");
+      const finish = (ok: boolean) => {
+        if (!button.isConnected) return;
+        button.textContent = ok ? t.join.copied : t.item.copyFailed;
+        button.dataset.result = ok ? "ok" : "error";
+        window.setTimeout(() => {
+          button.replaceChildren(...original);
+          button.disabled = false;
+          delete button.dataset.result;
+        }, 1600);
+      };
+      void writeText(action.text).then(() => finish(true), () => finish(false));
+    }
     else if (action?.kind === "file" && props.base !== null) {
       const { path, line } = placeOf(action.path);
       view({ kind: "file", sessionId: props.sessionId, path: filePath(props.base, path), line });

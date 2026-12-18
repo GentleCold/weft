@@ -28,7 +28,7 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { hub, change } = await vite.ssrLoadModule("/src/state/hub.ts");
-const { referenceChoices, references, crossReferences } = await vite.ssrLoadModule("/src/state/references.ts");
+const { label, referenceChoices, references, crossReferences } = await vite.ssrLoadModule("/src/state/references.ts");
 
 const id = n => n.toString(16).padStart(32, "0");
 
@@ -48,8 +48,28 @@ test("a flat picker tracks live access, disambiguates titles and inserts one exa
   createRoot(dispose => {
     const [word, type] = createSignal("");
     const { options } = referenceChoices(id(1), word);
-    assert.deepEqual(options().map(o => o.value), ["@{" + id(5) + "}", "@{" + id(2) + "}", "@{" + id(3) + "}"]);
-    assert.deepEqual(options().map(o => o.group), ["here / here-project", "here / here-project", "there / there-project"]);
+    assert.deepEqual(options().map(o => o.value), ["@{" + id(2) + "}", "@{" + id(3) + "}", "@{" + id(5) + "}"]);
+    assert.deepEqual(options().map(o => o.group), ["here / here-project", "there / there-project", "here / here-project"]);
+    assert.equal(options().at(-1).icon, "archive");
+    assert.notEqual(options()[0].label, options().at(-1).label);
+    const name = n => label(id(1), references("@{" + id(n) + "}")[0]);
+    assert.notEqual(name(2), name(5));
+    change(d => { d.sessions[1].title = d.sessions[4].title = ""; });
+    flush();
+    assert.notEqual(name(2), name(5));
+    change(d => { d.sessions[1].title = d.sessions[4].title = "春季"; });
+    flush();
+    change(d => {
+      d.sessions.push({ ...row(7), forked_from: id(2) }, { ...row(8), forked_from: id(2) });
+      d.membership++;
+    });
+    flush();
+    const [a, b] = options();
+    assert.notEqual(a.label, b.label);
+    assert.notEqual(label(id(1), references(a.value)[0]), label(id(1), references(b.value)[0]));
+    assert.equal(crossReferences(hub.sessions[0], references(a.value + " " + b.value)).length, 2);
+    change(d => { d.sessions.splice(-2); d.membership++; });
+    flush();
     type("THERE"); flush();
     const remote = references(options()[0].value);
     assert.equal(crossReferences(hub.sessions[0], remote)[0].target, "3");

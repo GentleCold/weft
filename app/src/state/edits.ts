@@ -200,6 +200,19 @@ function updateSlot(slot: Slot, edit: Edit, local: Map<string, File>, failure: (
   return writeSlot(slot);
 }
 
+// A device-only stash can be the last copy of its attachments. Wait for
+// both queues and require the exact revision before retiring that copy.
+export async function editStored(id: string, origin: string, markers: string[]) {
+  const slot = current.get(id);
+  if (!slot || slot.edit.origin !== origin) return false;
+  await Promise.all([slot.saving, files]);
+  // A subsequent edit can remove a marker and clear its pending write
+  // before that edit itself reaches disk. Do not trust the old header.
+  return current.get(id) === slot && !slot.retired && slot.stored === slot.edit &&
+    slot.edit.origin === origin && !slot.incomplete.size &&
+    markers.every((marker) => slot.edit.waiting.some((file) => file.marker === marker && file.address));
+}
+
 export function editsSaved(): boolean {
   const safe = (slot: Slot) => slot.stored === slot.edit && !slot.incomplete.size;
   return notesSafe() && copies().every(safe) && [...current.values()].every(safe);

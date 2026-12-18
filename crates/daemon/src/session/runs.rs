@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use weft_proto::{FileSelection, RunLocation, SessionSpec};
+use weft_proto::{FileSelection, Preset, RunLocation, SessionSpec};
 
 use super::{preset_launch, Origin, Session};
 
@@ -18,6 +18,33 @@ pub(crate) struct Part {
     pub checkpoint: Option<String>,
     // A private historical CLI home restored without the source credentials.
     pub history: Option<String>,
+}
+
+impl Part {
+    // A visible fork starts a fresh CLI. Never export or resume a live native log.
+    pub(super) fn visible(
+        end: usize,
+        spec: &SessionSpec,
+        preset: &Preset,
+        model: Option<String>,
+    ) -> Self {
+        Self {
+            location: RunLocation {
+                end: end as u64,
+                cli: preset.cli,
+                model: spec.model.clone().or(model),
+                root: spec.root.clone(),
+                cwd: spec.cwd.clone(),
+                worktree: spec.worktree.clone(),
+            },
+            env_id: preset.env_id.clone(),
+            native: None,
+            origin: None,
+            mark: None,
+            checkpoint: None,
+            history: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -124,6 +151,7 @@ impl Timeline {
                 part.origin = None;
                 part.mark = None;
                 part.checkpoint = None;
+                part.history = None;
             }
             let done = part.location.end == end;
             copy.parts.push(part);
@@ -194,23 +222,16 @@ impl Session {
         let restart =
             preset.cli != selected.cli || old.cwd != next.cwd || preset.env_id != selected.env_id;
         let part = Part {
-            location: RunLocation {
-                end: self.items.len() as u64,
-                cli: preset.cli,
-                model: old
-                    .model
-                    .clone()
-                    .or_else(|| self.meta.default_model.clone()),
-                root: old.root.clone(),
-                cwd: old.cwd.clone(),
-                worktree: old.worktree.clone(),
-            },
-            env_id: preset.env_id.clone(),
             native: self.meta.cli_session.clone(),
             mark: self.meta.mark.clone(),
             checkpoint: self.meta.checkpoint.clone(),
-            history: None,
             origin: self.meta.origin.clone(),
+            ..Part::visible(
+                self.items.len(),
+                old,
+                preset,
+                self.meta.default_model.clone(),
+            )
         };
         self.meta.timeline.pending = Some(Switch {
             id: next.run_id,

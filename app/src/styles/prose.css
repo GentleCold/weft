@@ -168,6 +168,9 @@
     text-decoration: underline;
   }
 }
+.md .diagram-tools button[data-result] { width: auto; padding-inline: 6px; font-size: 12px; }
+.md button[data-result="ok"] { color: var(--green-t); opacity: 1; }
+.md button[data-result="error"] { color: var(--red-t); opacity: 1; }
 .codeblock pre {
   border: 0;
   border-radius: 0;

@@ -12,8 +12,9 @@ pub(crate) struct Cut {
     pub retire: Vec<(String, Vec<String>)>,
 }
 
-/// Returning None means that no turn follows the selected reply. A turn
-/// with no saved native origin is different: it only allows a visible fork.
+/// Only the immediately following turn can provide a native checkpoint.
+/// Any intervening item (including a steer or a tool) places that
+/// checkpoint beyond the selected segment. None means the current tail.
 fn next_turn(
     db: &Connection,
     id: &str,
@@ -28,28 +29,26 @@ fn next_turn(
         .exists((id, ord, seq as i64))?,
         "the reply changed"
     );
-    let next: Option<i64> = db.query_row(
-        &format!(
-            "SELECT min(ord) FROM item_outline INDEXED BY turn_starts
-         WHERE session=?1 AND ord>?2 AND {}",
-            outline::TURN
-        ),
-        (id, ord),
-        |r| r.get(0),
-    )?;
-    let Some(at) = next else { return Ok(None) };
-    let point: Option<String> = db.query_row(
-        "SELECT point FROM item_outline WHERE session=?1 AND ord=?2",
-        (id, at),
-        |r| r.get(0),
-    )?;
-    Ok(Some((
-        at as usize,
-        point
-            .map(|s| serde_json::from_str(&s))
-            .transpose()?
-            .flatten(),
-    )))
+    let end = i64::from(ord) + 1;
+    let next: Option<(bool, Option<String>)> = db
+        .query_row(
+            &format!(
+                "SELECT coalesce(({}),0),point FROM item_outline WHERE session=?1 AND ord=?2",
+                outline::TURN
+            ),
+            (id, end),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((turn, point)) = next else {
+        return Ok(None);
+    };
+    let origin = point
+        .filter(|_| turn)
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .flatten();
+    Ok(Some((end as usize, origin)))
 }
 
 fn content(db: &Connection, id: &str, at: i64) -> Result<ItemBody> {
@@ -168,6 +167,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_segment_cannot_inherit_later_replies_or_their_checkpoint() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        crate::store::initialize(&mut db)?;
+        db.execute_batch(
+            r#"
+            INSERT INTO items(session,ord,id,seq,body) VALUES
+              ('s',0,'a',1,'{"kind":"agent","text":"First","done":true}'),
+              ('s',1,'b',2,'{"kind":"agent","text":"Next","done":false}');
+        "#,
+        )?;
+        assert!(next_turn(&db, "s", 1, 2).is_err());
+        assert!(next_turn(&db, "s", 0, 1)?.unwrap().1.is_none());
+        db.execute_batch(
+            r#"
+            UPDATE items SET body=json_set(body,'$.done',1),seq=3 WHERE ord=1;
+        "#,
+        )?;
+        let (end, origin) = next_turn(&db, "s", 0, 1)?.unwrap();
+        assert_eq!(end, 1);
+        assert!(origin.is_none());
+        assert!(next_turn(&db, "s", 1, 3)?.is_none());
+        db.execute_batch(
+            r#"
+            INSERT INTO items(session,ord,id,seq,body,point) VALUES
+              ('s',2,'c',4,'{"kind":"user","text":"Next turn"}','{"session":"s","at":"last"}');
+        "#,
+        )?;
+        assert!(next_turn(&db, "s", 0, 1)?.unwrap().1.is_none());
+        assert_eq!(
+            next_turn(&db, "s", 1, 3)?.unwrap().1.unwrap().at.as_deref(),
+            Some("last")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn restores_only_crossing_answers_and_references() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         crate::store::initialize(&mut db)?;
@@ -182,8 +217,9 @@ mod tests {
         "#)?;
         ensure!(next_turn(&db, "s", 1, 3).is_err());
         let (end, origin) = next_turn(&db, "s", 1, 2)?.unwrap();
-        assert_eq!(end, 3);
-        assert_eq!(origin.unwrap().at.as_deref(), Some("turn"));
+        // The later steer must stay out of this fork.
+        assert_eq!(end, 2);
+        assert!(origin.is_none());
         let change = cut(&db, "s", end, true)?;
         assert_eq!(change.retire, [("p".into(), vec!["b".into()])]);
         assert!(matches!(

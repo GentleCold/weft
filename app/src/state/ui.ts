@@ -102,6 +102,11 @@ function arrange(next: Layout, keep = true): void {
 
 let paneVisit = 0;
 /** Navigation completing later can only replace the pane that requested it. */
+export function fromWorkplace() {
+  const origin = paneVisit, file = current, tab = panel(), screen = pane();
+  return () => paneVisit === origin && current === file && panel() === tab && pane() === screen;
+}
+
 export function fromPane() {
   const origin = paneVisit;
   return () => paneVisit === origin;
@@ -834,6 +839,7 @@ export type Dialog =
   | { kind: "settings"; machineId?: string }
   | { kind: "recovery" }
   | { kind: "usage" }
+  | { kind: "terminal"; machineId?: string }
   | { kind: "context"; thread: Session; reading?: ContextUsage; usage?: Usage }
   | { kind: "project"; project: Project | null; machineId?: string; copyId?: string }
   | { kind: "session"; project: Project; preset?: Preset; thread?: Session; model?: string }

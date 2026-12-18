@@ -5,7 +5,7 @@ import { codeQuote } from "../lib/source";
 import { t } from "../strings";
 import { CopyMessage, Icon } from "./ui";
 
-interface Excerpt { raw: string; text: string; source?: string; left: number; top: number }
+interface Excerpt { raw: string; text: string; left: number; top: number }
 
 export function excerptBlock(range: Range) {
   const node = range.commonAncestorContainer;
@@ -26,16 +26,15 @@ function excerpt(root: HTMLElement): Excerpt | undefined {
   const rect = range.getBoundingClientRect();
   const box = root.getBoundingClientRect();
   if (!rect.height || rect.bottom < box.top || rect.top > box.bottom) return;
-  const source = block.closest<HTMLElement>(".item")?.dataset.id;
   const top = rect.top - box.top;
   const below = Math.min(box.height - 48, rect.bottom - box.top + 9);
   const edge = Math.min(box.width / 2, 92);
   const left = Math.min(Math.max(edge, (rect.left + rect.right) / 2 - box.left), box.width - edge);
-  return { raw, text: element?.closest("pre") ? codeQuote(raw) : raw, source,
+  return { raw, text: element?.closest("pre") ? codeQuote(raw) : raw,
     left, top: top >= 54 ? top - 50 : Math.max(2, below) };
 }
 
-export function ExcerptTools(props: { root: () => HTMLElement; ask: (text: string, source?: string) => boolean }) {
+export function ExcerptTools(props: { root: () => HTMLElement; ask: (text: string) => boolean }) {
   const [clip, setClip] = createSignal<Excerpt>();
   const [blocked, warn] = createSignal(false);
   onSettled(() => {
@@ -57,14 +56,14 @@ export function ExcerptTools(props: { root: () => HTMLElement; ask: (text: strin
   const ask = () => {
     const part = clip();
     if (!part) return;
-    if (!props.ask(part.text.trim().replace(/^/gm, "> ") + "\n\n", part.source)) return warn(true);
+    if (!props.ask(part.text.trim().replace(/^/gm, "> ") + "\n\n")) return warn(true);
     window.getSelection()?.removeAllRanges();
   };
   return <Show when={clip()}>{(part) =>
     <div class="excerpt-tools" onPointerDown={(event) => event.preventDefault()}
       style={{ left: part().left + "px", top: part().top + "px" }}>
       <Show when={!blocked()} fallback={<span class="problem" role="alert">{t.thread.noInput}</span>}>
-        <button onClick={ask}><Icon name="fork" />{t.thread.askSelection}</button>
+        <button onClick={ask}><Icon name="quote" />{t.thread.quote}</button>
         <CopyMessage compact text={() => part().raw} />
       </Show>
     </div>}

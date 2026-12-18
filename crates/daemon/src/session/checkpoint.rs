@@ -204,16 +204,24 @@ impl Session {
                 .next_turn(self.id.clone(), index, version)
                 .await
                 .map_err(|_| "the reply changed")?;
-            if let Some((end, point)) = next {
-                if self.meta.timeline.historical(index as u64) {
-                    // A historical run belongs to a different directory or CLI.
-                    return Ok((end, None));
-                }
-                let point = point
-                    .filter(|p| p.at.is_some())
-                    .ok_or("no historical checkpoint for this turn")?;
-                return Ok((end, Some(point)));
+            // A live CLI can advance while the child is being registered.
+            // Its last complete segment is safe to read, never to resume.
+            let visible = (index as usize + 1, None);
+            if self.meta.timeline.historical(index as u64) {
+                return Ok(visible);
             }
+            if let Some((end, point)) = next {
+                return Ok(match point.filter(|p| p.at.is_some()) {
+                    Some(point) => (end, Some(point)),
+                    None => visible,
+                });
+            }
+            let origin = if self.in_turn() {
+                None
+            } else {
+                self.point().flatten()
+            };
+            return Ok((visible.0, origin));
         }
         if self.in_turn() {
             return Err("choose a reply from a completed turn".into());
@@ -223,9 +231,6 @@ impl Session {
         let origin = self
             .point()
             .ok_or("wait for the CLI to provide a fork checkpoint")?;
-        if through.is_some() && origin.is_none() {
-            return Err("the CLI has no fork checkpoint for this reply".into());
-        }
         Ok((self.items.len(), origin))
     }
 
@@ -248,7 +253,7 @@ impl Session {
                 return;
             }
         };
-        let (changes, mut meta) = match self.fork_prefix(end).await {
+        let (changes, mut meta) = match self.fork_prefix(end, origin.is_none()).await {
             Ok(prefix) => prefix,
             Err(problem) => {
                 let _ = reply.send(Err(problem));
@@ -275,7 +280,11 @@ impl Session {
             .copy(&self.id, target, end as u64, changes, meta, reply);
     }
 
-    pub(super) async fn fork_prefix(&mut self, end: usize) -> Result<(Vec<Item>, Meta), String> {
+    pub(super) async fn fork_prefix(
+        &mut self,
+        end: usize,
+        visible_only: bool,
+    ) -> Result<(Vec<Item>, Meta), String> {
         let cut = self
             .shared
             .store
@@ -329,6 +338,23 @@ impl Session {
             }
         }
         let mut timeline = self.meta.timeline.prefix(end as u64);
+        if visible_only && end > 0 && !timeline.historical(end as u64 - 1) {
+            if timeline.parts.len() >= 4096 {
+                return Err("Too many previous runs.".into());
+            }
+            let config = self.shared.config.borrow();
+            let spec = config.available_at(&self.id, self.issued, true)?;
+            let preset = config
+                .presets
+                .get(&spec.preset_id)
+                .ok_or("unknown configuration")?;
+            timeline.parts.push(runs::Part::visible(
+                end,
+                spec,
+                preset,
+                self.meta.default_model.clone(),
+            ));
+        }
         timeline.inherited = Some(weft_proto::ForkPrefix {
             source: self.id.clone(),
             through: self.meta.seq,
@@ -338,7 +364,7 @@ impl Session {
             timeline,
             title: self.meta.title.clone(),
             seq,
-            usage: if end == self.items.len() {
+            usage: if !visible_only && end == self.items.len() {
                 self.meta.usage
             } else {
                 Default::default()

@@ -95,6 +95,8 @@ pub struct Loaded {
 }
 
 pub enum Change {
+    SaveStash(String),
+    RemoveStash(String),
     Meta,
     Draft,
     Enqueue,
@@ -586,6 +588,7 @@ fn initialize(db: &mut Connection) -> anyhow::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS retired_links(scope TEXT PRIMARY KEY) WITHOUT ROWID",
     )?;
+    drafts::stash_schema(db)?;
     // Check attachment ownership even on a warm open, before resuming a purge.
     upload_refs::install(db)
 }

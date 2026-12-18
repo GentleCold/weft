@@ -162,12 +162,42 @@ pub enum HistorySection {
     Prompts,
 }
 
+/// Immutable snapshots live with the daemon. Only previews cross the
+/// connection until one is moved back into the shared draft.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct StashPreview {
+    pub key: String,
+    #[ts(type = "number")]
+    pub at: u64,
+    pub text: String,
+    pub files: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StashEdit {
+    Save {
+        text: String,
+        attachments: Vec<Attachment>,
+    },
+    Take {
+        base: String,
+    },
+    Delete,
+}
+
 /// Something a client asks of the machine a session runs on without taking
 /// part in the session. Relative paths are taken from the session's working
 /// directory.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Query {
+    Stashes,
+    Stash {
+        run_id: String,
+        key: String,
+        edit: StashEdit,
+    },
     Wakes,
     History {
         cursor: HistoryCursor,
@@ -724,6 +754,10 @@ pub struct MemoryFile {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    Stashes {
+        entries: Vec<StashPreview>,
+    },
+    StashChanged,
     Usage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]

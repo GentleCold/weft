@@ -290,6 +290,18 @@ export async function savedEdits(): Promise<StoredEdit[]> {
 
 // Compound keys keep completed snapshots out of draft recovery and the
 // pending-work count. Fetch only this thread's headers, never its files.
+export async function pendingStashThreads() {
+  const db = await database();
+  const range = IDBKeyRange.bound(["stash", ""], ["stash", []]);
+  const keys = await settled(db.transaction(EDITS).objectStore(EDITS).getAllKeys(range));
+  const ids = new Set<string>();
+  for (const key of keys) {
+    const [, id, mode] = String((key as string[])[1]).split(":");
+    if (mode === "sync") ids.add(id);
+  }
+  return ids;
+}
+
 export async function savedStashes(id: string): Promise<StoredEdit[]> {
   const db = await database();
   const prefix = "stash:" + id + ":";

@@ -2,7 +2,7 @@
 // belongs to the machine and runs on when this view is shut; the view shows
 // what it wrote and types into it.
 
-import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { ITheme, Terminal as Xterm } from "@xterm/xterm";
 
@@ -10,7 +10,11 @@ import { mac, touch } from "../lib/device";
 import { readText, writeText } from "../lib/clipboard";
 import { terminalQr } from "../lib/terminalQr";
 import { openExternal, webAddress } from "../lib/web";
-import { content } from "../state/sessions";
+import { relativeTime } from "../lib/format";
+import { byId } from "../lib/list";
+import { projectName } from "../lib/names";
+import { hub, targetOfMachine } from "../state/hub";
+import { connectMachine, content, retryMachine } from "../state/sessions";
 import {
   end,
   follow,
@@ -18,6 +22,7 @@ import {
   newTerminal,
   resize,
   restart,
+  resumeTerminal,
   type Screen,
   type Shell,
   type Size,
@@ -27,7 +32,65 @@ import {
 import { confirm, mayFocusViewer, setZoomed, terminalFocus, viewing } from "../state/ui";
 import { t } from "../strings";
 import { popup } from "./ContextMenu";
-import { Icon, IconButton } from "./ui";
+import { Select } from "./pick";
+import { Dialog, Icon, IconButton } from "./ui";
+
+export function TerminalDialog(props: { machineId?: string; onClose: () => void }): JSX.Element {
+  const machines = createMemo(() => hub.machines.filter((m) => m.endpoint));
+  const [picked, setMachine] = createSignal(untrack(() =>
+    props.machineId ?? machines().find((m) => m.online)?.id ?? machines()[0]?.id));
+  const machine = () => byId(machines(), picked());
+  const id = () => machine()?.id ?? "";
+  const projects = createMemo(() => hub.projects.filter((p) => p.machine_id === id()));
+  const [directory, choose] = createSignal("");
+  const cwd = () => directory() ? byId(projects(), directory())?.cwd : "~";
+  const running = () => content.terminals[id()];
+  createEffect(id, (key) => {
+    const target = targetOfMachine(key);
+    if (target) connectMachine(target);
+  });
+  return (
+    <Dialog compact title={t.term.name} onClose={props.onClose}>
+      <div class="shell-list">
+        <div class="shell-actions">
+          <Select small label={t.usage.machines} value={id()} options={machines().map((m) => (
+            { value: m.id, label: m.name, icon: "machine" as const }))} onChange={(value) => {
+              setMachine(value);
+              choose("");
+            }} />
+        </div>
+        <div class="shell-actions">
+          <Select small label={t.term.directory} value={directory()} placeholder={t.term.homeDirectory}
+            options={[{ value: "", label: t.term.homeDirectory, icon: "home" }, ...projects().map((p) => (
+              { value: p.id, label: projectName(p), note: p.cwd, icon: "folder" as const }))]} onChange={choose} />
+          <IconButton icon="plus" label={t.term.another} disabled={!machine()?.online || !cwd()}
+            onClick={() => {
+              const dir = cwd();
+              if (!machine()?.online || !dir) return;
+              props.onClose();
+              newTerminal(id(), dir);
+            }} />
+        </div>
+        <Show when={content.daemons[id()] === "online" && running()}
+          fallback={<Show when={content.rejections[id()]}
+            fallback={<p class="muted">{machine()?.online ? t.term.waiting : t.term.offline}</p>}>
+            {(reason) => <p class="problem">{reason()} <button type="button"
+              onClick={() => retryMachine(targetOfMachine(id()))}>{t.link.reconnect}</button></p>}
+          </Show>}>
+          <For fallback={<p class="muted">{t.term.empty}</p>} each={running()} keyed={(entry) => entry.id}>
+            {(terminal, at) => (
+              <button type="button" class="shell-row" title={terminal().cwd}
+                onClick={() => { props.onClose(); resumeTerminal(id(), terminal()); }}>
+                <span class="term-status" data-term="running" />{t.term.numbered(at() + 1)}
+                <bdi>{terminal().cwd}</bdi><time>{relativeTime(terminal().at / 1000)}</time>
+              </button>
+            )}
+          </For>
+        </Show>
+      </div>
+    </Dialog>
+  );
+}
 
 /** xterm.js is large: it loads when the first terminal is shown. */
 async function loadXterm() {

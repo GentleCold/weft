@@ -448,6 +448,71 @@ impl Session {
         }
     }
 
+    pub(super) async fn stash(
+        &mut self,
+        run: &str,
+        key: String,
+        edit: weft_proto::StashEdit,
+    ) -> Result<(), String> {
+        use weft_proto::StashEdit;
+        let available = |session: &Self| -> Result<(), String> {
+            session
+                .shared
+                .config
+                .borrow()
+                .available_at(&session.id, session.issued, true)?;
+            session.meta.timeline.ready()?;
+            if session.run_id() != run {
+                return Err("Thread changed.".into());
+            }
+            Ok(())
+        };
+        available(self)?;
+        if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid stash identifier.".into());
+        }
+        let mut draft = Meta::default();
+        let action = match edit {
+            StashEdit::Save { text, attachments } => {
+                check_message(&text, &attachments)?;
+                if text.is_empty() {
+                    return Err("Empty stash.".into());
+                }
+                draft.draft = text;
+                draft.draft_files = attachments;
+                Change::SaveStash(key)
+            }
+            StashEdit::Take { base } => {
+                if self.meta.draft_origin != base
+                    || !self.meta.draft.is_empty()
+                    || !self.meta.draft_files.is_empty()
+                {
+                    return Err("The draft changed.".into());
+                }
+                (draft.draft, draft.draft_files) = self
+                    .shared
+                    .store
+                    .stashed(self.id.clone(), key.clone())
+                    .await
+                    .map_err(|_| "Stash unavailable.")?;
+                draft.draft_origin = weft_common::new_id();
+                check_draft(&draft)?;
+                available(self)?;
+                Change::RemoveStash(key)
+            }
+            StashEdit::Delete => Change::RemoveStash(key),
+        };
+        self.written(self.shared.store.commit(&self.id, &draft, action))
+            .await?;
+        if !draft.draft_origin.is_empty() {
+            self.meta.draft = draft.draft;
+            self.meta.draft_files = draft.draft_files;
+            self.meta.draft_origin = draft.draft_origin;
+            self.broadcast_draft();
+        }
+        Ok(())
+    }
+
     pub(super) async fn save_draft(
         &mut self,
         text: String,

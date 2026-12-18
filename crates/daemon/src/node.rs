@@ -538,12 +538,41 @@ impl Node {
                 | Query::History { .. }
                 | Query::ReadThread { .. }
                 | Query::ResolveUploads { .. }
+                | Query::Stashes
                 | Query::ForkPoint
                 | Query::TextPage { .. }
         );
         let cwd = &workspace::expand_home(&spec.cwd);
         let result = match query {
             Query::Wakes => unreachable!(),
+            Query::Stashes => self
+                .store()
+                .stashes(id.to_owned())
+                .await
+                .map(|entries| Reply::Stashes { entries })
+                .map_err(|_| "Could not list stashes.".to_owned()),
+            Query::Stash { run_id, key, edit } => {
+                let Some(seen) = mutation else {
+                    return Reply::Failed {
+                        text: "Missing archive revision.".into(),
+                    };
+                };
+                let (reply, result) = oneshot::channel();
+                self.wake_at(
+                    id,
+                    seen,
+                    Cmd::Stash {
+                        run_id,
+                        key,
+                        edit,
+                        reply,
+                    },
+                );
+                result
+                    .await
+                    .unwrap_or_else(|_| Err("Thread unavailable.".into()))
+                    .map(|_| Reply::StashChanged)
+            }
             Query::TextPage {
                 id: item,
                 ord,

@@ -14,25 +14,17 @@ const dyes = [
   ["#eef1df", "#355949", "#b07a32"],
 ] as const;
 
-// Each motif has two strokes, with the upper thread interrupting the lower
-// at the crossing. Four orientations give the existing 64 thread slots.
+// Eight upright stitches on one grid. Neighbouring slots change both
+// stitch and dye. Across eight repeats each stitch wears every dye once.
 const stitches: Motif[] = [
-  ["M7 3V21M17 3V21", "M3 8H12M12 16H21"],
-  ["M4 18V10A6 6 0 0 1 10 4H14", "M20 6V14A6 6 0 0 1 14 20H10"],
-  ["M3 13L13 3M11 21L21 11", "M5 19L19 5"],
-  ["M3 4Q12 4 12 12T21 20", "M3 20Q12 20 12 12T21 4"],
-  ["M4 17V9Q4 4 9 4H15", "M20 7V15Q20 20 15 20H9M11 12H13"],
-  ["M4 5V12A8 8 0 0 0 20 12V5", "M12 3V11"],
-  ["M3 12Q12 -3 21 12Q12 27 3 12Z", "M12 11.8V12.2"],
-  ["M4 4Q12 4 12 12Q4 12 4 4M20 20Q12 20 12 12Q20 12 20 20", "M4 20Q4 12 12 12T20 4"],
-  ["M3 14Q3 4 13 4H18", "M6 20H11Q21 20 21 10M10 14L14 10"],
-  ["M3 7Q7 0 12 7T21 7", "M3 17Q7 10 12 17T21 17"],
-  ["M3 12L12 3L21 12L12 21Z", "M4 15L20 9"],
-  ["M12 21V13Q12 4 4 4Q4 13 12 13", "M12 14Q20 14 20 6Q12 6 12 14"],
-  ["M4 19V11A8 8 0 0 1 20 11V19", "M12 21V12"],
-  ["M4 4Q12 4 12 12Q12 20 20 20", "M4 12Q4 20 12 20M12 4Q20 4 20 12"],
-  ["M3 12C3 1 21 1 21 12Q21 20 12 20", "M4 20L13 11"],
-  ["M4 4H12Q20 4 20 12", "M20 20H12Q4 20 4 12"],
+  ["M8 4V20M16 4V20", "M4 8H20M4 16H20"],
+  ["M4 16V11a8 8 0 0 1 16 0v5", "M8 17l4 4 4-4M12 20V11"],
+  ["M4 10l8-7 8 7", "M4 14l8 7 8-7"],
+  ["M4 5h4v14H4M20 5h-4v14h4", "M4 12H20"],
+  ["M4 10l8-6 8 6", "M4 19l8-6 8 6"],
+  ["M5 5h14v14H5Z", "M5 12H19"],
+  ["M4 6l8 8 8-8", "M4 13l8 8 8-8"],
+  ["M4 5v6a8 8 0 0 0 16 0V5", "M5 5l7 6 7-6"],
 ];
 
 export type Pattern = {
@@ -40,13 +32,12 @@ export type Pattern = {
   warp: string;
   weft: string;
   paths: Motif;
-  angle?: number;
 };
 
 export const PATTERNS: Pattern[] = Array.from({ length: 64 }, (_, index) => {
-  const turn = Math.floor(index / stitches.length);
-  const [cloth, warp, weft] = dyes[(index * 3 + Math.floor(index / 8) + turn) % dyes.length];
-  return { cloth, warp, weft, paths: stitches[index % stitches.length], angle: turn * 90 };
+  const dye = (index * 3 + Math.floor(index / stitches.length)) % dyes.length;
+  const [cloth, warp, weft] = dyes[dye];
+  return { cloth, warp, weft, paths: stitches[index % stitches.length] };
 });
 
 export const AUTHOR: Pattern = {

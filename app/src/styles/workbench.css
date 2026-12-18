@@ -209,28 +209,74 @@
   }
   .rail-brand .weave { width: 25px; height: 25px; }
   .rail-panes {
-    display: grid;
-    width: 100%;
-    gap: 3px;
-    padding-top: 6px;
-    border-top: 1px solid var(--soft);
-    overflow-y: auto;
+    position: relative;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    padding: 5px 4px;
+    gap: 4px;
+    border-block: 1px solid var(--soft);
+    overflow: hidden auto;
     scrollbar-width: none;
+    overscroll-behavior: contain;
+    background: var(--canvas);
   }
+  .rail-panes:empty { display: none; }
   .rail-panes button {
-    display: grid;
-    justify-items: center;
-    align-content: center;
-    grid-template-rows: 23px 14px;
-    gap: 2px;
-    height: 48px;
-    margin-inline: 4px;
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: none;
+    height: 44px;
+    padding: 0 calc(var(--peek, 0) * 9px) 0 8px;
     border: 0;
+    border-radius: 11px;
     background: none;
+    text-align: left;
   }
-  .rail-panes button.current { background: var(--paper); box-shadow: var(--surface); }
-  .rail-panes .session-mark { height: 14px; }
-  .rail-panes .session-notice { width: 14px; height: 14px; }
+  .rail-panes button.pinned {
+    background: #ffffff85;
+    box-shadow: inset 0 0 0 1px #30293c1c;
+  }
+  .rail-panes .pinned + button:not(.pinned) { margin-top: 9px; }
+  .rail-panes .pinned + button:not(.pinned)::before {
+    position: absolute;
+    content: "";
+    inset: -7px 4px auto;
+    height: 1px;
+    background: var(--soft);
+  }
+  .rail-panes button.current {
+    background: var(--paper);
+    box-shadow: inset 3px 0 var(--thread), inset 0 0 0 1px #30293c16;
+  }
+  .rail-label {
+    display: grid;
+    overflow: hidden;
+    flex: 1;
+    opacity: var(--peek, 0);
+    padding-inline: calc(var(--peek, 0) * 10px);
+    font-size: 13px;
+  }
+  .rail-label > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rail-label small { color: var(--muted); font-size: 12px; }
+  .rail-panes .session-mark { flex: none; width: 13px; height: 14px; }
+  .rail-panes :is(.session-notice, .thread-loader) { width: 12px; height: 12px; }
+  @media (hover: hover) {
+    .rail-panes:hover { --peek: 1; }
+  }
+  .rail-panes:has(:focus-visible) { --peek: 1; }
+  .rail-panes {
+    z-index: 4;
+    width: calc(var(--list) + var(--peek, 0) * (284px - var(--list)));
+    border-radius: 0 calc(var(--peek, 0) * 14px) calc(var(--peek, 0) * 14px) 0;
+    box-shadow: 5px 6px 18px rgb(45 42 37 / calc(var(--peek, 0) * .1));
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .rail-panes { transition: width 190ms cubic-bezier(.2,.8,.25,1) 100ms, box-shadow 160ms 100ms; }
+    .rail-panes button { transition: padding-right 175ms 100ms; }
+    .rail-label { transition: opacity 130ms 115ms, padding 175ms 100ms; }
+  }
   .panel { position: relative; }
   .panel > .panel-line-grip { position: absolute; inset: 0 auto 0 0; }
   .workbench { --seam: 8px; --top: var(--seam); }
