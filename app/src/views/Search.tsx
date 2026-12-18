@@ -366,7 +366,7 @@ function SessionName(props: { session: Session; needle: string }): JSX.Element {
         <Marked text={props.session.title || t.side.untitled} needle={props.needle} />
       </strong>
       <span class="muted row-note">
-        {preset()?.name} · {projectOf(props.session)?.name}
+        {preset() && t.cli[preset()!.cli]} · {projectOf(props.session)?.name}
       </span>
     </>
   );

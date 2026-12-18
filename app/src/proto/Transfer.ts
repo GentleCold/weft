@@ -7,9 +7,9 @@ export type Transfer = { "step": "prepare_archive", space: string, } | { "step":
  */
 roots: Array<string>,
 /**
- * Session, preset and working directory at the client's snapshot.
+ * Session, harness, provider and working directory at the client's snapshot.
  */
-expected: Array<[string, string, string]>, presets: Array<TransferPreset>, } | { "step": "receive",
+expected: Array<[string, string, string | null, string]>, presets: Array<TransferPreset>, } | { "step": "receive",
 /**
  * The source index for a machine restore. Projects have a separate preflight.
  */

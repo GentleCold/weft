@@ -404,6 +404,12 @@ pub struct Attention {
     pub items: Arc<Vec<Item>>,
 }
 
+fn agent_card(item: &Item) -> bool {
+    item.parent.is_none()
+        && matches!(&item.body,
+        ItemBody::Tool { agent: Some(_), diffs, .. } if diffs.is_empty())
+}
+
 fn needs_reply(item: &Item) -> bool {
     if let ItemBody::Permission {
         proposal: Some(plan),
@@ -538,7 +544,7 @@ struct Session {
     items: Resident,
     last_prompt: Option<usize>,
     /// Unsettled native items. Streamed deltas never scan the transcript.
-    open: HashSet<usize>,
+    open: BTreeSet<usize>,
     blocking: HashSet<usize>,
     submitting: HashMap<String, input::Submission>,
     proposals: usize,
@@ -636,7 +642,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
                 return;
             }
         };
-        let mut open = HashSet::new();
+        let mut open = BTreeSet::new();
         let mut active = None;
         let mut questions = BTreeSet::new();
         let mut unconfirmed = BTreeSet::new();
@@ -1996,7 +2002,7 @@ impl Session {
                 ItemBody::Question { .. } | ItemBody::Permission { .. }
             )
         });
-        if requests {
+        if requests || self.changed.iter().any(|&at| agent_card(&self.items[at])) {
             self.notify_attention();
         }
         if !self.in_turn()
@@ -2085,7 +2091,14 @@ impl Session {
         if self.attention.receiver_count() == 0 {
             return;
         }
-        let open = self.open_questions();
+        // Keep active launchers reachable even when the live history starts
+        // after them. Only their small cards travel here, never child output.
+        let agents = self
+            .open
+            .iter()
+            .map(|&at| &self.items[at])
+            .filter(|it| agent_card(it));
+        let open = self.open_questions().chain(agents);
         // Usage and model updates share the previous form bodies. Comparing
         // immutable versions avoids copying a multi-megabyte approval.
         let previous = self.attention.borrow().items.clone();
@@ -2212,7 +2225,12 @@ impl Session {
 
 pub fn launch(config: &Config, id: &str, require_access: bool) -> Result<Launch, String> {
     let spec = config.available_session(id, require_access)?;
-    let preset = preset_launch(config, &spec.preset_id, &spec.cwd)?;
+    let preset = preset_launch(
+        config,
+        &spec.preset_id,
+        &spec.cwd,
+        spec.provider_id.as_deref(),
+    )?;
     Ok(Launch {
         reader: config.reader.as_ref().map(|service| service.issue(spec)),
         model: spec.model.clone(),
@@ -2221,19 +2239,17 @@ pub fn launch(config: &Config, id: &str, require_access: bool) -> Result<Launch,
     })
 }
 
-/// The launch settings of preset `preset_id` for a session in `cwd` that has no
-/// model or effort of its own.
-pub fn preset_launch(config: &Config, preset_id: &str, cwd: &str) -> Result<Launch, String> {
-    let preset = config.presets.get(preset_id).ok_or("unknown preset")?;
-    let mut provider = if preset.native_auth {
-        None
-    } else {
-        let id = preset
-            .provider_id
-            .as_ref()
-            .ok_or("choose a provider for this preset")?;
-        Some(config.profiles.provider(id)?)
-    };
+/// Native history access passes no provider. A run uses the thread's choice.
+pub fn preset_launch(
+    config: &Config,
+    preset_id: &str,
+    cwd: &str,
+    provider_id: Option<&str>,
+) -> Result<Launch, String> {
+    let preset = config.presets.get(preset_id).ok_or("unknown harness")?;
+    let mut provider = provider_id
+        .map(|id| config.profiles.provider(id))
+        .transpose()?;
     let cwd = workspace::expand_home(cwd);
     let mut env = config.profiles.env_at(preset.env_id.as_deref(), &cwd)?;
     if let Some(provider) = provider.as_mut().filter(|_| config.via) {
@@ -2248,11 +2264,11 @@ pub fn preset_launch(config: &Config, preset_id: &str, cwd: &str) -> Result<Laun
         plan: false,
         reader: None,
         generation: agent::GENERATION.load(std::sync::atomic::Ordering::Relaxed),
-        native_auth: preset.native_auth,
+        native_auth: provider.is_none(),
         cli: preset.cli,
         cwd,
         data_dir: config.data_dir.clone(),
-        model: preset.model.clone(),
+        model: None,
         effort: preset.cli.effort(None),
         compact_at: None,
         provider,

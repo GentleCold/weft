@@ -236,7 +236,7 @@ export function Workbench(): JSX.Element {
           {(open) => open.kind === "settings" && <SettingsDialog machineId={open.machineId} onClose={dismiss(open)} />}
         </Match>
         <Match when={dialog()?.kind === "local" && dialog()} keyed>
-          {(open) => open.kind === "local" && <CliSessions preset={open.preset} project={open.project} onClose={dismiss(open)} />}
+          {(open) => open.kind === "local" && <CliSessions choice={open.choice} preset={open.preset} project={open.project} onClose={dismiss(open)} />}
         </Match>
         <Match when={dialog()?.kind === "search"}>
           <Search onClose={close} />

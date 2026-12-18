@@ -59,7 +59,7 @@ export function ArchiveNote(props: { id: string; note: Note; projects: Project[]
   return <>
     <header class="thread-tools note-tools">
       <button disabled={busy()} onClick={props.back}><Icon name="back" />{t.thread.note}</button>
-      <div class="thread-spacer" /><strong>{a.title} · v{note.version}</strong>
+      <div class="thread-spacer" /><strong>{a.title}</strong>
     </header>
     <div class="thread-scroll archive-note">
       <Show when={!saved()} fallback={<>
@@ -97,7 +97,7 @@ export function ArchiveNote(props: { id: string; note: Note; projects: Project[]
           <details><summary>{a.images(info().images.length)}</summary>
             <For each={info().images}>{(file) => <code>{file}</code>}</For>
           </details>
-          <details><summary>{t.thread.preview} · v{note.version}</summary>
+          <details><summary>{t.thread.preview}</summary>
             <Markdown text={note.text} sessionId={id} final />
           </details>
         </>}</Show>

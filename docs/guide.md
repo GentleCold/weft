@@ -36,8 +36,7 @@ earlier discussion. Old links still point to the files of their own run.
 Check the active directory before requesting changes.
 
 **Import** groups native CLI conversations by their original directory.
-A preset that can read one can import an independent copy, even if another
-preset imported it before. **Search** (Ctrl/Cmd+F) looks for titles and
+You can import the same readable conversation into several independent threads. **Search** (Ctrl/Cmd+F) looks for titles and
 messages across machines or code in the current project. In a focused code
 viewer the same shortcut finds text in that file. Right-click for local
 actions such as copy, paste or select all.
@@ -91,16 +90,24 @@ arrive. If a receipt is uncertain, check the other device and the reply
 before resending. The agent may already have the message.
 
 Open questions remain visible even while the agent works. Tap a
-notification to answer. A small stack below the conversation shows the
+notification to answer. Use **Settings → General → Notifications → Test notification**
+to check the system tone on each device. Sound follows the device's
+notification and focus settings.
+
+A small stack below the conversation shows the
 current tool. Its top card changes with each call. Completed steps fold
 into one summary per turn. Each subagent has its own stack and counts.
-Expand its card for replies, failures and individual steps with details.
+Running subagents stay at the end of the thread. Each card returns to
+its original step when the subagent stops. Expand it for replies, failures
+and individual steps with details.
 Weft also shows skills and compaction when the CLI reports them. Read to the end
 of the latest reply to clear the unread mark. If you switch away early,
 this device keeps your place.
 
 On a new device, keep the machine online. Weft shows recent messages
-first. Scroll up to load earlier pages. Switching threads keeps the
+first. Use the left rail to jump to any of your messages, including
+those inserted during a turn. Long threads show a sample of marks.
+Drag right while holding the rail for finer control. Older pages load on demand. Switching threads keeps the
 cached text visible while Weft checks what changed.
 
 If a message exceeds 8 MiB of stored JSON, **Long message excerpt**
@@ -128,10 +135,10 @@ to an empty composer. Changes on disk survive both actions.
   keeping any existing draft. The fork button below a reply opens a new
   thread to the right when space permits. Send `/btw question` to fork and
   ask in one step.
-- **Take a note.** A note belongs to its thread. Open **Notes** for the
-  latest revision. Compare an earlier version or restore it as a new one.
+- **Take a note.** A note belongs to its thread. Open **Notes** to
+  edit it. If another device saves first, review its text before replacing it.
   Agents that can read the thread can also read its note.
-- **Keep an article.** Select a saved revision and a knowledge project
+- **Keep an article.** Select a saved note and a knowledge project
   containing `taxonomy.json` and `docs/`. Check category, title, directory,
   text and pictures. Confirm to create a new article. Publish separately.
   Later changes to the note leave the article intact.
@@ -157,10 +164,10 @@ weft threads
 weft read ID --message MESSAGE
 weft search 'build' --thread ID
 weft notes
-weft note ID --version 3
+weft note ID
 weft send ID 'The build passed' --mode queue --key build-42
 weft create --project Workshop --title 'Check build' --prompt 'Review the log'
-weft fork --title 'Try a fix' --worktree try-fix --prompt 'Test a smaller change'
+weft create --harness agy --account --reference --title 'Review' --prompt 'Check the build'
 ```
 
 By default `weft send` inserts a message. Weft tries native guidance,
@@ -169,13 +176,18 @@ cannot pause, the message waits. Use `--mode queue` to wait for the turn
 to finish naturally. Stop is independent. Check an uncertain delivery
 before retrying.
 
-An agent can create a child directly in a registered local project.
-Add `--worktree BRANCH` for a separate checkout. The result includes the
-child ID and registration status. Parent and child can collaborate once
-registered. A fork starts a fresh CLI with the visible discussion.
-Forks and wakes start without another prompt. Include the current
-`--turn` label when supplied. Use `weft threads` to find the machine,
-run and thread ID for a read or a message.
+An agent starts an empty thread with `weft create`. The local defaults
+match the current harness, account, model and effort. Use `--harness`
+(`codex`, `claude` or `agy`), `--account` for native login or `--provider`
+with a name or ID, `--model` and `--effort` to change them. Switching
+harnesses defaults to native login. Add `--worktree BRANCH` for a separate
+checkout. No messages or native checkpoint are copied.
+
+The command returns the thread ID and registration status. Use
+`--reference` to include the source thread ID in the first instruction.
+The two threads can still find each other in `weft threads`, read and
+exchange messages after registration. Use the current `--turn` label
+when supplied. To copy a conversation up to a reply, use **Fork** in the client.
 
 ## Work on another machine
 
@@ -202,11 +214,10 @@ To use shell syntax, explicitly invoke the destination shell.
 - `weft exec` runs directly between paired, non-isolated machines with
   the destination daemon’s OS permissions. A program can access files
   outside the project and use the network. Keep credentials out of commands.
-- Creation requires a project. Specify `--preset` by name or ID to choose
-  one. Otherwise Weft prefers an automatic preset for the source CLI, then
-  another for that CLI, then the first available preset.
-  Remote creation uses the registered directory, with no
-  `--worktree`, copied history or automatic reply permission.
+- Creation requires a project. Use `--harness` to select a CLI
+  on the destination. The destination resolves provider names locally.
+  Remote creation uses the registered directory and does not accept
+  `--worktree`. By default it prefers the same CLI and uses native login.
 - Follow progress or cancel on the inline card. Stopping a command cannot
   undo earlier changes. Stop an already started thread separately.
 - Expand a result for exit status, stdout, stderr and truncation. The CLI
@@ -330,10 +341,10 @@ one count per visible turn. Expand a summary to inspect available details.
 
 ## Engines and usage
 
-In **Settings**, choose a machine. Under accounts, sign in to a CLI or
-add a separate environment. Under model providers, enter the address
-and key once and use the provider with multiple harnesses. Select it
-inside the thread. The sidebar identifies the harness.
+In **Settings**, select a machine. Sign in on the harness row or save
+an address and key under **Model providers**. Every harness can use a
+provider. Choose the source inside the thread. The model menu shows the
+provider's list or local suggestions. You can also enter a model ID.
 
 Check updates manually or use one switch for all harnesses on this
 machine. A partial selection keeps its old behavior until you change
@@ -384,8 +395,8 @@ For a project with several threads, follow these steps.
 2. Choose project transfer and enter a fresh absolute path with an
    existing parent. The source stays in place.
 3. For files alone, choose the project or one checkout. For history,
-   start at the project root and match each preset to the same CLI on
-   the destination. Include selected threads, worktrees, referenced
+   start at the project root. Copies use the matching CLI and its native
+   login on the destination. Include selected threads, worktrees, referenced
    attachments and available native conversations.
 4. Review [exclusions](limits.md#storage-transfer-and-removal). Keep the
    app open. If the destination finishes but the project is missing,

@@ -8,7 +8,7 @@ export type SessionSpec = {
 /**
  * Only a user-supplied name, to resolve live local references.
  */
-title: string, needs_access: boolean, archived: boolean, archive_revision: number, id: string, preset_id: string, run_id: string, project_id: string, root: string, model: string | null, cwd: string, effort: Effort | null, context_limit?: number,
+title: string, needs_access: boolean, archived: boolean, archive_revision: number, id: string, preset_id: string, provider_id?: string, run_id: string, project_id: string, root: string, model: string | null, cwd: string, effort: Effort | null, context_limit?: number,
 /**
  * See `Session::worktree`. The machine removes the worktree when the
  * session is deleted and nothing uncommitted is left in it.

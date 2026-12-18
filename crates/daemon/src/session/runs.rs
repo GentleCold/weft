@@ -218,9 +218,16 @@ impl Session {
             .presets
             .get(&next.preset_id)
             .ok_or("unknown configuration")?;
-        preset_launch(&config, &next.preset_id, &next.cwd)?;
-        let restart =
-            preset.cli != selected.cli || old.cwd != next.cwd || preset.env_id != selected.env_id;
+        preset_launch(
+            &config,
+            &next.preset_id,
+            &next.cwd,
+            next.provider_id.as_deref(),
+        )?;
+        let restart = preset.cli != selected.cli
+            || old.provider_id != next.provider_id
+            || old.cwd != next.cwd
+            || preset.env_id != selected.env_id;
         let part = Part {
             native: self.meta.cli_session.clone(),
             mark: self.meta.mark.clone(),

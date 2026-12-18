@@ -305,7 +305,7 @@ export function PendingTransfers(): JSX.Element {
               const choices = () => hub.presets.filter((preset) => preset.machine_id === space().machine_id && preset.cli === link().cli);
               return <Field label={t.project.remap(t.cli[link().cli], link().preset_id.slice(-6))} hint={t.project.sameHome}>
                 <Select value={targets()[key()] ?? ""} placeholder={choices().length ? t.session.preset : t.project.newPreset}
-                  options={choices().map((b) => ({ label: b.name, value: b.id, note: b.model ?? t.chat.cliModel }))}
+                  options={choices().map((b) => ({ label: t.cli[b.cli], value: b.id, note: b.env_id ? b.id.slice(-6) : t.settings.machineDefault }))}
                   onChange={(value) => setTargets((old) => ({ ...old, [key()]: value }))} />
               </Field>;
             }}</For>

@@ -13,7 +13,7 @@ bring evidence back to a discussion, a reviewed change or a note.
   and scroll position while switching views. Hide panes when space runs out.
   Only the user closes them. Keep the active thread identifiable once.
 - **Connect work deliberately.** Fork a fixed past for independent work.
-  Cite a live source with a reference. Keep a chosen revision in a note.
+  Cite a live source with a reference. Keep a note with its thread.
   Use these plain action names. Let the weave show through relationships,
   patterns and motion.
 - **Give the conversation room.** Use one entrance per task. Keep related
@@ -57,8 +57,8 @@ before changing a boundary. Document changes to these rules first.
   Isolation blocks project copies and provider routes in both directions.
   An isolated machine may initiate a reference to an ordinary machine.
   It cannot receive cross-machine references or notifications.
-- A machine is a workspace. A preset selects a harness and authentication.
-  A thread chooses its model, effort and directory. Switch at safe boundaries.
+- A machine is a workspace. Each installed harness has an ID. A thread
+  chooses its account or provider, model, effort and directory. Switch at safe boundaries.
   Preserve the source directory and native checkpoint for each run.
   A blank branch uses the project. Remove only unused, clean managed worktrees.
 - Serialize mutations in the daemon. Persist before acknowledging. Keep
@@ -69,7 +69,7 @@ before changing a boundary. Document changes to these rules first.
   Keep terminals independent of threads. A user-selected thread or a newly
   created parent and child can exchange scoped messages across turns.
   Keep passage and note selections narrow. Bind cross-machine links to
-  both live revisions and a blinded scope. Let a live agent create and fork threads
+  both live revisions and a blinded scope. Let a live agent create independent threads
   in registered projects and schedule timed or event-driven wakes. Keep
   the subscription and its instruction on the receiving daemon.
   Active main turns may run commands directly between paired, non-isolated

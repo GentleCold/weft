@@ -83,6 +83,18 @@ export async function backup(report: Report) {
   }
 }
 
+// Match the sealed catalog without modifying the bytes covered by the backup proof.
+export function restoredPresets(space: SpaceIndex) {
+  if (!space.presets.some((p) => "native_auth" in p)) return space.presets;
+  const first = new Map<string, typeof space.presets[number]>();
+  for (const p of space.presets) {
+    const key = JSON.stringify([p.cli, p.env_id]);
+    const prev = first.get(key);
+    if (!prev || p.created_at < prev.created_at || p.created_at === prev.created_at && p.id < prev.id) first.set(key, p);
+  }
+  return [...first.values()];
+}
+
 export async function inspect(file: Source, recovery = "") {
   const archive = await reader(file, recovery);
   const entries = archive.index as Entry[];
@@ -107,7 +119,7 @@ export async function inspect(file: Source, recovery = "") {
         }
         const keys = (items: { id: string }[]) => items.map((item) => item.id).sort().join(",");
         for (const kind of ["projects", "presets", "sessions"] as const) {
-          if (keys(old[kind]) !== keys(space[kind])) throw new Error(t.backup.stale);
+          if (keys(old[kind]) !== keys(kind === "presets" ? restoredPresets(space) : space[kind])) throw new Error(t.backup.stale);
         }
       }
       const existing = new Set(current.filter(({ space }) => space.machine_id !== replaces)
@@ -148,7 +160,7 @@ export async function inspect(file: Source, recovery = "") {
         if (!(error instanceof DaemonError) || uncertain || error.message.includes("restore in progress")) {
           throw new CheckInstallation(t.backup.retryReceipt);
         }
-        if (error.message.includes("for a preset is missing")) throw new Error(t.backup.profileMissing);
+        if (error.message.includes("for a preset is missing") || error.message.includes("provider is missing")) throw new Error(t.backup.profileMissing);
         throw new Error(t.backup.wrongMachine);
       });
       try {

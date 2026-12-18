@@ -562,9 +562,12 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const parts = page.parts();
     const steps = runs();
     const open = expanded();
+    const agents = page.attached() ? page.activeAgents() : [];
+    const moving = new Set(agents.map((agent) => agent.ord));
     return scan(visible(), (items) => {
       const rows: ViewItem[] = [];
       for (const item of items) {
+        if (moving.has(item.ord)) continue;
         if (needsReply(item)) {
           if (answered.has(item.id)) rows.push(item);
           continue;
@@ -582,7 +585,8 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
           if (ord !== item.ord) rows.push(page.item(ord));
         }
       }
-      return rows;
+      // Move the original rows so an expanded card keeps its identity.
+      return rows.concat(agents);
     });
   });
   const [questionVisible, setQuestionVisible] = createSignal(false);
@@ -797,7 +801,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                   <section class="first-turn">
                     <Weave />
                     <h2>{t.chat.emptySession}</h2>
-                    <p>{t.chat.ready(preset()?.name ?? "", byId(hub.projects, props.session.project_id)?.name ?? "")}</p>
+                    <p>{t.chat.ready(preset() ? t.cli[preset()!.cli] : "", byId(hub.projects, props.session.project_id)?.name ?? "")}</p>
                   </section>
                 </Show>
               }>
@@ -877,7 +881,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                 {(current) => (
                   <div class="speaker fresh">
                     <Avatar index={props.session.avatar} size={24} />
-                    <strong>{current().name}</strong>
+                    <strong>{t.cli[current().cli]}</strong>
                   </div>
                 )}
               </Show>
@@ -907,9 +911,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
         </div>
         <Show when={page.turns().length > 1}>
           <TurnRail turns={page.turns()} initialOrd={saved.anchor && page.position(saved.anchor.id)}
-            item={page.item} list={() => list} answer={answerTo} onGo={(item) => {
+            item={page.item} attached={page.attached()} list={() => list} answer={answerTo} onGo={(ord) => {
               if (sought()?.sessionId === id) setSought(null);
-              page.toTurn(item);
+              void page.toTurn(ord);
             }} />
         </Show>
         <Show when={page.away()}>

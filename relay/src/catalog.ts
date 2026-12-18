@@ -1,6 +1,6 @@
 import type {
   Preset, ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, Project, Session, SessionSpec, SpaceIndex,
-  ThreadRevision,
+  ThreadRevision, ThreadSelection,
 } from "../../app/src/proto";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
 import { random, type Vault } from "./vault";
@@ -32,6 +32,32 @@ export class Catalog {
   presets = new Map<string, Preset>();
   sessions = new Map<string, Session>();
   private archiveRevision = 0;
+  private providers = new Map<string, Set<string>>();
+
+  // Serialize withdrawal with registration, including operations that have
+  // reserved a destination but have not yet committed a thread.
+  async providerIndex(machine: string, ids: string[], removing: string | null, pending: Iterable<Session>) {
+    check(this.machines.get(machine)?.endpoint && Array.isArray(ids));
+    const next = new Set(ids.map(key));
+    if (removing !== null) {
+      check(!next.has(key(removing)));
+      for (const rows of [this.sessions.values(), pending]) {
+        for (const s of rows) if (s.provider_id === removing && this.owner(s) === machine) return false;
+      }
+    }
+    const previous = this.providers.get(machine);
+    if (next.size !== (previous?.size ?? 0) || ids.some((id) => !previous?.has(id))) {
+      await this.vault.write(new Map([["providers-" + machine, next.size ? [...next] : undefined]]));
+      this.providers.set(machine, next);
+    }
+    return true;
+  }
+
+  private provider(machine: string, id?: string) {
+    if (id === undefined) return;
+    check(this.providers.get(machine)?.has(key(id)), "provider unavailable");
+    return id;
+  }
 
   // Survives restore and a missed snapshot. Several threads can enter
   // the archive in the same millisecond, including during an import.
@@ -87,7 +113,8 @@ export class Catalog {
 
   async load() {
     // Revoke persistent command grants, including if an operator later rolls back.
-    const retired = new Map<string, undefined>();
+    const retired = new Map<string, unknown>();
+    const bindings = new Map<string, Preset & { native_auth: boolean; provider_id?: string }>();
     for await (const row of this.vault.entries<RecordOf | Grant | { remote: { id: string } }>()) {
       if ("remote" in row) {
         check(typeof row.remote?.id === "string" && /^remote-[a-f0-9]{32}$/.test(row.remote.id));
@@ -107,12 +134,54 @@ export class Catalog {
         check(typeof row.needs_access === "boolean");
       } else if ("machine_id" in row) {
         key(row.machine_id);
-        check("cli" in row ? typeof row.automatic === "boolean" : typeof row.general === "boolean");
+        if ("cli" in row) {
+          check(Object.hasOwn(EFFORTS, row.cli));
+          if ("native_auth" in row) {
+            const { id, cli, machine_id, env_id, last_effort, created_at } = row;
+            check(typeof row.native_auth === "boolean");
+            bindings.set(id, { ...row, native_auth: row.native_auth });
+            const handle = { id, cli, machine_id, env_id, last_effort, created_at };
+            this.add(handle, false);
+            retired.set(id, handle);
+            continue;
+          }
+        } else check(typeof row.general === "boolean");
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
         if (row.endpoint) check(typeof row.endpoint.isolated === "boolean");
       }
       this.add(row, false);
+    }
+    // Move credentials by opaque ID only. Re-key references and discard the
+    // old bindings in one sealed transaction, before serving any snapshot.
+    if (bindings.size) {
+      const handles = new Map<string, string>();
+      const canonical = new Map<string, string>();
+      const sorted = [...this.presets.values()].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+      for (const p of sorted) {
+        const location = JSON.stringify([p.machine_id, p.cli, p.env_id]);
+        const id = handles.get(location) ?? p.id;
+        handles.set(location, id);
+        canonical.set(p.id, id);
+        if (id !== p.id) {
+          this.presets.delete(p.id);
+          retired.set(p.id, undefined);
+        }
+      }
+      for (const s of this.sessions.values()) {
+        const old = bindings.get(s.preset_id);
+        const id = canonical.get(s.preset_id);
+        check(id);
+        if (old && !old.native_auth) s.provider_id = key(old.provider_id!);
+        if (id !== s.preset_id || old && !old.native_auth) {
+          s.preset_id = id;
+          retired.set(s.id, s);
+        }
+      }
+    }
+    for (const id of this.machines.keys()) {
+      const ids = await this.vault.read<string[]>("providers-" + id);
+      if (ids) this.providers.set(id, new Set(ids));
     }
     const order = await this.vault.read<string[]>("machine_order");
     if (order) this.orderMachines(order);
@@ -137,9 +206,10 @@ export class Catalog {
       }
     }
     const writes = this.records(changes);
+    if (this.providers.has(id)) writes.set("providers-" + id, undefined);
     const retire = this.references.retire(writes, new Set(), new Set(), id);
     const close = this.remote.retire(writes, new Set(), new Set(), id);
-    return { routes, writes, apply: () => { close(); retire(); this.apply(changes, true); } };
+    return { routes, writes, apply: () => { close(); retire(); this.providers.delete(id); this.apply(changes, true); } };
   }
 
   // A socket can close while the durable write is in flight. Never replay
@@ -160,7 +230,10 @@ export class Catalog {
   async commit(rows: RecordOf[], remove: string[] = [], retire?: string) {
     const writes = this.records(rows);
     for (const id of remove) writes.set(id, undefined);
-    if (retire) writes.set(retire, undefined);
+    if (retire) {
+      writes.set(retire, undefined);
+      writes.set("providers-" + retire, undefined);
+    }
     const threads = new Set(remove);
     const isolated = new Set<string>();
     const added: string[] = [];
@@ -185,6 +258,7 @@ export class Catalog {
     this.apply(rows, !retire);
     if (retire) {
       this.machines.delete(retire);
+      this.providers.delete(retire);
       this.emit(this.snapshot());
     }
     for (const id of remove) {
@@ -214,9 +288,8 @@ export class Catalog {
         { machine_id: id, id: random(), cwd: general, general: true, name: "General", created_at: now() });
     }
     for (const cli of clis) {
-      if ([...this.presets.values()].some((p) => p.machine_id === id && p.cli === cli)) continue;
-      defaults.push({ id: random(), machine_id: id, name: cli, cli, model: null,
-        native_auth: true, automatic: true, created_at: now() });
+      if ([...this.presets.values()].some((p) => p.machine_id === id && p.cli === cli && !p.env_id)) continue;
+      defaults.push({ id: random(), machine_id: id, cli, created_at: now() });
     }
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
@@ -236,7 +309,7 @@ export class Catalog {
   private spec(session: Session): SessionSpec {
     const { id, preset_id, model, run_id, project_id, needs_access, cwd, effort, worktree } = session;
     return { id, preset_id, run_id, project_id, title: session.named ? session.title : "", root: this.projects.get(project_id)!.cwd,
-      context_limit: session.context_limit,
+      context_limit: session.context_limit, provider_id: session.provider_id,
       needs_access, cwd, effort, model, worktree, archived: !!session.archived, archive_revision: session.archive_revision ?? 0 };
   }
 
@@ -364,29 +437,6 @@ export class Catalog {
           machine_id, cwd, created_at: old?.created_at ?? now() }]);
         return old ? undefined : machine_id;
       }
-      case "save_preset": {
-        const b = m.preset;
-        const old = b.id ? this.presets.get(b.id) : undefined;
-        const machine_id = old?.machine_id ?? b.machine_id;
-        const cli = old?.cli ?? b.cli;
-        check(this.machines.get(machine_id)?.endpoint, "machine revoked");
-        check(Object.hasOwn(b, "model") && (!b.id || old) && (old || this.machines.get(machine_id)?.clis.includes(cli)));
-        check(typeof b.native_auth === "boolean" &&
-          (b.native_auth ? !b.provider_id : !!b.provider_id), "choose a local provider or a CLI account");
-        const model = b.model ? field(b.model).trim() || null : null;
-        if (old && (old.env_id !== b.env_id || old.native_auth !== b.native_auth ||
-            old.provider_id !== b.provider_id)) {
-          check(![...this.sessions.values()].some((s) => s.preset_id === old.id),
-            "create a separate configuration for a different environment");
-        }
-        if (!old && [...this.presets.values()].some(p => p.machine_id === machine_id && p.cli === cli &&
-            p.env_id === b.env_id && p.provider_id === b.provider_id && p.native_auth === b.native_auth)) return;
-        await this.commit([{ id: old?.id ?? random(), automatic: false, name: field(b.name), machine_id, cli,
-          model, last_effort: old?.last_effort, native_auth: b.native_auth,
-          provider_id: b.provider_id ? key(b.provider_id) : undefined, env_id: b.env_id ? key(b.env_id) : undefined,
-          created_at: old?.created_at ?? now() }]);
-        return machine_id;
-      }
       case "order_machines": {
         const ids = new Set(this.machines.keys());
         check(Array.isArray(m.ids) && ids.size === m.ids.length && m.ids.every((id) => ids.delete(id)),
@@ -424,11 +474,10 @@ export class Catalog {
       case "remove_config": {
         const id = key(m.id);
         const project = this.projects.get(id);
-        const owner = project?.machine_id ?? this.presets.get(id)?.machine_id;
-        const machine = owner && this.machines.get(owner);
-        check(machine && !project?.general);
-        check(![...this.sessions.values()].some((s) => s.project_id === id || s.preset_id === id), "in use");
-        await this.commit(project ? [{ ...machine, project_order: machine.project_order.filter((p) => p !== id) }] : [], [id]);
+        const machine = project && this.machines.get(project.machine_id);
+        check(machine && project && !project.general);
+        check(![...this.sessions.values()].some((s) => s.project_id === id), "in use");
+        await this.commit([{ ...machine, project_order: machine.project_order.filter((p) => p !== id) }], [id]);
         return machine.id;
       }
       case "archive_session": case "delete_archived": {
@@ -502,7 +551,7 @@ export class Catalog {
         check(![...this.projects.values()].some((p) => p.machine_id === machine.id && p.cwd === project.cwd));
       }
     } else {
-      check(![...this.presets.values()].some((p) => p.machine_id === machine.id && !p.automatic) &&
+      check(![...this.presets.values()].some((p) => p.machine_id === machine.id && p.env_id) &&
         ![...this.projects.values()].some((p) => p.machine_id === machine.id && !p.general) &&
         ![...this.sessions.values()].some((s) => this.owner(s) === machine.id), "choose an empty machine");
     }
@@ -537,24 +586,20 @@ export class Catalog {
     if (projectOnly) for (const b of space.presets) {
       const live = this.presets.get(b.id);
       check(live?.machine_id === machine_id && !bound.has(b.id) &&
-        b.cli === live.cli && b.env_id === live.env_id && b.provider_id === live.provider_id &&
-        b.native_auth === live.native_auth, "destination configuration changed");
+        b.cli === live.cli && b.env_id === live.env_id, "destination configuration changed");
       bound.set(b.id, live);
     }
     const presets = projectOnly ? [] : space.presets.map((b): Preset => {
-      check(Object.hasOwn(EFFORTS, b.cli) && typeof b.native_auth === "boolean" &&
-        (b.native_auth ? !b.provider_id : !!b.provider_id), "choose a local provider or a CLI account");
-      check(!b.last_effort || EFFORTS[b.cli].includes(b.last_effort));
-      return { machine_id, id: id(b.id, "preset"), automatic: !!b.automatic && b.native_auth && !b.env_id, name: field(b.name), cli: b.cli, native_auth: b.native_auth,
-        provider_id: b.provider_id ? key(b.provider_id) : undefined, env_id: b.env_id ? key(b.env_id) : undefined,
-        last_effort: b.last_effort, model: b.model ? field(b.model) : null,
+      check(Object.hasOwn(EFFORTS, b.cli) && (!b.last_effort || EFFORTS[b.cli].includes(b.last_effort)));
+      return { machine_id, id: id(b.id, "preset"), cli: b.cli,
+        env_id: b.env_id ? key(b.env_id) : undefined, last_effort: b.last_effort,
         created_at: stamp(b.created_at) };
     });
     const agents = new Map(presets.map((b) => [b.id, b]));
     const sessions = space.sessions.map((s): Session => {
       const preset = (projectOnly ? (commit ? bound : this.presets) : agents).get(s.preset_id);
       if (projectOnly) {
-        check(preset?.machine_id === machine_id);
+        check(preset?.machine_id === machine_id && s.provider_id === undefined);
         const root = projects[0].cwd.replaceAll("\\", "/");
         const leaf = commit && s.worktree ? field(s.worktree).replaceAll("/", "-") : "";
         check(!leaf || (!leaf.startsWith(".") && !/[\\:]/.test(leaf)));
@@ -562,6 +607,7 @@ export class Catalog {
       }
       check(preset && directories.has(s.project_id) && (s.effort === null || EFFORTS[preset.cli].includes(s.effort)));
       return { id: id(s.id, "session"), avatar: stamp(s.avatar) % AVATARS, preset_id: preset.id, project_id: s.project_id, cwd: field(s.cwd, 8192),
+        provider_id: commit ? this.provider(machine_id, s.provider_id) : s.provider_id,
         model: s.model ? field(s.model) : null, run_id: key(s.run_id),
         worktree: s.worktree ? field(s.worktree) : null, forked_from: s.forked_from ? key(s.forked_from) : null,
         named: !!s.named, title: s.named ? field(s.title) : "", state: s.state === "error" ? "error" : "idle", needs_access: true,
@@ -585,13 +631,12 @@ export class Catalog {
         for (const p of projects) check(this.projects.get(p.id)?.cwd === p.cwd);
         for (const b of presets) {
           const old = this.presets.get(b.id);
-          check(old?.cli === b.cli && old.native_auth === b.native_auth && old.env_id === b.env_id &&
-            old.provider_id === b.provider_id);
+          check(old?.cli === b.cli && old.env_id === b.env_id);
         }
         for (const s of sessions) {
           const old = this.sessions.get(s.id);
           check(old?.run_id === s.run_id && old.preset_id === s.preset_id && old.project_id === s.project_id &&
-            old.cwd === s.cwd && old.worktree === s.worktree && old.model === s.model);
+            old.provider_id === s.provider_id && old.cwd === s.cwd && old.worktree === s.worktree && old.model === s.model);
         }
       }
     }
@@ -600,22 +645,6 @@ export class Catalog {
       row.machine_id === machine.id).map((row) => row.id);
     await this.commit([{ ...machine, project_order: space.order, purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
-  }
-
-  // Concurrent clients selecting the same provider converge on a single
-  // binding. Never substitute an environment from another account.
-  async useAccount(m: Extract<ClientToHub, { type: "use_account" }>) {
-    const { machine_id, cli } = m;
-    const machine = this.machines.get(machine_id);
-    check(machine?.endpoint && machine.clis.includes(cli));
-    const provider_id = m.provider_id === null ? undefined : key(m.provider_id);
-    const existing = [...this.presets.values()].find(p => p.machine_id === machine_id &&
-      p.cli === cli && !p.env_id && p.native_auth === !provider_id && p.provider_id === provider_id);
-    if (existing) return existing.id;
-    const id = random();
-    await this.commit([{ id, machine_id, cli, name: cli, provider_id,
-      native_auth: !provider_id, automatic: !provider_id, model: null, created_at: now() }]);
-    return id;
   }
 
   async registerChild(machine: string, parent: Session, child: Session) {
@@ -631,21 +660,27 @@ export class Catalog {
   }
 
   // The daemon has a durable private snapshot and a live source turn.
-  // Never accept a preset, model, title, task or an access grant from this path.
+  selection(machine: string, value: ThreadSelection): ThreadSelection {
+    const preset = this.presets.get(key(value.preset_id));
+    check(preset?.machine_id === machine && this.machines.get(machine)?.clis.includes(preset.cli));
+    const { provider_id, effort, model } = value;
+    check(effort === null || EFFORTS[preset.cli].includes(effort), "unsupported effort");
+    return { preset_id: preset.id, provider_id: this.provider(machine, provider_id),
+      model: model === null ? null : field(model).trim() || null, effort };
+  }
+
   registerThread(machine: string, registration: Extract<DaemonToHub, { type: "register_thread" }>["registration"]): Session {
     const id = key(registration.id);
     const source = this.observed({ id: registration.source, run_id: registration.run_id, archive_seen: registration.archive_seen });
     const project = this.projects.get(key(registration.project_id));
     const space = this.machines.get(machine);
-    const fork = registration.fork;
     check(project && space?.endpoint && this.owner(source) === machine && project.machine_id === machine);
-    check(!source.needs_access && typeof fork === "boolean");
-    check(!source.archived);
-    check(!fork || source.project_id === project.id);
+    check(!source.needs_access && !source.archived);
+    const selected = this.selection(machine, registration.selection);
     check(!this.machines.has(id) && !this.presets.has(id) && !this.projects.has(id) && id !== source.id);
     const worktree = registration.worktree === null ? null : field(registration.worktree);
     const cwd = field(registration.cwd, 8192);
-    if (worktree && !(fork && source.worktree === worktree && source.cwd === cwd)) {
+    if (worktree) {
       const leaf = worktree.replaceAll("/", "-");
       check(leaf && !leaf.startsWith(".") && !/[\\:]/.test(leaf));
       const suffix = "/.weft/worktrees/" + leaf;
@@ -657,12 +692,12 @@ export class Catalog {
       const expected = project.cwd.replaceAll("\\", "/").replace(/\/+$/, "");
       check(base === expected || (expected.startsWith("~/") && base.endsWith(expected.slice(1))));
     } else {
-      check(worktree === (fork ? source.worktree : null) && cwd === (fork ? source.cwd : project.cwd));
+      check(worktree === null && cwd === project.cwd);
     }
     check(!this.sessions.has(id) && !space.purged.includes(id));
-    return { id, avatar: this.avatar(project.id, id), project_id: project.id, run_id: id, preset_id: source.preset_id, cwd, worktree,
-      model: source.model, effort: source.effort, title: "", named: false, pinned: false, archived: null,
-      forked_from: fork ? source.id : null, needs_access: false, state: "idle", unread: true,
+    return { id, avatar: this.avatar(project.id, id), project_id: project.id, run_id: id, cwd, worktree,
+      ...selected, title: "", named: false, pinned: false, archived: null,
+      forked_from: null, needs_access: false, state: "idle", unread: true,
       created_at: now(), updated_at: now() };
   }
 
@@ -694,10 +729,10 @@ export class Catalog {
     const target = random();
     const choice = m.type === "create_session" || m.type === "continue_session" ? m : null;
     const branch = choice?.worktree ? field(choice.worktree).trim() || null : null;
-    const model = choice && choice.model !== undefined ? choice.model && field(choice.model).trim() || null :
-      source ? source.model : b.model;
+    const selection = m.type === "fork_session" ? this.selection(machine.id, source!) :
+      this.selection(machine.id, { preset_id: b.id, provider_id: m.provider_id, model: m.model, effort: m.effort ?? null });
+    const { provider_id, model } = selection;
     const effort = b.last_effort ?? (b.cli === "codex" ? "xhigh" : b.cli === "claude" ? "high" : null);
-    if (choice?.effort !== undefined) check(EFFORTS[b.cli].includes(choice.effort), "unsupported effort");
     const checkout = choice?.reuse ? this.observed(choice.reuse) : undefined;
     check(!checkout || !branch && checkout.project_id === p.id && checkout.worktree &&
       !checkout.archived && !checkout.needs_access);
@@ -705,18 +740,18 @@ export class Catalog {
       const old = this.observed(m);
       check(!active(old) && !old.needs_access && this.owner(old) === machine.id);
       check(!old.archived);
-      const session = { ...old, run_id: target, model, project_id: p.id, preset_id: b.id,
+      const session = { ...old, run_id: target, provider_id, model, project_id: p.id, preset_id: b.id,
         effort: m.effort ?? (this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort),
         cwd: checkout?.cwd ?? p.cwd, worktree: checkout?.worktree ?? branch };
       return { machine: machine.id, session, command: { type: "prepare_run", request_id, id: old.id,
         run_id: old.run_id, next: this.spec(session), checkout: !!branch } };
     }
     const session: Session = {
-      id: target, avatar: this.avatar(p.id, target), run_id: target, model, project_id: p.id, preset_id: b.id, cwd: source?.cwd ?? checkout?.cwd ?? p.cwd,
+      id: target, avatar: this.avatar(p.id, target), run_id: target, provider_id, model, project_id: p.id, preset_id: b.id, cwd: source?.cwd ?? checkout?.cwd ?? p.cwd,
       worktree: source ? source.worktree : checkout?.worktree ?? branch, forked_from: source?.id ?? null,
       named: source?.named ?? false, title: source?.named ? source.title : "",
       pinned: false, archived: null, needs_access: source?.needs_access ?? false, state: "idle", unread: false,
-      effort: source ? source.effort : choice?.effort ?? effort,
+      effort: source ? source.effort : selection.effort ?? effort, context_limit: source?.context_limit,
       created_at: now(), updated_at: now(),
     };
     const through = m.type === "fork_session" ? m.through : undefined;

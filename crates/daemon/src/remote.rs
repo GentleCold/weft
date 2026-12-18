@@ -30,13 +30,21 @@ pub fn directory_key(identity: &crate::worktree::Identity) -> Result<String> {
 }
 
 pub fn digest(action: &RemoteAction) -> String {
-    hash(serde_json::to_vec(&(&action.nonce, &action.argv, &action.title, &action.prompt)).unwrap())
+    hash(serde_json::to_vec(action).unwrap())
 }
 
 fn validate(request: &RemoteRequest, action: &RemoteAction) -> Result<()> {
     ensure!(
         action.nonce.len() == 32 && request.digest == digest(action),
         "changed request"
+    );
+    ensure!(
+        request.kind == RemoteKind::Create
+            || (!action.reference
+                && action.provider.is_none()
+                && action.model.is_none()
+                && action.effort.is_none()),
+        "unexpected thread settings"
     );
     match request.kind {
         RemoteKind::Exec => {
@@ -289,22 +297,20 @@ impl Route {
         let r = &creation.registration;
         let approved = &self.ticket.request;
         approved.source.id == r.source
-            && !r.fork
             && r.worktree.is_none()
             && r.remote.as_ref() == Some(&self.ticket.challenge)
             && approved.request_id == r.id
             && approved.source.run_id == r.run_id
             && approved.source.archive_seen == r.archive_seen
-            && self.ticket.preset_id.as_ref() == Some(&creation.preset_id)
+            && self.ticket.preset_id.as_ref() == Some(&r.selection.preset_id)
             && self
                 .ticket
                 .project
                 .as_ref()
                 .is_some_and(|p| p.id == r.project_id && p.cwd == r.cwd)
-            && self
-                .accepted
-                .get()
-                .is_some_and(|a| a.title == title && a.prompt == creation.prompt)
+            && self.accepted.get().is_some_and(|a| {
+                a.title == title && a.prompt == creation.prompt && a.reference == creation.reference
+            })
     }
 
     pub fn started(&self) {

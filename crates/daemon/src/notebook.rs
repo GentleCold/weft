@@ -3,7 +3,7 @@
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use weft_proto::{Note, NoteEdit, NoteHead, NoteVersion};
+use weft_proto::{Note, NoteEdit, NoteHead};
 
 const MAX_TEXT: usize = 1 << 20;
 const MAX_VERSIONS: u32 = 8192;
@@ -132,69 +132,24 @@ pub fn edit(db: &Connection, id: &str, change: &NoteEdit, at: u64) -> Result<()>
     Ok(())
 }
 
-/// Show exactly the replacement accepted for this revision. Use Unicode
-/// scalar positions, including for the bounded context on either side.
-pub fn delta(db: &Connection, id: &str, version: u32) -> Result<weft_proto::Reply> {
-    ensure!((1..=MAX_VERSIONS).contains(&version), "note_missing");
-    let mut text = String::new();
-    let mut result = None;
-    for_each(db, id, version, |row| {
-        let change = row.edit;
-        if change.base + 1 != version {
-            return replace(&mut text, &change);
-        }
-        let start = byte(&text, change.start)?;
-        let end = start + byte(&text[start..], change.remove)?;
-        let (prefix, suffix) = (&text[..start], &text[end..]);
-        let before = prefix
-            .char_indices()
-            .rev()
-            .nth(120)
-            .map(|(at, ch)| format!("…{}", &prefix[at + ch.len_utf8()..]))
-            .unwrap_or_else(|| prefix.to_owned());
-        let after = suffix
-            .char_indices()
-            .nth(120)
-            .map(|(at, _)| format!("{}…", &suffix[..at]))
-            .unwrap_or_else(|| suffix.to_owned());
-        result = Some(weft_proto::Reply::NoteDelta {
-            version,
-            before,
-            after,
-            removed: text[start..end].to_owned(),
-            inserted: change.insert,
-        });
-        Ok(())
-    })?;
-    result.ok_or_else(|| anyhow::anyhow!("note_missing"))
-}
-
 pub fn read(db: &Connection, id: &str, version: Option<u32>) -> Result<Note> {
     let (head, mut text) = current(db, id)?;
     let version = version.unwrap_or(head.version);
     ensure!(version <= head.version, "note_missing");
-    let revision = db
-        .query_row(
-            "SELECT at,removed,length(inserted),source FROM note_edits WHERE session=?1 AND version=?2",
-            params![id, version],
-            |row| Ok(NoteVersion {
-                at: row.get::<_, i64>(0)? as u64,
-                removed: row.get(1)?,
-                added: row.get(2)?,
-                source: row.get(3)?,
-            }),
-        )
-        .optional()?;
-    ensure!(version == 0 || revision.is_some(), "note_missing");
     if version != head.version {
         text.clear();
-        for_each(db, id, version, |row| replace(&mut text, &row.edit))?;
+        let mut applied = 0;
+        for_each(db, id, version, |row| {
+            ensure!(row.edit.base == applied, "note_missing");
+            applied += 1;
+            replace(&mut text, &row.edit)
+        })?;
+        ensure!(applied == version, "note_missing");
     }
     Ok(Note {
         head,
         version,
         text,
-        revision,
     })
 }
 

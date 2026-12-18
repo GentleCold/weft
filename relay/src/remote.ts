@@ -72,12 +72,14 @@ export class Remote {
         project = { id, name, cwd };
       }
       if (kind === "create") {
-        const presets = [...this.catalog.presets.values()].filter((p) => p.machine_id === to);
+        const clis = this.catalog.machines.get(to)!.clis;
+        const presets = [...this.catalog.presets.values()]
+          .filter((p) => p.machine_id === to && !p.env_id && clis.includes(p.cli))
+          .map((p) => ({ id: p.id, name: p.cli }));
         const origin = this.catalog.sessions.get(source.id)!;
         const cli = this.catalog.presets.get(origin.preset_id)?.cli;
-        const preferred = presets.find((p) => p.automatic && p.cli === cli) ??
-          presets.find((p) => p.cli === cli) ?? presets[0];
-        preset = await resolve(presets, request.preset, (p) => p === preferred, "preset");
+        const preferred = presets.find((p) => p.name === cli) ?? presets[0];
+        preset = await resolve(presets, request.preset, (p) => p === preferred, "harness");
       }
     } catch (e) {
       return fail(e instanceof Error ? e.message : "Invalid destination.");
@@ -86,7 +88,7 @@ export class Remote {
     const ticket: RemoteTicket = { challenge: random(), directory: null, request, project,
       machine: this.catalog.machines.get(to)!.name,
       preset_id: preset?.id ?? null,
-      preset: preset ? [preset.name, preset.cli, preset.model].filter(Boolean).join(" · ") : null };
+      preset: preset?.name ?? null };
     const job: Job = { ticket, expires: Date.now() + 15_000 };
     this.jobs.set(key, job);
     if (project) {
@@ -172,17 +174,18 @@ export class Remote {
   }
 
   register(to: string, registration: Registration): Session {
-    const { id, source, run_id, archive_seen, project_id, cwd, worktree, fork, remote } = registration;
+    const { id, source, run_id, archive_seen, project_id, cwd, worktree, remote } = registration;
     const job = this.jobs.get(id);
     const t = job?.ticket;
     if (!job?.claimed || !t?.project || !t.preset_id || t.request.kind !== "create" ||
         remote !== t.challenge || t.request.to !== to || job.expires <= Date.now() || !this.live(t.request) ||
         t.request.source.id !== source || t.request.source.run_id !== run_id ||
         t.request.source.archive_seen !== archive_seen || t.project.id !== project_id || t.project.cwd !== cwd ||
-        fork !== false || worktree !== null || registration.retire !== false) throw new Error("expired route");
+        worktree !== null || registration.retire !== false) throw new Error("expired route");
+    const selected = this.catalog.selection(to, registration.selection);
+    if (selected.preset_id !== t.preset_id) throw new Error("harness changed");
     const { session } = this.catalog.start({ type: "create_session", request_id: id,
-      project_id: t.project.id, preset_id: t.preset_id, model: this.catalog.presets.get(t.preset_id)!.model,
-      reuse: null, worktree: null }, id);
+      project_id: t.project.id, ...selected, effort: selected.effort ?? undefined, reuse: null, worktree: null }, id);
     return { ...session, id, run_id: id, unread: true };
   }
 }

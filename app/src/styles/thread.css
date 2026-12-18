@@ -46,7 +46,7 @@
   border-bottom: 1px solid var(--soft);
   flex: none;
 }
-.thread-number, .thread-tools time, .thread-notes small { font: 12px var(--mono); color: var(--muted); }
+.thread-tools time, .thread-notes small { font: 12px var(--mono); color: var(--muted); }
 .thread-scroll, .note-editor { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
 .thread-scroll { padding: 10px 17px; overflow-wrap: anywhere; }
 .note-editor, .note-preview { flex: 1; }
@@ -95,7 +95,7 @@
 .thread-notes .choices .choice-note { grid-column: 2; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-notes strong { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .thread-notes .icon { color: var(--link); }
-.thread-projects, .thread-history { max-height: 36%; font-size: 13px; border-bottom: 1px solid var(--soft); }
+.thread-projects { max-height: 36%; font-size: 13px; border-bottom: 1px solid var(--soft); }
 .thread-projects p { color: var(--muted); margin: 0 0 7px; }
 .thread-projects label { display: flex; gap: 9px; align-items: center; min-height: 36px; cursor: var(--cursor-link, pointer); }
 .thread-projects input { width: auto; accent-color: var(--ink); }
@@ -195,17 +195,6 @@
 .archive-note summary { min-height: 32px; cursor: var(--cursor-link, pointer); font-weight: 600; }
 .archive-note > code, .archive-note details > code { display: block; color: var(--muted); font-size: 12px; }
 .archive-note details { border-top: 1px solid var(--soft); padding-top: 10px; }
-
-.thread-history { padding: 3px 8px; }
-.thread-history:has(.note-delta) { max-height: 56%; }
-.revision .thread-tools { gap: 6px; padding: 2px 0; flex-wrap: wrap; font: 12px var(--mono); }
-.revision .select.small { min-width: 64px; }
-.revision .choices { min-width: min(220px, 90vw); }
-.revision .choice-note { margin-left: auto; font: 12px var(--sans); }
-.note-delta { padding: 7px 10px 14px; color: var(--muted); font-size: 12px; }
-.note-delta-body { white-space: pre-wrap; font: 14px/1.75 var(--sans); color: var(--ink); margin-top: 6px; }
-.note-delta del { color: var(--red-t); background: var(--red-soft); }
-.note-delta ins { color: var(--green-t); background: var(--green-soft); text-decoration: none; }
 
 /* The timetable shares the same panel as notes.
    One stitched line links the time, instruction and controls. */

@@ -10,11 +10,10 @@ import { hub, sessionOf, targetOf } from "../state/hub";
 import { draftNote, dropNote, localNote, noteError, replacement, type LocalNote } from "../state/noteDraft";
 import { editNote, query, reachable } from "../state/sessions";
 import { closeThreadPanel, openNote, panelOf } from "../state/thread";
-import { confirm, seek } from "../state/ui";
+import { confirm } from "../state/ui";
 import { t } from "../strings";
 import { ArchiveNote } from "./ArchiveNote";
 import { Markdown } from "./Markdown";
-import { NoteHistory } from "./NoteHistory";
 import { Button, BusyDots, CopyMessage, Icon, IconButton } from "./ui";
 
 const warn = (cause: unknown) => {
@@ -35,17 +34,18 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
   const latest = () => current.data();
   const archived = () => !!sessionOf(id)?.archived;
   const draft = () => archived() ? undefined : localNote(id);
-  const [action, mode] = createSignal<"edit" | "read" | "history" | "compare">(
+  const [action, mode] = createSignal<"edit" | "read" | "compare">(
     untrack(draft) ? "edit" : "read");
   const [archive, setArchive] = createSignal<Note>();
   const [saving, busy] = createSignal(false);
   const [problem, report] = createSignal("");
   const projects = createMemo(() => hub.projects.filter((p) => p.machine_id === targetOf(id)?.machineId));
-  const previous = () => version() !== undefined && latest()?.version !== version();
-  const doc = () => previous() ? old.data()?.version === version() ? old.data() : undefined : latest();
+  const fixed = () => version() !== undefined;
+  const historical = () => fixed() && latest()?.version !== version();
+  const doc = () => historical() ? old.data()?.version === version() ? old.data() : undefined : latest();
   const compared = () => action() === "compare";
-  const text = () => (!previous() && !compared() && action() !== "history" ? draft()?.text : undefined) ?? doc()?.text ?? "";
-  const editing = () => !archived() && !previous() && (action() === "edit" || action() === "read" && !text() && !draft());
+  const text = () => (!fixed() && !compared() ? draft()?.text : undefined) ?? doc()?.text ?? "";
+  const editing = () => !archived() && !fixed() && (action() === "edit" || action() === "read" && !text() && !draft());
   const conflict = () => !!draft() && !!latest() && draft()!.base !== latest()!.version;
   const patch = (values: Partial<LocalNote>) => {
     const note = latest();
@@ -57,7 +57,7 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
   createEffect(() => [props.head?.version, reachable(id)] as const, ([version, online]) => {
     if (!untrack(latest) || online && (version === undefined || untrack(latest)?.version !== version)) current.reload();
   });
-  createEffect(() => previous() ? version() : undefined, (value) => {
+  createEffect(() => historical() ? version() : undefined, (value) => {
     if (value !== undefined) old.reload();
     else old.cancel();
   });
@@ -77,26 +77,22 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
     });
   });
 
-  const save = async (restore?: Note) => {
+  const save = async () => {
     const base = latest();
     const local = draft();
-    if (!base || saving()) return;
+    if (!base || saving() || fixed()) return;
     const mismatch = conflict();
-    if (restore) {
-      if (local || !await confirm(t.thread.restoreConfirm(restore.version), t.thread.restore)) return;
-    } else if (mismatch && (!compared() || !await confirm(t.thread.replaceConfirm, t.thread.replace))) return;
-    if (archived() || saving() || local !== draft() || base !== latest()) return;
-    const next = restore ? { base: base.version, text: restore.text,
-      source: restore.revision?.source ?? undefined } : local;
-    if (!next) return;
+    if (mismatch && (!compared() || !await confirm(t.thread.replaceConfirm, t.thread.replace))) return;
+    if (archived() || fixed() || saving() || local !== draft() || base !== latest()) return;
+    if (!local) return;
     busy(true);
     report("");
     try {
-      const change = replacement(base, next);
+      const change = replacement(base, local);
       if (change.insert || change.remove) await editNote(id, change);
-      if (local && draft() === local) dropNote(id);
+      if (draft() === local) dropNote(id);
       mode("read");
-      if (panelOf(id)?.tab === "note" && !panelOf(id).addition) openNote(id);
+      if (panelOf(id)?.tab === "note" && !fixed() && !panelOf(id).addition) openNote(id);
       current.reload();
     } catch (cause) {
       report(warn(cause));
@@ -112,9 +108,7 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
       report("");
     }
   };
-  const toggle = (panel: "history") => mode(action() === panel ? draft() && !previous() ? "edit" : "read" : panel);
-  const go = (version?: number) => { openNote(id, version); mode("read"); };
-  const source = (item: string) => { closeThreadPanel(id); seek(id, item); };
+  const go = () => { openNote(id); mode(draft() ? "edit" : "read"); };
 
   createEffect(archived, (locked) => {
     if (locked) { setArchive(undefined); mode("read"); }
@@ -123,7 +117,7 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
     <Show when={archive()} keyed>{(note) => <ArchiveNote id={id} note={note} projects={projects()} back={() => setArchive(undefined)} />}</Show>
   }>
     <header class="thread-tools note-tools">
-      <Show when={previous()} fallback={<Show when={!archived()}>
+      <Show when={fixed()} fallback={<Show when={!archived()}>
         <button class={{ active: editing() }} disabled={editing() && !text()}
           onClick={() => mode(editing() ? "read" : "edit")}>
           <Icon name="edit" />{editing() ? t.thread.preview : t.thread.edit}
@@ -131,21 +125,13 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
       </Show>}>
         <button onClick={() => go()}><Icon name="back" />{draft() ? t.thread.returnToEdit : t.thread.latest}</button>
       </Show>
-      <div class="thread-spacer" />
-      <Show when={action() !== "history" && doc()?.version}><span class="thread-number">v{doc()!.version}</span></Show>
-      <IconButton icon="history" label={t.thread.history} disabled={!latest()?.version}
-        on={action() === "history"} onClick={() => toggle("history")} />
     </header>
-    <Show when={action() === "history" && latest()}>{(note) =>
-      <NoteHistory id={id} latest={note().version} note={doc()} selected={version()}
-        show={(n) => openNote(id, n)} source={source} />}
-    </Show>
-    <Show when={current.problem() || previous() && old.problem()}>
+    <Show when={current.problem() || historical() && old.problem()}>
       <button class="thread-notice problem" onClick={() => current.problem() ? current.reload() : old.reload()}>
         {t.thread.loadError}<Icon name="refresh" />
       </button>
     </Show>
-    <Show when={doc() || draft() && !previous()} fallback={
+    <Show when={doc() || draft() && !fixed()} fallback={
       <Show when={current.busy() || old.busy()}><div class="thread-empty"><BusyDots /></div></Show>
     }>
       <Show when={editing()} fallback={
@@ -161,10 +147,10 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
             if (e.key === "s" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void save(); }
           }} />
       </Show>
-      <Show when={noteError(id) || problem() || conflict() && !previous()}>
+      <Show when={noteError(id) || problem() || conflict() && !fixed()}>
         <div class="thread-notice problem" role="alert">
           {noteError(id) ? t.thread.storage : problem() || t.thread.conflict}
-          <Show when={conflict() && !previous()}>
+          <Show when={conflict() && !fixed()}>
             <button onClick={() => mode(compared() ? "edit" : "compare")}>
               {compared() ? t.thread.returnToEdit : t.thread.compare}
             </button>
@@ -174,21 +160,15 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
       <footer class="thread-tools note-actions">
         <CopyMessage compact text={text} />
         <Show when={!archived()}>
-          <Show when={doc()?.version && (previous() || !draft())}>
+          <Show when={doc()?.version && (fixed() || !draft())}>
             <IconButton icon="archive" label={t.article.title} onClick={() => setArchive(doc())} />
-            <IconButton icon="quote" label={t.thread.referenceVersion} onClick={() => {
+            <IconButton icon="quote" label={t.thread.referenceNote} onClick={() => {
               if (insertText(id, noteReference(id, doc()!.version) + " ")) closeThreadPanel(id);
               else report(t.thread.noInput);
             }} />
           </Show>
           <div class="thread-spacer" />
-          <Switch>
-            <Match when={action() === "history" && draft()}>
-              <Show when={!previous()}><button onClick={() => mode("edit")}>{t.thread.returnToEdit}</button></Show>
-            </Match>
-            <Match when={previous()}>
-              <Button disabled={!!draft() || saving() || !doc()} onClick={() => void save(doc())}>{t.thread.restore}</Button>
-            </Match>
+          <Show when={!fixed()}><Switch>
             <Match when={draft()}>
               <button onClick={reset} disabled={saving()}>{t.thread.reset}</button>
               <Button kind="primary" disabled={saving() || !latest() || conflict() && !compared()}
@@ -197,7 +177,7 @@ export function ThreadNote(props: { id: string; head?: NoteHead }): JSX.Element 
             <Match when={latest()?.version}>
               <time>{clockTime(latest()!.head.at)} · {t.thread.saved}</time>
             </Match>
-          </Switch>
+          </Switch></Show>
         </Show>
       </footer>
     </Show>

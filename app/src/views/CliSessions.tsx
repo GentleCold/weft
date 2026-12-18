@@ -6,14 +6,14 @@ import type { JSX } from "@solidjs/web";
 
 import { clockTime, reasonOf } from "../lib/format";
 import { walk } from "../lib/walk";
-import type { Preset, CliSession, Project } from "../proto";
+import type { Preset, CliSession, Project, ThreadSelection } from "../proto";
 import { importSession, targetOfMachine } from "../state/hub";
 import { ask } from "../state/sessions";
 import { fromPane, select } from "../state/ui";
 import { t } from "../strings";
 import { Dialog, Icon, Marked } from "./ui";
 
-export function CliSessions(props: { preset: Preset; project: Project; onClose: () => void }): JSX.Element {
+export function CliSessions(props: { preset: Preset; choice?: ThreadSelection; project: Project; onClose: () => void }): JSX.Element {
   const preset = untrack(() => props.preset);
   const [listed, setListed] = createSignal<{ sessions: CliSession[]; more: boolean } | null>(null);
   const [problem, setProblem] = createSignal("");
@@ -60,7 +60,9 @@ export function CliSessions(props: { preset: Preset; project: Project; onClose: 
     setProblem("");
     const current = fromPane();
     try {
-      const id = await importSession(preset.id, props.project.id, session.id);
+      const id = await importSession(props.project.id, session.id, props.choice ?? {
+        preset_id: preset.id, model: null, effort: preset.last_effort ?? null,
+      });
       if (closed) return;
       if (current()) select(id);
       props.onClose();

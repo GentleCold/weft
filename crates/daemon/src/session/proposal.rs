@@ -1,11 +1,11 @@
-//! A live turn may create, fork and schedule work. Only the session
+//! A live turn may create threads and schedule work. Only the session
 //! writer accepts the command. Slow Git operations run off that writer.
 use super::*;
 use crate::agenda::{self, Creation};
-use crate::reader::{Action, Start};
+use crate::reader::{Action, Options, Start};
 use anyhow::{ensure, Context};
 use serde_json::{json, Value};
-use weft_proto::{Formation, Proposal, Registration, Schedule};
+use weft_proto::{Formation, ProjectLocation, Registration, Schedule, ThreadSelection};
 
 type Answer = oneshot::Sender<Result<Value, String>>;
 const CANCELLED: &str = "This proposal expired or the requesting turn ended.";
@@ -19,11 +19,17 @@ pub struct Request {
     pub reply: Answer,
 }
 
-pub(super) struct Pending {
+struct Plan {
+    project: ProjectLocation,
+    start: Start,
+    selection: ThreadSelection,
+    reference: bool,
+}
+
+struct Pending {
     run: String,
-    plan: Proposal,
+    plan: Plan,
     directory: crate::worktree::Identity,
-    text: String,
     expires: Instant,
     reply: Answer,
 }
@@ -32,7 +38,6 @@ pub struct Prepared {
     requester: std::sync::Weak<Answer>,
     expires: Instant,
     turn: String,
-    end: usize,
     creation: Creation,
     project: weft_proto::ProjectLocation,
     title: String,
@@ -57,13 +62,58 @@ fn delay(input: &str) -> anyhow::Result<u64> {
         .context("delay too long")
 }
 
+pub(crate) fn selection(
+    config: &Config,
+    preset_id: String,
+    inherit: Option<&SessionSpec>,
+    provider: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> anyhow::Result<weft_proto::ThreadSelection> {
+    let preset = config.presets.get(&preset_id).context("unknown harness")?;
+    let provider_id = match provider {
+        Some(name) => Some(config.profiles.resolve_provider(name)?),
+        None => inherit.and_then(|s| s.provider_id.clone()),
+    };
+    let same = inherit.filter(|s| s.provider_id == provider_id && s.preset_id == preset_id);
+    let model = match model {
+        Some(name) => {
+            ensure!(
+                !name.trim().is_empty() && name.len() <= 512 && !name.chars().any(char::is_control),
+                "invalid model"
+            );
+            Some(name.trim().to_string())
+        }
+        None => same.and_then(|s| s.model.clone()),
+    };
+    let effort = match effort {
+        Some(level) => Some(
+            *preset
+                .cli
+                .efforts()
+                .iter()
+                .find(|e| e.name() == level)
+                .context("unsupported effort for this harness")?,
+        ),
+        None => same
+            .map(|s| s.effort)
+            .unwrap_or_else(|| preset.cli.effort(preset.last_effort)),
+    };
+    Ok(weft_proto::ThreadSelection {
+        preset_id,
+        provider_id,
+        model,
+        effort,
+    })
+}
+
 fn thread(
     config: &Config,
     spec: &SessionSpec,
     target: Option<String>,
-    fork: bool,
+    options: Options,
     start: Start,
-) -> anyhow::Result<(Proposal, String)> {
+) -> anyhow::Result<Plan> {
     let name = target.as_ref().unwrap_or(&spec.project_id);
     let mut candidates = config
         .projects
@@ -77,18 +127,45 @@ fn thread(
         candidates.next().is_none(),
         "ambiguous project name, use its id"
     );
-    let Start {
-        title,
-        prompt,
-        worktree: branch,
-    } = start;
+    let Options {
+        harness,
+        account,
+        provider,
+        model,
+        effort,
+        reference,
+    } = options;
+    ensure!(
+        !account || provider.is_none(),
+        "choose an account or a provider"
+    );
+    let preset_id = match harness {
+        Some(cli) => config
+            .presets
+            .values()
+            .find(|p| p.cli.binary() == cli && p.env_id.is_none())
+            .context("harness unavailable on this machine")?
+            .id
+            .clone(),
+        None => spec.preset_id.clone(),
+    };
+    let inherit = (!account && preset_id == spec.preset_id).then_some(spec);
+    let selected = selection(
+        config,
+        preset_id,
+        inherit,
+        provider.as_deref(),
+        model.as_deref(),
+        effort.as_deref(),
+    )?;
+    let title = &start.title;
     ensure!(
         !title.trim().is_empty()
             && title.chars().count() <= 120
             && !title.chars().any(char::is_control),
         "choose a one-line title of at most 120 characters"
     );
-    if let Some(name) = &branch {
+    if let Some(name) = &start.worktree {
         ensure!(
             !name.is_empty()
                 && name.len() <= 180
@@ -99,21 +176,13 @@ fn thread(
             "choose a valid branch name"
         );
     }
-    let directory = if fork && branch.is_none() {
-        spec.cwd.clone()
-    } else {
-        project.cwd.clone()
-    };
-    Ok((
-        Proposal::Thread {
-            fork,
-            title,
-            project,
-            directory,
-            branch,
-        },
-        prompt,
-    ))
+    agenda::check_text(&start.prompt)?;
+    Ok(Plan {
+        project,
+        start,
+        selection: selected,
+        reference,
+    })
 }
 
 impl Session {
@@ -149,23 +218,20 @@ impl Session {
         Ok(())
     }
 
-    fn plan(&self, action: Action) -> anyhow::Result<(Proposal, String)> {
+    fn plan(&self, action: Action) -> anyhow::Result<Plan> {
         let config = self.shared.config.borrow();
         let spec = config
             .available_session(&self.id, true)
             .map_err(anyhow::Error::msg)?;
-        let plan = match action {
+        match action {
             Action::Create {
                 project,
                 start,
                 machine: None,
-                preset: None,
-            } => thread(&config, spec, project, false, start)?,
-            Action::Fork { start } => thread(&config, spec, None, true, start)?,
+                options,
+            } => thread(&config, spec, project, *options, start),
             _ => anyhow::bail!("invalid local proposal"),
-        };
-        agenda::check_text(&plan.1)?;
-        Ok(plan)
+        }
     }
 
     pub(super) async fn propose(&mut self, request: Request) {
@@ -254,23 +320,15 @@ impl Session {
             let _ = reply.send(result.map_err(|e| e.to_string()));
             return;
         }
-        let (plan, text) = match self.plan(action) {
+        let plan = match self.plan(action) {
             Ok(plan) => plan,
             Err(e) => {
                 let _ = reply.send(Err(e.to_string()));
                 return;
             }
         };
-        let Proposal::Thread {
-            directory: path,
-            fork,
-            ..
-        } = &plan
-        else {
-            unreachable!()
-        };
         let directory = match self
-            .check_while_running(crate::worktree::identity(path))
+            .check_while_running(crate::worktree::identity(&plan.project.cwd))
             .await
         {
             Ok(identity) if !reply.is_closed() => identity,
@@ -280,31 +338,31 @@ impl Session {
                 return;
             }
         };
-        let end = if *fork { self.items.len() } else { 0 };
         let pending = Pending {
             run,
             plan,
             directory,
-            text,
             expires: Instant::now() + PREPARE_TIMEOUT,
             reply,
         };
-        if let Err(error) = self.prepare_thread(end, pending).await {
+        if let Err(error) = self.prepare_thread(pending).await {
             self.notice(NoticeLevel::Warn, error);
         }
     }
 
-    async fn prepare_thread(&mut self, end: usize, pending: Pending) -> Result<(), String> {
-        let Proposal::Thread {
-            fork,
-            title,
+    async fn prepare_thread(&mut self, pending: Pending) -> Result<(), String> {
+        let Plan {
+            start,
+            selection,
             project,
-            directory,
-            branch,
-        } = pending.plan
-        else {
-            unreachable!()
-        };
+            reference,
+        } = pending.plan;
+        let Start {
+            title,
+            prompt,
+            worktree: branch,
+        } = start;
+        let directory = project.cwd.clone();
         let node = self.shared.node.upgrade().ok_or(CANCELLED)?;
         let turn = self.last_turn().ok_or(CANCELLED)?.to_owned();
         let config = node.config();
@@ -316,10 +374,10 @@ impl Session {
         let activity = weft_common::release::ACTIVITY
             .try_read()
             .map_err(|_| "An update is in progress.")?;
-        let preset_id = source.preset_id.clone();
         let target = weft_common::new_id();
         let receipt = agenda::receipt_id(&target);
         let registration = Registration {
+            selection,
             remote: None,
             id: target.clone(),
             retire: false,
@@ -327,20 +385,13 @@ impl Session {
             run_id: pending.run,
             archive_seen: source.archive_revision,
             project_id: project.id.clone(),
-            fork,
             cwd: directory.clone(),
-            worktree: branch
-                .clone()
-                .or_else(|| if fork { source.worktree.clone() } else { None }),
+            worktree: branch.clone(),
         };
         self.upsert(
             receipt.clone(),
             ItemBody::Dispatch {
-                formation: Some(if fork {
-                    Formation::Fork
-                } else {
-                    Formation::Create
-                }),
+                formation: Some(Formation::Create),
                 sender: self.id.clone(),
                 thread: target.clone(),
                 text: title.clone(),
@@ -379,13 +430,13 @@ impl Session {
                     approved
                 };
                 let creation = Creation {
+                    reference,
                     issued,
                     enrollment: node.store().enrollment.to_string(),
                     directory: location,
                     root: project.cwd.clone(),
-                    preset_id,
                     registration,
-                    prompt: pending.text,
+                    prompt,
                 };
                 // Last check on the writer, after slow Git operations. A
                 // stopped turn or a changed workspace cannot start work.
@@ -398,7 +449,6 @@ impl Session {
                         requester: Arc::downgrade(&reply),
                         expires: pending.expires,
                         turn,
-                        end,
                         creation,
                         project,
                         title,
@@ -452,7 +502,6 @@ impl Session {
             requester,
             expires,
             turn,
-            end,
             creation,
             project,
             title,
@@ -465,45 +514,42 @@ impl Session {
         let registration = &creation.registration;
         if !self.is_current_turn(&turn)
             || self.stop_at.is_some()
-            || end > self.items.len()
             || self.meta.timeline.ready().is_err()
             || self.writable().is_err()
         {
             return;
         }
-        let end = if registration.fork { end } else { 0 };
-        let (changes, mut meta) = if registration.fork {
-            let Ok(prefix) = self.fork_prefix(end, true).await else {
-                return;
-            };
-            prefix
-        } else {
-            (vec![], Meta::default())
-        };
-        // The project, launch and archive revision must all come from
-        // the configuration after the last asynchronous checkpoint read.
+        // Recheck the source and destination after the asynchronous checkout.
         let config = self.shared.config.borrow().clone();
         let Some(spec) = config
             .available_at(&self.id, creation.issued, true)
             .ok()
-            .filter(|s| s.run_id == registration.run_id && s.preset_id == creation.preset_id)
+            .filter(|s| {
+                s.run_id == registration.run_id && s.archive_revision == registration.archive_seen
+            })
         else {
             return;
         };
         if !config.presets.contains_key(&spec.preset_id)
+            || !config
+                .presets
+                .contains_key(&registration.selection.preset_id)
             || !config.projects.contains(&project)
             || self.writable().is_err()
         {
             return;
         }
         let target = crate::store::Target::proposed(registration.id.clone());
-        meta.title = title;
-        meta.creation = Some(Box::new(creation));
+        let meta = Meta {
+            title,
+            creation: Some(Box::new(creation)),
+            ..Default::default()
+        };
         if expires <= Instant::now() || requester.upgrade().is_none_or(|reply| reply.is_closed()) {
             return;
         }
         self.shared
             .store
-            .copy(&self.id, target, end as u64, changes, meta, done);
+            .copy(&self.id, target, 0, vec![], meta, done);
     }
 }

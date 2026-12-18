@@ -42,16 +42,24 @@ inherits the visible prefix. A rewind drops positions outside that prefix.
 Removing a listing never unlinks an upload or a project file.
 
 Each machine has a workspace with a general directory and registered projects.
-A thread has a stable ID. Its current harness preset selects an account and
-environment. The thread selects its own model, reasoning effort and directory.
+A thread has a stable ID. Each installed harness has a machine-local identity.
+A thread chooses its own native account or provider ID, model, reasoning effort
+and directory. Agent-created threads always start empty. A manual client fork preserves the source settings.
+A new thread receives the source ID in its prompt only with `--reference`. Resolve
+provider names only on the executing machine. Bind remote choices to the
+encrypted action and the selected harness to the Hub challenge.
+The daemon reports only opaque provider IDs. The Hub serializes admission
+with deletion, including pending checkouts. The daemon waits for the Hub
+to withdraw an unused ID before deleting local credentials. For interrupted
+creations without an explicit selection, resolve the Hub receipt first.
+Hold committed instructions for review and retire unpublished copies.
 Changing the harness or directory starts a new native conversation at a turn
 boundary. Keep the old checkpoints and source directories on that machine.
 A fork copies a prefix. A completed segment inside a live turn, or before
 another reply in that turn, ends the copy at that segment. The new CLI
 can read the copied discussion through Weft. Only a verified turn boundary
 can supply a native checkpoint.
-A reference resolves a live thread by ID. A note
-is a revision the reader deliberately keeps. Lookup is explicit and local.
+A reference resolves a live thread by ID. Notes show the current text. Lookup is explicit and local.
 The cloud catalog never receives note bodies, native history or tool output.
 
 The optional context limit follows the thread through the Hub. It never
@@ -97,7 +105,7 @@ so an unrelated selection cannot cancel a read.
 A native subagent stays inside its harness. A durable thread is a separate
 conversation a person can open and continue. A live main turn may create
 a local child in a registered project, optionally with its own worktree.
-The new pair can collaborate after registration. Agents can fork and
+The new pair can collaborate after registration. Agents can
 schedule a continuation directly. The Hub records only the last sequence
 of each lifecycle event. A linked daemon checks the live route and revision
 before accepting a wake. The instruction, sources and consumed sequences
@@ -184,10 +192,10 @@ tree during rollback.
 
 An installation receipt covers the original transcript prefix and the
 attachment bytes. Project registration carries the destination presets as
-signed references. The Worker verifies that each CLI, authentication method,
-environment and provider still match before publishing the imported threads.
-A project archive never installs a preset. A full backup restores the local
-profiles and keeps withdrawn prompt keys, saved exchanges and note versions.
+signed references. Verify the destination CLI and environment. A project copy
+uses the destination account and never installs providers. Full backups keep
+thread provider IDs, machine profiles, withdrawn prompt keys, saved exchanges
+and the note records needed for concurrency and fixed references.
 
 A snapshot records physical project roots once. Linked checkouts have their
 own files and index, with a shared Git object store where history is safe to
@@ -394,7 +402,7 @@ cold and warm writes, messages and Stop on a shared virtual FIFO with
 20 or 500 ms RTT and a drop from 20 to 2 Mbps. The 1 ms scenarios model
 a gigabit link and an uncapped queue. They exclude CPU and disk costs.
 From `relay`, run
-`node --test tests/*.mjs` to check grants and account bindings.
+`node --test tests/*.mjs` to check grants and thread settings.
 
 In the other direction, upload long commands as acknowledged parts.
 Keep text, answers and archive indexes in separate ordered lanes.
@@ -443,7 +451,7 @@ for the relay protocol and daemon.
 Check empty and stale completions, composition and wrapped Vim movement.
 Test a stash with interrupted uploads, a failed write, a concurrent draft
 and a reload. Verify read-only archive references and directional isolation.
-Check automatic creation, forking and scheduling. Restart the sender after
+Check agent creation, manual forking and scheduling. Restart the sender after
 a completion. Verify one delivery and no replay across archive revisions.
 Test with synthetic history and an isolated profile. Measure the first
 correct text separately from remote confirmation. Report link delay per

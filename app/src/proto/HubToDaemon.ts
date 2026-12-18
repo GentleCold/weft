@@ -10,7 +10,7 @@ import type { RemoteTicket } from "./RemoteTicket";
 import type { SessionSpec } from "./SessionSpec";
 import type { ThreadLink } from "./ThreadLink";
 
-export type HubToDaemon = { "type": "remote_claimed", job: string, challenge: string, } | { "type": "inspect_remote", job: string, challenge: string, project: ProjectLocation, } | { "type": "remote_peers", machine: string, machines: Array<PeerMachine>, } | { "type": "remote_route", ticket: RemoteTicket, scope: RemoteScope | null, peer: Endpoint, } | { "type": "remote_closed", job: string, reason: string, } | { "type": "links_retired", scopes: Array<string>, } | { "type": "thread_events", marks: { [key in string]: EventMarks }, } | { "type": "thread_routes",
+export type HubToDaemon = { "type": "providers_checked", request_id: string, ok: boolean, } | { "type": "remote_claimed", job: string, challenge: string, } | { "type": "inspect_remote", job: string, challenge: string, project: ProjectLocation, } | { "type": "remote_peers", machine: string, machines: Array<PeerMachine>, } | { "type": "remote_route", ticket: RemoteTicket, scope: RemoteScope | null, peer: Endpoint, } | { "type": "remote_closed", job: string, reason: string, } | { "type": "links_retired", scopes: Array<string>, } | { "type": "thread_events", marks: { [key in string]: EventMarks }, } | { "type": "thread_routes",
 /**
  * A presence change replaces all routes. Other frames update
  * only the listed links and revoke the named scopes.

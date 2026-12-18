@@ -27,7 +27,34 @@ const PAGE_BYTES: usize = 256 << 10;
 const ROWS: usize = 512;
 const PROMPTS: usize = 10;
 
+const POSITION_PAGE: usize = 4096;
+
+fn prompt_positions(db: &Connection, id: &str, before: u64) -> Result<Reply> {
+    ensure!(!super::pending_history(db, id)?, "incomplete thread");
+    let mut query = db.prepare(
+        "SELECT ord FROM item_outline INDEXED BY prompt_items
+         WHERE session=?1 AND ord<?2 AND parts & 8 != 0 ORDER BY ord DESC LIMIT ?3",
+    )?;
+    let mut positions = query
+        .query_map((id, upper(before), (POSITION_PAGE + 1) as i64), |row| {
+            row.get::<_, i64>(0).map(|ord| ord as u64)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let more = positions.len() > POSITION_PAGE;
+    positions.truncate(POSITION_PAGE);
+    positions.reverse();
+    Ok(Reply::PromptPositions { positions, more })
+}
+
 impl Store {
+    pub async fn prompt_positions(&self, id: String, before: u64) -> Result<Reply> {
+        self.read_with_cancel(move |mut conn, request| {
+            request.interrupt_on_cancel(&mut conn)?;
+            prompt_positions(&conn, &id, before)
+        })
+        .await
+    }
+
     pub async fn related(&self, id: String, section: HistorySection, before: u64) -> Result<Reply> {
         self.read_with_cancel(move |mut conn, request| {
             request.interrupt_on_cancel(&mut conn)?;

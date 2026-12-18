@@ -5,6 +5,7 @@
 
 import { t } from "../strings";
 import type { Item, Question, ToolKind } from "../proto";
+import { ownPrompt } from "./history";
 import { lowerBound } from "./list";
 
 /** The summary and inspectable steps of a visible turn, excluding nested calls. */
@@ -40,7 +41,7 @@ export function questionIntro(prompt: string, questions: Question[]) {
 }
 
 /** Native guidance is a user message inside the current turn. It carries
- * no checkpoint and never starts a new reply or rail mark. */
+ * no checkpoint and marks a prompt without starting a new reply. */
 export function startsTurn(item?: Item) {
   return item?.body.kind === "user" && !item.parent && item.body.route?.mode !== "steer";
 }
@@ -116,6 +117,11 @@ function parentOf(item: Item | undefined, ords: ReadonlyMap<string, number>) {
   if (owner !== undefined && owner < item.ord) return item.parent;
 }
 
+export function activeAgent(item: Item) {
+  const { body, parent } = item;
+  return !parent && body.kind === "tool" && !!body.agent && (body.status === "running" || body.status === "background");
+}
+
 function isAnswer(item?: Item) {
   return item?.body.kind === "agent" && !item.parent;
 }
@@ -183,6 +189,8 @@ export class StepIndex {
   private blocks = new Map<number, Block>();
   private children = new Map<string, ChildIndex>();
   private compact = new Map<number, ChildIndex>();
+  readonly agents: number[] = [];
+  readonly prompts: number[] = [];
   private answers: number[] = [];
   private running: number[] = [];
   private rows: number[] = [];
@@ -225,6 +233,8 @@ export class StepIndex {
     if (step) this.foldable.add(ord);
     else if (old) this.foldable.delete(ord);
     include(this.rows, ord, !parent && (!step || this.children.has(item.id)));
+    if (ownPrompt(item) !== ownPrompt(old)) include(this.prompts, ord, ownPrompt(item));
+    if (item.body.kind === "tool" || old?.body.kind === "tool") include(this.agents, ord, activeAgent(item));
     if (isAnswer(item) !== isAnswer(old)) include(this.answers, ord, isAnswer(item));
 
     if (old) return this.invalidate(ord);
@@ -256,6 +266,8 @@ export class StepIndex {
     for (const ord of this.foldable) if (ord >= len) this.foldable.delete(ord);
     this.rows.length = lowerBound(this.rows, len);
     this.answers.length = lowerBound(this.answers, len);
+    this.prompts.length = lowerBound(this.prompts, len);
+    this.agents.length = lowerBound(this.agents, len);
     this.running.length = lowerBound(this.running, len);
     for (const key of this.blocks.keys()) if (key >= Math.floor(len / BLOCK)) this.blocks.delete(key);
   }

@@ -618,18 +618,9 @@ export class CloudHub extends DurableObject<Env> {
       }
       return send(socket, { type: "space_restored", request_id: m.request_id, error });
     }
-    if (m.type === "use_account") {
-      try {
-        const preset_id = await this.catalog.useAccount(m);
-        this.configure(m.machine_id);
-        return send(socket, { type: "config_saved", request_id: m.request_id, error: null, preset_id });
-      } catch {
-        return send(socket, { type: "config_saved", request_id: m.request_id, error: "changed" });
-      }
-    }
-    if (m.type === "save_project" || m.type === "save_preset" || m.type === "remove_config" ||
+    if (m.type === "save_project" || m.type === "remove_config" ||
         m.type === "set_context_limit" || m.type === "archive_session" || m.type === "delete_archived") {
-      const id = m.type === "save_project" ? null : m.type === "save_preset" ? m.preset.id : m.id;
+      const id = m.type === "save_project" ? null : m.id;
       if (id && [...this.waiting.values()].some(({ session: s }) =>
         [s.id, s.project_id, s.preset_id, s.forked_from].includes(id))) {
         return send(socket, { type: "config_saved", request_id: m.request_id, error: "busy" });
@@ -703,6 +694,17 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async daemon(machine: string, m: DaemonToHub) {
+    if (m.type === "provider_index") {
+      const socket = this.machine(machine);
+      if (!socket) return;
+      try {
+        const pending = Array.from(this.waiting.values(), (job) => job.session);
+        const ok = await this.catalog.providerIndex(machine, m.ids, m.removing, pending);
+        return send(socket, { type: "providers_checked", request_id: m.request_id, ok });
+      } catch {
+        return socket.close(1011, "provider index unavailable");
+      }
+    }
     if (m.type === "claim_remote") return this.catalog.remote.claim(machine, m.job, m.challenge);
     if (m.type === "remote_directory") {
       return this.catalog.remote.inspected(machine, m.job, m.challenge, m.directory);

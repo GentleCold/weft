@@ -22,8 +22,9 @@ impl Session {
         let references =
             Self::references(&self.id, &entry, &self.shared.config.borrow(), self.issued)?;
         let source = dispatch::source(&entry).map(str::to_owned);
-        let first = self.meta.creation.as_ref().map(|c| c.registration.fork);
-        if first.is_some() && entry.id != crate::agenda::receipt_id(&self.id) {
+        let include_source = self.meta.creation.as_ref().is_none_or(|c| c.reference);
+        let first = self.meta.creation.is_some();
+        if first && entry.id != crate::agenda::receipt_id(&self.id) {
             return Err("The first instruction is still being registered.".into());
         }
         let wake = entry.route.as_ref().and_then(|r| r.wake_at).is_some();
@@ -142,7 +143,7 @@ impl Session {
                 && references.iter().flatten().all(|link| {
                     crate::reader::visible(&config, &session.id, prompt, link, session.issued)
                 })
-                && (!(wake || first.is_some() || source.is_some()) || session.hub_online())
+                && (!(wake || first || source.is_some()) || session.hub_online())
         };
         self.writable()?;
         if !allowed(self, &id) {
@@ -267,7 +268,7 @@ impl Session {
             let prompt = if wake {
                 format!("[Weft wake]\n{text}")
             } else {
-                dispatch::prompt(text, source.as_deref())
+                dispatch::prompt(text, source.as_deref().filter(|_| include_source))
             };
             let text = agent.locations.explain(prompt);
             // A reused process cannot rotate its environment. An inherited
@@ -285,7 +286,7 @@ impl Session {
                 proposal,
             });
         }
-        if first.is_some() {
+        if first {
             if let Some(route) = source.as_deref().and_then(|sender| {
                 self.shared
                     .config

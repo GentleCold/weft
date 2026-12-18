@@ -54,6 +54,48 @@ fn text(item: &Item) -> &str {
 }
 
 #[test]
+fn navigation_seeks_only_personal_prompts_including_insertions() {
+    let db = fixture();
+    for (i, route) in [
+        Value::Null,
+        json!({"mode":"steer"}),
+        json!({"mode":"interrupt"}),
+        json!({"source":"peer"}),
+        json!({"wake_at":42}),
+        Value::Null,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        insert(
+            &db,
+            i as i64,
+            (i == 5).then_some("child"),
+            json!({"kind":"user","text":"text","attachments":[],"route":route}),
+        );
+    }
+    db.execute_batch("DROP TABLE items").unwrap();
+    let read = |before| match prompt_positions(&db, "s", before).unwrap() {
+        Reply::PromptPositions { positions, more } => (positions, more),
+        _ => unreachable!(),
+    };
+    assert_eq!(read(6), (vec![0, 1, 2], false));
+    db.execute_batch(
+        "WITH RECURSIVE series(x) AS (
+        SELECT 6 UNION ALL SELECT x+1 FROM series WHERE x<4101
+    ) INSERT INTO item_outline(session,ord,parts) SELECT 's',x,8 FROM series;",
+    )
+    .unwrap();
+    let (page, more) = read(4102);
+    assert!(more);
+    assert_eq!(page, (6..4102).collect::<Vec<_>>());
+    assert_eq!(read(page[0]), (vec![0, 1, 2], false));
+    db.execute_batch("INSERT INTO pending_history VALUES('s','import')")
+        .unwrap();
+    assert!(prompt_positions(&db, "s", 42).is_err());
+}
+
+#[test]
 fn a_giant_math_reply_cannot_block_earlier_files() {
     let db = fixture();
     insert(

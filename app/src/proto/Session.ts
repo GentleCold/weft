@@ -7,7 +7,7 @@ export type Session = { events?: EventMarks,
 /**
  * The thread's pattern stays the same across runs and project transfers.
  */
-avatar: number, needs_access: boolean, project_id: string, id: string, preset_id: string,
+avatar: number, needs_access: boolean, project_id: string, id: string, preset_id: string, provider_id?: string,
 /**
  * The model for this thread. Null uses the selected CLI's default.
  */

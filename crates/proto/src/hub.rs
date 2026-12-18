@@ -18,9 +18,7 @@ pub struct SpaceIndex {
     pub order: Vec<String>,
 }
 
-use crate::{
-    Cli, Effort, Machine, Preset, PresetInput, Project, ProjectInput, Session, SessionState,
-};
+use crate::{Cli, Effort, Machine, Preset, Project, ProjectInput, Session, SessionState};
 
 /// The thread the user saw. Restoring it invalidates earlier requests
 /// even when it still has the same project, preset and native run.
@@ -120,17 +118,6 @@ pub enum ClientToHub {
         stamp: String,
         request_id: String,
     },
-    /// Resolve a machine account without exposing provider metadata.
-    UseAccount {
-        request_id: String,
-        machine_id: String,
-        cli: Cli,
-        provider_id: Option<String>,
-    },
-    SavePreset {
-        request_id: String,
-        preset: PresetInput,
-    },
     /// Answered with `SessionCreated` carrying the same `request_id`. The
     /// session works in its project's directory. `worktree` names a branch:
     /// the machine checks it out in a new git worktree of the repository
@@ -140,6 +127,9 @@ pub enum ClientToHub {
         project_id: String,
         request_id: String,
         preset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        provider_id: Option<String>,
         model: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -155,6 +145,9 @@ pub enum ClientToHub {
         thread: ThreadRevision,
         project_id: String,
         preset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        provider_id: Option<String>,
         model: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -182,6 +175,13 @@ pub enum ClientToHub {
     ImportSession {
         request_id: String,
         preset_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        provider_id: Option<String>,
+        model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        effort: Option<Effort>,
         project_id: String,
         cli_session: String,
     },
@@ -277,9 +277,6 @@ pub enum HubToClient {
         error: Option<String>,
     },
     ConfigSaved {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        preset_id: Option<String>,
         request_id: String,
         error: Option<String>,
     },
@@ -360,6 +357,12 @@ pub enum HubToClient {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToHub {
+    /// Only opaque machine-local IDs. Names, addresses and keys stay on the daemon.
+    ProviderIndex {
+        request_id: String,
+        ids: Vec<String>,
+        removing: Option<String>,
+    },
     ClaimRemote {
         job: String,
         challenge: String,
@@ -454,6 +457,9 @@ pub struct SessionSpec {
     pub archive_revision: u64,
     pub id: String,
     pub preset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_id: Option<String>,
     pub run_id: String,
     pub project_id: String,
     pub root: String,
@@ -478,6 +484,10 @@ pub struct Exit {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubToDaemon {
+    ProvidersChecked {
+        request_id: String,
+        ok: bool,
+    },
     RemoteClaimed {
         job: String,
         challenge: String,

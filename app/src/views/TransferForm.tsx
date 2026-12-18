@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { branchLabel, compactBytes, reasonOf } from "../lib/format";
@@ -61,7 +61,6 @@ export function TransferForm(props: {
   // Only an explicit new directory uses the typed path. A missing selection has no fallback.
   const path = () => props.existing === undefined ? props.cwd.trim().replace(/[\\/]+$/, "") : props.existing?.cwd ?? "";
   const [withHistory, setWithHistory] = createSignal(true);
-  const [selected, setSelected] = createSignal<Record<string, string>>({});
   const sessions = createMemo(() => {
     if (!props.copyId) return hub.sessions.filter((s) => s.project_id === props.project.id);
     const source = sessionOf(props.copyId);
@@ -77,22 +76,15 @@ export function TransferForm(props: {
       return t.project.invalidPath;
     }
     const [owner] = owners();
-    if (!owner || !mapped(owner)) return owner && choices(owner).length ? t.project.targetChanged : t.project.newPreset;
+    if (!owner || !mapped(owner)) return t.project.newPreset;
     return "";
   };
   const owners = createMemo(() => {
     const ids = new Set(sessions().map((s) => s.preset_id));
     return hub.presets.filter((preset) => ids.has(preset.id));
   });
-  const choices = (preset: Preset) => hub.presets.filter((b) => b.machine_id === props.machineId && b.cli === preset.cli);
-  const choiceKey = (preset: Preset) => props.copyId ? props.machineId + preset.id : preset.id;
-  const mapped = (preset: Preset) => {
-    const options = choices(preset);
-    const id = selected()[choiceKey(preset)];
-    const chosen = options.find((b) => b.id === id);
-    if (props.copyId && id) return chosen;
-    return chosen ?? options.find((b) => b.model === preset.model) ?? options[0];
-  };
+  const mapped = (preset: Preset) => hub.presets.find((b) =>
+    b.machine_id === props.machineId && b.cli === preset.cli && !b.env_id && machine()?.clis.includes(b.cli));
   const include = () => withHistory() && sessions().length > 0;
   // A history transfer reconstructs all related checkouts from the project root.
   const source = () => props.copyId || include() || !sources().some((s) => s.value === folder()) ? props.project.cwd : folder();
@@ -191,14 +183,9 @@ export function TransferForm(props: {
           </Show>
           <Show when={include()}>
             <p class="form-note">{props.copyId ? t.project.threadScope : t.project.includeHint}</p>
-            <For each={owners()}>{(preset) =>
-              <Field label={t.cli[preset.cli] + " · " + preset.name + " → " + t.session.preset}>
-                <Select value={mapped(preset)?.id ?? ""}
-                  placeholder={props.copyId ? t.session.preset : t.project.missingPreset}
-                  options={choices(preset).map((b) => ({ label: b.name, value: b.id, note: b.model ?? t.chat.cliModel }))}
-                  onChange={(value) => setSelected((previous) => ({ ...previous, [choiceKey(preset)]: value }))} />
-              </Field>
-            }</For>
+            <Show when={owners().some((owner) => !mapped(owner))}>
+              <p class="problem">{t.project.newPreset}</p>
+            </Show>
           </Show>
         </Show>
         <Show when={!props.copyId && !include() && sources().length > 1}>

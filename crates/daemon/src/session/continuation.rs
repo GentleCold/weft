@@ -327,7 +327,10 @@ impl Session {
                     && spec.cwd == request.cwd
                     && spec.worktree == request.worktree
                     && spec.root == creation.root
-                    && spec.preset_id == creation.preset_id
+                    && spec.preset_id == request.selection.preset_id
+                    && spec.provider_id == request.selection.provider_id
+                    && spec.model == request.selection.model
+                    && spec.effort == request.selection.effort
             });
         if self.in_turn() || !self.meta.queue.is_empty() || !self.blocking.is_empty() {
             return Err("thread changed".into());

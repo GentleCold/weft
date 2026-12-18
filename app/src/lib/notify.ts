@@ -2,7 +2,8 @@
 // plugin, which works on every platform; in a browser, during development,
 // through the page's own Notification.
 
-import { inTauri } from "./device";
+import { android, inTauri, ios, mac } from "./device";
+import { t } from "../strings";
 
 export interface Note {
   /** One notification per tag: a new one replaces the old. */
@@ -41,7 +42,8 @@ function register(tag: string) {
   const existing = ids.get(tag);
   if (existing !== undefined) return existing;
   let id = notificationId(tag);
-  while (tags.has(id)) id = (id + 1) & 0x7fffffff;
+  // Zero is reserved for the local test, which has no thread to open.
+  while (!id || tags.has(id)) id = (id + 1) & 0x7fffffff;
   ids.set(tag, id);
   tags.set(id, tag);
   return id;
@@ -63,23 +65,44 @@ export async function allowed(ask: boolean): Promise<boolean> {
   }
 }
 
+let channel: Promise<string | undefined> | undefined;
+
+async function soundOptions(api: Awaited<ReturnType<typeof plugin>>) {
+  if (!android) {
+    const sound = mac ? "Ping" : ios ? "default" : /Win/i.test(navigator.platform) ? "Default" : "message-new-instant";
+    return { sound };
+  }
+  // Android owns sound on the channel. Leaving its URI unset uses the
+  // system tone and preserves the user's choice on subsequent launches.
+  const id = "weft-threads";
+  channel ??= api.createChannel({
+    id, name: t.settings.noticeChannel, importance: api.Importance.Default, visibility: api.Visibility.Private,
+  }).then(() => id, () => { channel = undefined; return undefined; });
+  return { channelId: await channel };
+}
+
+export function testNotification() {
+  return notify({ tag: "", title: "Weft", body: t.settings.noticeTest }, () => true);
+}
+
 /** Shows a notification if the device allows it. */
 export async function notify(note: Note, current: () => boolean): Promise<void> {
   if (!(await allowed(false)) || !current()) return;
   try {
     if (inTauri) {
       await listening;
-      const { sendNotification } = await plugin();
+      const api = await plugin();
+      const options = await soundOptions(api);
       if (!current()) return;
-      return sendNotification({
-        id: register(note.tag), title: note.title, body: note.body, autoCancel: true,
-        extra: { session: note.tag },
+      return api.sendNotification({
+        id: note.tag ? register(note.tag) : 0, title: note.title, body: note.body, autoCancel: true,
+        extra: note.tag ? { session: note.tag } : undefined, ...options,
       });
     }
-    const made = new Notification(note.title, { body: note.body, tag: note.tag });
+    const made = new Notification(note.title, { body: note.body, tag: note.tag, silent: false });
     made.onclick = () => {
       window.focus();
-      open(note.tag);
+      if (note.tag) open(note.tag);
       made.close();
     };
     made.onclose = () => shown.get(note.tag) === made && shown.delete(note.tag);
@@ -94,7 +117,7 @@ export async function notify(note: Note, current: () => boolean): Promise<void> 
 export function dismiss(tag: string): void {
   if (inTauri) {
     const id = ids.get(tag) ?? notificationId(tag);
-    if (tags.has(id) && tags.get(id) !== tag) return;
+    if (!id || tags.has(id) && tags.get(id) !== tag) return;
     ids.delete(tag);
     tags.delete(id);
     void plugin().then(({ removeActive }) => {

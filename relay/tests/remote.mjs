@@ -25,8 +25,9 @@ function fixture(t) {
   const catalog = {
     owner: () => from,
     sessions: new Map([[source.id, { ...source, archive_revision: 4 }]]),
-    machines: new Map([from, to].map((id) => [id, { id, online: true, endpoint: { isolated: false } }])),
+    machines: new Map([from, to].map((id) => [id, { id, online: true, clis: ["codex"], endpoint: { isolated: false } }])),
     projects: new Map([[project.id, project]]), presets: new Map([[preset.id, preset]]),
+    selection: (_, value) => value,
     start: () => ({ session: { project_id: project.id } }),
   };
   const remote = new Remote(catalog, (id, message) => sent.push({ id, ...message }));
@@ -65,13 +66,13 @@ test("only a claimed creation can register a thread", async (t) => {
   const { remote, prepare } = fixture(t);
   assert.equal((await prepare({ kind: "projects" })).scope, "once");
   const create = await prepare({ kind: "create", project: await digest(project.name) });
-  const receipt = { ...source, id: create.ticket.request.request_id, remote: create.ticket.challenge,
-    source: source.id, project_id: project.id, cwd: project.cwd, fork: false, worktree: null, retire: false };
+  const receipt = { ...source, selection: { preset_id: preset.id }, id: create.ticket.request.request_id, remote: create.ticket.challenge,
+    source: source.id, project_id: project.id, cwd: project.cwd, worktree: null, retire: false };
   assert.throws(() => remote.register(to, receipt));
   assert.equal(create.scope, "once");
   remote.claim(to, receipt.id, receipt.remote);
   for (const patch of [{ remote: random() }, { run_id: random() }, { archive_seen: 5 }, { source: random() },
-    { cwd: "/" }, { fork: true }, { worktree: "branch" }, { project_id: random() }]) {
+    { cwd: "/" }, { selection: { preset_id: random() } }, { worktree: "branch" }, { project_id: random() }]) {
     assert.throws(() => remote.register(to, { ...receipt, ...patch }));
   }
   assert.equal(remote.register(to, receipt).project_id, project.id);

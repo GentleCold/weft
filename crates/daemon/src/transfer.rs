@@ -219,9 +219,7 @@ impl Transfers {
                 for expected in presets {
                     let preset = config.presets.get(&expected.id).context(changed)?;
                     ensure!(
-                        expected.cli == preset.cli
-                            && expected.env_id == preset.env_id
-                            && expected.provider_id == preset.provider_id,
+                        expected.cli == preset.cli && expected.env_id == preset.env_id,
                         changed
                     );
                 }
@@ -234,11 +232,12 @@ impl Transfers {
                 }
                 ensure!(
                     expected.len() == count
-                        && expected.iter().all(|(id, preset, cwd)| {
-                            config
-                                .sessions
-                                .get(id)
-                                .is_some_and(|s| s.preset_id == *preset && s.cwd == *cwd)
+                        && expected.iter().all(|(id, preset, provider, cwd)| {
+                            config.sessions.get(id).is_some_and(|s| {
+                                s.preset_id == *preset
+                                    && s.provider_id == *provider
+                                    && s.cwd == *cwd
+                            })
                         }),
                     changed
                 );
