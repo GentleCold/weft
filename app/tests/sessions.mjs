@@ -441,6 +441,8 @@ test("a turn counts empty calls once across progress, preserves details and rese
   assert.equal(runs.get(131), undefined);
   assert.deepEqual(runs.get(136).positions, []);
   assert.deepEqual(runs.get(136).tools, [["execute", 1]]);
+  assert.equal(runs.current, runs.get(136));
+  assert.equal(stepRuns(items.slice(0, -1), parts).current, undefined);
 });
 
 test("the rail includes insertions and excludes automated and nested messages across cuts", async () => {
@@ -520,21 +522,32 @@ test("the live tool follows progress, completion out of order and turn boundarie
   put(128, { kind: "agent", text: "Progress" });
   put(129, { ...call, tool: "search" });
   put(130, { kind: "user", route: { mode: "steer" } });
-  assert.equal(index.activeTool(0), 129);
+  const active = first => index.activeTool(first, ord => rows[ord]);
+  assert.equal(active(0).id, "129");
+  assert.equal(active(0).count, 1);
   put(129, { ...call, tool: "search", status: "done" });
   for (let i = 131; i < 170; i++) put(i, { kind: "agent", text: "Progress" });
   const start = index.boundary(0, 169);
   assert.ok(start > 0);
   assert.ok(index.page(rows, start, rows.length).items.every(item => item.ord >= start));
-  assert.equal(index.activeTool(0), 0);
+  assert.equal(active(0).id, "0");
+  assert.equal(active(0).count, 128);
   put(0, { ...call, status: "failed" });
-  assert.equal(index.activeTool(0), undefined);
+  assert.equal(active(0), undefined);
   put(170, call);
   put(171, { kind: "user" });
-  assert.equal(index.activeTool(171), undefined);
+  assert.equal(active(171), undefined);
   put(172, call);
+  assert.equal(active(171).count, 1);
+  put(173, { ...call, label: "next" });
+  put(173, { ...call, label: "updated" });
+  assert.equal(active(171).count, 2);
+  put(173, { ...call, status: "done" });
+  assert.equal(active(171).id, "172");
+  assert.equal(active(171).count, 2);
   index.cut(172, ords);
-  assert.equal(index.activeTool(0), 170);
+  assert.equal(active(0).id, "170");
+  assert.equal(active(0).count, 129);
 });
 
 test("subagents fold anonymous tools independently and keep nested work and failures inspectable", async () => {
@@ -557,11 +570,13 @@ test("subagents fold anonymous tools independently and keep nested work and fail
   assert.equal(inside("0").active.id, "203");
   assert.equal(inside("0").last, 203);
   assert.equal(inside("1").active.id, "204");
-  assert.equal(steps.activeTool(0), undefined);
+  assert.equal(inside("1").active.count, 1);
+  assert.equal(steps.activeTool(0, ord => rows[ord]), undefined);
   assert.deepEqual(inside("0").positions, []);
   assert.deepEqual(inside("0").tools, [["execute", 201], ["read", 1]]);
   put(203, "0", { ...call, tool: "read" });
   assert.equal(inside("0").active.id, "202");
+  assert.equal(inside("0").active.count, 201);
   put(202, "0", { ...call, status: "failed" });
   put(205, "0", { kind: "agent", text: "Notes" });
   put(206, "0", { ...call, tool: "skill", label: "review" });

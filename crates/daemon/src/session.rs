@@ -197,7 +197,7 @@ pub enum Cmd {
     #[cfg(test)]
     TestEvent(Box<AgentEvent>),
     Propose(Box<proposal::Request>),
-    Remote(Box<remote::Update>),
+    Remote(remote::Update),
     Prepared(Box<proposal::Prepared>),
     Schedule {
         run_id: String,
@@ -939,7 +939,7 @@ impl Session {
         match cmd {
             #[cfg(test)]
             Cmd::TestEvent(event) => self.agent_event(*event).await,
-            Cmd::Remote(update) => self.remote_update(*update).await,
+            Cmd::Remote(update) => self.remote_update(update).await,
             Cmd::Propose(request) => self.propose(*request).await,
             Cmd::Prepared(prepared) => self.prepared(*prepared).await,
             Cmd::Schedule {

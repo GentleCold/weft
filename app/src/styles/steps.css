@@ -130,6 +130,7 @@
 .tool-status[data-status="failed"] {
   color: var(--red-t);
 }
+.tool-status .thread-loader { width: 18px; }
 .code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

@@ -118,14 +118,27 @@ test("interleaved chunks keep UTF-8 boundaries and a cancelled lane cannot leak 
   assert.throws(() => read(3, Buffer.alloc((384 << 10) + 1)), /invalid frame size/);
 });
 
-test("remote command progress does not block the composer", async () => {
-  const { needsReply } = await vite.ssrLoadModule("/src/lib/steps.ts");
-  const record = { state: "pending" };
+test("remote commands stay out of chat without hiding project or thread receipts", async () => {
+  const { needsReply, visibleStep, StepIndex } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const request = { kind: "exec" };
+  const record = { state: "pending", ticket: { request } };
   const item = { body: { kind: "permission", proposal: { action: "remote", record }, chosen: null } };
+  const index = new StepIndex();
+  for (let ord = 0; ord < 100; ord++) {
+    index.put({ ...item, id: String(ord), ord }, undefined, new Map());
+  }
+  assert.equal(index.boundary(0, 99), 0);
   assert(!needsReply(item));
+  assert(!visibleStep(item));
   for (const state of ["connecting", "running", "declined", "cancelled", "unconfirmed", "completed", "failed"]) {
     record.state = state;
     assert(!needsReply(item));
+    assert(!visibleStep(item));
+  }
+  for (const kind of ["projects", "create"]) {
+    request.kind = kind;
+    assert(!needsReply(item));
+    assert(visibleStep(item));
   }
 });
 

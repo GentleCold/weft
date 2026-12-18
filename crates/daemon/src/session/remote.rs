@@ -1,4 +1,4 @@
-//! Only the session writer can authorize the caller and commit a card.
+//! The session writer checks the live turn even for commands with no card.
 //! Never park that writer on a network request or remote process.
 use super::*;
 use crate::reader::Action;
@@ -12,17 +12,16 @@ use weft_proto::{
 
 type Answer = oneshot::Sender<Result<Value, String>>;
 
-pub struct Update {
-    id: String,
-    record: Option<RemoteRecord>,
-    saved: oneshot::Sender<()>,
+enum Change {
+    Check,
+    Finish,
+    Card(Box<RemoteRecord>),
 }
 
-pub(super) fn active(state: &RemoteState) -> bool {
-    matches!(
-        state,
-        RemoteState::Pending | RemoteState::Connecting | RemoteState::Running
-    )
+pub struct Update {
+    id: String,
+    change: Change,
+    ack: oneshot::Sender<()>,
 }
 
 impl Session {
@@ -41,37 +40,37 @@ impl Session {
     }
 
     pub(super) async fn remote_update(&mut self, update: Update) {
-        let Update { id, record, saved } = update;
+        let Update { id, change, ack } = update;
         if !self.remote_jobs.contains_key(&id) || !self.in_turn() || self.stop_at.is_some() {
             return;
         }
-        let Some(record) = record else {
-            self.remote_jobs.remove(&id);
-            let _ = saved.send(());
+        let Change::Card(record) = change else {
+            if matches!(change, Change::Finish) {
+                self.remote_jobs.remove(&id);
+            }
+            let _ = ack.send(());
             return;
         };
-        if !active(&record.state) {
+        let finished = !matches!(record.state, RemoteState::Connecting | RemoteState::Running);
+        if finished {
             self.remote_jobs.remove(&id);
         }
-        let chosen = (!active(&record.state)).then(|| "closed".into());
         self.flush();
         self.upsert(
             format!("weft-remote-{id}"),
             ItemBody::Permission {
                 title: record.ticket.machine.clone(),
                 detail: String::new(),
-                chosen,
+                chosen: finished.then(|| "closed".into()),
                 options: Vec::new(),
-                proposal: Some(Box::new(Proposal::Remote {
-                    record: Box::new(record),
-                })),
+                proposal: Some(Box::new(Proposal::Remote { record })),
             },
         );
         if self.persist().await {
             if self.blocking.is_empty() {
                 self.set_state(SessionState::Running);
             }
-            let _ = saved.send(());
+            let _ = ack.send(());
         }
     }
 
@@ -183,16 +182,16 @@ struct Task {
 }
 
 impl Task {
-    async fn save(&self, record: Option<RemoteRecord>) -> Result<()> {
-        let (saved, result) = oneshot::channel();
+    async fn update(&self, change: Change) -> Result<()> {
+        let (ack, result) = oneshot::channel();
         self.node.tell(
             &self.request.source.id,
             self.issued,
-            Cmd::Remote(Box::new(Update {
+            Cmd::Remote(Update {
                 id: self.request.request_id.clone(),
-                record,
-                saved,
-            })),
+                change,
+                ack,
+            }),
         );
         result.await.context("The turn ended.")
     }
@@ -200,7 +199,7 @@ impl Task {
     async fn exchange(
         &self,
         job: &mut Job,
-        record: &mut Option<RemoteRecord>,
+        record: &mut Option<Box<RemoteRecord>>,
         posted: &mut bool,
     ) -> Result<Value> {
         tokio::time::timeout(Duration::from_secs(20), job.changes.changed()).await??;
@@ -211,23 +210,28 @@ impl Task {
             .context("missing route")?
             .map_err(anyhow::Error::msg)?;
         ensure!(route.ticket.request == self.request, "Mismatched request.");
-        *record = Some(RemoteRecord {
-            ticket: route.ticket.clone(),
-            action: self.payload.clone(),
-            scope: route.scope,
-            state: RemoteState::Connecting,
-            result: String::new(),
-        });
-        self.save(record.clone()).await?;
-        let mut running = record.clone().unwrap();
-        running.state = RemoteState::Running;
+        if self.request.kind != RemoteKind::Exec {
+            *record = Some(Box::new(RemoteRecord {
+                ticket: route.ticket.clone(),
+                action: self.payload.clone(),
+                scope: route.scope,
+                state: RemoteState::Connecting,
+                result: String::new(),
+            }));
+        }
+        self.update(record.clone().map_or(Change::Check, Change::Card))
+            .await?;
+        if let Some(card) = record {
+            card.state = RemoteState::Running;
+        }
+        let running = self.update(record.clone().map_or(Change::Check, Change::Card));
         tokio::select! {
             biased;
             _ = job.changes.changed() => {
                 let reason = job.changes.borrow().clone().and_then(Result::err).unwrap_or("Disconnected.".into());
                 anyhow::bail!("{reason}")
             }
-            answer = route.run(&self.meeting, self.payload.clone(), posted, self.save(Some(running))) => answer,
+            answer = route.run(&self.meeting, self.payload.clone(), posted, running) => answer,
         }
     }
 
@@ -260,7 +264,11 @@ impl Task {
                 Err(e) => (RemoteState::Failed, e.clone()),
             };
         }
-        if self.save(record).await.is_ok() {
+        if self
+            .update(record.map_or(Change::Finish, Change::Card))
+            .await
+            .is_ok()
+        {
             let _ = reply.send(answer.map_err(|error| if posted {
                 format!("{error} The request may have run. Check the target. Do not automatically repeat it.")
             } else { error }));

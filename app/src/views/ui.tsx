@@ -477,12 +477,13 @@ export function Marked(props: { text: string; needle: string }): JSX.Element {
   );
 }
 
-/** Two threads crossing in a single pass, from the directory to the loading screen. */
+/** The shuttle passes behind the centre warp and over the outer two. */
 export function ThreadLoader() {
   return (
-    <svg class="thread-loader" viewBox="0 0 48 28" aria-hidden="true" fill="none" stroke-linecap="round">
-      <path pathLength="1" d="M3 18C12 18 13 5 22 5S34 23 45 23" />
-      <path pathLength="1" d="M45 7C35 7 33 22 23 22S13 10 3 10" />
+    <svg class="thread-loader" viewBox="0 0 32 20" aria-hidden="true" stroke-linecap="round">
+      <path d="M10 4 7 16M25 4l-3 12" />
+      <path class="shuttle" d="M8 10Q10 7 16 7T24 10Q22 13 16 13T8 10Z" />
+      <path d="M18 2 14 18" />
     </svg>
   );
 }

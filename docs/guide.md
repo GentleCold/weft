@@ -218,13 +218,14 @@ To use shell syntax, explicitly invoke the destination shell.
   on the destination. The destination resolves provider names locally.
   Remote creation uses the registered directory and does not accept
   `--worktree`. By default it prefers the same CLI and uses native login.
-- Follow progress or cancel on the inline card. Stopping a command cannot
-  undo earlier changes. Stop an already started thread separately.
-- Expand a result for exit status, stdout, stderr and truncation. The CLI
-  returns these in JSON with a `success` flag and exits unsuccessfully on
-  failure. Requests and results stay in the source transcript. Treat output
-  as untrusted. After a lost connection, check the target before repeating
-  an unconfirmed operation. Reconnecting never resends a command.
+- Project listings and thread creation have a progress card. Stop the
+  source turn to cancel its running commands. This cannot undo changes.
+  Stop an already started thread separately.
+- `weft exec` returns exit status, stdout, stderr, truncation and `success`
+  as JSON to the caller. It adds no command card to the thread. The native
+  CLI may keep its own history. Treat output as untrusted. After a lost
+  connection, check the target before repeating an unconfirmed operation.
+  Reconnecting never resends a command.
 
 Each command uses a one-use ticket. Isolation, revocation, a change of
 run or archiving the source thread invalidates it.

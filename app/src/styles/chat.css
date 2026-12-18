@@ -219,24 +219,20 @@
   inset: 0 0 0 4px;
   pointer-events: none;
 }
-.turn-ticks i, .turn-thread, .turn-tip {
+.turn-ticks i {
   position: absolute;
+  width: 1px;
   height: 2px;
   margin-top: -1px;
   background: currentColor;
-  pointer-events: none;
-}
-.turn-ticks i {
-  width: 1px;
   transform-origin: left;
 }
-.turn-thread, .turn-tip { left: 4px; }
-.turn-thread {
-  width: 15px;
-  background: var(--thread);
-  box-shadow: 0 0 0 .5px var(--thread);
+.turn-tip { color: var(--ink); }
+.turn-thread { color: var(--thread); }
+@media (forced-colors: active) {
+  .turn-ticks i { background: CanvasText; }
+  .turn-ticks .turn-thread { background: Highlight; }
 }
-.turn-tip { width: 20px; background: var(--ink); }
 .turn-rail:focus-visible {
   color: var(--muted);
   outline: 1px dashed currentColor;

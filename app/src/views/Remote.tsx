@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { RemoteRecord } from "../proto";
 import { hub, sessionOf, stopRemote } from "../state/hub";
 import { select } from "../state/ui";
@@ -12,33 +12,14 @@ const available = (id: string) => {
   return m?.online && m.endpoint && !m.endpoint.isolated;
 };
 
-// Show each argument and invisible direction controls literally. Output
-// belongs to a remote process and must never become Markdown or a link.
+// Keep remote text literal, including invisible direction controls.
 const visible = (s: string) => s.replace(/[\p{Cf}\u2028\u2029]/gu,
   (c) => "\\u{" + c.codePointAt(0)!.toString(16) + "}");
-
-function Result(props: { record: RemoteRecord }) {
-  const output = createMemo(() => {
-    try {
-      const result = JSON.parse(props.record.result);
-      if (typeof result?.stdout === "string" && typeof result.stderr === "string") {
-        return [
-          r.exit + " " + (Number.isInteger(result.exit) ? result.exit : "—"),
-          result.truncated ? r.truncated : "",
-          result.stdout && r.output + "\n" + result.stdout,
-          result.stderr && r.error + "\n" + result.stderr,
-        ].filter(Boolean).join("\n");
-      }
-    } catch { /* An error message is already plain text. */ }
-    return props.record.result;
-  });
-  return <pre class="code ask-detail" dir="ltr">{visible(output())}</pre>;
-}
 
 export function RemoteCard(props: { session: string; record: RemoteRecord }) {
   const ticket = () => props.record.ticket;
   const job = () => ticket().request;
-  const operation = () => job().kind;
+  const creating = () => job().kind === "create";
   const action = () => props.record.action;
   const state = () => props.record.state;
   const running = () => state() === "running" || state() === "connecting";
@@ -70,23 +51,24 @@ export function RemoteCard(props: { session: string; record: RemoteRecord }) {
         <span>{r.directory} · <bdi>{p().name}</bdi></span><code dir="ltr">{visible(p().cwd)}</code>
       </>}</Show>
       <Show when={ticket().preset}><span>{r.preset}</span><bdi>{ticket().preset}</bdi></Show>
-      <Show when={operation() === "create"}>
+      <Show when={creating()}>
         <span>{r.thread}</span><bdi>{visible(action().title)}</bdi>
         <span>{r.prompt}</span><pre>{visible(action().prompt)}</pre>
       </Show>
-      <Show when={operation() === "exec"}>
-        <span>{r.command}</span><pre dir="ltr">{visible(JSON.stringify(action().argv))}</pre>
-      </Show>
     </div>
-    <Show when={props.record.result}><Result record={props.record} /></Show>
-    <Show when={operation() === "create" && sessionOf(job().request_id)}>
+    <Show when={props.record.result}>
+      {(result) => <pre class="code ask-detail" dir="ltr">{visible(result())}</pre>}
+    </Show>
+    <Show when={creating() && sessionOf(job().request_id)}>
       <button type="button" class="btn" onClick={() => select(job().request_id)}>{r.open}</button>
     </Show>
   </>;
   return <section class="ask remote-card" data-state={state()}>
     <div class="ask-head">
       <Icon name="network" />
-      <strong class="ask-text">{r.operations[operation()]} · <bdi>{ticket().machine}</bdi></strong>
+      <strong class="ask-text">
+        {creating() ? r.operations.create : r.operations.projects} · <bdi>{ticket().machine}</bdi>
+      </strong>
       <span role="status">{r.states[state()]}</span>
     </div>
     <Show when={running()} fallback={

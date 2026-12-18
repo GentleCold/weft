@@ -44,15 +44,21 @@ export function TurnRail(props: {
   const marks = createMemo(() => Math.max(2, Math.min(25, props.turns.length, Math.floor(height() / 12))));
   const span = createMemo(() => Math.round(Math.min(marks() * (touch ? 28 : 20), height())));
   const pitch = () => span() / marks();
-  const offset = (index: number) => Math.round(pitch() / 2 + clamp(index) / Math.max(1, last()) * (span() - pitch()));
+  // Keep the exact turn for navigation. Highlight the nearest sampled tick.
+  const slot = (index: number) => Math.round(clamp(index) * (marks() - 1) / Math.max(1, last()));
+  const offset = (tick: number) => Math.round((tick + .5) * pitch());
   const current = () => clamp(hover() ?? active());
+  const selected = createMemo(() => slot(active()));
+  const preview = createMemo(() => hover() === null ? null : slot(current()));
+  const cardY = () => offset(preview() ?? selected());
   const dense = () => props.turns.length > marks();
   // Hover stretches only the nearest few marks, even on a very long thread.
   const ticks = createMemo(() => Array.from({ length: marks() }, (_, i) => i));
   const scale = (index: number) => {
-    const distance = hover() === null ? Infinity : Math.abs(index - current() * (marks() - 1) / Math.max(1, last()));
+    const hit = preview();
+    const distance = hit === null ? Infinity : Math.abs(index - hit);
     const base = dense() && index % 4 && index !== marks() - 1 ? 5 : 8;
-    return base + (20 - base) * Math.max(0, 1 - distance / 3) ** 2;
+    return Math.max(index === selected() ? 16 : 0, base + (20 - base) * Math.max(0, 1 - distance / 3) ** 2);
   };
 
   // Look only at mounted messages, then locate the turn by ordinal.
@@ -183,15 +189,14 @@ export function TurnRail(props: {
       >
         <div class="turn-ticks" aria-hidden="true">
           <For each={ticks()}>{(i) => (
-            <i style={{ top: `${Math.round((i + .5) * pitch())}px`, transform: `scaleX(${scale(i)})` }} />
+            <i class={{ "turn-thread": selected() === i, "turn-tip": preview() === i }}
+              style={{ top: `${offset(i)}px`, transform: `scaleX(${scale(i)})` }} />
           )}</For>
         </div>
-        <i class="turn-thread" style={{ top: `${offset(active())}px` }} />
-        <Show when={hover() !== null}><i class="turn-tip" style={{ top: `${offset(current())}px` }} /></Show>
       </div>
       <Show when={hover() !== null}>
-        <div class="turn-card" style={{ top: `calc(50% + ${offset(current()) - span() / 2}px)`,
-          transform: `translateY(-${offset(current()) / span() * 100}%)` }} aria-hidden="true">
+        <div class="turn-card" style={{ top: `calc(50% + ${cardY() - span() / 2}px)`,
+          transform: `translateY(-${cardY() / span() * 100}%)` }} aria-hidden="true">
           <div class="turn-index">
             <b class="mono">{current() + 1} / {props.turns.length}</b>
             <Show when={dense()}><small>{fine() ? t.chat.preciseActive : t.chat.precise}</small></Show>

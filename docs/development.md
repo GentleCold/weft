@@ -481,8 +481,8 @@ Code, commands, paths, branches and model ids are set in
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (OFL-1.1), which ships
 with the app so they look the same on every device, without ligatures. A
 thread keeps one of 64 fabric patterns across changes of project, model
-and harness. Give each tile a faint edge in its own dye and round its
-corners by 27% of the tile width. Projects use a folded fabric swatch.
+and harness. Draw two filled bands on a borderless tinted tile. Round
+the corners by 29% of the tile width. Projects use a folded fabric swatch.
 The logo uses four distinct ribbon colours, including the desktop and
 mobile sources in `docs/design`. Keep Windows icon corners transparent.
 For the macOS ICNS use the white `logo-app.svg` on a `-25 -25 150 150`
@@ -493,6 +493,11 @@ Use phone navigation in narrow windows and on touch screens up to 540 px
 high. In landscape put the controls beside short drafts. Keep initial
 loading inside the reading area and subsequent sync in the header. Animate
 a preview from a visible source only when motion is enabled.
+
+Highlight an existing tick on the turn rail. Keep the exact prompt index
+for navigation even when several prompts share a tick. Jump directly
+across long replies. While a command runs, grow its stack to the right
+up to five layers, then show the count. Count each subagent separately.
 
 Draw icons on the 20-unit grid in `lib/icons.ts`. Give each file type a
 recognizable silhouette at 16 px. Let a second strand carry colour across
@@ -517,8 +522,11 @@ registration even if the approving device omits the flag.
 A job owns one Noise connection with a distinct key derivation. Admit
 one request per ticket and retire the route on completion, cancellation,
 disconnect or timeout. No message on a reference tunnel can invoke it.
-Bound concurrency and both output streams. Persist operation progress and
-outcomes on the source writer. Remote creation stages a new private
+Bound concurrency and both output streams. The source writer checks the
+live turn before dispatch, at start and on completion. Keep command jobs
+in memory until completion or cancellation. Return the result to the
+caller without writing a transcript row. Project listings and thread
+creation keep their progress and receipts. Remote creation stages a new private
 snapshot and registers its fresh ID only against a live ticket claimed by the destination.
 The target supplies its own harness. Never copy credentials, an inherited
 checkout, reply permissions or a native session to the new machine.
