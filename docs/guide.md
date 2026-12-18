@@ -84,7 +84,15 @@ Temporary stashes stay out of backups and forks.
 Switching languages requires the corresponding keyboards. Weft leaves
 active IME composition alone. On phones the composer follows the keyboard.
 
-The command menu reflects the installed CLI. Look for `/plan`, `/compact`
+Select the model name to adjust reasoning effort. Changing only the effort
+keeps the current session and leaves queued messages alone.
+
+In Codex and Claude Code, choose **Plan** next to the model to plan the
+next message. The choice travels with the draft. Sending it returns the
+composer to **Normal**. Messages into or out of plan mode wait for the
+current turn to finish. You can still type `/plan` followed by the task.
+
+The command menu reflects the installed CLI. Look for `/compact`
 or `/goal`. In Codex, `/goal` checks progress, `/goal resume` resumes and
 `/goal clear` clears the goal. Look for `/review` to request a review.
 Where a shortcut overlaps a native command, choose the engine entry

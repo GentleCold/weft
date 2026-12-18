@@ -3,6 +3,7 @@
 import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 
+import { planTask } from "../lib/slash";
 import { lowerBound } from "../lib/list";
 import { sourceHtml } from "../lib/source";
 import {
@@ -208,6 +209,7 @@ function UserMessage(props: {
   at: number;
   onRewind?: () => void;
 }): JSX.Element {
+  const task = createMemo(() => props.route?.source || props.route?.wake_at ? undefined : planTask(props.text));
   return (
     <>
       <div class={{ user: true, incoming: !!props.route?.source || !!props.route?.wake_at }}>
@@ -217,7 +219,9 @@ function UserMessage(props: {
         <Show when={props.route?.source}>
           {(peer) => <PeerLink sessionId={props.sessionId} peer={peer()} message={props.id} />}
         </Show>
-        <UserText sessionId={props.sessionId} text={props.text} attachments={props.attachments} links={props.references} />
+        <Show when={task() !== undefined}><span class="plan-origin">{t.item.plan}</span></Show>
+        <UserText sessionId={props.sessionId} text={task() ?? props.text}
+          attachments={props.attachments} links={props.references} />
       </div>
       <div class="user-foot">
         <Show when={!props.route?.wake_at && props.route}>
@@ -539,12 +543,9 @@ function Plan(props: { body: Body<"plan"> }): JSX.Element {
         <For each={props.body.steps}>
           {(step) => (
             <li data-status={step.status}>
-              <span class="plan-box">
-                <Show when={step.status === "done"}>
-                  <Icon name="check" />
-                </Show>
-              </span>
-              {step.text}
+              <span data-task={step.status} role="img" aria-label={step.status === "done"
+                ? t.common.taskDone : step.status === "active" ? t.chat.running : t.common.taskOpen} />
+              <span>{step.text}</span>
             </li>
           )}
         </For>

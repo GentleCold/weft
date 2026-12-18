@@ -18,13 +18,15 @@ import { Select } from "./pick";
 import { ModelPicker } from "./ModelPicker";
 import { Button, Dialog, Field, Segmented } from "./ui";
 
-function switchWarning(thread: Session) {
+function switchWarning(thread: Session, effortOnly = false) {
   const live = sessionOf(thread.id);
   if (!live || live.run_id !== thread.run_id || live.archive_revision !== thread.archive_revision) {
     return t.session.moved;
   }
   if (live.archived) return t.side.readOnly;
   if (live.needs_access) return t.chat.restricted;
+  // Effort is captured on send. Tuning it keeps the same run and queue.
+  if (effortOnly) return "";
   const view = content.views[thread.id];
   return executing(live) || view?.queue.length || view?.state === "running" || view?.state === "needs_input" ||
     outbox.saving.some((entry) => entry.sessionId === thread.id) ||
@@ -157,9 +159,10 @@ export function SessionDialog(props: {
     if (!chosen()) return t.preset.failed;
     if (missing() && providersLoaded()) return t.settings.unavailableProvider;
     if (!thread) return "";
-    return switchWarning(thread);
+    return switchWarning(thread, unchanged());
   };
-  const unchanged = () => thread && thread.project_id === projectId() && presetId() === thread.preset_id && provider() === thread.provider_id &&
+  const unchanged = () => !!thread && thread.project_id === projectId() &&
+    presetId() === thread.preset_id && provider() === thread.provider_id &&
     (model().trim() || null) === thread.model && (reuse()?.cwd ?? project()?.cwd) === thread.cwd &&
     tree() !== "new";
   const disabled = () => saving() || missing() || !!warning() || (unchanged() && effort() === (thread?.effort ?? undefined)) ||
@@ -246,7 +249,7 @@ export function SessionDialog(props: {
                 defaultModel={preferred.model(presetId(), provider())} disabled={saving()} onChange={setModel} />
             </Field>
             <Show when={EFFORTS[preset().cli].length}>
-              <Field label={t.chat.effort}>
+              <Field label={t.chat.effort} hint={t.chat.tuneHint}>
                 <Select value={effort() ?? ""} disabled={saving()}
                   options={[
                     ...(!effort() ? [{ value: "", label: t.chat.cliModel }] : []),
@@ -271,7 +274,7 @@ export function SessionDialog(props: {
               </Field>
             </Show>
             <Show when={!saving() && (problem() || warning())} fallback={
-              <Show when={thread}><p class="muted">{t.session.explain}</p></Show>
+              <Show when={thread && !unchanged()}><p class="muted">{t.session.explain}</p></Show>
             }>{(issue) => <p class="problem" role="alert">{issue()}</p>}</Show>
             <footer class="form-foot">
               <Show when={!thread}>
@@ -286,7 +289,8 @@ export function SessionDialog(props: {
               <span class="grow" />
               <Button onClick={props.onClose}>{t.common.cancel}</Button>
               <Button kind="primary" type="submit" disabled={!!disabled()}>
-                {thread ? saving() ? t.session.switching : t.session.switch : saving() ? t.session.creating : t.session.create}
+                {thread ? saving() ? t.session.switching : unchanged() ? t.session.saveEffort : t.session.switch
+                  : saving() ? t.session.creating : t.session.create}
               </Button>
             </footer>
           </form>
