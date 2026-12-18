@@ -1,6 +1,7 @@
 /* A pane: its title bar, the turn rail, the message box and its queue. */
 
 .chat {
+  --turn-inset: 0px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -203,10 +204,13 @@
 }
 /* A measured selvedge. The shuttle follows the reader, the thin line
    previews a separate destination until the pointer is released. */
+@media (width > 760px) and (hover: hover) {
+  .chat { --turn-inset: clamp(8px, 2cqw, 16px); }
+}
 .turn-rail {
   position: absolute;
   z-index: 2;
-  inset: 50% auto auto 0;
+  inset: 50% auto auto var(--turn-inset);
   width: 24px;
   transform: translateY(-50%);
   overflow: hidden auto;
@@ -248,12 +252,12 @@
 }
 .turn-card {
   position: absolute;
-  left: 25px;
+  left: calc(25px + var(--turn-inset));
   z-index: 3;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  width: min(332px, calc(100% - 40px));
+  width: min(332px, calc(100% - 40px - var(--turn-inset)));
   max-height: calc(100% - 8px);
   overflow: hidden;
   padding: 0 12px 9px;
@@ -283,12 +287,13 @@
   -webkit-line-clamp: 2;
   color: var(--muted);
 }
-/* The text keeps clear of the rail at its left. */
-.chat-column {
-  max-width: 840px;
+/* Keep messages and the composer aligned, preserving the reading width on wide panes. */
+.chat-column, .chat-foot {
+  max-width: calc(840px + 2 * var(--turn-inset));
   margin: 0 auto;
-  padding: 8px 28px 18px;
+  padding-inline: calc(28px + var(--turn-inset));
 }
+.chat-column { padding-block: 8px 18px; }
 .history-edge, .history-locating {
   display: flex;
   align-items: center;
@@ -317,9 +322,7 @@
 .chat-foot {
   position: relative;
   width: 100%;
-  max-width: 840px;
-  margin: 0 auto;
-  padding: 0 28px 14px;
+  padding-bottom: 14px;
   flex: none;
 }
 /* Size the draft against its own pane, including a pair of stacked chats
