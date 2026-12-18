@@ -119,10 +119,12 @@ of the latest reply to clear the unread mark. If you switch away early,
 this device keeps your place.
 
 On a new device, keep the machine online. Weft shows recent messages
-first. Use the left rail to jump to any of your messages, including
-those inserted during a turn. Long threads show a sample of marks.
-Drag right while holding the rail for finer control. Older pages load on demand. Switching threads keeps the
-cached text visible while Weft checks what changed.
+first. Each tick on the left rail represents one message you sent, including
+messages inserted during a turn. Scroll or swipe the rail to browse a
+long thread without moving the conversation. Click or tap a tick to jump.
+With the rail focused, use the arrow keys, Page Up, Page Down, Home or End.
+Older pages load on demand. Switching threads keeps the cached text visible
+while Weft checks what changed.
 
 If a message exceeds 8 MiB of stored JSON, **Long message excerpt**
 shows only its beginning. Choose **Read original** after it finishes.

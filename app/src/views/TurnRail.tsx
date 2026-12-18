@@ -1,10 +1,9 @@
-// One scale for the whole conversation. The marks are samples, while the
-// pointer, wheel and keyboard address the actual turn numbers.
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { touch } from "../lib/device";
 import { lowerBound } from "../lib/list";
+import { railIndex, railWindow, revealTick } from "../lib/turnRail";
 import type { ViewItem } from "../state/sessions";
 import { t } from "../strings";
 
@@ -28,45 +27,42 @@ export function TurnRail(props: {
   onGo: (ord: number) => void;
 }): JSX.Element {
   let rail!: HTMLDivElement;
-  // Match the page before its first layout. Starting every rail at zero
-  // animates across the entire thread each time the user switches tabs.
-  const turnAt = (ord: number) => Math.max(0, lowerBound(props.turns, ord + 1) - 1);
-  const [active, setActive] = createSignal(untrack(() => turnAt(props.initialOrd ?? Infinity)));
-  // A late index page can prepend many positions while a finger is down.
-  // Keep the selected ordinal stable through that change.
-  const [target, setTarget] = createSignal<number | null>(null);
-  const hover = () => target() === null ? null : turnAt(target()!);
-  const setHover = (at: number | null) => setTarget(at === null ? null : props.turns[at]);
-  const [fine, setFine] = createSignal(false);
-  const [height, setHeight] = createSignal(342);
-  const last = () => props.turns.length - 1;
+  const pitch = touch ? 28 : 18;
+  const count = () => props.turns.length;
+  const last = () => count() - 1;
   const clamp = (index: number) => Math.max(0, Math.min(index, last()));
-  const marks = createMemo(() => Math.max(2, Math.min(25, props.turns.length, Math.floor(height() / 12))));
-  const span = createMemo(() => Math.round(Math.min(marks() * (touch ? 28 : 20), height())));
-  const pitch = () => span() / marks();
-  // Keep the exact turn for navigation. Highlight the nearest sampled tick.
-  const slot = (index: number) => Math.round(clamp(index) * (marks() - 1) / Math.max(1, last()));
-  const offset = (tick: number) => Math.round((tick + .5) * pitch());
-  const current = () => clamp(hover() ?? active());
-  const selected = createMemo(() => slot(active()));
-  const preview = createMemo(() => hover() === null ? null : slot(current()));
-  const cardY = () => offset(preview() ?? selected());
-  const dense = () => props.turns.length > marks();
-  // Hover stretches only the nearest few marks, even on a very long thread.
-  const ticks = createMemo(() => Array.from({ length: marks() }, (_, i) => i));
+  const turnAt = (ord: number) => Math.max(0, lowerBound(props.turns, ord + 1) - 1);
+  // History may prepend prompts during a preview. Track ordinals, not slots.
+  const [active, setActive] = createSignal(untrack(() => props.initialOrd ?? Infinity));
+  const [target, setTarget] = createSignal<number | null>(null);
+  const selected = createMemo(() => turnAt(active()));
+  const preview = createMemo(() => target() === null ? null : turnAt(target()!));
+  const current = () => preview() ?? selected();
+  const [height, setHeight] = createSignal(342);
+  const span = createMemo(() => Math.min(count(), Math.max(2, Math.floor(height() / pitch))) * pitch);
+  const [top, setTop] = createSignal(0);
+  const ticks = createMemo(() => railWindow(count(), pitch, span(), top()));
+  const offset = (index: number) => (index + .5) * pitch;
+  const cardY = () => Math.max(0, Math.min(span(), offset(current()) - top()));
   const scale = (index: number) => {
     const hit = preview();
     const distance = hit === null ? Infinity : Math.abs(index - hit);
-    const base = dense() && index % 4 && index !== marks() - 1 ? 5 : 8;
-    return Math.max(index === selected() ? 16 : 0, base + (20 - base) * Math.max(0, 1 - distance / 3) ** 2);
+    return Math.max(index === selected() ? 16 : 0, 8 + 12 * Math.max(0, 1 - distance / 3) ** 2);
   };
+  const scroll = (y: number) => {
+    rail.scrollTop = y;
+    setTop(rail.scrollTop);
+  };
+  const reveal = (index: number) => scroll(revealTick(count(), pitch, span(), rail.scrollTop, index));
 
   // Look only at mounted messages, then locate the turn by ordinal.
   const find = () => {
     const list = props.list();
     const box = list.getBoundingClientRect();
-    if (box.height) setHeight(Math.min(342, box.height * 0.72));
-    if (props.attached && list.scrollHeight - list.scrollTop - list.clientHeight < 4) return setActive(last());
+    if (box.height) setHeight(box.height * .72);
+    if (props.attached && list.scrollHeight - list.scrollTop - list.clientHeight < 4) {
+      return setActive(props.turns[last()]);
+    }
     const line = box.top + Math.max(32, box.height * 0.08);
     let ord = -1;
     for (const node of list.querySelectorAll<HTMLElement>('.item[data-kind="user"]')) {
@@ -78,7 +74,7 @@ export function TurnRail(props: {
     }
     // A long answer may occupy a page with its prompt already unmounted.
     if (ord < 0) ord = Number(list.querySelector<HTMLElement>(".chat-column > [data-ord]")?.dataset.ord ?? 0);
-    setActive(turnAt(ord));
+    setActive(props.turns[turnAt(ord)]);
   };
   let frame = 0;
   const later = () => {
@@ -87,40 +83,22 @@ export function TurnRail(props: {
       find();
     });
   };
-  let drag: { x: number; y: number; at: number; fineY?: number; anchor: number } | undefined;
-  const under = (event: PointerEvent) => {
-    const y = event.clientY - rail.getBoundingClientRect().top - pitch() / 2;
-    return clamp(Math.round(y / (span() - pitch()) * last()));
-  };
-  const point = (event: PointerEvent): number | null => {
-    if (!drag) return under(event);
-    const delta = event.clientX - drag.x;
-    if (delta > (dense() ? 168 : 36) || delta < -36) return null;
-    // Move right to change the scale without losing the chosen turn.
-    if (dense() && delta >= 30) {
-      if (drag.fineY === undefined) {
-        drag.fineY = event.clientY;
-        setFine(true);
-      }
-      return clamp(turnAt(drag.anchor) + Math.round((event.clientY - drag.fineY) / (touch ? 13 : 8)));
-    }
-    if (drag.fineY !== undefined) {
-      drag.fineY = undefined;
-      setFine(false);
-    }
-    const at = Math.abs(event.clientY - drag.y) < 2 ? turnAt(drag.at) : under(event);
-    drag.anchor = props.turns[at];
-    return at;
-  };
+  let pointerY: number | undefined;
+  let drag: { x: number; y: number; ord: number } | undefined;
+  const under = (y: number) => railIndex(count(), pitch, y - rail.getBoundingClientRect().top + rail.scrollTop);
+  const previewAt = (y: number) => setTarget(props.turns[under(y)]);
   const clear = () => {
+    pointerY = undefined;
     drag = undefined;
-    setFine(false);
-    setHover(null);
+    setTarget(null);
   };
   const jump = (at: number) => {
+    const index = clamp(at);
+    const ord = props.turns[index];
     clear();
-    setActive(clamp(at));
-    props.onGo(props.turns[clamp(at)]);
+    setActive(ord);
+    reveal(index);
+    props.onGo(ord);
   };
   const key = (event: KeyboardEvent) => {
     const at = current();
@@ -129,8 +107,8 @@ export function TurnRail(props: {
       case "End": jump(last()); break;
       case "ArrowUp": jump(at - 1); break;
       case "ArrowDown": jump(at + 1); break;
-      case "PageUp": jump(at - 10); break;
-      case "PageDown": jump(at + 10); break;
+      case "PageUp": jump(at - span() / pitch); break;
+      case "PageDown": jump(at + span() / pitch); break;
       case "Enter": jump(at); break;
       case "Escape": clear(); break;
       default: return;
@@ -140,66 +118,76 @@ export function TurnRail(props: {
   };
   onSettled(() => {
     const list = props.list();
-    const wheel = (event: WheelEvent) => {
-      if (!event.deltaY || event.ctrlKey || event.metaKey) return;
-      event.preventDefault();
-      setHover(clamp(current() + Math.sign(event.deltaY)));
-    };
-    rail.addEventListener("wheel", wheel, { passive: false });
+    reveal(selected());
     list.addEventListener("scroll", later, { passive: true });
     // The initial resize already has the page's position for the first paint.
     const observer = new ResizeObserver(find);
     observer.observe(list);
     observer.observe(list.firstElementChild!);
     return () => {
-      rail.removeEventListener("wheel", wheel);
       list.removeEventListener("scroll", later);
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
   });
   createEffect(() => [props.turns, props.attached], later, { defer: true });
+  // Scrolling the rail is independent of reading. Follow a changed reading
+  // position, but keep the row under the pointer stable as history arrives.
+  let first = untrack(() => props.turns[0]);
+  createEffect(() => [selected(), span(), props.turns[0]], ([index, , start]) => {
+    const previous = first;
+    first = start;
+    if (start < previous) scroll(rail.scrollTop + lowerBound(props.turns, previous) * pitch);
+    else if (!drag) reveal(index);
+  });
   return (
     <>
       <div class="turn-rail" ref={rail} role="slider" tabindex="0" aria-label={t.chat.turns}
         aria-orientation="vertical" aria-valuemin="1" aria-valuemax={props.turns.length} aria-valuenow={current() + 1}
         aria-valuetext={t.chat.turnAt(current() + 1, props.turns.length)}
-        aria-description={dense() ? t.chat.precise : undefined}
+        aria-description={count() * pitch > span() ? t.chat.scrollTurns : undefined}
         style={{ height: `${span()}px` }}
         onKeyDown={key} onBlur={clear}
+        onScroll={() => {
+          setTop(rail.scrollTop);
+          if (pointerY !== undefined) previewAt(pointerY);
+        }}
         onPointerDown={(event) => {
           if (event.button || !event.isPrimary) return;
           rail.setPointerCapture(event.pointerId);
-          const at = hover() ?? under(event);
-          drag = { x: event.clientX, y: event.clientY, at: props.turns[at], anchor: props.turns[at] };
-          setHover(at);
+          const ord = props.turns[under(event.clientY)];
+          drag = { x: event.clientX, y: event.clientY, ord };
+          setTarget(ord);
         }}
         onPointerMove={(event) => {
-          if (event.isPrimary && (event.pointerType === "mouse" || drag)) setHover(point(event));
+          if (!event.isPrimary || (!drag && (event.buttons || event.pointerType !== "mouse"))) return;
+          if (drag && Math.abs(event.clientX - drag.x) > 36) return clear();
+          pointerY = event.clientY;
+          previewAt(pointerY);
         }}
         onPointerUp={(event) => {
           if (!drag || !rail.hasPointerCapture(event.pointerId)) return;
-          const hit = point(event);
+          const dy = Math.abs(event.clientY - drag.y);
+          const at = dy < 2 ? turnAt(drag.ord) : under(event.clientY);
           rail.releasePointerCapture(event.pointerId);
-          if (hit === null) clear();
-          else jump(hit);
+          if (event.pointerType === "touch" && dy > 6) clear();
+          else jump(at);
         }}
         onPointerCancel={clear} onLostPointerCapture={clear}
         onPointerLeave={() => { if (!drag) clear(); }}
       >
-        <div class="turn-ticks" aria-hidden="true">
+        <div class="turn-ticks" aria-hidden="true" style={{ height: `${count() * pitch}px` }}>
           <For each={ticks()}>{(i) => (
             <i class={{ "turn-thread": selected() === i, "turn-tip": preview() === i }}
               style={{ top: `${offset(i)}px`, transform: `scaleX(${scale(i)})` }} />
           )}</For>
         </div>
       </div>
-      <Show when={hover() !== null}>
+      <Show when={preview() !== null}>
         <div class="turn-card" style={{ top: `calc(50% + ${cardY() - span() / 2}px)`,
           transform: `translateY(-${cardY() / span() * 100}%)` }} aria-hidden="true">
           <div class="turn-index">
             <b class="mono">{current() + 1} / {props.turns.length}</b>
-            <Show when={dense()}><small>{fine() ? t.chat.preciseActive : t.chat.precise}</small></Show>
           </div>
           <Show when={props.item(props.turns[current()])} fallback={<span>{t.chat.earlier}</span>}>
             {(turn) => <>

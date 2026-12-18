@@ -209,14 +209,19 @@
   inset: 50% auto auto 0;
   width: 24px;
   transform: translateY(-50%);
-  touch-action: none;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  touch-action: pan-y;
   user-select: none;
-  cursor: var(--cursor-row, row-resize);
+  cursor: var(--cursor-link, pointer);
   color: #948f88;
 }
+.turn-rail::-webkit-scrollbar { display: none; }
 .turn-ticks {
-  position: absolute;
-  inset: 0 0 0 4px;
+  position: relative;
+  margin-left: 4px;
   pointer-events: none;
 }
 .turn-ticks i {
@@ -260,11 +265,6 @@
   pointer-events: none;
 }
 .turn-index {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 2px 8px;
   padding: 5px 12px;
   margin: 0 -12px 3px;
   background: var(--bar);
@@ -272,7 +272,6 @@
   color: var(--link);
   font-size: 12px;
 }
-.turn-index small { color: var(--muted); font-size: 11px; }
 .turn-card > :is(strong, span) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
