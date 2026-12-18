@@ -14,13 +14,24 @@ the next person you ask about it.
 | Send a comment on specific lines | [Code review](#code-review) |
 | Copy my work to another machine | [Project transfer](#moving-a-project-between-machines) |
 
+## Shared inbox
+
+Choose **Shared** beside search to send text or one file up to 20 MiB
+to your paired clients. The Hub must be reachable. Your machines can be
+off. A device paired later receives only new items. Select a file to
+download it, or copy the text. Deleting an item removes it for all
+recipients. The inbox holds 32 items and 80 one-MiB file parts in total.
+Remove an older item if it fills up. Update the Worker and clients to
+0.1.16 or later. Regular conversations stay separate.
+
 ## Choose where to work
 
 Switch machines above the project list. Use the general directory or add a project.
 Weft can create the directory for you. In the machine picker or project list,
 drag an entry by its handle, or focus the handle and use ↑ and ↓. The
-order syncs across devices. A woven mark identifies each project. Its threads appear below
-by title. A green check in the sidebar marks a finished turn you haven't
+order syncs across devices. A woven mark identifies each project. Each thread keeps
+its own message colour across devices, even after you rename, pin or
+archive it. A green double check marks a completed turn you haven't
 read. Once you read it, the check stays beside the duration under the final
 reply and disappears from the sidebar.
 
@@ -110,11 +121,16 @@ Offline messages wait on this device. Keep the installation until they
 arrive. If a receipt is uncertain, check the other device and the reply
 before resending. The agent may already have the message.
 
-Open questions remain visible even while the agent works. Tap a
-notification to answer. Use **Settings → General → Notifications → Test notification**
+Open questions remain visible even while the agent works. Weft sends
+an immediate notification for a question that lets the agent continue.
+The question mark stays in the sidebar while it awaits your answer.
+Tap a notification to answer. Use **Settings → General → Notifications → Test notification**
 to check the sound on each device. Weft requests the softer Purr tone on
 macOS. Other platforms use their native tones. Sound follows the device's
 notification and focus settings.
+
+Links to local images show thumbnails as they approach the screen.
+Select one to enlarge it. Remote images stay links.
 
 A small stack below the conversation shows the
 current tool. Its top card changes with each call. Completed steps fold
@@ -143,7 +159,7 @@ shortcut takes you back to the full reply to check links. Weft skips
 extracting files and diagrams from incomplete Markdown.
 
 Click a thread title to rename it. **Pin** moves a thread to **Pinned**
-above the projects on that machine. Its woven mark identifies the project.
+above the projects on that machine. The project name follows the title.
 Collapse the group or drag a handle to rearrange threads. You can also
 focus a handle and press ↑ or ↓. Pins sync across devices. Each device
 keeps its own order, which stays put as replies arrive. **Unpin** takes
@@ -306,7 +322,11 @@ and choose Restore to return. When space is tight Weft keeps your place
 in hidden panes.
 
 Outside text editors, Ctrl/Cmd+B collapses the sidebar. Hover over the
-rail to see the directory or select a woven mark to jump to its project.
+rail to see the directory. Pause over a woven mark to preview one project
+with its pinned threads first. Click or press Enter to keep that list
+open. Click another mark to switch projects, or choose **Pinned** for all
+pins on the machine. Esc or the back arrow restores the full directory.
+The current thread stays open until you select a different one.
 
 - **Files.** Open Files to see the current thread’s files. Switch to the
   project tree to browse directories. Use the breadcrumb to go up. Select a tab to switch files.

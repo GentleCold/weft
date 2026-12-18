@@ -9,16 +9,17 @@ import { captureDrag } from "../lib/drag";
 import { clockTime, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
 import { paneMotion } from "../lib/motion";
+import { threadColor } from "../lib/patterns";
 import type { Machine, Project, Session } from "../proto";
-import { archiveLayer } from "../state/back";
+import { directoryLayer } from "../state/back";
 import {
   archiveSession, archiving, deleteArchived, hub, orderMachines, orderProjects, pinSession, targetOf,
   projectOf, sessionOf,
 } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import {
-  allPanes, confirm, hasSessionWork, fold, isFolded, narrow, opened, pane, rail, restoreViewer, select, selected, setDialog,
-  pinOrder, sidebarHidden, sizeSidebar, split, toggleSidebar,
+  allPanes, confirm, dialog, hasSessionWork, fold, isFolded, narrow, opened, pane, rail, restoreViewer, select,
+  pinOrder, selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
 } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
@@ -108,6 +109,17 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const projects = createMemo(() => hub.projects.filter((entry) => entry.machine_id === machine()?.id));
   const machineId = createMemo(() => machine()?.id ?? "");
   const [archive, setArchive] = createSignal(false);
+  const [preview, setPreview] = createSignal<string>();
+  const [fixed, setFixed] = createSignal(false);
+  let side!: HTMLElement;
+  let delay = 0;
+  const cancelPreview = () => window.clearTimeout(delay);
+  const clearPreview = () => {
+    cancelPreview();
+    setFixed(false);
+    setPreview(undefined);
+  };
+  onCleanup(cancelPreview);
   const browsing = () => archive() && !!machineId();
   const archiveAction = () => browsing() ? t.side.returnThreads : t.side.archive;
   const [filter, setFilter] = createSignal("");
@@ -121,8 +133,13 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     setFilter("");
     if (!id) return;
     if (!touch) search.focus({ preventScroll: true });
-    return archiveLayer(leaveArchive);
+    return directoryLayer(leaveArchive);
   });
+  const sharing = () => dialog()?.kind === "shared";
+  const toggleInbox = () => {
+    clearPreview();
+    setDialog(sharing() ? null : { kind: "shared" });
+  };
   const pinGroup = () => "pins:" + machineId();
   const order = createMemo(() => pinOrder(machineId()));
   const pins = createMemo(() => machinePins(groups().pinned, projects(), order().ids()));
@@ -138,12 +155,13 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     const ids = pins().map((s) => s.id).filter((other) => other !== id);
     order().save(pinned ? ids : [id, ...ids]);
     const destination = pinned ? project_id : pinGroup();
-    if (isFolded(destination)) fold(destination);
+    if (!preview() && isFolded(destination)) fold(destination);
     // Keep a moved row mounted even when it lands outside the virtual window.
     locate(id);
     requestAnimationFrame(() => {
       if (locating() !== id) return;
-      const row = document.querySelector<HTMLElement>(`.directory [data-thread="${CSS.escape(id)}"]`);
+      const root = side.querySelector(".rail-browser") ?? side;
+      const row = root.querySelector<HTMLElement>(`[data-thread="${CSS.escape(id)}"]`);
       row?.scrollIntoView({ block: "nearest" });
       row?.querySelector<HTMLElement>(".row-main")?.focus({ preventScroll: true });
       if (row && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
@@ -182,49 +200,97 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
       if (item) return item;
     }
   });
-  const jump = (id: string) => {
-    setArchive(false);
-    if (isFolded(id)) fold(id);
-    if (!matchMedia("(hover: hover)").matches) toggleSidebar();
-    requestAnimationFrame(() => {
-      const entry = document.querySelector<HTMLElement>(`.project[data-project="${CSS.escape(id)}"] .project-fold`);
-      entry?.scrollIntoView({ block: "nearest" });
-      entry?.focus({ preventScroll: true });
-    });
+  const target = createMemo(() => {
+    const id = preview();
+    if (!rail() || !id || browsing()) return;
+    if (id === pinGroup() ? pins().length : byId(projects(), id)) return id;
+  });
+  const backToList = () => {
+    const trigger = side.querySelector<HTMLElement>(".rail-projects [aria-expanded=true]");
+    clearPreview();
+    trigger?.focus({ preventScroll: true });
   };
+  createEffect(() => [machineId(), rail(), focus()] as const, clearPreview);
+  createEffect(target, (id) => { if (!id) clearPreview(); });
+  createEffect(() => fixed() && target(), (id) => id ? directoryLayer(backToList) : undefined);
+  createEffect(() => rail() && (browsing() || !!target()), (open) => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (!(event.target instanceof Element) || side.contains(event.target) ||
+          event.target.closest(".directory-menu")) return;
+      clearPreview();
+      if (touch) setArchive(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+    };
+  });
+  function Shortcut(props: { id: string; name: string; current: boolean; unread?: Session; pins?: boolean }) {
+    const showing = () => target() === props.id;
+    return (
+      <button type="button" aria-label={props.name} aria-current={props.current ? "true" : undefined}
+        aria-expanded={showing() ? "true" : "false"} aria-pressed={showing() && fixed() ? "true" : "false"}
+        onPointerEnter={(event) => {
+          if (fixed() || browsing() || event.pointerType !== "mouse" || !matchMedia("(hover: hover)").matches) return;
+          cancelPreview();
+          delay = window.setTimeout(() => setPreview(props.id), 135);
+        }}
+        onPointerLeave={cancelPreview}
+        onClick={(event) => {
+          cancelPreview();
+          if (showing() && fixed()) return clearPreview();
+          setArchive(false);
+          setPreview(props.id);
+          setFixed(true);
+          if (event.detail) event.currentTarget.focus({ preventScroll: true });
+          else requestAnimationFrame(() =>
+            (side.querySelector<HTMLElement>(".rail-browser .row-main") ??
+              side.querySelector<HTMLElement>(".rail-browser button"))?.focus());
+        }}>
+        <Show when={!props.pins} fallback={<Icon name="pin" />}><ProjectMark id={props.id} /></Show>
+        <span class="rail-label">{props.name.length > 8 ? props.name.split(/\s+/, 1)[0] : props.name}</span>
+        <Show when={props.unread}>{(item) => <SessionMark session={item()} />}</Show>
+      </button>
+    );
+  }
   return (
-    <aside class={{ side: true, rail: rail() }} inert={props.covered}>
+    <aside ref={side} class={{ side: true, rail: rail(), inspecting: !!target() || touch && browsing() }}
+      inert={props.covered}
+      onPointerLeave={() => { if (!fixed() && !side.querySelector(".row.pressed")) clearPreview(); }}
+      onKeyDown={(event) => {
+        if (target() && event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
+          event.preventDefault();
+          backToList();
+        }
+      }}>
       <Show when={!narrow() && !rail()}>
         <DragLine class="list-line" title={t.viewer.resize}
           edge={(line) => line.parentElement!.getBoundingClientRect().right}
-          onMove={(line, position, keep) => sizeSidebar(position - line.parentElement!.getBoundingClientRect().left, keep)}
+          onMove={(line, position, keep) =>
+            sizeSidebar(position - line.parentElement!.getBoundingClientRect().left, keep)}
           onReset={() => sizeSidebar(0, true)} />
       </Show>
       <Show when={rail()}>
         <nav class="project-rail" aria-label={t.side.projects}>
           <IconButton icon="sidebar" label={t.side.show} onClick={toggleSidebar} />
           <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
+          <IconButton icon="inbox" label={t.inbox.title} on={sharing()} onClick={toggleInbox} />
           <div class="rail-projects">
             <Show when={pins().length}>
-              <button type="button" title={t.side.pinned} aria-label={t.side.pinned}
-                aria-current={inPins() ? "true" : undefined} onClick={() => jump(pinGroup())}>
-                <Icon name="pin" />
-                <Show when={pinUnread()}>{(item) => <SessionMark session={item()} />}</Show>
-              </button>
+              <Shortcut id={pinGroup()} name={t.side.pinned} current={inPins()} unread={pinUnread()} pins />
             </Show>
             <For each={projects()} keyed={(project) => project.id}>{(project) =>
-              <button type="button" title={projectName(project())} aria-label={projectName(project())}
-                aria-current={!inPins() && project().id === activeProject()?.id ? "true" : undefined}
-                onClick={() => jump(project().id)}>
-                <ProjectMark id={project().id} />
-                <Show when={unread(project())}>{(item) => <SessionMark session={item()} />}</Show>
-              </button>
+              <Shortcut id={project().id} name={projectName(project())} unread={unread(project())}
+                current={!inPins() && project().id === activeProject()?.id} />
             }</For>
           </div>
           <IconButton icon="sliders" label={t.side.settings} onClick={() => setDialog({ kind: "settings" })} />
         </nav>
       </Show>
-      <div class={{ directory: true, browsing: browsing() }} onKeyDown={(event) => {
+      <div class={{ directory: true, browsing: browsing() || !!target() }} onKeyDown={(event) => {
         if (!browsing() || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
         event.preventDefault();
         if (filter()) setFilter("");
@@ -251,12 +317,16 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
           </Show>
         </header>
         <Show when={browsing()} fallback={
-          <button type="button" class="side-search" aria-label={t.search.open}
-            onClick={() => setDialog({ kind: "search" })}>
-            <Icon name="search" />
-            <span>{t.search.open}</span>
-            <Show when={!touch}><kbd>{mac ? "⌘F" : "Ctrl F"}</kbd></Show>
-          </button>
+          <div class="side-tools">
+            <button type="button" class="side-search" aria-label={t.search.open}
+              onClick={() => setDialog({ kind: "search" })}>
+              <Icon name="search" />
+              <span>{t.search.open}</span>
+              <Show when={!touch}><kbd>{mac ? "⌘F" : "Ctrl F"}</kbd></Show>
+            </button>
+            <IconButton icon="inbox" caption={t.inbox.title} label={t.inbox.title}
+              on={sharing()} onClick={toggleInbox} />
+          </div>
         }>
           <label class="side-search archive-filter">
             <Icon name="search" />
@@ -293,7 +363,12 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
               <Show when={browsing() && machineId()} keyed>
                 {(id) => <ArchiveList machineId={id} filter={filter()} />}
               </Show>
-              {/* Leave both scroll roots mounted while browsing the archive. */}
+              <Show when={target()} keyed>
+                {(id) => <RailList project={byId(projects(), id)} pins={pins()}
+                  sessions={groups().projects.get(id) ?? []} registered={!!current().endpoint}
+                  onBack={backToList} onChoose={clearPreview} onPin={togglePin} onOrder={(ids) => order().save(ids)} />}
+              </Show>
+              {/* Preserve both scroll roots behind the archive and project previews. */}
               <Show when={pins().length}>
                 <section class="project pin-group" data-project={pinGroup()} aria-label={t.side.pinned}>
                   <header class="project-head">
@@ -341,6 +416,40 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
         </footer>
       </div>
     </aside>
+  );
+}
+
+/** Browse one project without changing the directory's order, folds or scroll. */
+function RailList(props: {
+  project?: Project; pins: Session[]; sessions: Session[]; registered: boolean;
+  onBack(): void; onChoose(): void; onPin(session: Session): void; onOrder(ids: string[]): void;
+}): JSX.Element {
+  const threads = createMemo(() => {
+    const project = props.project;
+    if (!project) return { order: props.pins, depths: undefined };
+    const rows = props.sessions;
+    void hub.orderRevision[project.id];
+    const { order, depths } = untrack(() => lineage(rows));
+    return { order: [...props.pins.filter((s) => s.project_id === project.id), ...order], depths };
+  });
+  return (
+    <section class="rail-browser project">
+      <header class="project-head">
+        <IconButton icon="back" label={t.side.allProjects} onClick={props.onBack} />
+        <strong class="project-name">{props.project ? projectName(props.project) : t.side.pinned}</strong>
+        <Show when={props.project && props.registered}>
+          <IconButton icon="plus" label={t.side.newSession}
+            onClick={() => setDialog({ kind: "session", project: props.project! })} />
+        </Show>
+      </header>
+      <div class={{ "side-list": true, "pin-list": !props.project }}>
+        <SessionRows sessions={threads().order} depths={threads().depths} onPin={props.onPin} onChoose={props.onChoose}
+          onOrder={props.project ? undefined : props.onOrder} />
+        <Show when={!threads().order.length}>
+          <div class="empty-directory"><Icon name="conversation" />{t.side.noSessions}</div>
+        </Show>
+      </div>
+    </section>
   );
 }
 
@@ -534,6 +643,7 @@ const paneSlots = createProjection(() => {
 const largeSidebar = createMemo(() => hub.sessions.length > 160);
 
 type RowActions = {
+  onChoose?: () => void;
   onPin?: (session: Session) => void;
   onOrder?: (ids: string[]) => void;
 };
@@ -542,7 +652,7 @@ function SessionRows(props: RowActions & { sessions: Session[]; depths?: Map<str
   const rows = (sessions: () => Session[]) => (
     <For each={sessions()} keyed={(s) => s.id}>
       {(session) => <SessionRow session={session()} depth={props.depths?.get(session().id) ?? 0}
-        onPin={props.onPin} onOrder={props.onOrder} siblings={props.sessions} />}
+        onPin={props.onPin} onOrder={props.onOrder} onChoose={props.onChoose} siblings={props.sessions} />}
     </For>
   );
   const chosen = createMemo(() => {
@@ -572,7 +682,7 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
     const name = props.session.title || t.side.untitled;
     return project ? name + " · " + projectName(project) : name;
   };
-  const current = () => !!paneSlots[props.session.id]?.current;
+  const current = () => !!paneSlots[props.session.id]?.current && dialog()?.kind !== "shared";
   // A long press, or the other mouse button, lists what the buttons do:
   // a finger has nothing to point with.
   const [menu, setMenu] = createSignal(false);
@@ -668,18 +778,25 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
         onClick={(event) => {
           if (heldOpen && event.detail) return;
           if (menu()) return setMenu(false);
+          if (dialog()?.kind === "shared") setDialog(null);
           if (event.ctrlKey || event.metaKey) split(selected(), props.session.id);
           else select(props.session.id);
+          props.onChoose?.();
         }}
       >
-        <Show when={origin()}>{(project) => <ProjectMark id={project().id} size={16} />}</Show>
         <Show when={props.depth > 0}>
           <span class="row-elbow" title={forkTitle(props.session.forked_from ?? "")} />
         </Show>
+        <span class="stitch" aria-hidden="true" style={{ color: threadColor(props.session.avatar) }}>
+          <Icon name="thread" />
+        </span>
         <span class="row-body">
           <span class="row-title" title={title()}>
             {props.session.title || t.side.untitled}
           </span>
+          <Show when={props.session.pinned && !origin() && !props.session.archived}>
+            <Icon name="pin" />
+          </Show>
           <SessionMark session={props.session} />
           <small>
             <span class="row-source">

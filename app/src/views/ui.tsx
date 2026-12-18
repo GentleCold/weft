@@ -11,7 +11,7 @@ import { pieces } from "../lib/find";
 import type { Cli, SessionState } from "../proto";
 import { t } from "../strings";
 
-import { ICONS, type Glyph, type IconName } from "../lib/icons";
+import { FINISH, ICONS, type Glyph, type IconName } from "../lib/icons";
 export type { IconName };
 
 export function Drawing(props: { shape: Glyph; class?: string }): JSX.Element {
@@ -513,7 +513,7 @@ export function ThreadFinish(props: { complete: boolean }) {
   return (
     <Show when={props.complete}>
       <svg class={{ "thread-finish": true, arrived }} viewBox="0 0 20 20" role="img" aria-label={t.chat.completed}>
-        <path d={ICONS.finish.line} pathLength="1" />
+        {FINISH.map(line => <path d={line} pathLength="1" />)}
       </svg>
     </Show>
   );
