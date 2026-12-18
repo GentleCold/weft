@@ -511,9 +511,9 @@ high. In landscape put the controls beside short drafts. Keep initial
 loading inside the reading area and subsequent sync in the header. Animate
 a preview from a visible source only when motion is enabled.
 
-Highlight an existing tick on the turn rail. Keep the exact prompt index
-for navigation even when several prompts share a tick. Jump directly
-across long replies. While a command runs, grow its stack to the right
+Give each user prompt one fixed-height row on the turn rail. Scroll the
+rail independently and mount only nearby ticks. Keep the preview anchored
+to its ordinal when older history arrives. Jump directly across long replies. While a command runs, grow its stack to the right
 up to five layers, then show the count. Count each subagent separately.
 
 Draw icons on the 20-unit grid in `lib/icons.ts`. Give each file type a
