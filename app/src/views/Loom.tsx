@@ -2,19 +2,22 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack }
 
 import { touch } from "../lib/device";
 import {
-  advance, CAPACITY, castOn, collect, COLUMNS, PICKS, readCollection, route, ROWS, stitch, tally,
+  advance, boosted, CAPACITY, castOn, collect, COLUMNS, finished, LIVES, PICKS, readCollection, route, ROWS, runScore,
+  stitch, tally,
   type Collection, type Lane, type Piece, type Round,
 } from "../lib/loom";
 import { dialogTrail } from "../state/back";
 import { sessionOf, threadNotice } from "../state/hub";
 import { currentProfile, leavePending, profileKey } from "../state/pairing";
-import { asking, narrow, revealSession, zoomed } from "../state/ui";
+import { asking, confirm, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
 import { drawCloth, drawTrack } from "./loomArt";
 import { Icon, IconButton } from "./ui";
 import "../styles/loom.css";
 
 const label = t.loom;
+const modes = ["timed", "rush", "manual"] as const;
+const result = (piece: Piece) => piece.rush ? label.points(runScore(piece).points) : label.score(tally(piece).score);
 const title = (piece: Piece) => label.names[piece.seed % label.names.length];
 const seed = () => Math.floor(Math.random() * 0x100000000);
 
@@ -39,11 +42,13 @@ export function Loom(props: { onClose: () => void }) {
     shelf = readCollection(null);
   }
   let round = shelf.round ?? castOn(seed());
-  let path = route(round.seed);
+  let path = route(round.seed, round.rush);
   let root!: HTMLElement;
   let track!: HTMLCanvasElement;
   let frame = 0, last = 0, resumeAt = 0, lift = round.lane ? 95 : 39;
   let running = false;
+  let switchedOnPress = false;
+  const [newRecord, setNewRecord] = createSignal(false);
   let audio: AudioContext | undefined;
   const [settings, setSettings] = createSignal(shelf);
   const [piece, setPiece] = createSignal(round);
@@ -53,8 +58,11 @@ export function Loom(props: { onClose: () => void }) {
   const [album, setAlbum] = createSignal(false);
   const [viewed, setViewed] = createSignal<Piece>();
   const [alert, setAlert] = createSignal<ReturnType<typeof threadNotice>>();
-  const manual = () => still() || settings().manual;
-  const done = () => piece().stitches.length === PICKS;
+  const manual = () => still() || (!piece().rush && settings().manual);
+  const mode = () => manual() ? "manual" : piece().rush ? "rush" : "timed";
+  const challenge = createMemo(() => runScore(piece()));
+  const lost = () => !!piece().rush && !challenge().lives;
+  const done = () => piece().stitches.length === PICKS || lost();
   const paused = () => !!settings().round && !playing();
   const ready = () => !playing() && !paused() && !done();
   const score = createMemo(() => tally(piece()));
@@ -115,8 +123,9 @@ export function Loom(props: { onClose: () => void }) {
     if (!crossed) return;
     setPiece(next);
     const count = next.stitches.length;
-    if (next.stitches.endsWith("1")) pluck(count % COLUMNS === 0);
-    if (count === PICKS) {
+    if (!next.stitches.endsWith("0")) pluck(next.stitches.endsWith("2") || count % COLUMNS === 0);
+    if (finished(next)) {
+      setNewRecord(!!next.rush && runScore(next).points > (shelf.record ?? 0));
       running = false;
       setPlaying(false);
       save(collect(shelf, next));
@@ -135,9 +144,9 @@ export function Loom(props: { onClose: () => void }) {
     paint();
     frame = requestAnimationFrame(tick);
   }
-  function prepare(next: number) {
-    round = castOn(next);
-    path = route(next);
+  function prepare(next: number, rush = !!round.rush && !still()) {
+    round = castOn(next, rush);
+    path = route(next, rush);
     lift = 39;
     setPiece(round);
     paint();
@@ -147,7 +156,14 @@ export function Loom(props: { onClose: () => void }) {
     focus();
     tune();
     setAlert(undefined);
-    if (round.stitches.length === PICKS) prepare(seed());
+    if (done()) prepare(round.rush ? round.seed : seed());
+    // Reduced motion can be enabled in the middle of a timed challenge.
+    // Keep the cloth, but manual steps cannot contribute to a timed record.
+    if (round.rush && still()) {
+      round = { ...round, rush: undefined, stitches: round.stitches.replaceAll("2", "1") };
+      path = route(round.seed);
+      setPiece(round);
+    }
     if (manual()) round = { ...round, phase: 0 };
     running = true;
     setPlaying(true);
@@ -194,7 +210,11 @@ export function Loom(props: { onClose: () => void }) {
     focus();
     paint();
     const outside = (event: Event) => { if (!root.contains(event.target as Node)) pause(); };
-    const changing = () => { pause(); setStill(!motion.matches); };
+    const changing = () => {
+      pause();
+      setStill(!motion.matches);
+      if (!motion.matches && round.rush && !shelf.round) prepare(round.seed, false);
+    };
     const hidden = () => { if (document.hidden) pause(); };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
@@ -229,13 +249,33 @@ export function Loom(props: { onClose: () => void }) {
     if (event.key.toLowerCase() === "p") return running ? pause() : start();
     act(event.key === " " ? undefined : event.key === "ArrowUp" ? 0 : 1);
   };
-  const switchMode = (manual: boolean) => {
-    pause();
-    save({ manual });
+  const switchMode = async (next: typeof modes[number]) => {
+    if (next === mode()) return;
+    const rush = next === "rush";
+    if (rush !== !!round.rush) {
+      if (round.stitches && paused() && !await confirm(label.discard, label.restart)) return;
+      if (!root.isConnected) return;
+      prepare(round.seed, rush);
+      save({ round: undefined, manual: next === "manual" });
+    } else save({ manual: next === "manual" });
     focus();
   };
-  const primary = () => playing() ? label.switch : done() ? label.again : paused() ? label.resume : label.weave;
-  const rule = () => manual() ? label.step : (touch ? label.touch : label.key);
+  const primary = () => playing() ? label.switch : done() ? piece().rush ? label.retry : label.again :
+    paused() ? label.resume : piece().rush ? label.race : label.weave;
+  const rule = () => manual() ? label.step : touch ? label.touch : label.key;
+  const feedback = () => {
+    if (paused()) return label.practice;
+    if (piece().stitches.endsWith("0")) return label.miss;
+    if (challenge().refilled) return label.refill;
+    if (boosted(piece())) return label.boost;
+    return label.streak(score().streak);
+  };
+  const modeSummary = () => {
+    if (!piece().rush) return rule();
+    if (done() && newRecord()) return label.newRecord;
+    const record = settings().record;
+    return record ? label.record(record) : label.spools;
+  };
   const showAlbum = () => { pause(); setAlbum(true); focus(); };
   return (
     <section ref={root} tabindex={-1} class={{ loom: true, docked: settings().dock }}
@@ -272,7 +312,8 @@ export function Loom(props: { onClose: () => void }) {
           <div class="loom-title">
             <strong>{title(piece())}</strong>
             <Show when={ready()} fallback={
-              <span>{done() ? label.complete : paused() ? label.paused : label.row(row(), ROWS)}</span>
+              <span>{lost() ? label.broken : done() ? label.complete : paused() ?
+                label.paused : label.row(row(), ROWS)}</span>
             }>
               <IconButton icon="refresh" label={label.next} onClick={() => prepare((round.seed + 1) >>> 0)} />
             </Show>
@@ -281,44 +322,77 @@ export function Loom(props: { onClose: () => void }) {
         </div>
         <div class="loom-play">
           <div class="loom-score">
-            <Show when={ready()} fallback={<>
-              <strong>{label.progress(score().score, PICKS)}</strong>
-              <span class="grow" />
-              <span>{done() ? label.best(score().best) : piece().stitches.endsWith("0") ?
-                label.miss : label.streak(score().streak)}</span>
-            </>}>
-              <span>{label.rule}</span>
+            <Show when={ready()} fallback={
+              <Show when={piece().rush} fallback={<>
+                <strong>{label.progress(score().score, PICKS)}</strong>
+                <span class="grow" />
+                <span>{done() ? label.best(score().best) : piece().stitches.endsWith("0") ?
+                  label.miss : label.streak(score().streak)}</span>
+              </>}>
+                <strong>{label.points(challenge().points)}</strong>
+                <Show when={!done()} fallback={<span>{label.goldCount(challenge().gold)}</span>}>
+                  <span class="loom-multiplier">×{challenge().multiplier}</span>
+                  <span class="grow" />
+                  <span class="loom-lives" role="img" aria-label={label.lives(challenge().lives)}>
+                    <For each={Array.from({ length: LIVES }, (_, i) => i)}>{i =>
+                      <i class={{ empty: i >= challenge().lives }} />
+                    }</For>
+                  </span>
+                </Show>
+              </Show>
+            }>
+              <span>{piece().rush ? label.goldRule : label.rule}</span>
             </Show>
           </div>
           <button type="button" class="loom-board" hidden={done()}
             aria-label={manual() && playing() ? hint() : primary()}
+            onPointerDown={e => {
+              if (!e.isPrimary || e.button !== 0) return;
+              switchedOnPress = running && !manual();
+              if (switchedOnPress) act();
+            }}
             onClick={e => {
+              if (switchedOnPress && e.detail) return focus();
               const box = e.currentTarget.getBoundingClientRect();
               act(manual() ? e.clientY < box.top + box.height / 2 ? 0 : 1 : undefined);
               focus();
             }}>
             <canvas ref={track} width="1200" height="402" />
           </button>
-          <Show when={done()}><button class="loom-saved" type="button" onClick={showAlbum}>
-            <Icon name="tiles" />{label.saved}
-          </button></Show>
-          <div class="loom-options" hidden={done()}>
-            <Show when={!playing() && !done() && !still()} fallback={
-              <span aria-live={manual() ? "polite" : "off"}>{manual() && playing() ? hint() : rule()}</span>
+          <Show when={done()}>
+            <Show when={lost()} fallback={
+              <button class="loom-saved" type="button" onClick={showAlbum}><Icon name="tiles" />{label.saved}</button>
+            }>
+              <p class="loom-result">{label.reached(piece().stitches.length, PICKS)}</p>
+            </Show>
+          </Show>
+          <div class="loom-options" hidden={done() && still()}>
+            <Show when={!playing() && !still()} fallback={
+              <span aria-live={manual() ? "polite" : "off"}>
+                {piece().rush ? feedback() : manual() && playing() ? hint() : rule()}
+              </span>
             }>
               <div role="group" aria-label={label.mode}>
-                <button aria-pressed={manual() ? "false" : "true"}
-                  onClick={() => switchMode(false)}>{label.timed}</button>
-                <button aria-pressed={manual() ? "true" : "false"}
-                  onClick={() => switchMode(true)}>{label.manual}</button>
+                <For each={modes}>{name =>
+                  <button type="button" aria-pressed={mode() === name ? "true" : "false"}
+                    onClick={() => void switchMode(name)}>{label[name]}</button>
+                }</For>
               </div>
-              <span>{rule()}</span>
+              <span>{modeSummary()}</span>
             </Show>
           </div>
+          <Show when={piece().rush && !done() && !still() && !message()}>
+            <p class="loom-result">{playing() ? label.goldCount(challenge().gold) : label.combo}</p>
+          </Show>
           <div class="loom-actions">
-            <Show when={playing()} fallback={
+            <Show when={playing()} fallback={<>
+              <Show when={done() && piece().rush}>
+                <button class="loom-other" type="button" onClick={() => { prepare(seed()); focus(); }}>
+                  {label.next}
+                </button>
+              </Show>
               <button type="button" class="loom-main" onClick={start}>{primary()}</button>
-            }>
+            </>}>
               <IconButton icon="pause" label={label.pause} onClick={() => { pause(); focus(); }} />
               <Show when={manual()} fallback={
                 <button type="button" class="loom-main"
@@ -339,13 +413,13 @@ export function Loom(props: { onClose: () => void }) {
             <For each={settings().pieces}>{piece =>
               <button type="button" onClick={() => { setViewed(piece); focus(); }}>
                 <Cloth piece={piece} small />
-                <span>{title(piece)}</span><small>{label.score(tally(piece).score)}</small>
+                <span>{title(piece)}</span><small>{result(piece)}</small>
               </button>
             }</For>
           </>}>{entry => <figure>
             <Cloth piece={entry()} />
             <figcaption><strong>{title(entry())}</strong>
-              <p>{label.score(tally(entry()).score)} · {label.best(tally(entry()).best)}</p>
+              <p>{result(entry())} · {label.best(tally(entry()).best)}</p>
             </figcaption>
           </figure>}</Show>
         </div>

@@ -44,10 +44,9 @@ export function AppUpdate(): JSX.Element {
   return (
     <Show when={appUpdate()}>
       {(release) => (
-        <>
-          <div class="form-foot">
-            <span class="chip chip-on">{t.update.available(release().version)}</span>
-            <span class="grow" />
+        <div class="app-update">
+          <div class="settings-heading">
+            <strong>{t.update.available(release().version)}</strong>
             <Show
               when={updates === "self"}
               fallback={
@@ -77,7 +76,7 @@ export function AppUpdate(): JSX.Element {
               </div>
             )}
           </Show>
-        </>
+        </div>
       )}
     </Show>
   );
@@ -88,8 +87,9 @@ export function VersionInfo(props: { hubVersion?: string }): JSX.Element {
   const [licenses, setLicenses] = createSignal(false);
   return <>
     <div class="settings-versions">
+      <Show when={props.hubVersion !== undefined}><h3>{t.settings.updates}</h3></Show>
       <Show when={ownVersion()}>{(version) =>
-        <span><Icon name={phone ? "phone" : "client"} />{t.settings.thisDevice} <code>{version()}</code></span>
+        <span><Icon name={phone ? "phone" : "client"} />{t.settings.client} <code>{version()}</code></span>
       }</Show>
       <Show when={props.hubVersion}>{(version) =>
         <span><Icon name="shuttle" />{t.settings.cloudHub} <code>{version()}</code></span>

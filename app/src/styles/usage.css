@@ -91,7 +91,7 @@
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   scroll-padding-inline: 42px 6px;
-  margin: 5px -3px 6px;
+  margin: 5px 0 6px;
 }
 .usage-calendar {
   --gap: 3px;

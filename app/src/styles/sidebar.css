@@ -591,8 +591,10 @@
   font-weight: 400;
   margin-top: 2px;
 }
-.session-directory { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
-.session-directory code { color: var(--muted); overflow-wrap: anywhere; }
+.run-choice .form-foot { gap: 6px; justify-content: flex-end; }
+.run-choice .form-foot .btn:first-child { padding-inline: 0 4px; font-size: 14px; }
+.session-directory { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.session-directory code { color: var(--muted); }
 
 .side-foot {
   display: flex;
