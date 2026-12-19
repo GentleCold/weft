@@ -664,6 +664,7 @@ export const t = {
       execute: "正在执行命令", edit: "正在编辑", read: "正在读取", search: "正在搜索",
       fetch: "正在联网", skill: "正在载入技能", other: "正在调用工具",
     } satisfies Record<ToolKind, string>,
+    callCount: (count: number) => `共 ${count} 次调用`,
     toolFailed: "执行失败",
     other: "其他，自己填写…",
     yourAnswer: "你的回答…",

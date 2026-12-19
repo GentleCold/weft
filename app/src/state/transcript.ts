@@ -184,7 +184,7 @@ export function createTranscript(id: string, reading: () => string | undefined) 
     return outside().concat(agents.map(item));
   };
   const prompts = promptPositions(id);
-  const activeTool = () => current()?.index.steps.activeTool(turns().at(-1) ?? start(), item);
+  const toolActivity = () => current()?.index.steps.toolActivity(turns().at(-1) ?? start(), item);
   const children = () => {
     const view = current();
     return view?.index.steps.inside(view.data.items, view.index.ords);
@@ -199,5 +199,5 @@ export function createTranscript(id: string, reading: () => string | undefined) 
     return stats || context ? { stats, context } : undefined;
   };
   return { start, end, items, item, turns, position, load, latest, reachesLive, before, boundary, page, pageAt, children,
-    answer, facts, activeTool, prompts, activeAgents };
+    answer, facts, toolActivity, prompts, activeAgents };
 }

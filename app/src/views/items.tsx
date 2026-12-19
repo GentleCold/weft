@@ -322,18 +322,25 @@ function UserText(props: { sessionId: string; text: string; attachments: Attachm
 // Limit the width even when a turn contains hundreds of commands.
 const layers = [1, 2, 3, 4];
 
-export function ToolStack(props: { call: ToolActivity }) {
+export function ToolStack(props: { activity: ToolActivity }) {
+  // A label update should not replay the entrance animation.
+  const face = createMemo(() => props.activity.call, {
+    equals: (a, b) => a?.id === b?.id && a?.tool === b?.tool,
+  });
+  const label = () => props.activity.call?.label;
   return <>
     <span class="tool-stack" aria-hidden="true">
-      <For each={layers.filter((layer) => layer < props.call.count)}>{() => <i />}</For>
-      <Show keyed when={props.call.id}>
-        {(_id) => <span class="tool-face"><Icon name={TOOL_MARK[props.call.tool]} /></span>}
+      <For each={layers.filter((layer) => layer < props.activity.count)}>{() => <i />}</For>
+      <Show keyed when={face()} fallback={<span class="tool-face"><ThreadLoader /></span>}>
+        {(tool) => <span class="tool-face"><Icon name={TOOL_MARK[tool.tool]} /></span>}
       </Show>
     </span>
-    <span class="tool-action" title={props.call.label || undefined}>
-      {t.item.working[props.call.tool]}
-      <Show when={props.call.count > layers.length + 1}><span class="tool-count">{props.call.count}</span></Show>
-      {props.call.label && " · " + props.call.label}
+    <span class="tool-action" title={label() || undefined}>
+      {props.activity.call ? t.item.working[props.activity.call.tool] : t.chat.running}
+      <Show when={props.activity.count > layers.length + 1}>
+        <span class="tool-count">{t.item.callCount(props.activity.count)}</span>
+      </Show>
+      {label() && " · " + label()}
     </span>
   </>;
 }
@@ -525,9 +532,9 @@ function Tool(props: {
               {" · "}{spanText(agent().finished_at! - props.item.at)}
             </Show>
           </small>}</Show>
-          <Show when={active()}>{(call) => (
+          <Show when={active()}>{(activity) => (
             <span class="tool-live" role="status">
-              <ToolStack call={call()} />
+              <ToolStack activity={activity()} />
             </span>
           )}</Show>
           <Show when={doing()}>{(what) => <span class="tool-doing">{what()}</span>}</Show>

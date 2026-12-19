@@ -76,10 +76,12 @@
 }
 .tool-face .icon { width: 24px; height: 24px; margin-top: -2px; --thread-color: var(--thread); }
 .tool-action { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--indigo); }
-.tool-count { margin-left: .45em; font-variant-numeric: tabular-nums; }
+.tool-count { margin-left: .6em; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: no-preference) {
   .tool-stack > i { animation: add-call 180ms ease-out; }
   .tool-face { animation: deal-tool 180ms ease-out; }
+  .tool-face .icon .band { animation: tool-pulse 1.2s ease-in-out infinite; }
+  @keyframes tool-pulse { 50% { opacity: .25; } }
   @keyframes add-call { from { margin-right: -24px; } }
   @keyframes deal-tool { from { transform: translateX(-3px); opacity: .65; } }
 }

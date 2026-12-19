@@ -547,8 +547,12 @@ a preview from a visible source only when motion is enabled.
 
 Give each user prompt one fixed-height row on the turn rail. Scroll the
 rail independently and mount only nearby ticks. Keep the preview anchored
-to its ordinal when older history arrives. Jump directly across long replies. While a command runs, grow its stack to the right
-up to five layers, then show the count. Count each subagent separately.
+to its ordinal when older history arrives. Jump directly across long replies.
+Keep one stack for the current turn's tool calls, including commands,
+searches and reads. Show the newest active tool. Between calls, keep the
+stack with the running shuttle. Show up to five layers and then the total.
+Show the compact breakdown once the turn settles. Keep steps with details
+available throughout. Count each subagent separately.
 
 Draw icons on the 20-unit grid in `lib/icons.ts`. Give each file type a
 recognizable silhouette at 16 px. Let a second strand carry colour across

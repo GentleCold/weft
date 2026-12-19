@@ -494,7 +494,7 @@ test("a launcher before the live window is not a question and retires independen
   const body = { kind: "tool", status: "running", tool: "execute", label: "Tests", diffs: [] };
   receive({ type: "upsert", items: [{ id: "running", ord: 1001, seq: 1002, parent: "child", body }] });
   assert.equal(timeline.position("child"), undefined);
-  assert.equal(timeline.children()("child").active.id, "running");
+  assert.equal(timeline.children()("child").active.call.id, "running");
   assert.deepEqual(timeline.page(1000, 1002).items.map((item) => item.id), ["turn"]);
   const cursor = view.positionsAt;
   for (let i = 0; i < 30; ++i) receive({ type: "append", item_id: "old", seq: 1003 + i, text: "." });
@@ -505,6 +505,44 @@ test("a launcher before the live window is not a question and retires independen
   receive({ type: "controls", order: [21], items: [] });
   assert.equal(view.activeAgents.length, 0);
   assert.equal(view.attention[0].id, "ask");
+});
+
+test("fast mixed calls retain one stack through progress without claiming a finished tool is running", async () => {
+  const { StepIndex, stepRuns } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const index = new StepIndex(), ords = new Map(), rows = [];
+  function put(body, ord = rows.length) {
+    const item = { id: String(ord), ord, body };
+    index.put(item, rows[ord], ords);
+    ords.set(item.id, ord);
+    rows[ord] = item;
+    return ord;
+  }
+  const call = (tool, status = "done") => ({ kind: "tool", tool, status, diffs: [], label: "" });
+  const progress = () => index.toolActivity(0, ord => rows[ord]);
+  const current = () => {
+    const { items, parts } = index.page(rows, 0, rows.length);
+    return stepRuns(items, parts).current;
+  };
+  put({ kind: "user" });
+  for (let i = 0; i < 9; i++) put(call("execute"));
+  put(call("search"));
+  put(call("read"));
+  put({ kind: "agent", text: "First result", done: true });
+  assert.deepEqual(progress(), { count: 11, call: undefined });
+  assert.deepEqual(current().tools, [["execute", 9], ["search", 1], ["read", 1]]);
+  assert.deepEqual(current().positions, []);
+  const command = put(call("execute", "running"));
+  const read = put(call("read", "running"));
+  assert.equal(progress().call.tool, "read");
+  assert.equal(progress().count, 13);
+  put(call("read"), read);
+  assert.equal(progress().call.tool, "execute");
+  put(call("execute", "failed"), command);
+  assert.deepEqual(progress(), { count: 13, call: undefined });
+  assert.deepEqual(current().tools, [["execute", 10], ["search", 1], ["read", 2]]);
+  const next = put({ kind: "user" });
+  assert.equal(current(), undefined);
+  assert.equal(index.toolActivity(next, ord => rows[ord]), undefined);
 });
 
 test("the live tool follows progress, completion out of order and turn boundaries", async () => {
@@ -522,32 +560,32 @@ test("the live tool follows progress, completion out of order and turn boundarie
   put(128, { kind: "agent", text: "Progress" });
   put(129, { ...call, tool: "search" });
   put(130, { kind: "user", route: { mode: "steer" } });
-  const active = first => index.activeTool(first, ord => rows[ord]);
-  assert.equal(active(0).id, "129");
-  assert.equal(active(0).count, 1);
+  const activity = first => index.toolActivity(first, ord => rows[ord]);
+  assert.equal(activity(0).call.id, "129");
+  assert.equal(activity(0).count, 129);
   put(129, { ...call, tool: "search", status: "done" });
   for (let i = 131; i < 170; i++) put(i, { kind: "agent", text: "Progress" });
   const start = index.boundary(0, 169);
   assert.ok(start > 0);
   assert.ok(index.page(rows, start, rows.length).items.every(item => item.ord >= start));
-  assert.equal(active(0).id, "0");
-  assert.equal(active(0).count, 128);
+  assert.equal(activity(0).call.id, "0");
+  assert.equal(activity(0).count, 129);
   put(0, { ...call, status: "failed" });
-  assert.equal(active(0), undefined);
+  assert.equal(activity(0).call, undefined);
   put(170, call);
   put(171, { kind: "user" });
-  assert.equal(active(171), undefined);
+  assert.equal(activity(171), undefined);
   put(172, call);
-  assert.equal(active(171).count, 1);
+  assert.equal(activity(171).count, 1);
   put(173, { ...call, label: "next" });
   put(173, { ...call, label: "updated" });
-  assert.equal(active(171).count, 2);
+  assert.equal(activity(171).count, 2);
   put(173, { ...call, status: "done" });
-  assert.equal(active(171).id, "172");
-  assert.equal(active(171).count, 2);
+  assert.equal(activity(171).call.id, "172");
+  assert.equal(activity(171).count, 2);
   index.cut(172, ords);
-  assert.equal(active(0).id, "170");
-  assert.equal(active(0).count, 129);
+  assert.equal(activity(0).call.id, "170");
+  assert.equal(activity(0).count, 130);
 });
 
 test("subagents count anonymous failures and keep nested work and labeled failures inspectable", async () => {
@@ -567,16 +605,16 @@ test("subagents count anonymous failures and keep nested work and labeled failur
   put(202, "0", { ...call, status: "running" });
   put(203, "0", { ...call, status: "running", tool: "read" });
   put(204, "1", { ...call, status: "running" });
-  assert.equal(inside("0").active.id, "203");
+  assert.equal(inside("0").active.call.id, "203");
   assert.equal(inside("0").last, 203);
-  assert.equal(inside("1").active.id, "204");
+  assert.equal(inside("1").active.call.id, "204");
   assert.equal(inside("1").active.count, 1);
-  assert.equal(steps.activeTool(0, ord => rows[ord]), undefined);
+  assert.equal(steps.toolActivity(0, ord => rows[ord]), undefined);
   assert.deepEqual(inside("0").positions, []);
   assert.deepEqual(inside("0").tools, [["execute", 201], ["read", 1]]);
   put(203, "0", { ...call, tool: "read" });
-  assert.equal(inside("0").active.id, "202");
-  assert.equal(inside("0").active.count, 201);
+  assert.equal(inside("0").active.call.id, "202");
+  assert.equal(inside("0").active.count, 202);
   put(202, "0", { ...call, status: "failed" });
   put(205, "0", { kind: "agent", text: "Notes" });
   put(206, "0", { ...call, tool: "skill", label: "review" });

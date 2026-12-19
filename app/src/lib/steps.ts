@@ -136,35 +136,36 @@ function include(positions: number[], ord: number, present = true) {
   } else if (present) positions.splice(at, 0, ord);
 }
 
-// Track only positions. A finished command still contributes to the stack
-// while another command runs, even if the two finish out of order.
+// All folded calls share one stack. Only the newest running call supplies
+// its icon and label, even when calls finish out of order.
 class LiveTools {
   private running: number[] = [];
-  private commands: number[] = [];
+  private calls: number[] = [];
 
   update(item: Item, present: boolean) {
     const { body, ord } = item;
     if (body.kind !== "tool") return;
-    if (body.tool === "execute") include(this.commands, ord, present);
+    include(this.calls, ord, present);
     if (body.status === "running") include(this.running, ord, present);
   }
 
   cut(end: number) {
     this.running.length = lowerBound(this.running, end);
-    this.commands.length = lowerBound(this.commands, end);
+    this.calls.length = lowerBound(this.calls, end);
   }
 
-  active(item: (ord: number) => Item, first = 0) {
+  activity(item: (ord: number) => Item, first = 0) {
+    const count = this.calls.length - lowerBound(this.calls, first);
+    if (!count) return;
     const ord = this.running.at(-1);
-    if (ord === undefined || ord < first) return;
-    const { id, body } = item(ord);
-    if (body.kind !== "tool") return;
-    const count = body.tool === "execute" ? this.commands.length - lowerBound(this.commands, first) : 1;
-    return { id, tool: body.tool, label: body.label, count };
+    const latest = ord !== undefined && ord >= first ? item(ord) : undefined;
+    const call = latest?.body.kind === "tool"
+      ? { id: latest.id, tool: latest.body.tool, label: latest.body.label } : undefined;
+    return { count, call };
   }
 }
 
-export type ToolActivity = NonNullable<ReturnType<LiveTools["active"]>>;
+export type ToolActivity = NonNullable<ReturnType<LiveTools["activity"]>>;
 
 // Keep anonymous calls out of the detail pager. Their absolute positions
 // let completion, rewind and reparenting update just the affected counts.
@@ -312,8 +313,8 @@ export class StepIndex {
   }
 
   // A tool can outlive the page on which it started.
-  activeTool(first: number, item: (ord: number) => Item) {
-    return this.live.active(item, first);
+  toolActivity(first: number, item: (ord: number) => Item) {
+    return this.live.activity(item, first);
   }
 
   lastAnswer(before: number) {
@@ -338,7 +339,8 @@ export class StepIndex {
     return (parent: string): ChildPage<T> | undefined => {
       const group = this.children.get(parent);
       if (!group) return;
-      const active = group.live.active(item);
+      const activity = group.live.activity(item);
+      const active = activity?.call ? activity : undefined;
       const tools = [...group.calls].sort((a, b) => a[1][0] - b[1][0])
         .map(([kind, list]): [ToolKind, number] => [kind, list.length]);
       let last = group.positions.at(-1) ?? -1;
