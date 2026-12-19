@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.19 - 2026-12-19
+
+### Features
+
+- **client**: Organize settings and add a gold rush to Shuttle (#40)
+
 ## 0.1.18 - 2026-12-19
 
 ### Features
