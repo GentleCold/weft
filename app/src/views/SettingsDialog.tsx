@@ -106,16 +106,20 @@ function Downloads(props: { active: boolean }) {
     if (await confirm(t.settings.clearHint, t.settings.clearDownloads)) await refresh(true);
   }
   return <section class="section settings-cache">
-    <div class="settings-heading"><h3>{t.settings.downloads}</h3>
-      <Button onClick={clear} disabled={busy() || !size()}>{t.settings.clearDownloads}</Button>
+    <div class="settings-heading">
+      <h3>{t.settings.downloads}<Show when={usage()}>
+        <small>{t.settings.cacheSize(compactBytes(size()))}</small>
+      </Show></h3>
+      <Button kind="secondary" onClick={clear} disabled={busy() || !size()}>{t.settings.clearDownloads}</Button>
     </div>
     <Show when={usage()}>{(info) => <>
-      <div class="cache-track" hidden={!size()} aria-hidden="true"><span style={{ width: (size() ? 100 * info().history / size() : 0) + "%" }} /></div>
-      <div class="cache-size">
-        <strong>{t.settings.cacheSize(compactBytes(size()))}</strong>
-        <span>{t.settings.storedHistory} {compactBytes(info().history)}</span>
-        <span>{t.settings.storedFiles} {compactBytes(info().assets)}</span>
+      <div class="cache-track" hidden={!size()} aria-hidden="true">
+        <span style={{ width: (size() ? 100 * info().history / size() : 0) + "%" }} />
       </div>
+      <dl class="cache-size">
+        <div><dt>{t.settings.storedHistory}</dt><dd>{compactBytes(info().history)}</dd></div>
+        <div><dt>{t.settings.storedFiles}</dt><dd>{compactBytes(info().assets)}</dd></div>
+      </dl>
     </>}</Show>
     <p class="muted">{t.settings.clearHint}</p>
     <Show when={problem()}><p class="problem">{problem()}</p></Show>
@@ -133,28 +137,27 @@ function NoticesSection(): JSX.Element {
     setRefused(!granted);
   };
   return (
-    <section class="form section">
-      <h3>{t.settings.notices}</h3>
-      <p class="muted">{t.settings.noticesHint}</p>
-      <div class="form-foot">
-        <span>{t.settings.thisDevice}</span>
-        <Show when={notices() !== null}>
-          <span class={{ chip: true, "chip-on": !!notices(), "chip-off": !notices() }}>
-            {notices() ? t.settings.noticesOn : t.settings.noticesOff}
-          </span>
-        </Show>
-        <span class="grow" />
+    <section class="section">
+      <div class="settings-heading">
+        <h3>{t.settings.notices}
+          <Show when={notices() !== null}>
+            <small class={{ enabled: !!notices() }}>
+              {notices() ? t.settings.noticesOn : t.settings.noticesOff}
+            </small>
+          </Show>
+        </h3>
         <Show when={notices()}>
-          <Button onClick={() => void testNotification()}>{t.settings.noticeTest}</Button>
+          <Button kind="secondary" onClick={() => void testNotification()}>{t.settings.noticeTest}</Button>
         </Show>
         <Show when={notices() === false}>
-          <Button onClick={allow}>{t.settings.noticesAllow}</Button>
+          <Button kind="secondary" onClick={allow}>{t.settings.noticesAllow}</Button>
         </Show>
       </div>
+      <p class="muted">{t.settings.noticesHint}</p>
       <Show when={notices()}>
         <label class="notice-preview">
           <input type="checkbox" checked={noticePreviews()} onChange={(e) => showNoticePreviews(e.currentTarget.checked)} />
-          {t.settings.noticePreview}
+          <span>{t.settings.noticePreview}<small>{t.settings.lockScreen}</small></span>
         </label>
       </Show>
       <Show when={refused()}>
@@ -313,7 +316,7 @@ function MachinesSection(props: { machineId?: string; active: boolean; close: ()
 
 function Shortcuts(): JSX.Element {
   return <Show when={!phone}>
-    <section class="form section">
+    <section class="section">
       <h3>{t.settings.shortcuts}</h3>
       <dl class="shortcut-list">
         <For each={t.settings.keys}>{([key, description]) =>
@@ -349,27 +352,40 @@ function Updates(): JSX.Element {
     report(failures.join(" · ") || t.update.restarting, !!failures.length);
     setUpdating(false);
   };
-  return <section class="form section">
-    <h3>{t.settings.updates}</h3>
-    <VersionInfo hubVersion={hub.version} />
-    <AppUpdate />
-    <Show when={behind().length > 0}>
-      <For each={behind()} keyed={(entry) => entry.machineId}>{(entry) => (
-        <div class="settings-heading version-row">
-          <Icon name="machine" /><strong>{entry().name}</strong>
-          <code>{entry().version}</code>
-          <span class="grow" />
-          <span class="muted">{entry().online ? "→ " + hub.release?.version : t.side.offline}</span>
+  return <>
+    <section class="section">
+      <VersionInfo hubVersion={hub.version} />
+      <AppUpdate />
+    </section>
+    <Show when={behind().length || updating() || outcome().text}>
+      <section class="section">
+        <div class="settings-heading">
+          <h3>{t.update.machines}</h3>
+          <Show when={available().length}>
+            <Button kind="secondary" disabled={updating()} onClick={upgrade}>{t.update.servers}</Button>
+          </Show>
         </div>
-      )}</For>
-      <Show when={available().length}>
-        <Button disabled={updating()} onClick={() => upgrade()}>{t.update.servers}</Button>
-      </Show>
-      <details class="manual-update">
-        <summary>{t.update.manual}</summary>
-        <div class="settings-heading"><code>weftd update</code><CopyMessage compact text={() => "weftd update"} /></div>
-      </details>
+        <For each={behind()} keyed={(entry) => entry.machineId}>{(entry) => (
+          <div class="version-row">
+            <Icon name="machine" />
+            <bdi title={entry().name}>{entry().name}</bdi>
+            <Show when={!entry().online}><small>{t.settings.offline}</small></Show>
+            <code>{entry().version}</code>
+            <Show when={entry().online}>
+              <Icon name="forward" /><code class="new-version">{hub.release?.version}</code>
+            </Show>
+          </div>
+        )}</For>
+        <Outcome outcome={outcome()} />
+        <Show when={behind().length}>
+          <details class="manual-update">
+            <summary><Icon name="chevron" />{t.update.manual}</summary>
+            <div class="settings-heading">
+              <code>weftd update</code><CopyMessage compact text={() => "weftd update"} />
+            </div>
+          </details>
+        </Show>
+      </section>
     </Show>
-    <Outcome outcome={outcome()} />
-  </section>;
+  </>;
 }

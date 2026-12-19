@@ -10,7 +10,7 @@ import { newTerminal } from "../state/terminals";
 import { configKeys } from "../state/ui";
 import { t } from "../strings";
 import { HarnessSettings } from "./HarnessSettings";
-import { Button, CliChip, Icon } from "./ui";
+import { Button, Icon } from "./ui";
 
 type HarnessInfo = Extract<Reply, { kind: "harness" }>;
 type HarnessRow = { info?: HarnessInfo; busy?: boolean; problem?: string };
@@ -110,7 +110,7 @@ export function Harnesses(props: {
         info()?.installed && info()?.latest ? t.settings.current : t.settings.check;
       return <div class="harness harness-row">
         <div class="harness-title">
-          <CliChip cli={cli} />
+          <Icon name={cli} /><strong>{t.cli[cli]}</strong>
           <code>{info()?.installed ?? (info() && t.settings.noVersion)}</code>
         </div>
         <div class="harness-tools">
@@ -119,7 +119,7 @@ export function Harnesses(props: {
             {preview() ? t.harnessConfig.close : t.harnessConfig.open}
           </Button>
           <button type="button" class="profile-add" disabled={!props.machine.online} onClick={() => login(cli)}>
-            <Icon name="lock" />{t.settings.login}
+            {t.settings.login}
           </button>
           <Show when={update()} fallback={
             <Button onClick={() => manage(cli, true)} disabled={disabled()}>{status()}</Button>

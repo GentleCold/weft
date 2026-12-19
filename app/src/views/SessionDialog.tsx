@@ -249,7 +249,7 @@ export function SessionDialog(props: {
                 defaultModel={preferred.model(presetId(), provider())} disabled={saving()} onChange={setModel} />
             </Field>
             <Show when={EFFORTS[preset().cli].length}>
-              <Field label={t.chat.effort} hint={t.chat.tuneHint}>
+              <Field label={t.chat.effort} hint={thread ? t.chat.tuneHint : undefined}>
                 <Select value={effort() ?? ""} disabled={saving()}
                   options={[
                     ...(!effort() ? [{ value: "", label: t.chat.cliModel }] : []),
