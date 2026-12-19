@@ -6,7 +6,7 @@ import { dragHints } from "./lib/drag";
 import { followKeyboard } from "./lib/device";
 import { hub, leaving } from "./state/hub";
 import { replacing } from "./state/pairing";
-import { asking, dialog, revealSession, setViewport } from "./state/ui";
+import { asking, dialog, revealSession, setDialog, setViewport } from "./state/ui";
 import { DeviceApproval } from "./views/DeviceApproval";
 import { Connecting, Leaving, Pair } from "./views/Pair";
 import { Workbench } from "./views/Workbench";
@@ -18,12 +18,15 @@ export function App(): JSX.Element {
   followNotifications(setNotice);
   createEffect(() => {
     const id = notice();
-    if (!id || dialog() || asking()) return;
+    if (!id || asking() || (dialog() && dialog()?.kind !== "loom")) return;
     if (hub.sessions.some((session) => session.id === id)) return id;
     return hub.loaded && hub.status === "online" ? null : undefined;
   }, (id) => {
     if (id === undefined) return;
-    if (id) revealSession(id);
+    if (id) {
+      if (dialog()?.kind === "loom") setDialog(null);
+      revealSession(id);
+    }
     setNotice(null);
   });
   return (

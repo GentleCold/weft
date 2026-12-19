@@ -39,9 +39,9 @@ const [drawer, viewerDrawer] = layer();
 const [directory, directoryLayer] = layer();
 const [closePreview, previewLayer] = layer();
 const [menu, menuLayer] = layer();
-const [details, settingsTrail] = createSignal<(() => void)[]>([]);
+const [details, dialogTrail] = createSignal<(() => void)[]>([]);
 export const detail = () => details().at(-1);
-export { directoryLayer, viewerDrawer, menuLayer, previewLayer, settingsTrail };
+export { directoryLayer, viewerDrawer, menuLayer, previewLayer, dialogTrail };
 
 /** What is open, from the bottom up: each entry shuts one. */
 function layers(): (() => void)[] {

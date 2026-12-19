@@ -212,8 +212,10 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
           <span class="not-narrow" onPointerLeave={() => park(false)}>
             <IconButton icon="sidebar" label={rail() ? t.side.show : t.side.hide} onClick={toggle} />
           </span>
-          <Weave />
-          <strong>Weft</strong>
+          <button type="button" class="loom-entry" aria-label={t.loom.open} title={t.loom.open}
+            onClick={() => setDialog(dialog()?.kind === "loom" ? null : { kind: "loom" })}>
+            <Weave /><strong>Weft</strong>
+          </button>
           <Show when={hub.loaded && hub.status !== "online"}>
             <span class="side-status" role="status"
               title={hub.status === "suspended" ? t.link.resume : t.link.hubOffline}>

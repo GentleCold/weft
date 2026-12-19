@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 
 import { reasonOf } from "../lib/format";
 import type { Machine, ProviderInfo } from "../proto";
-import { settingsTrail } from "../state/back";
+import { dialogTrail } from "../state/back";
 import { profiles } from "../state/profiles";
 import { t } from "../strings";
 import { Harnesses } from "./Harnesses";
@@ -54,8 +54,8 @@ export function MachineProfiles(props: {
     : "";
   const leave = () => change(undefined);
   createEffect(() => props.active && !!provider(), (adding) => {
-    settingsTrail(adding ? [leave] : []);
-    return () => { settingsTrail([]); };
+    dialogTrail(adding ? [leave] : []);
+    return () => { dialogTrail([]); };
   });
   return <>
     <div hidden={!!title()}>
