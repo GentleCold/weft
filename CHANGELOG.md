@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.20 - 2026-12-19
+
+### Features
+
+- **loom**: Weave playable drafts into reversible textiles (#41)
+
 ## 0.1.19 - 2026-12-19
 
 ### Features
