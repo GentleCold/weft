@@ -186,10 +186,15 @@ native checkpoint. **Rewind** on a supported idle run
 removes a prompt and later turns, returning the prompt and its files
 to an empty composer. Changes on disk survive both actions.
 
-### Shuttle
+### Loom
 
 Tap **Weft** in the sidebar or the activity indicator below a running
-reply to weave a landscape. A round takes about 45 seconds. Tap the board
+reply. Choose a game at the top of the loom. Pause to switch games.
+Each game keeps its own unfinished work on this device.
+
+#### Shuttle
+
+Choose **穿梭** to weave a landscape. A round takes about 45 seconds. Tap the board
 or press Space to switch tracks. The arrow keys ↑ and ↓ select a track
 directly. Collect diamonds and avoid knots. A missed stitch leaves a pale
 thread in the finished picture.
@@ -212,6 +217,35 @@ Press **P** to pause or resume. Leaving the game pauses it. When a question
 or completion arrives, tap the banner to return to that thread. Your
 unfinished round and the last 12 finished pieces stay on this device
 under the current pairing. Open **织物册** to see your finished pieces.
+
+#### Weaving with real drafts
+
+Pick **全部纹样** for 24 patterns on four to six shafts and 12 palettes.
+Each shaft lifts a group of warp ends. The raised ends cross above the
+weft. The line above the beater previews your next pick. Press **打纬**
+or Space to weave it.
+
+- **交织**. Exchange adjacent shaft positions to move the beads into
+  their rings. Tap a swap button or press its number. The shuttle commits
+  the current lift when the timer runs out. Beat early for a speed bonus.
+  Every fourth consecutive match weaves in gold. Reduced motion disables
+  the timer and the speed bonus.
+- **织谜**. Match each of 12 rows. You have four moves beyond the minimum.
+  Finish at the minimum for three stars. Ask for the next exchange with
+  **提示** or undo an exchange on the current row.
+- **自由织造**. Choose 24, 36 or 48 warp ends and dye groups in the
+  pattern picker. Tap shafts to raise or lower them, keeping at least one
+  of each. Pick a weft colour. **织一轮** adds a full pattern repeat
+  starting with your edited pick. Undo a row or finish with **收边**.
+  The loom finishes automatically at 72 picks.
+
+**织物册** keeps the last 24 woven pieces separately from the 12 Shuttle
+landscapes. Tap the fabric to enlarge it. Flip it over, scrub through the
+picks or view the drawdown. **接着织** copies a piece into free weaving.
+Save the full front, back or drawdown as a PNG, or export the threading,
+lift plan and yarn colours as WIF 1.1. Check the sett, floats and shaft
+count against your loom before weaving. A short or edited draft may leave
+some ends unbound.
 
 ## Keep what you learn
 

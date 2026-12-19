@@ -10,8 +10,10 @@ import { dialogTrail } from "../state/back";
 import { sessionOf, threadNotice } from "../state/hub";
 import { currentProfile, leavePending, profileKey } from "../state/pairing";
 import { asking, confirm, narrow, revealSession, zoomed } from "../state/ui";
+import { createStudio } from "../state/weaving";
 import { t } from "../strings";
 import { drawCloth, drawTrack } from "./loomArt";
+import { GameTabs, Presets, Textile, Weaving, WovenAlbum } from "./Weaving";
 import { Icon, IconButton } from "./ui";
 import "../styles/loom.css";
 
@@ -109,7 +111,16 @@ export function Loom(props: { onClose: () => void }) {
   // crossing, a pause or a finish. The shuttle can change side in between.
   const paint = () => drawTrack(track, round, path, lift, colors.matches);
   const focus = () => root.focus({ preventScroll: true });
+  const studio = createStudio({
+    focus, pluck, still, leaveAlbum: () => setAlbum(false),
+    ready: () => { setAlert(undefined); tune(); },
+  });
+  const classic = () => studio.page() === "shuttle";
+  const nested = () => album() || studio.picking() || !!studio.detail();
+  const heading = () => studio.picking() ? t.weaving.presets : studio.detail() ? t.weaving.record :
+    album() ? label.album : t.weaving.title;
   function pause() {
+    studio.pause();
     if (!running) return;
     cancelAnimationFrame(frame);
     running = false;
@@ -189,14 +200,21 @@ export function Loom(props: { onClose: () => void }) {
     }
   }
   function back() {
-    if (viewed()) setViewed(undefined);
+    if (studio.detail()) studio.closeDetail();
+    else if (studio.picking()) studio.pick(false);
+    else if (viewed()) setViewed(undefined);
     else if (album()) setAlbum(false);
     else return props.onClose();
     focus();
   }
-  createEffect(() => [album(), viewed()] as const, ([open, detail]) => {
-    if (!open) return;
-    dialogTrail([() => setAlbum(false), ...(detail ? [() => setViewed(undefined)] : [])]);
+  const layers = () => [album(), viewed(), studio.picking(), studio.detail()] as const;
+  createEffect(layers, ([open, view, picker, detail]) => {
+    const trail = [];
+    if (open) trail.push(() => setAlbum(false));
+    if (view) trail.push(() => setViewed(undefined));
+    if (picker) trail.push(() => studio.pick(false));
+    if (detail) trail.push(studio.closeDetail);
+    dialogTrail(trail);
     return () => { dialogTrail([]); };
   });
   const previous = untrack(threadNotice);
@@ -227,6 +245,7 @@ export function Loom(props: { onClose: () => void }) {
     colors.addEventListener("change", paint, options);
     return () => {
       listeners.abort();
+      studio.dispose();
       pause();
       if (audio) void audio.close().catch(() => {});
       if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
@@ -241,7 +260,9 @@ export function Loom(props: { onClose: () => void }) {
       event.preventDefault();
       return back();
     }
-    if (album()) return;
+    if (nested()) return;
+    if (!classic()) return studio.keydown(event);
+    if (event.target instanceof Element && event.target.closest(".weave-tabs")) return;
     if (event.key === " " && event.target instanceof HTMLButtonElement) return;
     if (![" ", "ArrowUp", "ArrowDown", "p", "P"].includes(event.key)) return;
     event.preventDefault();
@@ -279,14 +300,14 @@ export function Loom(props: { onClose: () => void }) {
   const showAlbum = () => { pause(); setAlbum(true); focus(); };
   return (
     <section ref={root} tabindex={-1} class={{ loom: true, docked: settings().dock }}
-      aria-label={label.title} onKeyDown={keydown}>
+      aria-label={t.weaving.title} onKeyDown={keydown}>
       <header class="loom-head">
-        <Show when={album()} fallback={<Icon name="shuttle" />}>
-          <IconButton icon="back" label={label.back} onClick={back} />
+        <Show when={nested()} fallback={<Icon name="shuttle" />}>
+          <IconButton icon="back" label={studio.detail() && album() ? label.album : label.back} onClick={back} />
         </Show>
-        <h2>{album() ? label.album : label.title}</h2>
+        <h2>{heading()}</h2>
         <span class="grow" />
-        <Show when={!album()}>
+        <Show when={!nested()}>
           <IconButton icon={settings().sound ? "sound" : "muted"} label={settings().sound ? label.mute : label.sound}
             onClick={() => { save({ sound: !shelf.sound }); tune(); pluck(false); focus(); }} />
           <IconButton icon="tiles" label={label.album} onClick={showAlbum} />
@@ -306,8 +327,16 @@ export function Loom(props: { onClose: () => void }) {
           <bdi>{session().title}</bdi><strong>{label.read}</strong>
         </button>
       }</Show>
-      <Show when={failed()}><small role="alert">{label.failed}</small></Show>
-      <div class="loom-game" hidden={album()}>
+      <Show when={failed() || studio.failed()}><small role="alert">{label.failed}</small></Show>
+      <Show when={!nested()}>
+        <Show when={!studio.playing() && !playing()}>
+          <GameTabs page={studio.page()} onChange={studio.navigate} />
+        </Show>
+        <Show when={!classic()}><Weaving studio={studio} /></Show>
+      </Show>
+      <Show when={studio.picking()}><Presets studio={studio} /></Show>
+      <Show when={studio.detail()}>{w => <Textile work={w()} studio={studio} />}</Show>
+      <div class="loom-game" hidden={nested() || !classic()}>
         <div class="loom-art">
           <div class="loom-title">
             <strong>{title(piece())}</strong>
@@ -406,10 +435,13 @@ export function Loom(props: { onClose: () => void }) {
           </div>
         </div>
       </div>
-      <Show when={album()}>
+      <Show when={album() && !studio.detail()}>
         <div class="loom-album">
           <Show when={viewed()} fallback={<>
-            <p>{settings().pieces.length ? label.kept(CAPACITY) : label.empty}</p>
+            <WovenAlbum studio={studio} />
+            <Show when={settings().pieces.length || !studio.saved().pieces.length}>
+              <p>{settings().pieces.length ? label.title + " · " + label.kept(CAPACITY) : label.empty}</p>
+            </Show>
             <For each={settings().pieces}>{piece =>
               <button type="button" onClick={() => { setViewed(piece); focus(); }}>
                 <Cloth piece={piece} small />
