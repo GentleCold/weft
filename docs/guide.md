@@ -97,6 +97,8 @@ Temporary stashes stay out of backups and forks.
 
 Switching languages requires the corresponding keyboards. Weft leaves
 active IME composition alone. On phones the composer follows the keyboard.
+Long-press a word and drag the system selection handles to adjust the range,
+including in a draft with images.
 
 Open the model menu below the draft to adjust the model or reasoning
 effort. Changing only the effort

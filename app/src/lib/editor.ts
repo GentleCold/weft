@@ -467,7 +467,8 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
           const restore = options.clipboard.removed(transaction.startState.doc.toString(), transaction.newDoc.toString());
           return restore ? [restoreFiles.of(restore)] : [];
         }),
-        drawSelection({ drawRangeCursor: false }),
+        // Keep the native highlight in sync with the system's selection handles.
+        phone || touch ? [] : drawSelection({ drawRangeCursor: false }),
         inlineFiles,
         editorMarkdown,
         preview,
