@@ -169,6 +169,9 @@ export const stopRemote = ({ ticket }: RemoteRecord) => editIndex((request_id) =
 
 export const [approvals, setApprovals] = createSignal<Extract<HubToClient, { type: "device_approvals" }>>();
 export const [hubError, setHubError] = createSignal("");
+// An in-app interruption follows the live catalog, independently of OS notifications.
+const [threadNotice, reportNotice] = createSignal<{ id: string; ticket: string }>();
+export { threadNotice };
 
 export function threadRevision(session: Session): ThreadRevision {
   return { id: session.id, run_id: session.run_id, archive_seen: session.archive_revision ?? 0 };
@@ -984,6 +987,8 @@ function receive(message: HubToClient): void {
     observeArchive(message.session);
     if (message.session.archived) dismiss(message.session.id);
     const old = roster().get(message.session.id)?.session;
+    const { id, notice, unread, archived } = message.session;
+    if (unread && notice && !archived && notice !== old?.notice) reportNotice({ id, ticket: notice });
     if (old && old.preset_id !== message.session.preset_id &&
         byId(raw.presets, old.preset_id)?.machine_id !== byId(raw.presets, message.session.preset_id)?.machine_id) {
       suspendSession(old.id);

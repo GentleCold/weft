@@ -45,6 +45,7 @@ import {
 import { paneMotion } from "../lib/motion";
 import { t } from "../strings";
 import { Inbox } from "./Inbox";
+import { Loom } from "./Loom";
 import { Chat } from "./Chat";
 import { ContextDialog } from "./Context";
 import { CliSessions } from "./CliSessions";
@@ -219,6 +220,9 @@ export function Workbench(): JSX.Element {
         </Match>
         <Match when={inbox.active()}>
           <Inbox inbox={inbox} />
+        </Match>
+        <Match when={dialog()?.kind === "loom"}>
+          <Loom onClose={close} />
         </Match>
         <Match when={dialog()?.kind === "usage"}>
           <UsageDialog onClose={close} />

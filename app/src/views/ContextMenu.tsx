@@ -1,6 +1,7 @@
 import { createSignal, onSettled, Show } from "solid-js";
 
 import { readText, readTransfer, writeText } from "../lib/clipboard";
+import { phone, touch } from "../lib/device";
 import { t } from "../strings";
 import { excerptBlock } from "./ExcerptTools";
 import { MenuList, type MenuItem } from "./ui";
@@ -19,9 +20,15 @@ export function popup(event: MouseEvent, items: MenuItem[], restore = () => {}) 
 
 function actions(event: MouseEvent) {
   if (event.defaultPrevented || !(event.target instanceof Element)) return;
-  event.preventDefault();
   const target = event.target;
   const field = target.closest<HTMLElement>("input, textarea, [contenteditable=true]");
+  // Focusing our menu ends the WebView's drag handles on a long press.
+  if ((field || target.closest(".cm-editor")) &&
+      (phone || touch || ("pointerType" in event && event.pointerType === "touch"))) {
+    show(undefined);
+    return;
+  }
+  event.preventDefault();
   const input = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field : undefined;
   if (input?.disabled || input && input.selectionStart === null) return;
   const block = field ?? target.closest<HTMLElement>(".md, .item, pre, .viewer-code, .dialog-body, .chat-list");

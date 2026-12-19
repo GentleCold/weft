@@ -97,6 +97,8 @@ Temporary stashes stay out of backups and forks.
 
 Switching languages requires the corresponding keyboards. Weft leaves
 active IME composition alone. On phones the composer follows the keyboard.
+Long-press a word and drag the system selection handles to adjust the range,
+including in a draft with images.
 
 Open the model menu below the draft to adjust the model or reasoning
 effort. Changing only the effort
@@ -183,6 +185,24 @@ A completed turn can reuse its
 native checkpoint. **Rewind** on a supported idle run
 removes a prompt and later turns, returning the prompt and its files
 to an empty composer. Changes on disk survive both actions.
+
+### Shuttle
+
+Tap **Weft** in the sidebar or the activity indicator below a running
+reply to weave a landscape. A round takes about 45 seconds. Tap the board
+or press Space to switch tracks. The arrow keys ↑ and ↓ select a track
+directly. Collect diamonds and avoid knots. A missed stitch leaves a pale
+thread in the finished picture.
+
+Choose **逐针** to play one stitch at a time without a timer. Weft uses
+this mode when your system requests reduced motion. Sound starts off.
+Phones use the full screen. On a wide desktop, you can dock the loom
+beside a conversation or switch to a floating window.
+
+Press **P** to pause or resume. Leaving the game pauses it. When a question
+or completion arrives, tap the banner to return to that thread. Your
+unfinished round and the last 12 finished pieces stay on this device
+under the current pairing. Open **织物册** to see your finished pieces.
 
 ## Keep what you learn
 

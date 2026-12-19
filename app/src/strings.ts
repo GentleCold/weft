@@ -3,6 +3,21 @@
 import type { Cli, OptionStyle, SessionState, ToolKind } from "./proto";
 
 export const t = {
+  loom: {
+    title: "穿梭", open: "打开穿梭小游戏", album: "织物册", back: "回到织机", dock: "与会话并排", float: "切换到小窗",
+    names: ["青山落日", "月照群峰", "赤霞山谷", "松林晨雾"],
+    weave: "开始穿梭", resume: "继续织造", pause: "暂停", again: "再织一幅", switch: "切换轨道",
+    timed: "随梭", manual: "逐针", mode: "织法", upper: "走上轨", lower: "走下轨",
+    mute: "关闭音效", sound: "开启音效", next: "换一幅图样", paused: "已暂停", complete: "织造完成",
+    rule: "收集菱形彩线，避开交叉线结", touch: "轻点换轨", key: "空格换轨",
+    step: "选择上下轨，一次织一针", saved: "已收入织物册", miss: "碰到线结", pending: "有问题等你回答",
+    read: "回到会话", failed: "进度暂时无法保存，关闭后可能丢失。",
+    kept: (n: number) => `本机保留最近 ${n} 幅`, empty: "织完第一幅，来这里看它。",
+    row: (n: number, total: number) => `第 ${n} / ${total} 行`, score: (n: number) => `${n} 针`,
+    progress: (n: number, total: number) => `彩线 ${n} / ${total}`,
+    streak: (n: number) => `连中 ${n}`, best: (n: number) => `最长连中 ${n} 针`,
+    target: (up: boolean) => up ? "下一针在上轨" : "下一针在下轨",
+  },
   menu: { all: "全选", cut: "剪切", paste: "粘贴", link: "复制链接", failed: "无法使用剪贴板，请尝试键盘快捷键" },
   context: {
     title: "上下文上限",
