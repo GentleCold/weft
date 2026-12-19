@@ -194,6 +194,15 @@ or press Space to switch tracks. The arrow keys ↑ and ↓ select a track
 directly. Collect diamonds and avoid knots. A missed stitch leaves a pale
 thread in the finished picture.
 
+For a faster round, choose **追金**. Stay on the diamonds or switch tracks
+for a gold star worth triple points. A star speeds up the next two
+stitches. From the fourth row on, you can chain two stars in each row.
+Every six consecutive hits raise your multiplier, up to 3×. A knot breaks
+the streak and costs one of your three spools. Finish a row without a miss
+and collect both stars (one in the first three rows) to regain one spool.
+When you run out, you can retry the same pattern. Only finished pieces go
+in the album. Your best score stays on this device under the current pairing.
+
 Choose **逐针** to play one stitch at a time without a timer. Weft uses
 this mode when your system requests reduced motion. Sound starts off.
 Phones use the full screen. On a wide desktop, you can dock the loom

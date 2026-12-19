@@ -1,6 +1,6 @@
 // Draw the cloth only at crossings. The smaller shuttle canvas can move
 // independently of the thousands of threads on the loom.
-import { COLUMNS, PICKS, position, type Lane, type Piece, type Round } from "../lib/loom";
+import { boosted, COLUMNS, goldAt, PICKS, position, type Lane, type Piece, type Round } from "../lib/loom";
 
 const palettes = [
   ["#ffedc7", "#ebbb6c", "#db6135", "#92aba1", "#377a79", "#194c53", "#183648"],
@@ -83,8 +83,9 @@ export function drawCloth(canvas: HTMLCanvasElement, piece: Piece, sample = fals
       const at = row * COLUMNS + (row % 2 ? COLUMNS - 1 - col : col);
       const unfilled = !sample && at >= stitches.length;
       const missed = stitches[at] === "0" && (x + 2 * y + seed) % 9 < 2;
+      const gilded = stitches[at] === "2" && (x + y) % 7 < 2;
       const top = 28 + 3 * y;
-      c.fillStyle = missed ? linen : color(x, y);
+      c.fillStyle = gilded ? (y % 2 ? "#ffdd80" : "#edab38") : missed ? linen : color(x, y);
       c.fillRect(left, top, 3, 3);
       if (unfilled) {
         c.fillStyle = "#faf2e2d9";
@@ -118,6 +119,24 @@ function diamond(c: Brush, x: number, y: number, color: string, size: number) {
   c.fill();
 }
 
+// Four pointed thread loop, distinct from a diamond even in forced colours.
+function star(c: Brush, x: number, y: number, edge: string, core: string) {
+  c.save();
+  c.translate(x, y);
+  c.fillStyle = core;
+  c.strokeStyle = edge;
+  c.lineWidth = 2.4;
+  c.beginPath();
+  c.moveTo(0, -13);
+  for (let i = 0; i < 4; i++) {
+    c.quadraticCurveTo(2, -2, 13, 0);
+    c.rotate(Math.PI / 2);
+  }
+  c.fill();
+  c.stroke();
+  c.restore();
+}
+
 export function drawTrack(canvas: HTMLCanvasElement, round: Round, path: Lane[], lift: number, forced: boolean) {
   const c = canvas.getContext("2d")!;
   c.setTransform(canvas.width / 400, 0, 0, canvas.height / 134, 0, 0);
@@ -129,6 +148,8 @@ export function drawTrack(canvas: HTMLCanvasElement, round: Round, path: Lane[],
   const paper = forced ? "Canvas" : "#fffdf8";
   const gold = forced ? "Highlight" : "#e4a344";
   const thread = forced ? ink : "#237c76";
+  const amber = forced ? ink : "#98520d";
+  const fast = boosted(round);
   const knot = forced ? ink : "#bb5334";
   c.lineCap = "round";
   for (const y of [39, 95]) {
@@ -136,7 +157,7 @@ export function drawTrack(canvas: HTMLCanvasElement, round: Round, path: Lane[],
     c.fillRect(18, y - .8, 364, 1.6);
   }
   c.lineWidth = 3;
-  c.strokeStyle = thread;
+  c.strokeStyle = fast ? amber : thread;
   c.beginPath();
   const at = row * COLUMNS;
   const taken = (idx: number): Lane => round.stitches[idx] === "1" ? path[idx] : path[idx] ? 0 : 1;
@@ -153,19 +174,25 @@ export function drawTrack(canvas: HTMLCanvasElement, round: Round, path: Lane[],
   for (let i = 0; i < COLUMNS; i++) {
     const cx = x(i + 1), lane = path[at + i], cy = track(lane);
     if (i < passed) {
-      const hit = round.stitches[at + i] === "1";
-      diamond(c, cx, hit ? cy : 134 - cy, hit ? thread : knot, 5);
+      const stitch = round.stitches[at + i];
+      diamond(c, cx, stitch === "1" ? cy : 134 - cy, stitch === "2" ? gold : stitch === "1" ? thread : knot, 5);
       continue;
     }
+    const bonus = round.rush && goldAt(at + i);
     if (i === passed) {
-      c.strokeStyle = thread;
+      const chasing = bonus && round.lane !== lane;
+      c.strokeStyle = chasing ? amber : thread;
       c.lineWidth = 1.6;
       c.beginPath();
-      c.arc(cx, cy, 16.5, 0, 2 * Math.PI);
+      c.arc(cx, chasing ? 134 - cy : cy, 16.5, 0, 2 * Math.PI);
       c.stroke();
     }
     diamond(c, cx, cy, thread, 11);
     diamond(c, cx, cy, paper, 4);
+    if (bonus) {
+      star(c, cx, 134 - cy, amber, forced ? paper : "#ffd569");
+      continue;
+    }
     c.save();
     c.translate(cx, 134 - cy);
     c.rotate(Math.PI / 4);
@@ -181,7 +208,17 @@ export function drawTrack(canvas: HTMLCanvasElement, round: Round, path: Lane[],
   }
   c.translate(x(step), lift);
   if (reverse) c.scale(-1, 1);
-  c.fillStyle = ink;
+  if (fast) {
+    c.strokeStyle = gold;
+    c.lineWidth = 2.5;
+    c.beginPath();
+    for (const y of [-5, 5]) {
+      c.moveTo(-22, y);
+      c.lineTo(-34, y);
+    }
+    c.stroke();
+  }
+  c.fillStyle = fast ? amber : ink;
   c.strokeStyle = paper;
   c.lineWidth = 2;
   c.beginPath();
