@@ -27,18 +27,47 @@ interface Shown {
 
 const scratch = document.createElement("template");
 
+// Keep the scroll container and keyboard focus while a fence streams or
+// syntax highlighting arrives. The copy button can have temporary feedback.
+function refreshCode(root: ChildNode | undefined, fresh: Element | null) {
+  if (!(root instanceof HTMLElement) || !root.classList.contains("codeblock") ||
+      !fresh?.matches(".codeblock:only-child")) return false;
+  const label = ".codeblock-head > span";
+  const pre = root.querySelector("pre");
+  const code = fresh.querySelector("pre > code");
+  if (!pre || !code || !root.querySelector(label)?.isEqualNode(fresh.querySelector(label))) return false;
+  pre.replaceChildren(code);
+  return true;
+}
+
 function show(host: HTMLElement, shown: Shown[], blocks: string[]): void {
   for (let at = 0; at < blocks.length; at++) {
-    if (shown[at]?.html === blocks[at]) continue;
+    const current = shown[at];
+    if (current?.html === blocks[at]) continue;
+    scratch.innerHTML = blocks[at];
+    if (current && refreshCode(current.nodes[0], scratch.content.firstElementChild)) {
+      current.html = blocks[at];
+      continue;
+    }
     let next: ChildNode | null = null;
     for (let after = at + 1; after < shown.length && !next; after++) next = shown[after].nodes[0] ?? null;
-    for (const node of shown[at]?.nodes ?? []) node.remove();
-    scratch.innerHTML = blocks[at];
+    for (const node of current?.nodes ?? []) node.remove();
     const nodes = [...scratch.content.childNodes];
     host.insertBefore(scratch.content, next);
     shown[at] = { html: blocks[at], nodes };
   }
   for (const gone of shown.splice(blocks.length)) for (const node of gone.nodes) node.remove();
+}
+
+// Desktop WebKit can leave a focused pre stationary on arrow keys.
+function scrollCode(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const pre = event.target;
+  if (!(pre instanceof HTMLPreElement) || !pre.matches(".codeblock > pre")) return;
+  if (pre.scrollWidth <= pre.clientWidth) return;
+  event.preventDefault();
+  pre.scrollLeft += event.key === "ArrowLeft" ? -40 : 40;
 }
 
 export function Markdown(props: {
@@ -81,7 +110,7 @@ export function Markdown(props: {
     }
   };
   // macOS delivers a Control-click as a context menu, without a click.
-  const host = (<div class={{ md: true, streaming: !props.final }} onClick={onClick}
+  const host = (<div class={{ md: true, streaming: !props.final }} onClick={onClick} onKeyDown={scrollCode}
     onContextMenu={(event) => {
       if (event.ctrlKey && (event.target as Element).closest(".diagram > svg")) onClick(event);
     }} />) as HTMLDivElement;

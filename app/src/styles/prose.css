@@ -177,16 +177,18 @@
 .md button[data-result="error"] { color: var(--red-t); opacity: 1; }
 .codeblock pre {
   border: 0;
-  border-radius: 0;
-  background: var(--paper);
+  border-radius: 0 0 12px 12px;
+  white-space: pre;
+  overflow-wrap: normal;
+  overscroll-behavior-x: contain;
+  /* The paper moves with the text, covering each shadow at its end of the line. */
+  background:
+    linear-gradient(to right, var(--paper) 50%, transparent) left / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--paper) 50%, transparent) right / 24px 100% no-repeat local,
+    linear-gradient(to right, var(--soft), transparent) left / 10px 100% no-repeat,
+    linear-gradient(to left, var(--soft), transparent) right / 10px 100% no-repeat var(--paper);
 }
-@container (max-width: 460px) {
-  .codeblock pre {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    tab-size: 4;
-  }
-}
+.codeblock pre:focus-visible { outline-offset: -2px; }
 .math-block {
   overflow-x: auto;
   padding: 4px 0;

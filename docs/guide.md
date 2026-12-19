@@ -154,6 +154,10 @@ With the rail focused, use the arrow keys, Page Up, Page Down, Home or End.
 Older pages load on demand. Switching threads keeps the cached text visible
 while Weft checks what changed.
 
+Code blocks keep their original line breaks and indentation. Swipe
+sideways inside a wide block or focus it and press ← or →. **Copy**
+copies the entire block, including text outside the visible area.
+
 If a message exceeds 8 MiB of stored JSON, **Long message excerpt**
 shows only its beginning. Choose **Read original** after it finishes.
 Use the page controls or focus the text and press ← or →. **Copy page**
