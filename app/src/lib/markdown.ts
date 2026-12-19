@@ -395,7 +395,9 @@ function codeBlock(source: string, language: string, note = ""): string {
   const label = `<span>${mark}${escapeHtml(language)}${note && ` · ${note}`}</span>`;
   const copy = `<button type="button" data-copy="true">${t.item.copy}</button>`;
   const head = `<div class="codeblock-head">${label}${copy}</div>`;
-  return `<div class="codeblock">${head}<pre><code>${highlightCode(source, language)}</code></pre></div>`;
+  const body = `<pre tabindex="0" role="group" aria-label="${t.item.codeBlock}">` +
+    `<code>${highlightCode(source, language)}</code></pre>`;
+  return `<div class="codeblock">${head}${body}</div>`;
 }
 
 // Mermaid sanitizes the SVG in strict mode. Also remove link targets so

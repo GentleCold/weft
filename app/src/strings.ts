@@ -621,6 +621,7 @@ export const t = {
     back: "返回",
   },
   item: {
+    codeBlock: "代码块",
     readOriginal: "阅读原文",
     original: "原文",
     collapseOriginal: "收起原文，返回摘录",
