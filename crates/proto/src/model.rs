@@ -147,6 +147,7 @@ impl Effort {
 
 /// An installed harness and its native history location on one machine.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct Preset {
     pub id: String,
     pub machine_id: String,

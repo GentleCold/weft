@@ -112,15 +112,7 @@ export class Catalog {
   }
 
   async load() {
-    // Revoke persistent command grants, including if an operator later rolls back.
-    const retired = new Map<string, unknown>();
-    const bindings = new Map<string, Preset & { native_auth: boolean; provider_id?: string }>();
-    for await (const row of this.vault.entries<RecordOf | Grant | { remote: { id: string } }>()) {
-      if ("remote" in row) {
-        check(typeof row.remote?.id === "string" && /^remote-[a-f0-9]{32}$/.test(row.remote.id));
-        retired.set(row.remote.id, undefined);
-        continue;
-      }
+    for await (const row of this.vault.entries<RecordOf | Grant>()) {
       if ("issuer" in row) {
         this.references.load(row);
         continue;
@@ -136,15 +128,7 @@ export class Catalog {
         key(row.machine_id);
         if ("cli" in row) {
           check(Object.hasOwn(EFFORTS, row.cli));
-          if ("native_auth" in row) {
-            const { id, cli, machine_id, env_id, last_effort, created_at } = row;
-            check(typeof row.native_auth === "boolean");
-            bindings.set(id, { ...row, native_auth: row.native_auth });
-            const handle = { id, cli, machine_id, env_id, last_effort, created_at };
-            this.add(handle, false);
-            retired.set(id, handle);
-            continue;
-          }
+          check(!("native_auth" in row || "provider_id" in row), "unsupported preset layout");
         } else check(typeof row.general === "boolean");
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
@@ -152,40 +136,12 @@ export class Catalog {
       }
       this.add(row, false);
     }
-    // Move credentials by opaque ID only. Re-key references and discard the
-    // old bindings in one sealed transaction, before serving any snapshot.
-    if (bindings.size) {
-      const handles = new Map<string, string>();
-      const canonical = new Map<string, string>();
-      const sorted = [...this.presets.values()].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
-      for (const p of sorted) {
-        const location = JSON.stringify([p.machine_id, p.cli, p.env_id]);
-        const id = handles.get(location) ?? p.id;
-        handles.set(location, id);
-        canonical.set(p.id, id);
-        if (id !== p.id) {
-          this.presets.delete(p.id);
-          retired.set(p.id, undefined);
-        }
-      }
-      for (const s of this.sessions.values()) {
-        const old = bindings.get(s.preset_id);
-        const id = canonical.get(s.preset_id);
-        check(id);
-        if (old && !old.native_auth) s.provider_id = key(old.provider_id!);
-        if (id !== s.preset_id || old && !old.native_auth) {
-          s.preset_id = id;
-          retired.set(s.id, s);
-        }
-      }
-    }
     for (const id of this.machines.keys()) {
       const ids = await this.vault.read<string[]>("providers-" + id);
       if (ids) this.providers.set(id, new Set(ids));
     }
     const order = await this.vault.read<string[]>("machine_order");
     if (order) this.orderMachines(order);
-    if (retired.size) await this.vault.write(retired);
   }
 
   /** Preserve the index for recovery, never credentials or routes to a removed machine. */

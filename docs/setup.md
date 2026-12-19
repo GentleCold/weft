@@ -202,12 +202,17 @@ It starts on demand. A cold index or missing toolchain can limit results.
 Protocol 11 binds isolation to invitations and gives each cross-machine
 command a single-use ticket. A running agent can use the OS permissions
 of other paired machines without a client prompt. Isolate any machine
-that should not participate before upgrading. Existing persistent command
-grants are revoked. Upgrade the Worker, daemons and clients together.
-Different protocol versions refuse to connect. Keep the Hub bindings,
-device identities, profiles, threads and version 3 backups. The Worker
-moves each provider ID to the threads using it in one encrypted transaction.
+that should not participate before upgrading. Upgrade the Worker, daemons
+and clients together. Different protocol versions refuse to connect. Keep
+the Hub bindings, device identities, profiles, threads and version 3 backups.
 Provider addresses and keys remain on the machine.
+
+If your catalog still contains persistent command grants, your presets
+carry provider IDs or your installation predates synchronized stashes,
+finish the upgrade with v0.1.17 first. Verify the threads and take a new
+backup. To recover a v3 backup with provider settings on presets, restore
+it with v0.1.17 and export a fresh copy. Later builds reject these older
+layouts without rewriting them.
 
 Finish active turns, terminal jobs and pending transfers.
 Keep independent access to each machine. Verify downloads and back up

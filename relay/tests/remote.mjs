@@ -177,7 +177,7 @@ test("a machine invitation can require isolation before registration", async () 
   await assert.rejects(access.invite("client", true));
 });
 
-test("the catalog retires persistent command grants without deleting unrelated records", async () => {
+test("the catalog rejects persistent command grants without rewriting storage", async () => {
   const id = "remote-" + random();
   const writes = [];
   const load = (key) => new Catalog({
@@ -186,6 +186,6 @@ test("the catalog retires persistent command grants without deleting unrelated r
     write: async (changes) => writes.push(...changes),
   }, () => {}, () => {}, () => {}).load();
   await assert.rejects(load("accounts"));
-  await load(id);
-  assert.deepEqual(writes, [[id, undefined]]);
+  await assert.rejects(load(id));
+  assert.deepEqual(writes, []);
 });

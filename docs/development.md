@@ -50,9 +50,11 @@ provider names only on the executing machine. Bind remote choices to the
 encrypted action and the selected harness to the Hub challenge.
 The daemon reports only opaque provider IDs. The Hub serializes admission
 with deletion, including pending checkouts. The daemon waits for the Hub
-to withdraw an unused ID before deleting local credentials. For interrupted
-creations without an explicit selection, resolve the Hub receipt first.
-Hold committed instructions for review and retire unpublished copies.
+to withdraw an unused ID before deleting local credentials. Require the
+saved selection on a pending registration. Reject an unsupported record
+before startup recovery. Read the encrypted catalog and backup index
+without merging harnesses or moving provider IDs. Store the provider ID
+on the thread.
 Changing the harness or directory starts a new native conversation at a turn
 boundary. Keep the old checkpoints and source directories on that machine.
 A continuation with the same harness, account, model and working location
@@ -545,8 +547,12 @@ a preview from a visible source only when motion is enabled.
 
 Give each user prompt one fixed-height row on the turn rail. Scroll the
 rail independently and mount only nearby ticks. Keep the preview anchored
-to its ordinal when older history arrives. Jump directly across long replies. While a command runs, grow its stack to the right
-up to five layers, then show the count. Count each subagent separately.
+to its ordinal when older history arrives. Jump directly across long replies.
+Keep one stack for the current turn's tool calls, including commands,
+searches and reads. Show the newest active tool. Between calls, keep the
+stack with the running shuttle. Show up to five layers and then the total.
+Show the compact breakdown once the turn settles. Keep steps with details
+available throughout. Count each subagent separately.
 
 Draw icons on the 20-unit grid in `lib/icons.ts`. Give each file type a
 recognizable silhouette at 16 px. Let a second strand carry colour across

@@ -287,35 +287,30 @@ test("a local archive selection never becomes a partner and is revoked with the 
   assert.deepEqual(view().links, []);
 });
 
-test("catalog consolidates harnesses atomically and retains each thread's source across reloads", async () => {
+test("loading never merges harnesses, rewrites bindings or publishes an unsupported preset", async () => {
   const { hub, machine, project, preset, parent } = catalog();
-  const bound = "1".repeat(32), provider_id = "2".repeat(32), second = "3".repeat(32);
-  const records = new Map([
-    [machine, { ...hub.machines.get(machine), endpoint: { isolated: false }, online: false, project_order: [] }],
-    [project, { ...hub.projects.get(project), general: true }],
-    [preset, { ...hub.presets.get(preset), created_at: 1, native_auth: true, name: "Local" }],
-    [bound, { ...hub.presets.get(preset), id: bound, created_at: 2, native_auth: false, provider_id, name: "Lab" }],
-    [parent.id, { ...parent, needs_access: false }],
-    [second, { ...parent, id: second, preset_id: bound, needs_access: false, archived: "4".repeat(32) }],
-  ]);
-  let commits = 0;
-  const vault = {
-    async *entries() { yield* structuredClone([...records.values()]); },
+  const other = "1".repeat(32), provider_id = "2".repeat(32);
+  const records = [
+    { ...hub.machines.get(machine), endpoint: { isolated: false }, online: false, project_order: [] },
+    { ...hub.projects.get(project), general: true },
+    { ...hub.presets.get(preset), created_at: 1 },
+    { ...hub.presets.get(preset), id: other, created_at: 2 },
+    { ...parent, preset_id: other, provider_id, needs_access: false },
+  ];
+  const create = () => new Catalog({
+    async *entries() { yield* structuredClone(records); },
     async read() {},
-    async write(changes) {
-      commits++;
-      for (const [id, value] of changes) value ? records.set(id, value) : records.delete(id);
-    },
-  };
-  for (let i = 0; i < 2; i++) {
-    const index = new Catalog(vault, () => assert.fail("premature snapshot"), () => {});
-    await index.load();
-    assert.equal(index.presets.size, 1);
-    assert.equal(index.sessions.get(second).preset_id, preset);
-    assert.equal(index.sessions.get(second).provider_id, provider_id);
-    assert.equal(index.sessions.get(parent.id).provider_id, undefined);
-    assert.equal(index.presets.get(preset).name, undefined);
-    assert.equal(commits, 1);
+    write: () => assert.fail("unexpected catalog write"),
+  }, () => assert.fail("premature snapshot"), () => {});
+  const index = create();
+  await index.load();
+  assert.deepEqual([...index.presets.keys()], [preset, other]);
+  assert.equal(index.sessions.get(parent.id).preset_id, other);
+  assert.equal(index.sessions.get(parent.id).provider_id, provider_id);
+  for (const binding of [{ native_auth: true }, { provider_id }]) {
+    records.push({ ...records[2], ...binding });
+    await assert.rejects(create().load(), /unsupported preset layout/);
+    records.pop();
   }
 });
 

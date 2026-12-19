@@ -65,12 +65,12 @@ fn put(tx: &Transaction, id: &str, text: &str, files: &str, revision: &str) -> a
 // an offline device retrying an acknowledged save cannot resurrect it.
 pub(super) fn stash_schema(db: &Connection) -> anyhow::Result<()> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS stashes (
+        "CREATE TABLE stashes (
             slot INTEGER PRIMARY KEY, session TEXT NOT NULL, key TEXT NOT NULL,
             at INTEGER NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL, UNIQUE(session,key)
          );
-         CREATE INDEX IF NOT EXISTS active_stashes ON stashes(session,slot) WHERE at>0;
-         CREATE TRIGGER IF NOT EXISTS delete_stashes AFTER DELETE ON sessions BEGIN
+         CREATE INDEX active_stashes ON stashes(session,slot) WHERE at>0;
+         CREATE TRIGGER delete_stashes AFTER DELETE ON sessions BEGIN
             DELETE FROM stashes WHERE session=old.id;
          END;",
     )?;

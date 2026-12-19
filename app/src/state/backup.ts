@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 
-import { chunkSize, reader, type Source, writer } from "../lib/archives";
+import { chunkSize, NeedKey, reader, type Source, writer } from "../lib/archives";
 import { fromBase64, toBase64, utf8 } from "../lib/bytes";
 import type { Reply, SpaceIndex, Transfer } from "../proto";
 import { t } from "../strings";
@@ -83,26 +83,23 @@ export async function backup(report: Report) {
   }
 }
 
-// Match the sealed catalog without modifying the bytes covered by the backup proof.
-export function restoredPresets(space: SpaceIndex) {
-  if (!space.presets.some((p) => "native_auth" in p)) return space.presets;
-  const first = new Map<string, typeof space.presets[number]>();
-  for (const p of space.presets) {
-    const key = JSON.stringify([p.cli, p.env_id]);
-    const prev = first.get(key);
-    if (!prev || p.created_at < prev.created_at || p.created_at === prev.created_at && p.id < prev.id) first.set(key, p);
-  }
-  return [...first.values()];
-}
-
 export async function inspect(file: Source, recovery = "") {
-  const archive = await reader(file, recovery);
+  const archive = await reader(file, recovery).catch((error) => {
+    if (error instanceof NeedKey) throw error;
+    throw new Error(t.backup.damaged);
+  });
   const entries = archive.index as Entry[];
   if (!Array.isArray(entries) || !entries.length || entries.some((entry) =>
     !entry?.space?.machine_id || typeof entry.proof !== "string" || !Number.isSafeInteger(entry.omitted) ||
     entry.omitted < 0 || typeof entry.name !== "string" || !Array.isArray(entry.space.sessions) ||
     !Array.isArray(entry.space.presets) || !Array.isArray(entry.space.projects) || !Number.isSafeInteger(entry.start) ||
     !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0 || entry.bytes > 8 * 2 ** 30)) throw new Error(t.backup.damaged);
+  for (const { space } of entries) {
+    for (const preset of space.presets) {
+      if (!preset || typeof preset !== "object") throw new Error(t.backup.damaged);
+      if ("native_auth" in preset || "provider_id" in preset) throw new Error(t.backup.unsupportedPreset);
+    }
+  }
   return {
     entries,
     async restore(entry: Entry, machine_id: string, indexOnly: boolean, report: Report, replaces?: string, root = "") {
@@ -119,7 +116,7 @@ export async function inspect(file: Source, recovery = "") {
         }
         const keys = (items: { id: string }[]) => items.map((item) => item.id).sort().join(",");
         for (const kind of ["projects", "presets", "sessions"] as const) {
-          if (keys(old[kind]) !== keys(kind === "presets" ? restoredPresets(space) : space[kind])) throw new Error(t.backup.stale);
+          if (keys(old[kind]) !== keys(space[kind])) throw new Error(t.backup.stale);
         }
       }
       const existing = new Set(current.filter(({ space }) => space.machine_id !== replaces)

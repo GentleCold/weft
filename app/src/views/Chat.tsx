@@ -498,14 +498,19 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const inPage = ({ positions }: Run, ord: number, first: number) =>
     first >= 0 && positions[first] <= ord && ord <= (positions[first + STEP_PAGE - 1] ?? Infinity);
   const grouped = (run: Run) => run.start !== run.end || !run.positions.length;
+  // Fast calls can arrive already complete. Keep their stack in the status
+  // line between calls, and leave inspectable steps in the transcript.
+  const liveRun = createMemo(() => {
+    const run = runs().current;
+    if (run && !run.positions.length && page.attached() && view()?.state === "running") return run;
+  });
+  const activity = createMemo(() => {
+    const tools = page.toolActivity();
+    return tools?.call || liveRun() ? tools : undefined;
+  });
   const runFrom = (ord: number) => {
-    const steps = runs();
-    const run = steps.get(ord);
-    if (run?.start !== ord || !grouped(run)) return;
-    // The live stack already shows these commands. Publish the count once the turn settles.
-    if (run === steps.current && !run.positions.length && run.tools.length === 1 && run.tools[0][0] === "execute" &&
-        page.attached() && view()?.state === "running") return;
-    return run;
+    const run = runs().get(ord);
+    if (run?.start === ord && grouped(run) && run !== liveRun()) return run;
   };
   const folded = (ord: number) => {
     const run = runs().get(ord);
@@ -907,8 +912,8 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               <Switch>
                 <Match when={view()?.state === "running"}>
                   <p class="activity" role="status">
-                    <Show when={page.activeTool()} fallback={<><StateMark state="running" />{t.chat.running}</>}>
-                      {(call) => <ToolStack call={call()} />}
+                    <Show when={activity()} fallback={<><StateMark state="running" />{t.chat.running}</>}>
+                      {(tools) => <ToolStack activity={tools()} />}
                     </Show>
                   </p>
                 </Match>
