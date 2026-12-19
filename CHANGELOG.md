@@ -3,6 +3,17 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.18 - 2026-12-19
+
+### Features
+
+- **client**: Add Shuttle and restore native mobile text selection (#39)
+
+### Fixes
+
+- **workbench**: Keep mixed tool activity live and remove legacy migrations (#37)
+- **client**: Scroll wide Markdown code blocks without wrapping (#38)
+
 ## 0.1.17 - 2026-12-18
 
 ### Fixes
