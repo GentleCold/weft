@@ -152,7 +152,6 @@ pub fn disarm(meta: &mut Meta) {
 /// and pause earlier instructions in the same transaction, before startup.
 pub fn bind(db: &mut rusqlite::Connection, room: &str) -> Result<()> {
     let tx = db.transaction()?;
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS schedule_owner (room TEXT PRIMARY KEY)")?;
     if !tx
         .prepare("SELECT 1 FROM schedule_owner WHERE room=?1")?
         .exists([room])?

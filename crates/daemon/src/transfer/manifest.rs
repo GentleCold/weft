@@ -65,53 +65,8 @@ pub(crate) struct Backup {
 impl Backup {
     pub fn parse(raw: &str, hash: &str) -> Result<Self> {
         ensure!(STANDARD.encode(Sha256::digest(raw)) == hash, INVALID);
-        let mut space: SpaceIndex = serde_json::from_str(raw)?;
+        let space: SpaceIndex = serde_json::from_str(raw)?;
         ensure!(space.thread_only.is_none(), INVALID);
-        // The v3 archive digest covers the original bytes. Resolve provider
-        // references only after verifying it, before checking local profiles.
-        #[derive(serde::Deserialize)]
-        struct Binding {
-            native_auth: Option<bool>,
-            provider_id: Option<String>,
-        }
-        #[derive(serde::Deserialize)]
-        struct Index {
-            presets: Vec<Binding>,
-        }
-        let index: Index = serde_json::from_str(raw)?;
-        if index.presets.iter().any(|p| p.native_auth.is_some()) {
-            let mut bindings = HashMap::new();
-            for (p, b) in space.presets.iter().zip(index.presets) {
-                ensure!(
-                    p.machine_id == space.machine_id
-                        && b.native_auth == Some(b.provider_id.is_none()),
-                    INVALID
-                );
-                ensure!(
-                    bindings.insert(p.id.clone(), b.provider_id).is_none(),
-                    INVALID
-                );
-            }
-            // Match the catalog even if equal timestamps were exported in a different order.
-            space
-                .presets
-                .sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-            let mut handles = HashMap::new();
-            let mut canonical = HashMap::new();
-            space.presets.retain(|p| {
-                let first = handles
-                    .entry((p.cli, p.env_id.clone()))
-                    .or_insert_with(|| p.id.clone());
-                canonical.insert(p.id.clone(), first.clone());
-                *first == p.id
-            });
-            for s in &mut space.sessions {
-                ensure!(s.provider_id.is_none(), INVALID);
-                s.provider_id
-                    .clone_from(bindings.get(&s.preset_id).context(INVALID)?);
-                s.preset_id = canonical.get(&s.preset_id).context(INVALID)?.clone();
-            }
-        }
         let mut seen = HashMap::new();
         let mut roots = Vec::new();
         let mut directories = HashSet::new();
@@ -298,23 +253,29 @@ impl Backup {
 }
 
 #[test]
-fn archived_bindings_use_the_same_handle_as_the_live_catalog() -> Result<()> {
-    let raw = serde_json::to_string_pretty(&serde_json::json!({
+fn backup_preserves_thread_bindings_and_rejects_unsupported_presets() -> Result<()> {
+    let mut index = serde_json::json!({
         "machine_id":"m","order":[],
         "presets":[
-            {"id":"b","machine_id":"m","cli":"codex","created_at":1,"native_auth":false,"provider_id":"remote"},
-            {"id":"a","machine_id":"m","cli":"codex","created_at":1,"native_auth":true},
-            {"id":"c","machine_id":"m","cli":"codex","created_at":1,"native_auth":true,"env_id":"custom"}
+            {"id":"b","machine_id":"m","cli":"codex","created_at":1},
+            {"id":"a","machine_id":"m","cli":"codex","created_at":1}
         ],
         "projects":[{"id":"p","machine_id":"m","name":"test","cwd":".","created_at":1}],
-        "sessions":[{"id":"s","project_id":"p","preset_id":"b","run_id":"r","cwd":".","state":"idle",
-            "title":"","avatar":0,"unread":false,"created_at":1,"updated_at":1}]
-    }))?;
+        "sessions":[{"id":"s","project_id":"p","preset_id":"b","provider_id":"remote","run_id":"r",
+            "cwd":".","state":"idle","title":"","avatar":0,"unread":false,"created_at":1,"updated_at":1}]
+    });
+    let raw = serde_json::to_string_pretty(&index)?;
     let digest = STANDARD.encode(Sha256::digest(&raw));
     assert!(Backup::parse(&format!("{raw} "), &digest).is_err());
     let space = Backup::parse(&raw, &digest)?.space;
     assert_eq!(space.presets.len(), 2);
-    assert_eq!(space.sessions[0].preset_id, "a");
+    assert_eq!(space.sessions[0].preset_id, "b");
     assert_eq!(space.sessions[0].provider_id.as_deref(), Some("remote"));
+    for field in ["provider_id", "native_auth"] {
+        index["presets"][0][field] = serde_json::Value::Null;
+        let raw = index.to_string();
+        assert!(Backup::parse(&raw, &STANDARD.encode(Sha256::digest(&raw))).is_err());
+        index["presets"][0].as_object_mut().unwrap().remove(field);
+    }
     Ok(())
 }

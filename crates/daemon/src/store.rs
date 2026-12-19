@@ -583,37 +583,29 @@ fn initialize(db: &mut Connection) -> anyhow::Result<()> {
         outline::schema(&tx)?;
         usage::schema(&tx)?;
         forks::exclude_inherited_usage(&tx)?;
+        // These receipts belong to this installation and stay out of history copies.
+        tx.execute_batch(
+            "CREATE TABLE retired_links(scope TEXT PRIMARY KEY) WITHOUT ROWID;
+             CREATE TABLE released_uploads(path TEXT PRIMARY KEY) WITHOUT ROWID;
+             CREATE TABLE schedule_owner(room TEXT PRIMARY KEY);",
+        )?;
+        drafts::stash_schema(&tx)?;
         tx.commit()?;
     }
-    // Installation-local outbox, never included in a history copy.
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS retired_links(scope TEXT PRIMARY KEY) WITHOUT ROWID",
-    )?;
-    drafts::stash_schema(db)?;
-    // Keep checkout ownership while resolving a lost registration receipt.
-    // The Hub retires unpublished copies. A committed thread instead holds
-    // its original instruction for review, without guessing credentials.
-    db.execute(
-        "UPDATE sessions SET creation=json_remove(json_set(creation,
-            '$.registration.retire',json('true'),'$.reference',json('false'),
-            '$.registration.selection',json_object('preset_id',json_extract(creation,'$.preset_id'))
-        ),'$.registration.fork','$.preset_id')
-        WHERE creation IS NOT NULL AND json_type(creation,'$.registration.selection') IS NULL
-          AND json_type(creation,'$.registration.fork') IN ('true','false')
-          AND json_extract(creation,'$.registration.id')=id
-          AND json_type(creation,'$.preset_id')='text'",
-        [],
-    )?;
     // Check attachment ownership even on a warm open, before resuming a purge.
     upload_refs::install(db)
 }
 
 fn validate_schema(db: &Connection) -> anyhow::Result<()> {
-    // Prepare only. Never scan user content to decide whether to open a store.
+    // Check the schema without scanning the transcript.
     for query in [
         "SELECT id,cli_session,title,seq,usage_in,usage_out,queue,side,mark,origin,
             default_model,checkpoint,timeline,wakes,creation,usage_cached FROM sessions",
         "SELECT id,draft,draft_files,draft_origin FROM drafts",
+        "SELECT scope FROM retired_links",
+        "SELECT path FROM released_uploads",
+        "SELECT room FROM schedule_owner",
+        "SELECT slot,session,key,at,text,files FROM stashes",
         "SELECT session,ord,seq,id,body,point,upload_ids,at,parent FROM items",
         "SELECT session,ord,id,seq,at,parent,point,kind,preview,parts,octets,activity FROM item_outline",
         "SELECT session,rows FROM thread_counts",
@@ -654,14 +646,21 @@ fn validate_schema(db: &Connection) -> anyhow::Result<()> {
     for (kind, names) in [
         ("index", "item_versions installation_roots agenda moved_files recent_messages message_position
          related_items session_rows completed_replies turn_starts recovery_items linked_items prompt_items
-         search_messages usage_dates usage_forks"),
+         search_messages usage_dates usage_forks active_stashes"),
         ("trigger", "reserve_fork_target preserve_fork_UPDATE preserve_fork_DELETE delete_draft
          outline_insert outline_update outline_delete outline_point count_insert count_delete
-         text_insert text_update text_delete usage_delete usage_cut usage_insert usage_update skip_inherited_usage"),
+         text_insert text_update text_delete usage_delete usage_cut usage_insert usage_update skip_inherited_usage delete_stashes"),
     ] {
         for name in names.split_whitespace() {
             anyhow::ensure!(present.exists((kind, name))?, "missing {kind} {name}");
         }
+    }
+    // Only pending registrations need a selection. Never infer one from a past run.
+    let mut pending =
+        db.prepare("SELECT creation FROM sessions INDEXED BY agenda WHERE creation IS NOT NULL")?;
+    let mut rows = pending.query([])?;
+    while let Some(row) = rows.next()? {
+        json_field::<crate::agenda::Creation>(row, 0)?;
     }
     Ok(())
 }
@@ -771,7 +770,7 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
 }
 
 #[test]
-fn interrupted_creation_is_held_once_without_replaying_the_instruction() -> anyhow::Result<()> {
+fn unsupported_creation_stops_startup_without_rewriting_the_instruction() -> anyhow::Result<()> {
     let mut db = Connection::open_in_memory()?;
     initialize(&mut db)?;
     let old = serde_json::json!({
@@ -784,19 +783,13 @@ fn interrupted_creation_is_held_once_without_replaying_the_instruction() -> anyh
         "INSERT INTO sessions(id,creation) VALUES('s',?1)",
         [old.to_string()],
     )?;
-    initialize(&mut db)?;
-    initialize(&mut db)?;
-    let held: crate::agenda::Creation =
-        db.query_row("SELECT creation FROM sessions WHERE id='s'", [], |row| {
-            json_field(row, 0)
-        })?;
-    assert!(held.registration.retire);
-    assert_eq!(held.registration.selection.preset_id, "old");
-    assert_eq!(held.instruction(false).text, "Keep me");
-    assert_eq!(
-        held.instruction(false).delivery,
-        Some(weft_proto::SendStatus::Review)
-    );
+    let before = db.total_changes();
+    assert!(initialize(&mut db).is_err());
+    assert_eq!(db.total_changes(), before);
+    let saved: String = db.query_row("SELECT creation FROM sessions WHERE id='s'", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(saved, old.to_string());
     Ok(())
 }
 
@@ -816,6 +809,12 @@ fn unrelated_schema_is_left_untouched() -> anyhow::Result<()> {
 #[test]
 fn incomplete_indexes_stop_startup_before_recovery() -> anyhow::Result<()> {
     for change in [
+        "DROP TABLE retired_links",
+        "DROP TABLE released_uploads",
+        "DROP TABLE schedule_owner",
+        "DROP TABLE stashes",
+        "DROP INDEX active_stashes",
+        "DROP TRIGGER delete_stashes",
         "DROP TABLE usage_turns",
         "DROP INDEX turn_starts",
         "DROP TRIGGER outline_insert",

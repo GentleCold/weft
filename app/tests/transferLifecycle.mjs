@@ -19,6 +19,13 @@ const vite = await createServer({
       if (id.endsWith("/lib/tunnel.ts")) return "export const openTunnel = (meeting, events) => meeting.open(events)";
       if (id.endsWith("/lib/cloud.ts")) return "export const openControl = undefined";
       if (id.endsWith("/lib/credentials.ts")) return "export const seal = async (_, value) => value, open = seal";
+      if (id.endsWith("/lib/archives.ts")) return `
+        export class NeedKey extends Error {}
+        export async function reader(index) {
+          if (index instanceof Error) throw index;
+          return { index };
+        }
+      `;
       if (id.endsWith("/state/hub.ts")) return `
         export const targets = new Map(), targetOfMachine = id => targets.get(id);
         export const hub = { projects: [], presets: [] }, projectAt = () => {}, importProject = async () => {};
@@ -50,6 +57,26 @@ beforeEach(t => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   Object.assign(window, { setTimeout, clearTimeout, setInterval, clearInterval });
   t.after(() => { closeAll(); flush(); targets.clear(); storage.clear(); });
+});
+
+test("backup inspection preserves current harness IDs and refuses settings bound to a preset", async () => {
+  const { inspect } = await vite.ssrLoadModule("/src/state/backup.ts");
+  const { t } = await vite.ssrLoadModule("/src/strings.ts");
+  const { NeedKey } = await vite.ssrLoadModule("/src/lib/archives.ts");
+  await assert.rejects(inspect(new NeedKey()), NeedKey);
+  await assert.rejects(inspect(new Error("invalid archive")), { message: t.backup.damaged });
+  const space = {
+    machine_id: "m", projects: [], presets: [{ id: "a", cli: "codex" }, { id: "b", cli: "codex" }],
+    sessions: [{ preset_id: "b", provider_id: "p" }],
+  };
+  const entry = { space, name: "Example", proof: "fixture", omitted: 0, start: 0, bytes: 8 };
+  const { entries } = await inspect([entry]);
+  assert.deepEqual(entries[0].space.presets.map(p => p.id), ["a", "b"]);
+  for (const binding of [{ native_auth: true }, { provider_id: "p" }]) {
+    const old = structuredClone(entry);
+    Object.assign(old.space.presets[0], binding);
+    await assert.rejects(inspect([old]), { message: t.backup.unsupportedPreset });
+  }
 });
 
 function machine(machineId) {

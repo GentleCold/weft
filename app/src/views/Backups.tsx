@@ -123,14 +123,7 @@ export function Backups(): JSX.Element {
         await refresh();
       } else if (!opened) {
         const file = await sourceFile(active()!);
-        const result = await inspect(file, recovery()).catch((error) => {
-          if (error instanceof NeedKey) {
-            setNeeded(true);
-            return;
-          }
-          throw new Error(labels.damaged);
-        });
-        if (!result) return;
+        const result = await inspect(file, recovery());
         setNeeded(false);
         setSecret("");
         setPreview(result);
@@ -144,6 +137,10 @@ export function Backups(): JSX.Element {
         setStatus(labels.restored);
       }
     } catch (error) {
+      if (error instanceof NeedKey) {
+        setNeeded(true);
+        return;
+      }
       if (error instanceof CheckInstallation) setIndexOnly(true);
       setError(reasonOf(error));
     } finally {

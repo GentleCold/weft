@@ -84,10 +84,6 @@ impl Projection {
 }
 
 pub(crate) fn install(db: &mut Connection) -> Result<()> {
-    // Candidates for deletion survive a rebuild of the derived data.
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS released_uploads (path TEXT PRIMARY KEY) WITHOUT ROWID;",
-    )?;
     let mut index = Projection::default();
     // Treat trailing /. and repeated separators on old paths like
     // Path::file_name(). Managed basenames always start with 32 hex digits.

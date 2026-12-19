@@ -50,9 +50,11 @@ provider names only on the executing machine. Bind remote choices to the
 encrypted action and the selected harness to the Hub challenge.
 The daemon reports only opaque provider IDs. The Hub serializes admission
 with deletion, including pending checkouts. The daemon waits for the Hub
-to withdraw an unused ID before deleting local credentials. For interrupted
-creations without an explicit selection, resolve the Hub receipt first.
-Hold committed instructions for review and retire unpublished copies.
+to withdraw an unused ID before deleting local credentials. Require the
+saved selection on a pending registration. Reject an unsupported record
+before startup recovery. Read the encrypted catalog and backup index
+without merging harnesses or moving provider IDs. Store the provider ID
+on the thread.
 Changing the harness or directory starts a new native conversation at a turn
 boundary. Keep the old checkpoints and source directories on that machine.
 A continuation with the same harness, account, model and working location
