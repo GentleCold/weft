@@ -1,5 +1,5 @@
 import {
-  createEffect, createMemo, createProjection, createSignal, For, onCleanup, Show, untrack,
+  createEffect, createMemo, createProjection, createSignal, For, onCleanup, onSettled, Show, untrack,
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 
@@ -137,12 +137,8 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const toggleInbox = () => {
     setDialog(sharing() ? null : { kind: "shared" });
   };
-  const pinGroup = () => "pins:" + machineId();
   const pins = createMemo(() => machinePins(groups().pinned, projects(), machine()?.pin_order ?? []));
   const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
-  let pinList!: HTMLDivElement;
-  const movePins = paneMotion(".row");
-  createEffect(pins, () => movePins(pinList));
   const togglePin = (session: Session) => {
     const { id, pinned, project_id } = session;
     if (!pinSession(id, !pinned)) return;
@@ -252,16 +248,12 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
               <Show when={browsing() && machineId()} keyed>
                 {(id) => <ArchiveList machineId={id} filter={filter()} />}
               </Show>
-              {/* Keep both scroll roots mounted while viewing the archive. */}
-              <Show when={pins().length}>
-                <section class="project pin-group" data-project={pinGroup()} aria-label={t.side.pinned}>
-                  <div class="side-list pin-list" ref={pinList}>
-                    <SessionRows sessions={pins()} onPin={togglePin}
-                      onOrder={(ids) => orderGroup("order_pins", machineId(), ids)} />
-                  </div>
-                </section>
-              </Show>
+              {/* Keep the directory mounted while viewing the archive. */}
               <div class="side-list">
+                <Show when={pins().length}>
+                  <PinnedThreads sessions={pins()} onPin={togglePin}
+                    onOrder={(ids) => orderGroup("order_pins", machineId(), ids)} />
+                </Show>
                 <Show when={current().endpoint && !projects().length}>
                   <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
                 </Show>
@@ -462,9 +454,10 @@ function GroupGrip(props: {
     const list = handle.closest<HTMLElement>(".side-list, .machine-strip");
     if (!list) return;
     const bounds = list.getBoundingClientRect();
+    const pins = horizontal ? null : list.querySelector<HTMLElement>(".pin-list.fixed");
     const [point, start, end] = horizontal
-      ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top, bounds.bottom];
-    const speed = point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
+      ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top + (pins?.offsetHeight ?? 0), bounds.bottom];
+    const speed = pins && props.kind === "pin" ? 0 : point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
     if (speed) {
       const axis = horizontal ? "scrollLeft" : "scrollTop";
       const previous = list[axis];
@@ -591,6 +584,35 @@ type RowActions = {
   onPin?: (session: Session) => void;
   onOrder?: (ids: string[]) => void;
 };
+
+function PinnedThreads(props: Required<RowActions> & { sessions: Session[] }): JSX.Element {
+  let group!: HTMLElement;
+  const move = paneMotion(".row");
+  createEffect(() => props.sessions, () => move(group));
+  // Keep pins in the directory's one scroll root. Fix the entire group only
+  // when a project heading and two rows still fit below it.
+  onSettled(() => {
+    const list = group.parentElement!;
+    const resize = new ResizeObserver(() => {
+      const height = group.offsetHeight;
+      const row = group.querySelector<HTMLElement>(".row")?.offsetHeight || 46;
+      const fixed = height + 3 * row <= list.clientHeight;
+      group.classList.toggle("fixed", fixed);
+      list.style.setProperty("--pin-height", fixed ? height + "px" : "0px");
+    });
+    resize.observe(group);
+    resize.observe(list);
+    return () => {
+      resize.disconnect();
+      list.style.removeProperty("--pin-height");
+    };
+  });
+  return (
+    <section class="project pin-list" ref={group} aria-label={t.side.pinned}>
+      <SessionRows sessions={props.sessions} onPin={props.onPin} onOrder={props.onOrder} />
+    </section>
+  );
+}
 
 function SessionRows(props: RowActions & { sessions: Session[]; depths?: Map<string, number> }): JSX.Element {
   const rows = (sessions: () => Session[]) => (

@@ -42,7 +42,7 @@
   overflow-y: auto;
   padding-bottom: 18px;
   overscroll-behavior-y: contain;
-  scroll-padding-block: 44px 16px;
+  scroll-padding-block: calc(44px + var(--pin-height, 0px)) 16px;
   --row-height: max(50px, 1.48em + 28px);
 }
 @supports not selector(:popover-open) {
@@ -61,7 +61,7 @@
 }
 .project-head {
   position: sticky;
-  top: 0;
+  top: var(--pin-height, 0px);
   z-index: 1;
   display: flex;
   align-items: center;
@@ -348,16 +348,15 @@
   color: var(--muted);
 }
 .empty-directory .icon { width: 16px; height: 16px; }
-/* Keep both scroll areas laid out behind temporary lists, including virtual rows. */
+/* Keep the directory laid out behind the archive, including virtual rows. */
 .directory.browsing {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
 }
-.browsing > .pin-group { grid-area: 4 / 1; visibility: hidden; }
-.browsing > .side-list { grid-area: 5 / 1; visibility: hidden; }
-.browsing > .side-foot { grid-row: 6; }
-.archive-browser { grid-area: 4 / 1 / 6 / -1; }
+.browsing > .side-list { grid-area: 4 / 1 / 5 / -1; visibility: hidden; }
+.browsing > .side-foot { grid-row: 5; }
+.archive-browser { grid-area: 4 / 1 / 5 / -1; }
 .directory .archive-filter { display: flex; padding-block: 0; }
 .archive-filter:focus-within { border-color: var(--indigo); background: var(--paper); }
 .archive-filter input[type="search"] {
@@ -559,20 +558,15 @@
   height: 16px;
 }
 
-/* Pinned threads stay in reach as the project tree scrolls. */
-.pin-group { flex: none; padding-bottom: 6px; margin-bottom: 6px; }
-.pin-group::before { display: none; }
-.pin-group::after {
+/* All pins share the same scroll position as the projects. */
+.pin-list { padding-block: 2px 12px; background: var(--canvas); }
+.pin-list.fixed { position: sticky; top: 0; z-index: 5; }
+.pin-list::before { display: none; }
+.pin-list::after {
   content: "";
   position: absolute;
-  inset: auto 12px 0;
+  inset: auto 12px 5px;
   border-bottom: 1px solid var(--soft);
-}
-.pin-list.side-list {
-  contain: layout style;
-  max-height: min(27dvh, 6 * var(--row-height) + 4px);
-  padding-block: 2px;
-  scroll-padding-block: 2px;
 }
 .pin-list .row { margin-left: 9px; }
 .pin-list .row-main { padding-left: 9px; }
@@ -596,7 +590,7 @@
   overflow-wrap: anywhere;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .archive-browser, .directory:not(.browsing) > :is(.side-list, .pin-group) {
+  .archive-browser, .directory:not(.browsing) > .side-list {
     animation: arrive 150ms ease-out;
   }
 }
@@ -643,27 +637,21 @@
 @media (pointer: coarse) {
   .project .row > .row-acts { display: none; }
 }
-/* Short touch screens have more space beside the projects than above them. */
 @media (max-height: 540px) {
   .directory { overflow-y: auto; }
   .directory > .side-list { min-height: 116px; }
-  .pin-list.side-list { max-height: max(var(--row-height), 100dvh - 395px); }
 }
+/* Share a row for the brand and search on short touch screens. */
 @media (pointer: coarse) and (min-width: 560px) and (max-height: 540px) {
-  .directory:has(.pin-group), .directory.browsing {
+  .directory, .directory.browsing {
     display: grid;
     grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
     grid-template-rows: auto auto minmax(116px, 1fr) auto;
   }
   .directory .side-search { margin-block: 6px; }
-  .directory :is(.machine-head, .side-foot) { grid-column: 1 / -1; }
-  .browsing > .pin-group { grid-area: 3 / 1; }
-  .browsing > .side-list { grid-area: 3 / 2; }
+  .directory > :is(.machine-head, .side-foot, .side-list) { grid-column: 1 / -1; }
+  .browsing > .side-list, .archive-browser { grid-area: 3 / 1 / 4 / -1; }
   .browsing > .side-foot { grid-row: 4; }
-  .archive-browser { grid-area: 3 / 1 / 4 / -1; }
-  .pin-group { border-right: 1px solid var(--soft); padding-bottom: 0; container-type: size; }
-  .pin-group::after { display: none; }
-  .pin-list.side-list { max-height: 100cqh; }
 }
 .row-body small {
   display: flex;
@@ -713,8 +701,8 @@
   .side-foot .icon-btn, .project-head .project-fold { min-height: 44px; }
 }
 
-/* The compact and fixed views share one directory, including both scroll
-   positions. Reveal labels horizontally without reflowing the conversation. */
+/* The compact and fixed views share one directory and scroll position.
+   Reveal labels horizontally without reflowing the conversation. */
 .side.rail {
   z-index: 10;
   width: var(--list);
@@ -749,7 +737,7 @@
   .directory .project .row-main { padding-left: 9px; gap: 9px; }
   .directory .row.current::before { left: 0; height: 18px; top: calc(50% - 9px); }
   .directory .project-head { padding-bottom: 1px; }
-  .directory .side-list > .project + .project { border-top: 1px solid var(--soft); }
+  .directory .side-list > [data-project] + [data-project] { border-top: 1px solid var(--soft); }
 }
 .side.rail { container: rail / inline-size; }
 @container rail (width < 75px) {
