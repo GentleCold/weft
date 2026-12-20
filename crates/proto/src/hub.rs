@@ -16,6 +16,9 @@ pub struct SpaceIndex {
     pub presets: Vec<Preset>,
     pub sessions: Vec<Session>,
     pub order: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin_order: Option<Vec<String>>,
 }
 
 use crate::{Cli, Effort, Machine, Preset, Project, ProjectInput, Session, SessionState};

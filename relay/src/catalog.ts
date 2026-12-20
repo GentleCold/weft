@@ -557,7 +557,7 @@ export class Catalog {
       check(request.source !== machine.id);
       if (!commit) check(source?.online && source.endpoint && !source.endpoint.isolated && !machine.endpoint.isolated);
       check(space.projects.length === 1 && space.projects[0].cwd &&
-        (commit || !space.presets.length) && !space.order.length);
+        (commit || !space.presets.length) && !space.order.length && space.pin_order === undefined);
       const project = space.projects[0];
       if (threadOnly) {
         const existing = this.projects.get(project.id);
@@ -635,6 +635,9 @@ export class Catalog {
         effort: s.effort, created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
     });
     check(new Set(space.order).size === space.order.length && space.order.every((key) => directories.has(key)));
+    if (space.pin_order !== undefined) {
+      checkOrder(new Set(sessions.filter((s) => s.pinned).map((s) => s.id)), space.pin_order);
+    }
     if (projectOnly) {
       check(!machine.purged.some((id) => ids.has(id)));
       if (!commit) return;
@@ -661,7 +664,7 @@ export class Catalog {
     if (!commit) return;
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
-    await this.commit([{ ...machine, project_order: space.order, pin_order: [],
+    await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [],
       purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }

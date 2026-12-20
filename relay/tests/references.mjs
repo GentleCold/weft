@@ -175,6 +175,29 @@ test("sidebar orders persist only for complete lists and pin changes commit with
   assert.deepEqual(records.get(machine).pin_order, []);
 });
 
+test("full recovery validates and preserves ranked pins, including backups without ranks", async () => {
+  const [first, second, other, archived] = ["1", "2", "3", "4"].map(c => c.repeat(32));
+  const order = [second, first];
+  for (const pin_order of [order, undefined]) {
+    const { hub, machine, project, preset, parent, records } = catalog();
+    hub.sessions.clear();
+    hub.projects.clear();
+    hub.presets.clear();
+    const sessions = [first, second, other, archived].map(id => ({ ...parent, id, pinned: id !== other,
+      created_at: 1, updated_at: 1, archived: id === archived ? "stamp" : null }));
+    const space = { machine_id: machine, order: [project], sessions,
+      projects: [{ id: project, name: "Sample", cwd: "/example", created_at: 1 }],
+      presets: [{ id: preset, cli: "codex", created_at: 1 }] };
+    const restore = pins => hub.restore({ type: "restore_space", space: { ...space, pin_order: pins } }, true);
+    for (const invalid of [[first], [second, second], [first, other], [first, archived], [first, preset]]) {
+      await assert.rejects(restore(invalid));
+    }
+    await restore(pin_order);
+    assert.deepEqual(records.get(machine).pin_order, pin_order ?? []);
+    assert.deepEqual(hub.machines.get(machine).pin_order, pin_order ?? []);
+  }
+});
+
 test("Antigravity effort overrides stay with the thread and can return to the model default", async () => {
   const { hub, machine, parent, preset, project } = catalog();
   hub.machines.get(machine).clis.push("agy");

@@ -229,6 +229,10 @@ export const canAddPane = () => !narrow() && !allPanes().includes(null) && paneC
 /** Shows a session: in the pane it already has, or else in the one the user is in. */
 export function select(sessionId: string): void {
   visitThread(sessionId);
+  displayThread(sessionId);
+}
+
+function displayThread(sessionId: string): void {
   revealPane();
   const { panes, focus } = arranged;
   const at = panes.indexOf(sessionId);
@@ -303,7 +307,6 @@ function revealPane() {
 
 export function showPane(sessionId: string | null) {
   revealPane();
-  if (sessionId === selected()) visitThread(sessionId);
   focusPane(sessionId);
   setPane("chat");
 }
@@ -776,8 +779,11 @@ export function openPreview(preview: Preview, source?: Element | null) {
 
 export function pinPreview(preview: Zoomed) {
   const id = selected() || preview.sessionId;
-  if (id && narrow()) revealSession(id);
-  else if (!selected() && id) select(id);
+  if (id && narrow()) {
+    closeThreadPanel(id);
+    setZoomed(null);
+  }
+  if (id && !selected()) displayThread(id);
   else showPane(id);
   setPinnedPreview(preview);
 }

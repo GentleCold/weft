@@ -11,4 +11,4 @@ export type SpaceIndex = { machine_id: string,
 /**
  * Install a single thread into the named existing project.
  */
-thread_only?: boolean, projects: Array<Project>, presets: Array<Preset>, sessions: Array<Session>, order: Array<string>, };
+thread_only?: boolean, projects: Array<Project>, presets: Array<Preset>, sessions: Array<Session>, order: Array<string>, pin_order?: Array<string>, };

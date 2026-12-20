@@ -290,6 +290,9 @@ it lists every machine, every project on one machine or every active pin on
 one machine exactly once. Protocol 11 adds an optional machine `pin_order`.
 Write it with changes to pin membership. Older records have no ranked pins.
 Use creation time and ID to place unranked pins consistently on every client.
+Full backups include the complete displayed order in `SpaceIndex.pin_order`.
+Validate it against all active pins on restore. An absent order uses the
+same creation-time fallback. Project copies never replace a machine's order.
 
 The optional thread `unread_mark` is a manual reminder. The Hub assigns it
 a fresh identifier. An explicit visit or menu action clears just the

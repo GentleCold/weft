@@ -1,7 +1,7 @@
 import { createSignal, onSettled, Show } from "solid-js";
 import { captureDrag } from "../lib/drag";
 import { attach } from "../state/attachments";
-import { hideViewer, select, selected } from "../state/ui";
+import { hideViewer, selected, showPane } from "../state/ui";
 import { t } from "../strings";
 import { Button } from "./ui";
 
@@ -82,7 +82,7 @@ export function ImageSelection(props: { image: () => HTMLImageElement; id: strin
       if (!layer.isConnected) return;
       if (selected() !== props.id || !attach(props.id, [file])) return warn(t.thread.noInput);
       hideViewer();
-      select(props.id);
+      showPane(props.id);
       props.done();
     } catch {
       warn(t.zoom.cropFailed);

@@ -7,7 +7,7 @@ import { insertText } from "../state/attachments";
 import { lineNumber } from "../lib/symbols";
 import { hub, machineOf, sessionOf } from "../state/hub";
 import { content, prompt } from "../state/sessions";
-import { dismissReview, hideViewer, protectReview, select, selected, type Viewing } from "../state/ui";
+import { dismissReview, hideViewer, protectReview, selected, showPane, type Viewing } from "../state/ui";
 import { t } from "../strings";
 import { Button, Icon, IconButton } from "./ui";
 
@@ -174,7 +174,7 @@ export function Review(props: { source: Source; active: boolean; path?: string; 
     if (!insertText(session(), text, "end")) return setStatus(t.thread.noInput);
     if (!comment()) close();
     hideViewer();
-    select(session());
+    showPane(session());
   };
   onCleanup(() => {
     protectReview(tab, false);

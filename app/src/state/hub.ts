@@ -9,7 +9,7 @@ import { createMemo, createSignal, createStore, merge, reconcile, snapshot, untr
 import {
   asset, assetScope, catalogCache, clearCache, deleteCache, onClearDownloads, pendingWork, readLists, writeLists,
 } from "../lib/cache";
-import { updatePins } from "../lib/directory";
+import { machinePins, updatePins } from "../lib/directory";
 import { deviceReader } from "../lib/credentials";
 import { clientVersion } from "../lib/update";
 import { t } from "../strings";
@@ -797,11 +797,15 @@ export function portableSpaces() {
     const machine_id = machine.id;
     const agents = presets.filter((preset) => preset.machine_id === machine_id);
     const ids = new Set(agents.map((b) => b.id));
+    const owned = projects.filter((p) => p.machine_id === machine_id);
+    const threads = sessions.filter((s) => ids.has(s.preset_id));
+    const pins = threads.filter((s) => s.pinned && !s.archived);
     const space: SpaceIndex = {
       machine_id, order: machine.project_order,
-      projects: projects.filter((p) => p.machine_id === machine_id),
+      pin_order: machinePins(pins, owned, machine.pin_order ?? []).map((s) => s.id),
+      projects: owned,
       presets: agents,
-      sessions: sessions.filter((s) => ids.has(s.preset_id)).map(({ notice_seq: _, question_seq: _question, ...s }) => ({ ...s, title: s.named ? s.title : "" })),
+      sessions: threads.map(({ notice_seq: _, question_seq: _question, ...s }) => ({ ...s, title: s.named ? s.title : "" })),
     };
     return { name: machine.name, space };
   });
