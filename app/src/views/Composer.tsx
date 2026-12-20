@@ -247,6 +247,7 @@ export function Composer(props: {
     }
   };
   const [unsent, setUnsent] = createSignal("");
+  const [inFence, setInFence] = createSignal(false);
   const [tight, setTight] = createSignal(false);
   const [shortHint, setShortHint] = createSignal(false);
   const saving = createMemo(() => outbox.saving.filter((sent) => sent.sessionId === sessionId));
@@ -531,6 +532,7 @@ export function Composer(props: {
       text: untrack(text),
       placeholder: untrack(hint),
       onChange: edit,
+      onFence: setInFence,
       onMention: setMention,
       onFocus: (next) => {
         setFocused(next);
@@ -679,7 +681,16 @@ export function Composer(props: {
             }} />
           <span class="grow" />
           <Show when={editing()} fallback={
-            <Show when={!tight() && !touch && !props.busy}><small class="send-hint">{t.chat.shortcuts}</small></Show>
+            <Show when={inFence()} fallback={
+              <Show when={!tight() && !touch && !props.busy}><small class="send-hint">{t.chat.shortcuts}</small></Show>
+            }>
+              <button class="leave-fence" type="button" title={t.chat.leaveFenceKey} aria-label={t.chat.leaveFence}
+                aria-keyshortcuts="Alt+Enter" onPointerDown={(event) => event.preventDefault()}
+                onClick={() => editor?.leaveFence()}>
+                <Icon name="leaveFence" />
+                <Show when={!tight()}><span>{t.chat.leaveFence}</span></Show>
+              </button>
+            </Show>
           }>
             <span class="delivery" role="status" aria-label={t.chat.recalling}>
               <BusyDots />

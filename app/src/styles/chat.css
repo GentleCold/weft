@@ -599,6 +599,23 @@
   color: var(--muted);
   flex: none;
 }
+.leave-fence {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  min-width: 34px;
+  height: 34px;
+  border: 0;
+  padding: 0 7px;
+  background: transparent;
+  color: var(--indigo);
+  font-size: 12px;
+}
+.leave-fence .icon { width: 17px; height: 17px; }
+@media (hover: hover) { .leave-fence:hover { background: var(--sky); } }
+@media (pointer: coarse) { .leave-fence { min-width: 40px; height: 42px; } }
 .composer-bar .model-only,
 .composer-bar > .select.small > .select-field {
   border: 0;
@@ -687,8 +704,8 @@
 @container (max-width: 372px) {
   .composer .composer-bar { gap: 2px; }
   .composer-bar > .select.small > .select-field { padding-inline: 2px; }
-  .composer-bar:has(.wait-next, .immediate) .select-lead { display: none; }
-  .composer-bar:has(.wait-next, .immediate) .choice-label::before { content: none; }
+  .composer-bar:has(.wait-next, .immediate, .leave-fence) .select-lead { display: none; }
+  .composer-bar:has(.wait-next, .immediate, .leave-fence) .choice-label::before { content: none; }
 }
 /* The commands a slash calls for: the call, then what it does. */
 .choices.completions .choice-caption {
@@ -890,6 +907,23 @@
 .user .cm-fence {
   padding-inline: 8px;
 }
+.composer-text .cm-line.cm-fence {
+  border-inline: 7px solid transparent;
+  background: var(--tint) padding-box;
+  line-height: 1.65;
+  box-shadow: none;
+}
+.composer-text .cm-fence-first {
+  padding-top: 6px;
+  border-top-left-radius: 16px 9px;
+  border-top-right-radius: 16px 9px;
+}
+.composer-text .cm-fence-last {
+  padding-bottom: 6px;
+  border-bottom-left-radius: 16px 9px;
+  border-bottom-right-radius: 16px 9px;
+}
+.composer-text .cm-fence .cm-mark { color: var(--indigo); opacity: 1; }
 /* The composer and sent text use the same gutter, including on wrapped lines. */
 :is(.composer-text, .user) .cm-line:is(.cm-quote, .cm-item) {
   padding-left: calc(var(--cm-pad, 0px) + var(--quote-pad, 0px) + var(--lead, 0px));
@@ -903,6 +937,8 @@
   white-space: pre;
   padding-right: .16em;
 }
+/* The editable separator takes up a space in the body of a draft. */
+.composer-text .cm-lead { width: calc(var(--lead) - .3em); }
 .cm-bullet, .cm-task {
   position: relative;
   display: inline-block;

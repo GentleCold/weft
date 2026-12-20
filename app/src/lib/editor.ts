@@ -15,7 +15,7 @@ import {
 } from "@codemirror/view";
 
 import { t } from "../strings";
-import { editorMarkdown } from "./editorMarkdown";
+import { draftFence, editorMarkdown, leaveFence, pairFence } from "./editorMarkdown";
 import { mentionAt } from "./mention";
 import { listIndent } from "./listEditing";
 import { fileSvg, fileType } from "./filetypes";
@@ -29,6 +29,7 @@ export interface EditorOptions {
   placeholder: string;
   /** The text changed under the user's hands. */
   onChange: (text: string) => void;
+  onFence: (inside: boolean) => void;
   onMention?: (part?: string) => void;
   onFocus?: (focused: boolean) => void;
   onSubmit: () => void;
@@ -53,6 +54,7 @@ export interface Editor {
    *  the end. Not reported to `onChange`. */
   setText(text: string): void;
   setPlaceholder(text: string): void;
+  leaveFence(): void;
   focus(): void;
   destroy(): void;
 }
@@ -128,7 +130,7 @@ function decorate(view: EditorView): DecorationSet {
       if (name === "TaskMarker") {
         const item = items.get(doc.lineAt(from).from);
         if (item) {
-          item.end = after(to);
+          item.end = to;
           found.push(mark(taskClass(doc.sliceString(from, to))).range(from, to));
         }
         return;
@@ -166,7 +168,9 @@ function decorate(view: EditorView): DecorationSet {
         }
         if (layout.name === "cm-task-prefix") found.push(Decoration.replace({}).range(from, after(to)));
         else found.push(mark(layout.name).range(from, to));
-        items.set(start, { end: after(to), lead: layout.lead });
+        // Chromium can append IME preedit text to the preceding space.
+        // Keep that space in the body, outside the fixed-width marker.
+        items.set(start, { end: to, lead: layout.lead });
       }
     },
   });
@@ -449,6 +453,8 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
         keymap.of([
           { key: "Ctrl-a", run: selectAll },
           { key: "Mod-a", run: selectAll },
+          { key: "Alt-Enter", run: leaveFence },
+          { key: "Enter", run: pairFence },
           { key: "Tab", run: (editor) => listIndent(editor, false), shift: (editor) => listIndent(editor, true) },
           {
             key: "Enter",
@@ -480,6 +486,9 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
         EditorView.updateListener.of((update) => {
           // Some IMEs repeat the same caret after committing a character.
           const moved = update.selectionSet && !update.startState.selection.eq(update.state.selection);
+          if (moved || update.docChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
+            options.onFence(!!draftFence(update.state));
+          }
           if (options.onMention && (moved || update.docChanged)) {
             // A click or an arrow only dismisses. Moving back across old
             // text must not reopen the menu, even at a previous trigger.
@@ -495,6 +504,7 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
       ],
     }),
   });
+  options.onFence(!!draftFence(view.state));
   let alive = true;
   if (options.browse) {
     void import("./vim").then(({ enable }) => { if (alive) enable(view, parent); }).catch(() => {});
@@ -541,6 +551,9 @@ export function createEditor(parent: HTMLElement, options: EditorOptions): Edito
       } finally {
         quiet = false;
       }
+    },
+    leaveFence() {
+      if (!composing && leaveFence(view)) view.focus();
     },
     setPlaceholder: (text) => view.dispatch({ effects: hint.reconfigure(placeholder(text)) }),
     focus: () => view.focus(),
