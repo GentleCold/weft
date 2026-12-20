@@ -215,6 +215,11 @@ export function markdownPath(path: string): boolean {
   return BY_EXTENSION[extension(path)]?.language === "markdown";
 }
 
+/** Formats the local player can offer independently of filename badges. */
+export function videoPath(path: string): boolean {
+  return ["mp4", "m4v", "webm"].includes(extension(path));
+}
+
 /** What the file called `path` is. A name nothing is known of is a plain
  *  page. */
 export function fileType(path: string): FileType {

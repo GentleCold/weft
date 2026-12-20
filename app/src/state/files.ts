@@ -2,7 +2,7 @@ import { createSignal, getObserver, onCleanup } from "solid-js";
 
 import { fileKey, sessionAsset } from "./hub";
 import { FileBlocks } from "../lib/fileBlocks";
-import { fileType } from "../lib/filetypes";
+import { videoPath } from "../lib/filetypes";
 import { t } from "../strings";
 import type { FileReply } from "../lib/fileWorker";
 import { fromBase64, hex } from "../lib/bytes";
@@ -219,24 +219,25 @@ async function load(sessionId: string, path: string, file: Entry) {
       file.state = { ...file.state, validation: "pending" };
       file.changed();
     }
-    const request = { kind: "read_file", path, known, binary: true } as const;
+    const video = videoPath(path);
+    const request = { kind: "read_file", path, known, binary: video || undefined } as const;
     const read = async (separate: boolean) => {
       let percent = -1;
-      const blocks = new FileBlocks((received, size) => {
+      const blocks = video ? new FileBlocks((received, size) => {
         const next = Math.floor(100 * received / size);
         if (signal.aborted || file.state.status !== "loading" || next === percent) return;
         percent = next;
         file.state = { status: "loading", progress: { received, size } };
         file.changed();
-      });
-      const reply: FileReply = await query(sessionId, request, "file", signal, { blocks, separate });
-      const raw = await blocks.finish(reply).catch(() => { throw new Error(t.viewer.readFailed); });
+      }) : undefined;
+      const options = blocks ? { blocks, separate } : undefined;
+      const reply: FileReply = await query(sessionId, request, "file", signal, options);
+      const raw = await blocks?.finish(reply).catch(() => { throw new Error(t.viewer.readFailed); });
       return { reply, raw };
     };
     // A failed secondary dial or interrupted video must not strand a live viewer.
-    const separate = fileType(path).mark === "movie";
-    const { reply, raw } = await read(separate).catch(error => {
-      if (!separate || signal.aborted || !(error instanceof Error) ||
+    const { reply, raw } = await read(video).catch(error => {
+      if (!video || signal.aborted || !(error instanceof Error) ||
           error.message !== "offline" || !reachable(sessionId)) throw error;
       if (file.state.status === "loading") {
         file.state = { status: "loading" };

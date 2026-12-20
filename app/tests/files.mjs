@@ -148,7 +148,7 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
     export const reachable = () => true;
     export const calls = [];
     export const query = (_, request, kind, signal, options) => new Promise((resolve, reject) => {
-      calls.push({ request, signal, resolve, reject, separate: options.separate });
+      calls.push({ request, signal, resolve, reject, separate: options?.separate });
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
   `);

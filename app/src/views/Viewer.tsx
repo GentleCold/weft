@@ -6,6 +6,7 @@ import type { JSX } from "@solidjs/web";
 
 import { Download, downloadReady } from "./Download";
 import { DocumentView } from "./DocumentView";
+import { videoPath } from "../lib/filetypes";
 import { formatOf } from "../lib/documents";
 import { captureDrag } from "../lib/drag";
 
@@ -367,7 +368,7 @@ function FileBody(props: FileTab & {
     const { mime, blob } = props.file;
     if (!blob) return "large";
     if (mime.startsWith("image/")) return "image";
-    if (mime === "video/mp4" || mime === "video/webm" || ["mp4", "m4v", "webm"].includes(suffix())) return "video";
+    if (mime === "video/mp4" || mime === "video/webm" || videoPath(props.file.path)) return "video";
     if (canReadSource() && source()) return "text";
     if (formatOf(suffix())) return "document";
     if (mime.startsWith("text/")) return ["md", "markdown"].includes(suffix()) ? "markdown" : "text";

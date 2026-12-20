@@ -188,7 +188,9 @@ pub async fn read_file(
                 }
             });
             let changed = known.as_ref() != Some(&hash);
-            let raw = changed && binary && bytes.len() >= 512 << 10 && !mime.starts_with("text/");
+            // Video codecs already compress their output. Keep DEFLATE for
+            // other formats, including XML-based images and raw bitmaps.
+            let raw = changed && binary && bytes.len() >= 512 << 10 && mime.starts_with("video/");
             reply = Reply::File {
                 path: path.to_string_lossy().into_owned(),
                 mime: mime.to_owned(),
@@ -1242,6 +1244,11 @@ async fn binary_reads_are_opt_in_and_respect_digests_and_size_limits() {
     let sample = vec![0xac; 512 << 10];
     std::fs::write(&path, &sample).unwrap();
     let hash = digest(&sample);
+    std::fs::write(dir.path().join("art.svg"), "<rect/>".repeat(80_000)).unwrap();
+    assert!(
+        matches!(read_file(dir.path(), "art.svg", None, true).await.unwrap(),
+        Reply::File { data: Some(_), bytes, .. } if bytes.is_empty())
+    );
     let read = |known, binary| read_file(dir.path(), name, known, binary);
     assert!(matches!(read(None, true).await.unwrap(),
         Reply::File { data: None, bytes, mime, digest: Some(d), .. }

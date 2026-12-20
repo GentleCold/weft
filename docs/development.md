@@ -437,7 +437,7 @@ must pass the separate 16 MiB multipart check.
 Flag 4 carries a complete block. Its JSON header ends at the first line
 feed. In a daemon reply, the `chunk` header precedes up to 60 KiB of raw
 DEFLATE. A client can opt into raw file blocks with `read_file.binary`.
-For a large binary file the daemon sends up to 60 KiB per block on the
+For MP4 and WebM videos of at least 512 KiB, the daemon sends up to 60 KiB per block on the
 request lane with `file_size` set to the total length. The final raw block
 sets `last`. A normal file reply follows with metadata, SHA-256 and no
 inline data. Verify the length and digest before using or caching bytes.
