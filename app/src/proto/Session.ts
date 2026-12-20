@@ -60,6 +60,10 @@ background?: boolean,
  */
 unread: boolean,
 /**
+ * User reminder, independent of notifications and automatic read receipts.
+ */
+unread_mark?: string,
+/**
  * Identifies this notification, even for two turns in one second.
  */
 notice?: string,

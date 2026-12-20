@@ -807,6 +807,12 @@ fn configuration_model(snapshot: &Value) -> Option<(&str, &str)> {
     Some((option["id"].as_str()?, option["currentValue"].as_str()?))
 }
 
+fn current_model(snapshot: &Value) -> Option<&str> {
+    configuration_model(snapshot)
+        .map(|(_, model)| model)
+        .or_else(|| snapshot["models"]["currentModelId"].as_str())
+}
+
 fn effort_option(snapshot: &Value) -> Option<&Value> {
     snapshot["configOptions"].as_array()?.iter().find(|row| {
         row["type"] == "select"
@@ -855,10 +861,8 @@ fn complete_options(mut reply: Value, early: &Value) -> Value {
     if !reply.is_object() {
         reply = json!({});
     }
-    let current = configuration_model(&reply)
-        .map(|(_, model)| model)
-        .or_else(|| reply["models"]["currentModelId"].as_str());
-    if current.is_some_and(|model| configuration_model(early).is_some_and(|(_, old)| old != model))
+    if current_model(&reply)
+        .is_some_and(|model| current_model(early).is_some_and(|old| old != model))
     {
         return reply;
     }
@@ -900,10 +904,21 @@ async fn configure(
     } else {
         select_model(rpc, launch, session, &mut snapshot).await?
     };
-    if let Some(model) = model {
-        let _ = events.send(AgentEvent::Model(model));
-    }
     let result = select_effort(rpc, launch, session, &mut snapshot).await;
+    // Applying a level can also select a different model family.
+    if let Some(active) = current_model(&snapshot).or(model.as_deref()) {
+        if launch
+            .model
+            .as_deref()
+            .is_some_and(|chosen| chosen != active)
+        {
+            let _ = events.send(AgentEvent::Efforts(None));
+            anyhow::bail!(
+                "Antigravity changed models. Check the model and thinking level before retrying."
+            );
+        }
+        let _ = events.send(AgentEvent::Model(active.to_owned()));
+    }
     // A rejected override must leave the new choices available for recovery.
     let _ = events.send(AgentEvent::Efforts(effort_options(&snapshot)));
     result
@@ -948,9 +963,7 @@ async fn select_model(
     opened: &mut Value,
 ) -> anyhow::Result<Option<String>> {
     let config = configuration_model(opened);
-    let current = config
-        .map(|(_, value)| value)
-        .or_else(|| opened["models"]["currentModelId"].as_str());
+    let current = current_model(opened);
     let Some(chosen) = &launch.model else {
         return Ok(current.map(str::to_owned));
     };

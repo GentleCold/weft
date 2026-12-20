@@ -237,7 +237,8 @@ export class Catalog {
   }
 
   snapshot(): HubToClient {
-    return { type: "snapshot", machines: [...this.machines.values()], presets: [...this.presets.values()],
+    return { type: "snapshot", features: ["agy_effort", "unread_marks"],
+      machines: [...this.machines.values()], presets: [...this.presets.values()],
       projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }
 
@@ -503,6 +504,13 @@ export class Catalog {
         await this.commit([{ ...session, context_limit: m.limit ?? undefined }]);
         return this.owner(session);
       }
+      case "toggle_unread_mark": {
+        const session = this.observed(m);
+        check(!session.archived);
+        if ((session.unread_mark ?? null) !== m.previous) return;
+        await this.commit([{ ...session, unread_mark: m.previous === null ? random() : undefined }]);
+        return;
+      }
       case "mark_read": case "tune_session": case "rename_session": case "pin_session": case "confirm_access": {
         const session = this.observed(m);
         check(!session.archived || m.type === "mark_read");
@@ -622,6 +630,7 @@ export class Catalog {
         pinned: !!s.pinned && !s.archived, archived: s.archived ? random() : null,
         archive_revision: s.archived || s.archive_revision ? this.nextArchive() : undefined,
         unread: !!s.unread, notice: s.unread ? random() : undefined,
+        unread_mark: !projectOnly && s.unread_mark ? random() : undefined,
         effort: s.effort, created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
     });
     check(new Set(space.order).size === space.order.length && space.order.every((key) => directories.has(key)));

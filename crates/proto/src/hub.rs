@@ -273,6 +273,12 @@ pub enum ClientToHub {
         thread: ThreadRevision,
         notice: Option<String>,
     },
+    /// Add a silent reminder when absent or clear the exact mark seen by the client.
+    ToggleUnreadMark {
+        #[serde(flatten)]
+        thread: ThreadRevision,
+        previous: Option<String>,
+    },
     /// Has the model requests of machine `id`'s agents leave through the
     /// machine `via`, which reaches the provider where `id` cannot; `None`
     /// has them leave from `id` itself again. A machine that others leave
@@ -352,6 +358,9 @@ pub enum HubToClient {
     },
     /// Full state, sent once after `Welcome`. Changes follow as they happen.
     Snapshot {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        features: Option<Vec<String>>,
         machines: Vec<Machine>,
         projects: Vec<Project>,
         presets: Vec<Preset>,

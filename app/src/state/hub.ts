@@ -11,7 +11,7 @@ import {
 } from "../lib/cache";
 import { updatePins } from "../lib/directory";
 import { deviceReader } from "../lib/credentials";
-import { clientVersion, newer } from "../lib/update";
+import { clientVersion } from "../lib/update";
 import { t } from "../strings";
 import { control, machineSecret, referenceScope, relayKey } from "../lib/cloud";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
@@ -58,6 +58,7 @@ interface HubState {
   reason: string;
   /** The hub's version; "" until it has answered. */
   version: string;
+  features: string[];
   /** How long the hub takes to answer, in ms; null until it has. */
   delay: number | null;
   /** True once the lists are filled: by the first snapshot, or before it
@@ -82,6 +83,7 @@ function blank(pairing: Pairing | null): HubState {
     status: "offline",
     reason: "",
     version: "",
+    features: [],
     delay: null,
     loaded: false,
     machines: [],
@@ -537,7 +539,9 @@ function changed(draft: HubState, old: Session, next: Session) {
   if (next.updated_at !== old.updated_at || next.forked_from !== old.forked_from) {
     draft.orderRevision[id] = (draft.orderRevision[id] ?? 0) + 1;
   }
-  if (next.unread !== old.unread) draft.readRevision[id] = (draft.readRevision[id] ?? 0) + 1;
+  if (next.unread !== old.unread || next.unread_mark !== old.unread_mark) {
+    draft.readRevision[id] = (draft.readRevision[id] ?? 0) + 1;
+  }
 }
 
 /** Changes a session here at once, where the hub is told: what the hub
@@ -572,7 +576,7 @@ export function tuneSession(id: string, effort: Session["effort"]): string | und
   const session = sessionOf(id);
   if (!session || session.archived) return t.side.changed;
   if (hub.status !== "online") return t.link.hubOffline;
-  if (byId(hub.presets, session.preset_id)?.cli === "agy" && !newer(hub.version, "0.1.25")) {
+  if (byId(hub.presets, session.preset_id)?.cli === "agy" && !hub.features.includes("agy_effort")) {
     return t.chat.updateEffort;
   }
   if (!change(id, { effort }, (thread) => ({ type: "tune_session", ...thread, effort }))) return t.link.hubOffline;
@@ -615,6 +619,31 @@ export function markRead(id: string, notice: string | null): void {
   const session = sessionOf(id);
   if (!session?.unread || (session.notice ?? null) !== notice) return;
   change(id, { unread: false }, (thread) => ({ type: "mark_read", ...thread, notice }));
+}
+
+export const hasUnread = (session: Session) => session.unread || !!session.unread_mark;
+
+function toggleMark(session: Session) {
+  return link?.send({ type: "toggle_unread_mark", ...threadRevision(session), previous: session.unread_mark ?? null });
+}
+
+// Only deliberate navigation consumes a manual reminder. A visible pane on
+// this or another client can keep acknowledging real replies independently.
+export function visitThread(id: string | null) {
+  untrack(() => {
+    const session = sessionOf(id);
+    if (session?.unread_mark && !session.archived && hub.features.includes("unread_marks")) toggleMark(session);
+  });
+}
+
+export function toggleUnread(session: Session) {
+  if (session.archived) return;
+  if (hub.status !== "online") return void setHubError(t.link.hubOffline);
+  if (session.unread_mark || !session.unread) {
+    if (!hub.features.includes("unread_marks")) return void setHubError(t.side.updateUnread);
+    if (!toggleMark(session)) return void setHubError(t.link.hubOffline);
+  }
+  if (session.unread) markRead(session.id, session.notice ?? null);
 }
 
 /** Sends the model requests of a machine's agents out through the machine
@@ -710,6 +739,7 @@ function connect(pairing: Pairing, version: string): void {
         draft.reason = note.reason ?? "";
         if (status === "online") draft.version = note.version ?? "";
         else {
+          draft.features = [];
           draft.delay = null;
           draft.clients = {};
           for (const machine of draft.machines) machine.online = false;
@@ -1049,6 +1079,7 @@ function receive(message: HubToClient): void {
   setHub((draft) => {
     switch (message.type) {
       case "snapshot": {
+        draft.features = message.features ?? [];
         fill(draft, message);
         break;
       }

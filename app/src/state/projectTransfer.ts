@@ -36,7 +36,8 @@ function historyIndex(project: ProjectInput, sessions: Session[], presets: Map<s
         preset_id: preset.id, cli: preset.cli });
       return { ...s, id: target, provider_id: undefined, model: s.provider_id ? null : s.model, project_id, worktree, preset_id: preset.id, cwd: project.cwd,
         title: s.named ? s.title : "", forked_from: ids.get(s.forked_from ?? "") ?? null,
-        needs_access: true, notice: undefined, notice_seq: undefined, question_seq: undefined, unread: false };
+        needs_access: true, notice: undefined, notice_seq: undefined, question_seq: undefined,
+        unread: false, unread_mark: undefined };
     }),
   };
   return { links, space };

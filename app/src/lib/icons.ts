@@ -54,6 +54,7 @@ export const ICONS = {
   lock: mark("M6 8H14Q17 8 17 11V15Q17 18 14 18H6Q3 18 3 15V11Q3 8 6 8V6a4 4 0 1 1 8 0V8",
     "M9 12a1 1 0 1 1 2 0V14a1 1 0 1 1-2 0Z"),
   inbox: mark("M2 11 5 4H15L18 11V16H2ZM2 11H7L8 13H12L13 11H18", "M7 7H13V9H7Z"),
+  unread: mark("M18 9V16H2V5H11M2 5L10 11L14 8", dot(16, 4, 2.7)),
   sidebar: mark(frame + "M9 3V17", "M3 6H7V9H3ZM3 11H7V14H3Z"),
   panel: mark(frame + "M11 3V17", "M13 6H17V9H13ZM13 11H17V14H13Z"),
   rightStack: mark(frame + "M10 3V17M10 10H18"),

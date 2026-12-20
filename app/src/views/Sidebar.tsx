@@ -14,8 +14,8 @@ import { revealSelection, scrollStrip } from "../lib/strip";
 import type { Machine, Project, Session } from "../proto";
 import { directoryLayer } from "../state/back";
 import {
-  archiveSession, archiving, deleteArchived, hub, orderGroup, orderMachines, pinSession, targetOf,
-  projectOf, sessionOf,
+  archiveSession, archiving, deleteArchived, hasUnread, hub, orderGroup, orderMachines, pinSession, targetOf,
+  projectOf, sessionOf, toggleUnread,
 } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import {
@@ -87,7 +87,7 @@ function lineage(sessions: Session[]) {
 }
 
 const newestFirst = (a: Session, b: Session) => b.updated_at - a.updated_at || a.id.localeCompare(b.id);
-const firstUnread = (sessions: Session[]) => untrack(() => sessions.find((item) => item.unread));
+const firstUnread = (sessions: Session[]) => untrack(() => sessions.find(hasUnread));
 const [locating, locate] = createSignal<string>();
 
 export function Sidebar(props: { covered: boolean }): JSX.Element {
@@ -164,7 +164,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const unreadPins = createMemo(() => {
     const first = new Map<string, Session>();
     for (const item of groups().pinned) {
-      if (!item.unread) continue;
+      if (!hasUnread(item)) continue;
       const id = projectOf(item)?.machine_id;
       if (id && !first.has(id)) first.set(id, item);
     }
@@ -307,7 +307,7 @@ function ArchiveList(props: { machineId: string; filter: string }): JSX.Element 
 function activity(session: Session) {
   const waiting = session.question_seq !== undefined && session.state !== "error";
   const state = waiting ? "needs_input" as const : session.state;
-  return { state, background: session.background, unread: session.unread };
+  return { state, background: session.background, unread: hasUnread(session), manual: !!session.unread_mark };
 }
 
 function SessionMark(props: { session: Session }): JSX.Element {
@@ -679,8 +679,14 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
       label: pinned ? t.side.unpin : t.side.pin,
       onSelect: () => props.onPin?.(props.session),
     };
+    const unread = hasUnread(props.session);
+    const read = {
+      icon: (unread ? "check" : "unread") as IconName,
+      label: unread ? t.side.markRead : t.side.markUnread,
+      onSelect: () => toggleUnread(props.session),
+    };
     return [
-      ...(archived ? [] : [pin]),
+      ...(archived ? [] : [pin, read]),
       ...(!archived && source ? [{
         icon: "copy" as const, label: t.project.copyThread,
         onSelect: () => setDialog({ kind: "project", project: source, copyId: id }),
@@ -708,7 +714,7 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
         pressed: menu(),
         current: current(),
         beside: !current() && slot() > 0,
-        unread: props.session.unread,
+        unread: hasUnread(props.session),
         forked: props.depth > 0,
         shelved: !!props.session.archived,
       }}
@@ -720,7 +726,7 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
       <button
         type="button"
         class="row-main"
-        aria-label={title()}
+        aria-label={title() + (hasUnread(props.session) ? " · " + t.side.unread : "")}
         aria-current={current() ? "true" : undefined}
         aria-haspopup="menu"
         aria-expanded={menu() ? "true" : "false"}

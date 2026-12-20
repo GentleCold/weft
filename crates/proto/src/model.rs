@@ -228,6 +228,10 @@ pub struct Session {
     pub background: Option<bool>,
     /// Set when a turn ends or needs input; cleared when any device reads it.
     pub unread: bool,
+    /// User reminder, independent of notifications and automatic read receipts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread_mark: Option<String>,
     /// Identifies this notification, even for two turns in one second.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -896,7 +896,7 @@ export class CloudHub extends DurableObject<Env> {
       } else {
         Object.assign(session, { cwd: m.cwd, updated_at: Math.floor(Date.now() / 1000), title: current.title,
           named: current.named, state: current.state, pinned: current.pinned, archived: current.archived,
-          unread: current.unread, notice: current.notice, notice_seq: current.notice_seq });
+          unread: current.unread, unread_mark: current.unread_mark, notice: current.notice, notice_seq: current.notice_seq });
       }
     }
     if (m.type === "worktree_made") {

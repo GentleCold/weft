@@ -433,6 +433,46 @@ test("archiving a mentioned thread preserves only the original client's read dir
   }
 });
 
+test("manual unread marks survive read receipts and clear only on the observed revision", async () => {
+  const events = [];
+  const { hub, parent, machine, records } = catalog(message => events.push(message));
+  const thread = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  const toggle = previous => hub.update({ type: "toggle_unread_mark", ...thread, previous });
+  const read = notice => hub.update({ type: "mark_read", ...thread, notice });
+  const current = () => hub.sessions.get(parent.id);
+  assert.ok(hub.snapshot().features.includes("unread_marks"));
+  assert.ok(hub.snapshot().features.includes("agy_effort"));
+  await toggle(null);
+  const first = current().unread_mark;
+  assert.ok(first);
+  await toggle(null);
+  assert.equal(records.get(parent.id).unread_mark, first);
+  assert.equal(current().updated_at, parent.updated_at);
+  assert.equal(current().notice, undefined);
+  assert.deepEqual(events.map(e => e.type), ["session_changed"]);
+  await hub.status(machine, { id: parent.id, state: "running", through: 5, question_seq: 4 });
+  const ticket = current().notice;
+  assert.ok(ticket);
+  await read(ticket);
+  assert.equal(current().unread_mark, first);
+  await toggle(first);
+  assert.equal(current().unread_mark, undefined);
+  await toggle(null);
+  const second = current().unread_mark;
+  assert.ok(second && second !== first);
+  await toggle(first);
+  assert.equal(current().unread_mark, second);
+  await hub.status(machine, { id: parent.id, state: "idle", through: 10 });
+  const done = current().notice;
+  await toggle(second);
+  assert.ok(done && current().unread);
+  assert.equal(current().notice, done);
+  assert.equal(events.filter(e => e.type === "notify").length, 2);
+  await assert.rejects(hub.update({ type: "toggle_unread_mark", ...thread, previous: null, archive_seen: 1 }));
+  await hub.commit([{ ...current(), archived: "stamp" }]);
+  await assert.rejects(toggle(null));
+});
+
 test("a live question survives completion and repeats do not issue another notice", async () => {
   const notices = [];
   const { hub, machine, parent } = catalog(message => {

@@ -15,7 +15,7 @@ import type {
   Cli, CliLogin, ContextUsage, ExtensionKind, FileDiff, Preset, Project, Reply, ReviewRange, Session, ThreadSelection, Usage,
 } from "../proto";
 import { hasUnfinishedAnswers } from "./answers";
-import { projectOf, sessionFile } from "./hub";
+import { projectOf, sessionFile, visitThread } from "./hub";
 import { profileKey } from "./pairing";
 import { present } from "./presence";
 
@@ -228,6 +228,7 @@ export const canAddPane = () => !narrow() && !allPanes().includes(null) && paneC
 
 /** Shows a session: in the pane it already has, or else in the one the user is in. */
 export function select(sessionId: string): void {
+  visitThread(sessionId);
   revealPane();
   const { panes, focus } = arranged;
   const at = panes.indexOf(sessionId);
@@ -269,6 +270,7 @@ export function split(beside: string | null, sessionId: string | null = null, ax
     return;
   }
   const at = panes.indexOf(beside) + 1 || panes.length;
+  visitThread(sessionId);
   if (!canArrange(axis)) axis = axis === "columns" ? "rows" : "columns";
   const tree = divide(arranged.tree, at - 1, axis);
   arrange({ tree, panes: [...panes.slice(0, at), sessionId, ...panes.slice(at)], focus: at });
@@ -301,6 +303,7 @@ function revealPane() {
 
 export function showPane(sessionId: string | null) {
   revealPane();
+  if (sessionId === selected()) visitThread(sessionId);
   focusPane(sessionId);
   setPane("chat");
 }
@@ -308,7 +311,10 @@ export function showPane(sessionId: string | null) {
 /** Puts the user in the pane that shows `sessionId`. */
 export function focusPane(sessionId: string | null): void {
   const at = arranged.panes.indexOf(sessionId);
-  if (at >= 0 && at !== arranged.focus) arrange({ ...arranged, focus: at });
+  if (at >= 0 && at !== arranged.focus) {
+    visitThread(sessionId);
+    arrange({ ...arranged, focus: at });
+  }
 }
 
 /** Reorder the contents while keeping the layout in place. */

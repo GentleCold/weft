@@ -519,11 +519,11 @@ export function ThreadFinish(props: { complete: boolean }) {
   );
 }
 
-type Activity = { state: SessionState; unread?: boolean; background?: boolean };
+type Activity = { state: SessionState; unread?: boolean; manual?: boolean; background?: boolean };
 
 export function activityLabel(row: Activity) {
   const background = row.background && row.state === "idle";
-  if (row.unread && row.state === "idle" && !background) return t.side.finished;
+  if (row.unread && row.state === "idle" && !background) return row.manual ? t.side.unread : t.side.finished;
   const text = background ? t.item.activity.background : t.state[row.state];
   return row.unread ? text + " · " + t.side.unread : text;
 }
@@ -535,7 +535,8 @@ export function StateMark(props: Activity): JSX.Element {
       <span class={{ "session-mark": true, unread: !!props.unread }}
         data-state={state()} role="img" aria-label={activityLabel(props)} title={activityLabel(props)}>
         <Show when={state() === "running"}><ThreadLoader /></Show>
-        <ThreadFinish complete={state() === "idle"} />
+        <Show when={state() === "idle" && props.manual}><Icon name="unread" /></Show>
+        <ThreadFinish complete={state() === "idle" && !props.manual} />
         <Show when={state() === "needs_input" || state() === "error"}>
           <Drawing class="session-notice" shape={props.state === "needs_input" ? ICONS.question : ICONS.warning} />
         </Show>
