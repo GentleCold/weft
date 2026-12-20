@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.22 - 2026-12-20
+
+### Features
+
+- **game**: Weave a path through eight waves in Weave Rush
+
 ## 0.1.21 - 2026-12-20
 
 ### Features
