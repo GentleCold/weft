@@ -144,6 +144,7 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   const fixture = "data:text/javascript," + encodeURIComponent(`
     export const fileKey = (_, path) => path;
     export const sessionAsset = () => ({
+      retain: async () => {},
       read: async () => ({ bytes: new ArrayBuffer(1), meta: { path: "example", mime: "text/plain", digest: "old" } }),
     });
     export class DaemonError extends Error {}
@@ -243,14 +244,31 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   assert.equal(calls.length, 5);
   assert.equal(video().file, copy);
   assert.equal(video().progress, undefined);
-  assert.equal(video().validation, undefined);
+  assert.equal(video().validation, "offline");
   show(false);
   await tick();
   connect(true);
   show(true);
   await tick();
   assert.equal(calls[5].request.known, "old");
-  calls[5].resolve({ kind: "file", digest: "old", data: null });
+  // A second thread sharing the URL must not observe cancellation as
+  // a successful validation, even for one render before its own read.
+  const shared = () => fileOf("other", "clip.mp4", false);
+  assert.equal(shared().validation, "pending");
+  show(false);
+  clearFiles("s");
+  assert.equal(shared().file, copy);
+  assert.equal(shared().validation, "offline");
+  assert(calls[5].signal.aborted);
   await tick();
-  assert.equal(video().validation, undefined);
+  const leave = createRoot(dispose => {
+    createEffect(() => fileOf("other", "clip.mp4"), () => {});
+    return dispose;
+  });
+  t.after(leave);
+  await tick();
+  assert.equal(shared().validation, "pending");
+  calls[6].resolve({ kind: "file", digest: "old", data: null });
+  await tick();
+  assert.equal(shared().validation, undefined);
 });

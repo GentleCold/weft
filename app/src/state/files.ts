@@ -74,7 +74,11 @@ function cancelRead(file: Entry) {
   file.request.controller.abort();
   file.request = undefined;
   file.stale = true;
-  file.state = file.state.status === "ready" ? { status: "ready", file: file.state.file } : { status: "loading" };
+  // Another thread may have queued a save against this shared entry.
+  // A cancelled refresh leaves only an explicitly downloadable copy.
+  file.state = file.state.status === "ready"
+    ? { status: "ready", file: file.state.file, validation: "offline" }
+    : { status: "loading" };
   file.changed();
 }
 
