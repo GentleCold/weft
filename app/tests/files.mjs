@@ -41,6 +41,8 @@ test("raw files require an active read, a single exact length and a matching dig
   assert.deepEqual(Buffer.from(await blocks.finish(reply)), data);
   await assert.rejects(blocks.finish({ ...reply, digest: "stale" }));
   await assert.rejects(blocks.finish({ ...reply, data: "mixed" }));
+  const bytes = new ArrayBuffer(data.length);
+  await assert.rejects(blocks.finish({ ...reply, decoded: { bytes, blob: new Blob([bytes]) } }));
   frames.drop(header.lane);
   assert.throws(() => frames.read(header, part), /unexpected/);
   const other = new FileBlocks(() => {});

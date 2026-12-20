@@ -1,4 +1,5 @@
-import { UPLOAD_LIMIT, type Reply } from "../proto";
+import { UPLOAD_LIMIT } from "../proto";
+import type { FileReply } from "./fileWorker";
 import { hex } from "./bytes";
 
 /** One request owns this buffer until the trailing file metadata is verified. */
@@ -23,9 +24,12 @@ export class FileBlocks {
     return true;
   }
 
-  async finish(file: Extract<Reply, { kind: "file" }>) {
+  async finish(file: FileReply) {
     if (!this.data) return;
-    if (this.offset !== file.size || this.data.length !== file.size || file.data !== null || !file.digest ||
+    // The inline decoder replaces data with a prepared blob. Neither
+    // representation may accompany an independently verified raw payload.
+    if (file.data !== null || file.decoded !== undefined || !file.digest ||
+        this.offset !== file.size || this.data.length !== file.size ||
         hex(new Uint8Array(await crypto.subtle.digest("SHA-256", this.data))) !== file.digest) {
       throw new Error("invalid file response");
     }
