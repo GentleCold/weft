@@ -1028,6 +1028,7 @@ export const t = {
     preview: "预览", source: "源码", previous: "上一页", next: "下一页", page: "跳转到页", fit: "适应宽度",
     sheets: "工作表", partial: "仅预览部分数据，完整内容请下载原文件。", empty: "空白工作表",
     previewFailed: "预览失败。文件可能已加密、损坏或超过预览限制，可以下载原文件。",
+    displayFailed: "暂时无法显示这个文件。",
     office: "内容预览 · 复杂排版可能有差异", readOnly: "只读预览",
     localHtml: "本地预览 · 脚本未运行", liveHtml: "隔离运行 · 跟随文件更新", runHtml: "运行", stopHtml: "停止",
     liveFailed: "原型运行出错或超出限制。停止后可查看原文或重新运行。",

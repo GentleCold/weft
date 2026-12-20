@@ -364,6 +364,8 @@ function GroupGrip(props: {
     : props.kind === "machine"
     ? touch ? t.side.reorderMachineTouch : t.side.reorderMachine
     : touch ? t.side.reorderTouch : t.side.reorder;
+  let handle!: HTMLButtonElement;
+  let pointer: number | undefined;
   let target: HTMLElement | undefined;
   let frame = 0;
   const indexOf = (id?: string) => props.siblings.findIndex((entry) => entry.id === id);
@@ -374,21 +376,30 @@ function GroupGrip(props: {
     ids.splice(to, 0, ...ids.splice(from, 1));
     props.onOrder(ids);
   };
-  const clear = () => {
+  const clearTarget = () => {
     cancelAnimationFrame(frame);
     target?.removeAttribute("data-drop");
     target = undefined;
   };
-  onCleanup(clear);
-  const drag = (button: HTMLElement, clientX: number, clientY: number) => {
-    clear();
-    const list = button.closest<HTMLElement>(".side-list, .switch-list");
+  const clear = () => {
+    clearTarget();
+    handle.removeAttribute("data-moving");
+    pointer = undefined;
+  };
+  const cancel = (event: PointerEvent) => {
+    if (pointer === event.pointerId) clear();
+  };
+  onCleanup(clearTarget);
+  const drag = (clientX: number, clientY: number) => {
+    clearTarget();
+    const list = handle.closest<HTMLElement>(".side-list, .switch-list");
     if (!list) return;
     const bounds = list.getBoundingClientRect();
     const speed = clientY < bounds.top + 32 ? -8 : clientY > bounds.bottom - 32 ? 8 : 0;
     if (speed) {
+      const previous = list.scrollTop;
       list.scrollTop += speed;
-      frame = requestAnimationFrame(() => drag(button, clientX, clientY));
+      if (list.scrollTop !== previous) frame = requestAnimationFrame(() => drag(clientX, clientY));
     }
     const row = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(`[data-${props.kind}]`);
     if (!row || row.dataset[props.kind] === props.id) return;
@@ -398,7 +409,7 @@ function GroupGrip(props: {
     target.dataset.drop = index < indexOf(props.id) ? "before" : "after";
   };
   return (
-    <button type="button" class="project-grip" title={label} aria-label={label}
+    <button ref={handle} type="button" class="project-grip" title={label} aria-label={label}
       onKeyDown={(event) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         event.preventDefault();
@@ -415,18 +426,20 @@ function GroupGrip(props: {
         });
       }}
       onPointerDown={(event) => {
-        if (event.isPrimary) captureDrag(event.currentTarget, event, clear);
+        if (pointer === undefined && event.isPrimary && captureDrag(handle, event, clear)) {
+          pointer = event.pointerId;
+          handle.toggleAttribute("data-moving", true);
+        }
       }}
       onPointerMove={(event) => {
-        const button = event.currentTarget;
-        if (button.hasPointerCapture(event.pointerId)) drag(button, event.clientX, event.clientY);
+        if (pointer === event.pointerId && handle.hasPointerCapture(pointer)) drag(event.clientX, event.clientY);
       }}
       onPointerUp={(event) => {
-        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        if (pointer !== event.pointerId || !handle.hasPointerCapture(pointer)) return;
         move(indexOf(target?.dataset[props.kind]));
         clear();
       }}
-      onLostPointerCapture={clear} onPointerCancel={clear}>
+      onLostPointerCapture={cancel} onPointerCancel={cancel}>
       <Icon name="grip" />
     </button>
   );

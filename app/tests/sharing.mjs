@@ -60,3 +60,22 @@ test("only local image links become automatic thumbnails", () => {
   assert.equal(output.match(/data-file="image"/g).length, 1);
   assert.doesNotMatch(output, /<img/);
 });
+
+test("a Markdown parser failure keeps the source inert and leaves the next render usable", async t => {
+  globalThis.window = { matchMedia: () => ({}) };
+  t.after(() => { delete globalThis.window; });
+  const { blockRenderer } = await vite.ssrLoadModule("/src/lib/markdown.ts");
+  // Reproduce the nested blockquote failure independently of V8's stack size.
+  const lexer = t.mock.method(marked, "lexer", () => { throw new RangeError("parser stack"); });
+  const render = blockRenderer();
+  const options = { final: true, image: assert.fail };
+  const text = '> $ <img src="example.png"> & [image](example.png)';
+  const fallback = [
+    '<span class="raw-prose">&gt; $ &lt;img src=&quot;example.png&quot;&gt; &amp; [image](example.png)</span>',
+  ];
+  assert.deepEqual(render(text, options), fallback);
+  assert.deepEqual(render(text, options), fallback);
+  assert.equal(lexer.mock.callCount(), 1);
+  lexer.mock.restore();
+  assert.deepEqual(render("", options), []);
+});

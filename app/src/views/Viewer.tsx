@@ -1,7 +1,7 @@
 // One reading surface. Other files, reviews and terminals stay mounted so
 // switching preserves selections, unsent comments and terminal buffers.
 
-import { createMemo, createSignal, createEffect, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createMemo, createSignal, createEffect, Errored, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { Download, downloadReady } from "./Download";
@@ -179,16 +179,22 @@ export function Viewer(props: { covered: boolean }): JSX.Element {
                 <Switch>
                   <Match when={one.kind === "file" && one} keyed>
                     {(file) => (
-                      <Show when={file.commit} fallback={<FileView
-                        {...file}
-                        target={destination(file)}
-                        active={visible()}
-                        name={file.name ?? baseName(file.path)}
-                      />}>
-                        {(commit) => (
-                          <HistoricalFile {...file} active={visible()} commit={commit()} target={destination(file)} />
-                        )}
-                      </Show>
+                      <Errored fallback={(_, reset) =>
+                        <div class="file-transfer hint" role="alert">
+                          {t.viewer.displayFailed}
+                          <button type="button" class="git-toggle" onClick={reset}>{t.attach.retry}</button>
+                        </div>
+                      }>
+                        <Show when={file.commit} fallback={<FileView
+                          {...file}
+                          target={destination(file)}
+                          active={visible()}
+                          name={file.name ?? baseName(file.path)}
+                        />}>
+                          {(commit) => <HistoricalFile {...file} active={visible()}
+                            commit={commit()} target={destination(file)} />}
+                        </Show>
+                      </Errored>
                     )}
                   </Match>
                   <Match when={one.kind === "diff" && one} keyed>

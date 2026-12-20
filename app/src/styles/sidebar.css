@@ -240,18 +240,33 @@
 }
 .project-grip .icon { width: 16px; height: 16px; opacity: .64; }
 @media (hover: hover) and (pointer: fine) {
-  .project-grip:not(:focus-visible):not(:active) .icon { opacity: 0; }
+  .project-grip:not(:focus-visible, [data-moving]) .icon { opacity: 0; }
   .project-head:not(:hover, :focus-within) .icon-btn:has(.icon-edit) { opacity: 0; }
   :is(.project-head, .machine-head, [data-pin]):hover .project-grip .icon { opacity: .9; }
 }
-.project-grip:active { background: var(--hl); cursor: var(--cursor-hold, grabbing); }
+.project-grip:focus-visible { outline-offset: -2px; }
+.project-grip[data-moving] { cursor: var(--cursor-hold, grabbing); }
 .project-head .project-grip + .project-fold { padding-left: 0; }
-.machine-group[data-drop="before"],
-[data-pin][data-drop="before"],
-.project[data-drop="before"] > .project-head { box-shadow: inset 0 3px var(--ink); }
-.machine-group[data-drop="after"],
-[data-pin][data-drop="after"],
-.project[data-drop="after"] > .project-head { box-shadow: inset 0 -3px var(--ink); }
+.machine-group { position: relative; }
+.directory :is(.machine-group, .project-head, [data-pin]):has(> .project-grip[data-moving]) {
+  background: var(--hl-soft);
+}
+[data-drop="before"] { --drop-top: 0; }
+[data-drop="after"] { --drop-top: calc(100% - 2px); }
+.machine-group[data-drop]::after,
+[data-pin][data-drop]::after,
+.project[data-drop] > .project-head::after {
+  content: "";
+  position: absolute;
+  inset: var(--drop-top) 8px auto;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--thread);
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  [data-drop]::after, .project[data-drop] > .project-head::after { border-top: 2px solid Highlight; }
+}
 .draft-entry { display: grid; gap: 6px; border-bottom: 1px solid var(--soft); padding: 14px 0; overflow-wrap: anywhere; }
 .draft-entry > div { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; }
 .draft-entry span { font-size: 12px; }
@@ -441,7 +456,7 @@
 }
 /* On screen in a pane the user is not in. */
 .row.beside { background: var(--tint); }
-.row:has(:focus-visible) > .row-acts { display: flex; }
+.row:has(:focus-visible, [data-moving]) > .row-acts { display: flex; }
 @media (hover: hover) {
   .row:not(.current):hover { background: #fbfaf7; }
   .row-act:hover {
@@ -518,7 +533,6 @@
 @media (forced-colors: active) { .pin-list .stitch { outline: 1px solid ButtonText; } }
 .pin-list .row-body small { max-width: 42%; }
 .pin-origin { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pin-list .project-grip { position: absolute; left: -9px; height: 100%; }
 .pin-list .row.current::before { left: 1px; }
 .menu-list.directory-menu { position: fixed; z-index: 160; max-width: min(240px, 100vw - 16px); }
 .directory-menu [role="presentation"] {
@@ -535,9 +549,8 @@
 }
 @media (pointer: coarse) {
   .archive-filter input[type="search"] { font-size: 16px; }
-  .pin-list .row { margin-left: 30px; }
-  .pin-list .row-main { padding-left: 8px; }
-  .pin-list .project-grip { left: -30px; }
+  .pin-list .project-grip { flex: none; align-self: center; }
+  .pin-list .project-grip + .row-main { padding-left: 5px; }
   .pin-list { container-type: inline-size; }
   @container (max-width: 340px) {
     .pin-list .pin-origin { display: none; }
@@ -545,15 +558,32 @@
   }
 }
 @media (pointer: fine) {
+  .pin-list .row:has(> .project-grip) { --action-space: 91px; }
+  .directory .pin-list .project-grip {
+    position: absolute;
+    right: 65px;
+    top: calc(50% - 14px);
+    width: 30px;
+    height: 28px;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .pin-list .row:has(:focus-visible, [data-moving]) .project-grip { opacity: 1; pointer-events: auto; }
+  .pin-list .row:has(:focus-visible, [data-moving]) .project-grip .icon { opacity: .9; }
   .project .row-acts { right: 35px; padding: 0; }
   .project .row-menu { position: absolute; right: 5px; top: calc(50% - 14px); width: 30px; height: 28px; }
-  .project .row:has(:focus-visible) small { width: 61px; visibility: hidden; }
-  .project .row:has(:focus-visible) .row-menu { display: grid; }
+  .project .row:has(:focus-visible, [data-moving]) small {
+    width: var(--action-space, 61px);
+    max-width: none;
+    visibility: hidden;
+  }
+  .project .row:has(:focus-visible, [data-moving]) .row-menu { display: grid; }
 }
 @media (hover: hover) and (pointer: fine) {
-  .project .row:hover small { width: 61px; visibility: hidden; }
+  .project .row:hover small { width: var(--action-space, 61px); max-width: none; visibility: hidden; }
+  .pin-list .row:hover .project-grip { opacity: 1; pointer-events: auto; }
   .project .row:hover .row-menu { display: grid; }
-  .row-menu:hover { background: var(--paper); color: var(--ink); }
+  .row-menu:hover, .pin-list .project-grip:hover { background: var(--paper); color: var(--ink); }
 }
 @media (pointer: coarse) {
   .project .row > .row-acts { display: none; }
