@@ -3,6 +3,13 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.21 - 2026-12-20
+
+### Features
+
+- **workspace**: Simplify thread creation and add live HTML previews and Weave Light
+- **workspace**: Manage linked threads and restore long-turn edit summaries
+
 ## 0.1.20 - 2026-12-19
 
 ### Features
