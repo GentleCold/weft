@@ -117,7 +117,8 @@ effort. Changing only the effort
 keeps the current session and leaves queued messages alone.
 In Antigravity, start a turn first. If the connected model reports
 thinking levels, its choices appear here and under `/effort`. Switching
-models or providers leaves the next model at its own default.
+models or providers leaves the next model at its own default. A copy on
+another machine uses the destination CLI's default thinking level.
 
 In Codex and Claude Code, choose **Plan** in that menu to plan the
 next message. The choice travels with the draft. Sending it returns the

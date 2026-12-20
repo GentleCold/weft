@@ -187,7 +187,7 @@ test("closing before the primary welcome withdraws the waiting project", async (
   assert.equal(from.sockets.length, 1);
 });
 
-test("a transferred thread leaves provider-specific Antigravity levels and reminders behind", async t => {
+test("a copy leaves Antigravity levels and reminders behind even for explicit models", async t => {
   const { hub } = await vite.ssrLoadModule("/src/state/hub.ts");
   hub.presets = ["from", "to"].map(id => ({ id, machine_id: id, cli: "agy" }));
   t.after(() => { hub.presets = []; delete hub.imported; });
@@ -199,7 +199,7 @@ test("a transferred thread leaves provider-specific Antigravity levels and remin
   job.close();
   await preparing;
   assert.deepEqual(hub.imported.sessions.map(s => [s.model, s.effort, s.unread_mark]), [
-    [null, null, undefined], ["sample", "high", undefined], [null, null, undefined],
+    [null, null, undefined], ["sample", null, undefined], [null, null, undefined],
   ]);
 });
 

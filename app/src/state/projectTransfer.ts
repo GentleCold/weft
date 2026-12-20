@@ -36,7 +36,8 @@ function historyIndex(project: ProjectInput, sessions: Session[], presets: Map<s
         preset_id: preset.id, cli: preset.cli });
       const model = s.provider_id ? null : s.model;
       return { ...s, id: target, provider_id: undefined, model, project_id, worktree, preset_id: preset.id,
-        cwd: project.cwd, effort: source.cli === "agy" && !model ? null : s.effort,
+        // Only the destination CLI can confirm its model's supported levels.
+        cwd: project.cwd, effort: source.cli === "agy" ? null : s.effort,
         title: s.named ? s.title : "", forked_from: ids.get(s.forked_from ?? "") ?? null,
         needs_access: true, notice: undefined, notice_seq: undefined, question_seq: undefined,
         unread: false, unread_mark: undefined };

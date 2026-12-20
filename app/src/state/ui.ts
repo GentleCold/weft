@@ -306,8 +306,7 @@ function revealPane() {
 }
 
 export function showPane(sessionId: string | null) {
-  // Explicitly choosing the current tab also counts as a visit.
-  if (sessionId === arranged.panes[arranged.focus]) visitThread(sessionId);
+  if (arranged.panes.includes(sessionId)) visitThread(sessionId);
   focusPane(sessionId);
   returnToChat();
 }
@@ -318,13 +317,10 @@ export function returnToChat() {
   setPane("chat");
 }
 
-/** Puts the user in the pane that shows `sessionId`. */
+/** Focus can come from a close button or keyboard traversal. Keep reminders intact. */
 export function focusPane(sessionId: string | null): void {
   const at = arranged.panes.indexOf(sessionId);
-  if (at >= 0 && at !== arranged.focus) {
-    visitThread(sessionId);
-    arrange({ ...arranged, focus: at });
-  }
+  if (at >= 0 && at !== arranged.focus) arrange({ ...arranged, focus: at });
 }
 
 /** Reorder the contents while keeping the layout in place. */
