@@ -115,6 +115,7 @@
   z-index: 3;
 }
 .machine-strip {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -764,6 +765,7 @@
   .directory .side-foot .icon-btn:not(:has(.icon-sliders)) { display: none; }
   .directory .side-foot .icon-btn { flex: none; justify-content: start; padding-left: 8px; }
   .directory .side-foot span { visibility: hidden; }
+  .directory .machine-strip { flex: none; width: 34px; }
   .directory .machine-group:not(:has([aria-current])), .directory .project-grip { display: none; }
   .directory .machine-group:has([aria-current]) { background: none; box-shadow: none; }
   .directory .machine-tab .icon-machine { display: block; }

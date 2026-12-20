@@ -1,10 +1,10 @@
 // One visible strip for documents, Git reviews and shells. The readers
 // themselves keep their identity while the strip is reordered.
-import { createEffect, For, onSettled, Show } from "solid-js";
+import { For, Show } from "solid-js";
 
-import { scrollStrip } from "../lib/drag";
 import { byId } from "../lib/list";
 import { baseName, uploadId } from "../lib/paths";
+import { revealSelection, scrollStrip } from "../lib/strip";
 import type { ReviewRange } from "../proto";
 import type { FileLayout, fileLayout } from "../state/fileLayout";
 import { hub, sessionOf } from "../state/hub";
@@ -132,25 +132,9 @@ export function FileTabs(props: { layout: Layout }) {
       if (fromStrip) focusSelected();
     });
   };
-  const reveal = () => {
-    const tab = strip.querySelector<HTMLElement>(".file-tab.selected");
-    if (!tab) return;
-    const left = tab.offsetLeft - strip.scrollLeft;
-    const right = left + tab.offsetWidth - strip.clientWidth;
-    if (left < 0) strip.scrollLeft += left;
-    else if (right > 0) strip.scrollLeft += right;
-  };
-  onSettled(() => {
-    const watch = new ResizeObserver(reveal);
-    watch.observe(strip);
-    return () => watch.disconnect();
-  });
-  createEffect(() => {
+  revealSelection(() => strip, ".file-tab.selected", () => {
     const current = viewing();
     return [current, opened(), current?.kind === "git" && currentPatch(current).path()];
-  }, () => {
-    const frame = requestAnimationFrame(reveal);
-    return () => cancelAnimationFrame(frame);
   });
   const key = (event: KeyboardEvent, tab: Viewing) => {
     if (event.isComposing || event.ctrlKey || event.metaKey || event.shiftKey) return;

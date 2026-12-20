@@ -5,11 +5,12 @@ import { Portal, type JSX } from "@solidjs/web";
 
 import { directory, machinePins } from "../lib/directory";
 import { mac, touch } from "../lib/device";
-import { captureDrag, scrollStrip } from "../lib/drag";
+import { captureDrag } from "../lib/drag";
 import { clockTime, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
 import { paneMotion } from "../lib/motion";
 import { threadColor } from "../lib/patterns";
+import { revealSelection, scrollStrip } from "../lib/strip";
 import type { Machine, Project, Session } from "../proto";
 import { directoryLayer } from "../state/back";
 import {
@@ -125,10 +126,10 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     setArchive(false);
     foot.querySelector("button")?.focus({ preventScroll: true });
   };
-  createEffect(() => browsing() && machineId(), (id) => {
+  createEffect(() => browsing() && machineId(), (id, previous) => {
     setFilter("");
     if (!id) return;
-    if (!touch) search.focus({ preventScroll: true });
+    if (!previous && !touch) search.focus({ preventScroll: true });
     return directoryLayer(leaveArchive);
   });
   const sharing = () => dialog()?.kind === "shared";
@@ -324,16 +325,7 @@ function MachineStrip(props: {
   attention(machine: Machine): Session | undefined;
 }): JSX.Element {
   let strip!: HTMLDivElement;
-  createEffect(() => props.current, () => {
-    const frame = requestAnimationFrame(() => {
-      if (strip.scrollWidth > strip.clientWidth) {
-        strip.querySelector(".machine-group:has([aria-current])")?.scrollIntoView({
-          block: "nearest", inline: "nearest",
-        });
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  });
+  revealSelection(() => strip, ".machine-group:has([aria-current])", () => props.current);
   const reorder = (ids: string[]) => {
     // The initial scope can be implicit. Keep it when a different machine moves to the front.
     props.select(props.current);
