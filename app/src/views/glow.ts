@@ -1,4 +1,4 @@
-import { geometry, offset, type Kind, type Point, type Rush } from "../lib/loom";
+import { chargeRange, geometry, offset, type Kind, type Point, type Rush } from "../lib/loom";
 
 const { gold, indigo, teal, red, plum, ice } = geometry;
 const tau = Math.PI * 2;
@@ -157,10 +157,12 @@ export function painter() {
       circle(c, g.trail[0], 4.5, teal, shell);
     }
     for (const b of g.bugs) {
-      if (!intro && (b.kind === "dart" || b.kind === "scissors" || b.kind === "eclipse") &&
-          b.timer > 0 && b.timer <= .62) {
+      const range = chargeRange(b);
+      if (range) {
+        const lane = [b, offset(b, b.angle, range)];
+        path(c, lane, "#c13f3517", 2 * (b.radius + 8));
         c.setLineDash([6, 6]);
-        path(c, [b, offset(b, b.angle, b.elite ? 236 : 192)], red, 2);
+        path(c, lane, red, 2);
         c.setLineDash([]);
       }
       let img = sprites.get(b.kind);

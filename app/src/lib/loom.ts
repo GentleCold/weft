@@ -60,6 +60,17 @@ interface Bug extends Point {
   id: number; kind: Kind; hp: number; max: number; radius: number; elite: boolean;
   angle: number; timer: number; flash: number; ice: number; stain: number; bite: number;
 }
+const windup = Math.floor(.62 * HZ);
+const chargeSteps = 16;
+const charges = (b: Bug) => b.kind === "dart" || b.kind === "scissors" || b.kind === "eclipse";
+const chargeSpeed = (b: Bug) => b.elite ? 465 : 380;
+
+// Timers count whole simulation steps. The warning marks the full
+// unobstructed path, even if a slow effect wears off during the charge.
+export function chargeRange(b: Bug) {
+  return charges(b) && b.timer > 0 && b.timer <= windup ? chargeSpeed(b) * chargeSteps / HZ : 0;
+}
+
 interface Shot extends Point {
   side: "enemy" | "needle" | "return"; vx: number; vy: number; left: number; strength: number;
   hits: number; returning?: boolean; hit: Set<number>;
@@ -245,7 +256,7 @@ export class Rush {
     if (!elite && this.bugs.length >= 108) return;
     const hp = elite ? health : Math.round(health * (1 + this.time / 70));
     this.bugs.push({ ...copy(p), id: ++this.serial, kind, radius, elite, hp, max: hp, angle: this.roll() * TAU,
-      timer: 1 + this.roll() * 1.7, flash: 0, ice: 0, bite: 0, stain: 0 });
+      timer: Math.ceil((1 + this.roll() * 1.7) * HZ), flash: 0, ice: 0, bite: 0, stain: 0 });
   }
   private waves() {
     const phase = wave(this.time);
@@ -491,7 +502,7 @@ export class Rush {
       const d = length(b, p);
       if (d > 460) {
         Object.assign(b, offset(p, this.facing + (this.roll() - .5) * 3.8, 295));
-        b.timer = 1;
+        b.timer = HZ;
         continue;
       }
       b.flash = Math.max(0, b.flash - 1 / HZ);
@@ -505,12 +516,12 @@ export class Rush {
       const target = angle(b, p);
       let a = target;
       let speed = stats[kind][1] * (1 + this.time / 630);
-      b.timer -= 1 / HZ;
-      const charge = kind === "dart" || kind === "scissors" || kind === "eclipse";
+      b.timer--;
+      const charge = charges(b);
       if (charge) {
-        if (b.timer > .62) b.angle = target;
+        if (b.timer > windup) b.angle = target;
         else if (b.timer > 0) speed = 0;
-        else { speed = b.elite ? 465 : 380; a = b.angle; }
+        else { speed = chargeSpeed(b); a = b.angle; }
       }
       if (kind === "guard") b.angle += 1.9 / HZ;
       if (kind === "archer" || kind === "brood") {
@@ -524,8 +535,10 @@ export class Rush {
           if (length(b, f) < 10) { f.value = 0; b.hp = b.max; }
         }
       }
-      if (b.timer <= (charge ? -.5 : 0)) {
-        b.timer = b.elite ? (b.hp < b.max / 2 ? 1.75 : 2.7) : 2.8 + this.roll() * 1.8;
+      const committed = charge && b.timer <= windup;
+      if (b.timer <= (charge ? 1 - chargeSteps : 0)) {
+        const cooldown = b.elite ? (b.hp < b.max / 2 ? 1.75 : 2.7) : 2.8 + this.roll() * 1.8;
+        b.timer = Math.ceil(cooldown * HZ);
         if (b.elite || kind === "archer") {
           const n = !b.elite ? 1 : kind === "eclipse" ? 12 : 8;
           for (let k = 0; k < n; k++) this.fire(b, target + TAU * k / n, "enemy");
@@ -543,7 +556,7 @@ export class Rush {
         } else if (at >= 0) { b.stain = 2; speed *= .24; }
       }
       // Keep a crowd readable without an all-pairs repulsion pass.
-      for (let k = 1; k <= Math.min(6, count - 1); k++) {
+      for (let k = 1; !committed && k <= Math.min(6, count - 1); k++) {
         const near = this.bugs[(i + k + this.tick * 6) % count];
         const separation = length(near, b);
         if (separation > 0 && separation < .85 * (near.radius + b.radius)) move(b, angle(near, b), 1.4);

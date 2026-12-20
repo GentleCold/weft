@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  apply, bonds, command, enemies, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs, readShelf, REDRAW, Rush,
-  SELECT, skills, unlocks,
+  apply, bonds, chargeRange, command, enemies, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs, readShelf, REDRAW,
+  Rush, SELECT, skills, unlocks,
 } from "../src/lib/loom.ts";
 
 test("a dash can cross the tail, but retracing a line or shaking the pointer cannot close a loop", () => {
@@ -151,6 +151,24 @@ test("seam damages outside enemies without inflating the capture count or trigge
     assert.equal(g.kills, 4);
     assert.equal(g.combo, enclosed ? 4 : 0);
     assert.equal(g.hp, enclosed ? 5 : 4);
+  }
+});
+
+test("the charge lane ends where an unobstructed attacker stops", () => {
+  for (const kind of ["dart", "scissors", "eclipse"]) {
+    const g = new Rush(9);
+    g.build = {};
+    g.bugs.length = 1;
+    const attacker = g.bugs[0];
+    Object.assign(attacker, { kind, elite: kind !== "dart", x: -100, y: 120, angle: 0, timer: 2 });
+    const range = chargeRange(attacker);
+    assert(range > 0);
+    g.step();
+    assert.equal(attacker.x, -100);
+    do g.step(); while (attacker.timer <= 0);
+    assert.equal(chargeRange(attacker), 0);
+    assert(Math.abs(attacker.x + 100 - range) < .001);
+    assert.equal(attacker.y, 120);
   }
 });
 
