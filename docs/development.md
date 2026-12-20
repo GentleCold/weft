@@ -160,6 +160,7 @@ requests only from the source machine of a committed link. Capture the
 exact link and connection before queueing. Wait only for a locally committed
 selection to activate. Park the target writer for archive, confirm the source
 turn on the same socket and recheck the original revisions before committing.
+For a purge, confirm the source turn without parking the archived writer.
 A parent link to an archived child retains only purge eligibility, with no
 read route. Only links that were collaborative at archive time can retain
 purge eligibility. Restore, revocation and run changes invalidate it.
