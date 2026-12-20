@@ -357,9 +357,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const last = view()?.turns.at(-1);
     if (busy() || !changes().length) return;
     if (last !== undefined) return page.answer(last) && page.item(last)?.id;
-    // A prompt outside the live window would restore a detached history
-    // page where this summary is never mounted.
-    return view()?.items.at(-1)?.id;
+    return earlier.turn() ?? view()?.items.at(-1)?.id;
   };
   const [covered, setCovered] = createSignal(false);
   let stack!: HTMLDivElement;

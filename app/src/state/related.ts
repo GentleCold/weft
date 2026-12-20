@@ -6,6 +6,7 @@ import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { asset } from "../lib/cache";
 import { itemSize } from "../lib/history";
 import type { HistorySection, Item, Reply } from "../proto";
+import { reading } from "./reading";
 import { content, historyRun, liveIndex, query, reachable } from "./sessions";
 
 type Related = Extract<Reply, { kind: "related" }>;
@@ -25,6 +26,8 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
   const current = () => !signal.aborted && liveIndex(id) === index && index.owner === owner &&
     content.views[id]?.epoch === epoch && view.earlier === earlier && view.start === start && historyRun(id) === runId;
   const batches = prior.items.length ? [prior.items] : [];
+  const saved = section === "edits" && !prior.items.length ? reading(id) : undefined;
+  const restore = saved?.anchor?.file && saved.anchor.id === saved.edits?.turn ? saved.edits : undefined;
   let before = prior.next ?? start;
   let total = 0;
   let bytes = 0;
@@ -61,6 +64,7 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
     total += items.length;
     if (!more || section === "prompts" && total >= 10) return rows();
     before = items[0].ord;
+    if (restore && turn === restore.turn && before > restore.first) continue;
     if (bytes >= 4 << 20 || total >= 4096 || batches.length >= 12) return rows(before);
     if (section !== "edits" && total === items.length) progress?.(rows(before));
   }
@@ -98,7 +102,11 @@ export function related(id: string, section: HistorySection, active: () => boole
     setPending(true);
     const cancel = new AbortController();
     const apply = (data: Batch) => {
-      if (!cancel.signal.aborted) setResult({ revision: target.key, data });
+      if (cancel.signal.aborted) return;
+      if (section === "edits" && data.turn && data.items.length) {
+        reading(id).edits = { turn: data.turn, first: data.items[0].ord };
+      }
+      setResult({ revision: target.key, data });
     };
     // Passive summaries leave the link free while choosing a thread.
     const timer = window.setTimeout(() => {
@@ -108,7 +116,7 @@ export function related(id: string, section: HistorySection, active: () => boole
     }, !target.attempt && (section === "edits" || section === "prompts") ? 360 : 0);
     return () => { window.clearTimeout(timer); cancel.abort(); };
   });
-  return { items: () => data()?.items ?? empty.items, loaded: () => !!data(),
+  return { items: () => data()?.items ?? empty.items, loaded: () => !!data(), turn: () => data()?.turn,
     pending, failed, more: () => !!data()?.next && !pending(),
     retry: () => retry((value) => value + 1) };
 }

@@ -102,7 +102,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
   let previousTop = 0;
   /** Has the page begin at `at`, with what is in sight held where it is. */
   const begin = (at: number) => {
-    const restoring = pendingFile?.top === list.scrollTop && pendingFile;
+    const restoring = waitingFile();
     // The live end can grow or collapse during the same flush. Only the
     // displacement of the row in view belongs to this page change.
     const held = anchor();
@@ -218,7 +218,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
       // Lazy layout can temporarily put a different passage under the
       // same scroll offset. Keep the original target until the reader moves.
       if (!pinned && saved.anchor && list.scrollTop === heldTop) return;
-      saved.anchor = pinned ? undefined : pendingFile?.top === list.scrollTop ? pendingFile.anchor : anchor();
+      saved.anchor = pinned ? undefined : waitingFile()?.anchor ?? anchor();
       heldTop = list.scrollTop;
     }
   };
@@ -230,6 +230,11 @@ export function createPage(sessionId: string, reveal: Reveal) {
     });
   };
   let pendingFile: { anchor: Anchor; top: number } | undefined;
+  // The scroll range can shrink during entrance motion, even between
+  // a scroll event and its animation frame. A clamp at the new end
+  // leaves the saved file in place.
+  const waitingFile = () => pendingFile && (pendingFile.top === list.scrollTop ||
+    pendingFile.top > list.scrollTop && Math.abs(fromBottom()) <= 1) ? pendingFile : undefined;
   const find = (id: string, run?: boolean, file?: string) => {
     if (file !== undefined) {
       const group = list.querySelector<HTMLElement>('[data-summary="' + CSS.escape(id) + '"]');
@@ -346,7 +351,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     const current = list.scrollTop;
     // The file list can arrive later than its turn. Only return to the
     // saved file if the reader has not moved during the Git query.
-    const pending = pendingFile?.top === current ? pendingFile : undefined;
+    const pending = waitingFile();
     const before = pending?.anchor ?? anchor();
     if (!before) return;
     requestAnimationFrame(() => {
@@ -362,10 +367,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     // one pixel without triggering another ResizeObserver callback.
     const moved = Math.abs(list.scrollHeight - seen) <= 1 && list.clientHeight === viewportHeight;
     const direction = list.scrollTop - previousTop;
-    // While the file list is pending, entrance motion can shrink the
-    // scroll range and clamp us to its new end. Keep the file anchor
-    // until a scroll actually leaves that edge.
-    if (pendingFile?.top === previousTop && direction < 0 && Math.abs(fromBottom()) <= 1) {
+    if (pendingFile?.top === previousTop && direction < 0 && waitingFile()) {
       pendingFile.top = previousTop = heldTop = list.scrollTop;
       return;
     }
@@ -405,11 +407,9 @@ export function createPage(sessionId: string, reveal: Reveal) {
         root = parent;
       }
     }
-    // A file anchor is keyed by its prompt but lives at the end of the
-    // turn. Mount the last page before waiting for Git to reveal the file.
-    if (ord >= 0 && saved?.file !== undefined) {
-      root = (starts()[lowerBound(starts(), ord + 1)] ?? count()) - 1;
-    }
+    // The summary lives only at the tail. Its stable prompt ID can be
+    // thousands of rows before the file, outside the live window.
+    if (saved?.file !== undefined) root = count() - 1;
     const was = root >= from() && root < to();
     if (root >= 0 && !was) {
       setAway(true);
@@ -422,7 +422,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
       flush();
     }
     const found = find(itemId, saved?.run, saved?.file) ??
-      (ord >= 0 && saved?.file !== undefined ? nodeAt(root) ?? list.firstElementChild as HTMLElement : null);
+      (root >= 0 && saved?.file !== undefined ? nodeAt(root) ?? list.firstElementChild as HTMLElement : null);
     if (!found) return false;
     resume = undefined;
     pinned = false;
@@ -524,7 +524,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
       if (resume && content.views[sessionId]?.loaded) {
         const saved = resume;
         const { id, file } = saved;
-        if (position(id) === undefined) {
+        if (file === undefined && position(id) === undefined) {
           if (content.views[sessionId]?.syncing) {
             setWaiting(id);
             return;

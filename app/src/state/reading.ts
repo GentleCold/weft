@@ -16,6 +16,8 @@ export interface Anchor {
 
 class Reading {
   anchor?: Anchor;
+  /** Oldest explicitly loaded edit when restoring a file in a long turn. */
+  edits?: { turn: string; first: number };
   // Never keep the body of a paged message in the navigation history.
   source?: { id: string; seq: number; page: number; top: number };
   sourceEnd = createSignal<{ id: string; seq: number }>();
