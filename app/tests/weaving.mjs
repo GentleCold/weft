@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { perfect, rhythm } from "../src/lib/loom.ts";
-import { crossing, GOLD, landscapes, palettes, raised, textiles, unbound, weave, wif } from "../src/lib/weaving.ts";
+import {
+  crossing, GOLD, landscapes, palettes, perfect, raised, ribbons, rhythm, textiles, unbound, weave, weaveRush, wif,
+} from "../src/lib/weaving.ts";
 
 test("each crossing captures actual spread, binds the warp and reverses on the back", () => {
   const run = { seed: 2, picks: [100, 0, 80, 54, 35] };
@@ -72,4 +73,18 @@ test("earlier pieces and partially woven drafts can still be viewed and exported
   const round = { seed: 24, stitches: "10" };
   assert.deepEqual(landscapes(JSON.stringify({ pieces: [landscape], round })), [round, landscape]);
   assert.throws(() => landscapes(JSON.stringify({ pieces: [{ seed: -1, stitches: "x" }] })));
+});
+
+test("survival runs weave their picks and yarns, previous rhythm records retain their original lift plans", () => {
+  const run = { seed: 12, picks: [100, 0, 23, 48, 90] };
+  const yarns = [0, 1, GOLD, 4, 2];
+  const cloth = weaveRush({ ...run, yarns, points: 250 });
+  assert.equal(unbound(cloth), 0);
+  assert.deepEqual(cloth.rows.filter((_, i) => i % 2 === 0).map(row => row.yarn), yarns);
+  assert.match(wif(cloth), /\[WEFT COLORS\]\r\n1=1\r\n2=6\r\n3=2\r\n4=3\r\n5=7/);
+  const old = { seed: 2, picks: rhythm(2) };
+  assert.deepEqual(ribbons(JSON.stringify({ pieces: [old], round: run })), [
+    weave(run, rhythm(run.seed), perfect), weave(old, old.picks, perfect),
+  ]);
+  assert.throws(() => ribbons(JSON.stringify({ pieces: [{ seed: 2, picks: [101] }] })));
 });

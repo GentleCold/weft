@@ -1,125 +1,218 @@
-import { perfect, PICKS, rhythm, tolerance, type Round, type Run } from "../lib/loom";
-import { crossing, palettes, weave } from "../lib/weaving";
+import { geometry, offset, type Kind, type Point, type Rush } from "../lib/loom";
 
-// One threading repeat, turned sideways. The cloth doubles as a progress bar.
-export function ribbon(canvas: HTMLCanvasElement, run: Run) {
-  const c = canvas.getContext("2d")!;
-  const fabric = weave(run, rhythm(run.seed), perfect);
-  const colors = palettes[fabric.palette];
-  c.clearRect(0, 0, canvas.width, canvas.height);
-  c.fillStyle = "#ded8ce";
-  for (let i = run.picks.length; i < PICKS; i++) {
-    c.fillRect(i * 12 + 2, 12, 8, 4);
+const { gold, indigo, teal, red, plum, ice } = geometry;
+const tau = Math.PI * 2;
+const ink = "#263353";
+const shell = "#fffaf0";
+const colors: Record<Kind, string> = {
+  mite: "#983e39", dart: "#b6412a", split: "#994763", gnat: "#be5d43", shear: "#434068", archer: "#933777",
+  shell: "#705041", moth: "#934787", bloom: "#be5719", leech: "#833957", guard: "#773044", brood: "#513757",
+  spindle: "#6a3283", scissors: "#a9293a", eclipse: "#372442",
+};
+type Pen = CanvasRenderingContext2D;
+function circle(c: Pen, p: Point, r: number, fill: string, edge?: string, width = 1.5) {
+  c.beginPath();
+  c.arc(p.x, p.y, r, 0, tau);
+  c.fillStyle = fill;
+  c.fill();
+  if (edge) { c.lineWidth = width; c.strokeStyle = edge; c.stroke(); }
+}
+function path(c: Pen, points: Point[], stroke: string, width: number, fill?: string) {
+  c.beginPath();
+  for (const p of points) c.lineTo(p.x, p.y);
+  if (fill) {
+    c.closePath();
+    c.fillStyle = fill;
+    c.fill();
   }
-  for (let y = 0; y < fabric.rows.length; y++) {
-    for (let x = 0; x < fabric.threading.length; x++) {
-      const { warp, weft, over } = crossing(fabric, x, y);
-      c.fillStyle = colors[over ? warp : weft];
-      c.fillRect(y * 6, x * 2, 6, 2);
-    }
-  }
+  c.strokeStyle = stroke;
+  c.lineWidth = width;
+  c.stroke();
+}
+function kite(c: Pen, p: Point, a: number, size: number, fill: string, edge: string, width = 1.4) {
+  path(c, [offset(p, a, size), offset(p, a + Math.PI / 2, size * .52),
+    offset(p, a + Math.PI, size), offset(p, a - Math.PI / 2, size * .52)], edge, width, fill);
 }
 
-// The eyelets move one pitch per beat. The visible centre of each opening
-// and its hit radius use exactly the same scale as the simulation.
+// Draw each insect once at high resolution. Keep silhouettes distinct
+// without relying on colour, even at the smallest touch viewport.
+export function sprite(kind: Kind) {
+  const bitmap = document.createElement("canvas");
+  bitmap.width = bitmap.height = 96;
+  const c = bitmap.getContext("2d")!;
+  c.translate(48, 48);
+  c.scale(2.5, 2.5);
+  c.lineJoin = c.lineCap = "round";
+  const origin = { x: 0, y: 0 };
+  const color = colors[kind];
+  const ring = (n: number, r: number, inner: number) => Array.from({ length: n * 2 }, (_, i) =>
+    offset(origin, i * Math.PI / n, i % 2 ? inner : r));
+  switch (kind) {
+    case "gnat": case "dart":
+      path(c, [{ x: 15, y: 0 }, { x: -11, y: -10 }, { x: -6, y: 0 }, { x: -11, y: 10 }], shell, 2, color);
+      break;
+    case "moth": case "shear": case "scissors":
+      for (const side of [-1, 1]) {
+        const wing = kind === "moth";
+        kite(c, { x: wing ? 0 : 3, y: side * 6 }, side * (wing ? .9 : .44), 12, color, shell);
+        circle(c, { x: -8, y: side * 5 }, 4, shell, color, 3);
+      }
+      break;
+    case "bloom": case "spindle": case "eclipse":
+      path(c, ring(kind === "bloom" ? 6 : 10, 16, 10), shell, 1.6, color);
+      circle(c, origin, 7, color, "#f3b155");
+      if (kind === "eclipse") path(c, ring(5, 10, 5), "#fcc482", 1, "#704159");
+      break;
+    case "shell": case "guard":
+      path(c, ring(4, 14, 11), shell, 2, color);
+      path(c, ring(4, 9, 6), "#efaf79", 1.5, color);
+      if (kind === "guard") {
+        c.beginPath();
+        c.arc(0, 0, 14, -1.1, 1.1);
+        c.lineWidth = 4;
+        c.strokeStyle = "#cd761d";
+        c.stroke();
+      }
+      break;
+    case "archer": case "split": case "brood":
+      path(c, ring(kind === "archer" ? 4 : 3, 14, 8), shell, 2, color);
+      for (let i = 0; i < 3; i++) circle(c, offset(origin, i * tau / 3, 6), 2, "#ffcbb7");
+      break;
+    default:
+      for (const side of [-1, 1]) for (const x of [-6, 0, 6]) {
+        path(c, [{ x, y: 3 * side }, { x: x - 3, y: 11 * side }], color, 2);
+      }
+      if (kind === "leech") circle(c, { x: -9, y: 0 }, 6, color, shell);
+      circle(c, origin, 9, color, shell, 2);
+  }
+  circle(c, { x: 2, y: 0 }, 3, shell);
+  return bitmap;
+}
+
 export function painter() {
-  const trail: { at: number; spread: number }[] = [];
-  let seed = -1;
-  return function draw(canvas: HTMLCanvasElement, r: Round, gaps: number[], still: boolean) {
+  const sprites = new Map<Kind, HTMLCanvasElement>();
+  const draw = (canvas: HTMLCanvasElement, g: Rush, still: boolean, intro: boolean) => {
+    if (!canvas || canvas.hidden) return;
+    const w = canvas.width, h = canvas.height;
     const c = canvas.getContext("2d")!;
-    const n = r.picks.length, phase = n + r.phase;
-    const cx = 92, mid = 162, pitch = 132;
-    const blue = "#82d3ef", red = "#ff9e83", gold = "#ffda81";
-    c.setTransform(canvas.width / 400, 0, 0, canvas.height / 324, 0, 0);
-    c.clearRect(0, 0, 400, 324);
-    const sky = c.createLinearGradient(0, 0, 0, 324);
-    sky.addColorStop(0, "#252d4a");
-    sky.addColorStop(.52, "#323e64");
-    sky.addColorStop(1, "#282d4b");
-    c.fillStyle = sky;
-    c.fillRect(0, 0, 400, 324);
-    const dot = (x: number, y: number, radius: number, color: string) => {
-      c.beginPath();
-      c.arc(x, y, radius, 0, Math.PI * 2);
-      c.fillStyle = color;
-      c.fill();
-    };
-    const stroke = (ink: string, width: number) => {
-      c.lineWidth = width;
-      c.strokeStyle = ink;
-      c.stroke();
-    };
-    const line = (x: number, y: number, x2: number, y2: number, ink: string, w: number) => {
-      c.beginPath(); c.moveTo(x, y); c.lineTo(x2, y2); stroke(ink, w);
-    };
-    const dy = (gap: number) => 6 + gap * 1.09;
-    for (let i = 0; i < 72; i++) {
-      dot((i * 181) % 396, 12 + (i * 73) % 298, i % 4 ? .75 : 1.4, "#ffefbc3b");
+    const scale = Math.max(Math.min(w, h) / 520, Math.max(w, h) / 812);
+    const width = w / scale, height = h / scale;
+    c.setTransform(scale, 0, 0, scale, w / 2, h / 2);
+    c.fillStyle = "#f7f2e6";
+    c.fillRect(-width / 2, -height / 2, width, height);
+    c.lineJoin = c.lineCap = "round";
+    const p = g.player;
+    c.save();
+    c.translate(-p.x, -p.y);
+    const l = p.x - width / 2, t = p.y - height / 2;
+    c.beginPath();
+    for (let x = Math.ceil(l / 24) * 24; x < l + width; x += 24) {
+      c.moveTo(x, t); c.lineTo(x, t + height);
     }
-    for (const y of [47, mid, 277]) line(0, y, 400, y, "#f7edff14", 1);
-    line(cx, 15, cx, 309, "#ffffff40", 1.25);
-    for (const y of [14, 310]) dot(cx, y, 2.5, gold);
-    const ring = (x: number, y: number, radius: number, ink: string, opacity: number) => {
-      c.globalAlpha = opacity;
-      c.beginPath();
-      c.arc(x, y, radius, 0, 2 * Math.PI);
-      stroke(ink, 3);
-      c.beginPath();
-      c.arc(x, y, radius + 4, -.7, .7);
-      stroke(ink, 1.5);
-      dot(x, y, 3, gold);
-      c.globalAlpha = 1;
-    };
-    for (let i = n; i < Math.min(PICKS, n + 3); i++) {
-      const x = cx + pitch * (i - n + (still ? 0 : 1 - r.phase));
-      if (x > 430) continue;
-      const a = i === n ? 1 : .46;
-      const radius = tolerance(i) * 1.09, gap = dy(gaps[i]);
-      line(x, 14, x, 310, "#f9eaff23", 1);
-      if (gaps[i] === 0) ring(x, mid, radius + 6, gold, a);
-      else {
-        ring(x, mid - gap, radius, blue, a);
-        ring(x, mid + gap, radius, red, a);
+    for (let y = Math.ceil(t / 24) * 24; y < t + height; y += 24) {
+      c.moveTo(l, y); c.lineTo(l + width, y);
+    }
+    c.strokeStyle = "#82623a12";
+    c.lineWidth = 1;
+    c.stroke();
+    for (let x = Math.ceil(l / 96) * 96; x < l + width; x += 96) {
+      for (let y = Math.ceil(t / 96) * 96; y < t + height; y += 96) {
+        c.fillStyle = "#9a6e3738";
+        c.fillRect(x - 3, y - .7, 6, 1.4);
+        c.fillRect(x - .7, y - 3, 1.4, 6);
       }
     }
-    if (still) {
-      line(22, 300, 378, 300, "#ffffff40", 4);
-      line(22, 300, 22 + Math.max(0, r.phase) * 356, 300, gold, 4);
+    if (intro) {
+      // A sample of a finished crossing behind the starting shuttle.
+      for (let i = 0; i < 7; i++) {
+        c.beginPath();
+        c.moveTo(-width / 2, 46 + i * 6);
+        c.bezierCurveTo(-30, 120, 150 + i * 13, -133, -2, -123 + 5 * i);
+        c.bezierCurveTo(-155 + i * 10, -105, -108, 132 - i * 10, width / 2, -50 + i * 7);
+        c.strokeStyle = [indigo, teal, gold, teal, indigo, gold, teal][i];
+        c.lineWidth = i % 2 ? 2.5 : 4;
+        c.stroke();
+      }
+      for (let i = 0; i < 10; i++) kite(c, offset(p, i * 2.4, 138 + i % 3 * 25), .8, 7, gold, shell);
     }
-    if (seed !== r.seed || still) trail.length = 0;
-    seed = r.seed;
-    while (trail.length && phase - trail[0].at > 1) trail.shift();
-    if (!trail.length || phase - trail.at(-1)!.at > .007) trail.push({ at: phase, spread: r.spread });
-    c.lineCap = c.lineJoin = "round";
-    for (const side of [-1, 1]) {
-      const ink = side < 0 ? blue : red;
-      const y = mid + side * dy(r.spread);
-      c.beginPath();
-      c.moveTo(0, mid + side * dy(trail[0].spread));
-      for (const sample of trail) c.lineTo(cx - pitch * (phase - sample.at), mid + side * dy(sample.spread));
-      c.lineTo(cx, y);
-      stroke(ink + "32", 10);
-      stroke(ink, 3);
-      dot(cx, y, 14, ink + "35");
-      c.beginPath();
-      c.moveTo(cx + 12, y); c.lineTo(cx - 6, y - 5); c.lineTo(cx - 10, y);
-      c.lineTo(cx - 6, y + 5); c.closePath();
-      c.fillStyle = ink;
-      c.fill();
-      stroke("#fffaf3", 1.2);
+    for (const f of g.fibers) {
+      if (f.gift) circle(c, f, 11, "#f8ce63", gold);
+      kite(c, f, .94, f.gift ? 9 : 6, f.gift ? ink : "#1d9989", shell);
     }
-    if (n && r.phase < .4 && !still) {
-      const error = Math.abs(r.picks[n - 1] - gaps[n - 1]);
-      const spark = error > tolerance(n - 1) ? red : error <= perfect ? gold : "#ffffff";
-      c.globalAlpha = 1 - r.phase / .4;
-      for (const side of [-1, 1]) {
-        const y = mid + side * dy(r.picks[n - 1]);
-        for (let k = 0; k < 8; k++) {
-          const angle = k * Math.PI / 4, d = 12 + r.phase * 58;
-          dot(cx + d * Math.cos(angle), y + d * Math.sin(angle), 2.2, spark);
+    for (const h of g.hazards) {
+      circle(c, h, h.radius, "#db492a18", red, 1.8);
+      circle(c, h, h.radius * Math.max(0, 1 - (h.ends - g.time)), "#c13f3524");
+      path(c, [offset(h, .78, -9), offset(h, .78, 9)], red, 2);
+      path(c, [offset(h, -.78, -9), offset(h, -.78, 9)], red, 2);
+    }
+    for (const m of g.mines) {
+      kite(c, m, 0, 11, gold, shell);
+      kite(c, m, Math.PI / 2, 11, gold, shell);
+    }
+    if (g.trail.length > 1) {
+      path(c, g.trail, shell, 6);
+      path(c, g.trail, teal, 3.4);
+      circle(c, g.trail[0], 4.5, teal, shell);
+    }
+    for (const b of g.bugs) {
+      if (!intro && (b.kind === "dart" || b.kind === "scissors" || b.kind === "eclipse") &&
+          b.timer > 0 && b.timer <= .62) {
+        c.setLineDash([6, 6]);
+        path(c, [b, offset(b, b.angle, b.elite ? 236 : 192)], red, 2);
+        c.setLineDash([]);
+      }
+      let img = sprites.get(b.kind);
+      if (!img) { img = sprite(b.kind); sprites.set(b.kind, img); }
+      const size = b.radius * 1.85;
+      c.save();
+      c.translate(b.x, b.y);
+      c.rotate(b.angle);
+      if (b.flash && !still) c.globalAlpha = .65;
+      c.drawImage(img, -size, -size, size * 2, size * 2);
+      c.restore();
+      const ward = b.kind === "eclipse" && g.ward > g.time;
+      if (b.ice || b.stain > 0 || ward) circle(c, b, b.radius + 4, "#ffffff24", ward ? gold : b.ice ? ice : plum, 2.5);
+    }
+    for (const s of g.shots) {
+      if (s.side === "enemy") circle(c, s, 6, red, shell);
+      else if (s.side === "needle") {
+        path(c, [s, { x: s.x - s.vx / 24, y: s.y - s.vy / 24 }], indigo, 3);
+        circle(c, s, 2.8, gold);
+      } else {
+        circle(c, s, 8, "#faf3c4", plum, 3);
+        kite(c, s, g.time * 8, 12, plum, shell);
+      }
+    }
+    for (const blade of g.wheels()) {
+      circle(c, blade, 10, "#c8e3d4", teal, 2);
+      kite(c, blade, g.time * 6, 12, ink, shell);
+    }
+    for (const m of g.marks) {
+      const k = m.left / m.duration;
+      if (still && m.radius <= 20 && m.points.length === 1) continue;
+      c.globalAlpha = still ? .6 : k;
+      if (m.points.length > 1) {
+        const enclosed = m.points.length > 4 && m.color !== ice;
+        path(c, m.points, m.color, enclosed ? 6 : 3.2, enclosed ? m.color + "52" : undefined);
+      } else if (m.radius > 18 || still) {
+        circle(c, m.points[0], m.radius * (still ? 1 : 1 - k * .8), m.color + "19", m.color, 3);
+      } else {
+        for (let i = 0; i < 5; i++) {
+          const a = i * tau / 5;
+          path(c, [offset(m.points[0], a, 8 + 17 * (1 - k)), offset(m.points[0], a, 3 + 13 * (1 - k))], m.color, 2);
         }
       }
       c.globalAlpha = 1;
     }
+    if (g.immune > 0) circle(c, p, 22, "#fffdf7a0", gold, 2);
+    if (g.rank("shield") && g.shield === 0) circle(c, p, 25, "#33998112", teal, 2.6);
+    for (const q of g.companions()) {
+      const r = intro ? 42 : p === q ? 23 : 13;
+      kite(c, q, g.facing, r, p === q ? ink : teal, shell, 3);
+      kite(c, q, g.facing, r * .57, gold, shell, 1.5);
+      circle(c, q, r * .13, shell);
+    }
+    c.restore();
   };
+  return draw;
 }

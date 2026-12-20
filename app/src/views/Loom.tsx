@@ -1,59 +1,141 @@
-import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
-import { LIVES, PICKS } from "../lib/loom";
+import { touch } from "../lib/device";
+import {
+  bonds, enemies, FINAL, LIMIT, linked, pairs, rank, skills, unlocks, wave, type Build, type Skill,
+} from "../lib/loom";
 import { dialogTrail } from "../state/back";
 import { sessionOf, threadNotice } from "../state/hub";
 import { createLoom } from "../state/loom";
 import { asking, narrow, revealSession, zoomed } from "../state/ui";
 import { t } from "../strings";
-import { painter, ribbon } from "./glow";
-import { touch } from "../lib/device";
-import { Icon, IconButton } from "./ui";
+import { painter, sprite } from "./glow";
+import { Icon, IconButton, Segmented } from "./ui";
 import { Album, FabricView, Textile, woven, type Artwork } from "./Weaving";
 import "../styles/loom.css";
 
 const label = t.loom;
+const clock = (n: number) => Math.floor(n / 60) + ":" + String(Math.floor(n % 60)).padStart(2, "0");
+const name = (k: Skill) => label.abilities[k][0];
+const tabs = ["recipe", "skill", "bug"] as const;
+
+function Guide(props: { build: Build }) {
+  const [tab, select] = createSignal<typeof tabs[number]>("recipe");
+  let list!: HTMLDivElement;
+  createEffect(tab, () => { list.scrollTop = 0; });
+  return <div class="rush-book">
+    <Segmented label={label.book} value={tab()} onChange={select}
+      options={tabs.map(value => ({ value, label: label[value] }))} />
+    <div class="rush-list" tabindex={0} ref={list}>
+      <Show when={tab() === "recipe"}>
+        <p>{label.bondRule}</p>
+        <For each={bonds}>{key => <div class={{ unlocked: linked(props.build, key) }}>
+          <strong>{label.bonds[key][0]}</strong>
+          <span>{pairs[key].map(name).join(" + ")}{linked(props.build, key) && " · " + label.unlocked}</span>
+          <p>{label.bonds[key][1]}</p>
+        </div>}</For>
+      </Show>
+      <Show when={tab() === "skill"}>
+        <p>{label.tricks}</p>
+        <For each={skills}>{key => <div class={{ unlocked: !!props.build[key] }}>
+          <strong>{name(key)}</strong><span>{rank(props.build, key)} / 3</span><p>{label.abilities[key][1]}</p>
+        </div>}</For>
+      </Show>
+      <Show when={tab() === "bug"}>
+        <For each={enemies}>{key => <div>
+          <span class="rush-specimen" aria-hidden="true">{sprite(key)}</span>
+          <strong>{label.bugs[key][0]}</strong><p>{label.bugs[key][1]}</p>
+        </div>}</For>
+      </Show>
+    </div>
+  </div>;
+}
+
+function Card(props: { build: Build; skill: Skill; index: number; choose: () => void }) {
+  const skill = props.skill, level = rank(props.build, skill);
+  const gains = unlocks(props.build, skill);
+  const partners = bonds.flatMap(key => {
+    const [a, b] = pairs[key];
+    return a === skill ? [b] : b === skill ? [a] : [];
+  });
+  return <button type="button" class={{ "rush-card": true, linked: !!gains.length }}
+    data-yarn={skills.indexOf(skill) % 6} onClick={props.choose}>
+    <b>{props.index + 1}</b>
+    <span>
+      <strong>{name(skill)} <small>{level ? label.level(level + 1) : label.fresh}</small></strong>
+      <span>{label.abilities[skill][1]}</span>
+      <small>{gains.length ? label.unlock + " · " + gains.map(key => label.bonds[key][0]).join(" / ") :
+        label.bonus + " · " + partners.map(name).join(" / ")}</small>
+      <Show when={gains.length === 1}><span>{label.bonds[gains[0]][1]}</span></Show>
+    </span>
+  </button>;
+}
+
 export function Loom(props: { onClose: () => void }) {
   const opener = document.activeElement;
   const motion = matchMedia("(prefers-reduced-motion: no-preference)");
   const [still, setStill] = createSignal(!motion.matches);
   const [album, setAlbum] = createSignal(false);
+  const [book, setBook] = createSignal(false);
   const [viewed, view] = createSignal<Artwork>();
-  let root!: HTMLElement, canvas!: HTMLCanvasElement, cloth!: HTMLCanvasElement;
+  let root!: HTMLElement, canvas!: HTMLCanvasElement;
   const draw = painter();
-  const game = createLoom((round, gaps) => draw(canvas, round, gaps, still()));
-  const { score, saved, playing, paused } = game;
-  const done = () => score().done;
-  const action = () => playing() ? game.held() ? label.release : label.hold :
-    done() ? label.next : paused() ? label.resume : label.start;
-  const feedback = () => {
-    const grade = score().grade;
-    if (paused()) return label.paused;
-    if (grade && playing()) {
-      if (grade === "miss") return score().narrow ? label.narrow : label.wide;
-      return label[grade];
-    }
-    return label.best(saved().record);
+  const keys = new Set<string>();
+  let drag: { id: number; x: number; y: number } | undefined;
+  let aim: number | undefined;
+  const direction = () => {
+    const x = +keys.has("right") - +keys.has("left"), y = +keys.has("down") - +keys.has("up");
+    return x || y ? Math.atan2(y, x) : aim;
   };
-  const result = () => score().lives ? label.done : label.broken;
-  const reward = createMemo(() => done() ? woven(game.piece()) : undefined);
-  let pointer: number | undefined;
-  const pause = () => { pointer = undefined; game.pause(); };
-  const press = (event: PointerEvent) => {
-    if (event.button !== 0 || !event.isPrimary || pointer !== undefined) return;
-    event.preventDefault();
-    focus();
-    pointer = event.pointerId;
-    (event.currentTarget as HTMLElement).setPointerCapture(pointer);
-    game.press(event.timeStamp);
-  };
-  const release = (event: PointerEvent) => {
-    if (event.pointerId !== pointer) return;
-    pointer = undefined;
-    game.release(event.timeStamp);
-  };
+  const reset = () => { drag = aim = undefined; keys.clear(); };
+  const game = createLoom(r => draw(canvas, r, still(), !r.tick), direction, reset);
+  const { saved, snapshot: run, playing, pause } = game;
+  const done = () => run().done;
+  const choices = () => !game.restoring() && !!run().choices.length;
+  const start = () => { focus(); game.start(); };
   const focus = () => root.focus({ preventScroll: true });
   const show = (art?: Artwork) => { view(art); focus(); };
+  const nested = () => book() || album() || !!viewed();
+  const reward = createMemo(() => done() ? woven(run().piece()) : undefined);
+  const level = () => label.level(run().level);
+  const capacity = createMemo(() => run().max);
+  const lives = createMemo(() => Array.from({ length: capacity() }, (_, i) => i));
+  const boss = createMemo(() => {
+    const target = run().bugs.find(b => b.elite);
+    if (target) return { kind: target.kind, hp: target.hp, max: target.max };
+  });
+  const action = () => done() ? label.next : run().tick ? label.resume : label.start;
+  const result = () => run().won ? label.won : run().hp ? label.timeUp : label.lost;
+  const status = () => {
+    const g = run();
+    if (g.time < g.until) {
+      if (g.event === "loop") return label.chain(g.chain, g.combo);
+      if (g.event in label.status) return label.status[g.event as keyof typeof label.status];
+    }
+    return label.rush[wave(g.time)];
+  };
+  const move = (event: PointerEvent) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    const distance = Math.hypot(dx, dy);
+    aim = distance > 4 ? Math.atan2(dy, dx) : undefined;
+    if (distance > 34 && event.pointerType !== "mouse") {
+      drag.x = event.clientX - dx * 34 / distance;
+      drag.y = event.clientY - dy * 34 / distance;
+    }
+  };
+  const press = (event: PointerEvent) => {
+    if (!playing() || event.button || drag || !event.isPrimary) return;
+    event.preventDefault();
+    focus();
+    canvas.setPointerCapture(event.pointerId);
+    const rect = canvas.getBoundingClientRect();
+    const mouse = event.pointerType === "mouse";
+    drag = { id: event.pointerId, x: mouse ? rect.left + rect.width / 2 : event.clientX,
+      y: mouse ? rect.top + rect.height / 2 : event.clientY };
+    move(event);
+  };
+  const release = (event: PointerEvent) => { if (event.pointerId === drag?.id) drag = aim = undefined; };
   const previous = untrack(threadNotice);
   const message = createMemo(() => {
     const note = threadNotice();
@@ -63,22 +145,31 @@ export function Loom(props: { onClose: () => void }) {
   function back() {
     if (viewed()) view(undefined);
     else if (album()) setAlbum(false);
+    else if (book()) setBook(false);
     else return props.onClose();
     focus();
   }
-  createEffect(() => [album(), viewed()] as const, ([open, art]) => {
+  createEffect(() => [album(), viewed(), book()] as const, ([open, art, guide]) => {
     const trail = [];
     if (open) trail.push(() => { setAlbum(false); focus(); });
     if (art) trail.push(() => show());
+    if (guide) trail.push(() => { setBook(false); focus(); });
     dialogTrail(trail);
     return () => { dialogTrail([]); };
   });
   createEffect(threadNotice, note => { if (note && note !== previous) pause(); });
-  createEffect(() => [asking(), zoomed(), album()] as const, open => { if (open.some(Boolean)) pause(); });
-  createEffect(game.piece, run => ribbon(cloth, run));
+  createEffect(() => [asking(), zoomed(), nested()] as const, open => { if (open.some(Boolean)) pause(); });
   createEffect(still, () => game.draw());
   onSettled(() => {
     focus();
+    const resize = new ResizeObserver(([{ contentRect: rect }]) => {
+      if (!rect.width || !rect.height) return;
+      const ratio = Math.min(2, devicePixelRatio);
+      canvas.width = Math.round(rect.width * ratio);
+      canvas.height = Math.round(rect.height * ratio);
+      game.draw();
+    });
+    resize.observe(canvas);
     const listeners = new AbortController();
     const { signal } = listeners;
     const outside = (event: Event) => { if (!root.contains(event.target as Node)) pause(); };
@@ -89,50 +180,61 @@ export function Loom(props: { onClose: () => void }) {
     document.addEventListener("pointerdown", outside, { signal, capture: true });
     document.addEventListener("focusin", outside, { signal });
     return () => {
+      resize.disconnect();
       listeners.abort();
       if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
         opener.focus({ preventScroll: true });
       }
     };
   });
+  const controls: Record<string, string> = {
+    KeyW: "up", ArrowUp: "up", KeyS: "down", ArrowDown: "down",
+    KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
+  };
+  const choose = (i: number) => { focus(); game.choose(i); };
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === "Escape") {
+    if (event.key === "Escape") { event.preventDefault(); return back(); }
+    if (nested() || game.restoring()) return;
+    const key = event.code;
+    if (playing() && controls[key]) {
       event.preventDefault();
-      return back();
-    }
-    if (album() || viewed()) return;
-    if (event.key.toLowerCase() === "p" && playing()) {
+      keys.add(controls[key]);
+    } else if (choices() && /^Digit[123]$/.test(key)) {
       event.preventDefault();
-      return pause();
+      if (!event.repeat) choose(Number(key.at(-1)) - 1);
+    } else if (choices() && key === "KeyR") {
+      event.preventDefault();
+      if (!event.repeat) game.redraw();
+    } else if (key === "KeyP" || key === "Space" && !(event.target instanceof HTMLButtonElement)) {
+      event.preventDefault();
+      if (event.repeat || choices()) return;
+      if (!playing()) start();
+      else if (key === "KeyP") pause();
+      else game.dash();
     }
-    if (event.key !== " ") return;
-    if (event.target instanceof HTMLButtonElement && !event.target.matches(".loom-main, .loom-board")) return;
-    event.preventDefault();
-    if (!event.repeat) game.press(event.timeStamp);
   };
-  const nested = () => album() || !!viewed();
-  return <section ref={root} tabindex={-1} class={{ loom: true, docked: game.saved().dock }}
-    aria-label={label.title} onKeyDown={keydown}
-    onKeyUp={e => { if (e.key === " ") game.release(e.timeStamp); }}>
+  return <section ref={root} tabindex={-1} class={{ loom: true, docked: saved().dock }}
+    aria-label={label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(controls[e.code])}>
     <header class="loom-head">
       <Show when={nested()} fallback={<Icon name="shuttle" />}>
         <IconButton icon="back" label={viewed() && album() ? label.album : label.back} onClick={back} />
       </Show>
-      <h2>{viewed()?.title ?? (album() ? label.album : label.title)}</h2>
+      <h2>{viewed()?.title ?? (album() ? label.album : book() ? label.book : label.title)}</h2>
       <span class="grow" />
       <Show when={!nested()}>
         <Show when={playing()}>
           <IconButton icon="pause" label={label.pause} onClick={() => { pause(); focus(); }} />
         </Show>
-        <IconButton icon={game.saved().sound ? "sound" : "muted"}
-          label={game.saved().sound ? label.mute : label.sound} onClick={() => { game.sound(); focus(); }} />
+        <button type="button" class="rush-help" onClick={() => { setBook(true); focus(); }}>{label.book}</button>
+        <IconButton icon={saved().sound ? "sound" : "muted"}
+          label={saved().sound ? label.mute : label.sound} onClick={() => { game.sound(); focus(); }} />
         <IconButton icon="tiles" label={label.album} onClick={() => { setAlbum(true); focus(); }} />
       </Show>
       <Show when={!narrow()}>
         <span class="loom-layout">
-          <IconButton icon={game.saved().dock ? "expand" : "columns"}
-            label={game.saved().dock ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
+          <IconButton icon={saved().dock ? "expand" : "columns"}
+            label={saved().dock ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
         </span>
       </Show>
       <IconButton icon="close" label={t.common.close} onClick={props.onClose} />
@@ -145,44 +247,79 @@ export function Loom(props: { onClose: () => void }) {
       </button>
     }</Show>
     <Show when={game.failed()}><small role="alert">{label.failed}</small></Show>
+    <Show when={book()}><Guide build={run().build} /></Show>
     <div class="loom-game" hidden={nested()}>
-      <div class="loom-field">
-        <div class="loom-level">
-          <strong>{label.points(score().points)}</strong>
-          <span>{label.count(Math.min(PICKS, game.piece().picks.length + Number(!done())), PICKS)}</span>
-          <span class="loom-lives" role="img" aria-label={label.lives(score().lives)}>
-            {Array.from({ length: LIVES }, (_, i) => <i class={{ empty: score().lives <= i }} />)}
-          </span>
-        </div>
-        <button type="button" class="loom-board" aria-label={label.board} onPointerDown={press}
-          onPointerUp={release} onLostPointerCapture={release} onPointerCancel={pause}>
-          <canvas ref={canvas} width="1000" height="810" />
-        </button>
-        <canvas class="loom-ribbon" ref={cloth} width={PICKS * 12} height="28" aria-hidden="true" />
-      </div>
-      <div class="loom-tools">
-        <Show when={reward()} fallback={<>
-          <div class="loom-guide">
-            <strong>{feedback()}</strong>
-            <span>{playing() ? label.streak(score().streak) : touch ? label.touch : label.key}</span>
+      <div class="rush-stage" hidden={choices() || game.restoring()}>
+        <canvas ref={canvas} class="loom-board" aria-label={label.board} onPointerDown={press}
+          onPointerMove={move} onPointerUp={release} onLostPointerCapture={release} onPointerCancel={release} />
+        <Show when={run().tick || playing()}>
+          <div class="rush-hud">
+            <span>{level()}</span><strong>{clock(run().time)}</strong><span>{label.kills(run().kills)}</span>
+            <progress value={run().xp} max={run().goal} aria-label={level()} />
           </div>
-          <p>{playing() && game.piece().picks.length ? label.combo : still() ? label.still : label.rule}</p>
-        </>}>{art =>
-          <button class="loom-result" aria-label={label.view} type="button" onClick={() => show(art())}>
-            <FabricView art={art()} small />
-            <span>
-              <strong>{result()}{game.record() && label.record}</strong>
-              <small>{label.stats(score().best, score().gold)}</small>
-            </span>
-            <Icon name="tiles" />
-          </button>
-        }</Show>
-        <button type="button" class={{ "loom-main": true, holding: game.held() }}
-          onPointerDown={press} onPointerUp={release} onLostPointerCapture={release} onPointerCancel={pause}
-          onClick={e => { if (e.detail === 0) { focus(); game.press(e.timeStamp); game.release(e.timeStamp); } }}>
-          {action()}
-        </button>
+          <Show when={boss()}>{target => <div class="rush-boss">
+            {label.bugs[target().kind][0]}
+            <progress value={target().hp} max={target().max} aria-label={label.bugs[target().kind][0]} />
+          </div>}</Show>
+          <div class="rush-hp" aria-label={label.lives(run().hp)}>
+            <For each={lives()}>{i => <i class={{ lost: i >= run().hp }} />}</For>
+            <Show when={run().rank("shield") && !run().shield}><span>{label.shield}</span></Show>
+          </div>
+        </Show>
       </div>
+      <Show when={game.restoring()}><p role="status">{label.restoring}</p></Show>
+      <Show when={choices()} fallback={
+        <div class="loom-tools" hidden={game.restoring()}>
+          <Show when={playing()} fallback={<>
+            <Show when={reward()} fallback={
+              <div class="rush-guide">
+                <strong>{run().tick ? label.paused : label.intro}</strong>
+                <p>{run().tick ? label.hint : label.rule}</p>
+                <small>{touch ? label.touch : label.key}</small>
+              </div>
+            }>{art => <button class="loom-result" aria-label={label.view} type="button" onClick={() => show(art())}>
+              <FabricView art={art()} small />
+              <span>
+                <strong>{result()}{game.record() && label.record}</strong>
+                <small>{label.points(run().points)} · {label.results(run().kills, run().loops)}</small>
+              </span>
+              <Icon name="tiles" />
+            </button>}</Show>
+            <Show when={run().tick} fallback={
+              <small>{saved().record ? label.best(saved().record) : label.goal}</small>
+            }>
+              <div class="rush-build" aria-label={label.build}>
+                <For each={skills.filter(k => run().rank(k))}>{k =>
+                  <span data-yarn={skills.indexOf(k) % 6}>{name(k)} {run().rank(k)}</span>
+                }</For>
+                <For each={[...run().active]}>{b => <strong>{label.bonds[b][0]}</strong>}</For>
+              </div>
+            </Show>
+            <button type="button" class="loom-main" onClick={start}>{action()}</button>
+          </>}>
+            <div class="rush-controls">
+              <span><strong>{status()}</strong>
+                <small>{run().time >= FINAL ? label.countdown + " " + clock(LIMIT - run().time) :
+                  label.loops(run().loops) + " · " + label.points(run().points)}</small>
+              </span>
+              <button class="loom-main" type="button" disabled={run().dash > 0}
+                onPointerDown={e => { if (!e.isPrimary && e.pointerType === "touch") game.dash(); }}
+                onClick={() => { game.dash(); focus(); }}>
+                {label.dash}{run().dash > 0 && " " + run().dash.toFixed(1)}
+              </button>
+            </div>
+          </Show>
+        </div>
+      }>
+        <div class="rush-offer">
+          <div><strong>{label.choose}</strong><span>{level()}</span></div>
+          <For each={run().choices} keyed={skill => skill}>{(skill, i) =>
+            <Card skill={skill()} index={i()} build={run().build} choose={() => choose(i())} />
+          }</For>
+          <button type="button" class="rush-redraw" disabled={!run().rerolls}
+            onClick={() => { game.redraw(); focus(); }}>{label.redraw(run().rerolls)}</button>
+        </div>
+      </Show>
     </div>
     <Show when={album()}><Album runs={saved().pieces} view={show} hidden={!!viewed()} /></Show>
     <Show when={viewed()}>{art => <Textile art={art()} still={still()} />}</Show>

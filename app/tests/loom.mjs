@@ -1,90 +1,165 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { advance, beat, castOn, collect, KEEP, LIVES, PICKS, readShelf, rhythm, tally } from "../src/lib/loom.ts";
+import {
+  apply, bonds, command, enemies, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs, readShelf, REDRAW, Rush,
+  SELECT, skills, unlocks,
+} from "../src/lib/loom.ts";
 
-test("opening and closing during the same beat samples the gap at the line, independent of frame rate", () => {
-  const play = ms => {
-    let round = castOn(156);
-    const gaps = rhythm(round.seed);
-    for (const [held, duration] of [[true, 1497], [false, 1090], [true, 1150], [false, 600], [true, 227]]) {
-      for (let t = 0; t < duration; t += ms) round = advance(round, held, Math.min(ms, duration - t), gaps);
-    }
-    return round;
+test("a dash can cross the tail, but retracing a line or shaking the pointer cannot close a loop", () => {
+  const square = [[0, 0], [50, 0], [100, 0], [100, 100], [20, 100], [20, 40]].map(([x, y]) => ({ x, y }));
+  const closed = loop(square, { x: 20, y: -36 });
+  assert.equal(closed.area, 8000);
+  assert(inside({ x: 40, y: 20 }, closed.points));
+  assert(!inside({ x: 0, y: 10 }, closed.points));
+  assert(loop(square, { x: 4, y: 5 }));
+  assert(!loop(square.map(({ x }) => ({ x, y: 0 })), { x: 0, y: 0 }));
+  assert(!loop(square.map(({ x, y }) => ({ x: x / 10, y: y / 10 })), { x: 0, y: 0 }));
+});
+
+test("each recipe requires both skills and a third rank, in either order", () => {
+  assert.equal(skills.length, 24);
+  assert.equal(bonds.length, 24);
+  assert.deepEqual(new Set(Object.values(pairs).flat()), new Set(skills));
+  assert.equal(new Set(bonds.map(key => [...pairs[key]].sort().join("+"))).size, bonds.length);
+  for (const key of bonds) {
+    const [a, b] = pairs[key];
+    assert(!linked({ [a]: 3 }, key));
+    const pair = { [a]: 1, [b]: 1 };
+    assert(!linked(pair, key));
+    for (const skill of [a, b]) assert(unlocks(pair, skill).includes(key));
+    const g = new Rush(2);
+    g.build = pair;
+    g.choices = [b];
+    g.choose(0);
+    assert(g.has(key));
+    assert(!unlocks(g.build, a).includes(key));
+  }
+});
+
+test("offers stop time, cap ranks and allow three distinct redraws", () => {
+  const g = new Rush(42);
+  g.build.needle = 3;
+  g.xp = g.goal;
+  g.step(0);
+  for (let i = 0; i < 3; i++) {
+    const before = [...g.choices];
+    assert.equal(new Set(before).size, 3);
+    assert(!before.includes("needle"));
+    assert(!apply(g, command(0, false)));
+    assert(apply(g, REDRAW));
+    assert(!before.some(key => g.choices.includes(key)));
+    assert.equal(g.tick, 1);
+  }
+  assert(!apply(g, REDRAW));
+  assert(!apply(g, SELECT - 2));
+  assert(!apply(g, SELECT + 3));
+  const choice = g.choices[1];
+  assert(apply(g, SELECT + 1));
+  assert.equal(g.rank(choice), 1);
+  assert(!apply(g, SELECT));
+});
+
+test("crossing a projectile turns it into fiber, dash immunity expires and a shield blocks just one hit", () => {
+  const g = new Rush(31);
+  g.bugs.length = 0;
+  g.shots.push({ side: "enemy", x: 46, y: 0, vx: 0, vy: 0, left: 1 });
+  g.step(0, true);
+  assert.equal(g.event, "thread");
+  assert.equal(g.shots.length, 0);
+  assert.equal(g.fibers[0].value, 2);
+  const origin = { ...g.player };
+  const trap = () => {
+    g.hazards.push({ ...g.player, radius: 10, ends: g.time });
+    g.step(undefined, true);
   };
-  const first = play(1);
-  assert.deepEqual(first.picks.slice(0, 3), [100, 0, 100]);
-  for (const fps of [24, 30, 60, 120, 144]) {
-    const played = play(1000 / fps);
-    assert.deepEqual(played.picks, first.picks);
-    assert(Math.abs(first.phase - played.phase) < 1e-8);
-  }
+  trap();
+  assert.deepEqual(g.player, origin);
+  assert.equal(g.hp, g.max);
+  g.build.shield = 1;
+  for (let i = 0; i < HZ / 2; i++) g.step();
+  trap();
+  assert(g.shield > 0);
+  assert.equal(g.hp, g.max);
+  for (let i = 0; i < 36; i++) g.step();
+  trap();
+  assert.equal(g.hp, g.max - 1);
 });
 
-test("every gap can be reached from its predecessor, holding or releasing forever loses", () => {
-  for (let seed = 0; seed < 200; seed++) {
-    const gaps = rhythm(seed);
-    assert.equal(gaps.length, PICKS);
-    let round = castOn(seed);
-    for (const [i, goal] of gaps.entries()) {
-      const ms = (1 - round.phase) * beat(i);
-      const distance = goal - round.spread;
-      assert(Math.abs(distance) < ms * .215);
-      // Run opposite to the target, then reverse. Account for an end stop.
-      const start = round.spread;
-      const up = distance > 0;
-      const first = Math.max((ms - Math.abs(distance) / .215) / 2,
-        ms - (up ? goal : 100 - goal) / .215);
-      const split = Math.max(0, first);
-      const before = advance(round, !up, split, gaps);
-      round = advance(before, up, ms - split + 1e-6, gaps);
-      assert.equal(round.picks[i], goal, [i, start, goal].join(" "));
+test("three connected loops release a wave, draw distant pickups and weave a gold row", () => {
+  const g = new Rush(3);
+  g.immune = 10;
+  for (let i = 0; i < 10 * HZ && g.loops < 3; i++) {
+    if (g.choices.length) g.choose(0);
+    g.fibers = [{ x: 500, y: 0, value: 1, pull: false }];
+    g.step(g.time * 2.5);
+  }
+  assert.equal(g.chain, 3);
+  assert.equal(g.event, "surge");
+  assert(g.fibers[0].pull);
+  assert(g.piece().yarns.includes(6));
+});
+
+function play(seed, move) {
+  const game = new Rush(seed);
+  const seen = new Set(), phases = new Set();
+  let moves = "";
+  while (!game.done) {
+    let code;
+    if (game.choices.length) {
+      const options = game.choices.map((key, index) => ({
+        index, weight: (unlocks(game.build, key).length ? 10 : 0) + Number(!!game.rank(key)) +
+          (key === "mend" || key === "shield" ? 4 : 0),
+      }));
+      code = SELECT + options.sort((a, b) => b.weight - a.weight)[0].index;
+    } else {
+      const t = game.time;
+      code = command(move ? t * 2.4 + Math.sin(t * .8) * .25 : undefined, move && game.hp <= 3 && t % 3 < .04);
     }
-    const score = tally(round);
-    assert.equal(score.gold, PICKS);
-    assert.equal(score.best, PICKS);
-    assert(score.done);
-    for (const held of [true, false]) {
-      let idle = castOn(seed);
-      while (!tally(idle).done) idle = advance(idle, held, 16, gaps);
-      assert(idle.picks.length < 10 && !tally(idle).lives);
-    }
+    assert(apply(game, code));
+    moves += String.fromCharCode(48 + code);
+    game.bugs.forEach(b => seen.add(b.kind));
+    phases.add(game.phase);
+    assert(game.bugs.length <= 111 && game.shots.length <= 160 && game.fibers.length <= 180);
+    assert(game.mines.length <= 24 && game.marks.length <= 96);
   }
+  return { game, moves, seen, phases };
+}
+
+test("the same decisions cannot win standing still, a moving build can survive all waves and both wards", () => {
+  const seed = 23331;
+  assert.equal(play(seed, false).game.hp, 0);
+  const { game, moves, seen, phases } = play(seed, true);
+  assert.deepEqual(seen, new Set(enemies));
+  assert.deepEqual(phases, new Set([0, 1, 2]));
+  assert(game.won && game.time > FINAL + 6 && game.time < LIMIT);
+  assert(game.loops > 10 && game.active.size >= 4);
+  const tape = { ...readShelf(null), round: { seed, moves: moves.slice(0, -1) } };
+  const { round } = readShelf(JSON.stringify(tape));
+  const copy = new Rush(round.seed);
+  for (const letter of round.moves) assert(apply(copy, letter.charCodeAt(0) - 48));
+  assert(!copy.done);
+  assert(apply(copy, moves.charCodeAt(moves.length - 1) - 48));
+  assert(!apply(copy, 0));
+  assert.deepEqual(copy, game);
 });
 
-test("a near hit breaks the gold chain, a perfect run repairs a spool, and lives are capped", () => {
-  const targets = rhythm(17);
-  const run = { seed: 17, picks: [0, 0, 100, 54, 15] };
-  assert.equal(tally(run).lives, LIVES - 1);
-  assert.equal(tally(run).grade, "hit");
-  run.picks.push(...targets.slice(5, 9));
-  assert.equal(tally(run).grade, "repair");
-  assert.equal(tally(run).lives, LIVES);
-  run.picks.push(...targets.slice(9));
-  assert.equal(tally(run).lives, LIVES);
-  assert.equal(tally(run).streak, PICKS - 1);
+test("a time limit ends the round and malformed or oversized saves are rejected", () => {
+  const game = new Rush(3);
+  game.tick = LIMIT * HZ - 1;
+  game.step();
+  assert(game.done && !game.won && game.hp);
+  const piece = game.piece();
+  const data = { ...readShelf(null), pieces: [piece] };
+  assert.deepEqual(readShelf(JSON.stringify(data)).pieces[0], piece);
+  for (const invalid of [
+    { pieces: Array(KEEP + 1).fill(piece) }, { pieces: [{ ...piece, yarns: [] }] },
+    { pieces: [{ ...piece, picks: [101] }] }, { pieces: [{ ...piece, yarns: [7] }] },
+    { round: { seed: 1, moves: "a".repeat(9000) } }, { round: { seed: -1, moves: "" } },
+  ]) assert.throws(() => readShelf(JSON.stringify({ ...data, ...invalid })));
 });
 
-test("a pause retains the sub-beat position, finished pieces and personal best survive a restart", () => {
-  const round = advance(castOn(9), true, 215, rhythm(9));
-  const initial = { ...readShelf(null), round };
-  assert.deepEqual(readShelf(JSON.stringify(initial)), initial);
-  let shelf = initial;
-  for (let seed = 0; seed < KEEP + 2; seed++) {
-    const run = { ...castOn(seed), picks: rhythm(seed) };
-    shelf = collect(shelf, run);
-  }
-  const best = shelf.record;
-  shelf = collect(shelf, { ...castOn(4), picks: [0, 100, 0] });
-  assert.equal(shelf.record, best);
-  assert.equal(shelf.pieces.length, KEEP);
-  assert.deepEqual(readShelf(JSON.stringify(shelf)).pieces, shelf.pieces);
-  for (const picks of [[0, 100, 0, 50], [101], ["10"], [0, 100, 0]]) {
-    assert.throws(() => readShelf(JSON.stringify({ ...initial, round: { ...round, picks } })));
-  }
-});
-
-test("a delayed release is graded before the crossing even if a frame has already painted", async t => {
+test("leaving a live round saves once, releases the frame and restores a paused game", async t => {
   const { registerHooks } = await import("node:module");
   const hooks = registerHooks({
     resolve(name, context, next) {
@@ -101,32 +176,48 @@ test("a delayed release is graded before the crossing even if a frame has alread
   const { createRoot } = await import("solid-js");
   const { createLoom } = await import("../src/state/loom.ts");
   let clock = 1000, draw, saved, dispose, frame;
+  let writes = 0;
   t.mock.method(performance, "now", () => clock);
   globalThis.requestAnimationFrame = callback => { draw = callback; return 1; };
   globalThis.cancelAnimationFrame = () => { draw = undefined; };
-  globalThis.localStorage = { getItem: () => null, setItem: (_, value) => { saved = readShelf(value); } };
+  globalThis.window = { setTimeout };
+  globalThis.localStorage = {
+    getItem: () => saved ?? null,
+    setItem: (_, value) => { writes++; saved = value; },
+  };
   t.after(() => {
     delete globalThis.requestAnimationFrame;
     delete globalThis.cancelAnimationFrame;
     delete globalThis.localStorage;
+    delete globalThis.window;
   });
-  const game = createRoot(stop => {
+  const open = () => createRoot(stop => {
     dispose = stop;
-    return createLoom(round => { frame = round; });
+    return createLoom(round => { frame = round; }, () => 0, () => {});
   });
-  game.press(clock);
-  const crossing = clock + beat(0) * 1.35;
-  for (; clock < crossing + 20; clock += 10) draw(clock);
-  assert.deepEqual(frame.picks, [100]);
-  game.release(performance.timeOrigin + crossing - 40);
-  clock += 80;
-  draw(clock);
-  assert.deepEqual(saved.round.picks, [91]);
-  assert.equal(tally(saved.round).grade, "hit");
-  const previous = saved.round.phase;
-  clock += 100;
-  draw(clock);
+  const game = open();
+  game.start();
+  game.dash();
+  draw(clock += 220);
+  const position = { ...frame.player };
+  assert(position.x > 100);
   dispose();
-  assert(saved.round.phase > previous);
   assert.equal(draw, undefined);
+  assert.equal(writes, 1);
+  assert.equal(readShelf(saved).round.moves.length, 6);
+  frame = null;
+  const restored = open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(frame.player, position);
+  assert(!restored.playing());
+  restored.start();
+  draw(clock += 700);
+  assert.equal(draw, undefined);
+  assert.equal(writes, 2);
+  dispose();
+  saved = JSON.stringify({ ...readShelf(null), round: { seed: 0, moves: "!" } });
+  open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  dispose();
+  assert.equal(writes, 2);
 });
