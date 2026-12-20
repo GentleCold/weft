@@ -118,7 +118,6 @@
 .loom-tools p { font-size: 14px; text-align: center; line-height: 1.6; text-wrap: balance; min-height: 3.2em; }
 .loom-ribbon { display: block; width: 100%; height: clamp(12px, 2.6cqh, 22px); margin-top: 8px; }
 .loom-main {
-  flex: 1;
   border: 0;
   border-radius: 14px;
   color: white;

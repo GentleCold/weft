@@ -63,6 +63,22 @@ struct Switch {
     part: Part,
 }
 
+/// Registration and the first peer message can be separated by a restart.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum FirstDelivery {
+    Manual,
+    Check(crate::worktree::Identity),
+}
+
+impl FirstDelivery {
+    pub(super) async fn allowed(&self, spec: &SessionSpec) -> bool {
+        let Self::Check(directory) = self else {
+            return false;
+        };
+        spec.id == spec.run_id && Session::verify_directory(spec, directory).await.is_ok()
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Timeline {
@@ -70,6 +86,8 @@ pub(crate) struct Timeline {
     /// Attribution only. The live Hub route is the sole collaboration grant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) creator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) first_delivery: Option<FirstDelivery>,
     /// Coalesced outcomes, committed with their rows even while offline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) events: Option<weft_proto::EventMarks>,
@@ -327,4 +345,33 @@ impl Session {
         }
         self.notify_attention();
     }
+}
+
+#[tokio::test]
+async fn first_peer_delivery_rechecks_the_registered_directory_after_restart() {
+    use crate::worktree::identity;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("project");
+    std::fs::create_dir(&path).unwrap();
+    let spec: SessionSpec = serde_json::from_value(serde_json::json!({
+        "id": "t", "run_id": "t", "archived": false, "project_id": "p",
+        "preset_id": "h", "root": path, "cwd": path,
+    }))
+    .unwrap();
+    let restart = |first| {
+        let state = Timeline {
+            first_delivery: Some(first),
+            ..Timeline::default()
+        };
+        serde_json::from_value::<Timeline>(serde_json::to_value(state).unwrap())
+            .unwrap()
+            .first_delivery
+            .unwrap()
+    };
+    assert!(!restart(FirstDelivery::Manual).allowed(&spec).await);
+    let first = restart(FirstDelivery::Check(identity(&spec.cwd).await.unwrap()));
+    assert!(first.allowed(&spec).await);
+    std::fs::rename(&path, tmp.path().join("moved")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(!first.allowed(&spec).await);
 }

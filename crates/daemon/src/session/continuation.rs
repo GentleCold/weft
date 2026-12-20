@@ -197,7 +197,10 @@ impl Session {
         Ok(())
     }
 
-    async fn verify_directory(spec: &SessionSpec, path: &Identity) -> Result<(), String> {
+    pub(super) async fn verify_directory(
+        spec: &SessionSpec,
+        path: &Identity,
+    ) -> Result<(), String> {
         crate::worktree::verify(&spec.root, &spec.cwd, spec.worktree.as_deref(), path).await
     }
 
@@ -362,6 +365,7 @@ impl Session {
         };
         let mut next = self.meta.clone();
         next.creation = None;
+        next.timeline.first_delivery = Some(runs::FirstDelivery::Manual);
         let sender = request.source.clone();
         let receipt = crate::agenda::receipt_id(&self.id);
         if let Some(entry) = creation.held_instruction() {
@@ -377,6 +381,8 @@ impl Session {
         };
         if result.is_ok() {
             next.timeline.creator = Some(sender.clone());
+            next.timeline.first_delivery =
+                Some(runs::FirstDelivery::Check(creation.directory.clone()));
         }
         self.commit_queue(next).await?;
         if let Err(error) = result {

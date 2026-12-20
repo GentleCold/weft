@@ -77,23 +77,30 @@ const qualifiers = createMemo(() => {
     if (rows.length === 1) continue;
     const tags = new Map<string, Session[]>();
     for (const row of rows) {
-      const tag = row.worktree ? branchLabel(row.worktree) : clockTime(row.created_at * 1000);
+      const name = row.worktree && branchLabel(row.worktree);
+      const tag = name && name.length > 16 ? "…" + Array.from(name).slice(-15).join("")
+        : name || clockTime(row.created_at * 1000);
       const matches = tags.get(tag);
       if (matches) matches.push(row);
       else tags.set(tag, [row]);
     }
     for (const [tag, matches] of tags) {
       matches.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
-      matches.forEach((row, i) => result.set(row.id, matches.length === 1 ? tag : tag + " · " + (i + 1)));
+      matches.forEach((row, i) => result.set(row.id, matches.length === 1 ? tag : (i + 1) + " · " + tag));
     }
   }
   return result;
 });
 
-function caption(thread: Session) {
-  const title = thread.title || t.side.untitled;
+function caption(thread: Session, qualified = false) {
+  let title = thread.title || t.side.untitled;
+  if (qualified) {
+    const project = byId(hub.projects, thread.project_id);
+    title = [machine(thread.id)?.name, project && projectName(project), title].filter(Boolean).join(" / ");
+  }
   const tag = qualifiers().get(thread.id);
-  return tag ? title + " · " + tag : title;
+  // The picker and inline chips elide on the right, especially on phones.
+  return tag ? tag + " · " + title : title;
 }
 
 // Never subscribe to another thread or fetch a transcript to populate the picker.
@@ -108,12 +115,6 @@ function excerpt(id: string) {
       }
     }
   });
-}
-
-export function address(thread: Session) {
-  const project = byId(hub.projects, thread.project_id);
-  return [machine(thread.id)?.name, project && projectName(project), caption(thread)]
-    .filter(Boolean).join(" / ");
 }
 
 // Freeze the user's selections before sending. Retries cannot acquire
@@ -139,8 +140,7 @@ export function crossReferences(owner: Session, refs: Reference[]): CrossReferen
 export function label(id: string, ref: Reference) {
   const session = linkedThread(id, ref.thread);
   if (!session) return t.thread.missing;
-  const name = session.project_id === sessionOf(id)?.project_id ? caption(session) : address(session);
-  return "@" + name;
+  return "@" + caption(session, session.project_id !== sessionOf(id)?.project_id);
 }
 
 export function visit(id: string, ref: Reference) {

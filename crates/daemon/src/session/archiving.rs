@@ -50,6 +50,7 @@ impl Session {
                         self.meta.queue.push(entry);
                     }
                     self.meta.creation = None;
+                    self.meta.timeline.first_delivery = Some(runs::FirstDelivery::Manual);
                 } else {
                     // Keep checkout ownership until the Hub confirms or declines.
                     creation.registration.retire = true;

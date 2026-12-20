@@ -161,7 +161,10 @@ registering a new thread with the Hub. Registration is idempotent by thread
 ID and restricted to the same machine, source run and registered project.
 The generated title stays on the daemon. A fresh Hub configuration must
 confirm the target. Commit the parent ID locally and acknowledge registration
-without starting a model. Only a separate message starts work. Protocol 11
+without starting a model. Only a separate message starts work. Persist the
+approved directory identity and check it again before the first peer
+delivery, including after restart. A failed registration check requires
+the user to start the thread manually. Protocol 11
 keeps the remote action fields for stored receipts. New requests must leave
 the initial instruction empty and the reference flag unset.
 After a creation attempt expires, reconciliation can only find an

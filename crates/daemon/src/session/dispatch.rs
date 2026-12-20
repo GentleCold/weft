@@ -405,6 +405,15 @@ impl Session {
                 return Failed;
             }
         }
+        if let Some(first) = &self.meta.timeline.first_delivery {
+            let config = self.shared.config.borrow().clone();
+            let Ok(spec) = config.available_at(&self.id, self.issued, true) else {
+                return Failed;
+            };
+            if !first.allowed(spec).await || !message.authorized(self) {
+                return Failed;
+            }
+        }
         let intent =
             self.last_turn()
                 .filter(|_| self.in_turn())

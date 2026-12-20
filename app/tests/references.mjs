@@ -85,6 +85,18 @@ test("a flat picker tracks live access, disambiguates titles and inserts one exa
     type("stripe"); flush();
     assert.equal(options().length, 1);
     assert.match(name(2), /fix\/stripe/);
+    type(undefined); flush();
+    change(d => {
+      d.sessions[1].title = d.sessions[4].title = "春季 A long title ".repeat(10);
+      d.sessions[1].worktree = "feature/summer/palette/stripe";
+      d.sessions[4].worktree = "feature/winter/palette/stripe";
+    });
+    flush();
+    type("palette"); flush();
+    const [first, second] = options();
+    assert.notEqual(first.label.slice(0, 16), second.label.slice(0, 16));
+    assert.notEqual(name(2).slice(0, 17), name(5).slice(0, 17));
+    assert.match(first.label, /stripe.*A long title/);
     type("THERE"); flush();
     const remote = references(options()[0].value);
     assert.equal(crossReferences(hub.sessions[0], remote)[0].target, "3");

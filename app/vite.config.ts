@@ -44,13 +44,28 @@ const licenses: Plugin = {
       if (notices?.type !== "asset" || typeof notices.source !== "string") this.error(`Missing ${webNotices}`);
 
       // Only include worker chunks that survived tree shaking in the client.
+      const packageRoot = (id: string) => normalizePath(id).match(/^.*\/node_modules\/(?:@[^/]+\/)?[^/]+(?=\/)/)?.[0];
       const roots = new Set<string>();
       for (const [file, ids] of workerModules) {
         if (!bundle[file]) continue;
         for (const id of ids) {
           if (id.startsWith("\0")) continue;
-          const root = normalizePath(id).match(/^.*\/node_modules\/(?:@[^/]+\/)?[^/]+(?=\/)/)?.[0];
+          const root = packageRoot(id);
           if (root) roots.add(root);
+        }
+      }
+      // LinkeDOM's single-file worker embeds its dependencies as source.
+      // Resolve from each package to include nested versions as well.
+      const bundled = new Set([...roots].filter(root => root.endsWith("/node_modules/linkedom")));
+      for (const root of bundled) {
+        const manifest = root + "/package.json";
+        const { dependencies } = JSON.parse(await this.fs.readFile(manifest, { encoding: "utf8" }));
+        for (const name of Object.keys(dependencies ?? {})) {
+          const module = await this.resolve(name, manifest);
+          const child = module && packageRoot(module.id);
+          if (!child) this.error(`Missing bundled dependency ${name}`);
+          bundled.add(child);
+          roots.add(child);
         }
       }
       for (const root of [...roots].sort()) {

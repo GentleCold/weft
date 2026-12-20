@@ -177,6 +177,7 @@ impl Session {
         next.queue.retain(|entry| entry.id != item.id);
         next.timeline.wake_paths.remove(&item.id);
         next.timeline.ready_wake = None;
+        next.timeline.first_delivery = None;
         let dequeued = next.queue.len() != self.meta.queue.len();
         self.shared
             .store

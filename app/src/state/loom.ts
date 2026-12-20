@@ -48,8 +48,8 @@ export function createLoom(paint: (r: Round, gaps: number[]) => void) {
       return true;
     } catch { return false; }
   }
-  function save(change: Partial<Shelf>) {
-    shelf = { ...shelf, ...change };
+  function save(next: Shelf) {
+    shelf = next;
     publish(shelf);
     setFailed(!persist(shelf));
   }
@@ -66,7 +66,7 @@ export function createLoom(paint: (r: Round, gaps: number[]) => void) {
       voice.connect(volume).connect(audio.destination);
       voice.start();
       voice.stop(now + .3);
-    } catch { save({ sound: false }); }
+    } catch { save({ ...shelf, sound: false }); }
   }
 
   function stop() {
@@ -79,7 +79,7 @@ export function createLoom(paint: (r: Round, gaps: number[]) => void) {
   function pause() {
     if (!running) return;
     stop();
-    save({ round });
+    save({ ...shelf, round });
   }
   function sample(now: number) {
     if (!running || now <= last) return;
@@ -89,14 +89,16 @@ export function createLoom(paint: (r: Round, gaps: number[]) => void) {
     const before = round.picks;
     round = advance(round, down, ms, gaps);
     if (round.picks === before) return;
-    update(round);
     const score = tally(round, gaps);
     if (score.grade !== "miss") pluck(gaps[before.length], score.grade !== "hit");
     if (score.done) {
       stop();
       mark(score.points > shelf.record);
       save(collect(shelf, round));
-    } else save({ round });
+    } else {
+      update(round);
+      save({ ...shelf, round });
+    }
   }
   function tick(now: number) {
     sample(now - INPUT_GRACE);
@@ -119,7 +121,7 @@ export function createLoom(paint: (r: Round, gaps: number[]) => void) {
       last = now + (shelf.round ? 500 : 0);
       running = true;
       play(true);
-      save({ round });
+      save({ ...shelf, round });
       pluck();
       frame = requestAnimationFrame(tick);
     }
@@ -134,7 +136,7 @@ export function createLoom(paint: (r: Round, gaps: number[]) => void) {
   }
   return {
     saved, failed, piece, score, record, playing, paused, held, draw, press, release, pause,
-    sound() { save({ sound: !shelf.sound }); pluck(); },
-    dock() { save({ dock: !shelf.dock }); },
+    sound() { save({ ...shelf, sound: !shelf.sound }); pluck(); },
+    dock() { save({ ...shelf, dock: !shelf.dock }); },
   };
 }
