@@ -188,27 +188,37 @@ native checkpoint. **Rewind** on a supported idle run
 removes a prompt and later turns, returning the prompt and its files
 to an empty composer. Changes on disk survive both actions.
 
-### Weave light
+### Weave Rush
 
-Tap **Weft** at the top of the sidebar to play **织光**. Hold the board,
-the large button or Space to spread two shuttles apart. Release to bring
-them together. Pass both through their rings as they reach the vertical
-line. A single gold ring means close the pair. With reduced motion, the
-rings stay still and the bar marks the beat.
+Tap **Weft** at the top of the sidebar to play **织潮**. Your shuttle
+fires automatically. Drag on the board, hold the mouse towards a target
+or use WASD or the arrow keys to steer. Tap **冲刺** or press Space to
+dash through danger. Red dashes warn of a charge. Leave a red circle
+before it fills. A dash through a red projectile turns it into fiber.
 
-A run lasts 36 beats. After four opening beats, listen for short phrases
-that come back with a twist. The rings shrink and the tempo rises. Turn
-on sound to hear your hits. A miss costs one of three spools. Aim for
-the centres to weave in gold. Four perfect hits in a row restore a spool.
-Press P or tap pause to take a break. A notification or
-leaving the board pauses a run. Tap the banner to return to that thread.
+Cross your own trail to close a loop. It hits trapped enemies, clears
+their shots and gathers fiber inside. Close another loop within four
+seconds to keep a chain going. Every third loop in the chain sends out
+a shock wave and attracts all loose fiber. Taking damage breaks the chain.
 
-The actual opening at each beat determines which warp ends rise, even
-on a miss. The strip beneath the board grows as you play. Tap the swatch
-or open **织物册** to see your latest 24 pieces.
-Inspect both faces, replay the picks and export PNG or WIF 1.1 files.
-Check the shaft count, floats and sett before weaving. Earlier cloth and
-landscapes, including partial pieces, remain available for viewing.
+Collect teal fiber to level up. Choose one of three upgrades with a tap
+or the 1–3 keys. R redraws the choices up to three times per run. Each
+ability has three ranks. A pair activates when you have both abilities
+and at least three ranks between them. Try **分梭** with **纺轮** to put
+blades around every companion. **图鉴** lists all 24 combinations, the
+abilities and each enemy's attacks.
+
+Survive eight waves and defeat **蚀月** between 3:30 and 4:30. Watch for
+two invulnerable phases. Press P or tap pause to take a break. A thread
+notification or leaving the game pauses play. Tap the banner to return
+to that thread. Progress stays on this device.
+
+Every four seconds, the path or the area enclosed determines which warp
+ends rise. Upgrades choose the weft yarn. Closing a loop weaves in gold.
+Open **织物册** to inspect the last 24 pieces, flip the cloth, replay
+the picks or export PNG and WIF 1.1 files. Check shaft count, floats and
+sett before weaving. Earlier work, including partial pieces, remains
+available to view.
 
 ## Keep what you learn
 

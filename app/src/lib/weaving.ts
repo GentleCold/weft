@@ -1,4 +1,6 @@
-import type { Run } from "./loom";
+import type { Piece } from "./loom";
+
+interface Run { seed: number; picks: number[] }
 
 export const palettes = [
   ["#20365a", "#e6ad52", "#bf563a", "#437879", "#fff1cd", "#668fac"],
@@ -26,17 +28,60 @@ export interface Fabric {
   rows: Pick[];
 }
 
+// The old rhythm album is read-only. Reconstruct its lift plans
+// without replacing the user's stored pieces or resuming retired rounds.
+const PICKS = 36;
+export const perfect = 7;
+export function rhythm(seed: number) {
+  const gaps = [100, 0, 100, 50];
+  const random = (n: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed / 0x100000000 * n);
+  };
+  let start = 0;
+  while (gaps.length < PICKS) {
+    const stroke = random(3) * 25 + 25;
+    const turn = random(2) ? 100 - start : start;
+    const reply = stroke === 50 ? (random(2) ? 75 : 25) : 100 - stroke;
+    gaps.push(start, stroke, turn, reply);
+    if (random(2)) start = 100 - start;
+    gaps.push(start, stroke, 100 - turn, random(2) ? reply : stroke);
+    start = 100 - start;
+  }
+  return gaps;
+}
+
+export function ribbons(raw: string | null) {
+  if (!raw) return [];
+  const { round, pieces } = JSON.parse(raw);
+  if (!Array.isArray(pieces) || pieces.length > 24) throw new Error("Invalid ribbons");
+  const runs: Run[] = round?.picks?.length ? [round, ...pieces] : pieces;
+  return runs.map(run => {
+    if (!Number.isSafeInteger(run.seed) || run.seed < 0 || run.seed > 0xffffffff ||
+        !Array.isArray(run.picks) || !run.picks.length || run.picks.length > PICKS ||
+        !run.picks.every(n => Number.isInteger(n) && n >= 0 && n <= 100)) throw new Error("Invalid ribbon");
+    return weave(run, rhythm(run.seed), perfect);
+  });
+}
+
+export function weaveRush(piece: Piece): Fabric {
+  return liftPlan(piece, piece.yarns);
+}
+
+export function weave(run: Run, gaps: number[], perfect: number): Fabric {
+  return liftPlan(run, run.picks.map((pick, i) => Math.abs(pick - gaps[i]) <= perfect ? GOLD : 4));
+}
+
 // Each sampled opening lifts a wider group of ends. Mirror the
 // threading and bind each pick with its complement on the return pass.
-export function weave(run: Run, gaps: number[], perfect: number): Fabric {
+function liftPlan(run: Run, yarns: number[]): Fabric {
   const palette = run.seed % palettes.length;
   const threading = "01234567654321";
   const warp = Array.from({ length: 42 }, (_, i) => [0, 0, 3, 1, 1, 2, 5, 0][Number(threading[i % 14])]);
   const rows: Pick[] = [];
   for (const [i, pick] of run.picks.entries()) {
     const lift = (1 << (1 + Math.round(pick * .06))) - 1;
-    const gold = Math.abs(pick - gaps[i]) <= perfect;
-    rows.push({ lift, yarn: gold ? GOLD : 4 }, { lift: 255 ^ lift, yarn: i % 2 ? 2 : 5 });
+    rows.push({ lift, yarn: yarns[i] }, { lift: 255 ^ lift, yarn: i % 2 ? 2 : 5 });
   }
   return { shafts: 8, threading, ends: warp.length, palette, warp, rows };
 }

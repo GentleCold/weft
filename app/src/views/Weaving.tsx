@@ -2,8 +2,8 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { inTauri } from "../lib/device";
 import { saveDocument } from "../lib/documentSave";
-import { KEEP, perfect, rhythm, tally, type Run } from "../lib/loom";
-import { landscapes, textiles, unbound, weave, wif, type Fabric, type Landscape } from "../lib/weaving";
+import { KEEP, type Piece } from "../lib/loom";
+import { landscapes, ribbons, textiles, unbound, weaveRush, wif, type Fabric, type Landscape } from "../lib/weaving";
 import { saveOnDevice, savingFile } from "../state/download";
 import { profileKey } from "../state/pairing";
 import { t } from "../strings";
@@ -18,8 +18,8 @@ const faces: Face[] = ["front", "back", "draft"];
 
 export type Artwork = { title: string; cloth: Fabric } | { title: string; landscape: Landscape };
 
-export function woven(run: Run): Artwork {
-  const cloth = weave(run, rhythm(run.seed), perfect);
+export function woven(run: Piece): Artwork {
+  const cloth = weaveRush(run);
   return { title: word.colors[cloth.palette], cloth };
 }
 
@@ -39,9 +39,14 @@ export function FabricView(props: { art: Artwork; face?: Face; count?: number; s
     width={props.small ? 288 : 1080} height={props.small ? 181 : 680} aria-label={props.art.title} />;
 }
 
-export function Album(props: { runs: Run[]; hidden: boolean; view: (art: Artwork) => void }) {
+export function Album(props: { runs: Piece[]; hidden: boolean; view: (art: Artwork) => void }) {
   const previous: Artwork[] = [];
   let failed = false;
+  try {
+    for (const cloth of ribbons(localStorage.getItem(profileKey("weft.glow")))) {
+      previous.push({ title: word.colors[cloth.palette], cloth });
+    }
+  } catch { failed = true; }
   try {
     for (const { pattern, fabric } of textiles(localStorage.getItem(profileKey("weft.weaving")))) {
       previous.push({ title: word.patterns[pattern], cloth: fabric });
@@ -58,7 +63,7 @@ export function Album(props: { runs: Run[]; hidden: boolean; view: (art: Artwork
       <For each={props.runs}>{run => {
         const art = woven(run);
         return <button type="button" onClick={() => props.view(art)}>
-          <FabricView small art={art} />{art.title}<small>{t.loom.points(tally(run).points)}</small>
+          <FabricView small art={art} />{art.title}<small>{t.loom.points(run.points)}</small>
         </button>;
       }}</For>
     </Show>
@@ -76,7 +81,9 @@ function download(w: Fabric, face?: Face) {
     let blob: Blob;
     if (face) {
       const canvas = document.createElement("canvas");
-      canvas.width = 2880;
+      // A long draft can exceed the WebKit canvas budget at full width.
+      const aspect = Math.max(1, w.rows.length / 36);
+      canvas.width = Math.min(2880, Math.floor(Math.sqrt(16_000_000 / aspect)));
       drawFabric(canvas, w, face, w.rows.length);
       blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(data => data ? resolve(data) : reject()));
     } else blob = new Blob([wif(w)], { type: "text/plain" });
