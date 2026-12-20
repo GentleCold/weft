@@ -192,6 +192,7 @@ export function Loom(props: { onClose: () => void }) {
     KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
   };
   const choose = (i: number) => { focus(); game.choose(i); };
+  const redraw = () => { focus(); game.redraw(); };
   const keydown = (event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") { event.preventDefault(); return back(); }
@@ -205,7 +206,7 @@ export function Loom(props: { onClose: () => void }) {
       if (!event.repeat) choose(Number(key.at(-1)) - 1);
     } else if (choices() && key === "KeyR") {
       event.preventDefault();
-      if (!event.repeat) game.redraw();
+      if (!event.repeat) redraw();
     } else if (key === "KeyP" || key === "Space" && !(event.target instanceof HTMLButtonElement)) {
       event.preventDefault();
       if (event.repeat || choices()) return;
@@ -227,13 +228,13 @@ export function Loom(props: { onClose: () => void }) {
           <IconButton icon="pause" label={label.pause} onClick={() => { pause(); focus(); }} />
         </Show>
         <button type="button" class="rush-help" onClick={() => { setBook(true); focus(); }}>{label.book}</button>
-        <IconButton icon={saved().sound ? "sound" : "muted"}
+        <IconButton disabled={game.restoring()} icon={saved().sound ? "sound" : "muted"}
           label={saved().sound ? label.mute : label.sound} onClick={() => { game.sound(); focus(); }} />
         <IconButton icon="tiles" label={label.album} onClick={() => { setAlbum(true); focus(); }} />
       </Show>
       <Show when={!narrow()}>
         <span class="loom-layout">
-          <IconButton icon={saved().dock ? "expand" : "columns"}
+          <IconButton disabled={game.restoring()} icon={saved().dock ? "expand" : "columns"}
             label={saved().dock ? label.float : label.dock} onClick={() => { game.dock(); focus(); }} />
         </span>
       </Show>
@@ -317,7 +318,7 @@ export function Loom(props: { onClose: () => void }) {
             <Card skill={skill()} index={i()} build={run().build} choose={() => choose(i())} />
           }</For>
           <button type="button" class="rush-redraw" disabled={!run().rerolls}
-            onClick={() => { game.redraw(); focus(); }}>{label.redraw(run().rerolls)}</button>
+            onClick={redraw}>{label.redraw(run().rerolls)}</button>
         </div>
       </Show>
     </div>

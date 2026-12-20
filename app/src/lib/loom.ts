@@ -86,6 +86,14 @@ function move(p: Point, a: number, d: number) {
   p.y = Math.fround(p.y + Math.sin(a) * d);
 }
 
+function touches(p: Point, start: Point, end: Point, radius: number) {
+  const x = p.x - start.x, y = p.y - start.y;
+  const dx = end.x - start.x, dy = end.y - start.y;
+  const squared = dx * dx + dy * dy;
+  const t = squared ? Math.max(0, Math.min(1, (x * dx + y * dy) / squared)) : 0;
+  return (x - t * dx) ** 2 + (y - t * dy) ** 2 <= radius * radius;
+}
+
 export function inside(p: Point, polygon: Point[]) {
   let hit = false;
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
@@ -521,10 +529,10 @@ export class Rush {
         }
       }
       const cuts = kind === "shear" || kind === "scissors";
-      if ((cuts || this.has("snare")) && this.trail.length > 4) {
-        const at = this.trail.findIndex(s => length(s, b) <= b.radius + 4);
+      if (cuts || this.has("snare")) {
+        const at = this.trail.findIndex((s, i, line) => i > 0 && touches(b, line[i - 1], s, b.radius + 4));
         if (at >= 0 && cuts) {
-          this.trail.splice(0, at + 1);
+          this.trail.splice(0, at);
           this.mark([b], red, 20);
         } else if (at >= 0) { b.stain = 2; speed *= .24; }
       }
@@ -639,12 +647,8 @@ export class Rush {
       move(this.player, this.facing, 94);
       this.mark([from, this.player], teal);
       // Thread a bullet anywhere along the dash, even between ticks.
-      const dx = Math.cos(this.facing), dy = Math.sin(this.facing);
       for (const shot of this.shots) {
-        if (shot.side !== "enemy") continue;
-        const x = shot.x - from.x, y = shot.y - from.y;
-        const projected = Math.max(0, Math.min(94, x * dx + y * dy));
-        if (Math.hypot(x - projected * dx, y - projected * dy) > 19) continue;
+        if (shot.side !== "enemy" || !touches(shot, from, this.player, 19)) continue;
         shot.left = 0;
         this.drop(shot, 2);
         this.points += 35;

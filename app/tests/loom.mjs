@@ -86,6 +86,26 @@ test("crossing a projectile turns it into fiber, dash immunity expires and a shi
   assert.equal(g.hp, g.max - 1);
 });
 
+test("cutters and snares detect the midpoint between the distant ends of a dash", () => {
+  for (const kind of ["mite", "shear"]) {
+    const g = new Rush(8);
+    g.build = { silk: 2, dye: 1 };
+    g.active.add("snare");
+    const bug = g.bugs[0];
+    Object.assign(bug, { kind, x: 47, y: 0 });
+    g.trail = [{ ...g.player, time: 0 }];
+    g.facing = 0;
+    g.step(undefined, true);
+    if (kind === "shear") {
+      assert.equal(g.trail.length, 1);
+      assert.equal(g.trail[0].x, 94);
+    } else {
+      assert.equal(bug.stain, 2);
+      assert.equal(g.trail.length, 2);
+    }
+  }
+});
+
 test("three connected loops release a wave, draw distant pickups and weave a gold row", () => {
   const g = new Rush(3);
   g.immune = 10;
@@ -216,8 +236,11 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(writes, 2);
   dispose();
   saved = JSON.stringify({ ...readShelf(null), round: { seed: 0, moves: "!" } });
-  open();
+  const invalid = open();
+  invalid.dock();
+  assert.equal(writes, 2);
   await new Promise(resolve => setTimeout(resolve, 10));
+  invalid.dock();
   dispose();
   assert.equal(writes, 2);
 });

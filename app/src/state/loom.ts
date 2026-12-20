@@ -38,7 +38,7 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
   function persist() {
     const round = moves && !game.done ? { seed: game.seed, moves } : undefined;
     shelf = { ...shelf, round };
-    if (damaged || !currentProfile()) return false;
+    if (damaged || restoring() || !currentProfile()) return false;
     try {
       if (leavePending()) return false;
       localStorage.setItem(key, JSON.stringify(shelf));
