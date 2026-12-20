@@ -67,6 +67,23 @@ test("a deep link, old revision, revoked target or expired selection cannot auth
   await assert.rejects(add());
 });
 
+test("a retained archive mention needs the source's activation after reconnect", async () => {
+  const { routes, machines, records, vault, link, add } = fixture();
+  link.collaborate = false;
+  await add();
+  await routes.update(vault, "a", "retain", [link.scope]);
+  const restored = new References(() => {});
+  restored.load(records.get(link.scope));
+  const view = id => restored.routes(id, machines);
+  assert.deepEqual(view("a").purge, []);
+  await restored.update(vault, "a", "activate", [link.scope]);
+  assert.deepEqual(view("a").purge, [link]);
+  assert.deepEqual(view("b").purge, []);
+  assert.deepEqual(view("a").active, []);
+  await restored.update(vault, "a", "retire", [link.scope]);
+  assert.deepEqual(view("a").purge, []);
+});
+
 test("an isolated origin can send out only, local threads can still collaborate", async () => {
   const { machines, link, add, activate, view } = fixture();
   machines.get("a").endpoint.isolated = true;
@@ -400,16 +417,18 @@ test("only the originating live link can archive, then explicitly purge, a child
     const id = "1".repeat(32);
     const child = { ...parent, id, run_id: id, preset_id: other };
     const source = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
-    const request = { type: "delete_thread", request_id: "0".repeat(32), source, id, purge: false };
+    const target = { id, run_id: id, archive_seen: 0 };
+    const request = { type: "delete_thread", request_id: "0".repeat(32), source, target, scope: "", purge: false };
     const change = (m = {}) => hub.deletion(machine, { ...request, ...m });
     hub.sessions.set(id, child);
     assert.throws(() => change());
     hub.sessions.delete(id);
     await hub.registerChild(to, parent, child);
-    assert.throws(() => change({ id: parent.id }));
+    request.scope = hub.references.routes(machine, hub.machines).links[0].scope;
+    assert.throws(() => change({ target: source }));
     assert.throws(() => change({ source: { ...source, archive_seen: 1 } }));
     assert.throws(() => change({ purge: true }), /archive first/);
-    assert.throws(() => hub.deletion(to, { ...request, id: parent.id, source: { id, run_id: id, archive_seen: 0 } }));
+    assert.throws(() => hub.deletion(to, { ...request, source: target, target: source }));
     if (!local) {
       hub.machines.get(to).endpoint.isolated = true;
       assert.throws(() => change());
@@ -423,7 +442,10 @@ test("only the originating live link can archive, then explicitly purge, a child
     assert.throws(() => change());
     assert.deepEqual(hub.references.routes(machine, hub.machines).links, []);
     assert.equal(hub.references.allows(machine, to), false);
-    const purge = change({ purge: true });
+    assert.throws(() => change({ purge: true }));
+    const archived = hub.references.routes(machine, hub.machines).purge[0];
+    assert.equal(archived.scope, request.scope);
+    const purge = change({ target: archived.target, purge: true });
     await hub.update(purge);
     assert.equal(hub.sessions.has(id), false);
     assert.ok(hub.machines.get(to).purged.includes(id));
@@ -438,19 +460,28 @@ test("only a committed outgoing mention counts and restoring invalidates deletio
   const target = { id, run_id: id, archive_seen: 0 };
   const link = { from: machine, to: machine, source, target, scope: "f".repeat(64), collaborate: true };
   hub.sessions.set(id, { ...parent, id, run_id: id });
-  const request = { type: "delete_thread", request_id: "0".repeat(32), source, id, purge: false };
+  const request = { type: "delete_thread", request_id: "0".repeat(32), source, target, scope: link.scope, purge: false };
   await hub.link("client", { links: [link] });
   const change = (m = {}) => hub.deletion(machine, { ...request, ...m });
   assert.throws(() => change());
   await hub.references.update(vault, machine, "retain", [link.scope]);
   assert.throws(() => change());
   await hub.references.update(vault, machine, "activate", [link.scope]);
-  assert.throws(() => change({ source: target, id: parent.id }));
+  assert.throws(() => change({ source: target, target: source }));
   const archive = change();
   await hub.update(archive);
-  const purge = change({ purge: true });
+  assert.throws(() => change({ purge: true }));
+  const archived = hub.references.routes(machine, hub.machines).purge[0].target;
+  const purge = change({ target: archived, purge: true });
   await hub.update({ ...archive, restore: purge.stamp, archive_seen: hub.sessions.get(id).archive_revision });
   assert.throws(() => change());
   await assert.rejects(hub.update(purge));
   await assert.rejects(hub.update(archive));
+  const fresh = { ...link, target: archived, scope: "3".repeat(64) };
+  await hub.link("client", { links: [fresh] });
+  await hub.references.update(vault, machine, "activate", [fresh.scope]);
+  assert.throws(() => change({ target: archived }));
+  await hub.update(change({ target: archived, scope: fresh.scope }));
+  assert.throws(() => change({ target: archived, purge: true }));
+  assert.throws(() => change({ target: archived, scope: fresh.scope, purge: true }));
 });

@@ -560,13 +560,11 @@ export class CloudHub extends DurableObject<Env> {
       const change = this.catalog.deletion(machine, m);
       const { machine: owner } = this.catalog.archiveTarget(change);
       const daemon = this.machine(owner.id);
-      if (!daemon || this.uses(m.id) || [...this.waiting.values()].some(job =>
+      if (!daemon || this.uses(change.id) || [...this.waiting.values()].some(job =>
         job.previous && job.session.id === m.source.id)) throw new Error("stop running sessions");
       if (change.type === "archive_session") {
         if (!parked) return this.pause(socket, daemon, change, m);
-        // Revalidate the original target even if another link was created while waiting.
         if (daemon !== parked.daemon) throw new Error("machine changed");
-        this.catalog.archiveTarget(parked.change);
       }
       await this.catalog.update(change);
       this.configure(owner.id);

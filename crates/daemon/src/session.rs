@@ -99,6 +99,7 @@ pub struct Config {
     pub preparing: std::sync::Mutex<HashSet<String>>,
     pub presets: HashMap<String, Preset>,
     pub projects: Vec<weft_proto::ProjectLocation>,
+    pub project_registration: bool,
     pub thread_deletion: bool,
     pub catalog_tx: Option<mpsc::Sender<proposal::CatalogRequest>>,
     pub sessions: HashMap<String, SessionSpec>,

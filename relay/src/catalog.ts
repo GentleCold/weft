@@ -378,17 +378,17 @@ export class Catalog {
 
   deletion(machine: string, m: Extract<DaemonToHub, { type: "delete_thread" }>) {
     const source = this.observed(m.source);
-    check(source.id !== key(m.id) && this.owner(source) === machine && !source.needs_access && !source.archived);
-    const link = this.references.deletion(machine, m.source, m.id);
+    check(source.id !== m.target.id && this.owner(source) === machine && !source.needs_access && !source.archived);
+    const link = this.references.deletion(m.scope, machine, m.source, m.target);
     check(link && typeof m.purge === "boolean");
     const target = this.observed(link.target);
     check(this.owner(target) === link.to && !target.needs_access);
     const from = this.machines.get(machine), to = this.machines.get(link.to);
     check(from?.online && to?.online && from.endpoint && to.endpoint &&
       (from === to || !from.endpoint.isolated && !to.endpoint.isolated));
-    const request_id = key(m.request_id);
+    const { request_id } = m;
     if (m.purge) {
-      check(target.archived, "archive first");
+      check(target.archived && !link.collaborate, "archive first");
       return { type: "delete_archived" as const, id: target.id, stamp: target.archived, request_id };
     }
     check(!target.archived && link.collaborate, "not active");

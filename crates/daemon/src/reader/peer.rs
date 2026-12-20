@@ -219,11 +219,15 @@ pub(crate) fn reconcile(
     machine: &str,
     links: &[weft_proto::ThreadLink],
     active: &[String],
+    purge: &[weft_proto::ThreadLink],
 ) {
-    let active: std::collections::HashSet<_> = active.iter().collect();
+    let active: std::collections::HashSet<_> = active
+        .iter()
+        .chain(purge.iter().map(|p| &p.scope))
+        .collect();
     let mut pending = BTreeMap::<String, std::collections::HashSet<String>>::new();
     for link in links {
-        if link.from == machine && link.collaborate && !active.contains(&link.scope) {
+        if link.from == machine && !active.contains(&link.scope) {
             pending
                 .entry(link.source.id.clone())
                 .or_default()
@@ -809,18 +813,22 @@ mod tests {
         let publish = |active| {
             access.thread_routes(
                 &machine,
-                true,
-                vec![],
-                vec![link.clone()],
-                BTreeMap::new(),
-                if active {
-                    vec![link.scope.clone()]
-                } else {
-                    vec![]
+                weft_proto::HubToDaemon::ThreadRoutes {
+                    full: true,
+                    revoked: vec![],
+                    links: vec![link.clone()],
+                    endpoints: BTreeMap::new(),
+                    active: if active {
+                        vec![link.scope.clone()]
+                    } else {
+                        vec![]
+                    },
+                    purge: vec![],
                 },
             )
         };
         publish(false);
+        assert!(access.deletion(&link.source, &b, false).is_none());
         assert!(partners(&config, &a).is_empty());
         assert!(partners(&config, &b).is_empty());
         // The first read can precede activation. Neither a route alone nor
@@ -861,12 +869,17 @@ mod tests {
         archived.collaborate = false;
         access.thread_routes(
             &machine,
-            true,
-            vec![],
-            vec![archived],
-            BTreeMap::new(),
-            vec![],
+            weft_proto::HubToDaemon::ThreadRoutes {
+                full: true,
+                revoked: vec![],
+                links: vec![archived.clone()],
+                endpoints: BTreeMap::new(),
+                active: vec![],
+                purge: vec![archived.clone()],
+            },
         );
+        assert_eq!(access.deletion(&link.source, &b, true), Some(archived));
+        assert!(access.deletion(&link.source, &b, false).is_none());
         assert!(read_only(&config, &a, &b, &link.scope));
         assert!(!read_only(&config, &b, &a, &link.scope));
         assert!(!local(&config, &a, &b, &link.scope));
@@ -887,14 +900,21 @@ mod tests {
         access.retired(std::slice::from_ref(&link.scope));
         publish(true);
         assert!(local(&config, &a, &b, &link.scope));
+        assert_eq!(access.deletion(&link.source, &b, false), Some(link.clone()));
+        assert!(access.deletion(&link.target, &a, false).is_none());
+        assert!(access.deletion(&link.source, &b, true).is_none());
         access.thread_routes(
             &machine,
-            false,
-            vec![link.scope.clone()],
-            vec![],
-            BTreeMap::new(),
-            vec![],
+            weft_proto::HubToDaemon::ThreadRoutes {
+                full: false,
+                revoked: vec![link.scope.clone()],
+                links: vec![],
+                endpoints: BTreeMap::new(),
+                active: vec![],
+                purge: vec![],
+            },
         );
+        assert!(access.deletion(&link.source, &b, false).is_none());
         assert!(!local(&config, &a, &b, &link.scope));
         Ok(())
     }

@@ -416,7 +416,8 @@ pub enum DaemonToHub {
     DeleteThread {
         request_id: String,
         source: ThreadRevision,
-        id: String,
+        target: ThreadRevision,
+        scope: String,
         purge: bool,
     },
     /// Register a local directory for a live turn. The authenticated
@@ -593,6 +594,9 @@ pub enum HubToDaemon {
         links: Vec<ThreadLink>,
         endpoints: std::collections::BTreeMap<String, crate::Endpoint>,
         active: Vec<String>,
+        /// Outgoing, committed archive grants. These confer no read route.
+        #[serde(default)]
+        purge: Vec<ThreadLink>,
     },
     Access {
         isolated: bool,

@@ -99,7 +99,8 @@ impl Node {
             reader: Some(self.reader.clone()),
             projects,
             thread_deletion,
-            catalog_tx: project_registration.then(|| registration.clone()),
+            catalog_tx: Some(registration.clone()),
+            project_registration,
             presets: presets
                 .into_iter()
                 .map(|preset| (preset.id.clone(), preset))

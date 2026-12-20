@@ -103,6 +103,9 @@ async fn register_project(
     if name.len() > 512 || name.chars().any(char::is_control) {
         return Err("invalid project name".into());
     }
+    if !config.borrow().project_registration {
+        return Err("Update the Worker to register projects.".into());
+    }
     let channel = catalog_channel(&config.borrow(), &mut source)?;
     if channel.is_closed() {
         return Err("Hub unavailable".into());
@@ -170,12 +173,22 @@ async fn delete_thread(
             return Err("Update the Worker to delete threads.".into());
         }
         let channel = catalog_channel(&snapshot, &mut source)?;
+        let link = snapshot
+            .reader
+            .as_ref()
+            .and_then(|reader| reader.network.access.deletion(&source, &id, purge))
+            .ok_or(if purge {
+                "Use an already archived child or a user-mentioned archive."
+            } else {
+                "Use an idle child or a thread mentioned from here by the user."
+            })?;
         channel
             .try_send(CatalogRequest {
                 message: weft_proto::DaemonToHub::DeleteThread {
                     request_id: weft_common::new_id(),
                     source,
-                    id: id.clone(),
+                    target: link.target,
+                    scope: link.scope,
                     purge,
                 },
                 pending,
@@ -741,6 +754,7 @@ mod tests {
 
     fn snapshot(channel: Option<mpsc::Sender<CatalogRequest>>) -> Arc<Config> {
         let mut config = Config {
+            project_registration: true,
             catalog_tx: channel,
             archive_serial: 7,
             ..Default::default()
@@ -838,39 +852,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deletion_needs_a_live_turn_and_a_matching_hub_result() {
+    async fn deletion_fails_closed_without_capability_or_live_link() {
         let (channel, mut requests) = mpsc::channel(1);
-        let (_settings, view) = watch::channel(snapshot(Some(channel.clone())));
         let (_active, turn) = watch::channel(());
-        let id = weft_common::new_id();
-        assert!(
-            delete_thread(view, source(), id.clone(), true, turn.clone())
-                .await
-                .is_err()
-        );
-        let mut config = snapshot(Some(channel));
-        Arc::get_mut(&mut config).unwrap().thread_deletion = true;
-        let (_settings, view) = watch::channel(config);
-        let mut results = HashMap::new();
-        let delete = delete_thread(view, source(), id.clone(), false, turn);
-        let hub = async {
-            let msg = requests.recv().await.unwrap().into_message(&mut results);
-            let Some(DaemonToHub::DeleteThread {
-                request_id,
-                source,
-                id: target,
-                purge,
-            }) = msg
-            else {
-                panic!("missing deletion")
-            };
-            assert!(!purge);
-            assert_eq!(target, id);
-            assert_eq!(source.archive_seen, 3);
-            results.remove(&request_id).unwrap().send(None).unwrap();
-        };
-        let (result, ()) = tokio::join!(delete, hub);
-        assert_eq!(result.unwrap(), json!({"id":id, "status":"archived"}));
+        for enabled in [false, true] {
+            let mut config = snapshot(Some(channel.clone()));
+            Arc::get_mut(&mut config).unwrap().thread_deletion = enabled;
+            let (_settings, view) = watch::channel(config);
+            assert!(
+                delete_thread(view, source(), weft_common::new_id(), true, turn.clone())
+                    .await
+                    .is_err()
+            );
+            assert!(requests.try_recv().is_err());
+        }
     }
 
     #[tokio::test]

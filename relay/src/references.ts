@@ -157,11 +157,12 @@ export class References {
   }
 
   // Reverse routes, retained drafts and uncommitted selections never qualify.
-  deletion(machine: string, source: ThreadRevision, id: string) {
-    for (const { link, active } of this.grants.values()) {
-      if (active && link.from === machine && link.target.id === id && link.source.id === source.id &&
-          link.source.run_id === source.run_id && link.source.archive_seen === source.archive_seen) return link;
-    }
+  deletion(scope: string, machine: string, source: ThreadRevision, target: ThreadRevision) {
+    const grant = this.grants.get(scope);
+    const same = (a: ThreadRevision, b: ThreadRevision) =>
+      a.id === b.id && a.run_id === b.run_id && a.archive_seen === b.archive_seen;
+    if (grant?.active && grant.link.from === machine &&
+        same(grant.link.source, source) && same(grant.link.target, target)) return grant.link;
   }
 
   allows(from: string, to: string) {
@@ -199,7 +200,7 @@ export class References {
   }
 
   routes(id: string, machines: Map<string, Machine>, changed?: Set<string>): Extract<HubToDaemon, { type: "thread_routes" }> {
-    const links: ThreadLink[] = [];
+    const links: ThreadLink[] = [], purge: ThreadLink[] = [];
     const active: string[] = [];
     const endpoints: Record<string, Endpoint> = {};
     const online = machines.get(id)?.online;
@@ -208,7 +209,7 @@ export class References {
     for (const key of changed ?? this.grants.keys()) {
       // A partial update must also withdraw a previously advertised inverse.
       const grant = this.grants.get(key);
-      if (!grant || grant.purgeOnly || !online || grant.expires && grant.expires <= now) {
+      if (!grant || !online || grant.expires && grant.expires <= now) {
         if (changed) revoked.push(key, "r" + key);
         continue;
       }
@@ -218,6 +219,11 @@ export class References {
       const machine = machines.get(other);
       if (!machine?.online || !machine.endpoint ||
           (link.from !== link.to && machines.get(link.to)?.endpoint?.isolated)) {
+        if (changed) revoked.push(key, "r" + key);
+        continue;
+      }
+      if (id === link.from && grant.active && !link.collaborate) purge.push(link);
+      if (grant.purgeOnly) {
         if (changed) revoked.push(key, "r" + key);
         continue;
       }
@@ -235,6 +241,6 @@ export class References {
         active.push(scope);
       } else if (changed && other !== id) revoked.push("r" + key);
     }
-    return { type: "thread_routes", full: !changed, revoked, links, endpoints, active };
+    return { type: "thread_routes", full: !changed, revoked, links, endpoints, active, purge };
   }
 }

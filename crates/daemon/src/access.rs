@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 use weft_common::relay::{self, hex, Psk};
 use weft_proto::{
-    CloudReply, CloudRequest, DeviceRole, Endpoint, Exit, HubHandshake, LinkAction, ThreadLink,
+    CloudReply, CloudRequest, DeviceRole, Exit, HubHandshake, LinkAction, ThreadLink,
     PROTOCOL_VERSION,
 };
 
@@ -48,6 +48,7 @@ pub struct Permit {
 pub struct Permits {
     retiring: HashSet<String>,
     pub local: BTreeMap<String, ThreadLink>,
+    purge: BTreeMap<String, ThreadLink>,
     pub by_scope: BTreeMap<String, Arc<Permit>>,
     // One Noise key per peer, independent of the number of shared passages.
     incoming: Vec<Psk>,
@@ -138,15 +139,18 @@ impl Access {
         self.grants.send_replace(Grants::default());
     }
 
-    pub fn thread_routes(
-        &self,
-        this: &str,
-        full: bool,
-        mut revoked: Vec<String>,
-        links: Vec<ThreadLink>,
-        endpoints: BTreeMap<String, Endpoint>,
-        active: Vec<String>,
-    ) {
+    pub fn thread_routes(&self, this: &str, message: weft_proto::HubToDaemon) {
+        let weft_proto::HubToDaemon::ThreadRoutes {
+            full,
+            mut revoked,
+            links,
+            endpoints,
+            active,
+            purge,
+        } = message
+        else {
+            unreachable!("expected thread routes")
+        };
         let active: HashSet<_> = active.into_iter().collect();
         let isolated = self.grants.borrow().isolated;
         let mut routes = HashMap::new();
@@ -207,12 +211,21 @@ impl Access {
             next.retain(|key, _| allowed(key));
             let before = old.by_scope.len() + old.local.len();
             if full {
+                old.purge.clear();
                 old.by_scope.retain(|scope, _| next.contains_key(scope));
                 old.local.retain(|scope, _| local.contains_key(scope));
             }
             for scope in revoked {
+                old.purge.remove(&scope);
                 old.by_scope.remove(&scope);
                 old.local.remove(&scope);
+            }
+            // A parent can lose its read route and retain purge eligibility
+            // in the very same frame. Never install this as a peer permit.
+            for link in purge {
+                if link.from == this && !link.collaborate && !old.retiring.contains(&link.scope) {
+                    old.purge.insert(link.scope.clone(), link);
+                }
             }
             let mut changed = old.by_scope.len() + old.local.len() != before;
             for (scope, link) in local {
@@ -242,6 +255,32 @@ impl Access {
         });
     }
 
+    pub fn deletion(
+        &self,
+        source: &weft_proto::ThreadRevision,
+        id: &str,
+        purge: bool,
+    ) -> Option<ThreadLink> {
+        let permits = self.permits.borrow();
+        let matches = |link: &&ThreadLink| link.source == *source && link.target.id == id;
+        if purge {
+            return permits.purge.values().find(matches).cloned();
+        }
+        permits
+            .local
+            .values()
+            .filter(|link| link.collaborate)
+            .chain(
+                permits
+                    .by_scope
+                    .values()
+                    .filter(|p| p.active && !p.incoming && !p.link.scope.starts_with('r'))
+                    .map(|p| &p.link),
+            )
+            .find(matches)
+            .cloned()
+    }
+
     pub fn permit(&self, scope: &str) -> Option<Arc<Permit>> {
         let permit = self.permits.borrow().by_scope.get(scope).cloned()?;
         (!permit.incoming || !self.grants.borrow().isolated).then_some(permit)
@@ -262,6 +301,7 @@ impl Access {
             for key in scopes {
                 held.retiring.insert(key.clone());
                 held.local.remove(key);
+                held.purge.remove(key);
                 held.by_scope.remove(key);
                 held.by_scope.remove(&format!("r{key}"));
             }

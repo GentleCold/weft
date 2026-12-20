@@ -15,7 +15,11 @@ export type HubToDaemon = { "type": "providers_checked", request_id: string, ok:
  * A presence change replaces all routes. Other frames update
  * only the listed links and revoke the named scopes.
  */
-full: boolean, revoked: Array<string>, links: Array<ThreadLink>, endpoints: { [key in string]: Endpoint }, active: Array<string>, } | { "type": "access", isolated: boolean,
+full: boolean, revoked: Array<string>, links: Array<ThreadLink>, endpoints: { [key in string]: Endpoint }, active: Array<string>,
+/**
+ * Outgoing, committed archive grants. These confer no read route.
+ */
+purge: Array<ThreadLink>, } | { "type": "access", isolated: boolean,
 /**
  * Online, non-isolated counterparts for client-mediated project copies.
  */
