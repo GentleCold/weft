@@ -31,7 +31,7 @@ const AT_BOTTOM = 80;
 
 type Reveal = (ord: number, parents: ViewItem[]) => void;
 
-export function createPage(sessionId: string, reveal: Reveal) {
+export function createPage(sessionId: string, reveal: Reveal, editTurn: () => string | null | undefined = () => null) {
   const saved = reading(sessionId);
   const source = createTranscript(sessionId, () => pinned ? undefined : saved.anchor?.id);
   const { item, items, turns: starts, start: firstLoaded, position } = source;
@@ -347,7 +347,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     flush();
     return loaded();
   };
-  const preserve = () => {
+  const preserve = (moreFiles = false) => {
     if (!list || pinned || travelling || !list.isConnected) return;
     const current = list.scrollTop;
     // The file list can arrive later than its turn. Only return to the
@@ -356,9 +356,10 @@ export function createPage(sessionId: string, reveal: Reveal) {
     const before = pending?.anchor ?? anchor();
     if (!before) return;
     requestAnimationFrame(() => {
+      const after = find(before.id, before.run, before.file);
+      if (pending && moreFiles && before.file && after?.dataset.change !== before.file) return;
       if (pendingFile === pending) pendingFile = undefined;
       if (pinned || travelling || !list.isConnected || list.scrollTop !== (pending?.top ?? current)) return;
-      const after = find(before.id, before.run, before.file);
       if (after) align(after, before);
     });
   };
@@ -493,7 +494,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     if (!id) return;
     const current = content.views[sessionId];
     void current?.rev;
-    return !current?.syncing || position(id) !== undefined;
+    return position(id) !== undefined || !current?.syncing && editTurn() !== undefined;
   }, (ready) => {
     if (!ready) return;
     const next = requestAnimationFrame(() => { if (resume) resize?.(); });
@@ -529,8 +530,8 @@ export function createPage(sessionId: string, reveal: Reveal) {
         const saved = resume;
         const { id, file } = saved;
         const locator = file !== undefined && position(id) === undefined ? saved.fileEnd ?? id : id;
-        if (position(locator) === undefined && (file === undefined || starts().length)) {
-          if (content.views[sessionId]?.syncing) {
+        if (position(locator) === undefined && (file === undefined || editTurn() !== id)) {
+          if (content.views[sessionId]?.syncing || file !== undefined && editTurn() === undefined) {
             setWaiting(locator);
             return;
           }

@@ -40,7 +40,7 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
     if (!current()) return empty;
     const seq = index.seq;
     // Protocol 9 can report an incomplete page. Never treat it as the end of history.
-    const cached = saved?.meta.indexing ? undefined : saved?.meta;
+    const cached = saved?.meta.indexing || section === "edits" && !saved?.meta.turn ? undefined : saved?.meta;
     const page = cached ?? await query(id, { kind: "related", section, before }, "related", signal);
     if (!current()) return empty;
     const { items } = page;
@@ -64,8 +64,13 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
     total += items.length;
     if (!more || section === "prompts" && total >= 10) return rows();
     before = items[0].ord;
-    if (restore && turn === restore.turn && before > restore.first) continue;
-    if (bytes >= 4 << 20 || total >= 4096 || batches.length >= 12) return rows(before);
+    // A returning reader can resume one previously requested batch.
+    // Further history remains opt-in even if this turn grew while away.
+    if (bytes >= 4 << 20 || total >= 4096 || batches.length >= 12) {
+      const result = rows(before);
+      return restore && turn === restore.turn && before > restore.first
+        ? batch(id, section, signal, progress, result) : result;
+    }
     if (section !== "edits" && total === items.length) progress?.(rows(before));
   }
   return empty;
@@ -103,7 +108,7 @@ export function related(id: string, section: HistorySection, active: () => boole
     const cancel = new AbortController();
     const apply = (data: Batch) => {
       if (cancel.signal.aborted) return;
-      if (section === "edits" && data.turn && data.items.length) {
+      if (section === "edits" && prior?.next && data.turn && data.items.length) {
         reading(id).edits = { turn: data.turn, first: data.items[0].ord };
       }
       setResult({ revision: target.key, data });

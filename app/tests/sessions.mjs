@@ -653,6 +653,45 @@ test("async questions suppress an echoed bullet list and retain additional guida
   assert.equal(questionIntro(instruction, questions), instruction);
 });
 
+test("resuming a long edit list stays bounded and does not include older turns", async (t) => {
+  const { sent, link, target } = await fixture(t, 100);
+  preloadRecent(() => target);
+  const { related } = await vite.ssrLoadModule("/src/state/related.ts");
+  const { reading } = await vite.ssrLoadModule("/src/state/reading.ts");
+  const saved = reading("a");
+  saved.anchor = { id: "start", file: "notes.md", offset: 0 };
+  saved.edits = { turn: "start", first: 5 };
+  t.after(() => { saved.anchor = saved.edits = undefined; });
+  const edits = createRoot((dispose) => {
+    t.after(dispose);
+    return related("a", "edits");
+  });
+  flush();
+  t.mock.timers.tick(360);
+  const queries = () => sent.filter((m) => m.query?.section === "edits");
+  const answer = async (ord, turn) => {
+    await tick();
+    const request = queries().at(-1);
+    assert.equal(request?.query.before, ord + 1);
+    const items = [{ id: "row" + ord, ord, seq: ord + 1,
+      body: { kind: "tool", tool: "edit", status: "done", label: "", diffs: [{ path: "notes.md", patch: "+text" }] } }];
+    link.onMessage({ type: "response", request_id: request.request_id,
+      reply: { kind: "related", turn, items, more: true, indexing: false } });
+    await tick();
+    flush();
+  };
+  for (let ord = 99; ord >= 77; ord--) await answer(ord, "start");
+  assert.equal(queries().length, 23);
+  assert.equal(edits.items()[0].ord, 77);
+  assert(edits.more());
+  edits.retry();
+  flush();
+  t.mock.timers.tick(0);
+  await answer(76, "older");
+  assert(edits.failed());
+  assert.equal(edits.items()[0].ord, 77);
+});
+
 test("a small upward scroll holds its row while history prepends and the live end changes", async (t) => {
   const { receive } = await fixture(t);
   receive({ type: "attention", state: "running", usage: {}, turn: "turn", run_id: "run" });

@@ -5,7 +5,7 @@ import type { JSX } from "@solidjs/web";
 
 import { parseDiff, splitRows, type DiffGap, type DiffLine } from "../lib/diff";
 import type { DiffRow } from "../lib/diffContext";
-import { fileType } from "../lib/filetypes";
+import { markdownPath } from "../lib/filetypes";
 import { createLoad } from "../lib/load";
 import type { FileDiff, PatchSource } from "../proto";
 import { query } from "../state/sessions";
@@ -278,7 +278,7 @@ function Patch(props: DiffProps): JSX.Element {
       <Show when={parsed().truncated}><p class="hint">{t.git.clipped}</p></Show>
       <Show when={context?.invalid}><p class="hint">{t.git.contextUnavailable}</p></Show>
       <div class={{ "diff-lines": true, "diff-pairs": !!props.split,
-        "diff-wrap": props.split || fileType(props.diff.path).language === "markdown" }}
+        "diff-wrap": props.split || markdownPath(props.diff.path) }}
         title={review ? t.git.diffKeys : undefined}
         style={{ "--diff-gutter": gutter() }}>
         <For each={visible()} keyed={(row) => row.gap ?? row.left ?? row.right}

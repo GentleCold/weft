@@ -209,6 +209,12 @@ const BY_NAME: Record<string, FileType> = {
   "package-lock.json": glyph("lock", "grey", "json"),
 };
 
+/** Filename badges such as LICENSE take priority over the suffix for
+ * icons. Diffs still wrap the Markdown content of LICENSE.md. */
+export function markdownPath(path: string): boolean {
+  return BY_EXTENSION[extension(path)]?.language === "markdown";
+}
+
 /** What the file called `path` is. A name nothing is known of is a plain
  *  page. */
 export function fileType(path: string): FileType {

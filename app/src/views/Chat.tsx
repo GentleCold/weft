@@ -264,12 +264,13 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const starts = createMemo(() => boundaries(props.session, preset()?.cli ?? "claude"));
   const busy = () => view()?.state === "running" || view()?.state === "needs_input";
   // Git only affects the summary. Paging never waits for file status.
-  const page = createPage(id, reveal);
   // A child can keep updating earlier rows after the foreground stops.
   // Coalesce those revisions, but read a new result or rewind immediately.
   // A long turn can push even its prompt out of the live window.
   const clipped = () => !!view()?.start && !view().turns.length && !busy() && !view().syncing;
   const earlier = related(id, "edits", clipped);
+  const editTurn = () => !clipped() || earlier.failed() ? null : earlier.loaded() ? earlier.turn() ?? null : undefined;
+  const page = createPage(id, reveal, editTurn);
   const prefix = () => clipped() ? earlier.items() : undefined;
   const collectEdits = (older = prefix()) => readTail(id, (items) => {
     const start = view().turns.at(-1);
@@ -308,7 +309,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const batch = createMemo(() => {
     // An intermediate tail-only list can consume a saved file position
     // before the page containing that file has arrived.
-    if (clipped() && !earlier.loaded() && !earlier.failed()) return;
+    if (editTurn() === undefined) return;
     const paths = edits()?.paths;
     if (!paths?.length) return;
     return { paths, key: JSON.stringify([props.session.run_id, paths]) };
@@ -333,7 +334,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       }
       allowed.set(end, found);
     }
-    if (request === batch()) page.preserve();
+    if (request === batch()) page.preserve(earlier.more());
     return { request, allowed };
   });
   useWorkingCopy(id, outside, { active: () => !!batch() && !view().syncing, history: true, key: () => batch()!.key });
