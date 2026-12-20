@@ -147,7 +147,9 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
       read: async () => ({ bytes: new ArrayBuffer(1), meta: { path: "example", mime: "text/plain", digest: "old" } }),
     });
     export class DaemonError extends Error {}
-    export const reachable = () => true;
+    let online = true;
+    export const reachable = () => online;
+    export const connect = value => { online = value; };
     export const calls = [];
     export const query = (_, request, kind, signal, options) => new Promise((resolve, reject) => {
       calls.push({ request, signal, resolve, reject, ...options });
@@ -165,7 +167,7 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   });
   t.after(() => hooks.deregister());
   const { createRoot, createEffect, createSignal } = await import("solid-js");
-  const { calls } = await import(fixture);
+  const { calls, connect } = await import(fixture);
   const { fileOf, clearFiles } = await import("../src/state/files.ts");
   const [first, showFirst] = createSignal(true);
   const [second, showSecond] = createSignal(true);
@@ -230,7 +232,25 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   assert(calls[4].separate);
   assert.equal(calls[4].request.known, "old");
   assert.equal(video().validation, "pending");
-  calls[4].resolve({ kind: "file", digest: "old", data: null });
+  calls[4].blocks.append(new Uint8Array(512), 1024, false);
+  await tick();
+  show(false);
+  await tick();
+  assert(calls[4].signal.aborted);
+  connect(false);
+  show(true);
+  await tick();
+  assert.equal(calls.length, 5);
+  assert.equal(video().file, copy);
+  assert.equal(video().progress, undefined);
+  assert.equal(video().validation, undefined);
+  show(false);
+  await tick();
+  connect(true);
+  show(true);
+  await tick();
+  assert.equal(calls[5].request.known, "old");
+  calls[5].resolve({ kind: "file", digest: "old", data: null });
   await tick();
   assert.equal(video().validation, undefined);
 });

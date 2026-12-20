@@ -68,6 +68,16 @@ function release(file: Entry) {
   if (file.state.status === "ready" && file.state.file.url) URL.revokeObjectURL(file.state.file.url);
 }
 
+// Partial transfer details belong to the request, never to the cached URL.
+function cancelRead(file: Entry) {
+  if (!file.request) return;
+  file.request.controller.abort();
+  file.request = undefined;
+  file.stale = true;
+  file.state = file.state.status === "ready" ? { status: "ready", file: file.state.file } : { status: "loading" };
+  file.changed();
+}
+
 function trim(): void {
   trimTimer = undefined;
   let bytes = 0;
@@ -108,11 +118,7 @@ export function fileOf(sessionId: string, path: string, active = true): FileStat
       // Let a rerender or a thumbnail opening in the viewer take over.
       queueMicrotask(() => {
         if (file.visible || files.get(key) !== file) return;
-        if (file.request) {
-          file.request.controller.abort();
-          file.request = undefined;
-          if (file.state.status === "ready") file.stale = true;
-        }
+        cancelRead(file);
         // After a timeout retry on the next open, never on the rerender
         // that exposes the offline copy to the current reader.
         if (file.state.status === "ready" && file.state.validation === "offline") file.stale = true;
@@ -175,12 +181,7 @@ export function clearFiles(sessionId?: string): void {
   for (const [key, file] of files) {
     if (sessionId && !file.sessions.delete(sessionId)) continue;
     if (sessionId && file.sessions.size) {
-      if (file.request?.session === sessionId) {
-        file.request.controller.abort();
-        file.request = undefined;
-        file.stale = true;
-        file.changed();
-      }
+      if (file.request?.session === sessionId) cancelRead(file);
       continue;
     }
     release(file);
