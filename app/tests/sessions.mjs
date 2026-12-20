@@ -653,6 +653,33 @@ test("async questions suppress an echoed bullet list and retain additional guida
   assert.equal(questionIntro(instruction, questions), instruction);
 });
 
+test("Git filters obey both the path count and encoded size limits", async () => {
+  const { editBatches } = await vite.ssrLoadModule("/src/lib/changes.ts");
+  const files = Array.from({ length: 2100 }, (_, i) => "note-" + i);
+  assert.deepEqual([...editBatches(files)].map((paths) => paths.length), [2000, 100]);
+  const long = Array.from({ length: 650 }, (_, i) => '文"'.repeat(800) + i);
+  const batches = [...editBatches(long)];
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches.flat(), long);
+  for (const paths of batches) assert(Buffer.byteLength(JSON.stringify(paths)) <= 2 << 20);
+});
+
+test("deferred patches share the two download slots across a long edit history", async (t) => {
+  const { sent, link, target } = await fixture(t);
+  preloadRecent(() => target);
+  const { query } = await vite.ssrLoadModule("/src/state/sessions.ts");
+  const reads = Array.from({ length: 80 }, (_, ord) =>
+    query("a", { kind: "patch", id: "row" + ord, seq: ord + 1, ord, patch: 0 }, "patch"));
+  for (let i = 0; i < reads.length; i++) {
+    await tick();
+    const patches = sent.filter((m) => m.query?.kind === "patch");
+    assert.equal(patches.length, Math.min(i + 2, reads.length));
+    assert.equal(patches[i].query.ord, i);
+    link.onMessage({ type: "response", request_id: patches[i].request_id, reply: { kind: "patch", patch: "+ok" } });
+  }
+  await Promise.all(reads);
+});
+
 test("resuming a long edit list stays bounded and does not include older turns", async (t) => {
   const { sent, link, target } = await fixture(t, 100);
   preloadRecent(() => target);

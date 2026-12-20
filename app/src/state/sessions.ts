@@ -1811,7 +1811,10 @@ async function requestSession<K extends Reply["kind"]>(
     });
     return sendCommand(daemon, { type: "request", request_id, session_id: sessionId, archive_seen, query: what });
   }, undefined, signal);
-  const reply = await (what.kind === "read_file" ? daemon.frames.download(signal, send) : send());
+  // One restored file can contain hundreds of deferred patches. Queue
+  // them before allocating request IDs, just like file downloads.
+  const download = what.kind === "read_file" || what.kind === "patch";
+  const reply = await (download ? daemon.frames.download(signal, send) : send());
   return expected(reply, expect);
 }
 

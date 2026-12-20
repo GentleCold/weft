@@ -4,7 +4,7 @@
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { type FileChange, threadEdits, visibleStep } from "../lib/changes";
+import { editBatches, type FileChange, threadEdits, visibleStep } from "../lib/changes";
 import { touch } from "../lib/device";
 import { branchLabel, clockTime, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
@@ -321,10 +321,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     // workspace is not a repo. A removed checkout cannot hide newer edits.
     for (const [end, files] of request.paths) {
       const found = new Set<string>();
-      for (let from = 0; from < files.length; from += 2000) {
+      for (const paths of editBatches(files)) {
         try {
           const result = await query(id, {
-            kind: "outside_git", end: end || undefined, paths: files.slice(from, from + 2000),
+            kind: "outside_git", end: end || undefined, paths,
           }, "outside_git", signal);
           for (const path of result.paths) found.add(path);
         } catch (error) {
