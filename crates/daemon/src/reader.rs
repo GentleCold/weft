@@ -352,7 +352,10 @@ pub async fn serve(
             .run_id
             .clone();
         let deletion = match &action {
-            Action::Delete { thread, purge } => reader.network.access.deletion(&id, thread, *purge),
+            Action::Delete { thread, purge } => config
+                .catalog_tx
+                .clone()
+                .zip(reader.network.access.deletion(&id, thread, *purge)),
             _ => None,
         };
         let (reply, result) = tokio::sync::oneshot::channel();

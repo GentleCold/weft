@@ -70,6 +70,7 @@ interface Pause {
   client: WebSocket;
   change: Archive;
   deletion?: Deletion;
+  confirming?: boolean;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -564,7 +565,7 @@ export class CloudHub extends DurableObject<Env> {
         job.previous && job.session.id === m.source.id)) throw new Error("stop running sessions");
       if (change.type === "archive_session") {
         if (!parked) return this.pause(socket, daemon, change, m);
-        if (daemon !== parked.daemon) throw new Error("machine changed");
+        if (daemon !== parked.daemon || daemon.readyState !== WebSocket.OPEN) throw new Error("machine changed");
       }
       await this.catalog.update(change);
       this.configure(owner.id);
@@ -927,7 +928,23 @@ export class CloudHub extends DurableObject<Env> {
           socket.serializeAttachment({ ...socket.deserializeAttachment(), listening: message.listening });
           return this.presence(id, message.listening);
         }
-        if (message.type === "archive_ready") return this.settle(message.request_id, socket, message.idle === true);
+        if (message.type === "archive_ready") {
+          const pause = this.pauses.get(message.request_id);
+          if (!pause || pause.daemon !== socket || pause.confirming) return;
+          if (message.idle === true && pause.deletion) {
+            // Keep the original timeout. The writer may have ended its
+            // turn while the target was checking for outstanding work.
+            pause.confirming = true;
+            return send(pause.client, { type: "confirm_deletion", request_id: pause.deletion.request_id,
+              challenge: message.request_id });
+          }
+          return this.settle(message.request_id, socket, message.idle === true);
+        }
+        if (message.type === "deletion_ready") {
+          const pause = this.pauses.get(message.challenge);
+          if (!pause?.confirming || pause.client !== socket) return;
+          return this.settle(message.challenge, pause.daemon, message.live === true);
+        }
         return this.daemon(id, message);
       }
       return this.client(socket, message);

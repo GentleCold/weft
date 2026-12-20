@@ -157,8 +157,9 @@ can be read through explicit references. They cannot run or receive tasks.
 
 The Worker advertises thread deletion on the control connection. Accept
 requests only from the source machine of a committed link. Capture the
-exact link before queueing and wait only for its own activation. Park the target
-writer for archive and recheck the original revisions before committing.
+exact link and connection before queueing. Wait only for a locally committed
+selection to activate. Park the target writer for archive, confirm the source
+turn on the same socket and recheck the original revisions before committing.
 A parent link to an archived child retains only purge eligibility, with no
 read route. Only links that were collaborative at archive time can retain
 purge eligibility. Restore, revocation and run changes invalidate it.

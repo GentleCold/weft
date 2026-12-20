@@ -47,6 +47,7 @@ pub struct Permit {
 #[derive(Default)]
 pub struct Permits {
     retiring: HashSet<String>,
+    activating: HashSet<String>,
     pub local: BTreeMap<String, ThreadLink>,
     purge: BTreeMap<String, ThreadLink>,
     pub by_scope: BTreeMap<String, Arc<Permit>>,
@@ -212,14 +213,17 @@ impl Access {
             let before = old.by_scope.len() + old.local.len();
             if full {
                 old.purge.clear();
+                old.activating.clear();
                 old.by_scope.retain(|scope, _| next.contains_key(scope));
                 old.local.retain(|scope, _| local.contains_key(scope));
             }
             for scope in revoked {
                 old.purge.remove(&scope);
+                old.activating.remove(&scope);
                 old.by_scope.remove(&scope);
                 old.local.remove(&scope);
             }
+            old.activating.retain(|scope| !active.contains(scope));
             // A parent can lose its read route and retain purge eligibility
             // in the very same frame. Never install this as a peer permit.
             for link in purge {
@@ -274,7 +278,9 @@ impl Access {
                     .filter(|p| !p.incoming && !p.link.scope.starts_with('r') && p.link.collaborate)
                     .map(|p| (&p.link, p.active)),
             )
-            .filter(|(link, _)| matches(link))
+            .filter(|(link, active)| {
+                matches(link) && (*active || permits.activating.contains(&link.scope))
+            })
             .max_by_key(|(_, active)| *active)
             .map(|(link, _)| link.clone())
     }
@@ -323,6 +329,7 @@ impl Access {
         self.permits.send_modify(|held| {
             for key in scopes {
                 held.retiring.insert(key.clone());
+                held.activating.remove(key);
                 held.local.remove(key);
                 held.purge.remove(key);
                 held.by_scope.remove(key);
@@ -343,6 +350,16 @@ impl Access {
     pub fn update_links(&self, action: LinkAction, scopes: Vec<String>) {
         if matches!(action, LinkAction::Retire) {
             self.retiring(&scopes);
+        } else if matches!(action, LinkAction::Activate) {
+            // A retained prompt can refer to the same target as the active
+            // prompt. Only locally committed scopes can be awaiting activation.
+            self.permits.send_modify(|held| {
+                for key in &scopes {
+                    if held.local.contains_key(key) || held.by_scope.contains_key(key) {
+                        held.activating.insert(key.clone());
+                    }
+                }
+            });
         }
         if !scopes.is_empty() {
             let _ = self.updates.send((action, scopes));

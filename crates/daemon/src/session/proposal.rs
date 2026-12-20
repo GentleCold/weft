@@ -11,32 +11,44 @@ type Answer = oneshot::Sender<Result<Value, String>>;
 const CANCELLED: &str = "This proposal expired or the requesting turn ended.";
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(90);
 
+pub type Deletion = (mpsc::Sender<CatalogRequest>, weft_proto::ThreadLink);
+
 pub struct Request {
     pub run: String,
     pub proof: String,
     pub label: Option<String>,
     pub action: Action,
-    pub deletion: Option<weft_proto::ThreadLink>,
+    pub deletion: Option<Deletion>,
     pub reply: Answer,
 }
 
 pub(crate) struct CatalogRequest {
     message: weft_proto::DaemonToHub,
-    pending: oneshot::Sender<Option<String>>,
+    lease: CatalogLease,
+}
+
+pub(crate) struct CatalogLease {
+    pub reply: oneshot::Sender<Option<String>>,
     turn: watch::Receiver<()>,
+}
+
+impl CatalogLease {
+    pub fn live(&self) -> bool {
+        !self.reply.is_closed() && self.turn.has_changed().is_ok()
+    }
 }
 
 impl CatalogRequest {
     pub(crate) fn into_message(
         self,
-        deletions: &mut HashMap<String, oneshot::Sender<Option<String>>>,
+        deletions: &mut HashMap<String, CatalogLease>,
     ) -> Option<weft_proto::DaemonToHub> {
-        if self.pending.is_closed() || self.turn.has_changed().is_err() {
+        if !self.lease.live() {
             return None;
         }
         if let weft_proto::DaemonToHub::DeleteThread { request_id, .. } = &self.message {
-            deletions.retain(|_, reply| !reply.is_closed());
-            deletions.insert(request_id.clone(), self.pending);
+            deletions.retain(|_, lease| lease.live());
+            deletions.insert(request_id.clone(), self.lease);
         }
         Some(self.message)
     }
@@ -57,7 +69,7 @@ fn start_catalog_request(
     config: watch::Receiver<Arc<Config>>,
     source: weft_proto::ThreadRevision,
     action: Action,
-    deletion: Option<weft_proto::ThreadLink>,
+    deletion: Option<Deletion>,
     mut reply: Answer,
     turn: watch::Receiver<()>,
 ) {
@@ -137,8 +149,10 @@ async fn register_project(
     channel
         .try_send(CatalogRequest {
             message,
-            pending,
-            turn: turn.clone(),
+            lease: CatalogLease {
+                reply: pending,
+                turn: turn.clone(),
+            },
         })
         .map_err(|_| "Hub busy or disconnected. Retry the same project path.")?;
     // Confirmation comes from the configuration that also makes the
@@ -163,7 +177,7 @@ async fn delete_thread(
     mut source: weft_proto::ThreadRevision,
     id: String,
     purge: bool,
-    observed: Option<weft_proto::ThreadLink>,
+    observed: Option<Deletion>,
     turn: watch::Receiver<()>,
 ) -> Result<Value, String> {
     if crate::reader::target(&id).is_none() || source.id == id {
@@ -172,7 +186,7 @@ async fn delete_thread(
     if !config.borrow().thread_deletion {
         return Err("Update the Worker to delete threads.".into());
     }
-    let link = observed.ok_or(if purge {
+    let (original, link) = observed.ok_or(if purge {
         "Use a child or a thread linked before it was archived."
     } else {
         "Use an idle child or a thread mentioned from here by the user."
@@ -185,7 +199,7 @@ async fn delete_thread(
     {
         let snapshot = config.borrow();
         let channel = catalog_channel(&snapshot, &mut source)?;
-        if link.source != source || link.target.id != id {
+        if !original.same_channel(&channel) || link.source != source || link.target.id != id {
             return Err(CANCELLED.into());
         }
         channel
@@ -197,8 +211,10 @@ async fn delete_thread(
                     scope: link.scope,
                     purge,
                 },
-                pending,
-                turn,
+                lease: CatalogLease {
+                    reply: pending,
+                    turn,
+                },
             })
             .map_err(|_| "Hub busy or disconnected.")?;
     }
@@ -864,6 +880,22 @@ mod tests {
         drop(active);
         assert!(request.into_message(&mut HashMap::new()).is_none());
         assert_eq!(result.await.unwrap(), Err(CANCELLED.into()));
+    }
+
+    #[test]
+    fn a_parked_archive_loses_authority_with_the_source_turn_or_caller() {
+        for end_turn in [true, false] {
+            let (active, turn) = watch::channel(());
+            let (reply, waiting) = oneshot::channel();
+            let lease = CatalogLease { reply, turn };
+            assert!(lease.live());
+            if end_turn {
+                drop(active)
+            } else {
+                drop(waiting)
+            }
+            assert!(!lease.live());
+        }
     }
 
     #[tokio::test]

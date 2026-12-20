@@ -487,6 +487,11 @@ pub enum DaemonToHub {
         #[ts(type = "number | null")]
         through: Option<u64>,
     },
+    /// Confirm that the turn still authorizes a parked archive.
+    DeletionReady {
+        challenge: String,
+        live: bool,
+    },
     /// This socket's session writer is parked until ArchiveSettled.
     ArchiveReady {
         request_id: String,
@@ -629,6 +634,10 @@ pub enum HubToDaemon {
         sessions: Vec<SessionSpec>,
         /// Launch with the local forwarding address. Only Access chooses its destination.
         via: bool,
+    },
+    ConfirmDeletion {
+        request_id: String,
+        challenge: String,
     },
     ThreadDeletion {
         request_id: String,

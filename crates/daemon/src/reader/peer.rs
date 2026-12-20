@@ -850,7 +850,23 @@ mod tests {
         assert!(!readable().threads.contains(&b));
         publish(false);
         let wait = await_partner(&config, &a, &b);
+        let mut queued = link.clone();
+        queued.scope = "f".repeat(64);
+        access.thread_routes(
+            &machine,
+            weft_proto::HubToDaemon::ThreadRoutes {
+                full: false,
+                revoked: vec![],
+                links: vec![queued],
+                endpoints: BTreeMap::new(),
+                active: vec![],
+                purge: vec![],
+            },
+        );
+        assert!(access.deletion(&a, &b, false).is_none());
+        access.update_links(LinkAction::Activate, vec![link.scope.clone()]);
         let pending = access.deletion(&a, &b, false).unwrap();
+        assert_eq!(pending.scope, link.scope);
         let (_, ready, ()) = tokio::join!(wait, access.confirm_deletion(&pending, false), async {
             tokio::task::yield_now().await;
             publish(true)
