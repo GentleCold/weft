@@ -120,6 +120,29 @@ test("three connected loops release a wave, draw distant pickups and weave a gol
   assert(g.piece().yarns.includes(6));
 });
 
+test("even lethal hits must wait out both final boss wards", () => {
+  const g = new Rush(12);
+  g.tick = FINAL * HZ - 1;
+  g.step();
+  const boss = g.bugs.find(b => b.kind === "eclipse");
+  const strike = () => {
+    g.shots.push({ side: "needle", x: boss.x, y: boss.y, vx: 0, vy: 0, left: 1, strength: boss.max,
+      hits: 1, hit: new Set() });
+    g.step();
+  };
+  for (const remaining of [2, 1]) {
+    strike();
+    assert.equal(boss.hp, boss.max * remaining / 3);
+    assert(g.ward > g.time);
+    strike();
+    assert.equal(boss.hp, boss.max * remaining / 3);
+    assert(!g.done);
+    g.tick = Math.ceil(g.ward * HZ);
+  }
+  strike();
+  assert(g.won);
+});
+
 function play(seed, move) {
   const game = new Rush(seed);
   const seen = new Set(), phases = new Set();

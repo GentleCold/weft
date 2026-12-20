@@ -180,12 +180,12 @@ export function painter() {
         circle(c, s, 2.8, gold);
       } else {
         circle(c, s, 8, "#faf3c4", plum, 3);
-        kite(c, s, g.time * 8, 12, plum, shell);
+        kite(c, s, still ? 0 : g.time * 8, 12, plum, shell);
       }
     }
     for (const blade of g.wheels()) {
       circle(c, blade, 10, "#c8e3d4", teal, 2);
-      kite(c, blade, g.time * 6, 12, ink, shell);
+      kite(c, blade, still ? 0 : g.time * 6, 12, ink, shell);
     }
     for (const m of g.marks) {
       const k = m.left / m.duration;

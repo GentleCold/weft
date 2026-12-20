@@ -314,7 +314,10 @@ export class Rush {
   }
   private damage(bug: Bug, amount: number) {
     bug.hp -= amount;
-    if (bug.kind === "eclipse" && this.phase < 2 && bug.hp <= bug.max * (2 - this.phase) / 3) {
+    if (bug.kind !== "eclipse" || this.phase >= 2) return;
+    const threshold = bug.max * (2 - this.phase) / 3;
+    if (bug.hp <= threshold) {
+      bug.hp = threshold;
       this.phase++;
       this.ward = this.time + 3.5;
       this.trapAt = this.time;
