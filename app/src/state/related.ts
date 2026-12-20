@@ -143,6 +143,7 @@ export function related(id: string, section: HistorySection, active: () => boole
     return () => { window.clearTimeout(timer); cancel.abort(); };
   });
   return { items: () => visible()?.items ?? empty.items, loaded: () => !!visible(), turn: () => visible()?.turn,
+    stale: () => !!visible() && !data(),
     pending, failed, more: () => !!data()?.next && !pending(),
     retry: () => retry({ key: revision(), next: data()?.next }) };
 }

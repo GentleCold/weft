@@ -763,10 +763,12 @@ test("resuming a long edit list stays bounded and does not include older turns",
     assert.equal(edits.items(), previous);
     assert.equal(edits.turn(), "start");
     assert(edits.more());
+    assert(!edits.stale());
   }
   receive({ type: "upsert", items: [{ id: "edit", seq: 118, ord: 70,
     body: { kind: "tool", tool: "edit", status: "done", label: "", diffs: [] } }] });
   assert.equal(edits.more(), false);
+  assert(edits.stale());
   assert.equal(edits.items(), previous);
   t.mock.timers.tick(360);
   await tick();
@@ -776,6 +778,7 @@ test("resuming a long edit list stays bounded and does not include older turns",
   await tick();
   flush();
   assert.deepEqual(edits.items(), []);
+  assert(!edits.stale());
 });
 
 test("a small upward scroll holds its row while history prepends and the live end changes", async (t) => {

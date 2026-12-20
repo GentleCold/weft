@@ -355,11 +355,14 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const next = batch();
     return prior?.turn && prior.turn === next?.turn && prior.run === next.run ? previous ?? [] : [];
   });
+  const staleFiles = () => !allowed() || clipped() && earlier.stale();
   // A click can land between a tool replacement and the next batched read.
+  // Earlier rows have their own revision, so resolve the selected path
+  // against the current verified snapshot even if the live tail is unchanged.
   const latestFile = (file: FileChange) => {
-    if (edits()?.rev === view().rev) return file;
-    const files = allowed();
-    if (files) return collectEdits().changes(files).find((one) => one.path === file.path);
+    if (staleFiles()) return;
+    const current = edits()?.rev === view().rev ? changes() : collectEdits().changes(allowed()!);
+    return current.find((one) => one.path === file.path);
   };
   // A saved file position takes the reader back to the last page.
   const summaryId = () => {
@@ -948,7 +951,8 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                 </Match>
               </Switch>
               <Show when={summaryId()}>
-                {(anchor) => <ThreadChanges sessionId={id} anchor={anchor()} changes={changes()} latest={latestFile} />}
+                {(anchor) => <ThreadChanges sessionId={id} anchor={anchor()} changes={changes()}
+                  disabled={staleFiles()} latest={latestFile} />}
               </Show>
               <Show when={filterFailed() || clipped() && (earlier.failed() || earlier.more())}>
                 <button type="button" class="thread-earlier"
