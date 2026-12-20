@@ -21,7 +21,7 @@ export interface LoadedFile {
 
 export type FileState =
   | { status: "loading"; progress?: { received: number; size: number } }
-  | { status: "ready"; file: LoadedFile }
+  | { status: "ready"; file: LoadedFile; validation?: "pending" | "offline" }
   | { status: "failed"; reason: string; offline?: boolean };
 
 // Each mounted consumer holds a lease. Readers that share a URL also
@@ -183,9 +183,9 @@ export function clearFiles(sessionId?: string): void {
   }
 }
 
-function loaded(path: string, mime: string, size: number, data?: ArrayBuffer, prepared?: Blob): FileState {
+function loaded(path: string, mime: string, size: number, data?: ArrayBuffer, prepared?: Blob) {
   const blob = prepared ?? (data ? new Blob([data], { type: mime }) : null);
-  return { status: "ready", file: { path, mime, size, blob, url: blob && URL.createObjectURL(blob) } };
+  return { status: "ready" as const, file: { path, mime, size, blob, url: blob && URL.createObjectURL(blob) } };
 }
 
 async function load(sessionId: string, path: string, file: Entry) {
@@ -207,10 +207,15 @@ async function load(sessionId: string, path: string, file: Entry) {
         const { path, mime, digest } = saved.meta;
         file.digest = digest;
         file.state = loaded(path, mime, saved.bytes.byteLength, saved.bytes);
-        file.changed();
       }
     }
     const known = file.state.status === "ready" ? file.digest : undefined;
+    // Cached bytes are immediately readable. A queued save must wait for
+    // the matching digest or the replacement, even on a manual refresh.
+    if (file.state.status === "ready" && known) {
+      file.state = { ...file.state, validation: "pending" };
+      file.changed();
+    }
     const request = { kind: "read_file", path, known, binary: true } as const;
     const read = async (separate: boolean) => {
       let percent = -1;
@@ -226,18 +231,22 @@ async function load(sessionId: string, path: string, file: Entry) {
       return { reply, raw };
     };
     // A failed secondary dial or interrupted video must not strand a live viewer.
-    const separate = !known && fileType(path).mark === "movie";
+    const separate = fileType(path).mark === "movie";
     const { reply, raw } = await read(separate).catch(error => {
       if (!separate || signal.aborted || !(error instanceof Error) ||
           error.message !== "offline" || !reachable(sessionId)) throw error;
-      file.state = { status: "loading" };
-      file.changed();
+      if (file.state.status === "loading") {
+        file.state = { status: "loading" };
+        file.changed();
+      }
       return read(false);
     });
     if (signal.aborted) return;
     file.stale = false;
-    if (known && reply.digest === known) {
+    if (known && reply.digest === known && file.state.status === "ready") {
       file.request = undefined;
+      file.state = { status: "ready", file: file.state.file };
+      file.changed();
       return;
     }
     const bytes = raw ?? reply.decoded?.bytes ?? (reply.data === null ? undefined : fromBase64(reply.data).buffer);
@@ -255,9 +264,11 @@ async function load(sessionId: string, path: string, file: Entry) {
     if (error instanceof DaemonError) void cache?.drop();
     if (file.state.status === "ready" && (offline || reason === "request timed out")) {
       file.request = undefined;
-      // Leave the cached view in place. A fresh reader or a reconnect
-      // retries validation. An immediate rerender would loop on timeout.
-      file.stale = true;
+      // Leave explicit offline saves available. A reconnect revalidates
+      // the copy, while an online timeout must not start a retry loop.
+      file.stale = !reachable(sessionId);
+      file.state = { ...file.state, validation: "offline" };
+      file.changed();
     } else {
       const message = offline || reason === "request timed out" ? t.viewer.interrupted : reason;
       put(file, { status: "failed", reason: message, offline: offline && !reachable(sessionId) });

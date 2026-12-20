@@ -20,7 +20,7 @@ import { fileLayout } from "../state/fileLayout";
 import { fileOf, reloadFile, watchPrototype, type LoadedFile } from "../state/files";
 import { savingFile } from "../state/download";
 import { isPinned, showPicture, togglePicture } from "../state/pictures";
-import { query } from "../state/sessions";
+import { query, reachable } from "../state/sessions";
 import {
   narrow,
   historySize, jumpBack, jumpForward, requested,
@@ -62,11 +62,17 @@ function FileTools(props: { file: FileTab }) {
     const current = state();
     return current.status === "ready" ? current.file : undefined;
   };
+  const fetching = () => {
+    const result = state();
+    return result.status === "loading" || result.status === "ready" && result.validation === "pending" && reachable(id());
+  };
   const [pending, queue] = createSignal<FileTab>();
   createEffect(() => [props.file, state(), pending(), savingFile()] as const, ([tab, result, waiting, busy]) => {
-    if (!waiting || tab === waiting && (result.status === "loading" || busy && result.status === "ready")) return;
+    if (!waiting) return;
+    if (waiting === tab && (result.status === "loading" ||
+        result.status === "ready" && (result.validation === "pending" || busy))) return;
     queue(undefined);
-    if (tab === waiting && result.status === "ready" && result.file.blob && result.file.url) {
+    if (tab === waiting && result.status === "ready" && !result.validation && result.file.blob && result.file.url) {
       downloadReady(result.file.blob, result.file.url, name());
     }
   });
@@ -77,13 +83,12 @@ function FileTools(props: { file: FileTab }) {
       <IconButton icon="pin" on={pin()} label={pin() ? t.zoom.unpin : t.zoom.pin}
         onClick={() => togglePicture(id(), { path: path(), label: name(), name: name() }, props.file.siblings)} />
     </Show>
-    <Show when={state().status === "loading"}>
+    <Show when={fetching() || pending()} fallback={<Download file={loaded()} name={name()} />}>
       <IconButton icon="download" on={!!pending()} disabled={!pending() && savingFile()}
         label={pending() ? t.viewer.cancelDownload : t.viewer.download}
         onClick={() => queue(pending() ? undefined : props.file)} />
       <Show when={pending()}><span role="status" class="save-status">{t.viewer.queuedDownload}</span></Show>
     </Show>
-    <Download file={loaded()} name={name()} />
     <IconButton icon="refresh" label={t.viewer.reload} onClick={() => reloadFile(id(), path())} />
   </>;
 }

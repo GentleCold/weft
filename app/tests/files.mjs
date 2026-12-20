@@ -147,8 +147,8 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
     export class DaemonError extends Error {}
     export const reachable = () => true;
     export const calls = [];
-    export const query = (_, request, kind, signal) => new Promise((resolve, reject) => {
-      calls.push({ request, signal, resolve });
+    export const query = (_, request, kind, signal, options) => new Promise((resolve, reject) => {
+      calls.push({ request, signal, resolve, reject, separate: options.separate });
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
   `);
@@ -175,6 +175,7 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   await tick();
   const cached = fileOf("s", "example", false).file;
   assert.ok(cached.url);
+  assert.equal(fileOf("s", "example", false).validation, "pending");
   assert.equal(calls.length, 1);
   showFirst(false);
   await tick();
@@ -190,4 +191,27 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   calls[1].resolve({ kind: "file", digest: "old", data: null });
   await tick();
   assert.equal(fileOf("s", "example", false).file, cached);
+  assert.equal(fileOf("s", "example", false).validation, undefined);
+
+  const stop = createRoot(dispose => {
+    createEffect(() => fileOf("s", "clip.mp4"), () => {});
+    return dispose;
+  });
+  t.after(stop);
+  await tick();
+  const video = () => fileOf("s", "clip.mp4", false);
+  const copy = video().file;
+  assert.equal(video().validation, "pending");
+  assert.equal(calls[2].request.known, "old");
+  assert(calls[2].separate);
+  calls[2].reject(Error("offline"));
+  await tick();
+  assert(!calls[3].separate);
+  assert.equal(video().file, copy);
+  assert.equal(video().validation, "pending");
+  calls[3].reject(Error("request timed out"));
+  await tick();
+  assert.equal(video().validation, "offline");
+  assert.equal(video().file, copy);
+  assert.equal(calls.length, 4);
 });
