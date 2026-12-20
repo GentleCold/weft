@@ -269,12 +269,12 @@ export class Rush {
   get encounter() {
     return this.checkpoint ? this.checkpoint.tick + HZ * Math.max(18, 34 - 2 * this.depth) : encounters[this.act] * HZ;
   }
-  get deadline() {
-    return this.checkpoint ? this.encounter / HZ + Math.max(32, 54 - this.depth * 2) : deadlines[this.act];
+  get deadlineTick() {
+    return this.checkpoint ? this.encounter + HZ * Math.max(32, 54 - this.depth * 2) : deadlines[this.act] * HZ;
   }
   get canFinish() { return this.act >= 2 && !!this.routes.length; }
   get choosing() { return !!(this.routes.length || this.choices.length); }
-  get done() { return this.won || this.hp <= 0 || this.time >= this.deadline && !this.routes.length; }
+  get done() { return this.won || this.hp <= 0 || this.tick >= this.deadlineTick && !this.routes.length; }
   rank(key: Skill) { return rank(this.build, key); }
   has(bond: Bond) { return this.active.has(bond); }
   private roll() {
@@ -1053,15 +1053,16 @@ export class Rush {
       this.yarns.push(this.area ? 6 : this.color);
       this.area = 0;
     }
-    if (!this.routes.length && !this.done && this.xp >= this.goal) {
+    // Settle full bars before offering a fork, including the option to finish.
+    if (this.level === 45 && this.xp >= this.goal) {
+      const bars = Math.floor(this.xp / this.goal);
+      this.xp %= this.goal;
+      this.heal(bars);
+      this.points += 200 * bars;
+    } else if (!this.choosing && !this.done && this.xp >= this.goal) {
       this.xp -= this.goal;
-      if (this.level < 45) {
-        this.level++;
-        this.offer();
-      } else {
-        this.heal(1);
-        this.points += 200;
-      }
+      this.level++;
+      this.offer();
     }
   }
 }

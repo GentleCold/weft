@@ -6,7 +6,7 @@ import {
 } from "../lib/expedition";
 import { bondGlyphs, loomGlyphs } from "../lib/icons";
 import {
-  bonds, empowered, linked, pairs, rank, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
+  bonds, empowered, HZ, linked, pairs, rank, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
 } from "../lib/loom";
 import { dialogTrail } from "../state/back";
 import { sessionOf, threadNotice } from "../state/hub";
@@ -452,7 +452,8 @@ export function Loom(props: { onClose: () => void }) {
           </>}>
             <div class="rush-controls">
               <span><strong>{status()}</strong>
-                <small>{boss() ? label.countdown + " " + clock(run().deadline - run().time) :
+                <small>{boss() ?
+                  label.countdown + " " + clock(Math.ceil((run().deadlineTick - run().tick) / HZ)) :
                   label.loops(run().loops) + " · " + label.points(run().points)}</small>
               </span>
               <Auto />

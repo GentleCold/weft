@@ -271,7 +271,7 @@ test("boss kills stop the clock for a choice of two new regions, including at th
     assert.equal(g.boss.kind, g.route.ruler);
     assert.equal(g.act, act);
     if (act === 2) break;
-    g.tick = g.deadline * HZ - 1;
+    g.tick = g.deadlineTick - 1;
     g.boss.hp = 0;
     g.immune = 1;
     g.hp = 4;
@@ -458,6 +458,22 @@ test("endless gates collect the boss gift exactly once at either pickup distance
   }
 });
 
+test("finishing on a full XP bar banks the level-cap bonus once", () => {
+  const g = new Rush(5);
+  g.visited = ["grove", "delta", "ruins"];
+  g.tick = FINAL * HZ;
+  g.bugs = [];
+  g.level = 45;
+  g.xp = g.goal - 8;
+  g.spawn("bastion", g.player);
+  g.boss.hp = 0;
+  g.step();
+  assert.equal(g.xp, 2);
+  assert.equal(g.points, 700);
+  assert(apply(g, SELECT + 2));
+  assert.equal(g.piece().points, 700);
+});
+
 test("the automatic pilot takes ordinary inputs across gates, with bounded, replayable saves", () => {
   const g = new Rush(23331);
   let moves = "", dashed = false;
@@ -489,8 +505,13 @@ test("the automatic pilot takes ordinary inputs across gates, with bounded, repl
     { tick: -1 }, { hp: 100 }, { build: { needle: 100 } }, { build: { ...gate.build, fake: 1 } },
     { recent: [] }, { route: { ...gate.route, realm: "other" } }, { spools: gate.act + 1 },
   ]) assert.throws(() => readShelf(save({ ...gate, ...fields })));
+  const edge = new Rush(g.seed, { ...gate, act: 9, tick: 14150 });
+  edge.tick = 15949;
+  assert(!edge.done);
+  edge.step();
+  assert(edge.done && !apply(edge, 0));
   const later = new Rush(g.seed, { ...gate, act: 99 });
-  const briefing = x => x.deadline - x.encounter / HZ;
+  const briefing = x => (x.deadlineTick - x.encounter) / HZ;
   assert(briefing(later) < briefing(g) && briefing(later) >= 30);
   later.tick = later.encounter - 1;
   later.step();
@@ -507,7 +528,7 @@ test("each region cycles through six grounds without consuming simulation random
 
 test("a time limit ends the round and malformed or oversized saves are rejected", () => {
   const game = new Rush(3);
-  game.tick = game.deadline * HZ - 1;
+  game.tick = game.deadlineTick - 1;
   game.step();
   assert(game.done && !game.won && game.hp);
   const piece = game.piece();
