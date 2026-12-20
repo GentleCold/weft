@@ -755,7 +755,7 @@ export class Catalog {
     const selection = m.type === "fork_session" ? this.selection(machine.id, source!) :
       this.selection(machine.id, { preset_id: b.id, provider_id: m.provider_id, model: m.model, effort: m.effort ?? null });
     const { provider_id, model } = selection;
-    const effort = b.last_effort ?? (b.cli === "codex" ? "xhigh" : b.cli === "claude" ? "high" : null);
+    const effort = b.cli === "agy" ? null : b.last_effort ?? (b.cli === "codex" ? "xhigh" : "high");
     const checkout = choice?.reuse ? this.observed(choice.reuse) : undefined;
     check(!checkout || !branch && checkout.project_id === p.id && checkout.worktree &&
       !checkout.archived && !checkout.needs_access);
@@ -770,12 +770,15 @@ export class Catalog {
       return { machine: machine.id, session, command: { type: "prepare_run", request_id, id: old.id,
         run_id: old.run_id, next: this.spec(session), checkout: !!branch } };
     }
+    // A native conversation can resolve to a different CLI default model.
+    const importingDefault = m.type === "import_session" && b.cli === "agy" && !model;
     const session: Session = {
       id: target, avatar: this.avatar(p.id, target), run_id: target, provider_id, model, project_id: p.id, preset_id: b.id, cwd: source?.cwd ?? checkout?.cwd ?? p.cwd,
       worktree: source ? source.worktree : checkout?.worktree ?? branch, forked_from: source?.id ?? null,
       named: source?.named ?? false, title: source?.named ? source.title : "",
       pinned: false, archived: null, needs_access: source?.needs_access ?? false, state: "idle", unread: false,
-      effort: source ? source.effort : selection.effort ?? effort, context_limit: source?.context_limit,
+      effort: source ? source.effort : importingDefault ? null : selection.effort ?? effort,
+      context_limit: source?.context_limit,
       created_at: now(), updated_at: now(),
     };
     const through = m.type === "fork_session" ? m.through : undefined;

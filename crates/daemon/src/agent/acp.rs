@@ -205,6 +205,7 @@ pub async fn run(
                     adapter.last_message = None;
                     adapter.context = Default::default();
                     adapter.cursor = None;
+                    adapter.plan_calls.clear();
                     adapter.prompting = Some(adapter.rpc.request("session/prompt", params).await?);
                 }
                 Some(AgentCmd::StopTask { .. } | AgentCmd::Goal { .. }) => {}
@@ -314,7 +315,7 @@ impl Drop for Adapter {
 
 impl Adapter {
     fn interrupt_plans(&mut self) {
-        for (id, plan) in unfinished_plans(&mut self.plan_calls) {
+        for (id, plan) in unfinished_plans(&mut self.plan_calls).collect::<Vec<_>>() {
             self.place(
                 format!("{}-{id}", self.nonce),
                 interrupted_plan(),
@@ -1125,10 +1126,10 @@ struct PlanCall {
 }
 type PlanCalls = BTreeMap<String, PlanCall>;
 
-fn unfinished_plans(calls: &mut PlanCalls) -> impl Iterator<Item = (String, PlanCall)> {
-    std::mem::take(calls)
-        .into_iter()
-        .filter(|(_, plan)| !plan.published)
+// The prompt reply ends pending work. Amendments to completed calls can
+// still arrive before the next prompt starts a new turn.
+fn unfinished_plans(calls: &mut PlanCalls) -> impl Iterator<Item = (String, PlanCall)> + '_ {
+    calls.extract_if(.., |_, plan| !plan.published)
 }
 
 fn interrupted_plan() -> ItemBody {
@@ -1151,6 +1152,7 @@ fn interrupt_history_plans(
         item.parent = plan.parent.as_ref().and_then(|id| calls.get(id).copied());
         items.push(item);
     }
+    pending.clear();
 }
 
 enum Activity {
@@ -1504,7 +1506,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_plan_can_gain_a_reviewable_diff_until_the_turn_ends() {
+    fn completed_plan_can_gain_a_reviewable_diff_after_the_prompt_reply() {
         let mut calls = PlanCalls::new();
         let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps",
             "parentToolCallId":"child","status":"completed","rawInput":{"steps":[{"title":"Test","status":"done"}]}});
@@ -1514,6 +1516,7 @@ mod tests {
             placed(&start, &mut calls).1,
             ItemBody::Plan { .. }
         ));
+        assert_eq!(unfinished_plans(&mut calls).count(), 0);
         assert!(matches!(placed(&late, &mut calls),
             (Some(parent), ItemBody::Tool { status: ToolStatus::Done, diffs, .. })
                 if parent == "child" && diffs.len() == 1));
@@ -1522,7 +1525,7 @@ mod tests {
             placed(&start, &mut calls).1,
             ItemBody::Plan { .. }
         ));
-        assert_eq!(unfinished_plans(&mut calls).count(), 0);
+        interrupt_history_plans(&mut calls, &HashMap::new(), &mut Vec::new());
         assert!(matches!(activity(&late, &mut calls), Activity::Patch));
     }
 

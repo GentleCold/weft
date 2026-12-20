@@ -229,6 +229,11 @@ test("Antigravity effort overrides stay with the thread and can return to the mo
   const next = hub.start({ type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0,
     preset_id: preset, project_id: project, model: "next" }, "r");
   assert.equal(next.session.effort, null);
+  for (const model of [null, "sample"]) {
+    const imported = hub.start({ type: "import_session", project_id: project, preset_id: preset,
+      cli_session: "conversation", model, effort: "high" }, "r");
+    assert.equal(imported.session.effort, model ? "high" : null);
+  }
   await assert.rejects(tune("persistent"));
   await tune(null);
   assert.equal(hub.sessions.get(parent.id).effort, null);
