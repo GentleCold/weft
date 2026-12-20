@@ -55,6 +55,9 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
   function draw() { paint(game); }
   function pause() {
     reset();
+    stop();
+  }
+  function stop() {
     dash = false;
     if (!running) return;
     cancelAnimationFrame(frame);
@@ -92,7 +95,8 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
       pause();
     } else if (game.choices.length) {
       sound(4);
-      pause();
+      // The player may still be holding a chord or steering with one finger.
+      stop();
     } else {
       if (game.loops !== loops) sound(5);
       else if (game.hp < hp) sound(0);

@@ -146,6 +146,18 @@ test("the newest boss takes priority if a previous one is still alive", () => {
   assert.equal(g.bugs.filter(b => b.elite).length, 3);
 });
 
+test("a loose fiber can heal only one leech in a step", () => {
+  const g = new Rush(3);
+  g.bugs.length = 2;
+  g.build = {};
+  const leeches = [...g.bugs];
+  for (const bug of leeches) Object.assign(bug, { kind: "leech", x: 126, y: 10, hp: 2 });
+  g.fibers.push({ x: 128, y: 10, pull: false, gift: false, value: 1 });
+  g.step();
+  assert.equal(leeches.filter(b => b.hp === b.max).length, 1);
+  assert.equal(g.fibers.length, 0);
+});
+
 test("even lethal hits must wait out both final boss wards", () => {
   const g = new Rush(12);
   g.tick = FINAL * HZ - 1;

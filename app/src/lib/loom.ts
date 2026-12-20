@@ -519,7 +519,7 @@ export class Rush {
       if (kind === "moth") a += Math.sin(this.time * 4 + b.id) * 1.12;
       if (kind === "leech" && this.fibers.length) {
         const f = this.fibers[b.id % this.fibers.length];
-        if (!f.pull && !f.gift && length(b, f) < d) {
+        if (f.value && !f.pull && !f.gift && length(b, f) < d) {
           a = angle(b, f);
           if (length(b, f) < 10) { f.value = 0; b.hp = b.max; }
         }
