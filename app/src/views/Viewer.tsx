@@ -300,7 +300,7 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
   });
   const progress = () => {
     const current = state();
-    return current.status === "loading" ? current.progress : undefined;
+    return current.status !== "failed" ? current.progress : undefined;
   };
   const file = () => {
     const current = state();
@@ -308,18 +308,18 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
   };
   return (
     <>
+      <Show when={state().status === "loading" || progress()}>
+        <div class="file-transfer hint" data-refresh={!!file() || undefined}>
+          <Show when={progress()} fallback={t.chat.loading}>
+            {(part) => <>
+              <progress max={part().size} value={part().received} aria-label={t.chat.loading} />
+              {part().received === part().size ? t.viewer.checking :
+                t.viewer.receiving(compactBytes(part().received), compactBytes(part().size), !!file())}
+            </>}
+          </Show>
+        </div>
+      </Show>
       <Switch>
-        <Match when={state().status === "loading"}>
-          <div class="file-transfer hint">
-            <Show when={progress()} fallback={t.chat.loading}>
-              {(part) => <>
-                <progress max={part().size} value={part().received} aria-label={t.chat.loading} />
-                {part().received === part().size ? t.viewer.checking :
-                  t.viewer.receiving(compactBytes(part().received), compactBytes(part().size))}
-              </>}
-            </Show>
-          </div>
-        </Match>
         <Match when={state().status === "failed" && state()} keyed>
           {(failed) => <div class="file-transfer hint" role="alert">
             {failed.status === "failed" ? failed.reason : ""}

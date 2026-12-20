@@ -148,7 +148,7 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
     export const reachable = () => true;
     export const calls = [];
     export const query = (_, request, kind, signal, options) => new Promise((resolve, reject) => {
-      calls.push({ request, signal, resolve, reject, separate: options?.separate });
+      calls.push({ request, signal, resolve, reject, ...options });
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
   `);
@@ -205,9 +205,14 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   assert.equal(video().validation, "pending");
   assert.equal(calls[2].request.known, "old");
   assert(calls[2].separate);
+  calls[2].blocks.append(new Uint8Array(1024), 4096, false);
+  await tick();
+  assert.equal(video().file, copy);
+  assert.deepEqual(video().progress, { received: 1024, size: 4096 });
   calls[2].reject(Error("offline"));
   await tick();
   assert(!calls[3].separate);
+  assert.equal(video().progress, undefined);
   assert.equal(video().file, copy);
   assert.equal(video().validation, "pending");
   calls[3].reject(Error("request timed out"));

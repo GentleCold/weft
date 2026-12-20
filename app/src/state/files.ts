@@ -19,9 +19,11 @@ export interface LoadedFile {
   url: string | null;
 }
 
+interface Progress { received: number; size: number }
+
 export type FileState =
-  | { status: "loading"; progress?: { received: number; size: number } }
-  | { status: "ready"; file: LoadedFile; validation?: "pending" | "offline" }
+  | { status: "loading"; progress?: Progress }
+  | { status: "ready"; file: LoadedFile; validation?: "pending" | "offline"; progress?: Progress }
   | { status: "failed"; reason: string; offline?: boolean };
 
 // Each mounted consumer holds a lease. Readers that share a URL also
@@ -216,7 +218,7 @@ async function load(sessionId: string, path: string, file: Entry) {
     // Cached bytes are immediately readable. A queued save must wait for
     // the matching digest or the replacement, even on a manual refresh.
     if (file.state.status === "ready" && known) {
-      file.state = { ...file.state, validation: "pending" };
+      file.state = { status: "ready", file: file.state.file, validation: "pending" };
       file.changed();
     }
     const video = videoPath(path);
@@ -225,9 +227,9 @@ async function load(sessionId: string, path: string, file: Entry) {
       let percent = -1;
       const blocks = video ? new FileBlocks((received, size) => {
         const next = Math.floor(100 * received / size);
-        if (signal.aborted || file.state.status !== "loading" || next === percent) return;
+        if (signal.aborted || file.state.status === "failed" || next === percent) return;
         percent = next;
-        file.state = { status: "loading", progress: { received, size } };
+        file.state = { ...file.state, progress: { received, size } };
         file.changed();
       }) : undefined;
       const options = blocks ? { blocks, separate } : undefined;
@@ -239,8 +241,8 @@ async function load(sessionId: string, path: string, file: Entry) {
     const { reply, raw } = await read(video).catch(error => {
       if (!video || signal.aborted || !(error instanceof Error) ||
           error.message !== "offline" || !reachable(sessionId)) throw error;
-      if (file.state.status === "loading") {
-        file.state = { status: "loading" };
+      if (file.state.status !== "failed" && file.state.progress) {
+        file.state = { ...file.state, progress: undefined };
         file.changed();
       }
       return read(false);
@@ -271,7 +273,7 @@ async function load(sessionId: string, path: string, file: Entry) {
       // Leave explicit offline saves available. A reconnect revalidates
       // the copy, while an online timeout must not start a retry loop.
       file.stale = !reachable(sessionId);
-      file.state = { ...file.state, validation: "offline" };
+      file.state = { status: "ready", file: file.state.file, validation: "offline" };
       file.changed();
     } else {
       const message = offline || reason === "request timed out" ? t.viewer.interrupted : reason;

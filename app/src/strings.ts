@@ -1009,7 +1009,8 @@ export const t = {
   viewer: {
     readFailed: "未能校验或解码文件，请重新加载。",
     interrupted: "文件传输中断，请检查连接后重试。",
-    receiving: (received: string, total: string) => `正在接收 · ${received} / ${total}`,
+    receiving: (received: string, total: string, refresh: boolean) =>
+      `${refresh ? "正在更新" : "正在接收"} · ${received} / ${total}`,
     checking: "正在校验文件…",
     videoFailed: "设备无法播放这段视频，可以下载原文件。",
     cancelDownload: "取消接收后的下载",
