@@ -469,8 +469,12 @@ test("manual unread marks survive read receipts and clear only on the observed r
   assert.equal(current().notice, done);
   assert.equal(events.filter(e => e.type === "notify").length, 2);
   await assert.rejects(hub.update({ type: "toggle_unread_mark", ...thread, previous: null, archive_seen: 1 }));
-  await hub.commit([{ ...current(), archived: "stamp" }]);
-  await assert.rejects(toggle(null));
+  await toggle(null);
+  await hub.update({ type: "archive_session", ...thread, restore: null });
+  assert.equal(current().unread_mark, undefined);
+  assert.equal(current().notice, done);
+  await assert.rejects(hub.update({ type: "toggle_unread_mark", ...thread,
+    previous: null, archive_seen: current().archive_revision }));
 });
 
 test("a live question survives completion and repeats do not issue another notice", async () => {

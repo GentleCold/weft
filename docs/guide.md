@@ -166,7 +166,8 @@ this device keeps your place.
 To come back later, open the thread menu in the sidebar and choose
 **Mark as unread**. This reminder syncs silently and stays even in an
 open pane. Select the thread again or choose **Mark as read** to clear
-it. New replies and questions still get their own notifications.
+it. Archiving also removes the reminder. New replies and questions
+still get their own notifications.
 
 On a new device, keep the machine online. Weft shows recent messages
 first. Each tick on the left rail represents one message you sent, including

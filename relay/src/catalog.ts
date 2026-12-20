@@ -493,6 +493,7 @@ export class Catalog {
           await this.commit([{ ...machine, purged: [...machine.purged, session.id] }], [session.id]);
         } else {
           await this.commitSession(session, { ...session, archived: m.restore ? null : random(), pinned: false,
+            unread_mark: undefined,
             archive_revision: m.restore ? session.archive_revision : this.nextArchive() });
         }
         return machine.id;
@@ -630,7 +631,7 @@ export class Catalog {
         pinned: !!s.pinned && !s.archived, archived: s.archived ? random() : null,
         archive_revision: s.archived || s.archive_revision ? this.nextArchive() : undefined,
         unread: !!s.unread, notice: s.unread ? random() : undefined,
-        unread_mark: !projectOnly && s.unread_mark ? random() : undefined,
+        unread_mark: !projectOnly && !s.archived && s.unread_mark ? random() : undefined,
         effort: s.effort, created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
     });
     check(new Set(space.order).size === space.order.length && space.order.every((key) => directories.has(key)));

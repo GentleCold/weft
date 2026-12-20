@@ -1103,10 +1103,11 @@ fn step_list(entries: &Value) -> Option<Vec<PlanStep>> {
 
 fn tool(update: &Value, pending: &mut PendingPlans) -> ItemBody {
     let kind = update["kind"].as_str();
-    if kind == Some("think") {
+    let status = tool_status(update["status"].as_str());
+    if kind == Some("think") && status != ToolStatus::Failed {
         return ItemBody::Thought {
             text: update["title"].as_str().unwrap_or_default().to_string(),
-            done: tool_status(update["status"].as_str()) != ToolStatus::Running,
+            done: status == ToolStatus::Done,
         };
     }
     if let Some(steps) = plan(update, pending) {
@@ -1116,7 +1117,7 @@ fn tool(update: &Value, pending: &mut PendingPlans) -> ItemBody {
         tool_kind(kind),
         update["name"].as_str().or(kind).unwrap_or_default(),
         skill(update, None),
-        tool_status(update["status"].as_str()),
+        status,
         tool_content(&update["content"]),
     )
 }
@@ -1127,7 +1128,18 @@ fn update_tool(body: &mut ItemBody, update: &Value, plan: Option<ItemBody>) {
             title.clone_into(text);
         }
         if let Some(status) = update["status"].as_str() {
-            *done = tool_status(Some(status)) != ToolStatus::Running;
+            match tool_status(Some(status)) {
+                ToolStatus::Failed => {
+                    *body = super::step(
+                        ToolKind::Other,
+                        "think",
+                        None,
+                        ToolStatus::Failed,
+                        tool_content(&update["content"]),
+                    );
+                }
+                status => *done = status == ToolStatus::Done,
+            }
         }
         return;
     }
@@ -1291,6 +1303,21 @@ mod tests {
             None,
         );
         assert!(matches!(thought, ItemBody::Thought { text, done: true } if text == "Reviewed"));
+        let mut split = tool(
+            &json!({"kind":"think","status":"in_progress"}),
+            &mut pending,
+        );
+        update_tool(&mut split, &json!({"status":"failed"}), None);
+        let failed = tool(&json!({"kind":"think","status":"failed"}), &mut pending);
+        for item in [split, failed] {
+            assert!(matches!(
+                item,
+                ItemBody::Tool {
+                    status: ToolStatus::Failed,
+                    ..
+                }
+            ));
+        }
         let start = json!({"toolCallId":"a","kind":"other","name":"update_steps","status":"in_progress",
             "rawInput":{"steps":[{"title":"Review","status":"done"},{"title":"Test","status":"in_progress"}]}});
         let end = json!({"toolCallId":"a","status":"completed"});
