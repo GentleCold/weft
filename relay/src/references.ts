@@ -107,9 +107,9 @@ export class References {
       if (!held || held.link.from !== machine || held.expires && held.expires <= now) continue;
       const { issuer, link } = held;
       if (action === "retire") changes.set(scope, undefined);
-      else if (action === "activate" && !held.active) {
+      else if (action === "activate" && link.collaborate && !held.active) {
         changes.set(scope, { issuer, link, active: true });
-      } else if (action === "retain" && held.expires && !held.active) {
+      } else if ((action === "retain" || action === "activate") && held.expires && !held.active) {
         changes.set(scope, { issuer, link });
         continue;
       } else continue;

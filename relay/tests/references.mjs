@@ -77,6 +77,7 @@ test("activating a read-only archive mention never grants deletion, including af
   const view = id => restored.routes(id, machines);
   assert.deepEqual(view("a").purge, []);
   await restored.update(vault, "a", "activate", [link.scope]);
+  assert.equal(records.get(link.scope).active, undefined);
   assert.deepEqual(view("a").links, [link]);
   assert.deepEqual(view("a").purge, []);
   assert.equal(restored.deletion(link.scope, "a", link.source, link.target), undefined);

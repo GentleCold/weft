@@ -44,11 +44,17 @@ pub struct Permit {
     pub active: bool,
 }
 
+#[derive(PartialEq)]
+pub struct LocalPermit {
+    pub link: ThreadLink,
+    pub active: bool,
+}
+
 #[derive(Default)]
 pub struct Permits {
     retiring: HashSet<String>,
     activating: HashSet<String>,
-    pub local: BTreeMap<String, ThreadLink>,
+    pub local: BTreeMap<String, LocalPermit>,
     purge: BTreeMap<String, ThreadLink>,
     pub by_scope: BTreeMap<String, Arc<Permit>>,
     // One Noise key per peer, independent of the number of shared passages.
@@ -56,6 +62,10 @@ pub struct Permits {
 }
 
 impl Permits {
+    pub fn partners(&self) -> impl Iterator<Item = &ThreadLink> {
+        self.local.values().filter(|p| p.active).map(|p| &p.link)
+    }
+
     pub fn accepts(&self, token: &str) -> bool {
         self.incoming.contains(&relay::psk(token))
     }
@@ -157,12 +167,12 @@ impl Access {
         let mut routes = HashMap::new();
         let mut next = HashMap::with_capacity(links.len());
         let mut local = HashMap::new();
-        for mut link in links {
+        for link in links {
             if link.from == this && link.to == this {
                 // The sender can already read with its committed selection.
                 // Only activation permits the reverse direction or delivery.
-                link.collaborate &= active.contains(&link.scope);
-                local.insert(link.scope.clone(), link);
+                let active = link.collaborate && active.contains(&link.scope);
+                local.insert(link.scope.clone(), LocalPermit { link, active });
                 continue;
             }
             let incoming = link.to == this;
@@ -285,7 +295,8 @@ impl Access {
         permits
             .local
             .values()
-            .map(|link| (link, link.collaborate))
+            .filter(|p| p.link.collaborate)
+            .map(|p| (&p.link, p.active))
             .chain(
                 permits
                     .by_scope
@@ -310,7 +321,7 @@ impl Access {
         let mut changes = self.watch_permits();
         let active = |held: &Permits| {
             let (current, active) = if let Some(local) = held.local.get(key) {
-                (local, local.collaborate)
+                (&local.link, local.active)
             } else {
                 let permit = held.by_scope.get(key)?;
                 (&permit.link, permit.active && !permit.incoming)
@@ -370,7 +381,15 @@ impl Access {
             // prompt. Only locally committed scopes can be awaiting activation.
             self.permits.send_modify(|held| {
                 for key in &scopes {
-                    if held.local.contains_key(key) || held.by_scope.contains_key(key) {
+                    if held
+                        .local
+                        .get(key)
+                        .is_some_and(|p| p.link.collaborate && !p.active)
+                        || held
+                            .by_scope
+                            .get(key)
+                            .is_some_and(|p| p.link.collaborate && !p.active && !p.incoming)
+                    {
                         held.activating.insert(key.clone());
                     }
                 }

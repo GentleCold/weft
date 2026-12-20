@@ -234,7 +234,7 @@ async fn connection(
                     let permits = identity.access.watch_permits();
                     node.clock.signals.send_if_modified(|current| {
                         let permits = permits.borrow();
-                        let keep: std::collections::HashSet<_> = permits.local.values().filter(|l| l.collaborate)
+                        let keep: std::collections::HashSet<_> = permits.partners()
                             .flat_map(|l| [&l.source.id, &l.target.id])
                             .chain(permits.by_scope.values().filter(|p| p.active && !p.incoming)
                                 .map(|p| &p.link.target.id)).collect();

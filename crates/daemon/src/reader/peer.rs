@@ -306,7 +306,7 @@ pub(crate) fn partners(config: &Config, owner: &str) -> BTreeMap<String, Partner
     let access = &reader.network.access;
     let watch = access.watch_permits();
     let permits = watch.borrow();
-    for link in permits.local.values().filter(|l| l.collaborate) {
+    for link in permits.partners() {
         let (this, other) = if link.source.id == owner {
             (&link.source, &link.target)
         } else {
@@ -400,8 +400,9 @@ pub(crate) fn read_only(config: &Config, owner: &str, id: &str, scope: &str) -> 
     };
     let permits = reader.network.access.watch_permits();
     let held = permits.borrow();
-    held.local.get(scope).is_some_and(|link| {
-        !link.collaborate
+    held.local.get(scope).is_some_and(|permit| {
+        let link = &permit.link;
+        !permit.active
             && link.source.id == owner
             && link.target.id == id
             && live(config, &link.source)
@@ -424,8 +425,9 @@ pub(crate) fn local(config: &Config, owner: &str, sender: &str, scope: &str) -> 
         .borrow()
         .local
         .get(scope)
-        .is_some_and(|link| {
-            link.collaborate
+        .is_some_and(|permit| {
+            let link = &permit.link;
+            permit.active
                 && ((link.source.id == owner && link.target.id == sender)
                     || (link.target.id == owner && link.source.id == sender))
                 && live(config, &link.source)
@@ -900,6 +902,8 @@ mod tests {
             },
         );
         assert!(!access.confirm_deletion(&pending, false).await);
+        access.update_links(LinkAction::Activate, vec![archived.scope.clone()]);
+        assert!(access.deletion(&a, &b, false).is_none());
         assert_eq!(access.deletion(&a, &b, true), Some(archived.clone()));
         assert!(access.confirm_deletion(&archived, true).await);
         assert!(read_only(&config, &a, &b, &link.scope));
