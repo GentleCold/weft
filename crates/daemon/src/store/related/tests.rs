@@ -7,12 +7,13 @@ use HistorySection::*;
 fn fixture() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TABLE pending_history(target TEXT PRIMARY KEY, token TEXT NOT NULL);
+        &format!("CREATE TABLE pending_history(target TEXT PRIMARY KEY, token TEXT NOT NULL);
          CREATE TABLE items(session, ord, id, seq, at, parent, body TEXT, PRIMARY KEY(session,ord));
-         CREATE TABLE item_outline(session, ord, id, seq, at, parent, parts, octets, preview TEXT, PRIMARY KEY(session,ord));
+         CREATE TABLE item_outline(session, ord, id, seq, at, parent, parts, octets, preview TEXT, kind, activity, PRIMARY KEY(session,ord));
+         CREATE INDEX turn_starts ON item_outline(session,ord) WHERE {};
          CREATE INDEX message_position ON item_outline(session,id);
          CREATE INDEX prompt_items ON item_outline(session,ord) WHERE parts & 8 != 0;
-         CREATE INDEX related_items ON item_outline(session,ord,parts) WHERE parts & 7 != 0;",
+         CREATE INDEX related_items ON item_outline(session,ord,parts) WHERE parts & 7 != 0;", crate::store::outline::TURN),
     ).unwrap();
     db
 }
@@ -38,6 +39,7 @@ fn page(db: &Connection, section: HistorySection, before: u64, expected_more: bo
         items,
         more,
         indexing: false,
+        ..
     } = read(db, "s", section, before).unwrap()
     else {
         panic!("expected related rows")
@@ -212,6 +214,45 @@ fn comments_keep_first_line_and_all_range_headers_without_quoted_code() {
         comments(&format!("{a}\n```\n\n{b}\n```")),
         format!("{a}\n```\n\n{b}\n```")
     );
+}
+
+#[test]
+fn edit_pages_stop_at_the_same_turn_across_guidance_and_child_work() {
+    let mut db = Connection::open_in_memory().unwrap();
+    crate::store::initialize(&mut db).unwrap();
+    let edit = json!({"kind":"tool","tool":"edit","status":"done","detail":"x".repeat(READ_BYTES / 2),
+        "diffs":[{"path":"local.md","patch":"+ok"}]});
+    for (ord, body) in [
+        json!({"kind":"user","text":"old"}),
+        edit.clone(),
+        json!({"kind":"user","text":"new","route":{"wake_at":1}}),
+        edit.clone(),
+        json!({"kind":"user","text":"also","route":{"mode":"steer"}}),
+        edit,
+        json!({"kind":"user","text":"next"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.execute(
+            "INSERT INTO items(session,ord,id,seq,parent,body) VALUES('s',?1,'m'||?1,?1+1,?2,?3)",
+            (ord as i64, (ord == 3).then_some("child"), body.to_string()),
+        )
+        .unwrap();
+    }
+    for (before, expected) in [(6, 5), (5, 3)] {
+        let Reply::Related {
+            items, turn, more, ..
+        } = read(&db, "s", Edits, before).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(turn.as_deref(), Some("m2"));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].ord, expected);
+        assert_eq!(more, before == 6);
+    }
+    assert!(page(&db, Edits, 7, false).is_empty());
 }
 
 #[test]

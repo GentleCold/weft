@@ -88,6 +88,14 @@ pub enum Action {
         #[command(flatten)]
         start: Start,
     },
+    /// Archive an idle child or a thread mentioned from here by the user.
+    Delete {
+        /// Full thread ID. The current thread cannot delete itself.
+        thread: String,
+        /// Permanently remove an already archived thread, its history and note.
+        #[arg(long)]
+        purge: bool,
+    },
     /// Resume on a timer or the next event in linked threads.
     Wake {
         text: String,
@@ -343,6 +351,13 @@ pub async fn serve(
             .map_err(|_| StatusCode::FORBIDDEN)?
             .run_id
             .clone();
+        let deletion = match &action {
+            Action::Delete { thread, purge } => config
+                .catalog_tx
+                .clone()
+                .zip(reader.network.access.deletion(&id, thread, *purge)),
+            _ => None,
+        };
         let (reply, result) = tokio::sync::oneshot::channel();
         node.tell(
             &id,
@@ -352,6 +367,7 @@ pub async fn serve(
                 proof: request_proof,
                 label,
                 action,
+                deletion,
                 reply,
             })),
         );
@@ -489,7 +505,7 @@ struct References {
     remote: BTreeMap<String, peer::Grant>,
 }
 
-fn target(value: &str) -> Option<&str> {
+pub(crate) fn target(value: &str) -> Option<&str> {
     (value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
 }
 

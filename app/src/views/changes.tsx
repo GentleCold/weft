@@ -18,6 +18,7 @@ export function ThreadChanges(props: {
   sessionId: string;
   anchor: string;
   changes: FileChange[];
+  disabled: boolean;
   latest: (file: FileChange) => FileChange | undefined;
 }): JSX.Element {
   const saved = untrack(() => reading(props.sessionId));
@@ -82,12 +83,12 @@ export function ThreadChanges(props: {
             {(file) => (
               <li>
                 <button type="button" class="change" data-change={file().path} title={t.git.patch}
-                  onClick={() => review(file(), "diff")}>
+                  disabled={props.disabled} onClick={() => review(file(), "diff")}>
                   <FileIcon path={file().path} />
                   <PathLabel path={file().path} />
                   <Delta added={file().added} removed={file().removed} />
                 </button>
-                <IconButton icon="file" label={t.item.openChangedFile(file().path)}
+                <IconButton icon="file" label={t.item.openChangedFile(file().path)} disabled={props.disabled}
                   onClick={() => review(file(), "file")} />
               </li>
             )}

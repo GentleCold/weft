@@ -15,7 +15,11 @@ export type HubToDaemon = { "type": "providers_checked", request_id: string, ok:
  * A presence change replaces all routes. Other frames update
  * only the listed links and revoke the named scopes.
  */
-full: boolean, revoked: Array<string>, links: Array<ThreadLink>, endpoints: { [key in string]: Endpoint }, active: Array<string>, } | { "type": "access", isolated: boolean,
+full: boolean, revoked: Array<string>, links: Array<ThreadLink>, endpoints: { [key in string]: Endpoint }, active: Array<string>,
+/**
+ * Outgoing, committed archive grants. These confer no read route.
+ */
+purge: Array<ThreadLink>, } | { "type": "access", isolated: boolean,
 /**
  * Online, non-isolated counterparts for client-mediated project copies.
  */
@@ -27,7 +31,7 @@ preparing: Array<string>, purged: Array<string>, presets: Array<Preset>,
 /**
  * Older Workers omit this and cannot accept RegisterProject.
  */
-project_registration: boolean,
+project_registration: boolean, thread_deletion: boolean,
 /**
  * Include roots with independent CLI history and no Weft session.
  */
@@ -35,7 +39,7 @@ projects: Array<ProjectLocation>, sessions: Array<SessionSpec>,
 /**
  * Launch with the local forwarding address. Only Access chooses its destination.
  */
-via: boolean, } | { "type": "prepare_archive", request_id: string, id: string, } | { "type": "archive_settled", request_id: string, } | { "type": "discard_copy", request_id: string, target: string, } | { "type": "prepare_run", request_id: string, id: string, run_id: string, next: SessionSpec, checkout: boolean, } | { "type": "make_worktree", request_id: string, cwd: string, branch: string, } | { "type": "copy_session",
+via: boolean, } | { "type": "confirm_deletion", request_id: string, challenge: string, } | { "type": "thread_deletion", request_id: string, error: string | null, } | { "type": "prepare_archive", request_id: string, id: string, } | { "type": "archive_settled", request_id: string, } | { "type": "discard_copy", request_id: string, target: string, } | { "type": "prepare_run", request_id: string, id: string, run_id: string, next: SessionSpec, checkout: boolean, } | { "type": "make_worktree", request_id: string, cwd: string, branch: string, } | { "type": "copy_session",
 /**
  * Index and sequence of a completed response. Fork at the end of its turn.
  */

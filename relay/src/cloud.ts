@@ -63,11 +63,14 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-type Archive = Extract<ClientToHub, { type: "archive_session" }>;
+type Archive = Extract<ClientToHub, { type: "archive_session" | "delete_archived" }>;
+type Deletion = Extract<DaemonToHub, { type: "delete_thread" }>;
 interface Pause {
   daemon: WebSocket;
   client: WebSocket;
   change: Archive;
+  deletion?: Deletion;
+  confirming?: boolean;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -509,7 +512,7 @@ export class CloudHub extends DurableObject<Env> {
   // A scheduled wake and a client can both beat an idle status report.
   // The writer confirms it is idle and parks just this thread until the
   // decision arrives, in order after the committed machine configuration.
-  private pause(client: WebSocket, daemon: WebSocket, m: Archive) {
+  private pause(client: WebSocket, daemon: WebSocket, m: Archive, deletion?: Deletion) {
     if (this.pauses.size >= 32 || [...this.pauses.values()].some((p) => p.change.id === m.id)) {
       throw new Error("stop running sessions");
     }
@@ -517,10 +520,18 @@ export class CloudHub extends DurableObject<Env> {
     const timer = setTimeout(() => {
       this.serial = this.serial.then(() => this.settle(request_id, daemon, false)).catch(() => {});
     }, 8000);
-    const { id, run_id, archive_seen, restore } = m;
-    const change: Archive = { type: "archive_session", id, run_id, archive_seen, restore, request_id: m.request_id };
-    this.pauses.set(request_id, { daemon, client, change, timer });
+    const { id } = m;
+    const change: Archive = m.type === "archive_session" ? { type: m.type, id, run_id: m.run_id,
+      archive_seen: m.archive_seen, restore: m.restore, request_id: m.request_id } : m;
+    const pause = { daemon, client, change, deletion, timer };
+    this.pauses.set(request_id, pause);
+    if (m.type === "delete_archived") return this.confirmDeletion(request_id, pause);
     send(daemon, { type: "prepare_archive", request_id, id });
+  }
+
+  private confirmDeletion(challenge: string, pause: Pause) {
+    pause.confirming = true;
+    send(pause.client, { type: "confirm_deletion", request_id: pause.change.request_id, challenge });
   }
 
   private async settle(request_id: string, daemon: WebSocket, idle: boolean) {
@@ -531,12 +542,46 @@ export class CloudHub extends DurableObject<Env> {
     const { client, change } = pause;
     try {
       const requester = this.access.find(connection(client));
-      if (client.readyState !== WebSocket.OPEN || requester?.role !== "client") return;
+      if (client.readyState !== WebSocket.OPEN) return;
+      if (pause.deletion) {
+        if (requester?.role !== "machine" || this.machine(requester.id) !== client) return;
+        if (idle) return await this.deleteThread(requester.id, pause.deletion, pause);
+        return send(client, { type: "thread_deletion", request_id: change.request_id, error: "Thread busy." });
+      }
+      if (requester?.role !== "client") return;
       if (idle && daemon.readyState === WebSocket.OPEN) await this.client(client, change, daemon);
       else send(client, { type: "config_saved", request_id: change.request_id, error: "busy" });
     } finally {
-      send(daemon, { type: "archive_settled", request_id });
+      if (change.type === "archive_session") send(daemon, { type: "archive_settled", request_id });
     }
+  }
+
+  private uses(id: string) {
+    return [...this.waiting.values()].some(({ session: s }) =>
+      [s.id, s.project_id, s.preset_id, s.forked_from].includes(id));
+  }
+
+  private async deleteThread(machine: string, m: Deletion, parked?: Pause) {
+    const socket = this.machine(machine);
+    if (!socket || typeof m.request_id !== "string" || !/^[a-f0-9]{32}$/.test(m.request_id)) return;
+    let error: string | null = null;
+    try {
+      const change = this.catalog.deletion(machine, m);
+      const { machine: owner } = this.catalog.archiveTarget(change);
+      const daemon = this.machine(owner.id);
+      if (!daemon || this.uses(change.id) || [...this.waiting.values()].some(job =>
+        job.previous && job.session.id === m.source.id)) throw new Error("stop running sessions");
+      if (!parked) return this.pause(socket, daemon, change, m);
+      if (daemon !== parked.daemon || daemon.readyState !== WebSocket.OPEN) throw new Error("machine changed");
+      await this.catalog.update(change);
+      this.configure(owner.id);
+    } catch (reason) {
+      const why = reason instanceof Error && reason.message;
+      error = why === "archive first" ? "Archive this thread before using --purge." :
+        why === "stop running sessions" ? "Thread busy." :
+        "Use an available child or a thread mentioned from here. Check its archive state and connection.";
+    }
+    send(socket, { type: "thread_deletion", request_id: m.request_id, error });
   }
 
   private async client(socket: WebSocket, m: ClientToHub, parked?: WebSocket) {
@@ -648,8 +693,7 @@ export class CloudHub extends DurableObject<Env> {
     if (m.type === "save_project" || m.type === "remove_config" ||
         m.type === "set_context_limit" || m.type === "archive_session" || m.type === "delete_archived") {
       const id = m.type === "save_project" ? null : m.id;
-      if (id && [...this.waiting.values()].some(({ session: s }) =>
-        [s.id, s.project_id, s.preset_id, s.forked_from].includes(id))) {
+      if (id && this.uses(id)) {
         return send(socket, { type: "config_saved", request_id: m.request_id, error: "busy" });
       }
       try {
@@ -721,6 +765,7 @@ export class CloudHub extends DurableObject<Env> {
   }
 
   private async daemon(machine: string, m: DaemonToHub) {
+    if (m.type === "delete_thread") return this.deleteThread(machine, m);
     if (m.type === "provider_index") {
       const socket = this.machine(machine);
       if (!socket) return;
@@ -889,7 +934,21 @@ export class CloudHub extends DurableObject<Env> {
           socket.serializeAttachment({ ...socket.deserializeAttachment(), listening: message.listening });
           return this.presence(id, message.listening);
         }
-        if (message.type === "archive_ready") return this.settle(message.request_id, socket, message.idle === true);
+        if (message.type === "archive_ready") {
+          const pause = this.pauses.get(message.request_id);
+          if (!pause || pause.daemon !== socket || pause.confirming) return;
+          if (message.idle === true && pause.deletion) {
+            // Keep the original timeout. The writer may have ended its
+            // turn while the target was checking for outstanding work.
+            return this.confirmDeletion(message.request_id, pause);
+          }
+          return this.settle(message.request_id, socket, message.idle === true);
+        }
+        if (message.type === "deletion_ready") {
+          const pause = this.pauses.get(message.challenge);
+          if (!pause?.confirming || pause.client !== socket) return;
+          return this.settle(message.challenge, pause.daemon, message.live === true);
+        }
         return this.daemon(id, message);
       }
       return this.client(socket, message);

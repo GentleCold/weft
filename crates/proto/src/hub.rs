@@ -412,6 +412,14 @@ pub enum HubToClient {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToHub {
+    /// An active main turn requests a change to one outgoing linked thread.
+    DeleteThread {
+        request_id: String,
+        source: ThreadRevision,
+        target: ThreadRevision,
+        scope: String,
+        purge: bool,
+    },
     /// Register a local directory for a live turn. The authenticated
     /// connection supplies the machine. A committed Config confirms it.
     RegisterProject {
@@ -478,6 +486,11 @@ pub enum DaemonToHub {
         /// Absent when reconnecting without an open session on this daemon.
         #[ts(type = "number | null")]
         through: Option<u64>,
+    },
+    /// Confirm that the turn still authorizes a parked archive.
+    DeletionReady {
+        challenge: String,
+        live: bool,
     },
     /// This socket's session writer is parked until ArchiveSettled.
     ArchiveReady {
@@ -586,6 +599,9 @@ pub enum HubToDaemon {
         links: Vec<ThreadLink>,
         endpoints: std::collections::BTreeMap<String, crate::Endpoint>,
         active: Vec<String>,
+        /// Outgoing, committed archive grants. These confer no read route.
+        #[serde(default)]
+        purge: Vec<ThreadLink>,
     },
     Access {
         isolated: bool,
@@ -611,11 +627,21 @@ pub enum HubToDaemon {
         /// Older Workers omit this and cannot accept RegisterProject.
         #[serde(default)]
         project_registration: bool,
+        #[serde(default)]
+        thread_deletion: bool,
         /// Include roots with independent CLI history and no Weft session.
         projects: Vec<crate::ProjectLocation>,
         sessions: Vec<SessionSpec>,
         /// Launch with the local forwarding address. Only Access chooses its destination.
         via: bool,
+    },
+    ConfirmDeletion {
+        request_id: String,
+        challenge: String,
+    },
+    ThreadDeletion {
+        request_id: String,
+        error: Option<String>,
     },
     /// Check idle state on the session writer, not just the last Hub report.
     PrepareArchive {

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 use weft_common::relay::{self, hex, Psk};
 use weft_proto::{
-    CloudReply, CloudRequest, DeviceRole, Endpoint, Exit, HubHandshake, LinkAction, ThreadLink,
+    CloudReply, CloudRequest, DeviceRole, Exit, HubHandshake, LinkAction, ThreadLink,
     PROTOCOL_VERSION,
 };
 
@@ -44,16 +44,28 @@ pub struct Permit {
     pub active: bool,
 }
 
+#[derive(PartialEq)]
+pub struct LocalPermit {
+    pub link: ThreadLink,
+    pub active: bool,
+}
+
 #[derive(Default)]
 pub struct Permits {
     retiring: HashSet<String>,
-    pub local: BTreeMap<String, ThreadLink>,
+    activating: HashSet<String>,
+    pub local: BTreeMap<String, LocalPermit>,
+    purge: BTreeMap<String, ThreadLink>,
     pub by_scope: BTreeMap<String, Arc<Permit>>,
     // One Noise key per peer, independent of the number of shared passages.
     incoming: Vec<Psk>,
 }
 
 impl Permits {
+    pub fn partners(&self) -> impl Iterator<Item = &ThreadLink> {
+        self.local.values().filter(|p| p.active).map(|p| &p.link)
+    }
+
     pub fn accepts(&self, token: &str) -> bool {
         self.incoming.contains(&relay::psk(token))
     }
@@ -138,26 +150,29 @@ impl Access {
         self.grants.send_replace(Grants::default());
     }
 
-    pub fn thread_routes(
-        &self,
-        this: &str,
-        full: bool,
-        mut revoked: Vec<String>,
-        links: Vec<ThreadLink>,
-        endpoints: BTreeMap<String, Endpoint>,
-        active: Vec<String>,
-    ) {
+    pub fn thread_routes(&self, this: &str, message: weft_proto::HubToDaemon) {
+        let weft_proto::HubToDaemon::ThreadRoutes {
+            full,
+            mut revoked,
+            links,
+            endpoints,
+            active,
+            purge,
+        } = message
+        else {
+            unreachable!("expected thread routes")
+        };
         let active: HashSet<_> = active.into_iter().collect();
         let isolated = self.grants.borrow().isolated;
         let mut routes = HashMap::new();
         let mut next = HashMap::with_capacity(links.len());
         let mut local = HashMap::new();
-        for mut link in links {
+        for link in links {
             if link.from == this && link.to == this {
                 // The sender can already read with its committed selection.
                 // Only activation permits the reverse direction or delivery.
-                link.collaborate &= active.contains(&link.scope);
-                local.insert(link.scope.clone(), link);
+                let active = link.collaborate && active.contains(&link.scope);
+                local.insert(link.scope.clone(), LocalPermit { link, active });
                 continue;
             }
             let incoming = link.to == this;
@@ -207,12 +222,39 @@ impl Access {
             next.retain(|key, _| allowed(key));
             let before = old.by_scope.len() + old.local.len();
             if full {
+                old.purge.clear();
                 old.by_scope.retain(|scope, _| next.contains_key(scope));
                 old.local.retain(|scope, _| local.contains_key(scope));
             }
             for scope in revoked {
+                old.purge.remove(&scope);
+                old.activating.remove(&scope);
                 old.by_scope.remove(&scope);
                 old.local.remove(&scope);
+            }
+            // Presence changes can refresh the entire route table while
+            // the activation of a committed selection is in flight.
+            old.activating.retain(|scope| {
+                if active.contains(scope) {
+                    return false;
+                }
+                if let Some(link) = local.get(scope) {
+                    return old.local.get(scope) == Some(link);
+                }
+                if let Some(permit) = next.get(scope) {
+                    return old
+                        .by_scope
+                        .get(scope)
+                        .is_some_and(|p| p.link == permit.link);
+                }
+                !full
+            });
+            // A parent can lose its read route and retain purge eligibility
+            // in the very same frame. Never install this as a peer permit.
+            for link in purge {
+                if link.from == this && !link.collaborate && !old.retiring.contains(&link.scope) {
+                    old.purge.insert(link.scope.clone(), link);
+                }
             }
             let mut changed = old.by_scope.len() + old.local.len() != before;
             for (scope, link) in local {
@@ -242,6 +284,58 @@ impl Access {
         });
     }
 
+    // Freeze both revisions and the outgoing scope before queueing a
+    // proposal. Prefer an already active grant over a pending selection.
+    pub fn deletion(&self, source: &str, id: &str, purge: bool) -> Option<ThreadLink> {
+        let permits = self.permits.borrow();
+        let matches = |link: &ThreadLink| link.source.id == source && link.target.id == id;
+        if purge {
+            return permits.purge.values().find(|link| matches(link)).cloned();
+        }
+        permits
+            .local
+            .values()
+            .filter(|p| p.link.collaborate)
+            .map(|p| (&p.link, p.active))
+            .chain(
+                permits
+                    .by_scope
+                    .values()
+                    .filter(|p| !p.incoming && !p.link.scope.starts_with('r') && p.link.collaborate)
+                    .map(|p| (&p.link, p.active)),
+            )
+            .filter(|(link, active)| {
+                matches(link) && (*active || permits.activating.contains(&link.scope))
+            })
+            .max_by_key(|(_, active)| *active)
+            .map(|(link, _)| link.clone())
+    }
+
+    // The source writer can commit a mention before activation returns.
+    // A purge must already be eligible at admission and never waits.
+    pub async fn confirm_deletion(&self, link: &ThreadLink, purge: bool) -> bool {
+        let key = &link.scope;
+        if purge {
+            return self.permits.borrow().purge.get(key) == Some(link);
+        }
+        let mut changes = self.watch_permits();
+        let active = |held: &Permits| {
+            let (current, active) = if let Some(local) = held.local.get(key) {
+                (&local.link, local.active)
+            } else {
+                let permit = held.by_scope.get(key)?;
+                (&permit.link, permit.active && !permit.incoming)
+            };
+            (current.source == link.source && current.target == link.target).then_some(active)
+        };
+        tokio::time::timeout(
+            Duration::from_millis(1500),
+            changes.wait_for(|held| active(held) != Some(false)),
+        )
+        .await
+        .is_ok_and(|result| result.is_ok_and(|held| active(&held) == Some(true)))
+    }
+
     pub fn permit(&self, scope: &str) -> Option<Arc<Permit>> {
         let permit = self.permits.borrow().by_scope.get(scope).cloned()?;
         (!permit.incoming || !self.grants.borrow().isolated).then_some(permit)
@@ -261,7 +355,9 @@ impl Access {
         self.permits.send_modify(|held| {
             for key in scopes {
                 held.retiring.insert(key.clone());
+                held.activating.remove(key);
                 held.local.remove(key);
+                held.purge.remove(key);
                 held.by_scope.remove(key);
                 held.by_scope.remove(&format!("r{key}"));
             }
@@ -280,6 +376,24 @@ impl Access {
     pub fn update_links(&self, action: LinkAction, scopes: Vec<String>) {
         if matches!(action, LinkAction::Retire) {
             self.retiring(&scopes);
+        } else if matches!(action, LinkAction::Activate) {
+            // A retained prompt can refer to the same target as the active
+            // prompt. Only locally committed scopes can be awaiting activation.
+            self.permits.send_modify(|held| {
+                for key in &scopes {
+                    if held
+                        .local
+                        .get(key)
+                        .is_some_and(|p| p.link.collaborate && !p.active)
+                        || held
+                            .by_scope
+                            .get(key)
+                            .is_some_and(|p| p.link.collaborate && !p.active && !p.incoming)
+                    {
+                        held.activating.insert(key.clone());
+                    }
+                }
+            });
         }
         if !scopes.is_empty() {
             let _ = self.updates.send((action, scopes));

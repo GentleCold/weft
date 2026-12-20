@@ -11,23 +11,46 @@ type Answer = oneshot::Sender<Result<Value, String>>;
 const CANCELLED: &str = "This proposal expired or the requesting turn ended.";
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(90);
 
+pub type Deletion = (mpsc::Sender<CatalogRequest>, weft_proto::ThreadLink);
+
 pub struct Request {
     pub run: String,
     pub proof: String,
     pub label: Option<String>,
     pub action: Action,
+    pub deletion: Option<Deletion>,
     pub reply: Answer,
 }
 
-pub(crate) struct ProjectRequest {
+pub(crate) struct CatalogRequest {
     message: weft_proto::DaemonToHub,
-    pending: oneshot::Sender<()>,
+    lease: CatalogLease,
+}
+
+pub(crate) struct CatalogLease {
+    pub reply: oneshot::Sender<Option<String>>,
     turn: watch::Receiver<()>,
 }
 
-impl ProjectRequest {
-    pub(crate) fn into_message(self) -> Option<weft_proto::DaemonToHub> {
-        (!self.pending.is_closed() && self.turn.has_changed().is_ok()).then_some(self.message)
+impl CatalogLease {
+    pub fn live(&self) -> bool {
+        !self.reply.is_closed() && self.turn.has_changed().is_ok()
+    }
+}
+
+impl CatalogRequest {
+    pub(crate) fn into_message(
+        self,
+        deletions: &mut HashMap<String, CatalogLease>,
+    ) -> Option<weft_proto::DaemonToHub> {
+        if !self.lease.live() {
+            return None;
+        }
+        if let weft_proto::DaemonToHub::DeleteThread { request_id, .. } = &self.message {
+            deletions.retain(|_, lease| lease.live());
+            deletions.insert(request_id.clone(), self.lease);
+        }
+        Some(self.message)
     }
 }
 
@@ -42,23 +65,45 @@ fn project_at<'a>(projects: &'a [ProjectLocation], cwd: &str) -> Option<&'a Proj
 
 // Only the writer can issue this lease. Stopping or ending the turn
 // invalidates it even if the Hub has not drained its send queue yet.
-fn start_registration(
+fn start_catalog_request(
     config: watch::Receiver<Arc<Config>>,
     source: weft_proto::ThreadRevision,
-    path: String,
-    name: Option<String>,
-    reply: Answer,
-    mut turn: watch::Receiver<()>,
+    action: Action,
+    deletion: Option<Deletion>,
+    mut reply: Answer,
+    turn: watch::Receiver<()>,
 ) {
     tokio::spawn(async move {
-        let lease = turn.clone();
+        let mut lease = turn.clone();
         let result = tokio::select! {
             biased;
-            _ = turn.changed() => Err(CANCELLED.into()),
-            result = register_project(config, source, &path, name, &reply, &lease) => result,
+            _ = reply.closed() => return,
+            _ = lease.changed() => Err(CANCELLED.into()),
+            result = async {
+                match action {
+                    Action::CreateProject { path, name } => register_project(config, source, &path, name, &turn).await,
+                    Action::Delete { thread, purge } => delete_thread(config, source, thread, purge, deletion, turn).await,
+                    _ => unreachable!(),
+                }
+            } => result,
         };
         let _ = reply.send(result);
     });
+}
+
+fn catalog_channel(
+    config: &Config,
+    source: &mut weft_proto::ThreadRevision,
+) -> Result<mpsc::Sender<CatalogRequest>, String> {
+    let session = config.available_at(&source.id, source.archive_seen, true)?;
+    if session.run_id != source.run_id {
+        return Err(CANCELLED.into());
+    }
+    source.archive_seen = session.archive_revision;
+    config
+        .catalog_tx
+        .clone()
+        .ok_or_else(|| "Update the Worker to manage projects and threads.".into())
 }
 
 async fn register_project(
@@ -66,36 +111,23 @@ async fn register_project(
     mut source: weft_proto::ThreadRevision,
     path: &str,
     name: Option<String>,
-    reply: &Answer,
     turn: &watch::Receiver<()>,
 ) -> Result<Value, String> {
     let name = name.unwrap_or_default();
     if name.len() > 512 || name.chars().any(char::is_control) {
         return Err("invalid project name".into());
     }
-    let channel = {
-        let snapshot = config.borrow();
-        let session = snapshot.available_at(&source.id, source.archive_seen, true)?;
-        if turn.has_changed().is_err() || session.run_id != source.run_id || reply.is_closed() {
-            return Err(CANCELLED.into());
-        }
-        source.archive_seen = session.archive_revision;
-        snapshot
-            .register_project
-            .clone()
-            .ok_or("Update the Worker to register projects from this machine.")?
-    };
+    if !config.borrow().project_registration {
+        return Err("Update the Worker to register projects.".into());
+    }
+    let channel = catalog_channel(&config.borrow(), &mut source)?;
     if channel.is_closed() {
         return Err("Hub unavailable".into());
     }
     let cwd = crate::workspace::ensure_directory(path).await?;
     let lookup = |config: &Config| -> Result<Option<Value>, String> {
         let session = config.available_at(&source.id, source.archive_seen, true)?;
-        if turn.has_changed().is_err()
-            || session.run_id != source.run_id
-            || reply.is_closed()
-            || channel.is_closed()
-        {
+        if turn.has_changed().is_err() || session.run_id != source.run_id || channel.is_closed() {
             return Err(CANCELLED.into());
         }
         Ok(project_at(&config.projects, &cwd).map(|p| json!(p)))
@@ -115,10 +147,12 @@ async fn register_project(
         name: name.trim().to_owned(),
     };
     channel
-        .try_send(ProjectRequest {
+        .try_send(CatalogRequest {
             message,
-            pending,
-            turn: turn.clone(),
+            lease: CatalogLease {
+                reply: pending,
+                turn: turn.clone(),
+            },
         })
         .map_err(|_| "Hub busy or disconnected. Retry the same project path.")?;
     // Confirmation comes from the configuration that also makes the
@@ -136,6 +170,59 @@ async fn register_project(
         }
     }
     Err("Project registration not confirmed. Retry the same path.".into())
+}
+
+async fn delete_thread(
+    config: watch::Receiver<Arc<Config>>,
+    mut source: weft_proto::ThreadRevision,
+    id: String,
+    purge: bool,
+    observed: Option<Deletion>,
+    turn: watch::Receiver<()>,
+) -> Result<Value, String> {
+    if crate::reader::target(&id).is_none() || source.id == id {
+        return Err("Use the full ID of a different linked thread.".into());
+    }
+    if !config.borrow().thread_deletion {
+        return Err("Update the Worker to delete threads.".into());
+    }
+    let (original, link) = observed.ok_or(if purge {
+        "Use a child or a thread linked before it was archived."
+    } else {
+        "Use an idle child or a thread mentioned from here by the user."
+    })?;
+    let (pending, result) = oneshot::channel();
+    let reader = config.borrow().reader.clone().ok_or(CANCELLED)?;
+    if !reader.network.access.confirm_deletion(&link, purge).await {
+        return Err("The link is no longer active. Check its archive state.".into());
+    }
+    {
+        let snapshot = config.borrow();
+        let channel = catalog_channel(&snapshot, &mut source)?;
+        if !original.same_channel(&channel) || link.source != source || link.target.id != id {
+            return Err(CANCELLED.into());
+        }
+        channel
+            .try_send(CatalogRequest {
+                message: weft_proto::DaemonToHub::DeleteThread {
+                    request_id: weft_common::new_id(),
+                    source,
+                    target: link.target,
+                    scope: link.scope,
+                    purge,
+                },
+                lease: CatalogLease {
+                    reply: pending,
+                    turn,
+                },
+            })
+            .map_err(|_| "Hub busy or disconnected.")?;
+    }
+    match tokio::time::timeout(Duration::from_secs(12), result).await {
+        Ok(Ok(None)) => Ok(json!({"id": id, "status": if purge { "purged" } else { "archived" }})),
+        Ok(Ok(Some(error))) => Err(error),
+        _ => Err("Deletion not confirmed. Check Archive before retrying.".into()),
+    }
 }
 
 struct Plan {
@@ -348,6 +435,7 @@ impl Session {
     pub(super) async fn propose(&mut self, request: Request) {
         let Request {
             action,
+            deletion,
             run,
             proof,
             label,
@@ -373,17 +461,24 @@ impl Session {
         if reply.is_closed() {
             return;
         }
-        if let Action::CreateProject { path, name } = action {
+        if matches!(action, Action::CreateProject { .. } | Action::Delete { .. }) {
             let source = weft_proto::ThreadRevision {
                 id: self.id.clone(),
                 run_id: run,
                 archive_seen: self.issued,
             };
             let turn = self
-                .project_turn
+                .catalog_turn
                 .get_or_insert_with(|| watch::channel(()).0)
                 .subscribe();
-            start_registration(self.shared.config.clone(), source, path, name, reply, turn);
+            start_catalog_request(
+                self.shared.config.clone(),
+                source,
+                action,
+                deletion,
+                reply,
+                turn,
+            );
             return;
         }
         if let Action::Wake {
@@ -687,9 +782,10 @@ mod tests {
         }
     }
 
-    fn snapshot(channel: Option<mpsc::Sender<ProjectRequest>>) -> Arc<Config> {
+    fn snapshot(channel: Option<mpsc::Sender<CatalogRequest>>) -> Arc<Config> {
         let mut config = Config {
-            register_project: channel,
+            project_registration: true,
+            catalog_tx: channel,
             archive_serial: 7,
             ..Default::default()
         };
@@ -729,12 +825,12 @@ mod tests {
         let path = path.to_str().unwrap();
         let (channel, mut requests) = mpsc::channel(1);
         let (settings, view) = watch::channel(snapshot(Some(channel.clone())));
-        let (reply, _receiver) = oneshot::channel();
         let (_active, turn) = watch::channel(());
-        let create = register_project(view.clone(), source(), path, None, &reply, &turn);
+        let create = register_project(view.clone(), source(), path, None, &turn);
         let hub = async {
             let request = requests.recv().await.unwrap();
-            let Some(DaemonToHub::RegisterProject { source, cwd, name }) = request.into_message()
+            let Some(DaemonToHub::RegisterProject { source, cwd, name }) =
+                request.into_message(&mut HashMap::new())
             else {
                 panic!("missing registration")
             };
@@ -756,8 +852,7 @@ mod tests {
         let (result, ()) = tokio::join!(create, hub);
         let project = result.unwrap();
         assert_eq!(project["id"], "saved");
-        let retry =
-            register_project(view, source(), path, Some("ignored".into()), &reply, &turn).await;
+        let retry = register_project(view, source(), path, Some("ignored".into()), &turn).await;
         assert_eq!(retry.unwrap(), project);
         assert!(requests.try_recv().is_err());
     }
@@ -769,10 +864,13 @@ mod tests {
         let (_settings, view) = watch::channel(snapshot(Some(channel)));
         let (reply, mut result) = oneshot::channel();
         let (active, turn) = watch::channel(());
-        start_registration(
+        start_catalog_request(
             view,
             source(),
-            root.path().to_str().unwrap().to_owned(),
+            Action::CreateProject {
+                path: root.path().to_str().unwrap().to_owned(),
+                name: None,
+            },
             None,
             reply,
             turn,
@@ -780,28 +878,57 @@ mod tests {
         let request = requests.recv().await.unwrap();
         assert!(result.try_recv().is_err());
         drop(active);
-        assert!(request.into_message().is_none());
+        assert!(request.into_message(&mut HashMap::new()).is_none());
         assert_eq!(result.await.unwrap(), Err(CANCELLED.into()));
+    }
+
+    #[test]
+    fn a_parked_archive_loses_authority_with_the_source_turn_or_caller() {
+        for end_turn in [true, false] {
+            let (active, turn) = watch::channel(());
+            let (reply, waiting) = oneshot::channel();
+            let lease = CatalogLease { reply, turn };
+            assert!(lease.live());
+            if end_turn {
+                drop(active)
+            } else {
+                drop(waiting)
+            }
+            assert!(!lease.live());
+        }
+    }
+
+    #[tokio::test]
+    async fn deletion_fails_closed_without_capability_or_live_link() {
+        let (channel, mut requests) = mpsc::channel(1);
+        let (_active, turn) = watch::channel(());
+        for enabled in [false, true] {
+            let mut config = snapshot(Some(channel.clone()));
+            Arc::get_mut(&mut config).unwrap().thread_deletion = enabled;
+            let (_settings, view) = watch::channel(config);
+            assert!(delete_thread(
+                view,
+                source(),
+                weft_common::new_id(),
+                true,
+                None,
+                turn.clone()
+            )
+            .await
+            .is_err());
+            assert!(requests.try_recv().is_err());
+        }
     }
 
     #[tokio::test]
     async fn no_directory_for_an_unsupported_hub_or_stale_source() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("missing");
-        let (reply, _receiver) = oneshot::channel();
         let (_active, turn) = watch::channel(());
         let (channel, mut requests) = mpsc::channel(1);
         let (settings, view) = watch::channel(snapshot(None));
-        let attempt = |source| {
-            register_project(
-                view.clone(),
-                source,
-                path.to_str().unwrap(),
-                None,
-                &reply,
-                &turn,
-            )
-        };
+        let attempt =
+            |source| register_project(view.clone(), source, path.to_str().unwrap(), None, &turn);
         assert!(attempt(source()).await.is_err());
         settings.send_replace(snapshot(Some(channel)));
         assert!(attempt(ThreadRevision {

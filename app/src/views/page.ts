@@ -31,7 +31,7 @@ const AT_BOTTOM = 80;
 
 type Reveal = (ord: number, parents: ViewItem[]) => void;
 
-export function createPage(sessionId: string, reveal: Reveal) {
+export function createPage(sessionId: string, reveal: Reveal, editTurn: () => string | null | undefined = () => null) {
   const saved = reading(sessionId);
   const source = createTranscript(sessionId, () => pinned ? undefined : saved.anchor?.id);
   const { item, items, turns: starts, start: firstLoaded, position } = source;
@@ -102,7 +102,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
   let previousTop = 0;
   /** Has the page begin at `at`, with what is in sight held where it is. */
   const begin = (at: number) => {
-    const restoring = pendingFile?.top === list.scrollTop && pendingFile;
+    const restoring = waitingFile();
     // The live end can grow or collapse during the same flush. Only the
     // displacement of the row in view belongs to this page change.
     const held = anchor();
@@ -199,7 +199,8 @@ export function createPage(sessionId: string, reveal: Reveal) {
       if (node.dataset.summary) {
         const files = node.querySelectorAll<HTMLElement>("[data-change]");
         const file = files[firstVisible(files, edge)];
-        return { id: node.dataset.summary, file: file?.dataset.change ?? "", offset: under(file ?? node) };
+        return { id: node.dataset.summary, file: file?.dataset.change ?? "", fileEnd: item(count() - 1)?.id,
+          offset: under(file ?? node) };
       }
       const id = (node.dataset.run ?? node.dataset.id)!;
       const saved: Anchor = { id, offset: box.top - edge, run: !!node.dataset.run, page: source.pageAt(id) };
@@ -218,7 +219,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
       // Lazy layout can temporarily put a different passage under the
       // same scroll offset. Keep the original target until the reader moves.
       if (!pinned && saved.anchor && list.scrollTop === heldTop) return;
-      saved.anchor = pinned ? undefined : pendingFile?.top === list.scrollTop ? pendingFile.anchor : anchor();
+      saved.anchor = pinned ? undefined : waitingFile()?.anchor ?? anchor();
       heldTop = list.scrollTop;
     }
   };
@@ -230,6 +231,11 @@ export function createPage(sessionId: string, reveal: Reveal) {
     });
   };
   let pendingFile: { anchor: Anchor; top: number } | undefined;
+  // The scroll range can shrink during entrance motion, even between
+  // a scroll event and its animation frame. A clamp at the new end
+  // leaves the saved file in place.
+  const waitingFile = () => pendingFile && (pendingFile.top === list.scrollTop ||
+    pendingFile.top > list.scrollTop && Math.abs(fromBottom()) <= 1) ? pendingFile : undefined;
   const find = (id: string, run?: boolean, file?: string) => {
     if (file !== undefined) {
       const group = list.querySelector<HTMLElement>('[data-summary="' + CSS.escape(id) + '"]');
@@ -341,18 +347,19 @@ export function createPage(sessionId: string, reveal: Reveal) {
     flush();
     return loaded();
   };
-  const preserve = () => {
+  const preserve = (moreFiles = false) => {
     if (!list || pinned || travelling || !list.isConnected) return;
     const current = list.scrollTop;
     // The file list can arrive later than its turn. Only return to the
     // saved file if the reader has not moved during the Git query.
-    const pending = pendingFile?.top === current ? pendingFile : undefined;
+    const pending = waitingFile();
     const before = pending?.anchor ?? anchor();
     if (!before) return;
     requestAnimationFrame(() => {
+      const after = find(before.id, before.run, before.file);
+      if (pending && moreFiles && before.file && after?.dataset.change !== before.file) return;
       if (pendingFile === pending) pendingFile = undefined;
       if (pinned || travelling || !list.isConnected || list.scrollTop !== (pending?.top ?? current)) return;
-      const after = find(before.id, before.run, before.file);
       if (after) align(after, before);
     });
   };
@@ -362,6 +369,10 @@ export function createPage(sessionId: string, reveal: Reveal) {
     // one pixel without triggering another ResizeObserver callback.
     const moved = Math.abs(list.scrollHeight - seen) <= 1 && list.clientHeight === viewportHeight;
     const direction = list.scrollTop - previousTop;
+    if (pendingFile?.top === previousTop && direction < 0 && waitingFile()) {
+      pendingFile.top = previousTop = heldTop = list.scrollTop;
+      return;
+    }
     previousTop = list.scrollTop;
     // A small upward gesture must win even if a stream update changed
     // the height in the same frame. Only approach the tail from above.
@@ -384,6 +395,17 @@ export function createPage(sessionId: string, reveal: Reveal) {
       if (direction > 0 && fromBottom() < REACH) void more("down");
     }
   };
+  // A late child edit may close the turn without rendering a row.
+  // Use the nearest visible message or folded group in that turn.
+  const renderedEnd = (end: number) => {
+    const first = promptAt(end);
+    const rows = list.querySelectorAll<HTMLElement>(".chat-column > :is([data-id], [data-run])");
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const { id, run } = rows[i].dataset;
+      const at = position(run ?? id!);
+      if (at !== undefined && at >= first && at <= end) return rows[i];
+    }
+  };
   const bring = (itemId: string, place: (found: HTMLElement, was: boolean) => void, reveal?: Reveal, saved?: Anchor) => {
     const ord = position(itemId) ?? -1;
     if (!saved && ord >= 0) cancel();
@@ -398,10 +420,12 @@ export function createPage(sessionId: string, reveal: Reveal) {
         root = parent;
       }
     }
-    // A file anchor is keyed by its prompt but lives at the end of the
-    // turn. Mount the last page before waiting for Git to reveal the file.
-    if (ord >= 0 && saved?.file !== undefined) {
-      root = (starts()[lowerBound(starts(), ord + 1)] ?? count()) - 1;
+    // A later turn can replace the summary while the reader is away.
+    // Locate the original turn by its last row if its prompt was clipped.
+    if (saved?.file !== undefined) {
+      const at = ord >= 0 ? ord : saved.fileEnd && position(saved.fileEnd);
+      if (typeof at !== "number" && editTurn() !== itemId) return false;
+      root = (typeof at === "number" ? starts()[lowerBound(starts(), at + 1)] ?? count() : count()) - 1;
     }
     const was = root >= from() && root < to();
     if (root >= 0 && !was) {
@@ -415,7 +439,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
       flush();
     }
     const found = find(itemId, saved?.run, saved?.file) ??
-      (ord >= 0 && saved?.file !== undefined ? nodeAt(root) ?? list.firstElementChild as HTMLElement : null);
+      (root >= 0 && saved?.file !== undefined ? renderedEnd(root) ?? list.firstElementChild as HTMLElement : null);
     if (!found) return false;
     resume = undefined;
     pinned = false;
@@ -482,7 +506,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
     if (!id) return;
     const current = content.views[sessionId];
     void current?.rev;
-    return !current?.syncing || position(id) !== undefined;
+    return position(id) !== undefined || !current?.syncing && (resume?.file === undefined || editTurn() !== undefined);
   }, (ready) => {
     if (!ready) return;
     const next = requestAnimationFrame(() => { if (resume) resize?.(); });
@@ -517,15 +541,16 @@ export function createPage(sessionId: string, reveal: Reveal) {
       if (resume && content.views[sessionId]?.loaded) {
         const saved = resume;
         const { id, file } = saved;
-        if (position(id) === undefined) {
-          if (content.views[sessionId]?.syncing) {
-            setWaiting(id);
+        const locator = file !== undefined && position(id) === undefined ? saved.fileEnd ?? id : id;
+        if (position(locator) === undefined && (file === undefined || editTurn() !== id)) {
+          if (content.views[sessionId]?.syncing || file !== undefined && editTurn() === undefined) {
+            setWaiting(locator);
             return;
           }
           if (content.views[sessionId]?.start && !failed()) {
-            if (locating !== id) {
-              locating = id;
-              void seek(id, saved.page, () => resume === saved).then((found) => {
+            if (locating !== locator) {
+              locating = locator;
+              void seek(locator, saved.page, () => resume === saved).then((found) => {
                 locating = undefined;
                 if (resume !== saved || !resize) return;
                 if (!found) {
@@ -543,7 +568,7 @@ export function createPage(sessionId: string, reveal: Reveal) {
         resume = undefined;
         setWaiting("");
         pinned = true;
-        bring(id, (found) => {
+        const restored = bring(id, (found) => {
           const body = saved.passage && passages(found);
           if (body?.getAttribute("aria-busy") === "true" &&
               !body.children[saved.passage!.index]?.matches(".passage:not(.reserved)")) {
@@ -556,6 +581,10 @@ export function createPage(sessionId: string, reveal: Reveal) {
             pendingFile = { anchor: saved, top: list.scrollTop };
           }
         }, saved.run || saved.file !== undefined ? undefined : reveal, saved);
+        if (!restored && file !== undefined) {
+          pendingFile = undefined;
+          toEnd();
+        }
       } else if (!pinned && !travelling && heldTop === list.scrollTop && saved.anchor && !pendingFile) {
         const node = find(saved.anchor.id, saved.anchor.run, saved.anchor.file);
         if (node) {

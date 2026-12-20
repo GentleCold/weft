@@ -273,7 +273,7 @@ export class Catalog {
     const projects = [...this.projects.values()].filter((p) => p.machine_id === machine.id)
       .map(({ id, name, cwd }) => ({ id, name, cwd }));
     return { type: "config", preparing, purged: machine.purged, presets, sessions, projects,
-      project_registration: true, via: !!machine.via };
+      project_registration: true, thread_deletion: true, via: !!machine.via };
   }
 
   async isolate(id: string, isolated: boolean) {
@@ -374,6 +374,25 @@ export class Catalog {
     if (m.type === "delete_archived") check(session.archived === key(m.stamp));
     else check(m.restore === session.archived);
     return { session, machine };
+  }
+
+  deletion(machine: string, m: Extract<DaemonToHub, { type: "delete_thread" }>) {
+    const source = this.observed(m.source);
+    check(source.id !== m.target.id && this.owner(source) === machine && !source.needs_access && !source.archived);
+    const link = this.references.deletion(m.scope, machine, m.source, m.target);
+    check(link && typeof m.purge === "boolean");
+    const target = this.observed(link.target);
+    check(this.owner(target) === link.to && !target.needs_access);
+    const from = this.machines.get(machine), to = this.machines.get(link.to);
+    check(from?.online && to?.online && from.endpoint && to.endpoint &&
+      (from === to || !from.endpoint.isolated && !to.endpoint.isolated));
+    const { request_id } = m;
+    if (m.purge) {
+      check(target.archived && !link.collaborate, "archive first");
+      return { type: "delete_archived" as const, id: target.id, stamp: target.archived, request_id };
+    }
+    check(!target.archived && link.collaborate, "not active");
+    return { type: "archive_session" as const, ...link.target, restore: null, request_id };
   }
 
   async registerProject(machine: string, m: Extract<DaemonToHub, { type: "register_project" }>) {

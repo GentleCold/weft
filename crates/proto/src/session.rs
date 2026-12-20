@@ -783,6 +783,10 @@ pub enum Reply {
     },
     Related {
         items: Vec<Item>,
+        /// For edits, the prompt that bounds this page and its continuation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        turn: Option<String>,
         /// More matches are already known in the indexed range.
         more: bool,
         /// Older rows are still being indexed. An empty page in this

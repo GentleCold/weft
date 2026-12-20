@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 // Use the client's deferred stores with synthetic streams and no device storage.
 const solid = new URL("solid.js", import.meta.resolve("solid-js"));
-const { flush, createRoot } = await import(solid);
+const { flush, createRoot, createSignal } = await import(solid);
 const vite = await createServer({
   configFile: false, envDir: false,
   server: { middlewareMode: true, watch: null, hmr: false, ws: false },
@@ -50,7 +50,7 @@ test("Up can extend an in-progress prompt history without losing attachments or 
   assert.deepEqual(recent.map(({ body }) => body.attachments[0].name), [13, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
 });
 
-async function fixture(t, start = 0) {
+async function fixture(t, start = 0, drain = () => undefined) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   Object.assign(window, { setTimeout, clearTimeout });
   t.after(() => { closeAll(); flush(); });
@@ -59,7 +59,7 @@ async function fixture(t, start = 0) {
   const target = { machineId: "machine", online: true, meeting: {
     open(events) {
       link = events;
-      return { drain() {}, send(message) { sent.push(message); return !events.stalled; }, close() {} };
+      return { drain, send(message) { sent.push(message); return !events.stalled; }, close() {} };
     },
   } };
   const visit = (id) => watch(id, target, false);
@@ -651,6 +651,134 @@ test("async questions suppress an echoed bullet list and retain additional guida
   assert.equal(questionIntro("Which module?", questions), "");
   const instruction = "Review the API first.\n" + echoed;
   assert.equal(questionIntro(instruction, questions), instruction);
+});
+
+test("Git filters obey both the path count and encoded size limits", async () => {
+  const { editBatches } = await vite.ssrLoadModule("/src/lib/changes.ts");
+  const files = Array.from({ length: 2100 }, (_, i) => "note-" + i);
+  assert.deepEqual([...editBatches(files)].map((paths) => paths.length), [2000, 100]);
+  const long = Array.from({ length: 650 }, (_, i) => '文"'.repeat(800) + i);
+  const batches = [...editBatches(long)];
+  assert(batches.length > 2);
+  assert.deepEqual(batches.flat(), long);
+  for (const paths of batches) assert(Buffer.byteLength(JSON.stringify(paths)) <= 128 << 10);
+});
+
+test("Git filters wait for pending native writes before registering a request", async (t) => {
+  const writing = Promise.withResolvers();
+  let queued = false;
+  const { sent, link, target } = await fixture(t, 0, () => queued ? writing.promise : undefined);
+  preloadRecent(() => target);
+  const { query } = await vite.ssrLoadModule("/src/state/sessions.ts");
+  queued = true;
+  const filter = query("a", { kind: "outside_git", paths: ["notes.md"] }, "outside_git");
+  const request = () => sent.find((m) => m.query?.kind === "outside_git");
+  await tick();
+  assert.equal(request(), undefined);
+  queued = false;
+  writing.resolve();
+  await tick();
+  link.onMessage({ type: "response", request_id: request().request_id,
+    reply: { kind: "outside_git", paths: ["notes.md"] } });
+  assert.deepEqual((await filter).paths, ["notes.md"]);
+});
+
+test("deferred patches share the two download slots across a long edit history", async (t) => {
+  const { sent, link, target } = await fixture(t);
+  preloadRecent(() => target);
+  const { query } = await vite.ssrLoadModule("/src/state/sessions.ts");
+  const reads = Array.from({ length: 80 }, (_, ord) =>
+    query("a", { kind: "patch", id: "row" + ord, seq: ord + 1, ord, patch: 0 }, "patch"));
+  const file = query("a", { kind: "read_file", path: "notes.md" }, "file");
+  for (let i = 0; i < reads.length; i++) {
+    await tick();
+    if (i === 1) {
+      const next = sent.find((m) => m.query?.kind === "read_file");
+      assert.ok(next);
+      link.onMessage({ type: "response", request_id: next.request_id, reply: { kind: "file", data: "" } });
+      await file;
+      await tick();
+    }
+    const patches = sent.filter((m) => m.query?.kind === "patch");
+    assert.equal(patches.length, Math.min(i + 2, reads.length));
+    assert.equal(patches[i].query.ord, i);
+    link.onMessage({ type: "response", request_id: patches[i].request_id, reply: { kind: "patch", patch: "+ok" } });
+  }
+  await Promise.all(reads);
+});
+
+test("resuming a long edit list stays bounded and does not include older turns", async (t) => {
+  const { sent, link, target, receive } = await fixture(t, 100);
+  preloadRecent(() => target);
+  const { related } = await vite.ssrLoadModule("/src/state/related.ts");
+  const { reading } = await vite.ssrLoadModule("/src/state/reading.ts");
+  const saved = reading("a");
+  saved.anchor = { id: "start", file: "notes.md", offset: 0 };
+  saved.edits = { turn: "start", first: 5 };
+  t.after(() => { saved.anchor = saved.edits = undefined; });
+  const [clipped, show] = createSignal(true);
+  const edits = createRoot((dispose) => {
+    t.after(dispose);
+    return related("a", "edits", clipped);
+  });
+  flush();
+  for (let seq = 102; seq < 110; seq++) {
+    receive({ type: "append", item_id: "child", seq, text: "." });
+    t.mock.timers.tick(120);
+  }
+  const queries = () => sent.filter((m) => m.query?.section === "edits");
+  const answer = async (ord, turn) => {
+    await tick();
+    const request = queries().at(-1);
+    assert.equal(request?.query.before, ord + 1);
+    const items = [{ id: "row" + ord, ord, seq: ord + 1,
+      body: { kind: "tool", tool: "edit", status: "done", label: "", diffs: [{ path: "notes.md", patch: "+text" }] } }];
+    link.onMessage({ type: "response", request_id: request.request_id,
+      reply: { kind: "related", turn, items, more: true, indexing: false } });
+    await tick();
+    flush();
+  };
+  for (let ord = 99; ord >= 77; ord--) await answer(ord, "start");
+  assert.equal(queries().length, 23);
+  assert.equal(edits.items()[0].ord, 77);
+  assert(edits.more());
+  for (const visible of [false, true, false, true]) {
+    show(visible);
+    flush();
+    t.mock.timers.tick(360);
+    await tick();
+  }
+  assert.equal(queries().length, 23);
+  assert.equal(saved.edits.first, 5);
+  edits.retry();
+  flush();
+  t.mock.timers.tick(0);
+  await answer(76, "older");
+  assert(edits.failed());
+  assert.equal(edits.items()[0].ord, 77);
+  const previous = edits.items();
+  for (let seq = 110; seq < 118; seq++) {
+    receive({ type: "append", item_id: "child", seq, text: "." });
+    t.mock.timers.tick(120);
+    assert.equal(edits.items(), previous);
+    assert.equal(edits.turn(), "start");
+    assert(edits.more());
+    assert(!edits.stale());
+  }
+  receive({ type: "upsert", items: [{ id: "edit", seq: 118, ord: 70,
+    body: { kind: "tool", tool: "edit", status: "done", label: "", diffs: [] } }] });
+  assert.equal(edits.more(), false);
+  assert(edits.stale());
+  assert.equal(edits.items(), previous);
+  t.mock.timers.tick(360);
+  await tick();
+  assert.equal(queries().at(-1).query.before, 100);
+  link.onMessage({ type: "response", request_id: queries().at(-1).request_id,
+    reply: { kind: "related", turn: "start", items: [], more: false, indexing: false } });
+  await tick();
+  flush();
+  assert.deepEqual(edits.items(), []);
+  assert(!edits.stale());
 });
 
 test("a small upward scroll holds its row while history prepends and the live end changes", async (t) => {

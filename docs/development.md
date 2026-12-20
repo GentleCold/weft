@@ -41,6 +41,11 @@ own revision so an old selection cannot overwrite a later change. A fork
 inherits the visible prefix. A rewind drops positions outside that prefix.
 Removing a listing never unlinks an upload or a project file.
 
+When the latest turn starts before the live window, the edits panel
+uses the turn index and the related-items index to page backward to that
+prompt. Each edits page identifies its prompt. Ignore unscoped pages
+from older daemons to keep unrelated patches out of the summary.
+
 Registration advertises harnesses without creating directories or projects.
 An explicitly chosen general project still supplies the default for remote execution.
 A thread has a stable ID. Each installed harness has a machine-local identity.
@@ -149,6 +154,17 @@ before accepting a wake. The instruction, sources and consumed sequences
 stay local. Save the next cursor and accepted message together. A turn
 started by an event cannot trigger another event wake. Archived targets
 can be read through explicit references. They cannot run or receive tasks.
+
+The Worker advertises thread deletion on the control connection. Accept
+requests only from the source machine of a committed link. Capture the
+exact link and connection before queueing. Wait only for a locally committed
+selection to activate. Park the target writer for archive, confirm the source
+turn on the same socket and recheck the original revisions before committing.
+For a purge, confirm the source turn without parking the archived writer.
+A parent link to an archived child retains only purge eligibility, with no
+read route. Only links that were collaborative at archive time can retain
+purge eligibility. Restore, revocation and run changes invalidate it.
+Return a result on the same connection and never replay a lost request.
 
 Test a selected pair in both directions and on a later turn. Reject
 unselected peers, stale revisions, revoked routes and incoming requests

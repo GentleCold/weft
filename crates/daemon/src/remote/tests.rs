@@ -153,6 +153,21 @@ fn local_and_remote_proposals_require_explicit_argument_boundaries() {
     assert_eq!(argv, ["tool", "a b", "--turn", "unchanged"]);
     assert!(parse(&["exec", "machine", "tool"]).is_err());
     assert!(parse(&["machines"]).is_ok());
+    assert!(parse(&["delete"]).is_err());
+    assert!(parse(&["delete", "target", "extra"]).is_err());
+    for purge in [false, true] {
+        let mut args = vec!["delete", "target"];
+        if purge {
+            args.push("--purge");
+        }
+        assert!(matches!(
+            parse(&args).unwrap().command,
+            Some(Command::Workspace {
+                command: reader::Command::Propose(reader::Action::Delete { purge: flag, .. }),
+                ..
+            }) if flag == purge
+        ));
+    }
     assert!(parse(&["note", "--version", "2"]).is_err());
     assert!(parse(&["projects", "--machine", "device"]).is_ok());
     let create = ["create", "--title", "title"];

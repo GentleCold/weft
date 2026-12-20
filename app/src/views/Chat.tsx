@@ -4,7 +4,7 @@
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { type FileChange, threadEdits, visibleStep } from "../lib/changes";
+import { editBatches, type FileChange, threadEdits, visibleStep } from "../lib/changes";
 import { touch } from "../lib/device";
 import { branchLabel, clockTime, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
@@ -16,6 +16,7 @@ import type { ContextUsage, Session, TurnStats, Usage } from "../proto";
 import { boundaries, followRuns, locations } from "../state/runs";
 import { closeThreadPanel, openNote, openWakes, panelOf } from "../state/thread";
 import { reading } from "../state/reading";
+import { related } from "../state/related";
 import { attach, insertText } from "../state/attachments";
 import {
   archiveSession, archiving, confirmAccess, forkSession, hub, machineOf, markRead, missingMessages,
@@ -263,17 +264,22 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const starts = createMemo(() => boundaries(props.session, preset()?.cli ?? "claude"));
   const busy = () => view()?.state === "running" || view()?.state === "needs_input";
   // Git only affects the summary. Paging never waits for file status.
-  const page = createPage(id, reveal);
   // A child can keep updating earlier rows after the foreground stops.
   // Coalesce those revisions, but read a new result or rewind immediately.
-  // Only inspect the last turn. A previous edit must not be attributed to a later answer.
-  const collectEdits = () => {
+  // A long turn can push even its prompt out of the live window.
+  const clipped = () => !!view()?.start && !view().turns.length && !busy() && !view().syncing;
+  const earlier = related(id, "edits", clipped);
+  const editTurn = () => !clipped() || earlier.failed() ? null : earlier.loaded() ? earlier.turn() ?? null : undefined;
+  const page = createPage(id, reveal, editTurn);
+  const prefix = () => clipped() ? earlier.items() : undefined;
+  const collectEdits = (older = prefix()) => readTail(id, (items) => {
     const start = view().turns.at(-1);
-    return readTail(id, (items) => threadEdits(start === undefined ? [] : items.slice(Math.max(0, start - view().start)),
-      origins().at, props.session.cwd));
-  };
+    const rows = start === undefined ? older?.concat(items) ?? [] : items.slice(start - view().start);
+    return threadEdits(rows, origins().at, props.session.cwd);
+  });
   type EditSnapshot = ReturnType<typeof threadEdits> & {
     rev: number; length: number; origin: ReturnType<typeof locations>; next: number;
+    older: ReturnType<typeof prefix>;
   };
   const [due, setDue] = createSignal(0);
   const edits = createMemo<EditSnapshot | undefined>((previous) => {
@@ -284,10 +290,11 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const rev = current.rev;
     const length = current.items.length;
     const origin = origins();
-    if (previous?.origin === origin && length >= previous.length) {
+    const older = prefix();
+    if (previous?.origin === origin && previous.older === older && length >= previous.length) {
       if (rev === previous.rev || performance.now() < previous.next && due() < previous.next) return previous;
     }
-    return { ...collectEdits(), rev, length, origin, next: performance.now() + 200 };
+    return { ...collectEdits(older), rev, length, origin, older, next: performance.now() + 200 };
   });
   createEffect(() => {
     const snapshot = edits();
@@ -300,9 +307,14 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   // Reuse a check for new patches to the same files. Starting a turn
   // invalidates the result even when the names are identical.
   const batch = createMemo(() => {
+    // An intermediate tail-only list can consume a saved file position
+    // before the page containing that file has arrived.
+    if (editTurn() === undefined) return;
     const paths = edits()?.paths;
     if (!paths?.length) return;
-    return { paths, key: JSON.stringify([props.session.run_id, paths]) };
+    const turn = view().turns.length ? undefined : earlier.turn();
+    const run = props.session.run_id;
+    return { paths, run, turn, key: JSON.stringify([run, turn, paths]) };
   }, { equals: (a, b) => a?.key === b?.key });
   const outside = createLoad(async (_, signal) => {
     const request = batch()!;
@@ -311,10 +323,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     // workspace is not a repo. A removed checkout cannot hide newer edits.
     for (const [end, files] of request.paths) {
       const found = new Set<string>();
-      for (let from = 0; from < files.length; from += 2000) {
+      for (const paths of editBatches(files)) {
         try {
           const result = await query(id, {
-            kind: "outside_git", end: end || undefined, paths: files.slice(from, from + 2000),
+            kind: "outside_git", end: end || undefined, paths,
           }, "outside_git", signal);
           for (const path of result.paths) found.add(path);
         } catch (error) {
@@ -324,29 +336,40 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       }
       allowed.set(end, found);
     }
-    if (request === batch()) page.preserve();
+    if (request === batch()) page.preserve(earlier.more());
     return { request, allowed };
   });
   useWorkingCopy(id, outside, { active: () => !!batch() && !view().syncing, history: true, key: () => batch()!.key });
+  const filterFailed = () => !!batch() && !view().syncing && !!outside.problem();
   const allowed = createMemo(() => {
     const result = outside.data();
     if (result && result.request === batch()) return result.allowed;
   });
-  const changes = createMemo(() => {
+  const changes = createMemo<FileChange[]>((previous) => {
     const files = allowed();
     const current = edits();
-    return current && files ? untrack(() => current.changes(files)) : [];
+    if (current && files) return untrack(() => current.changes(files));
+    // Keep the measured rows until the new Git result can replace them
+    // in one frame. Only the same clipped turn may reuse this list.
+    const prior = outside.data()?.request;
+    const next = batch();
+    return prior?.turn && prior.turn === next?.turn && prior.run === next.run ? previous ?? [] : [];
   });
+  const staleFiles = () => !allowed() || clipped() && earlier.stale();
   // A click can land between a tool replacement and the next batched read.
+  // Earlier rows have their own revision, so resolve the selected path
+  // against the current verified snapshot even if the live tail is unchanged.
   const latestFile = (file: FileChange) => {
-    if (edits()?.rev === view().rev) return file;
-    const files = allowed();
-    if (files) return collectEdits().changes(files).find((one) => one.path === file.path);
+    if (staleFiles()) return;
+    const current = edits()?.rev === view().rev ? changes() : collectEdits().changes(allowed()!);
+    return current.find((one) => one.path === file.path);
   };
   // A saved file position takes the reader back to the last page.
   const summaryId = () => {
     const last = view()?.turns.at(-1);
-    if (!busy() && last !== undefined && changes().length && page.answer(last)) return page.item(last)?.id;
+    if (busy() || !changes().length) return;
+    if (last !== undefined) return page.answer(last) && page.item(last)?.id;
+    return earlier.turn() ?? view()?.items.at(-1)?.id;
   };
   const [covered, setCovered] = createSignal(false);
   let stack!: HTMLDivElement;
@@ -928,7 +951,14 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
                 </Match>
               </Switch>
               <Show when={summaryId()}>
-                {(anchor) => <ThreadChanges sessionId={id} anchor={anchor()} changes={changes()} latest={latestFile} />}
+                {(anchor) => <ThreadChanges sessionId={id} anchor={anchor()} changes={changes()}
+                  disabled={staleFiles()} latest={latestFile} />}
+              </Show>
+              <Show when={filterFailed() || clipped() && (earlier.failed() || earlier.more())}>
+                <button type="button" class="thread-earlier"
+                  onClick={() => filterFailed() ? outside.reload() : earlier.retry()}>
+                  {filterFailed() || earlier.failed() ? t.attach.retry : t.chat.moreRecords}
+                </button>
               </Show>
             </Show>
           </div>

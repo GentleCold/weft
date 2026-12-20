@@ -10,12 +10,15 @@ export interface Anchor {
   offset: number;
   run?: boolean;
   file?: string;
+  fileEnd?: string;
   page?: HistoryCursor;
   passage?: { index: number; offset: number };
 }
 
 class Reading {
   anchor?: Anchor;
+  /** Oldest explicitly loaded edit when restoring a file in a long turn. */
+  edits?: { turn: string; first: number };
   // Never keep the body of a paged message in the navigation history.
   source?: { id: string; seq: number; page: number; top: number };
   sourceEnd = createSignal<{ id: string; seq: number }>();

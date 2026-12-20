@@ -280,8 +280,14 @@ fn edit_paths(cwd: &Path, paths: Vec<String>) -> (Vec<String>, BTreeMap<String, 
             outside.push(path);
             continue;
         };
+        let relative = relative.join(file);
+        // Git's own metadata, including .git/info/exclude, never appears
+        // in the working tree and does not match check-ignore either.
+        if relative.starts_with(".git") {
+            outside.push(path);
+            continue;
+        }
         let name = relative
-            .join(file)
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/");
         names.entry(name).or_default().push(path);
@@ -397,7 +403,7 @@ async fn ignored_paths(cwd: &Path, input: Vec<u8>) -> Result<Option<BTreeSet<Str
     Ok(Some(
         String::from_utf8_lossy(&output.stdout)
             .split_terminator('\0')
-            .filter_map(|p| p.strip_prefix("./").map(str::to_string))
+            .map(|p| p.strip_prefix("./").unwrap_or(p).to_owned())
             .collect(),
     ))
 }
@@ -1083,6 +1089,90 @@ async fn read_output(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::other("git output exceeds 12 MiB"));
     }
     Ok(bytes)
+}
+
+#[tokio::test]
+async fn edits_follow_local_nested_and_global_excludes_but_keep_tracked_deletions_in_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    git(cwd, &["init", "-b", "master"], GIT_LIMIT)
+        .await
+        .unwrap();
+    std::fs::create_dir(cwd.join("sub")).unwrap();
+    for file in [
+        "sub/local.txt",
+        "sub/notes.tmp",
+        "sub/visible.tmp",
+        "sub/global.txt",
+        "tracked.txt",
+    ] {
+        std::fs::write(cwd.join(file), "data").unwrap();
+    }
+    std::fs::write(cwd.join(".gitignore"), "*.tmp\n").unwrap();
+    std::fs::write(cwd.join("sub/.gitignore"), "!visible.tmp\n").unwrap();
+    std::fs::write(
+        cwd.join(".git/info/exclude"),
+        "/sub/local.txt\nremoved/\n/tracked.txt\n",
+    )
+    .unwrap();
+    std::fs::write(cwd.join("global"), "global.txt\n").unwrap();
+    for args in [
+        &[
+            "config",
+            "core.excludesFile",
+            cwd.join("global").to_str().unwrap(),
+        ][..],
+        &["add", "-f", "tracked.txt"],
+        &[
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=tester@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "base",
+        ],
+        &["rm", "tracked.txt"],
+    ] {
+        git(cwd, args, GIT_LIMIT).await.unwrap();
+    }
+    let check = |cwd: PathBuf, files: Vec<&str>, visible: Vec<&str>| {
+        let expected = files
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        let paths = expected
+            .iter()
+            .cloned()
+            .chain(visible.into_iter().map(str::to_owned))
+            .collect();
+        async move {
+            let Reply::OutsideGit { paths } = outside_git(&cwd, paths).await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(paths.into_iter().collect::<BTreeSet<_>>(), expected);
+        }
+    };
+    check(
+        cwd.to_owned(),
+        vec![
+            "sub/local.txt",
+            "sub/notes.tmp",
+            "sub/global.txt",
+            "removed/gone",
+            ".git/info/exclude",
+        ],
+        vec!["tracked.txt", ".gitignore", "sub/visible.tmp"],
+    )
+    .await;
+    check(
+        cwd.join("sub"),
+        vec!["local.txt", "notes.tmp", "global.txt"],
+        vec!["visible.tmp"],
+    )
+    .await;
 }
 
 #[tokio::test]

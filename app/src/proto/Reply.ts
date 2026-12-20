@@ -33,6 +33,10 @@ earliest: number | null,
  */
 partial: boolean, } | { "kind": "wakes", entries: Array<Wake>, } | { "kind": "prompt_positions", positions: number[], more: boolean, } | { "kind": "history", items: Array<Item>, len: number, through: number, } | { "kind": "related", items: Array<Item>,
 /**
+ * For edits, the prompt that bounds this page and its continuation.
+ */
+turn?: string,
+/**
  * More matches are already known in the indexed range.
  */
 more: boolean,

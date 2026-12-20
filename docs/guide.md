@@ -259,6 +259,15 @@ records where it has file access. Only the current thread is available
 offline. Remote lookup requires weftd 0.1.16 or later on both machines.
 An unavailable index is marked `unavailable`.
 
+Use `weft delete THREAD_ID` to archive an idle child or a thread the user
+mentioned from the current thread with `@`. Restore it from **Archive**.
+Only `weft delete THREAD_ID --purge` permanently removes an already
+archived thread, including its Weft history and note. Use the full ID.
+The link must predate the archive and still be valid. Mentioning an
+already archived thread grants read access only. You cannot delete the current thread,
+a thread that only mentioned you, or an unrelated thread. Both machines
+must be online. If confirmation is lost, check Archive before retrying.
+
 A live agent can run `weft create-project PATH [--name NAME]` on its own
 machine. Use an absolute path or a path starting with `~/`. Weft creates
 missing directories and defaults to the final directory name. The command
@@ -410,17 +419,19 @@ The log separates commits unique to the selected branch from those already
 in the review target. Choose a commit to see its message, patch or files. Compare against a branch
 for the net change. The patch tree groups files by directory.
 
-1. Choose unified or side-by-side diff. Expand up to 20 lines above or
+1. Choose unified or side-by-side diff. Markdown wraps in both views
+   without changing source line numbers. Expand up to 20 lines above or
    below a hunk at a time. Select code normally. Hold Space and drag to pan.
 2. Select lines in the file or patch. Add a comment, check the target
    thread and press Shift+Enter. The comments list links to the discussion.
 3. Mark reviewed files and choose **Finish review**. Next time, use
    **Since last review**. Compare the whole branch if the commit is gone.
 
-Git shows tracked and ordinary untracked files. One summary at the end of
-the thread collects edits the agent reported outside Git's view, including
-ignored files and changes outside the repository. Without Git it includes
-all reported edits.
+Git shows tracked and ordinary untracked files. The latest turn's summary
+collects edits the agent reported outside Git's view, including files ignored
+by `.gitignore`, `.git/info/exclude` or global Git excludes and changes outside
+the repository. Without Git it includes all reported edits. A shell command
+that reports no file edits contributes no patch to the summary.
 
 | In the read-only viewer | Action |
 | --- | --- |

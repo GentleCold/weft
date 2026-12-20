@@ -5,7 +5,7 @@ import type { Vault } from "./vault";
 
 // An uncommitted selection expires. Only the source writer can activate
 // the exact whole-thread scope after the prompt has entered the transcript.
-export type Grant = { issuer: string; link: ThreadLink; active?: boolean; expires?: number };
+export type Grant = { issuer: string; link: ThreadLink; active?: boolean; archivedFrom?: "child" | "mention"; expires?: number };
 
 export type RouteChanges = Map<string, Set<string>>;
 
@@ -135,14 +135,16 @@ export class References {
         const revoked = device === issuer || device === link.from || device === link.to ||
           link.from !== link.to && (isolated.has(link.to) || isolated.has(link.from)) || threads.has(link.source.id);
         if (!revoked && !threads.has(link.target.id)) continue;
-        // Only a committed client selection survives a target archive.
-        // Parent links are issued by the source machine, not a client.
+        // An archived child retains no read or collaboration route. Only
+        // the original parent may still request its permanent deletion.
         const target = archives?.get(link.target.id);
-        const read = !revoked && active && link.collaborate && issuer !== link.from && target &&
+        const next: Grant | undefined = !revoked && active && link.collaborate && target &&
           target.run_id === link.target.run_id && target.archive_seen > link.target.archive_seen
-          ? { issuer, link: { ...link, target, collaborate: false } } : undefined;
-        writes.set(key, read);
-        changes.set(key, read);
+          ? { issuer, active: true, archivedFrom: issuer === link.from ? "child" : "mention",
+              link: { ...link, target, collaborate: false } }
+          : undefined;
+        writes.set(key, next);
+        changes.set(key, next);
         mark(affected, link);
       }
     }
@@ -155,11 +157,20 @@ export class References {
     };
   }
 
+  // Reverse routes, retained drafts and uncommitted selections never qualify.
+  deletion(scope: string, machine: string, source: ThreadRevision, target: ThreadRevision) {
+    const grant = this.grants.get(scope);
+    const same = (a: ThreadRevision, b: ThreadRevision) =>
+      a.id === b.id && a.run_id === b.run_id && a.archive_seen === b.archive_seen;
+    if (grant?.active && (grant.link.collaborate || grant.archivedFrom) && grant.link.from === machine &&
+        same(grant.link.source, source) && same(grant.link.target, target)) return grant.link;
+  }
+
   allows(from: string, to: string) {
     const now = Date.now();
     if (from === to) return false;
-    for (const { link, expires, active } of this.grants.values()) {
-      if (expires && expires <= now) continue;
+    for (const { link, expires, active, archivedFrom } of this.grants.values()) {
+      if (archivedFrom === "child" || expires && expires <= now) continue;
       if (link.from === from && link.to === to ||
           active && link.collaborate && link.to === from && link.from === to) return true;
     }
@@ -190,7 +201,7 @@ export class References {
   }
 
   routes(id: string, machines: Map<string, Machine>, changed?: Set<string>): Extract<HubToDaemon, { type: "thread_routes" }> {
-    const links: ThreadLink[] = [];
+    const links: ThreadLink[] = [], purge: ThreadLink[] = [];
     const active: string[] = [];
     const endpoints: Record<string, Endpoint> = {};
     const online = machines.get(id)?.online;
@@ -212,6 +223,11 @@ export class References {
         if (changed) revoked.push(key, "r" + key);
         continue;
       }
+      if (id === link.from && grant.archivedFrom) purge.push(link);
+      if (grant.archivedFrom === "child") {
+        if (changed) revoked.push(key, "r" + key);
+        continue;
+      }
       links.push(link);
       if (other !== id) endpoints[other] = machine.endpoint;
       if (!grant.active || !link.collaborate) {
@@ -226,6 +242,6 @@ export class References {
         active.push(scope);
       } else if (changed && other !== id) revoked.push("r" + key);
     }
-    return { type: "thread_routes", full: !changed, revoked, links, endpoints, active };
+    return { type: "thread_routes", full: !changed, revoked, links, endpoints, active, purge };
   }
 }

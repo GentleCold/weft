@@ -186,10 +186,10 @@ async fn connection(
                 .await?;
         }
     }
-    // Project registration belongs to one live connection. Do not replay
+    // A catalog request belongs to one live connection. Do not replay
     // requests from a previous turn or an earlier Worker after reconnect.
-    let (registration, mut projects) =
-        mpsc::channel::<crate::session::proposal::ProjectRequest>(16);
+    let (registration, mut catalog) = mpsc::channel::<crate::session::proposal::CatalogRequest>(16);
+    let mut deletions = HashMap::<String, crate::session::proposal::CatalogLease>::new();
     let mut registrations = node.clock.registrations.subscribe();
     registrations.mark_changed();
     let mut sent = HashSet::new();
@@ -226,15 +226,15 @@ async fn connection(
                         modified
                     });
                 }
-                HubToDaemon::ThreadRoutes { full, revoked, links, endpoints, active } => {
-                    if full {
-                        crate::reader::peer::reconcile(node, identity.access.clone(), &identity.machine_id, &links, &active);
+                routes @ HubToDaemon::ThreadRoutes { .. } => {
+                    if let HubToDaemon::ThreadRoutes { full: true, links, active, .. } = &routes {
+                        crate::reader::peer::reconcile(node, identity.access.clone(), &identity.machine_id, links, active);
                     }
-                    identity.access.thread_routes(&identity.machine_id, full, revoked, links, endpoints, active);
+                    identity.access.thread_routes(&identity.machine_id, routes);
                     let permits = identity.access.watch_permits();
                     node.clock.signals.send_if_modified(|current| {
                         let permits = permits.borrow();
-                        let keep: std::collections::HashSet<_> = permits.local.values().filter(|l| l.collaborate)
+                        let keep: std::collections::HashSet<_> = permits.partners()
                             .flat_map(|l| [&l.source.id, &l.target.id])
                             .chain(permits.by_scope.values().filter(|p| p.active && !p.incoming)
                                 .map(|p| &p.link.target.id)).collect();
@@ -339,6 +339,15 @@ async fn connection(
                                 wire.tx.send(&report).await?;
                             }
                         }
+                        HubToDaemon::ConfirmDeletion { request_id, challenge } => {
+                            let live = deletions.get(&request_id).is_some_and(|lease| lease.live());
+                            wire.tx.send(&frame(&DaemonToHub::DeletionReady { challenge, live })?).await?;
+                        }
+                        HubToDaemon::ThreadDeletion { request_id, error } => {
+                            if let Some(lease) = deletions.remove(&request_id) {
+                                let _ = lease.reply.send(error);
+                            }
+                        }
                         HubToDaemon::PrepareArchive { request_id, id } => {
                             let (hold, release) = oneshot::channel();
                             answers.archives.insert(request_id.clone(), (Instant::now(), hold));
@@ -403,8 +412,8 @@ async fn connection(
                         | HubToDaemon::RemotePeers { .. } | HubToDaemon::LinksRetired { .. } | HubToDaemon::ThreadEvents { .. } | HubToDaemon::ThreadRoutes { .. } => unreachable!(),
                     }
                 }
-                Some(request) = projects.recv(), if synced => {
-                    if let Some(message) = request.into_message() {
+                Some(request) = catalog.recv(), if synced => {
+                    if let Some(message) = request.into_message(&mut deletions) {
                         wire.tx.send(&frame(&message)?).await?;
                     }
                 }

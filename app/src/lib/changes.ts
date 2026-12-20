@@ -17,6 +17,24 @@ export interface FileChange {
   removed: number;
 }
 
+// Leave room on the live socket for encrypted framing and other panes.
+// Even a fully escaped 4096-byte path fits in a single batch.
+const PATH_BYTES = 128 << 10;
+
+export function* editBatches(files: readonly string[]) {
+  let start = 0, bytes = 1;
+  for (const [i, path] of files.entries()) {
+    const size = utf8.encode(JSON.stringify(path)).length + 1;
+    if (i - start === 2000 || bytes + size > PATH_BYTES) {
+      yield files.slice(start, i);
+      start = i;
+      bytes = 1;
+    }
+    bytes += size;
+  }
+  if (start < files.length) yield files.slice(start);
+}
+
 /** Read in transcript order, including late child edits. The daemon needs
  * each original spelling once per checkout. The viewer needs every patch. */
 export function threadEdits(
