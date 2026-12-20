@@ -327,9 +327,34 @@ function MachineStrip(props: {
   let strip!: HTMLDivElement;
   const target = () => strip.querySelector<HTMLElement>(".machine-group:has(.project-grip:focus-visible)") ??
     strip.querySelector<HTMLElement>(".machine-group:has([aria-current])");
-  revealSelection(() => strip, target, () => [
-    props.current, ...hub.machines.map((machine) => machine.id),
-  ]);
+  // Revealing a clipped activity mark resizes the strip while the reader is scrolling.
+  // Only a resize of the whole machine row should bring the selection back.
+  const order = createMemo(() => hub.machines.map((machine) => machine.id));
+  revealSelection(() => strip, target, () => [props.current, order()], () => strip.parentElement!);
+  // Activity on a clipped tab must remain reachable without scrolling to discover it.
+  const [clipped, setClipped] = createSignal(new Set<string>());
+  createEffect(order, () => {
+    const observer = new IntersectionObserver((changes) => {
+      setClipped((previous) => {
+        const ids = new Set(previous);
+        for (const change of changes) {
+          const id = (change.target as HTMLElement).dataset.machine!;
+          if (change.intersectionRatio < .99) ids.add(id);
+          else ids.delete(id);
+        }
+        return ids;
+      });
+    }, { root: strip, threshold: .99 });
+    for (const group of strip.querySelectorAll("[data-machine]")) observer.observe(group);
+    return () => observer.disconnect();
+  });
+  const outside = createMemo(() => {
+    for (const machine of hub.machines) {
+      if (machine.id === props.current || !clipped().has(machine.id)) continue;
+      const session = props.attention(machine);
+      if (session) return { machine, session };
+    }
+  });
   const reorder = (ids: string[]) => {
     // The initial scope can be implicit. Keep it when a different machine moves to the front.
     props.select(props.current);
@@ -346,7 +371,7 @@ function MachineStrip(props: {
     props.select(hub.machines[target].id);
     strip.querySelectorAll<HTMLButtonElement>(".machine-tab")[target]?.focus();
   };
-  return (
+  return <>
     <div class="machine-strip" ref={strip} role="group" aria-label={t.side.switchMachine} onWheel={scrollStrip}>
       <For each={hub.machines} keyed={(entry) => entry.id}>
         {(entry, index) => {
@@ -376,7 +401,14 @@ function MachineStrip(props: {
         }}
       </For>
     </div>
-  );
+    <Show when={outside()}>
+      {(item) => <button type="button" class="icon-btn" title={item().machine.name}
+        aria-label={t.side.switchMachine + " · " + item().machine.name}
+        onClick={() => props.select(item().machine.id)}>
+        <SessionMark session={item().session} />
+      </button>}
+    </Show>
+  </>;
 }
 
 function GroupGrip(props: {

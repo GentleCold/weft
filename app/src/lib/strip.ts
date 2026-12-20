@@ -11,6 +11,7 @@ export function scrollStrip(event: WheelEvent & { currentTarget: HTMLElement }):
 /** Resize also covers a compact sidebar expanding again after it lost its scroll position. */
 export function revealSelection(
   container: () => HTMLElement, target: () => HTMLElement | null, source: () => unknown,
+  resizeTarget = container,
 ): void {
   const reveal = () => {
     const strip = container();
@@ -23,7 +24,7 @@ export function revealSelection(
   };
   onSettled(() => {
     const watch = new ResizeObserver(reveal);
-    watch.observe(container());
+    watch.observe(resizeTarget());
     return () => watch.disconnect();
   });
   createEffect(source, () => {
