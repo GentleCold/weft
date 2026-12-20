@@ -4,11 +4,21 @@ import { apply, command, HZ, KEEP, readShelf, REDRAW, Rush, SELECT, type Shelf }
 import { currentProfile, leavePending, profileKey } from "./pairing";
 
 export function createLoom(paint: (r: Rush) => void, direction: () => number | undefined, reset: () => void) {
-  const key = profileKey("weft.rush");
+  const key = profileKey("weft.expedition");
   let shelf: Shelf;
   let damaged = false;
-  try { shelf = readShelf(localStorage.getItem(key)); }
-  catch { damaged = true; shelf = readShelf(null); }
+  try {
+    const raw = localStorage.getItem(key);
+    shelf = readShelf(raw);
+    if (raw === null) {
+      // Keep preferences across rulesets. Old replays belong to the old simulation.
+      try {
+        const previous = readShelf(localStorage.getItem(profileKey("weft.rush")));
+        shelf.dock = previous.dock;
+        shelf.sound = previous.sound;
+      } catch { /* The album reports unreadable earlier work. */ }
+    }
+  } catch { damaged = true; shelf = readShelf(null); }
   const [saved, publish] = createSignal(shelf);
   const [failed, setFailed] = createSignal(damaged);
   const [playing, play] = createSignal(false);
@@ -85,7 +95,7 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
       elapsed -= 1000;
       input(command(direction(), dash));
       dash = false;
-      if (game.choices.length || game.done) break;
+      if (game.choosing || game.done) break;
     }
     if (game.done) {
       mark(game.points > shelf.record);
@@ -93,7 +103,7 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
       shelf.pieces = [game.piece(), ...shelf.pieces].slice(0, KEEP);
       sound(game.won ? 5 : 0);
       pause();
-    } else if (game.choices.length) {
+    } else if (game.choosing) {
       sound(4);
       // The player may still be holding a chord or steering with one finger.
       stop();
@@ -107,7 +117,7 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
     draw();
   }
   function start() {
-    if (running || restoring() || game.choices.length) return;
+    if (running || restoring() || game.choosing) return;
     if (game.done) {
       game = new Rush(seed());
       moves = "";
@@ -122,7 +132,7 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
     frame = requestAnimationFrame(tick);
   }
   function choose(code: number) {
-    if (restoring() || !game.choices.length || !input(code)) return;
+    if (restoring() || !game.choosing || !input(code)) return;
     update(game);
     save();
     if (code === REDRAW) sound(3);
