@@ -29,6 +29,7 @@ import { WindowRows } from "./WindowRows";
 import { ProjectMark } from "./ProjectMark";
 import { JoinCommand } from "./JoinCommand";
 import {
+  activityLabel,
   DragLine,
   Disclosure,
   Icon,
@@ -313,10 +314,14 @@ function ArchiveList(props: { machineId: string; filter: string }): JSX.Element 
   );
 }
 
+function activity(session: Session) {
+  const waiting = session.question_seq !== undefined && session.state !== "error";
+  const state = waiting ? "needs_input" as const : session.state;
+  return { state, background: session.background, unread: session.unread };
+}
+
 function SessionMark(props: { session: Session }): JSX.Element {
-  const waiting = () => props.session.question_seq !== undefined && props.session.state !== "error";
-  return <StateMark state={waiting() ? "needs_input" : props.session.state}
-    background={props.session.background} unread={props.session.unread} />;
+  return <StateMark {...activity(props.session)} />;
 }
 
 function MachineStrip(props: {
@@ -360,6 +365,10 @@ function MachineStrip(props: {
     props.select(props.current);
     orderMachines(ids);
   };
+  const selectAndFocus = (id: string) => {
+    props.select(id);
+    strip.querySelector<HTMLButtonElement>(`[data-machine="${CSS.escape(id)}"] .machine-tab`)?.focus();
+  };
   const navigate = (event: KeyboardEvent, index: number) => {
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     const last = hub.machines.length - 1;
@@ -368,16 +377,19 @@ function MachineStrip(props: {
     if (next === undefined) return;
     event.preventDefault();
     const target = next < 0 ? last : next > last ? 0 : next;
-    props.select(hub.machines[target].id);
-    strip.querySelectorAll<HTMLButtonElement>(".machine-tab")[target]?.focus();
+    selectAndFocus(hub.machines[target].id);
   };
   return <>
     <div class="machine-strip" ref={strip} role="group" aria-label={t.side.switchMachine} onWheel={scrollStrip}>
       <For each={hub.machines} keyed={(entry) => entry.id}>
         {(entry, index) => {
           const status = () => !entry().endpoint ? t.side.detached : entry().online ? t.side.connected : t.side.offline;
-          const title = () => [entry().name, status(), entry().endpoint?.isolated && t.settings.isolatedState]
-            .filter(Boolean).join(" · ");
+          const unread = createMemo(() => entry().id === props.current ? undefined : props.attention(entry()));
+          const title = () => {
+            const item = unread();
+            return [entry().name, status(), entry().endpoint?.isolated && t.settings.isolatedState,
+              item && activityLabel(activity(item))].filter(Boolean).join(" · ");
+          };
           return (
             <div class="machine-group" data-machine={entry().id}>
               <button type="button" class="machine-tab" title={title()} aria-label={title()}
@@ -389,9 +401,7 @@ function MachineStrip(props: {
                 <span class={{ "machine-status": true, online: entry().online, detached: !entry().endpoint }}>
                   {status()}
                 </span>
-                <Show when={entry().id !== props.current && props.attention(entry())}>
-                  {(item) => <SessionMark session={item()} />}
-                </Show>
+                <Show when={unread()}>{(item) => <SessionMark session={item()} />}</Show>
               </button>
               <Show when={hub.machines.length > 1}>
                 <GroupGrip kind="machine" id={entry().id} siblings={hub.machines} onOrder={reorder} />
@@ -403,8 +413,8 @@ function MachineStrip(props: {
     </div>
     <Show when={outside()}>
       {(item) => <button type="button" class="icon-btn" title={item().machine.name}
-        aria-label={t.side.switchMachine + " · " + item().machine.name}
-        onClick={() => props.select(item().machine.id)}>
+        aria-label={[t.side.switchMachine, item().machine.name, activityLabel(activity(item().session))].join(" · ")}
+        onClick={() => selectAndFocus(item().machine.id)}>
         <SessionMark session={item().session} />
       </button>}
     </Show>
