@@ -205,7 +205,6 @@ pub async fn run(
                     adapter.last_message = None;
                     adapter.context = Default::default();
                     adapter.cursor = None;
-                    adapter.plan_calls.clear();
                     adapter.prompting = Some(adapter.rpc.request("session/prompt", params).await?);
                 }
                 Some(AgentCmd::StopTask { .. } | AgentCmd::Goal { .. }) => {}
@@ -315,7 +314,7 @@ impl Drop for Adapter {
 
 impl Adapter {
     fn interrupt_plans(&mut self) {
-        for (id, plan) in unfinished_plans(&mut self.plan_calls).collect::<Vec<_>>() {
+        for (id, plan) in std::mem::take(&mut self.plan_calls.pending) {
             self.place(
                 format!("{}-{id}", self.nonce),
                 interrupted_plan(),
@@ -1047,6 +1046,12 @@ async fn select_model(
                 )
                 .await?;
             *opened = session_options(rpc, session, updated);
+            // Legacy set_model can return an empty acknowledgement, but a
+            // conflicting selector must fail before an effort RPC replaces it.
+            anyhow::ensure!(
+                current_model(opened).is_none_or(|active| active == chosen),
+                "Antigravity did not confirm the selected model."
+            );
         } else {
             // A custom gateway advertises only the requested model via
             // AGY_LLM_GATEWAY_MODELS. Account sessions have no such fallback.
@@ -1122,14 +1127,14 @@ fn skill(update: &Value, previous: Option<ToolKind>) -> Option<String> {
 struct PlanCall {
     parent: Option<String>,
     steps: Option<Vec<PlanStep>>,
-    published: bool,
 }
-type PlanCalls = BTreeMap<String, PlanCall>;
 
-// The prompt reply ends pending work. Amendments to completed calls can
-// still arrive before the next prompt starts a new turn.
-fn unfinished_plans(calls: &mut PlanCalls) -> impl Iterator<Item = (String, PlanCall)> + '_ {
-    calls.extract_if(.., |_, plan| !plan.published)
+#[derive(Default)]
+struct PlanCalls {
+    pending: BTreeMap<String, PlanCall>,
+    // Published plans share a row, so keep just the native ID and parent
+    // for later amendments, scoped to this transport or history import.
+    published: HashMap<String, Option<String>>,
 }
 
 fn interrupted_plan() -> ItemBody {
@@ -1143,16 +1148,15 @@ fn interrupted_plan() -> ItemBody {
 }
 
 fn interrupt_history_plans(
-    pending: &mut PlanCalls,
+    plans: &mut PlanCalls,
     calls: &HashMap<String, usize>,
     items: &mut Vec<Kept>,
 ) {
-    for (_, plan) in unfinished_plans(pending) {
+    for plan in std::mem::take(&mut plans.pending).into_values() {
         let mut item = Kept::new(0, interrupted_plan(), None);
         item.parent = plan.parent.as_ref().and_then(|id| calls.get(id).copied());
         items.push(item);
     }
-    pending.clear();
 }
 
 enum Activity {
@@ -1161,7 +1165,7 @@ enum Activity {
     Place(Option<String>, Box<ItemBody>),
 }
 
-fn activity(update: &Value, pending: &mut PlanCalls) -> Activity {
+fn activity(update: &Value, plans: &mut PlanCalls) -> Activity {
     let owner = parent(update).map(str::to_owned);
     if update["sessionUpdate"] == "plan" {
         let steps = plan_steps(&update["entries"], "content");
@@ -1170,55 +1174,45 @@ fn activity(update: &Value, pending: &mut PlanCalls) -> Activity {
     let start = update["sessionUpdate"] == "tool_call";
     if let Some(id) = update["toolCallId"].as_str() {
         if start {
-            pending.remove(id);
+            plans.pending.remove(id);
+            plans.published.remove(id);
             if update["name"] == "update_steps"
                 && matches!(update["kind"].as_str(), None | Some("other"))
             {
-                pending.insert(id.to_owned(), PlanCall::default());
+                plans.pending.insert(id.to_owned(), PlanCall::default());
             }
         }
-        if let Some(plan) = pending.get_mut(id) {
+        if let Some(plan) = plans.pending.get_mut(id) {
             if owner.is_some() {
                 plan.parent = owner;
             }
+            if let Some(entries) = update["rawInput"].get("steps") {
+                plan.steps = step_list(entries);
+            }
+            let status = tool_status(update["status"].as_str());
             let diffs = tool_content(&update["content"]);
-            let mut status = tool_status(update["status"].as_str());
-            if plan.published {
-                // A completed plan has no tool row to patch. Keep its call ID
-                // through the turn in case ACP sends a late diff or failure.
-                if diffs.is_empty() && status != ToolStatus::Failed {
-                    return Activity::Pending;
-                }
-                if !update["status"].is_string() {
-                    status = ToolStatus::Done;
-                }
-            } else if diffs.is_empty() {
-                if let Some(entries) = update["rawInput"].get("steps") {
-                    plan.steps = step_list(entries);
-                }
-                if status == ToolStatus::Running {
-                    return Activity::Pending;
-                }
-                if status == ToolStatus::Done {
-                    if let Some(steps) = plan.steps.take() {
-                        plan.published = true;
-                        return Activity::Place(
-                            plan.parent.clone(),
-                            Box::new(ItemBody::Plan { steps }),
-                        );
-                    }
+            if status == ToolStatus::Running && diffs.is_empty() {
+                return Activity::Pending;
+            }
+            let (key, plan) = plans.pending.remove_entry(id).unwrap();
+            if status == ToolStatus::Done && diffs.is_empty() {
+                if let Some(steps) = plan.steps {
+                    plans.published.insert(key, plan.parent.clone());
+                    return Activity::Place(plan.parent, Box::new(ItemBody::Plan { steps }));
                 }
             }
-            let plan = pending.remove(id).unwrap();
-            return Activity::Place(
-                plan.parent,
-                Box::new(super::step(
-                    ToolKind::Other,
-                    "update_steps",
-                    None,
-                    status,
-                    diffs,
-                )),
+            return step_activity(plan.parent, status, diffs);
+        }
+        if plans.published.contains_key(id) {
+            let status = tool_status(update["status"].as_str().or(Some("completed")));
+            let diffs = tool_content(&update["content"]);
+            if status != ToolStatus::Failed && diffs.is_empty() {
+                return Activity::Pending;
+            }
+            return step_activity(
+                owner.or(plans.published.remove(id).flatten()),
+                status,
+                diffs,
             );
         }
     }
@@ -1227,6 +1221,19 @@ fn activity(update: &Value, pending: &mut PlanCalls) -> Activity {
     } else {
         Activity::Patch
     }
+}
+
+fn step_activity(parent: Option<String>, status: ToolStatus, diffs: Vec<FileDiff>) -> Activity {
+    Activity::Place(
+        parent,
+        Box::new(super::step(
+            ToolKind::Other,
+            "update_steps",
+            None,
+            status,
+            diffs,
+        )),
+    )
 }
 
 fn step_list(entries: &Value) -> Option<Vec<PlanStep>> {
@@ -1437,7 +1444,7 @@ mod tests {
 
     #[test]
     fn interrupted_steps_do_not_replace_confirmed_plans() {
-        let mut pending = PlanCalls::new();
+        let mut pending = PlanCalls::default();
         let start = json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"update_steps",
             "parentToolCallId":"child","rawInput":{"steps":[{"title":"Check","status":"done"}]}});
         assert!(matches!(activity(&start, &mut pending), Activity::Pending));
@@ -1458,7 +1465,7 @@ mod tests {
 
     #[test]
     fn file_changes_stay_reviewable_when_calls_resemble_steps_or_thoughts() {
-        let mut pending = PlanCalls::new();
+        let mut pending = PlanCalls::default();
         let content =
             json!([{"type":"diff","path":"note.md","oldText":"before","newText":"after"}]);
         let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"});
@@ -1507,7 +1514,7 @@ mod tests {
 
     #[test]
     fn completed_plan_can_gain_a_reviewable_diff_after_the_prompt_reply() {
-        let mut calls = PlanCalls::new();
+        let mut calls = PlanCalls::default();
         let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps",
             "parentToolCallId":"child","status":"completed","rawInput":{"steps":[{"title":"Test","status":"done"}]}});
         let late = json!({"sessionUpdate":"tool_call_update","toolCallId":"a",
@@ -1516,7 +1523,7 @@ mod tests {
             placed(&start, &mut calls).1,
             ItemBody::Plan { .. }
         ));
-        assert_eq!(unfinished_plans(&mut calls).count(), 0);
+        assert!(calls.pending.is_empty());
         assert!(matches!(placed(&late, &mut calls),
             (Some(parent), ItemBody::Tool { status: ToolStatus::Done, diffs, .. })
                 if parent == "child" && diffs.len() == 1));
@@ -1525,7 +1532,13 @@ mod tests {
             placed(&start, &mut calls).1,
             ItemBody::Plan { .. }
         ));
-        interrupt_history_plans(&mut calls, &HashMap::new(), &mut Vec::new());
+        let mut items = Vec::new();
+        interrupt_history_plans(&mut calls, &HashMap::new(), &mut items);
+        assert!(items.is_empty());
+        assert!(matches!(
+            placed(&late, &mut calls),
+            (Some(_), ItemBody::Tool { .. })
+        ));
         assert!(matches!(activity(&late, &mut calls), Activity::Patch));
     }
 
@@ -1574,6 +1587,6 @@ mod tests {
                 }
             )
         ));
-        assert!(pending.is_empty());
+        assert!(pending.pending.is_empty() && pending.published.is_empty());
     }
 }
