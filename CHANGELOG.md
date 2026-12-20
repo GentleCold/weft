@@ -3,6 +3,13 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.26 - 2026-12-20
+
+### Fixes
+
+- **client**: Keep file previews responsive and improve sidebar and draft editing
+- **workbench**: Sync sidebar order and adapt machine mentions and Antigravity
+
 ## 0.1.25 - 2026-12-20
 
 ### Fixes
