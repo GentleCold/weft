@@ -31,7 +31,7 @@ export type FileState =
 interface Entry {
   state: FileState;
   readers: number;
-  visible: number;
+  visible: Map<object, symbol>;
   sessions: Map<string, string>;
   digest?: string;
   stale?: boolean;
@@ -48,7 +48,8 @@ function entry(key: string, id: string, path: string): Entry {
   let value = files.get(key);
   if (!value) {
     const [track, change] = createSignal(0);
-    value = { state: { status: "loading" }, sessions: new Map([[id, path]]), readers: 0, visible: 0, track,
+    value = { state: { status: "loading" }, sessions: new Map([[id, path]]), readers: 0,
+      visible: new Map(), track,
       changed: () => change((n) => n + 1) };
   } else {
     files.delete(key);
@@ -112,20 +113,25 @@ export function fileOf(sessionId: string, path: string, active = true): FileStat
   // A cached URL survives a link loss. Keep a visibility dependency
   // after a placeholder becomes an image, and validate by digest on return.
   if (state.status === "ready" && !reachable(sessionId)) file.stale = true;
-  if (getObserver() && (active || state.status === "ready")) {
+  const observer = getObserver();
+  if (observer && (active || state.status === "ready")) {
     file.readers++;
-    if (active) file.visible++;
+    const lease = Symbol();
+    if (active) {
+      // A new viewer retries a timeout even with a thumbnail still open.
+      // An existing observer rerendering the same failure must not retry.
+      if (!file.visible.has(observer) && state.status === "ready" && state.validation === "offline") {
+        file.stale = true;
+      }
+      file.visible.set(observer, lease);
+    }
     onCleanup(() => {
       file.readers--;
-      if (active) file.visible--;
-      if (file.visible) return;
-      // Let a rerender or a thumbnail opening in the viewer take over.
+      // Keep the lease through a synchronous rerender or thumbnail handoff.
       queueMicrotask(() => {
-        if (file.visible || files.get(key) !== file) return;
+        if (file.visible.get(observer) === lease) file.visible.delete(observer);
+        if (file.visible.size || files.get(key) !== file) return;
         cancelRead(file);
-        // After a timeout retry on the next open, never on the rerender
-        // that exposes the offline copy to the current reader.
-        if (file.state.status === "ready" && file.state.validation === "offline") file.stale = true;
         if (!file.readers) trimTimer ??= window.setTimeout(trim, 1000);
       });
     });
@@ -133,7 +139,7 @@ export function fileOf(sessionId: string, path: string, active = true): FileStat
   if (active && !file.request && (state.status === "loading" ||
       (file.stale || (state.status === "failed" && state.offline)) && reachable(sessionId))) {
     queueMicrotask(() => {
-      if (file.visible && !file.request && file.state === state && files.get(key) === file &&
+      if (file.visible.size && !file.request && file.state === state && files.get(key) === file &&
           file.sessions.has(sessionId) && fileKey(sessionId, path) === key) void load(sessionId, path, file);
     });
   }
@@ -149,7 +155,7 @@ export function watchPrototype(sessionId: string, path: string) {
   const timer = window.setInterval(() => {
     if (document.hidden || !reachable(sessionId)) return;
     const file = files.get(fileKey(sessionId, path));
-    if (file?.visible && file.state.status === "ready" && !file.request && file.digest) {
+    if (file?.visible.size && file.state.status === "ready" && !file.request && file.digest) {
       void load(sessionId, path, file);
     }
   }, 2500);

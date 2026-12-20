@@ -271,4 +271,27 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   calls[6].resolve({ kind: "file", digest: "old", data: null });
   await tick();
   assert.equal(shared().validation, undefined);
+
+  // A thumbnail may outlive the viewer. The timeout itself must not
+  // cause a loop, but mounting a second reader must try again.
+  const thumbnail = createRoot(dispose => {
+    createEffect(() => fileOf("other", "photo.jpg"), () => {});
+    return dispose;
+  });
+  t.after(thumbnail);
+  await tick();
+  calls[7].reject(Error("request timed out"));
+  await tick();
+  assert.equal(calls.length, 8);
+  const viewer = createRoot(dispose => {
+    createEffect(() => fileOf("other", "photo.jpg"), () => {});
+    return dispose;
+  });
+  t.after(viewer);
+  await tick();
+  assert.equal(calls.length, 9);
+  assert.equal(calls[8].request.known, "old");
+  calls[8].reject(Error("request timed out"));
+  await tick();
+  assert.equal(calls.length, 9);
 });
