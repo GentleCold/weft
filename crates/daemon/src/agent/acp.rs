@@ -3,7 +3,7 @@
 
 use super::input::{self, Form};
 use super::local::{stamp, Continuation, Conversation, Kept, LISTED};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use weft_proto::{Cli, CliSession, EffortOptions};
 
 use serde_json::{json, Value};
@@ -292,7 +292,23 @@ fn compaction(update: &Value) -> Option<(&str, ToolStatus)> {
     Some((id, status))
 }
 
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        self.interrupt_plans();
+    }
+}
+
 impl Adapter {
+    fn interrupt_plans(&mut self) {
+        for (id, plan) in std::mem::take(&mut self.pending_plans) {
+            self.place(
+                format!("{}-{id}", self.nonce),
+                interrupted_plan(),
+                plan.parent.as_deref(),
+            );
+        }
+    }
+
     async fn handle(&mut self, incoming: Incoming) -> anyhow::Result<()> {
         match incoming {
             Incoming::Response { id, result } => {
@@ -305,7 +321,7 @@ impl Adapter {
                     }
                     self.pending.clear();
                     self.forms.clear();
-                    self.pending_plans.clear();
+                    self.interrupt_plans();
                     let outcome = prompt_outcome(result);
                     let mark = self.cursor.take();
                     self.emit(AgentEvent::Mark(mark));
@@ -669,14 +685,20 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                 let kind = update["sessionUpdate"].as_str();
                 let message = update["messageId"].as_str();
                 let mut point = None;
-                if let Some(key) = message.filter(|_| {
-                    matches!(
-                        kind,
-                        Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk")
-                    )
-                }) {
-                    let boundary = (key.to_owned(), kind.unwrap_or_default().to_owned(), parent);
-                    if let Some(&at) = chunks.get(&boundary) {
+                let boundary = message
+                    .filter(|_| {
+                        matches!(
+                            kind,
+                            Some(
+                                "user_message_chunk"
+                                    | "agent_message_chunk"
+                                    | "agent_thought_chunk"
+                            )
+                        )
+                    })
+                    .map(|key| (key.to_owned(), kind.unwrap_or_default().to_owned(), parent));
+                if let Some(key) = &boundary {
+                    if let Some(&at) = chunks.get(key) {
                         if let Some(Kept {
                             body:
                                 ItemBody::Agent { text: held, .. }
@@ -689,13 +711,12 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                             continue;
                         }
                     }
-                    chunks.insert(boundary, items.len());
                 }
                 let body = match kind {
                     Some("user_message_chunk") => {
                         if parent.is_none() {
                             plans.clear();
-                            pending_plans.clear();
+                            interrupt_history_plans(&mut pending_plans, &calls, &mut items);
                             point = cursor.take().map(|at| {
                                 Some(Origin {
                                     session: id.to_owned(),
@@ -754,6 +775,9 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     }
                     _ => continue,
                 };
+                if let Some(key) = boundary {
+                    chunks.insert(key, items.len());
+                }
                 let mut item = Kept::new(0, body, point);
                 item.parent = parent;
                 items.push(item);
@@ -762,6 +786,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
             _ => {}
         }
     }
+    interrupt_history_plans(&mut pending_plans, &calls, &mut items);
     for item in &mut items {
         if let ItemBody::Thought { done, .. } = &mut item.body {
             *done = true;
@@ -822,14 +847,16 @@ fn effort_option(snapshot: &Value) -> Option<&Value> {
     })
 }
 
-// An effort-only notification applies to the current model. Keep a pending
-// model change until the next prompt, but never carry levels to a new model.
+// Keep the latest model until the next prompt, even if a mode update
+// withdraws the level selector. Levels only come from the newest update.
 fn configuration_update(pending: Option<&Value>, update: &Value) -> Option<Value> {
     update["configOptions"].as_array()?;
     let mut next = update.clone();
     if configuration_model(update).is_none() {
-        if let Some((model, effort)) = pending.and_then(model_option).zip(effort_option(update)) {
-            next["configOptions"] = json!([model, effort]);
+        if let Some(model) = pending.and_then(model_option) {
+            next["configOptions"]
+                .as_array_mut()?
+                .insert(0, model.clone());
         }
     }
     Some(next)
@@ -1068,7 +1095,29 @@ struct PendingPlan {
     parent: Option<String>,
     steps: Option<Vec<PlanStep>>,
 }
-type PendingPlans = HashMap<String, PendingPlan>;
+type PendingPlans = BTreeMap<String, PendingPlan>;
+
+fn interrupted_plan() -> ItemBody {
+    super::step(
+        ToolKind::Other,
+        "update_steps",
+        None,
+        ToolStatus::Failed,
+        Vec::new(),
+    )
+}
+
+fn interrupt_history_plans(
+    pending: &mut PendingPlans,
+    calls: &HashMap<String, usize>,
+    items: &mut Vec<Kept>,
+) {
+    for plan in std::mem::take(pending).into_values() {
+        let mut item = Kept::new(0, interrupted_plan(), None);
+        item.parent = plan.parent.as_ref().and_then(|id| calls.get(id).copied());
+        items.push(item);
+    }
+}
 
 enum Activity {
     Pending,
@@ -1298,7 +1347,7 @@ mod tests {
             let cleared =
                 configuration_update(Some(&both), &json!({"configOptions":options})).unwrap();
             assert!(effort_options(&cleared).is_none());
-            assert!(configuration_model(&cleared).is_none());
+            assert_eq!(configuration_model(&cleared), Some(("engine", "test")));
         }
         let opened = complete_options(model.clone(), &alone);
         assert_eq!(effort_options(&opened), effort_options(&alone));
@@ -1322,6 +1371,27 @@ mod tests {
             panic!("missing activity");
         };
         (parent, *body)
+    }
+
+    #[test]
+    fn interrupted_steps_do_not_replace_confirmed_plans() {
+        let mut pending = PendingPlans::new();
+        let start = json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"update_steps",
+            "parentToolCallId":"child","rawInput":{"steps":[{"title":"Check","status":"done"}]}});
+        assert!(matches!(activity(&start, &mut pending), Activity::Pending));
+        let calls = HashMap::from([("child".to_string(), 0)]);
+        let mut items = vec![Kept::new(0, ItemBody::Plan { steps: vec![] }, None)];
+        interrupt_history_plans(&mut pending, &calls, &mut items);
+        interrupt_history_plans(&mut pending, &calls, &mut items);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].parent, Some(0));
+        assert!(matches!(
+            items[1].body,
+            ItemBody::Tool {
+                status: ToolStatus::Failed,
+                ..
+            }
+        ));
     }
 
     #[test]
