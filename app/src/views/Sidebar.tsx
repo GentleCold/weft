@@ -1,5 +1,5 @@
 import {
-  createEffect, createMemo, createProjection, createSignal, For, onCleanup, onSettled, Show, untrack,
+  createEffect, createMemo, createProjection, createSignal, For, onCleanup, Show, untrack,
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 
@@ -454,11 +454,12 @@ function GroupGrip(props: {
     const list = handle.closest<HTMLElement>(".side-list, .machine-strip");
     if (!list) return;
     const bounds = list.getBoundingClientRect();
-    const pins = horizontal ? null : list.querySelector<HTMLElement>(".pin-list.fixed");
     const [point, start, end] = horizontal
-      ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top + (pins?.offsetHeight ?? 0), bounds.bottom];
-    const speed = pins && props.kind === "pin" ? 0 : point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
-    if (speed) {
+      ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top, bounds.bottom];
+    const speed = point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
+    // Dragging a pin should stop scrolling once the last drop target is in view.
+    const pins = speed > 0 && props.kind === "pin" ? handle.closest(".pin-list") : null;
+    if (speed && (!pins || pins.getBoundingClientRect().bottom > end)) {
       const axis = horizontal ? "scrollLeft" : "scrollTop";
       const previous = list[axis];
       list[axis] += speed;
@@ -589,24 +590,6 @@ function PinnedThreads(props: Required<RowActions> & { sessions: Session[] }): J
   let group!: HTMLElement;
   const move = paneMotion(".row");
   createEffect(() => props.sessions, () => move(group));
-  // Keep pins in the directory's one scroll root. Fix the entire group only
-  // when a project heading and two rows still fit below it.
-  onSettled(() => {
-    const list = group.parentElement!;
-    const resize = new ResizeObserver(() => {
-      const height = group.offsetHeight;
-      const row = group.querySelector<HTMLElement>(".row")?.offsetHeight || 46;
-      const fixed = height + 3 * row <= list.clientHeight;
-      group.classList.toggle("fixed", fixed);
-      list.style.setProperty("--pin-height", fixed ? height + "px" : "0px");
-    });
-    resize.observe(group);
-    resize.observe(list);
-    return () => {
-      resize.disconnect();
-      list.style.removeProperty("--pin-height");
-    };
-  });
   return (
     <section class="project pin-list" ref={group} aria-label={t.side.pinned}>
       <SessionRows sessions={props.sessions} onPin={props.onPin} onOrder={props.onOrder} />
