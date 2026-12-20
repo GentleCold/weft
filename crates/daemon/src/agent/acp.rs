@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    Attachment, FileDiff, ItemBody, OptionStyle, PermissionOption, ToolKind, ToolStatus, Usage,
+    Attachment, FileDiff, ItemBody, OptionStyle, PermissionOption, PlanStep, ToolKind, ToolStatus,
+    Usage,
 };
 
 use super::rpc::{error_text, Incoming, Rpc};
@@ -375,11 +376,14 @@ impl Adapter {
                 self.emit(AgentEvent::Commands(commands));
             }
             "config_option_update" => {
+                let Some(next) = configuration_update(self.configuration.as_ref(), update) else {
+                    return;
+                };
                 if let Some((_, model)) = configuration_model(update) {
                     self.emit(AgentEvent::Model(model.to_owned()));
-                    self.emit(AgentEvent::Efforts(effort_options(update)));
-                    self.configuration = Some(update.clone());
                 }
+                self.emit(AgentEvent::Efforts(effort_options(&next)));
+                self.configuration = Some(next);
             }
             "cursor_update" => {
                 track_cursor(update, self.last_message.as_deref(), &mut self.cursor);
@@ -791,13 +795,14 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
     })
 }
 
+fn model_option(snapshot: &Value) -> Option<&Value> {
+    snapshot["configOptions"].as_array()?.iter().find(|option| {
+        option["type"] == "select" && (option["category"] == "model" || option["id"] == "model")
+    })
+}
+
 fn configuration_model(snapshot: &Value) -> Option<(&str, &str)> {
-    let option = snapshot["configOptions"]
-        .as_array()?
-        .iter()
-        .find(|option| {
-            option["type"] == "select" && (option["category"] == "model" || option["id"] == "model")
-        })?;
+    let option = model_option(snapshot)?;
     Some((option["id"].as_str()?, option["currentValue"].as_str()?))
 }
 
@@ -806,6 +811,20 @@ fn effort_option(snapshot: &Value) -> Option<&Value> {
         row["type"] == "select"
             && matches!(row["id"].as_str(), Some("thought_level" | "thinking_level"))
     })
+}
+
+// An effort-only notification applies to the current model. Keep a pending
+// model change until the next prompt, but never carry levels to a new model.
+fn configuration_update(pending: Option<&Value>, update: &Value) -> Option<Value> {
+    if configuration_model(update).is_some() {
+        return Some(update.clone());
+    }
+    let effort = effort_option(update)?;
+    let mut next = update.clone();
+    if let Some(model) = pending.and_then(model_option) {
+        next["configOptions"] = json!([model, effort]);
+    }
+    Some(next)
 }
 
 fn effort_options(snapshot: &Value) -> Option<EffortOptions> {
@@ -831,7 +850,13 @@ async fn configure(
     mut snapshot: Value,
     events: &Events,
 ) -> anyhow::Result<()> {
-    let model = select_model(rpc, launch, session, &mut snapshot).await?;
+    let model = if snapshot["sessionUpdate"] == "config_option_update"
+        && configuration_model(&snapshot).is_none()
+    {
+        None
+    } else {
+        select_model(rpc, launch, session, &mut snapshot).await?
+    };
     let mut options = effort_options(&snapshot);
     if let Some(level) = launch.effort {
         let Some((row, offered)) = effort_option(&snapshot)
@@ -969,24 +994,23 @@ fn skill(update: &Value, previous: Option<ToolKind>) -> Option<String> {
 
 // Use only explicit ACP kinds and Antigravity's structured step list.
 // A tool title containing words like "think" is still an ordinary call.
-type PendingPlans = HashMap<String, ItemBody>;
+type PendingPlans = HashMap<String, Option<Vec<PlanStep>>>;
 
 fn plan(update: &Value, pending: &mut PendingPlans) -> Option<ItemBody> {
     let id = update["toolCallId"].as_str()?;
     if update["sessionUpdate"] == "tool_call" {
         pending.remove(id);
     }
-    if update["name"] == "update_steps" || pending.contains_key(id) {
-        if let Some(entries) = update["rawInput"].get("steps") {
-            pending.remove(id);
-            if let Some(steps) = step_list(entries) {
-                pending.insert(id.to_owned(), steps);
-            }
-        }
+    if update["name"] == "update_steps" {
+        pending.entry(id.to_owned()).or_default();
+    }
+    let steps = pending.get_mut(id)?;
+    if let Some(entries) = update["rawInput"].get("steps") {
+        *steps = step_list(entries);
     }
     match update["status"].as_str() {
-        Some("completed") => pending.remove(id),
-        Some("failed") => {
+        Some("completed") => pending.remove(id)?.map(|steps| ItemBody::Plan { steps }),
+        Some("failed" | "cancelled") => {
             pending.remove(id);
             None
         }
@@ -994,7 +1018,7 @@ fn plan(update: &Value, pending: &mut PendingPlans) -> Option<ItemBody> {
     }
 }
 
-fn step_list(entries: &Value) -> Option<ItemBody> {
+fn step_list(entries: &Value) -> Option<Vec<PlanStep>> {
     let rows = entries.as_array()?;
     if rows.is_empty()
         || rows.len() > 12
@@ -1007,9 +1031,7 @@ fn step_list(entries: &Value) -> Option<ItemBody> {
     {
         return None;
     }
-    Some(ItemBody::Plan {
-        steps: plan_steps(entries, "title"),
-    })
+    Some(plan_steps(entries, "title"))
 }
 
 fn tool(update: &Value, pending: &mut PendingPlans) -> ItemBody {
@@ -1141,6 +1163,37 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn effort_notifications_can_arrive_separately_from_model_changes() {
+        let model = json!({"sessionUpdate":"config_option_update","configOptions":[
+            {"id":"engine","category":"model","type":"select","currentValue":"test"}
+        ]});
+        let levels = json!({"sessionUpdate":"config_option_update","configOptions":[
+            {"id":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"}]}
+        ]});
+        let alone = configuration_update(None, &levels).unwrap();
+        assert_eq!(effort_options(&alone).unwrap().current, Some(Effort::Low));
+        assert!(configuration_model(&alone).is_none());
+        let both = configuration_update(Some(&model), &levels).unwrap();
+        assert_eq!(configuration_model(&both), Some(("engine", "test")));
+        assert_eq!(effort_options(&both), effort_options(&alone));
+        let reset = configuration_update(Some(&both), &model).unwrap();
+        assert!(effort_options(&reset).is_none());
+    }
+
+    #[test]
+    fn steps_can_arrive_after_the_tool_name() {
+        let mut pending = PendingPlans::default();
+        let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps"});
+        let mut call = tool(&start, &mut pending);
+        let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed",
+            "rawInput":{"steps":[{"title":"Test","status":"done"}]}});
+        update_tool(&mut call, &end, plan(&end, &mut pending));
+        assert!(matches!(call, ItemBody::Plan { steps } if steps[0].text == "Test"));
+        assert!(pending.is_empty());
+        assert!(plan(&end, &mut pending).is_none());
     }
 
     #[test]
