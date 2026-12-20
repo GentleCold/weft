@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.25 - 2026-12-20
+
+### Fixes
+
+- **client**: Improve game frame pacing and video transfers
+
 ## 0.1.24 - 2026-12-20
 
 ### Features
