@@ -126,6 +126,18 @@ export function reloadFile(sessionId: string, path: string): void {
   void load(sessionId, path, entry(fileKey(sessionId, path), sessionId, path));
 }
 
+/** Revalidate only the running prototype. Never cancel a shared transfer. */
+export function watchPrototype(sessionId: string, path: string) {
+  const timer = window.setInterval(() => {
+    if (document.hidden || !reachable(sessionId)) return;
+    const file = files.get(fileKey(sessionId, path));
+    if (file?.visible && file.state.status === "ready" && !file.request && file.digest) {
+      void load(sessionId, path, file);
+    }
+  }, 2500);
+  return () => clearInterval(timer);
+}
+
 /** The sender already has this blob. */
 export function keepFile(sessionId: string, path: string, mime: string, blob: Blob): void {
   const file = { path, mime, size: blob.size, blob, url: URL.createObjectURL(blob) };

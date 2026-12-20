@@ -146,7 +146,7 @@ pairing, see
    or a system-wide tunnel.
 5. Under **Settings → Machines**, select a machine. Sign in to a CLI
    or save a model provider. Choose the harness, account or provider,
-   model and effort in a project or the general directory.
+   model and effort after adding a project.
    Enter a branch only for a separate Git worktree. See the [guide](guide.md) and
    [security model](security.md) before opening untrusted projects.
 
@@ -234,7 +234,7 @@ It does not import plaintext messages from client storage.
 A new Hub in another account requires fresh pairing and
 [recovery](#back-up-and-recover-a-space).
 
-After reconnecting, check the general directory, project order, sample
+After reconnecting, check the registered directories, project order, sample
 messages and files, then create and verify a new v3 backup. Pending sends
 whose delivery was uncertain stay available for manual review.
 

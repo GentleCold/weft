@@ -21,9 +21,6 @@ pub(crate) mod peer;
 
 #[derive(clap::Args, Serialize, Deserialize)]
 pub struct Options {
-    /// Include the source thread ID for on-demand lookup. No history is copied.
-    #[arg(long)]
-    pub reference: bool,
     /// Installed CLI on the executing machine.
     #[arg(long, value_parser = ["codex", "claude", "agy"])]
     pub harness: Option<String>,
@@ -43,8 +40,6 @@ pub struct Options {
 pub struct Start {
     #[arg(long)]
     pub title: String,
-    #[arg(long)]
-    pub prompt: String,
     /// Check out a branch in a separate worktree.
     #[arg(long)]
     pub worktree: Option<String>,
@@ -64,7 +59,7 @@ pub enum Action {
     /// A failed program also makes weft exit unsuccessfully.
     Exec {
         machine: String,
-        /// Registered project name or ID. Defaults to the general directory.
+        /// Registered project name or ID. Optional if the target has a general directory.
         #[arg(long)]
         project: Option<String>,
         #[arg(last = true, required = true, num_args=1..)]
@@ -79,7 +74,8 @@ pub enum Action {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Start an independent thread in a registered project.
+    /// Create an empty linked thread. Use `weft send` to start a task.
+    /// The child can look up earlier context with `weft read`.
     Create {
         #[command(flatten)]
         options: Box<Options>,
@@ -155,6 +151,7 @@ pub struct Ticket {
     pub thread: String,
     pub root: String,
     pub previous: bool,
+    pub creator: Option<String>,
     token: String,
     bin: PathBuf,
     address: SocketAddr,
@@ -211,6 +208,7 @@ impl Reader {
             thread: spec.id.clone(),
             root: spec.root.clone(),
             previous: false,
+            creator: None,
             token: format!("{}.{}", spec.id, URL_SAFE_NO_PAD.encode(signature)),
             bin: self.bin.clone(),
             address: self.address,

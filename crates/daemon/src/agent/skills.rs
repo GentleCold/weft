@@ -66,7 +66,7 @@ fn reconcile(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn link(source: &Path, alias: &Path) -> anyhow::Result<bool> {
+pub(crate) fn link(source: &Path, alias: &Path) -> anyhow::Result<bool> {
     if fs::symlink_metadata(alias).is_ok() {
         return Ok(false);
     }
@@ -182,7 +182,7 @@ fn switch(name: &str, enabled: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn unlink(path: &Path) -> std::io::Result<()> {
+pub(crate) fn unlink(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     return fs::remove_dir(path);
     #[cfg(unix)]

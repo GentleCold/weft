@@ -1,6 +1,7 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { createMemo, createSignal, untrack } from "solid-js";
 
+import { branchLabel, clockTime } from "../lib/format";
 import { byId } from "../lib/list";
 import { projectName } from "../lib/names";
 import type { IconName } from "../lib/icons";
@@ -8,6 +9,7 @@ import type { Session } from "../proto";
 import { t } from "../strings";
 import { hub, sessionOf, threadRevision } from "./hub";
 import type { CrossReference } from "./outbox";
+import { content, readTail } from "./sessions";
 import { select } from "./ui";
 
 export interface Reference {
@@ -62,26 +64,57 @@ export function mentionable(id: string, thread: string) {
 // Share one index across visible mentions. Typing a prompt or receiving
 // a progress update does not scan the catalog for each chip.
 const titleKey = (thread: Session) => thread.project_id + ":" + (thread.title || t.side.untitled);
-const repeated = createMemo(() => {
-  const seen = new Set<string>();
-  const duplicates = new Set<string>();
+const qualifiers = createMemo(() => {
+  const groups = new Map<string, Session[]>();
   for (const thread of hub.sessions) {
     const key = titleKey(thread);
-    if (seen.has(key)) duplicates.add(key);
-    else seen.add(key);
+    const rows = groups.get(key);
+    if (rows) rows.push(thread);
+    else groups.set(key, [thread]);
   }
-  return duplicates;
+  const result = new Map<string, string>();
+  for (const rows of groups.values()) {
+    if (rows.length === 1) continue;
+    const tags = new Map<string, Session[]>();
+    for (const row of rows) {
+      const name = row.worktree && branchLabel(row.worktree);
+      const tag = name && name.length > 16 ? "…" + Array.from(name).slice(-15).join("")
+        : name || clockTime(row.created_at * 1000);
+      const matches = tags.get(tag);
+      if (matches) matches.push(row);
+      else tags.set(tag, [row]);
+    }
+    for (const [tag, matches] of tags) {
+      matches.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+      matches.forEach((row, i) => result.set(row.id, matches.length === 1 ? tag : (i + 1) + " · " + tag));
+    }
+  }
+  return result;
 });
 
-function caption(thread: Session) {
-  const title = thread.title || t.side.untitled;
-  return thread.forked_from || repeated().has(titleKey(thread)) ? thread.id.slice(-8) + " · " + title : title;
+function caption(thread: Session, qualified = false) {
+  let title = thread.title || t.side.untitled;
+  if (qualified) {
+    const project = byId(hub.projects, thread.project_id);
+    title = [machine(thread.id)?.name, project && projectName(project), title].filter(Boolean).join(" / ");
+  }
+  const tag = qualifiers().get(thread.id);
+  // The picker and inline chips elide on the right, especially on phones.
+  return tag ? tag + " · " + title : title;
 }
 
-export function address(thread: Session) {
-  const project = byId(hub.projects, thread.project_id);
-  return [machine(thread.id)?.name, project && projectName(project), caption(thread)]
-    .filter(Boolean).join(" / ");
+// Never subscribe to another thread or fetch a transcript to populate the picker.
+function excerpt(id: string) {
+  return readTail(id, items => {
+    const rows = items.length ? items : content.views[id]?.preview;
+    if (!rows) return;
+    for (let i = rows.length - 1; i >= Math.max(0, rows.length - 64); i--) {
+      const { parent, body } = rows[i];
+      if (!parent && body.kind === "user" && body.text) {
+        return body.text.slice(0, 96).replace(/@\{[a-f0-9]{32}\}/g, "@…").replace(/\s+/g, " ").trim();
+      }
+    }
+  });
 }
 
 // Freeze the user's selections before sending. Retries cannot acquire
@@ -107,8 +140,7 @@ export function crossReferences(owner: Session, refs: Reference[]): CrossReferen
 export function label(id: string, ref: Reference) {
   const session = linkedThread(id, ref.thread);
   if (!session) return t.thread.missing;
-  const name = session.project_id === sessionOf(id)?.project_id ? caption(session) : address(session);
-  return "@" + name;
+  return "@" + caption(session, session.project_id !== sessionOf(id)?.project_id);
 }
 
 export function visit(id: string, ref: Reference) {
@@ -135,26 +167,31 @@ export function referenceChoices(id: string, input: () => string | undefined) {
     const places = new Map(hub.projects.filter((p) => machines.has(p.machine_id))
       .map((p) => [p.id, { machine: p.machine_id, note: machines.get(p.machine_id) + " / " + projectName(p) }]));
     const sessions = hub.sessions;
-    const owners = new Map(hub.presets.map((preset) => [preset.id, preset.machine_id]));
+    const presets = new Map(hub.presets.map(p => [p.id, p]));
     return untrack(() => sessions.flatMap((thread) => {
       const place = places.get(thread.project_id);
-      if (!place || thread.id === id || thread.needs_access ||
-          place.machine !== owners.get(thread.preset_id)) return [];
-      const { note } = place;
+      const preset = presets.get(thread.preset_id);
+      if (!place || thread.id === id || thread.needs_access || place.machine !== preset?.machine_id) return [];
+      const { note: group } = place;
       const label = caption(thread);
       const value = reference(thread.id);
-      return [{ value, label, note, archived: !!thread.archived, search: (label + " " + note + " " + thread.id).toLowerCase(),
+      const info = qualifiers().has(thread.id) ? [
+        thread.forked_from && t.wake.forked, t.cli[preset.cli], clockTime(thread.updated_at * 1000), excerpt(thread.id),
+      ] : [];
+      const note = [thread.archived && t.side.readOnly, ...info].filter(Boolean).join(" · ");
+      const search = [label, group, note, thread.id, thread.worktree].join(" ").toLowerCase();
+      return [{ value, label, note, group, archived: !!thread.archived, search,
         local: thread.project_id === project, recent: thread.updated_at }];
     }).sort((a, b) => Number(a.archived) - Number(b.archived) ||
-      Number(b.local) - Number(a.local) || a.note.localeCompare(b.note) || b.recent - a.recent));
+      Number(b.local) - Number(a.local) || a.group.localeCompare(b.group) || b.recent - a.recent));
   });
   const options = createMemo((): Option[] => {
     const word = input()?.toLowerCase();
     if (word === undefined) return [];
     const rows = catalog().filter((row) => row.search.includes(word));
     const end = page().term === word ? page().size : PAGE;
-    const choices: Option[] = rows.slice(0, end).map(({ value, label, note, archived }) =>
-      ({ value, label, group: note, note: archived ? t.side.readOnly : undefined,
+    const choices: Option[] = rows.slice(0, end).map(({ value, label, note, group, archived }) =>
+      ({ value, label, group, note,
         icon: archived ? "archive" : "conversation" }));
     if (rows.length > end) choices.push({ value: "/more", icon: "down",
       label: t.thread.moreThreads, note: end + " / " + rows.length });

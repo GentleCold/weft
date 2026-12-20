@@ -195,7 +195,10 @@ async fn main() -> anyhow::Result<()> {
         status_tx,
     );
     let identity = hub_link::Identity {
-        workspace: workspace::general().await?.to_string_lossy().into_owned(),
+        // Protocol 11 includes this path. Advertising it must never create a directory.
+        workspace: workspace::expand_home("~/.weft/workspace")
+            .to_string_lossy()
+            .into_owned(),
         access: access.clone(),
         meeting,
         token: saved.token.clone(),

@@ -53,7 +53,7 @@ export function RemoteCard(props: { session: string; record: RemoteRecord }) {
       <Show when={ticket().preset}><span>{r.preset}</span><bdi>{ticket().preset}</bdi></Show>
       <Show when={creating()}>
         <span>{r.thread}</span><bdi>{visible(action().title)}</bdi>
-        <span>{r.prompt}</span><pre>{visible(action().prompt)}</pre>
+        <Show when={action().prompt}><span>{r.prompt}</span><pre>{visible(action().prompt)}</pre></Show>
       </Show>
     </div>
     <Show when={props.record.result}>

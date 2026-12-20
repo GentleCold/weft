@@ -128,8 +128,6 @@ impl Session {
                         "Remote creation uses the registered directory."
                     );
                     payload.title = start.title;
-                    payload.prompt = start.prompt;
-                    payload.reference = options.reference;
                     payload.provider = options.provider;
                     payload.model = options.model;
                     payload.effort = options.effort;

@@ -1,5 +1,5 @@
 //! One timer and one small index for a machine. The session writer alone
-//! accepts a wake or a new thread's first instruction. A disconnect pauses
+//! accepts a wake or finalizes a registration. A disconnect pauses
 //! delivery until the Hub confirms the live machine and its current routes.
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -30,7 +30,9 @@ pub struct Creation {
     pub issued: u64,
     pub enrollment: String,
     pub registration: Registration,
-    pub reference: bool,
+    // Preserve a pending instruction saved before an upgrade for manual
+    // review only. New registrations never store or execute one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt: String,
     pub directory: crate::worktree::Identity,
     pub root: String,
@@ -51,10 +53,13 @@ pub(crate) fn hold(request: &Registration, config: &Config) -> bool {
 }
 
 impl Creation {
-    pub fn instruction(&self, approved: bool) -> weft_proto::Queued {
+    pub fn held_instruction(&self) -> Option<weft_proto::Queued> {
+        if self.prompt.is_empty() {
+            return None;
+        }
         use weft_proto::{MessageRoute, Queued, SendMode, SendStatus};
         let request = &self.registration;
-        Queued {
+        Some(Queued {
             revision: weft_common::new_id(),
             id: receipt_id(&request.id),
             text: self.prompt.clone(),
@@ -65,10 +70,10 @@ impl Creation {
                 wake_at: None,
             }),
             notify: None,
-            delivery: (!approved).then_some(SendStatus::Review),
+            delivery: Some(SendStatus::Review),
             effort: None,
             reply: None,
-        }
+        })
     }
 }
 

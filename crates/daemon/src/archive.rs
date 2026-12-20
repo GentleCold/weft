@@ -466,6 +466,8 @@ pub fn pack(
         );
         meta.timeline.ready_wake = None;
         meta.timeline.inherited = None;
+        meta.timeline.creator = None;
+        meta.timeline.first_delivery = None;
         meta.timeline.wake_paths.clear();
         if let Some(side) = &mut meta.side {
             if side.answer.is_none() && side.problem.is_empty() {
@@ -1228,6 +1230,8 @@ fn unpack(
                 }
                 crate::agenda::disarm(&mut meta);
                 meta.timeline.inherited = None;
+                meta.timeline.creator = None;
+                meta.timeline.first_delivery = None;
                 store::put_meta(&tx, &id, &meta)?;
                 current = Some(id);
             }

@@ -224,3 +224,15 @@ async fn failed_reads_and_unpublished_forks_never_allow_delivery() -> Result<()>
     assert_eq!(poll().await?, Unconfirmed);
     Ok(())
 }
+
+#[test]
+fn empty_thread_receipt_survives_restart_for_its_creator_only() -> Result<()> {
+    let db = fixture()?;
+    db.execute(
+        "UPDATE sessions SET timeline=? WHERE id='t'",
+        [r#"{"creator":"s"}"#],
+    )?;
+    assert_eq!(statuses(&db, "s", &["thread-t"], false)?, [Started]);
+    assert_eq!(statuses(&db, "other", &["thread-t"], false)?, [Unconfirmed]);
+    Ok(())
+}

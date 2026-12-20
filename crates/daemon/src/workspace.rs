@@ -106,17 +106,6 @@ pub fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// A general thread has a real directory, independent of the installation.
-/// Never place generated instructions or credentials in the user's projects.
-pub async fn general() -> anyhow::Result<PathBuf> {
-    let path = dirs::home_dir()
-        .ok_or_else(|| anyhow::anyhow!("no home directory"))?
-        .join(".weft")
-        .join("workspace");
-    tokio::fs::create_dir_all(&path).await?;
-    Ok(tokio::fs::canonicalize(path).await?)
-}
-
 /// Only a submitted project path may create other directories. Browsing, typing,
 /// and opening a session never create one. Keep the user's home shorthand.
 pub async fn ensure_directory(input: &str) -> Result<String, String> {

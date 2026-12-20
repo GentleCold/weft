@@ -100,9 +100,8 @@ pub async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) -> Result
             action.model.as_deref(),
             action.effort.as_deref(),
         )?;
-        let mut started = route.started.subscribe();
+        let mut registered = route.registered.subscribe();
         let creation = crate::agenda::Creation {
-            reference: action.reference,
             issued: config.archive_serial,
             enrollment: node.store().enrollment.to_string(),
             directory,
@@ -119,7 +118,7 @@ pub async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) -> Result
                 cwd: project.cwd.clone(),
                 worktree: None,
             },
-            prompt: action.prompt,
+            prompt: String::new(),
         };
         let meta = crate::store::Meta {
             title: action.title,
@@ -137,8 +136,8 @@ pub async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) -> Result
         );
         saved.await?.map_err(anyhow::Error::msg)?;
         let _ = node.store().agenda.send(Some(job.clone()));
-        started.wait_for(|ok| *ok).await?;
-        Ok(serde_json::json!({"id":job, "status":"started"}))
+        registered.wait_for(|ok| *ok).await?;
+        Ok(serde_json::json!({"id":job, "status":"registered"}))
     };
     timeout(
         Duration::from_secs(8),
@@ -157,7 +156,7 @@ pub async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) -> Result
             biased;
             _ = stop.wait_for(|stopped| *stopped) => return Ok(()),
             _ = &mut deadline => break if request.kind == RemoteKind::Create {
-                Response::Unconfirmed("Thread launch not confirmed.".into())
+                Response::Unconfirmed("Thread registration not confirmed.".into())
             } else {
                 Response::Failed("Time limit reached. Earlier changes may remain.".into())
             },

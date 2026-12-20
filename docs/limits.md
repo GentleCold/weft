@@ -79,7 +79,14 @@ reporting uses SGR. Input echo depends on the round trip to the machine.
   Highlighting is skipped for large files. Semantic navigation depends
   on an enabled language server and a usable project index. A name match
   alone cannot establish which definition a reference uses.
-- Document previews are read-only. Static HTML is limited to 2 MB.
+- Document previews are read-only. HTML is limited to 2 MB.
+  Interactive preview supports inline CSS, common form controls, timers
+  and inline JavaScript in a virtual DOM. It cannot load external
+  libraries, linked files or network resources. Browser-specific APIs,
+  canvas and exact layout measurements are unavailable. The interpreter
+  has a 48 MiB memory limit. Live updates stop on expensive scripts or
+  large DOM snapshots (over 256,000 characters, 1,600 less-than
+  signs or 4,000 equals signs). Do not enter secrets into previews.
   Office packages have a 64 MiB expansion budget and at most 4,096
   entries. DOCX and PPTX XML parts are limited to 8 MB. DOCX groups
   80 blocks per page. Spreadsheet previews stop at 5,000 rows or 128
@@ -119,10 +126,3 @@ your platform in [setup](setup.md#downloads).
 Browser tests at phone widths exercise layout and touch interaction.
 System file pickers, keyboard switching, camera focus, notifications and
 platform installers still need verification on each target device.
-
-## Follow-up
-
-Interactive HTML previews should let the reader explicitly run a local
-prototype, use its controls and see motion in an isolated environment
-without access to app credentials, local files, native APIs or external
-networks. The current preview remains static.

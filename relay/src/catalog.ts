@@ -240,14 +240,6 @@ export class Catalog {
     check(![...this.machines.values()].some((m) => m.id !== id && m.endpoint?.room === hello.room));
     const clis = [...new Set(hello.clis)].filter((cli) => Object.hasOwn(EFFORTS, cli));
     const defaults: RecordOf[] = [];
-    const general = field(hello.workspace, 8192);
-    check(general);
-    const directories = [...this.projects.values()].filter((p) => p.machine_id === id);
-    if (!directories.some((p) => p.general)) {
-      const existing = directories.find((p) => p.cwd === general);
-      defaults.push(existing ? { ...existing, general: true } :
-        { machine_id: id, id: random(), cwd: general, general: true, name: "General", created_at: now() });
-    }
     for (const cli of clis) {
       if ([...this.presets.values()].some((p) => p.machine_id === id && p.cli === cli && !p.env_id)) continue;
       defaults.push({ id: random(), machine_id: id, cli, created_at: now() });
@@ -449,7 +441,7 @@ export class Catalog {
         const id = key(m.id);
         const project = this.projects.get(id);
         const machine = project && this.machines.get(project.machine_id);
-        check(machine && project && !project.general);
+        check(machine && project);
         check(![...this.sessions.values()].some((s) => s.project_id === id), "in use");
         await this.commit([{ ...machine, project_order: machine.project_order.filter((p) => p !== id) }], [id]);
         return machine.id;

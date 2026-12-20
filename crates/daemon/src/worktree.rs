@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use crate::workspace::git;
 
+mod skills;
+
 /// Where the worktrees of a repository go, from its top directory.
 const HOME: [&str; 2] = [".weft", "worktrees"];
 /// The exclude pattern that hides them.
@@ -41,7 +43,7 @@ pub async fn prepare(directory: &str, branch: &str) -> Result<String, String> {
         })?;
     let top = PathBuf::from(top);
     let prefix = line(cwd, &["rev-parse", "--show-prefix"]).await?;
-    let mut root = top;
+    let mut root = top.clone();
     for part in HOME {
         root.push(part);
         match tokio::fs::create_dir(&root).await {
@@ -90,6 +92,9 @@ pub async fn prepare(directory: &str, branch: &str) -> Result<String, String> {
             let _ = git(cwd, &["branch", "-d", branch], QUICK).await;
         }
         return Err("the selected directory is not in this commit".to_string());
+    }
+    if let Err(error) = skills::install(&top, &root, Path::new(&prefix)).await {
+        tracing::warn!(%error, "could not finish linking worktree skills");
     }
     Ok(inside.to_string_lossy().into_owned())
 }
@@ -214,13 +219,24 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
     let shown = top.display();
     // Status intentionally skips assume-unchanged and sparse entries.
     // Auto-removal needs positive evidence that *every* file was checked.
-    match git(&top, &["ls-files", "-v", "-z"], QUICK).await {
+    let tracked = match git(&top, &["ls-files", "-v", "-z"], QUICK).await {
         Ok(entries)
             if entries
                 .split_terminator('\0')
-                .all(|row| row.starts_with("H ")) => {}
+                .all(|row| row.starts_with("H ")) =>
+        {
+            entries
+        }
         _ => return tracing::info!("kept worktree {shown}: the index can hide local changes"),
+    };
+    let current = line(&top, &["symbolic-ref", "--quiet", "HEAD"]).await;
+    if current != Ok(format!("refs/heads/{branch}")) {
+        return tracing::info!("kept worktree {shown}: no longer on branch {branch}");
     }
+    let Ok(links) = skills::detach(&top, &tracked).await else {
+        return;
+    };
+
     match git(
         &top,
         &[
@@ -235,14 +251,14 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
     .await
     {
         Ok(changes) if changes.is_empty() => {}
-        _ => return tracing::info!("kept worktree {shown}: it has uncommitted changes"),
+        _ => {
+            skills::restore(&top, links).await;
+            return tracing::info!("kept worktree {shown}: it has uncommitted changes");
+        }
     }
     let at = top.to_string_lossy();
-    let current = line(&top, &["symbolic-ref", "--quiet", "HEAD"]).await;
-    if current != Ok(format!("refs/heads/{branch}")) {
-        return tracing::info!("kept worktree {shown}: no longer on branch {branch}");
-    }
     if let Err(problem) = git(&top, &["worktree", "remove", &at], CHECKOUT).await {
+        skills::restore(&top, links).await;
         return tracing::warn!("kept worktree {shown}: {problem}");
     }
     tracing::info!("removed worktree {shown}");

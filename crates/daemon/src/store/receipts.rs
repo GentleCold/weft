@@ -174,14 +174,15 @@ fn resolve(
         if ids.is_empty() {
             continue;
         }
-        let (queue, preparing) = db
+        let (queue, preparing, creator) = db
             .query_row(
-                "SELECT queue, creation IS NOT NULL FROM sessions WHERE id=?1",
+                "SELECT queue, creation IS NOT NULL, json_extract(timeline,'$.creator') FROM sessions WHERE id=?1",
                 [target],
                 |r| {
                     Ok((
                         json_field::<Vec<weft_proto::Queued>>(r, 0)?,
                         r.get::<_, bool>(1)?,
+                        r.get::<_, Option<String>>(2)?,
                     ))
                 },
             )
@@ -190,6 +191,10 @@ fn resolve(
         let receipt = crate::agenda::receipt_id(target);
         if preparing {
             ids.remove(receipt.as_str());
+        } else if creator.as_deref() == Some(source) {
+            if let Some(at) = ids.remove(receipt.as_str()) {
+                changes.push((at, Started));
+            }
         }
         for entry in queue {
             if entry

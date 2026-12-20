@@ -227,7 +227,7 @@ export function ProjectDialog(props: {
             <Button disabled={saving()} onClick={enter}>{t.project.migrate}</Button>
           </Show>
           <footer class="form-foot">
-            <Show when={editing && !props.project?.general && !hub.sessions.some((s) => s.project_id === start.id)}>
+            <Show when={editing && !hub.sessions.some((s) => s.project_id === start.id)}>
               <Button kind="danger" disabled={saving()} onClick={remove}>
                 {t.project.delete}
               </Button>

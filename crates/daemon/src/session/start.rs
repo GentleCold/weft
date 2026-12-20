@@ -22,10 +22,8 @@ impl Session {
         let references =
             Self::references(&self.id, &entry, &self.shared.config.borrow(), self.issued)?;
         let source = dispatch::source(&entry).map(str::to_owned);
-        let include_source = self.meta.creation.as_ref().is_none_or(|c| c.reference);
-        let first = self.meta.creation.is_some();
-        if first && entry.id != crate::agenda::receipt_id(&self.id) {
-            return Err("The first instruction is still being registered.".into());
+        if self.meta.creation.is_some() {
+            return Err("Thread registration is still pending.".into());
         }
         let wake = entry.route.as_ref().and_then(|r| r.wake_at).is_some();
         let Queued {
@@ -94,7 +92,6 @@ impl Session {
             None
         };
         let mut next = self.after_prompt(&id, consume);
-        next.creation = None;
         if next.title.is_empty() && source.is_none() {
             // A message that is its attachments is named after the first.
             let said = match (text.trim(), attachments.first()) {
@@ -152,7 +149,7 @@ impl Session {
                 && references.iter().flatten().all(|link| {
                     crate::reader::visible(&config, &session.id, prompt, link, session.issued)
                 })
-                && (!(wake || first || source.is_some()) || session.hub_online())
+                && (!(wake || source.is_some()) || session.hub_online())
         };
         self.writable()?;
         if !allowed(self, &id) {
@@ -180,6 +177,7 @@ impl Session {
         next.queue.retain(|entry| entry.id != item.id);
         next.timeline.wake_paths.remove(&item.id);
         next.timeline.ready_wake = None;
+        next.timeline.first_delivery = None;
         let dequeued = next.queue.len() != self.meta.queue.len();
         self.shared
             .store
@@ -278,7 +276,7 @@ impl Session {
             let prompt = if wake {
                 format!("[Weft wake]\n{text}")
             } else {
-                dispatch::prompt(text, source.as_deref().filter(|_| include_source))
+                dispatch::prompt(text, source.as_deref())
             };
             let text = agent.locations.explain(prompt);
             // A reused process cannot rotate its environment. An inherited
@@ -295,21 +293,6 @@ impl Session {
                 attachments,
                 proposal,
             });
-        }
-        if first {
-            if let Some(route) = source.as_deref().and_then(|sender| {
-                self.shared
-                    .config
-                    .borrow()
-                    .reader
-                    .as_ref()?
-                    .network
-                    .access
-                    .remote
-                    .creation(&self.id, sender)
-            }) {
-                route.started();
-            }
         }
         self.set_state(SessionState::Running);
         Ok(())
@@ -356,6 +339,12 @@ impl Session {
         self.meta.timeline.ready()?;
         let mut launch = launch(&self.shared.config.borrow(), &self.id, true)?;
         if let Some(ticket) = &mut launch.reader {
+            if let Some(parent) = &self.meta.timeline.creator {
+                let config = self.shared.config.borrow();
+                if crate::reader::peer::partners(&config, &self.id).contains_key(parent) {
+                    ticket.creator = Some(parent.clone());
+                }
+            }
             ticket.previous = self
                 .meta
                 .timeline

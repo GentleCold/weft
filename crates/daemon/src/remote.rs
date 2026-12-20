@@ -38,19 +38,20 @@ fn validate(request: &RemoteRequest, action: &RemoteAction) -> Result<()> {
         action.nonce.len() == 32 && request.digest == digest(action),
         "changed request"
     );
+    // Protocol 11 records include these fields. Creation cannot carry a task.
+    ensure!(
+        !action.reference && action.prompt.is_empty(),
+        "send a separate message after creation"
+    );
     ensure!(
         request.kind == RemoteKind::Create
-            || (!action.reference
-                && action.provider.is_none()
-                && action.model.is_none()
-                && action.effort.is_none()),
+            || (action.provider.is_none() && action.model.is_none() && action.effort.is_none()),
         "unexpected thread settings"
     );
     match request.kind {
         RemoteKind::Exec => {
             ensure!(
-                action.prompt.is_empty()
-                    && action.title.is_empty()
+                action.title.is_empty()
                     && action.argv.first().is_some_and(|v| !v.is_empty())
                     && !action.argv.iter().any(|v| v.contains('\0')),
                 "invalid argument vector"
@@ -64,10 +65,9 @@ fn validate(request: &RemoteRequest, action: &RemoteAction) -> Result<()> {
                     && !action.title.chars().any(char::is_control),
                 "choose a one-line title of at most 120 characters"
             );
-            crate::agenda::check_text(&action.prompt)?;
         }
         RemoteKind::Projects => ensure!(
-            action.argv.is_empty() && action.title.is_empty() && action.prompt.is_empty(),
+            action.argv.is_empty() && action.title.is_empty(),
             "invalid listing"
         ),
     }
@@ -102,7 +102,7 @@ pub struct Route {
     accepted: OnceLock<RemoteAction>,
     claimed: watch::Sender<bool>,
     stopped: watch::Sender<bool>,
-    started: watch::Sender<bool>,
+    registered: watch::Sender<bool>,
 }
 
 pub type Event = Result<Arc<Route>, String>;
@@ -225,7 +225,7 @@ impl Control {
             accepted: OnceLock::new(),
             claimed: watch::channel(false).0,
             stopped: watch::channel(false).0,
-            started: watch::channel(false).0,
+            registered: watch::channel(false).0,
         });
         let mut jobs = self.jobs.lock().unwrap();
         if incoming {
@@ -308,13 +308,11 @@ impl Route {
                 .project
                 .as_ref()
                 .is_some_and(|p| p.id == r.project_id && p.cwd == r.cwd)
-            && self.accepted.get().is_some_and(|a| {
-                a.title == title && a.prompt == creation.prompt && a.reference == creation.reference
-            })
+            && self.accepted.get().is_some_and(|a| a.title == title)
     }
 
-    pub fn started(&self) {
-        self.started.send_replace(true);
+    pub fn registered(&self) {
+        self.registered.send_replace(true);
     }
 
     pub async fn run(

@@ -15,7 +15,7 @@ mod local;
 mod mcp;
 mod memory;
 mod rpc;
-mod skills;
+pub(crate) mod skills;
 mod slash;
 pub use slash::Commands;
 
@@ -343,7 +343,16 @@ impl Launch {
         } else {
             ""
         };
-        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for projects, linked threads, messages and wakes.{hint}",
+        let parent = ticket
+            .creator
+            .as_ref()
+            .map(|id| {
+                format!(
+                    " Created by thread {id}. Use `weft read {id}` for earlier context if needed."
+                )
+            })
+            .unwrap_or_default();
+        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for projects, linked threads, messages and wakes.{hint}{parent}",
             ticket.thread, self.cwd.display(), ticket.root)
     }
 
