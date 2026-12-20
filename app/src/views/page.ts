@@ -424,6 +424,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     // Locate the original turn by its last row if its prompt was clipped.
     if (saved?.file !== undefined) {
       const at = ord >= 0 ? ord : saved.fileEnd && position(saved.fileEnd);
+      if (typeof at !== "number" && editTurn() !== itemId) return false;
       root = (typeof at === "number" ? starts()[lowerBound(starts(), at + 1)] ?? count() : count()) - 1;
     }
     const was = root >= from() && root < to();
@@ -567,7 +568,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
         resume = undefined;
         setWaiting("");
         pinned = true;
-        bring(id, (found) => {
+        const restored = bring(id, (found) => {
           const body = saved.passage && passages(found);
           if (body?.getAttribute("aria-busy") === "true" &&
               !body.children[saved.passage!.index]?.matches(".passage:not(.reserved)")) {
@@ -580,6 +581,10 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
             pendingFile = { anchor: saved, top: list.scrollTop };
           }
         }, saved.run || saved.file !== undefined ? undefined : reveal, saved);
+        if (!restored && file !== undefined) {
+          pendingFile = undefined;
+          toEnd();
+        }
       } else if (!pinned && !travelling && heldTop === list.scrollTop && saved.anchor && !pendingFile) {
         const node = find(saved.anchor.id, saved.anchor.run, saved.anchor.file);
         if (node) {

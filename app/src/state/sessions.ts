@@ -1813,8 +1813,8 @@ async function requestSession<K extends Reply["kind"]>(
   }, undefined, signal);
   // One restored file can contain hundreds of deferred patches. Queue
   // them before allocating request IDs, just like file downloads.
-  const download = what.kind === "read_file" || what.kind === "patch";
-  const reply = await (download ? daemon.frames.download(signal, send) : send());
+  const patch = what.kind === "patch";
+  const reply = await (what.kind === "read_file" || patch ? daemon.frames.download(signal, send, patch) : send());
   return expected(reply, expect);
 }
 

@@ -37,32 +37,34 @@ export class Frames {
   private partial = new Map<number | string, Frame>();
   private files = new Map<string, FileJob>();
   private waiting = new Set<() => void>();
+  private patches = new Set<() => void>();
   private downloads = 0;
 
   // Match the daemon's two bulk slots, but hold each through worker decoding.
   // Wait before registering a request so queued files have no data or timeout.
-  async download<T>(signal: AbortSignal | undefined, send: () => Promise<T>): Promise<T> {
+  async download<T>(signal: AbortSignal | undefined, send: () => Promise<T>, patch = false): Promise<T> {
     signal?.throwIfAborted();
     if (this.downloads < 2) this.downloads++;
     else await new Promise<void>((resolve, reject) => {
+      const queue = patch ? this.patches : this.waiting;
       const cancel = () => {
-        this.waiting.delete(start);
+        queue.delete(start);
         reject(signal?.reason);
       };
       const start = () => {
-        this.waiting.delete(start);
+        queue.delete(start);
         signal?.removeEventListener("abort", cancel);
         resolve();
       };
-      this.waiting.add(start);
+      queue.add(start);
       signal?.addEventListener("abort", cancel, { once: true });
     });
     try {
       signal?.throwIfAborted();
       return await send();
     } finally {
-      // Transfer the slot directly so a new arrival cannot jump the queue.
-      const next = this.waiting.values().next().value;
+      // Opening a file takes priority over the rest of a long patch list.
+      const next = this.waiting.values().next().value ?? this.patches.values().next().value;
       if (next) next();
       else this.downloads--;
     }

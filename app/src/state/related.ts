@@ -81,22 +81,30 @@ export async function earlierFiles(id: string, signal: AbortSignal) {
 }
 
 export function related(id: string, section: HistorySection, active: () => boolean = () => true) {
-  const [result, setResult] = createSignal<{ revision: string; data: Batch }>();
+  const [result, setResult] = createSignal<{ range: string; revision: string; data: Batch }>();
   const [pending, setPending] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   const [attempt, retry] = createSignal<{ key?: string; next?: number }>();
-  const revision = createMemo(() => {
+  const range = createMemo(() => {
     const view = content.views[id];
-    if (view?.loaded && view.start) return JSON.stringify([view.epoch, historyRun(id), view.earlier, view.start]);
+    if (view?.loaded && view.start) return JSON.stringify([view.epoch, historyRun(id), view.positionsAt, view.start]);
   });
+  const revision = () => range() && range() + ":" + content.views[id].earlier;
   const data = () => {
     const saved = result();
     return saved && saved.revision === revision() ? saved.data : undefined;
   };
+  // Updates to older rows can stream while a child works. Keep the last
+  // verified summary on screen, but never page from a stale cursor or
+  // carry it across a rewind or a replacement of the prefix.
+  const visible = () => {
+    const saved = result();
+    return section === "edits" && saved?.data.turn && saved.range === range() ? saved.data : data();
+  };
   const enabled = createMemo(active);
   createEffect(() => {
     const key = revision();
-    if (key && enabled()) return { key, online: reachable(id), attempt: attempt() };
+    if (key && enabled()) return { key, range: range()!, online: reachable(id), attempt: attempt() };
   }, (target) => {
     setFailed(false);
     const prior = untrack(data);
@@ -115,7 +123,7 @@ export function related(id: string, section: HistorySection, active: () => boole
       if (section === "edits" && prior?.next && data.turn && data.items.length) {
         reading(id).edits = { turn: data.turn, first: data.items[0].ord };
       }
-      setResult({ revision: target.key, data });
+      setResult({ range: target.range, revision: target.key, data });
     };
     // Passive summaries leave the link free while choosing a thread.
     const timer = window.setTimeout(() => {
@@ -125,7 +133,7 @@ export function related(id: string, section: HistorySection, active: () => boole
     }, requested?.key !== target.key && (section === "edits" || section === "prompts") ? 360 : 0);
     return () => { window.clearTimeout(timer); cancel.abort(); };
   });
-  return { items: () => data()?.items ?? empty.items, loaded: () => !!data(), turn: () => data()?.turn,
+  return { items: () => visible()?.items ?? empty.items, loaded: () => !!visible(), turn: () => visible()?.turn,
     pending, failed, more: () => !!data()?.next && !pending(),
     retry: () => retry({ key: revision(), next: data()?.next }) };
 }

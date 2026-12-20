@@ -670,8 +670,16 @@ test("deferred patches share the two download slots across a long edit history",
   const { query } = await vite.ssrLoadModule("/src/state/sessions.ts");
   const reads = Array.from({ length: 80 }, (_, ord) =>
     query("a", { kind: "patch", id: "row" + ord, seq: ord + 1, ord, patch: 0 }, "patch"));
+  const file = query("a", { kind: "read_file", path: "notes.md" }, "file");
   for (let i = 0; i < reads.length; i++) {
     await tick();
+    if (i === 1) {
+      const next = sent.find((m) => m.query?.kind === "read_file");
+      assert.ok(next);
+      link.onMessage({ type: "response", request_id: next.request_id, reply: { kind: "file", data: "" } });
+      await file;
+      await tick();
+    }
     const patches = sent.filter((m) => m.query?.kind === "patch");
     assert.equal(patches.length, Math.min(i + 2, reads.length));
     assert.equal(patches[i].query.ord, i);
@@ -681,7 +689,7 @@ test("deferred patches share the two download slots across a long edit history",
 });
 
 test("resuming a long edit list stays bounded and does not include older turns", async (t) => {
-  const { sent, link, target } = await fixture(t, 100);
+  const { sent, link, target, receive } = await fixture(t, 100);
   preloadRecent(() => target);
   const { related } = await vite.ssrLoadModule("/src/state/related.ts");
   const { reading } = await vite.ssrLoadModule("/src/state/reading.ts");
@@ -726,6 +734,24 @@ test("resuming a long edit list stays bounded and does not include older turns",
   await answer(76, "older");
   assert(edits.failed());
   assert.equal(edits.items()[0].ord, 77);
+  const previous = edits.items();
+  for (let seq = 102; seq < 110; seq++) {
+    receive({ type: "append", item_id: "child", seq, text: "." });
+    t.mock.timers.tick(120);
+    assert.equal(edits.items(), previous);
+    assert.equal(edits.turn(), "start");
+    assert.equal(edits.more(), false);
+  }
+  receive({ type: "upsert", items: [{ id: "child", seq: 110, ord: 70, body: { kind: "agent", text: "done" } }] });
+  assert.equal(edits.items(), previous);
+  t.mock.timers.tick(360);
+  await tick();
+  assert.equal(queries().at(-1).query.before, 100);
+  link.onMessage({ type: "response", request_id: queries().at(-1).request_id,
+    reply: { kind: "related", turn: "start", items: [], more: false, indexing: false } });
+  await tick();
+  flush();
+  assert.deepEqual(edits.items(), []);
 });
 
 test("a small upward scroll holds its row while history prepends and the live end changes", async (t) => {
