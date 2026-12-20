@@ -2,6 +2,7 @@
 // themselves keep their identity while the strip is reordered.
 import { createEffect, For, onSettled, Show } from "solid-js";
 
+import { scrollStrip } from "../lib/drag";
 import { byId } from "../lib/list";
 import { baseName, uploadId } from "../lib/paths";
 import type { ReviewRange } from "../proto";
@@ -173,11 +174,7 @@ export function FileTabs(props: { layout: Layout }) {
   };
   return (
     <div class="file-tabs" ref={strip} role="tablist" aria-label={t.viewer.tabs}
-      onWheel={(event) => {
-        if (event.ctrlKey || event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return;
-        event.preventDefault();
-        strip.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
-      }}>
+      onWheel={scrollStrip}>
       <For each={opened()}>{(tab, at) => {
         const selected = () => viewing() === tab;
         const title = () => [

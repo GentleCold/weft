@@ -1,3 +1,11 @@
+/** Use a vertical wheel on an overflowing strip without intercepting trackpad pans or zoom. */
+export function scrollStrip(event: WheelEvent & { currentTarget: HTMLElement }): void {
+  const strip = event.currentTarget;
+  if (event.ctrlKey || event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return;
+  event.preventDefault();
+  strip.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+}
+
 /** Handles drag directly. Only panning selectable code requires Space. */
 export function captureDrag(element: HTMLElement, event: PointerEvent, cancel: () => void, space = false): boolean {
   const held = () => !space || document.documentElement.hasAttribute("data-space");
