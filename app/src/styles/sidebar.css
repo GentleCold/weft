@@ -128,11 +128,11 @@
   position: relative;
   display: flex;
   align-items: center;
-  min-width: min(86px, 44%);
-  flex: 1 1 auto;
+  min-width: 0;
+  flex: 1 0 auto;
   border-radius: 9px;
 }
-.machine-strip:has(> :nth-child(3)) .machine-group { flex-shrink: 0; max-width: 76%; }
+.machine-group:not(:only-child) { max-width: max(156px, 76%); }
 .machine-group:not(:only-child):has([aria-current]) {
   background: var(--paper);
   color: var(--link);
@@ -767,7 +767,7 @@
   .directory .side-foot span { visibility: hidden; }
   .directory .machine-strip { flex: none; width: 34px; }
   .directory .machine-group:not(:has([aria-current])), .directory .project-grip { display: none; }
-  .directory .machine-group:has([aria-current]) { background: none; box-shadow: none; }
+  .directory .machine-group:has([aria-current]) { flex-basis: 100%; background: none; box-shadow: none; }
   .directory .machine-tab .icon-machine { display: block; }
   .directory .machine-tab .machine-status { display: none; }
   .directory .side-list { scrollbar-width: none; }

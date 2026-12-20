@@ -132,7 +132,7 @@ export function FileTabs(props: { layout: Layout }) {
       if (fromStrip) focusSelected();
     });
   };
-  revealSelection(() => strip, ".file-tab.selected", () => {
+  revealSelection(() => strip, () => strip.querySelector<HTMLElement>(".file-tab.selected"), () => {
     const current = viewing();
     return [current, opened(), current?.kind === "git" && currentPatch(current).path()];
   });

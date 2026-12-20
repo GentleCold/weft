@@ -325,7 +325,9 @@ function MachineStrip(props: {
   attention(machine: Machine): Session | undefined;
 }): JSX.Element {
   let strip!: HTMLDivElement;
-  revealSelection(() => strip, ".machine-group:has([aria-current])", () => [
+  const target = () => strip.querySelector<HTMLElement>(".machine-group:has(.project-grip:focus-visible)") ??
+    strip.querySelector<HTMLElement>(".machine-group:has([aria-current])");
+  revealSelection(() => strip, target, () => [
     props.current, ...hub.machines.map((machine) => machine.id),
   ]);
   const reorder = (ids: string[]) => {
