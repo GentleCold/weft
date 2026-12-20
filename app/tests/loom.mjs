@@ -158,6 +158,19 @@ test("a loose fiber can heal only one leech in a step", () => {
   assert.equal(g.fibers.length, 0);
 });
 
+test("plague spreads when the last tick of dye is lethal", () => {
+  const g = new Rush(3);
+  g.build = { dye: 2, pierce: 1 };
+  g.active.add("plague");
+  g.bugs.length = 2;
+  const [stained, neighbor] = g.bugs;
+  Object.assign(stained, { x: 120, y: 0, hp: .1, stain: 1 / HZ });
+  Object.assign(neighbor, { x: 144, y: 0 });
+  g.step();
+  assert.equal(g.kills, 1);
+  assert.equal(neighbor.stain, 2);
+});
+
 test("even lethal hits must wait out both final boss wards", () => {
   const g = new Rush(12);
   g.tick = FINAL * HZ - 1;

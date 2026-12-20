@@ -499,8 +499,8 @@ export class Rush {
       b.bite -= 1 / HZ;
       if (b.stain > 0 && !(kind === "eclipse" && this.ward > this.time)) {
         this.damage(b, 5 * this.rank("dye") / HZ);
-        b.stain -= 1 / HZ;
         if (b.hp <= 0) continue;
+        b.stain -= 1 / HZ;
       }
       const target = angle(b, p);
       let a = target;

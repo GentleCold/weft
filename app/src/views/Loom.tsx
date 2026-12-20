@@ -143,6 +143,14 @@ export function Loom(props: { onClose: () => void }) {
     move(event);
   };
   const release = (event: PointerEvent) => { if (event.pointerId === drag?.id) drag = aim = undefined; };
+  const lift = (event: PointerEvent) => {
+    release(event);
+    // Only the primary touch gets a browser click. Keep the other hand
+    // free to tap controls while the steering pointer is captured.
+    if (event.pointerType !== "touch" || event.isPrimary || !(event.target instanceof Element)) return;
+    const button = event.target.closest("button");
+    if (button?.contains(document.elementFromPoint(event.clientX, event.clientY))) button.click();
+  };
   const previous = untrack(threadNotice);
   const message = createMemo(() => {
     const note = threadNotice();
@@ -220,7 +228,7 @@ export function Loom(props: { onClose: () => void }) {
   };
   return <section ref={root} tabindex={-1} class={{ loom: true, docked: saved().dock }}
     aria-label={label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}
-    onPointerMove={move} onPointerUp={release} onLostPointerCapture={release} onPointerCancel={release}>
+    onPointerMove={move} onPointerUp={lift} onLostPointerCapture={release} onPointerCancel={release}>
     <header class="loom-head">
       <Show when={nested()} fallback={<Icon name="shuttle" />}>
         <IconButton icon="back" label={viewed() && album() ? label.album : label.back} onClick={back} />
@@ -307,7 +315,6 @@ export function Loom(props: { onClose: () => void }) {
                   label.loops(run().loops) + " · " + label.points(run().points)}</small>
               </span>
               <button class="loom-main" type="button" disabled={run().dash > 0}
-                onPointerDown={e => { if (!e.isPrimary && e.pointerType === "touch") game.dash(); }}
                 onClick={() => { game.dash(); focus(); }}>
                 {label.dash}{run().dash > 0 && " " + run().dash.toFixed(1)}
               </button>
@@ -315,12 +322,7 @@ export function Loom(props: { onClose: () => void }) {
           </Show>
         </div>
       }>
-        <div class="rush-offer" onPointerUp={e => {
-          // Browsers only synthesize a click for the primary touch.
-          if (e.pointerType !== "touch" || e.isPrimary || !drag) return;
-          const button = (e.target as Element).closest("button");
-          if (button?.contains(document.elementFromPoint(e.clientX, e.clientY))) button.click();
-        }}>
+        <div class="rush-offer">
           <div><strong>{label.choose}</strong><span>{level()}</span></div>
           <For each={run().choices} keyed={skill => skill}>{(skill, i) =>
             <Card skill={skill()} index={i()} build={run().build} choose={() => choose(i())} />
