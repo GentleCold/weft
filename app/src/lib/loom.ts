@@ -66,7 +66,7 @@ function wave(at: number) {
 }
 export interface Point { x: number; y: number }
 interface Bug extends Point {
-  id: number; kind: Kind; hp: number; max: number; radius: number; elite: boolean;
+  id: number; kind: Kind; hp: number; max: number; radius: number; elite: boolean; armor: boolean;
   angle: number; timer: number; flash: number; ice: number; stain: number; bite: number;
 }
 const windup = Math.floor(.62 * HZ);
@@ -325,7 +325,8 @@ export class Rush {
     if (!elite && this.bugs.length >= 108) return;
     const scale = elite ? [1, 3.4, 8.75][this.act] : (1 + this.time / 70) * (variant(kind) ? 1.22 : 1);
     const hp = Math.round(health * scale * (this.route.peril ? 1.23 : 1));
-    this.bugs.push({ ...copy(p), id: ++this.serial, kind, radius, elite, hp, max: hp, angle: this.roll() * TAU,
+    this.bugs.push({ ...copy(p), id: ++this.serial, kind, radius, elite, hp, max: hp,
+      armor: variant(kind)?.trait === "armored", angle: this.roll() * TAU,
       timer: Math.ceil((1 + this.roll() * 1.7) * HZ), flash: 0, ice: 0, bite: 0, stain: 0 });
   }
   private waves() {
@@ -495,13 +496,14 @@ export class Rush {
     this.mark([this.player], block ? teal : red, 46);
     this.signal(block ? "block" : "hurt");
   }
-  private hit(bug: Bug, power: number, freeze = false) {
+  private hit(bug: Bug, power: number, freeze = false, radial = false) {
     if (bug.hp <= 0 || bug.elite && this.ward > this.time) return;
     let amount = power * (1 + this.rank("power") * .2);
     if (this.roll() < this.rank("crit") * .12) amount *= this.has("forge") ? 3.5 : 2;
     amount *= 1 + this.spools * .14;
     if (this.time < this.forgeUntil) amount *= 1.4;
-    if (variant(bug.kind)?.trait === "armored" && bug.hp === bug.max) amount *= .22;
+    if (radial && bug.ice > 0 && this.has("shatter")) amount *= 2.5;
+    if (bug.armor) { amount *= .22; bug.armor = false; }
     if (species(bug.kind) === "shell" && length(bug, this.player) > 85 && !bug.ice) amount *= .5;
     if (species(bug.kind) === "guard" && Math.cos(angle(bug, this.player) - bug.angle) > .45) amount *= .35;
     if (freeze) bug.ice = bug.elite ? .55 : 1.5;
@@ -525,7 +527,7 @@ export class Rush {
   private burst(p: Point, radius: number, power: number, freeze = false) {
     this.mark([p], freeze ? ice : gold, radius, .32);
     for (const b of this.bugs) if (length(b, p) < radius + b.radius) {
-      this.hit(b, power * (b.ice > 0 && this.has("shatter") ? 2.5 : 1), freeze);
+      this.hit(b, power, freeze, true);
     }
   }
   private lightning(start: Point, count: number, power: number) {
@@ -603,14 +605,16 @@ export class Rush {
     const power = (13 + 10 * n) * (boosted ? 1.55 : 1);
     const reach = 1 + .12 * this.rank("scope");
     const tint = pigments[dye];
-    const targets = new Set<Bug>();
+    // A wake can cover an enemy with both its tail and its radial pulse.
+    // Merge the hits and let the pulse qualify for Shatter.
+    const targets = new Map<Bug, boolean>();
     const line = (from: Point, to: Point, width: number) => {
       this.mark([from, to], tint);
-      for (const b of this.bugs) if (touches(b, from, to, width * reach + b.radius)) targets.add(b);
+      for (const b of this.bugs) if (touches(b, from, to, width * reach + b.radius)) targets.set(b, false);
     };
     const radial = (center: Point, radius: number) => {
       this.mark([center], tint, radius * reach, .36);
-      for (const b of this.bugs) if (length(b, center) <= radius * reach + b.radius) targets.add(b);
+      for (const b of this.bugs) if (length(b, center) <= radius * reach + b.radius) targets.set(b, true);
     };
     switch (form) {
       case "lance":
@@ -624,12 +628,12 @@ export class Rush {
         break;
       case "relay": {
         const chain: Point[] = [p, target];
-        targets.add(target);
+        targets.set(target, false);
         for (let i = 0; i < n + 1; i++) {
           const next = this.nearest(chain.at(-1)!, 135 * reach, chain);
           if (!next) break;
           chain.push(next);
-          targets.add(next);
+          targets.set(next, false);
         }
         this.mark(chain, tint);
         break;
@@ -638,7 +642,7 @@ export class Rush {
         for (let i = 1; i < this.trail.length; i++) {
           const right = this.trail[i];
           const left = this.trail[i - 1];
-          for (const b of this.bugs) if (touches(b, left, right, 30 * reach + b.radius)) targets.add(b);
+          for (const b of this.bugs) if (touches(b, left, right, 30 * reach + b.radius)) targets.set(b, false);
         }
         if (this.trail.length > 1) this.mark(this.trail, tint, 0, .45);
         radial(p, 64 + 13 * n);
@@ -651,9 +655,9 @@ export class Rush {
         break;
     }
     let applied = 0;
-    for (const b of targets) {
+    for (const [b, pulse] of targets) {
       if (b.hp <= 0 || b.elite && this.time < this.ward) continue;
-      this.hit(b, power, dye === "rime");
+      this.hit(b, power, dye === "rime", pulse);
       if (dye === "blight") b.stain = 2.4;
       if (dye === "tide" && !b.elite && !(charges(b) && b.timer <= windup)) {
         move(b, angle(b, aim), Math.min(56, length(b, aim)));

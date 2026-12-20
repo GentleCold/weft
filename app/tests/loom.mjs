@@ -212,6 +212,39 @@ test("all 42 sigils strike, inherit their own element and resonate only with the
   }
 });
 
+test("only the radial part of a sigil shatters existing ice, even where wake hits overlap", () => {
+  for (const key of ["meteor_rime", "wake_rime"]) {
+    const g = new Rush(9);
+    const [frozen, fresh, far] = g.bugs;
+    g.bugs = [frozen, fresh, far];
+    Object.assign(frozen, { x: 40, y: 0, hp: 100, ice: 1 });
+    Object.assign(fresh, { x: 54, y: 0, hp: 100 });
+    Object.assign(far, { x: 180, y: 0, hp: 100, ice: 1 });
+    g.trail = [{ x: 200, y: 0 }, { x: 0, y: 0 }];
+    g.build = { [key]: 1 };
+    g.active.add("shatter");
+    g.technique(key);
+    assert.equal(frozen.hp, 100 - 23 * 2.5);
+    assert.equal(fresh.hp, 100 - 23);
+    assert.equal(far.hp, key === "wake_rime" ? 100 - 23 : 100);
+  }
+});
+
+test("a nurse repairing a local insect does not restore its first-hit armor", () => {
+  const g = new Rush(47);
+  g.bugs = [];
+  g.spawn("grove_armored", { x: 90, y: 0 });
+  g.spawn("grove_nurse", { x: 130, y: 0 });
+  const [armored, nurse] = g.bugs;
+  g.hit(armored, 10);
+  assert.equal(armored.hp, armored.max - 2.2);
+  nurse.timer = 1;
+  g.enemies();
+  assert.equal(armored.hp, armored.max);
+  g.hit(armored, 10);
+  assert.equal(armored.hp, armored.max - 10);
+});
+
 test("full weapon slots leave room to improve gear and take support abilities", () => {
   const g = new Rush(31);
   for (const skill of arms.slice(0, 5)) {
