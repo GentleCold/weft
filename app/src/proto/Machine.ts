@@ -5,7 +5,7 @@ import type { Endpoint } from "./Endpoint";
 /**
  * A machine that runs a daemon.
  */
-export type Machine = { id: string, name: string, named: boolean, os: string, clis: Array<Cli>, version: string, online: boolean, endpoint?: Endpoint, project_order: Array<string>, purged: Array<string>,
+export type Machine = { id: string, name: string, named: boolean, os: string, clis: Array<Cli>, version: string, online: boolean, endpoint?: Endpoint, project_order: Array<string>, pin_order?: Array<string>, purged: Array<string>,
 /**
  * The machine the model requests of this one's agents leave through,
  * for a machine that cannot reach the provider itself. `None` when

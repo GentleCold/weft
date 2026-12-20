@@ -2,6 +2,7 @@ import { EFFORTS, type Choice, type Cli, type Preset, type Session } from "../pr
 import { isNative, shortcut } from "../lib/slash";
 import { t } from "../strings";
 import { projectOf, tuneSession } from "./hub";
+import { modelEfforts } from "./sessions";
 import { newTerminal } from "./terminals";
 import { openWakes } from "./thread";
 import { setDialog, showPanel, switchRun } from "./ui";
@@ -61,7 +62,7 @@ export function runShortcut(command: NonNullable<ReturnType<typeof shortcut>>, p
     case "rename": props.onRename(args || undefined); break;
     case "fork": if (!props.onFork()) return t.command.noPoint; break;
     case "effort": {
-      const levels = EFFORTS[preset.cli];
+      const levels = preset.cli === "agy" ? modelEfforts(session)?.levels ?? [] : EFFORTS[preset.cli];
       const next = levels.find((value) => value === args);
       if (!next) return levels.length ? t.command.levels(levels) : t.command.unavailable;
       tuneSession(session.id, next);

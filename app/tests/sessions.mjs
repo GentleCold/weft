@@ -531,6 +531,10 @@ test("fast mixed calls retain one stack through progress without claiming a fini
   assert.deepEqual(progress(), { count: 11, call: undefined });
   assert.deepEqual(current().tools, [["execute", 9], ["search", 1], ["read", 1]]);
   assert.deepEqual(current().positions, []);
+  assert.equal(current().thought, false);
+  const thought = put({ kind: "thought", text: "Reviewing", done: true });
+  assert.equal(current().thought, true);
+  assert.deepEqual(current().positions, [thought]);
   const command = put(call("execute", "running"));
   const read = put(call("read", "running"));
   assert.equal(progress().call.tool, "read");

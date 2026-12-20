@@ -995,8 +995,8 @@
   background: var(--tint);
   border: 1px solid var(--soft);
 }
-.inline-upload button { padding: 3px 7px; background: none; border: 0; font-size: 13px; }
-.inline-upload button:first-child { min-width: 0; max-width: 25em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inline-upload > :is(button, span) { padding: 3px 7px; background: none; border: 0; font-size: 13px; }
+.inline-upload > :first-child { min-width: 0; max-width: 25em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-upload button:last-child { font-size: 18px; min-width: 30px; }
 .inline-upload .file-icon { margin-right: 5px; vertical-align: -3px; }
 .inline-upload img { border-radius: 5px; min-width: 24px; min-height: 24px; max-width: 144px; max-height: 76px; object-fit: contain; vertical-align: middle; }

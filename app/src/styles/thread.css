@@ -105,7 +105,9 @@
   text-overflow: ellipsis;
   vertical-align: middle;
 }
-@media (hover: hover) { .sent-reference:not(.archived):hover { background: var(--teal); } }
+span.sent-reference { display: inline-block; }
+.sent-reference .icon, .inline-reference .icon { margin-right: 4px; vertical-align: -3px; }
+@media (hover: hover) { button.sent-reference:not(.archived):hover { background: var(--teal); } }
 .sent-reference.archived, .inline-upload.inline-reference.archived, .peer-link.archived {
   color: var(--muted);
   background: var(--stone);

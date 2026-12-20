@@ -150,6 +150,7 @@ async fn status(id: &str, stream: u32, out: &Window, mut updates: Updates) -> Re
             usage: current.usage,
             default_model: current.default_model.clone(),
             active_model: current.active_model.clone(),
+            effort_options: current.effort_options.clone(),
             turn: current.turn.clone(),
             through: current.through,
             blocking: current.blocking,

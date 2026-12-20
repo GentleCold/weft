@@ -14,13 +14,13 @@ import { revealSelection, scrollStrip } from "../lib/strip";
 import type { Machine, Project, Session } from "../proto";
 import { directoryLayer } from "../state/back";
 import {
-  archiveSession, archiving, deleteArchived, hub, orderMachines, orderProjects, pinSession, targetOf,
+  archiveSession, archiving, deleteArchived, hub, orderGroup, orderMachines, pinSession, targetOf,
   projectOf, sessionOf,
 } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import {
   allPanes, confirm, dialog, hasSessionWork, fold, isFolded, narrow, opened, pane, rail, restoreViewer, select,
-  pinOrder, selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
+  selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
 } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
@@ -138,8 +138,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     setDialog(sharing() ? null : { kind: "shared" });
   };
   const pinGroup = () => "pins:" + machineId();
-  const order = createMemo(() => pinOrder(machineId()));
-  const pins = createMemo(() => machinePins(groups().pinned, projects(), order().ids()));
+  const pins = createMemo(() => machinePins(groups().pinned, projects(), machine()?.pin_order ?? []));
   const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
   let pinList!: HTMLDivElement;
   const movePins = paneMotion(".row");
@@ -147,8 +146,6 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const togglePin = (session: Session) => {
     const { id, pinned, project_id } = session;
     if (!pinSession(id, !pinned)) return;
-    const ids = pins().map((s) => s.id).filter((other) => other !== id);
-    order().save(pinned ? ids : [id, ...ids]);
     if (pinned && isFolded(project_id)) fold(project_id);
     // Keep a moved row mounted even when it lands outside the virtual window.
     locate(id);
@@ -259,7 +256,8 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
               <Show when={pins().length}>
                 <section class="project pin-group" data-project={pinGroup()} aria-label={t.side.pinned}>
                   <div class="side-list pin-list" ref={pinList}>
-                    <SessionRows sessions={pins()} onPin={togglePin} onOrder={(ids) => order().save(ids)} />
+                    <SessionRows sessions={pins()} onPin={togglePin}
+                      onOrder={(ids) => orderGroup("order_pins", machineId(), ids)} />
                   </div>
                 </section>
               </Show>
@@ -541,7 +539,7 @@ function ProjectGroup(props: {
       <header class="project-head">
         <Show when={props.siblings.length > 1}>
           <GroupGrip kind="project" id={props.project.id} siblings={props.siblings}
-            onOrder={(ids) => orderProjects(props.project.machine_id, ids)} />
+            onOrder={(ids) => orderGroup("order_projects", props.project.machine_id, ids)} />
         </Show>
         <button
           type="button"

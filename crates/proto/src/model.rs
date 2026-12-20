@@ -42,7 +42,7 @@ impl Cli {
         match self {
             Cli::Claude => &[Low, Medium, High, Xhigh, Max],
             Cli::Codex => &[Low, Medium, High, Xhigh, Persistent],
-            Cli::Agy => &[],
+            Cli::Agy => &[Low, Medium, High, Xhigh, Max],
         }
     }
 }
@@ -74,6 +74,9 @@ pub struct Machine {
     pub endpoint: Option<Endpoint>,
     #[serde(default)]
     pub project_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin_order: Option<Vec<String>>,
     #[serde(default)]
     pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,
@@ -129,6 +132,13 @@ pub enum Effort {
     Xhigh,
     Persistent,
     Max,
+}
+
+/// Supported overrides for the active model on this connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EffortOptions {
+    pub current: Option<Effort>,
+    pub levels: Vec<Effort>,
 }
 
 impl Effort {

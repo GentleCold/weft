@@ -104,6 +104,7 @@ export interface SessionView extends Transcript {
   usage: Usage;
   defaultModel?: string | null;
   activeModel?: string | null;
+  effortOptions?: import("../proto").EffortOptions;
   commands?: import("../proto").Choice[];
   commandRun?: string;
   extensionVersion?: number;
@@ -1239,6 +1240,11 @@ function consuming(id: string, held: Track): boolean {
 export function selectEffort(id: string, effort: Session["effort"]) {
   const held = tracks.get(id);
   if (held) held.effort = effort;
+}
+
+export function modelEfforts(session: Session) {
+  const view = content.views[session.id];
+  return view?.runId === session.run_id ? view.effortOptions : undefined;
 }
 
 function intent(sessionId: string, held: Track, mode: SendMode = "queue"): PromptIntent | undefined {
@@ -2714,6 +2720,7 @@ function receive(machineId: string, message: DaemonToClient): void {
         view.blocking = message.blocking;
         view.defaultModel = message.default_model;
         view.activeModel = message.active_model;
+        view.effortOptions = message.effort_options;
         Object.assign(view.usage, message.usage);
       });
       break;

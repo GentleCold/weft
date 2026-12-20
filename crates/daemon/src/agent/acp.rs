@@ -4,7 +4,7 @@
 use super::input::{self, Form};
 use super::local::{stamp, Continuation, Conversation, Kept, LISTED};
 use std::collections::HashMap;
-use weft_proto::CliSession;
+use weft_proto::{Cli, CliSession, EffortOptions};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -128,9 +128,7 @@ pub async fn run(
         }
     };
     let _ = events.send(AgentEvent::CliSession(session.clone()));
-    if let Some(model) = select_model(&mut rpc, &launch, &session, &opened).await? {
-        let _ = events.send(AgentEvent::Model(model));
-    }
+    configure(&mut rpc, &launch, &session, opened, &events).await?;
 
     let mut adapter = Adapter {
         rpc,
@@ -162,9 +160,7 @@ pub async fn run(
                 }),
                 Some(AgentCmd::Prompt { text, attachments, proposal }) => {
                     if let Some(updated) = adapter.configuration.take() {
-                        if let Some(model) = select_model(&mut adapter.rpc, &launch, &adapter.session, &updated).await? {
-                            adapter.emit(AgentEvent::Model(model));
-                        }
+                        configure(&mut adapter.rpc, &launch, &adapter.session, updated, &adapter.events).await?;
                     }
                     let shown = match adapter.pictures {
                         true => pictures(&attachments).await,
@@ -378,6 +374,7 @@ impl Adapter {
             "config_option_update" => {
                 if let Some((_, model)) = configuration_model(update) {
                     self.emit(AgentEvent::Model(model.to_owned()));
+                    self.emit(AgentEvent::Efforts(effort_options(update)));
                     self.configuration = Some(update.clone());
                 }
             }
@@ -749,6 +746,9 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
         }
     }
     for item in &mut items {
+        if let ItemBody::Thought { done, .. } = &mut item.body {
+            *done = true;
+        }
         if let ItemBody::Tool { status, .. } = &mut item.body {
             if *status == ToolStatus::Running {
                 *status = ToolStatus::Done;
@@ -791,11 +791,73 @@ fn configuration_model(snapshot: &Value) -> Option<(&str, &str)> {
     Some((option["id"].as_str()?, option["currentValue"].as_str()?))
 }
 
+fn effort_option(snapshot: &Value) -> Option<&Value> {
+    snapshot["configOptions"].as_array()?.iter().find(|row| {
+        row["type"] == "select"
+            && matches!(row["id"].as_str(), Some("thought_level" | "thinking_level"))
+    })
+}
+
+fn effort_options(snapshot: &Value) -> Option<EffortOptions> {
+    let row = effort_option(snapshot)?;
+    let offered = row["options"].as_array()?;
+    let levels: Vec<_> = Cli::Agy
+        .efforts()
+        .iter()
+        .copied()
+        .filter(|level| offered.iter().any(|o| o["value"] == level.name()))
+        .collect();
+    let current = levels
+        .iter()
+        .copied()
+        .find(|level| row["currentValue"] == level.name());
+    Some(EffortOptions { current, levels })
+}
+
+async fn configure(
+    rpc: &mut Rpc,
+    launch: &Launch,
+    session: &str,
+    mut snapshot: Value,
+    events: &Events,
+) -> anyhow::Result<()> {
+    let model = select_model(rpc, launch, session, &mut snapshot).await?;
+    let mut options = effort_options(&snapshot);
+    if let Some(level) = launch.effort {
+        let Some((row, offered)) = effort_option(&snapshot)
+            .zip(options.as_ref())
+            .filter(|(_, o)| o.levels.contains(&level))
+        else {
+            anyhow::bail!("Antigravity does not offer {} for this model. Reset the thinking level to the CLI default.", level.name());
+        };
+        if offered.current != Some(level) {
+            let updated = rpc
+                .call(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": session, "configId": row["id"], "value": level.name()
+                    }),
+                )
+                .await?;
+            options = effort_options(&updated);
+            anyhow::ensure!(
+                options.as_ref().and_then(|o| o.current) == Some(level),
+                "Antigravity did not confirm the selected thinking level."
+            );
+        }
+    }
+    if let Some(model) = model {
+        let _ = events.send(AgentEvent::Model(model));
+    }
+    let _ = events.send(AgentEvent::Efforts(options));
+    Ok(())
+}
+
 async fn select_model(
     rpc: &mut Rpc,
     launch: &Launch,
     session: &str,
-    opened: &Value,
+    opened: &mut Value,
 ) -> anyhow::Result<Option<String>> {
     let config = configuration_model(opened);
     let current = config
@@ -818,12 +880,15 @@ async fn select_model(
                 configuration_model(&updated) == Some((id, chosen.as_str())),
                 "Antigravity did not confirm the selected model."
             );
+            *opened = updated;
         } else if current.is_some() {
             rpc.call(
                 "session/set_model",
                 json!({"sessionId": session, "modelId": chosen}),
             )
             .await?;
+            // A legacy model setter supplies no capabilities for the new model.
+            *opened = Value::Null;
         } else {
             // A custom gateway advertises only the requested model via
             // AGY_LLM_GATEWAY_MODELS. Account sessions have no such fallback.
@@ -892,11 +957,44 @@ fn skill(update: &Value, previous: Option<ToolKind>) -> Option<String> {
         })
 }
 
+// Use only explicit ACP kinds and Antigravity's structured step list.
+// A tool title containing words like "think" is still an ordinary call.
+fn plan(update: &Value) -> Option<ItemBody> {
+    if update["name"] != "update_steps" || update["status"] != "completed" {
+        return None;
+    }
+    let entries = &update["rawInput"]["steps"];
+    let rows = entries.as_array()?;
+    if rows.is_empty()
+        || rows.len() > 12
+        || rows.iter().any(|row| {
+            !matches!(
+                row["status"].as_str(),
+                Some("pending" | "in_progress" | "done" | "completed")
+            ) || row["title"].as_str().is_none_or(|s| s.trim().is_empty())
+        })
+    {
+        return None;
+    }
+    Some(ItemBody::Plan {
+        steps: plan_steps(entries, "title"),
+    })
+}
+
 fn tool(update: &Value) -> ItemBody {
-    let name = update["kind"].as_str();
+    let kind = update["kind"].as_str();
+    if kind == Some("think") {
+        return ItemBody::Thought {
+            text: update["title"].as_str().unwrap_or_default().to_string(),
+            done: tool_status(update["status"].as_str()) != ToolStatus::Running,
+        };
+    }
+    if let Some(steps) = plan(update) {
+        return steps;
+    }
     super::step(
-        tool_kind(name),
-        name.unwrap_or_default(),
+        tool_kind(kind),
+        update["name"].as_str().or(kind).unwrap_or_default(),
         skill(update, None),
         tool_status(update["status"].as_str()),
         tool_content(&update["content"]),
@@ -904,6 +1002,19 @@ fn tool(update: &Value) -> ItemBody {
 }
 
 fn update_tool(body: &mut ItemBody, update: &Value) {
+    if let ItemBody::Thought { text, done } = body {
+        if let Some(title) = update["title"].as_str().filter(|s| !s.is_empty()) {
+            title.clone_into(text);
+        }
+        if let Some(status) = update["status"].as_str() {
+            *done = tool_status(Some(status)) != ToolStatus::Running;
+        }
+        return;
+    }
+    if let Some(steps) = plan(update) {
+        *body = steps;
+        return;
+    }
     let ItemBody::Tool {
         tool,
         label,
@@ -975,4 +1086,57 @@ fn tool_content(content: &Value) -> Vec<FileDiff> {
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weft_proto::{Effort, StepStatus};
+
+    #[test]
+    fn levels_follow_the_active_acp_model() {
+        assert_eq!(effort_options(&json!({"configOptions":[]})), None);
+        for id in ["thought_level", "thinking_level"] {
+            let snapshot = json!({"configOptions":[
+                {"id":"model","type":"select","currentValue":"test"},
+                {"id":id,"type":"select","currentValue":"high",
+                 "options":[{"value":"low"},{"value":"other"},{"value":"high"},{"value":"high"}]}
+            ]});
+            assert_eq!(
+                effort_options(&snapshot),
+                Some(EffortOptions {
+                    current: Some(Effort::High),
+                    levels: vec![Effort::Low, Effort::High],
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn thinking_plans_and_generic_tools_stay_distinct() {
+        let mut thought = tool(&json!({"kind":"think","title":"Progress","status":"in_progress"}));
+        update_tool(
+            &mut thought,
+            &json!({"status":"completed","title":"Reviewed"}),
+        );
+        assert!(matches!(thought, ItemBody::Thought { text, done: true } if text == "Reviewed"));
+        let mut call = tool(&json!({"kind":"other","title":"Think","name":"update_steps"}));
+        assert!(matches!(call, ItemBody::Tool { .. }));
+        let mut update = json!({"name":"update_steps","kind":"other","status":"failed",
+            "rawInput":{"steps":[{"title":"Review","status":"done"},{"title":"Test","status":"in_progress"}]}});
+        update_tool(&mut call, &update);
+        assert!(matches!(
+            call,
+            ItemBody::Tool {
+                status: ToolStatus::Failed,
+                ..
+            }
+        ));
+        update["status"] = json!("completed");
+        update_tool(&mut call, &update);
+        assert!(
+            matches!(call, ItemBody::Plan { steps } if steps[0].status == StepStatus::Done
+            && steps[1].status == StepStatus::Active)
+        );
+    }
 }

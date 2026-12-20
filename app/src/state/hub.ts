@@ -9,6 +9,7 @@ import { createMemo, createSignal, createStore, merge, reconcile, snapshot, untr
 import {
   asset, assetScope, catalogCache, clearCache, deleteCache, onClearDownloads, pendingWork, readLists, writeLists,
 } from "../lib/cache";
+import { updatePins } from "../lib/directory";
 import { deviceReader } from "../lib/credentials";
 import { clientVersion } from "../lib/update";
 import { t } from "../strings";
@@ -220,15 +221,18 @@ function applyMachineOrder(machines: Machine[], ids: string[]) {
 }
 
 export function orderMachines(ids: string[]): void {
-  if (!link?.send({ type: "order_machines", ids })) return;
+  if (!link?.send({ type: "order_machines", ids })) return void setHubError(t.link.hubOffline);
   setHub((draft) => applyMachineOrder(draft.machines, ids));
 }
 
-export function orderProjects(machine_id: string, ids: string[]): void {
-  if (!link?.send({ type: "order_projects", machine_id, ids })) return;
+export function orderGroup(type: "order_projects" | "order_pins", machine_id: string, ids: string[]): void {
+  if (type === "order_pins" && hub.status === "online" && !byId(hub.machines, machine_id)?.pin_order) {
+    return void setHubError(t.side.updatePins);
+  }
+  if (!link?.send({ type, machine_id, ids })) return void setHubError(t.link.hubOffline);
   setHub((draft) => {
     const machine = byId(draft.machines, machine_id);
-    if (machine) machine.project_order = ids;
+    if (machine) machine[type === "order_pins" ? "pin_order" : "project_order"] = ids;
   });
 }
 
@@ -438,6 +442,7 @@ function visibleMachine(machine: Machine): Machine {
     ...machine,
     clis: stable(machine.clis, previous?.clis),
     project_order: stable(machine.project_order, previous?.project_order),
+    pin_order: machine.pin_order && stable(machine.pin_order, previous?.pin_order),
     purged: [],
   };
 }
@@ -545,6 +550,10 @@ function change(id: string, fields: Partial<Session>, message: (thread: ThreadRe
   setHub((draft) => {
     const session = byId(draft.sessions, id);
     if (!session) return;
+    if (fields.pinned !== undefined && fields.pinned !== session.pinned) {
+      const machine = byId(draft.machines, byId(draft.presets, session.preset_id)?.machine_id);
+      if (machine?.pin_order) machine.pin_order = updatePins(machine.pin_order, id, fields.pinned);
+    }
     changed(draft, session, { ...session, ...fields });
     Object.assign(session, fields);
   });

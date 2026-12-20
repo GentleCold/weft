@@ -30,6 +30,7 @@ import {
   interrupt,
   prompt,
   defaultModel,
+  modelEfforts,
   resend,
   sendNext,
   recallQueued,
@@ -51,7 +52,7 @@ import { fileOf } from "../state/files";
 import { confirm, fromPane, selected, setDialog, openPreview, switchRun, view } from "../state/ui";
 import { PeerLink } from "./Delivery";
 import { Stashes } from "./Stashes";
-import { crossReferences, label, linkedThread, mentionable, referenceChoices, references, visit } from "../state/references";
+import { crossReferences, label, mentionable, referenceChoices, references, visit } from "../state/references";
 import { Choices, type Choice, Select } from "./pick";
 import { BusyDots, Button, CopyMessage, Icon, IconButton } from "./ui";
 
@@ -105,9 +106,9 @@ function inlineWidgets(sessionId: string, scope: string, saved: () => Attachment
     const markers = refs();
     if (!markers?.length) return files;
     const links = markers.map((ref) => ({
-      at: ref.at, archived: !mentionable(sessionId, ref.thread),
+      at: ref.at, archived: "thread" in ref && !mentionable(sessionId, ref.thread),
       marker: ref.marker, name: label(sessionId, ref), image: null, path: undefined, failed: false, status: "",
-      remove: t.thread.removeReference, open: () => visit(sessionId, ref),
+      remove: t.thread.removeReference, open: "thread" in ref ? () => visit(sessionId, ref) : null,
     }));
     return [...files, ...links];
   });
@@ -140,7 +141,7 @@ function Tune(props: {
   const model = () => content.views[props.session.id]?.activeModel || props.session.model ||
     content.views[props.session.id]?.defaultModel ||
     configured() || t.chat.modelPending(props.cli);
-  const effort = () => EFFORTS[props.cli].length ? props.session.effort : undefined;
+  const effort = () => props.session.effort ?? modelEfforts(props.session)?.current;
   const mode = () => props.planning ? t.item.plan : t.chat.normal;
   const title = () => [model(), effort() && t.chat.effort + " " + effort(),
     canPlan(props.cli) && t.chat.mode(mode()), t.session.change]
@@ -272,19 +273,20 @@ export function Composer(props: {
   const typed = createMemo(() => history() ? null : completion(cli(), text()));
   const [mention, setMention] = createSignal<string>();
   const [focused, setFocused] = createSignal(false);
-  const threads = referenceChoices(sessionId, () => focused() && !history() && !shut() ? mention() : undefined);
+  const pickerRefs = referenceChoices(sessionId, () => focused() && !history() && !shut() ? mention() : undefined);
   const scope = () => cli() + ":" + props.session.run_id + ":" + extensionVersion(sessionId);
   const choosing = createMemo(() => typed() !== null && focused());
   const announced = () => {
     const view = content.views[sessionId];
     return view?.commandRun === props.session.run_id ? view.commands : undefined;
   };
+  const levels = () => cli() === "agy" ? modelEfforts(props.session)?.levels ?? [] : EFFORTS[cli()];
   const catalog = createMemo(() => choosing()
-    ? slashMenu(cli(), announced(), skills()?.key === scope() ? skills()!.items : []) : []);
+    ? slashMenu(cli(), announced(), skills()?.key === scope() ? skills()!.items : [], levels()) : []);
   const matches = createMemo(() => {
-    if (mention() !== undefined) return threads.options();
+    if (mention() !== undefined) return pickerRefs.options();
     const word = typed();
-    return word === null ? [] : suggestions(catalog(), word);
+    return word === null ? [] : suggestions(catalog(), word, levels());
   });
   const offering = () => focused() && !editing() && !shut() && !history() &&
     (mention() !== undefined || matches().length > 0);
@@ -452,8 +454,8 @@ export function Composer(props: {
     const word = mention();
     const value = choice.value + " ";
     if (word !== undefined) {
-      if (choice.value === "/more") setActive(threads.more());
-      else if (linkedThread(sessionId, choice.value.slice(2, -1))) editor?.complete("@" + word, value);
+      if (choice.value === "/more") setActive(pickerRefs.more());
+      else if (pickerRefs.options().some((row) => row.value === choice.value)) editor?.complete("@" + word, value);
       return;
     }
     editor?.setText(value);
@@ -479,7 +481,7 @@ export function Composer(props: {
     if (local) {
       if (refs.length) return setUnsent(t.command.noArgs(local.name));
       const next = local.name === "help" && !local.args ? "/" : local.name === "effort" && !local.args &&
-        EFFORTS[cli()].length ? "/effort " : "";
+        levels().length ? "/effort " : "";
       if (!next) {
         const failed = runShortcut(local, props);
         if (failed) return setUnsent(failed);

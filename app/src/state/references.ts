@@ -5,18 +5,14 @@ import { branchLabel, clockTime } from "../lib/format";
 import { byId } from "../lib/list";
 import { projectName } from "../lib/names";
 import type { IconName } from "../lib/icons";
-import type { Session } from "../proto";
+import type { Machine, Session } from "../proto";
 import { t } from "../strings";
 import { hub, sessionOf, threadRevision } from "./hub";
 import type { CrossReference } from "./outbox";
 import { content, readTail } from "./sessions";
 import { select } from "./ui";
 
-export interface Reference {
-  marker: string;
-  at: number;
-  thread: string;
-}
+export type Reference = { marker: string; at: number } & ({ thread: string } | { machine: string });
 
 export const reference = (id: string) => "@{" + id + "}";
 
@@ -24,8 +20,8 @@ export function references(text: string): Reference[] {
   if (!text.includes("@{")) return [];
   const tree = markdownLanguage.parser.parse(text);
   const refs: Reference[] = [];
-  for (const match of text.matchAll(/@\{([0-9a-f]{32})\}/g)) {
-    const [marker, thread] = match;
+  for (const match of text.matchAll(/@\{(machine:)?([0-9a-f]{32})\}/g)) {
+    const [marker, peer, id] = match;
     const at = match.index;
     if (text[at - 1] === "\\") continue;
     const node = tree.resolveInner(at, 1);
@@ -37,7 +33,7 @@ export function references(text: string): Reference[] {
       }
     }
     if (hidden) continue;
-    refs.push({ marker, at, thread });
+    refs.push(peer ? { marker, at, machine: id } : { marker, at, thread: id });
   }
   return refs;
 }
@@ -46,6 +42,18 @@ export function references(text: string): Reference[] {
 // browse it as a target.
 function machine(id: string) {
   return byId(hub.machines, byId(hub.presets, sessionOf(id)?.preset_id)?.machine_id);
+}
+
+// Machine markers identify peers for the CLI. Thread references have
+// their own directional isolation rules and can grant collaboration.
+function peer(from: Machine | undefined, to: Machine | undefined) {
+  return from?.endpoint && !from.endpoint.isolated && to?.endpoint && !to.endpoint.isolated &&
+    from.id !== to.id ? to : undefined;
+}
+
+function machineLabel(target: Machine) {
+  const duplicate = hub.machines.some((m) => m.id !== target.id && m.name === target.name);
+  return duplicate ? target.name + " · " + target.id.slice(-6) : target.name;
 }
 
 export function linkedThread(id: string, thread: string) {
@@ -111,7 +119,7 @@ function excerpt(id: string) {
     for (let i = rows.length - 1; i >= Math.max(0, rows.length - 64); i--) {
       const { parent, body } = rows[i];
       if (!parent && body.kind === "user" && body.text) {
-        return body.text.slice(0, 96).replace(/@\{[a-f0-9]{32}\}/g, "@…").replace(/\s+/g, " ").trim();
+        return body.text.slice(0, 96).replace(/@\{(?:machine:)?[a-f0-9]{32}\}/g, "@…").replace(/\s+/g, " ").trim();
       }
     }
   });
@@ -124,6 +132,12 @@ export function crossReferences(owner: Session, refs: Reference[]): CrossReferen
   const unique = new Map<string, CrossReference>();
   const from = machine(owner.id);
   for (const ref of refs) {
+    if ("machine" in ref) {
+      const target = peer(from, byId(hub.machines, ref.machine));
+      if (!target) return t.thread.referenceChanged;
+      if (!from?.online || !target.online) return t.thread.needOnline;
+      continue;
+    }
     const thread = linkedThread(owner.id, ref.thread);
     if (thread?.needs_access) return t.thread.referenceChanged;
     const to = machine(ref.thread);
@@ -138,12 +152,16 @@ export function crossReferences(owner: Session, refs: Reference[]): CrossReferen
 }
 
 export function label(id: string, ref: Reference) {
+  if ("machine" in ref) {
+    const target = peer(machine(id), byId(hub.machines, ref.machine));
+    return target ? "@" + machineLabel(target) : t.thread.missing;
+  }
   const session = linkedThread(id, ref.thread);
   if (!session) return t.thread.missing;
   return "@" + caption(session, session.project_id !== sessionOf(id)?.project_id);
 }
 
-export function visit(id: string, ref: Reference) {
+export function visit(id: string, ref: { thread: string }) {
   if (linkedThread(id, ref.thread)) select(ref.thread);
 }
 
@@ -168,7 +186,13 @@ export function referenceChoices(id: string, input: () => string | undefined) {
       .map((p) => [p.id, { machine: p.machine_id, note: machines.get(p.machine_id) + " / " + projectName(p) }]));
     const sessions = hub.sessions;
     const presets = new Map(hub.presets.map(p => [p.id, p]));
-    return untrack(() => sessions.flatMap((thread) => {
+    const peers = hub.machines.flatMap((target) => {
+      if (!peer(owner, target) || !owner.online || !target.online) return [];
+      const label = machineLabel(target);
+      return [{ value: "@{machine:" + target.id + "}", label, group: t.thread.machines, note: target.os,
+        icon: "machine" as const, search: [label, target.id, target.os, t.thread.machines].join(" ").toLowerCase() }];
+    });
+    const threads = untrack(() => sessions.flatMap((thread) => {
       const place = places.get(thread.project_id);
       const preset = presets.get(thread.preset_id);
       if (!place || thread.id === id || thread.needs_access || place.machine !== preset?.machine_id) return [];
@@ -181,20 +205,20 @@ export function referenceChoices(id: string, input: () => string | undefined) {
       const note = [thread.archived && t.side.readOnly, ...info].filter(Boolean).join(" · ");
       const search = [label, group, note, thread.id, thread.worktree].join(" ").toLowerCase();
       return [{ value, label, note, group, archived: !!thread.archived, search,
+        icon: thread.archived ? "archive" as const : "conversation" as const,
         local: thread.project_id === project, recent: thread.updated_at }];
     }).sort((a, b) => Number(a.archived) - Number(b.archived) ||
       Number(b.local) - Number(a.local) || a.group.localeCompare(b.group) || b.recent - a.recent));
+    return [...peers, ...threads];
   });
   const options = createMemo((): Option[] => {
     const word = input()?.toLowerCase();
     if (word === undefined) return [];
     const rows = catalog().filter((row) => row.search.includes(word));
     const end = page().term === word ? page().size : PAGE;
-    const choices: Option[] = rows.slice(0, end).map(({ value, label, note, group, archived }) =>
-      ({ value, label, group, note,
-        icon: archived ? "archive" : "conversation" }));
+    const choices: Option[] = rows.slice(0, end);
     if (rows.length > end) choices.push({ value: "/more", icon: "down",
-      label: t.thread.moreThreads, note: end + " / " + rows.length });
+      label: t.thread.moreReferences, note: end + " / " + rows.length });
     return choices;
   });
   const more = () => {

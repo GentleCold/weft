@@ -117,6 +117,7 @@ pub enum AgentEvent {
         id: String,
     },
     Model(String),
+    Efforts(Option<weft_proto::EffortOptions>),
     Commands(Commands),
     /// The CLI's own session id, needed to resume after a restart.
     CliSession(String),
@@ -352,7 +353,7 @@ impl Launch {
                 )
             })
             .unwrap_or_default();
-        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for projects, linked threads, messages and wakes.{hint}{parent}",
+        format!("{BRIEFING} Thread {} in {} (project {}). Use `weft --help` for projects, linked threads, messages and wakes. Resolve @{{machine:ID}} by exact ID in `weft machines`.{hint}{parent}",
             ticket.thread, self.cwd.display(), ticket.root)
     }
 
@@ -604,7 +605,7 @@ fn plan_steps(entries: &Value, text_key: &str) -> Vec<PlanStep> {
         .map(|entry| PlanStep {
             text: entry[text_key].as_str().unwrap_or("").to_string(),
             status: match entry["status"].as_str() {
-                Some("completed") => StepStatus::Done,
+                Some("completed" | "done") => StepStatus::Done,
                 Some("in_progress" | "inProgress") => StepStatus::Active,
                 _ => StepStatus::Pending,
             },

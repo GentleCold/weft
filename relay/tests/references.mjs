@@ -129,6 +129,68 @@ function catalog(emit = () => {}) {
   return { vault, records, hub, machine, project, preset, parent };
 }
 
+test("sidebar orders persist only for complete lists and pin changes commit with their positions", async () => {
+  const events = [];
+  const { hub, machine, project, parent, vault, records } = catalog(m => events.push(m));
+  vault.put = (key, value) => vault.write(new Map([[key, value]]));
+  const peer = "1".repeat(32), other = "2".repeat(32), preset = "3".repeat(32);
+  const second = "4".repeat(32), foreign = "5".repeat(32);
+  hub.machines.set(peer, { id: peer, project_order: [] });
+  hub.projects.set(other, { id: other, machine_id: machine });
+  hub.presets.set(preset, { id: preset, machine_id: peer });
+  hub.sessions.set(second, { ...parent, id: second, project_id: other });
+  hub.sessions.set(foreign, { ...parent, id: foreign, preset_id: preset, pinned: true });
+  const pin = (id, pinned) => hub.update({ type: "pin_session", id, run_id: parent.run_id, archive_seen: 0, pinned });
+  const order = (type, ...ids) => hub.update({ type, machine_id: machine, ids });
+  const pins = (...ids) => order("order_pins", ...ids);
+  await order("order_machines", peer, machine);
+  assert.deepEqual(records.get("machine_order"), [peer, machine]);
+  assert.deepEqual(events.pop().ids, [peer, machine]);
+  await assert.rejects(order("order_machines", peer, peer));
+  await order("order_projects", other, project);
+  assert.deepEqual(events.pop().machine.project_order, [other, project]);
+  await assert.rejects(order("order_projects", project));
+  await pin(parent.id, true);
+  await pin(second, true);
+  assert.deepEqual(records.get(machine).pin_order, [second, parent.id]);
+  await pins(parent.id, second);
+  await pin(second, true);
+  for (const ids of [[second], [second, second], [foreign, second], [project, second]]) {
+    await assert.rejects(pins(...ids));
+  }
+  await hub.register(machine, "public", { machine_id: machine, room: machine, clis: ["codex"],
+    name: "Workshop", os: "linux", version: "test" });
+  assert.deepEqual(records.get(machine).pin_order, [parent.id, second]);
+  assert.deepEqual(records.get(machine).project_order, [other, project]);
+  const write = vault.write;
+  vault.write = async () => { throw Error("unavailable"); };
+  await assert.rejects(pin(second, false));
+  assert.equal(hub.sessions.get(second).pinned, true);
+  assert.deepEqual(hub.machines.get(machine).pin_order, [parent.id, second]);
+  vault.write = write;
+  await hub.update({ type: "archive_session", id: parent.id, run_id: parent.run_id, archive_seen: 0, restore: null });
+  assert.deepEqual(records.get(machine).pin_order, [second]);
+  await assert.rejects(pins(parent.id, second));
+  await pin(second, false);
+  assert.deepEqual(records.get(machine).pin_order, []);
+});
+
+test("Antigravity effort overrides stay with the thread and can return to the model default", async () => {
+  const { hub, machine, parent, preset, project } = catalog();
+  hub.machines.get(machine).clis.push("agy");
+  hub.presets.get(preset).cli = "agy";
+  const tune = effort => hub.update({ type: "tune_session", id: parent.id, run_id: parent.run_id, archive_seen: 0, effort });
+  await tune("high");
+  assert.equal(hub.sessions.get(parent.id).effort, "high");
+  assert.equal(hub.presets.get(preset).last_effort, undefined);
+  const next = hub.start({ type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0,
+    preset_id: preset, project_id: project, model: "next" }, "r");
+  assert.equal(next.session.effort, null);
+  await assert.rejects(tune("persistent"));
+  await tune(null);
+  assert.equal(hub.sessions.get(parent.id).effort, null);
+});
+
 test("a live machine adds a project once, preserving the default, existing names and other machines", async () => {
   const { hub, machine, project, parent, vault } = catalog();
   const source = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };

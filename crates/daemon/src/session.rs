@@ -399,6 +399,7 @@ pub struct Attention {
     pub usage: Usage,
     pub default_model: Option<String>,
     pub active_model: Option<String>,
+    pub effort_options: Option<weft_proto::EffortOptions>,
     pub commands: Option<Arc<Vec<weft_proto::Choice>>>,
     pub hidden_files: Arc<weft_proto::FileSelection>,
     pub turn: Option<String>,
@@ -515,6 +516,7 @@ struct Agent {
     request_label: Option<String>,
     locations: crate::uploads::Locations,
     commands: Option<agent::Commands>,
+    effort_options: Option<weft_proto::EffortOptions>,
     model: Option<String>,
     tx: mpsc::UnboundedSender<AgentCmd>,
     task: tokio::task::JoinHandle<()>,
@@ -687,6 +689,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
                 usage: Usage::default(),
                 default_model: None,
                 active_model: None,
+                effort_options: None,
                 commands: None,
                 hidden_files: Arc::default(),
                 turn: None,
@@ -1381,6 +1384,12 @@ impl Session {
             AgentEvent::Commands(commands) => {
                 if let Some(agent) = &mut self.agent {
                     agent.commands = Some(commands);
+                    self.notify_attention();
+                }
+            }
+            AgentEvent::Efforts(options) => {
+                if let Some(agent) = &mut self.agent {
+                    agent.effort_options = options;
                     self.notify_attention();
                 }
             }
@@ -2164,6 +2173,7 @@ impl Session {
             usage: self.meta.usage,
             default_model: self.meta.default_model.clone(),
             active_model: self.agent.as_ref().and_then(|a| a.model.clone()),
+            effort_options: self.agent.as_ref().and_then(|a| a.effort_options.clone()),
             commands: self
                 .agent
                 .as_ref()

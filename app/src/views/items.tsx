@@ -273,7 +273,8 @@ function UserText(props: { sessionId: string; text: string; attachments: Attachm
     const missing = props.attachments.filter((file) => !file.marker || !props.text.includes(file.marker));
     const files = props.attachments.filter((file) => file.marker);
     const links = new Set(props.links);
-    const refs = links.size ? references(props.text).filter((ref) => links.has(ref.marker.slice(2, -1))) : [];
+    const refs = links.size || props.text.includes("@{machine:")
+      ? references(props.text).filter((ref) => "machine" in ref || links.has(ref.thread)) : [];
     const inline: (Reference | Attachment)[] = [];
     const slots: number[] = [];
     let source = "";
@@ -313,6 +314,10 @@ function UserText(props: { sessionId: string; text: string; attachments: Attachm
               disabled={!linkedThread(props.sessionId, part.thread)}
               title={linkedThread(props.sessionId, part.thread)?.archived ? t.side.readOnly : part.marker}
               onClick={() => visit(props.sessionId, part)}>{label(props.sessionId, part)}</button>
+          : "machine" in part
+          ? <span class="sent-reference" title={part.marker}>
+              <Icon name="machine" />{label(props.sessionId, part)}
+            </span>
           : <SentFile sessionId={props.sessionId} sent={part} />}
       </Portal>;
     }}</For>
@@ -366,7 +371,8 @@ export function StepsHead(props: { run: Run; first: number; onPage: (page: StepP
         <button type="button" class={{ "steps-head": true, open: open() }} data-run={props.run.id}
           aria-expanded={open() ? "true" : "false"} onClick={() => props.onPage(open() ? "closed" : "latest")}>
           <Icon name="chevron" />
-          <span>{toolSummary(props.run.tools) || t.item.thought}</span>
+          <span>{[props.run.thought && t.item.thought, toolSummary(props.run.tools)].filter(Boolean).join(" · ")
+            || t.item.thought}</span>
         </button>
         <StepPager total={total()} first={props.first} onPage={props.onPage} />
       </Show>

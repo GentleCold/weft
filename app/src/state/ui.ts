@@ -800,19 +800,6 @@ function keptIds(key: string): string[] {
   return [];
 }
 
-/** Pin membership follows the Hub. Each device arranges its own shortcuts. */
-export function pinOrder(machine: string) {
-  const key = profileKey("weft.pins." + machine);
-  const [ids, setIds] = createSignal(keptIds(key));
-  return {
-    ids,
-    save(next: string[]) {
-      setIds(next);
-      localStorage.setItem(key, JSON.stringify(next));
-    },
-  };
-}
-
 /** The groups collapsed in this device's list. */
 let foldedNow = keptIds(FOLDED_KEY);
 const [folded, setFolded] = createSignal(foldedNow);

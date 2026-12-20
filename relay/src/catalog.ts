@@ -2,6 +2,7 @@ import type {
   Preset, ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, Project, Session, SessionSpec, SpaceIndex,
   ThreadRevision, ThreadSelection,
 } from "../../app/src/proto";
+import { updatePins } from "../../app/src/lib/directory";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
 import { random, type Vault } from "./vault";
 import { Remote } from "./remote";
@@ -14,6 +15,10 @@ const now = () => Math.floor(Date.now() / 1000);
 const active = (s: Session) => s.background || s.state === "running" || s.state === "needs_input";
 function check(ok: unknown, reason = "invalid settings"): asserts ok {
   if (!ok) throw new Error(reason);
+}
+function checkOrder(expected: Set<string>, ids: string[]) {
+  check(Array.isArray(ids) && expected.size === ids.length && ids.every((id) => expected.delete(id)),
+    "the list changed");
 }
 function field(value: string, max = 512): string {
   check(typeof value === "string" && value.length <= max && !value.includes("\0"));
@@ -132,6 +137,8 @@ export class Catalog {
         } else check(typeof row.general === "boolean");
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
+        if (row.pin_order === undefined) row.pin_order = [];
+        check(Array.isArray(row.pin_order));
         if (row.endpoint) check(typeof row.endpoint.isolated === "boolean");
       }
       this.add(row, false);
@@ -247,7 +254,7 @@ export class Catalog {
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
       clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
-      purged: old?.purged ?? [], via: old?.via ?? null }, ...defaults]);
+      pin_order: old?.pin_order ?? [], purged: old?.purged ?? [], via: old?.via ?? null }, ...defaults]);
   }
 
   online(id: string, online: boolean, emit = true) {
@@ -403,6 +410,15 @@ export class Catalog {
     await this.update({ type: "save_project", request_id: source.id, project });
   }
 
+  private async commitSession(before: Session, next: Session) {
+    if (before.pinned === next.pinned) return this.commit([next]);
+    const owner = this.owner(before);
+    const machine = owner && this.machines.get(owner);
+    check(machine);
+    const pin_order = updatePins(machine.pin_order ?? [], next.id, next.pinned);
+    await this.commit([{ ...machine, pin_order }, next]);
+  }
+
   async update(m: ClientToHub): Promise<string | undefined> {
     switch (m.type) {
       case "save_project": {
@@ -423,21 +439,26 @@ export class Catalog {
         return machine_id;
       }
       case "order_machines": {
-        const ids = new Set(this.machines.keys());
-        check(Array.isArray(m.ids) && ids.size === m.ids.length && m.ids.every((id) => ids.delete(id)),
-          "the machine list changed");
+        checkOrder(new Set(this.machines.keys()), m.ids);
         await this.vault.put("machine_order", m.ids);
         this.orderMachines(m.ids);
         this.emit({ type: "machines_ordered", ids: [...this.machines.keys()] });
         return;
       }
-      case "order_projects": {
+      case "order_projects": case "order_pins": {
         const machine = this.machines.get(m.machine_id);
-        check(machine && Array.isArray(m.ids));
-        const ids = new Set([...this.projects.values()].filter((p) => p.machine_id === machine.id)
-          .map((p) => p.id));
-        check(ids.size === m.ids.length && m.ids.every((id) => ids.delete(id)), "the directory list changed");
-        await this.commit([{ ...machine, project_order: m.ids }]);
+        check(machine);
+        const pins = m.type === "order_pins";
+        const ids = new Set<string>();
+        if (pins) {
+          for (const s of this.sessions.values()) {
+            if (s.pinned && !s.archived && this.owner(s) === machine.id) ids.add(s.id);
+          }
+        } else {
+          for (const p of this.projects.values()) if (p.machine_id === machine.id) ids.add(p.id);
+        }
+        checkOrder(ids, m.ids);
+        await this.commit([{ ...machine, [pins ? "pin_order" : "project_order"]: m.ids }]);
         return;
       }
       case "rename_machine":
@@ -470,8 +491,8 @@ export class Catalog {
         if (m.type === "delete_archived") {
           await this.commit([{ ...machine, purged: [...machine.purged, session.id] }], [session.id]);
         } else {
-          await this.commit([{ ...session, archived: m.restore ? null : random(), pinned: false,
-            archive_revision: m.restore ? session.archive_revision : this.nextArchive() }]);
+          await this.commitSession(session, { ...session, archived: m.restore ? null : random(), pinned: false,
+            archive_revision: m.restore ? session.archive_revision : this.nextArchive() });
         }
         return machine.id;
       }
@@ -500,12 +521,14 @@ export class Catalog {
         }
         if (m.type === "tune_session") {
           const preset = this.presets.get(next.preset_id)!;
-          check(m.effort && EFFORTS[preset.cli].includes(m.effort));
+          const dynamic = preset.cli === "agy";
+          check(m.effort === null ? dynamic : EFFORTS[preset.cli].includes(m.effort));
           next.effort = m.effort;
-          await this.commit([{ ...preset, last_effort: m.effort }, next]);
+          // Antigravity offers a different set for each model.
+          await this.commit(dynamic ? [next] : [{ ...preset, last_effort: m.effort! }, next]);
           return preset.machine_id;
         }
-        await this.commit([next]);
+        await this.commitSession(session, next);
         return m.type === "confirm_access" || m.type === "rename_session" ? this.owner(session) : undefined;
       }
       default: throw new Error("unsupported hub command");
@@ -628,7 +651,8 @@ export class Catalog {
     if (!commit) return;
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
-    await this.commit([{ ...machine, project_order: space.order, purged: machine.purged.filter((key) => !ids.has(key)) },
+    await this.commit([{ ...machine, project_order: space.order, pin_order: [],
+      purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }
 
@@ -726,7 +750,8 @@ export class Catalog {
       check(!active(old) && !old.needs_access && this.owner(old) === machine.id);
       check(!old.archived);
       const session = { ...old, run_id: target, provider_id, model, project_id: p.id, preset_id: b.id,
-        effort: m.effort ?? (this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort),
+        effort: b.cli === "agy" ? selection.effort :
+          m.effort ?? (this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort),
         cwd: checkout?.cwd ?? p.cwd, worktree: checkout?.worktree ?? branch };
       return { machine: machine.id, session, command: { type: "prepare_run", request_id, id: old.id,
         run_id: old.run_id, next: this.spec(session), checkout: !!branch } };

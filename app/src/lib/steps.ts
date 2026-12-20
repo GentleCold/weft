@@ -13,6 +13,7 @@ export interface Run {
   id: string;
   start: number;
   end: number;
+  thought: boolean;
   /** Only rows with something to inspect need a place in the pager. */
   positions: number[];
   /** How many calls of each kind of tool, in the order the kinds first came up. */
@@ -87,7 +88,7 @@ function increment(run: Run, tool: ToolKind, amount: number) {
 }
 
 function newRun(item: Item): Run {
-  return { id: item.id, start: item.ord, end: item.ord, positions: [], tools: [] };
+  return { id: item.id, start: item.ord, end: item.ord, thought: false, positions: [], tools: [] };
 }
 
 function append(block: Block, item: Item, launcher: boolean) {
@@ -105,6 +106,7 @@ function append(block: Block, item: Item, launcher: boolean) {
   if (body.kind !== "tool" || body.label || body.task) {
     run.positions.push(item.ord);
   }
+  if (body.kind === "thought") run.thought = true;
   if (body.kind === "tool") increment(run, body.tool, 1);
 }
 
@@ -395,6 +397,7 @@ export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>
       runs.push(run);
     }
     run.end = part.end;
+    run.thought ||= part.thought;
     run.positions.push(...part.positions);
     for (const [tool, count] of part.tools) increment(run, tool, count);
   }

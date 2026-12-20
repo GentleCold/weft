@@ -41,20 +41,36 @@ const id = n => n.toString(16).padStart(32, "0");
 
 test("a flat picker tracks live access, disambiguates titles and inserts one exact identifier", () => {
   const machines = ["here", "there", "private"].map((name, i) =>
-    ({ name, id: name, online: true, endpoint: { isolated: i === 2 } }));
+    ({ name, id: id(10 + i), os: "Linux", online: true, endpoint: { isolated: i === 2 } }));
   const row = (n, at = "here") =>
     ({ id: id(n), title: "春季", preset_id: at, project_id: at, run_id: String(n), created_at: n, updated_at: n });
   change(data => {
     data.machines = machines;
-    data.projects = machines.map(({ id }) => ({ id, name: id + "-project", machine_id: id }));
-    data.presets = machines.map(({ id }) => ({ id, machine_id: id, cli: "codex" }));
+    data.projects = machines.map(({ id, name }) => ({ id: name, name: name + "-project", machine_id: id }));
+    data.presets = machines.map(({ id, name }) => ({ id: name, machine_id: id, cli: "codex" }));
     data.sessions = [row(1), row(2), row(3, "there"), row(4, "private"),
       { ...row(5), archived: "past" }, { ...row(6), needs_access: true }];
   });
   flush();
   createRoot(dispose => {
     const [word, type] = createSignal("");
-    const { options } = referenceChoices(id(1), word);
+    const picker = referenceChoices(id(1), word);
+    const options = () => picker.options().filter(o => o.icon !== "machine");
+    const peers = () => picker.options().filter(o => o.icon === "machine");
+    const marker = "@{machine:" + id(11) + "}";
+    assert.deepEqual(peers().map(o => o.value), [marker]);
+    const refs = references(marker + " @{" + id(2) + "}");
+    assert.equal(label(id(1), refs[0]), "@there");
+    assert.deepEqual(crossReferences(hub.sessions[0], refs.slice(0, 1)), []);
+    assert.equal(crossReferences(hub.sessions[0], refs)[0].target, "2");
+    assert.deepEqual(references("`" + marker + "`\n> " + marker), []);
+    change(d => { d.machines[1].name = "here"; }); flush();
+    assert.match(label(id(1), refs[0]), /here · /);
+    change(d => { d.machines[1].name = "there"; d.machines[0].endpoint.isolated = true; }); flush();
+    assert.equal(peers().length, 0);
+    assert.equal(typeof crossReferences(hub.sessions[0], refs), "string");
+    assert.equal(options().length, 3);
+    change(d => { d.machines[0].endpoint.isolated = false; }); flush();
     assert.deepEqual(options().map(o => o.value), ["@{" + id(2) + "}", "@{" + id(3) + "}", "@{" + id(5) + "}"]);
     assert.deepEqual(options().map(o => o.group), ["here / here-project", "there / there-project", "here / here-project"]);
     assert.equal(options().at(-1).icon, "archive");
@@ -107,6 +123,8 @@ test("a flat picker tracks live access, disambiguates titles and inserts one exa
     change(d => { d.machines[1].online = false; }); flush();
     assert.equal(options().length, 0);
     assert.equal(typeof crossReferences(hub.sessions[0], remote), "string");
+    assert.equal(peers().length, 0);
+    assert.equal(typeof crossReferences(hub.sessions[0], refs), "string");
     change(d => { d.machines[1].online = true; d.sessions[2].archived = "gone"; d.membership++; });
     flush();
     assert.equal(options().length, 1);
@@ -150,6 +168,17 @@ test("the composer offers a fresh session first, including after full-width inpu
     assert.equal(shortcut(cli, "/new").name, "new");
     assert.equal(shortcut(cli, "/reset").name, "clear");
   }
+});
+
+test("Antigravity effort completion uses only the active model's choices", async () => {
+  const { completion, slashMenu, suggestions } = await vite.ssrLoadModule("/src/lib/slash.ts");
+  assert.equal(slashMenu("agy", [], []).some(x => x.value === "/effort"), false);
+  const levels = ["low", "high"];
+  const menu = slashMenu("agy", [], [], levels);
+  assert.ok(menu.some(x => x.value === "/effort"));
+  assert.deepEqual(suggestions(menu, completion("agy", "/effort "), levels).map(x => x.value),
+    ["/effort low", "/effort high"]);
+  assert.equal(completion("claude", "/effort "), null);
 });
 
 test("a partial or missing turn prompt cannot authorize automatic guidance", async () => {

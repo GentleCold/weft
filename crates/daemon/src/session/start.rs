@@ -213,6 +213,7 @@ impl Session {
                 request_label: None,
                 locations,
                 commands: None,
+                effort_options: None,
                 model: None,
                 controls: HashMap::new(),
                 tx,

@@ -1441,6 +1441,9 @@ pub enum DaemonToClient {
         usage: Usage,
         default_model: Option<String>,
         active_model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        effort_options: Option<crate::EffortOptions>,
         turn: Option<String>,
         /// Minimum visible version before a completion is read.
         #[ts(type = "number")]
