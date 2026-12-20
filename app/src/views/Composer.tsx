@@ -688,7 +688,7 @@ export function Composer(props: {
                 aria-keyshortcuts="Alt+Enter" onPointerDown={(event) => event.preventDefault()}
                 onClick={() => editor?.leaveFence()}>
                 <Icon name="leaveFence" />
-                <Show when={!tight()}><span>{t.chat.leaveFence}</span></Show>
+                <span>{t.chat.leaveFence}</span>
               </button>
             </Show>
           }>

@@ -614,6 +614,7 @@
   font-size: 12px;
 }
 .leave-fence .icon { width: 17px; height: 17px; }
+@container (width < 560px) { .leave-fence span { display: none; } }
 @media (hover: hover) { .leave-fence:hover { background: var(--sky); } }
 @media (pointer: coarse) { .leave-fence { min-width: 40px; height: 42px; } }
 .composer-bar .model-only,
@@ -706,6 +707,11 @@
   .composer-bar > .select.small > .select-field { padding-inline: 2px; }
   .composer-bar:has(.wait-next, .immediate, .leave-fence) .select-lead { display: none; }
   .composer-bar:has(.wait-next, .immediate, .leave-fence) .choice-label::before { content: none; }
+}
+@container (max-width: 332px) {
+  .composer-bar:has(.wait-next):has(.leave-fence) { flex-wrap: wrap; }
+  .composer-bar:has(.wait-next) .leave-fence { order: -1; flex-basis: 100%; }
+  .composer-bar:has(.wait-next) .leave-fence span { display: inline; }
 }
 /* The commands a slash calls for: the call, then what it does. */
 .choices.completions .choice-caption {
