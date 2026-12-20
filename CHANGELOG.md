@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.23 - 2026-12-20
+
+### Features
+
+- **game**: Explore branching regions and weave landmark networks
+
 ## 0.1.22 - 2026-12-20
 
 ### Features
