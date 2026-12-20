@@ -412,6 +412,13 @@ pub enum HubToClient {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonToHub {
+    /// An active main turn requests a change to one outgoing linked thread.
+    DeleteThread {
+        request_id: String,
+        source: ThreadRevision,
+        id: String,
+        purge: bool,
+    },
     /// Register a local directory for a live turn. The authenticated
     /// connection supplies the machine. A committed Config confirms it.
     RegisterProject {
@@ -611,11 +618,17 @@ pub enum HubToDaemon {
         /// Older Workers omit this and cannot accept RegisterProject.
         #[serde(default)]
         project_registration: bool,
+        #[serde(default)]
+        thread_deletion: bool,
         /// Include roots with independent CLI history and no Weft session.
         projects: Vec<crate::ProjectLocation>,
         sessions: Vec<SessionSpec>,
         /// Launch with the local forwarding address. Only Access chooses its destination.
         via: bool,
+    },
+    ThreadDeletion {
+        request_id: String,
+        error: Option<String>,
     },
     /// Check idle state on the session writer, not just the last Hub report.
     PrepareArchive {

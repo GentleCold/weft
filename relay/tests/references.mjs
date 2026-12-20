@@ -342,7 +342,7 @@ test("archiving a mentioned thread preserves only the original client's read dir
     const read = { ...link, target: { ...link.target, archive_seen: 9 }, collaborate: false };
     assert.deepEqual(view().links, [read]);
     assert.deepEqual(view().active, []);
-    assert.deepEqual(records.get(link.scope), { issuer: "client", link: read });
+    assert.deepEqual(records.get(link.scope), { issuer: "client", link: read, active: true, purgeOnly: false });
     assert.equal(records.has("3".repeat(64)), false);
     assert.equal(hub.references.allows(to, machine), false);
     if (!local) assert.deepEqual(view().revoked, ["r" + link.scope]);
@@ -387,4 +387,70 @@ test("registration and reconnect leave an empty project list empty", async () =>
   hub.projects.set(manual.id, manual);
   await hub.register(id, "public", hello);
   assert.deepEqual(projects(), [manual]);
+});
+
+test("only the originating live link can archive, then explicitly purge, a child", async () => {
+  for (const local of [true, false]) {
+    const { hub, machine, parent, preset } = catalog();
+    const to = local ? machine : "e".repeat(32), other = local ? preset : "f".repeat(32);
+    if (!local) {
+      hub.machines.set(to, { id: to, online: true, endpoint: {}, purged: [] });
+      hub.presets.set(other, { id: other, machine_id: to });
+    }
+    const id = "1".repeat(32);
+    const child = { ...parent, id, run_id: id, preset_id: other };
+    const source = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+    const request = { type: "delete_thread", request_id: "0".repeat(32), source, id, purge: false };
+    const change = (m = {}) => hub.deletion(machine, { ...request, ...m });
+    hub.sessions.set(id, child);
+    assert.throws(() => change());
+    hub.sessions.delete(id);
+    await hub.registerChild(to, parent, child);
+    assert.throws(() => change({ id: parent.id }));
+    assert.throws(() => change({ source: { ...source, archive_seen: 1 } }));
+    assert.throws(() => change({ purge: true }), /archive first/);
+    assert.throws(() => hub.deletion(to, { ...request, id: parent.id, source: { id, run_id: id, archive_seen: 0 } }));
+    if (!local) {
+      hub.machines.get(to).endpoint.isolated = true;
+      assert.throws(() => change());
+      hub.machines.get(to).endpoint.isolated = false;
+    }
+    child.state = "running";
+    await assert.rejects(hub.update(change()), /stop running/);
+    child.state = "idle";
+    await hub.update(change());
+    assert.ok(hub.sessions.get(id).archived);
+    assert.throws(() => change());
+    assert.deepEqual(hub.references.routes(machine, hub.machines).links, []);
+    assert.equal(hub.references.allows(machine, to), false);
+    const purge = change({ purge: true });
+    await hub.update(purge);
+    assert.equal(hub.sessions.has(id), false);
+    assert.ok(hub.machines.get(to).purged.includes(id));
+    assert.throws(() => change({ purge: true }));
+  }
+});
+
+test("only a committed outgoing mention counts and restoring invalidates deletion", async () => {
+  const { hub, machine, parent, vault } = catalog();
+  const id = "1".repeat(32);
+  const source = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  const target = { id, run_id: id, archive_seen: 0 };
+  const link = { from: machine, to: machine, source, target, scope: "f".repeat(64), collaborate: true };
+  hub.sessions.set(id, { ...parent, id, run_id: id });
+  const request = { type: "delete_thread", request_id: "0".repeat(32), source, id, purge: false };
+  await hub.link("client", { links: [link] });
+  const change = (m = {}) => hub.deletion(machine, { ...request, ...m });
+  assert.throws(() => change());
+  await hub.references.update(vault, machine, "retain", [link.scope]);
+  assert.throws(() => change());
+  await hub.references.update(vault, machine, "activate", [link.scope]);
+  assert.throws(() => change({ source: target, id: parent.id }));
+  const archive = change();
+  await hub.update(archive);
+  const purge = change({ purge: true });
+  await hub.update({ ...archive, restore: purge.stamp, archive_seen: hub.sessions.get(id).archive_revision });
+  assert.throws(() => change());
+  await assert.rejects(hub.update(purge));
+  await assert.rejects(hub.update(archive));
 });

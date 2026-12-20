@@ -186,10 +186,10 @@ async fn connection(
                 .await?;
         }
     }
-    // Project registration belongs to one live connection. Do not replay
+    // A catalog request belongs to one live connection. Do not replay
     // requests from a previous turn or an earlier Worker after reconnect.
-    let (registration, mut projects) =
-        mpsc::channel::<crate::session::proposal::ProjectRequest>(16);
+    let (registration, mut catalog) = mpsc::channel::<crate::session::proposal::CatalogRequest>(16);
+    let mut deletions = HashMap::<String, oneshot::Sender<Option<String>>>::new();
     let mut registrations = node.clock.registrations.subscribe();
     registrations.mark_changed();
     let mut sent = HashSet::new();
@@ -339,6 +339,11 @@ async fn connection(
                                 wire.tx.send(&report).await?;
                             }
                         }
+                        HubToDaemon::ThreadDeletion { request_id, error } => {
+                            if let Some(reply) = deletions.remove(&request_id) {
+                                let _ = reply.send(error);
+                            }
+                        }
                         HubToDaemon::PrepareArchive { request_id, id } => {
                             let (hold, release) = oneshot::channel();
                             answers.archives.insert(request_id.clone(), (Instant::now(), hold));
@@ -403,8 +408,8 @@ async fn connection(
                         | HubToDaemon::RemotePeers { .. } | HubToDaemon::LinksRetired { .. } | HubToDaemon::ThreadEvents { .. } | HubToDaemon::ThreadRoutes { .. } => unreachable!(),
                     }
                 }
-                Some(request) = projects.recv(), if synced => {
-                    if let Some(message) = request.into_message() {
+                Some(request) = catalog.recv(), if synced => {
+                    if let Some(message) = request.into_message(&mut deletions) {
                         wire.tx.send(&frame(&message)?).await?;
                     }
                 }

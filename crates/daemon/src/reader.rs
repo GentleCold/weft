@@ -88,6 +88,14 @@ pub enum Action {
         #[command(flatten)]
         start: Start,
     },
+    /// Archive an idle child or a thread mentioned from here by the user.
+    Delete {
+        /// Full thread ID. The current thread cannot delete itself.
+        thread: String,
+        /// Permanently remove an already archived thread, its history and note.
+        #[arg(long)]
+        purge: bool,
+    },
     /// Resume on a timer or the next event in linked threads.
     Wake {
         text: String,
@@ -489,7 +497,7 @@ struct References {
     remote: BTreeMap<String, peer::Grant>,
 }
 
-fn target(value: &str) -> Option<&str> {
+pub(crate) fn target(value: &str) -> Option<&str> {
     (value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
 }
 

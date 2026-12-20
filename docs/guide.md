@@ -259,6 +259,14 @@ records where it has file access. Only the current thread is available
 offline. Remote lookup requires weftd 0.1.16 or later on both machines.
 An unavailable index is marked `unavailable`.
 
+Use `weft delete THREAD_ID` to archive an idle child or a thread the user
+mentioned from the current thread with `@`. Restore it from **Archive**.
+Only `weft delete THREAD_ID --purge` permanently removes an already
+archived thread, including its Weft history and note. Use the full ID.
+The link must still be valid. You cannot delete the current thread,
+a thread that only mentioned you, or an unrelated thread. Both machines
+must be online. If confirmation is lost, check Archive before retrying.
+
 A live agent can run `weft create-project PATH [--name NAME]` on its own
 machine. Use an absolute path or a path starting with `~/`. Weft creates
 missing directories and defaults to the final directory name. The command

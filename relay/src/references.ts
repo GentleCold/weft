@@ -5,7 +5,7 @@ import type { Vault } from "./vault";
 
 // An uncommitted selection expires. Only the source writer can activate
 // the exact whole-thread scope after the prompt has entered the transcript.
-export type Grant = { issuer: string; link: ThreadLink; active?: boolean; expires?: number };
+export type Grant = { issuer: string; link: ThreadLink; active?: boolean; purgeOnly?: boolean; expires?: number };
 
 export type RouteChanges = Map<string, Set<string>>;
 
@@ -107,9 +107,9 @@ export class References {
       if (!held || held.link.from !== machine || held.expires && held.expires <= now) continue;
       const { issuer, link } = held;
       if (action === "retire") changes.set(scope, undefined);
-      else if (action === "activate" && link.collaborate && !held.active) {
+      else if (action === "activate" && !held.active) {
         changes.set(scope, { issuer, link, active: true });
-      } else if ((action === "retain" || action === "activate") && held.expires && !held.active) {
+      } else if (action === "retain" && held.expires && !held.active) {
         changes.set(scope, { issuer, link });
         continue;
       } else continue;
@@ -135,14 +135,15 @@ export class References {
         const revoked = device === issuer || device === link.from || device === link.to ||
           link.from !== link.to && (isolated.has(link.to) || isolated.has(link.from)) || threads.has(link.source.id);
         if (!revoked && !threads.has(link.target.id)) continue;
-        // Only a committed client selection survives a target archive.
-        // Parent links are issued by the source machine, not a client.
+        // An archived child retains no read or collaboration route. Only
+        // the original parent may still request its permanent deletion.
         const target = archives?.get(link.target.id);
-        const read = !revoked && active && link.collaborate && issuer !== link.from && target &&
+        const next = !revoked && active && link.collaborate && target &&
           target.run_id === link.target.run_id && target.archive_seen > link.target.archive_seen
-          ? { issuer, link: { ...link, target, collaborate: false } } : undefined;
-        writes.set(key, read);
-        changes.set(key, read);
+          ? { issuer, active: true, purgeOnly: issuer === link.from, link: { ...link, target, collaborate: false } }
+          : undefined;
+        writes.set(key, next);
+        changes.set(key, next);
         mark(affected, link);
       }
     }
@@ -155,11 +156,19 @@ export class References {
     };
   }
 
+  // Reverse routes, retained drafts and uncommitted selections never qualify.
+  deletion(machine: string, source: ThreadRevision, id: string) {
+    for (const { link, active } of this.grants.values()) {
+      if (active && link.from === machine && link.target.id === id && link.source.id === source.id &&
+          link.source.run_id === source.run_id && link.source.archive_seen === source.archive_seen) return link;
+    }
+  }
+
   allows(from: string, to: string) {
     const now = Date.now();
     if (from === to) return false;
-    for (const { link, expires, active } of this.grants.values()) {
-      if (expires && expires <= now) continue;
+    for (const { link, expires, active, purgeOnly } of this.grants.values()) {
+      if (purgeOnly || expires && expires <= now) continue;
       if (link.from === from && link.to === to ||
           active && link.collaborate && link.to === from && link.from === to) return true;
     }
@@ -199,7 +208,7 @@ export class References {
     for (const key of changed ?? this.grants.keys()) {
       // A partial update must also withdraw a previously advertised inverse.
       const grant = this.grants.get(key);
-      if (!grant || !online || grant.expires && grant.expires <= now) {
+      if (!grant || grant.purgeOnly || !online || grant.expires && grant.expires <= now) {
         if (changed) revoked.push(key, "r" + key);
         continue;
       }

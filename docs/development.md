@@ -150,6 +150,13 @@ stay local. Save the next cursor and accepted message together. A turn
 started by an event cannot trigger another event wake. Archived targets
 can be read through explicit references. They cannot run or receive tasks.
 
+The Worker advertises thread deletion on the control connection. Accept
+requests only from the source machine of a committed link. Park the target
+writer for archive and recheck the original revisions before committing.
+A parent link to an archived child retains only purge eligibility, with no
+read route. Restore, revocation and run changes invalidate that eligibility.
+Return a result on the same connection and never replay a lost request.
+
 Test a selected pair in both directions and on a later turn. Reject
 unselected peers, stale revisions, revoked routes and incoming requests
 to an isolated machine. Check duplicate and uncertain deliveries,

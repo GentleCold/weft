@@ -27,7 +27,7 @@ preparing: Array<string>, purged: Array<string>, presets: Array<Preset>,
 /**
  * Older Workers omit this and cannot accept RegisterProject.
  */
-project_registration: boolean,
+project_registration: boolean, thread_deletion: boolean,
 /**
  * Include roots with independent CLI history and no Weft session.
  */
@@ -35,7 +35,7 @@ projects: Array<ProjectLocation>, sessions: Array<SessionSpec>,
 /**
  * Launch with the local forwarding address. Only Access chooses its destination.
  */
-via: boolean, } | { "type": "prepare_archive", request_id: string, id: string, } | { "type": "archive_settled", request_id: string, } | { "type": "discard_copy", request_id: string, target: string, } | { "type": "prepare_run", request_id: string, id: string, run_id: string, next: SessionSpec, checkout: boolean, } | { "type": "make_worktree", request_id: string, cwd: string, branch: string, } | { "type": "copy_session",
+via: boolean, } | { "type": "thread_deletion", request_id: string, error: string | null, } | { "type": "prepare_archive", request_id: string, id: string, } | { "type": "archive_settled", request_id: string, } | { "type": "discard_copy", request_id: string, target: string, } | { "type": "prepare_run", request_id: string, id: string, run_id: string, next: SessionSpec, checkout: boolean, } | { "type": "make_worktree", request_id: string, cwd: string, branch: string, } | { "type": "copy_session",
 /**
  * Index and sequence of a completed response. Fork at the end of its turn.
  */

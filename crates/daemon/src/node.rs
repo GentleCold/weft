@@ -71,7 +71,7 @@ impl Node {
     pub fn apply_config(
         &self,
         message: weft_proto::HubToDaemon,
-        registration: &mpsc::Sender<session::proposal::ProjectRequest>,
+        registration: &mpsc::Sender<session::proposal::CatalogRequest>,
     ) {
         let weft_proto::HubToDaemon::Config {
             preparing,
@@ -79,6 +79,7 @@ impl Node {
             presets,
             projects,
             project_registration,
+            thread_deletion,
             sessions,
             via,
         } = message
@@ -97,7 +98,8 @@ impl Node {
             preparing: Mutex::new(preparing.into_iter().collect()),
             reader: Some(self.reader.clone()),
             projects,
-            register_project: project_registration.then(|| registration.clone()),
+            thread_deletion,
+            catalog_tx: project_registration.then(|| registration.clone()),
             presets: presets
                 .into_iter()
                 .map(|preset| (preset.id.clone(), preset))
