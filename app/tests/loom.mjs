@@ -2,17 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { registerHooks } from "node:module";
-import { arms, arsenal, bosses, enemies, shrines, variants } from "../src/lib/expedition.ts";
+import { arms, arsenal, bosses, enemies, shrines, terrain, variants } from "../src/lib/expedition.ts";
 
 const imports = registerHooks({
   resolve(name, context, next) {
-    return next(name === "./expedition" ? name + ".ts" : name, context);
+    return next(name === "./expedition" || name === "./loom" ? name + ".ts" : name, context);
   },
 });
 const {
   apply, bonds, chargeRange, command, core, empowered, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs,
   readShelf, REDRAW, Rush, SELECT, skills, unlocks, weapons,
 } = await import("../src/lib/loom.ts");
+const { pilot } = await import("../src/lib/pilot.ts");
 imports.deregister();
 
 test("a dash can cross the tail, but retracing a line or shaking the pointer cannot close a loop", () => {
@@ -270,7 +271,7 @@ test("boss kills stop the clock for a choice of two new regions, including at th
     assert.equal(g.boss.kind, g.route.ruler);
     assert.equal(g.act, act);
     if (act === 2) break;
-    g.tick = g.deadline * HZ - 1;
+    g.tick = g.deadlineTick - 1;
     g.boss.hp = 0;
     g.immune = 1;
     g.hp = 4;
@@ -387,7 +388,8 @@ test("even lethal hits must wait out both final boss wards", () => {
     g.tick = Math.ceil(g.ward * HZ);
   }
   strike();
-  assert(g.won);
+  assert(g.canFinish && !g.done);
+  assert(apply(g, SELECT + 2) && g.won && g.done);
 });
 
 function play(seed, move) {
@@ -396,7 +398,7 @@ function play(seed, move) {
   let moves = "";
   while (!game.done) {
     let code;
-    if (game.routes.length) code = SELECT;
+    if (game.routes.length) code = game.canFinish ? SELECT + 2 : SELECT;
     else if (game.choices.length) {
       const options = game.choices.map((key, index) => ({
         index, weight: (unlocks(game.build, key).length ? 10 : 0) + Number(!!game.rank(key)) +
@@ -439,9 +441,94 @@ test("the same decisions cannot win standing still, a moving build can survive a
   assert.deepEqual(copy, game);
 });
 
+test("endless gates collect the boss gift exactly once at either pickup distance", () => {
+  for (const route of [0, 1]) for (const x of [0, 50]) {
+    const g = new Rush(12);
+    g.visited = ["grove", "kiln", "frost"];
+    g.tick = FINAL * HZ;
+    g.bugs = [];
+    g.hp = 3;
+    g.spawn("glacier", { x, y: 0 });
+    g.boss.hp = 0;
+    g.step();
+    assert.equal(g.hp, x ? 3 : 4);
+    assert(apply(g, SELECT + route));
+    assert.equal(g.hp, route ? 4 : 6);
+    assert.equal(g.xp, 10);
+  }
+});
+
+test("finishing on a full XP bar banks the level-cap bonus once", () => {
+  const g = new Rush(5);
+  g.visited = ["grove", "delta", "ruins"];
+  g.tick = FINAL * HZ;
+  g.bugs = [];
+  g.level = 45;
+  g.xp = g.goal - 8;
+  g.spawn("bastion", g.player);
+  g.boss.hp = 0;
+  g.step();
+  assert.equal(g.xp, 2);
+  assert.equal(g.points, 700);
+  assert(apply(g, SELECT + 2));
+  assert.equal(g.piece().points, 700);
+});
+
+test("the automatic pilot takes ordinary inputs across gates, with bounded, replayable saves", () => {
+  const g = new Rush(23331);
+  let moves = "", dashed = false;
+  const before = new Set();
+  while (g.act < 5 || g.tick - g.checkpoint.tick < HZ * 3) {
+    const gate = g.checkpoint;
+    const code = pilot(g);
+    if (code > 128 && code < REDRAW) dashed = true;
+    if (g.routes.length) before.add(g.route.realm);
+    assert(apply(g, code) && !g.done);
+    if (g.checkpoint !== gate) {
+      moves = "";
+      assert(!g.choosing);
+      assert(g.picks.length <= 70);
+      assert.equal(g.phase, 0);
+      assert.deepEqual(new Rush(g.seed, g.checkpoint), g);
+    } else moves += String.fromCharCode(48 + code);
+  }
+  assert(dashed && g.loops && g.captured && g.active.size && before.size >= 3);
+  const gate = g.checkpoint;
+  const save = gate => JSON.stringify({ ...readShelf(null), round: { gate, seed: g.seed, moves } });
+  const data = save(gate);
+  assert(data.length < 2000);
+  const { round } = readShelf(data);
+  const copy = new Rush(round.seed, round.gate);
+  for (const letter of round.moves) assert(apply(copy, letter.charCodeAt(0) - 48));
+  assert.deepEqual(copy, g);
+  for (const fields of [
+    { tick: -1 }, { hp: 100 }, { build: { needle: 100 } }, { build: { ...gate.build, fake: 1 } },
+    { recent: [] }, { route: { ...gate.route, realm: "other" } }, { spools: gate.act + 1 },
+  ]) assert.throws(() => readShelf(save({ ...gate, ...fields })));
+  const edge = new Rush(g.seed, { ...gate, act: 9, tick: 14150 });
+  edge.tick = 15949;
+  assert(!edge.done);
+  edge.step();
+  assert(edge.done && !apply(edge, 0));
+  const later = new Rush(g.seed, { ...gate, act: 99 });
+  const briefing = x => (x.deadlineTick - x.encounter) / HZ;
+  assert(briefing(later) < briefing(g) && briefing(later) >= 30);
+  later.tick = later.encounter - 1;
+  later.step();
+  assert.equal(later.boss.kind, later.route.ruler);
+  assert(later.hazards.every(h => h.delay >= .6));
+});
+
+test("each region cycles through six grounds without consuming simulation randomness", () => {
+  for (let seed = 0; seed < 6; seed++) {
+    const tiles = Array.from({ length: 6 }, (_, i) => terrain(seed, i));
+    assert.deepEqual(tiles.sort(), [0, 1, 2, 3, 4, 5]);
+  }
+});
+
 test("a time limit ends the round and malformed or oversized saves are rejected", () => {
   const game = new Rush(3);
-  game.tick = game.deadline * HZ - 1;
+  game.tick = game.deadlineTick - 1;
   game.step();
   assert(game.done && !game.won && game.hp);
   const piece = game.piece();
@@ -458,7 +545,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   const hooks = registerHooks({
     resolve(name, context, next) {
       if (name === "solid-js") return next(name, { ...context, conditions: ["browser", ...context.conditions] });
-      if (name === "../lib/loom") return next(name + ".ts", context);
+      if (name === "../lib/loom" || name === "../lib/pilot") return next(name + ".ts", context);
       if (name === "./pairing") {
         const source = "export const currentProfile=()=>true, leavePending=()=>false, profileKey=key=>key";
         return next("data:text/javascript," + encodeURIComponent(source), context);
@@ -517,6 +604,19 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   await Promise.resolve();
   assert.equal(readShelf(saved).sound, false);
   assert.equal(silent.saved().sound, false);
+  silent.toggle();
+  await Promise.resolve();
+  for (let i = 0; i < 120; i++) draw(clock += 50);
+  assert(frame.level > 1 && !frame.choosing);
+  silent.manual();
+  await Promise.resolve();
+  const y = frame.player.y;
+  draw(clock += 50);
+  assert.equal(frame.player.y, y);
+  silent.toggle();
+  await Promise.resolve();
+  silent.pause();
+  assert.equal(draw, undefined);
   const before = writes;
   dispose();
   saved = JSON.stringify({ ...readShelf(null), round: { seed: 0, moves: "!" } });

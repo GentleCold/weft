@@ -3,7 +3,7 @@
 // asked for, the panel about the machine of the session the user is in. A
 // narrow window shows one of them at a time.
 
-import { createEffect, createMemo, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, Errored, For, lazy, Loading, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { followStashes } from "../state/stashSync";
@@ -45,7 +45,6 @@ import {
 import { paneMotion } from "../lib/motion";
 import { t } from "../strings";
 import { Inbox } from "./Inbox";
-import { Loom } from "./Loom";
 import { Chat } from "./Chat";
 import { ContextDialog } from "./Context";
 import { CliSessions } from "./CliSessions";
@@ -63,6 +62,8 @@ import { WorkspaceBar } from "./WorkspaceBar";
 import { Viewer } from "./Viewer";
 import { SaveStatus } from "./Download";
 import { Zoom } from "./Zoom";
+
+const Loom = lazy(() => import("./Loom"), { export: "Loom" });
 
 function PaneLine(props: { cut: number }): JSX.Element {
   const rect = () => paneFrame().lines.get(props.cut)!;
@@ -222,7 +223,11 @@ export function Workbench(): JSX.Element {
           <Inbox inbox={inbox} />
         </Match>
         <Match when={dialog()?.kind === "loom"}>
-          <Loom onClose={close} />
+          <Errored fallback={<button class="loom-wait" type="button" onClick={close}>{t.loom.loadFailed}</button>}>
+            <Loading fallback={<button class="loom-wait" type="button" onClick={close}>{t.loom.load}</button>}>
+              <Loom onClose={close} />
+            </Loading>
+          </Errored>
         </Match>
         <Match when={dialog()?.kind === "usage"}>
           <UsageDialog onClose={close} />

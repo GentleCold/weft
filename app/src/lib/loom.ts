@@ -1,5 +1,5 @@
 import {
-  arms, arsenal, crossroads, isBoss, shrines, species, variant, variants,
+  arms, arsenal, crossroads, isBoss, realms, rulers, shrines, species, variant, variants,
   type Dye, type Insect, type Kind, type Realm, type Route, type Ruler, type Shrine, type Weapon,
 } from "./expedition";
 
@@ -92,6 +92,12 @@ interface Building extends Point { kind: Shrine; lit: boolean }
 const encounters = [55, 130, FINAL];
 const deadlines = [95, 172, LIMIT];
 export interface Piece { seed: number; picks: number[]; yarns: number[]; points: number }
+// Only permanent rewards cross an endless gate. Starting a fresh board
+// here bounds both replay cost and save size independently of run length.
+interface Gate extends Piece {
+  act: number; tick: number; route: Route; recent: Realm[]; build: Build; color: number;
+  hp: number; xp: number; kills: number; loops: number; captured: number; spools: number; rerolls: number;
+}
 export const geometry = {
   indigo: "#37477d", gold: "#c57614", teal: "#098676", red: "#c13f35", ice: "#2584bb", plum: "#92529a",
 };
@@ -103,7 +109,7 @@ const TAU = Math.PI * 2;
 const copy = ({ x, y }: Point) => ({ x, y });
 // Round distances so equidistant split enemies keep their spawn order
 // across engines with slightly different trigonometric implementations.
-const length = (a: Point, b: Point) => Math.fround(Math.hypot(b.x - a.x, b.y - a.y));
+const length = (a: Point, b: Point) => Math.fround(Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2));
 const angle = (a: Point, b: Point) => Math.atan2(b.y - a.y, b.x - a.x);
 export function offset(p: Point, a: number, d: number) {
   return { x: Math.fround(p.x + Math.cos(a) * d), y: Math.fround(p.y + Math.sin(a) * d) };
@@ -210,8 +216,41 @@ export class Rush {
   private vacuum = 0;
   private echoes: { at: number; points: Point[]; strength: number }[] = [];
 
-  constructor(seed: number) {
+  checkpoint?: Gate;
+  impact?: { time: number; blocked: boolean };
+
+  constructor(seed: number, gate?: Gate) {
     this.seed = this.random = seed;
+    if (gate) {
+      this.checkpoint = gate;
+      this.random = (seed ^ Math.imul(gate.act, 0x9e3779b1)) >>> 0;
+      this.tick = gate.tick;
+      this.route = gate.route;
+      this.visited = gate.recent;
+      this.build = { ...gate.build };
+      this.level = 0;
+      for (const skill of Object.keys(this.build) as Skill[]) {
+        this.level += this.rank(skill);
+        if (weapon(skill)) this.equipped.push(skill as Weapon);
+      }
+      for (const key of bonds) if (linked(this.build, key)) this.active.add(key);
+      this.hp = gate.hp;
+      this.xp = gate.xp;
+      this.points = gate.points;
+      this.loops = gate.loops;
+      this.captured = gate.captured;
+      this.kills = gate.kills;
+      this.rerolls = gate.rerolls;
+      this.spools = gate.spools;
+      this.picks = [...gate.picks];
+      this.yarns = [...gate.yarns];
+      this.color = gate.color;
+      this.trapAt = this.time + 4;
+      this.immune = 1.5;
+      this.place();
+      this.signal("arrival");
+      return;
+    }
     this.route = crossroads([], () => this.roll())[0];
     this.visited = [this.route.realm];
     this.place();
@@ -225,10 +264,17 @@ export class Rush {
   get goal() { return 2 + Math.ceil(this.level ** 1.45 * 1.22); }
   get held() { return skills.filter(s => weapons.has(s) && this.rank(s)).length; }
   get cooldown() { return 3.2 - .48 * this.rank("dash"); }
-  get act() { return this.visited.length - 1; }
-  get deadline() { return deadlines[this.act]; }
+  get act() { return this.checkpoint?.act ?? this.visited.length - 1; }
+  get depth() { return Math.max(0, this.act - 2); }
+  get encounter() {
+    return this.checkpoint ? this.checkpoint.tick + HZ * Math.max(18, 34 - 2 * this.depth) : encounters[this.act] * HZ;
+  }
+  get deadlineTick() {
+    return this.checkpoint ? this.encounter + HZ * Math.max(32, 54 - this.depth * 2) : deadlines[this.act] * HZ;
+  }
+  get canFinish() { return this.act >= 2 && !!this.routes.length; }
   get choosing() { return !!(this.routes.length || this.choices.length); }
-  get done() { return this.won || this.hp <= 0 || this.time >= this.deadline && !this.routes.length; }
+  get done() { return this.won || this.hp <= 0 || this.tick >= this.deadlineTick && !this.routes.length; }
   rank(key: Skill) { return rank(this.build, key); }
   has(bond: Bond) { return this.active.has(bond); }
   private roll() {
@@ -269,8 +315,27 @@ export class Rush {
   }
   choose(index: number) {
     if (this.routes.length) {
+      if (index === 2 && this.canFinish) {
+        this.routes = [];
+        this.won = true;
+        return;
+      }
       const route = this.routes[index];
       if (!route) return;
+      if (this.act >= 2) {
+        // Loot within pickup range was already credited on the killing tick.
+        const gifts = this.fibers.filter(f => f.gift).length;
+        const gate: Gate = {
+          ...this.piece(), act: this.act + 1, tick: this.tick, route, recent: [...this.visited.slice(-2), route.realm],
+          build: { ...this.build }, color: this.color,
+          hp: Math.min(this.max, this.hp + gifts + (route.peril ? 0 : 2)),
+          xp: this.xp + this.fibers.reduce((sum, f) => sum + f.value, 0),
+          kills: this.kills, loops: this.loops, captured: this.captured,
+          spools: this.spools + Number(route.peril), rerolls: this.rerolls + (route.peril ? 2 : 0),
+        };
+        Object.assign(this, new Rush(this.seed, gate));
+        return;
+      }
       this.route = route;
       this.visited.push(route.realm);
       this.routes = [];
@@ -323,7 +388,8 @@ export class Rush {
     const [health, , radius] = stats[species(kind)];
     const elite = isBoss(kind);
     if (!elite && this.bugs.length >= 108) return;
-    const scale = elite ? [1, 3.4, 8.75][this.act] : (1 + this.time / 70) * (variant(kind) ? 1.22 : 1);
+    const bossScale = this.depth ? 8.75 + this.depth * (1.7 + this.depth * .18) : [1, 3.4, 8.75][this.act];
+    const scale = elite ? bossScale : (1 + this.time / 70) * (variant(kind) ? 1.22 : 1);
     const hp = Math.round(health * scale * (this.route.peril ? 1.23 : 1));
     this.bugs.push({ ...copy(p), id: ++this.serial, kind, radius, elite, hp, max: hp,
       armor: variant(kind)?.trait === "armored", angle: this.roll() * TAU,
@@ -331,7 +397,7 @@ export class Rush {
   }
   private waves() {
     const phase = wave(this.time);
-    const group = groups[phase];
+    const group = groups[this.depth ? 4 + this.depth % 4 : phase];
     if (this.time >= this.spawnAt) {
       const locals = variants.filter(v => v.realm === this.route.realm);
       const kind = this.time >= 12 && this.roll() < (this.route.peril ? .55 : .34) ?
@@ -340,13 +406,15 @@ export class Rush {
       this.spawnAt = this.time + Math.max(.125, .69 / (1 + this.time / 49));
     }
     // A closing circle has a deliberate escape gap.
-    if (this.time < FINAL && this.tick % (20 * HZ) === 0) {
+    const interval = this.depth ? Math.max(12, 26 - this.depth) : 20;
+    const elapsed = this.tick - (this.checkpoint?.tick ?? 0);
+    if ((this.time < FINAL || this.depth) && elapsed % (interval * HZ) === 0) {
       const gap = this.roll() * TAU;
       const n = 10 + phase * 2;
       for (let i = 1; i < n - 1; i++) this.spawn(i % 3 ? "mite" : "gnat", offset(this.player, gap + TAU * i / n, 246));
       this.signal("ring");
     }
-    if (this.time === encounters[this.act]) {
+    if (this.tick === this.encounter) {
       this.spawn(this.route.ruler, offset(this.player, this.facing + Math.PI, 218));
       this.signal("boss");
     }
@@ -466,8 +534,8 @@ export class Rush {
     if (this.time >= this.trapAt) {
       this.trapAt = this.time + (this.time < FINAL ? 7 - this.time / 46 : 2.25 - this.phase * .32);
       const p = this.player;
-      const r = 50 + this.time * .1;
-      const delay = 1.1 - this.time * .0011;
+      const r = Math.min(92, 50 + this.time * .1);
+      const delay = Math.max(.62, 1.1 - this.time * .0011);
       this.trap(p, r, delay);
       if (this.time >= 65) {
         const a = this.facing + Math.sin(this.tick) * .3;
@@ -493,7 +561,7 @@ export class Rush {
       this.combo = this.chain = 0;
     }
     this.immune = 1.12;
-    this.mark([this.player], block ? teal : red, 46);
+    this.impact = { time: this.time, blocked: !!block };
     this.signal(block ? "block" : "hurt");
   }
   private hit(bug: Bug, power: number, freeze = false, radial = false) {
@@ -513,7 +581,7 @@ export class Rush {
   }
   private damage(bug: Bug, amount: number) {
     bug.hp -= amount;
-    if (!bug.elite || this.act !== 2 || this.phase >= 2) return;
+    if (!bug.elite || this.act < 2 || this.phase >= 2) return;
     const threshold = bug.max * (2 - this.phase) / 3;
     if (bug.hp <= threshold) {
       bug.hp = threshold;
@@ -551,7 +619,7 @@ export class Rush {
   }
   private fire(p: Point, a: number, side: Shot["side"], power = 1) {
     if (this.shots.length >= 160) return;
-    const speed = side === "enemy" ? 119 : side === "needle" ? 418 : 310;
+    const speed = side === "enemy" ? 119 + Math.min(76, this.depth * 5) : side === "needle" ? 418 : 310;
     this.shots.push({ ...copy(p), side, strength: power, hits: 1 + this.rank("pierce"), hit: new Set(),
       vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, left: side === "enemy" ? 3.8 : side === "return" ? 1.6 : 1 });
   }
@@ -576,19 +644,19 @@ export class Rush {
     this.next[skill] = this.time + interval / speed;
     return true;
   }
-  companions() {
+  companions(origin = this.player, time = this.time) {
     const count = this.rank("twin");
-    const points = [this.player];
-    for (let i = 0; i < count; i++) points.push(offset(this.player, this.time * 1.6 + TAU * i / count, 44));
+    const points = [origin];
+    for (let i = 0; i < count; i++) points.push(offset(origin, time * 1.6 + TAU * i / count, 44));
     return points;
   }
-  wheels() {
+  wheels(origin = this.player, time = this.time) {
     const rank = this.rank("wheel");
     const blades: Point[] = [];
     if (!rank) return blades;
-    for (const p of this.has("satellites") ? this.companions() : [this.player]) {
+    for (const p of this.has("satellites") ? this.companions(origin, time) : [origin]) {
       for (let i = 0; i <= rank; i++) {
-        blades.push(offset(p, this.time * (this.has("razor") ? 7 : 4.5) + i * TAU / (rank + 1), 65));
+        blades.push(offset(p, time * (this.has("razor") ? 7 : 4.5) + i * TAU / (rank + 1), 65));
       }
     }
     return blades;
@@ -783,7 +851,7 @@ export class Rush {
       }
       const target = angle(b, p);
       let a = target;
-      let speed = stats[kind][1] * (1 + this.time / 630);
+      let speed = stats[kind][1] * (1 + Math.min(.95, this.time / 630));
       b.timer--;
       const charge = charges(b);
       if (charge) {
@@ -805,7 +873,8 @@ export class Rush {
       }
       const committed = charge && b.timer <= windup;
       if (b.timer <= (charge ? 1 - chargeSteps : 0)) {
-        const cooldown = b.elite ? (b.hp < b.max / 2 ? 1.75 : 2.7) : 2.8 + this.roll() * 1.8;
+        const pace = 1 + Math.min(.55, this.depth * .04);
+        const cooldown = b.elite ? (b.hp < b.max / 2 ? 1.75 : 2.7) / pace : 2.8 + this.roll() * 1.8;
         b.timer = Math.ceil(cooldown * HZ);
         if (isBoss(kind)) this.barrage(kind, b, target);
         if (kind === "archer") this.fire(b, target, "enemy");
@@ -860,8 +929,7 @@ export class Rush {
       this.kills++;
       this.points += b.elite ? 500 : 10;
       if (b.elite && this.hp > 0) {
-        if (this.act === 2) this.won = true;
-        else this.routes = crossroads(this.visited, () => this.roll());
+        this.routes = crossroads(this.visited, () => this.roll());
       }
       const trait = variant(b.kind)?.trait;
       if (trait === "barbed") this.ring(b, 4, b.angle);
@@ -976,15 +1044,22 @@ export class Rush {
     this.projectiles();
     this.enemies();
     this.loot();
-    if (this.tick === 1 || this.tick % (4 * HZ) === 0 || this.done) {
+    if (this.tick === 1 || this.tick % (4 * HZ) === 0 || this.done || this.canFinish) {
       const { x, y } = this.player;
       const pick = this.area ? Math.min(100, Math.sqrt(this.area) * .5) :
         50 + 28 * Math.sin(x / 90) + 22 * Math.cos(y / 87);
+      if (this.picks.length === 70) { this.picks.shift(); this.yarns.shift(); }
       this.picks.push(Math.round(pick));
       this.yarns.push(this.area ? 6 : this.color);
       this.area = 0;
     }
-    if (!this.routes.length && !this.done && this.xp >= this.goal && this.level < 45) {
+    // Settle full bars before offering a fork, including the option to finish.
+    if (this.level === 45 && this.xp >= this.goal) {
+      const bars = Math.floor(this.xp / this.goal);
+      this.xp %= this.goal;
+      this.heal(bars);
+      this.points += 200 * bars;
+    } else if (!this.choosing && !this.done && this.xp >= this.goal) {
       this.xp -= this.goal;
       this.level++;
       this.offer();
@@ -994,7 +1069,7 @@ export class Rush {
 
 // One character per simulation step, plus upgrades, redraws and forks. Even a
 // five-minute run takes under 18 KiB and contains no raw input events.
-export interface Tape { seed: number; moves: string }
+export interface Tape { seed: number; moves: string; gate?: Gate }
 export interface Shelf { round?: Tape; pieces: Piece[]; record: number; sound: boolean; dock: boolean }
 export const REDRAW = 260;
 export const SELECT = 261;
@@ -1007,7 +1082,7 @@ export function command(direction: number | undefined, dash: boolean) {
 export function apply(game: Rush, code: number) {
   if (game.done || !Number.isInteger(code)) return false;
   if (game.routes.length) {
-    if (!game.routes[code - SELECT]) return false;
+    if (!game.routes[code - SELECT] && !(game.canFinish && code === SELECT + 2)) return false;
     game.choose(code - SELECT);
   } else if (game.choices.length) {
     if (code === REDRAW && game.rerolls) game.redraw();
@@ -1025,13 +1100,30 @@ export function readShelf(raw: string | null): Shelf {
   if (raw === null) return { sound: false, dock: true, pieces: [], record: 0 };
   if (raw.length > 120000) throw new Error("Invalid album");
   const { pieces, record, sound, dock, round }: Shelf = JSON.parse(raw);
-  const valid = (n: number, limit: number) => Number.isSafeInteger(n) && n >= 0 && n <= limit;
-  if (!Array.isArray(pieces) || pieces.length > KEEP || !pieces.every(piece =>
+  const valid = (n: number, limit = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= 0 && n <= limit;
+  const cloth = (piece: Piece) =>
     valid(piece.seed, 0xffffffff) && valid(piece.points, Number.MAX_SAFE_INTEGER) &&
     Array.isArray(piece.picks) && Array.isArray(piece.yarns) && piece.picks.length > 0 && piece.picks.length <= 70 &&
     piece.picks.length === piece.yarns.length && piece.picks.every(n => valid(n, 100)) &&
-    piece.yarns.every(n => valid(n, 6))) || !valid(record, Number.MAX_SAFE_INTEGER) || typeof dock !== "boolean" ||
-    typeof sound !== "boolean" || round !== undefined && (!valid(round.seed, 0xffffffff) ||
+    piece.yarns.every(n => valid(n, 6));
+  if (!Array.isArray(pieces) || pieces.length > KEEP || !pieces.every(cloth) || !valid(record) ||
+    typeof dock !== "boolean" || typeof sound !== "boolean" || round !== undefined && (!valid(round.seed, 0xffffffff) ||
       typeof round.moves !== "string" || round.moves.length > HZ * LIMIT + 56)) throw new Error("Invalid run");
+  if (round?.gate !== undefined) {
+    const g = round.gate, { realm, ruler, shrine, peril } = g.route;
+    const owned = Object.keys(g.build) as Skill[];
+    if (!cloth(g) || g.seed !== round.seed || !valid(g.act, 1e8) || g.act < 3 ||
+      !valid(g.color, 5) || !valid(g.tick, g.act * LIMIT * HZ) || g.tick < FINAL * HZ ||
+      !realms.includes(realm) ||
+      !(rulers[realm] as readonly Ruler[]).includes(ruler) || shrines[realms.indexOf(realm)] !== shrine ||
+      typeof peril !== "boolean" || !Array.isArray(g.recent) || g.recent.length !== 3 || g.recent[2] !== realm ||
+      new Set(g.recent).size !== 3 || !g.recent.every(key => realms.includes(key)) ||
+      !owned.every(k => skills.includes(k) && [1, 2, 3].includes(rank(g.build, k))) ||
+      !g.build.needle || owned.filter(k => weapons.has(k)).length > 6 ||
+      owned.reduce((sum, k) => sum + rank(g.build, k), 0) > 45 ||
+      !valid(g.hp, 8 + rank(g.build, "heart") * 2) || !g.hp || !valid(g.spools, g.act) ||
+      !valid(g.rerolls, 3 + g.act * 3) || !valid(g.xp, 5000) ||
+      ![g.loops, g.kills, g.captured].every(n => valid(n))) throw new Error("Invalid gate");
+  }
   return { pieces, record, sound, dock, round };
 }

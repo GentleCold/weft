@@ -1,5 +1,5 @@
-import { species, variant, type Kind, type Insect, type Ruler } from "../lib/expedition";
-import { chargeRange, geometry, offset, type Point, type Rush } from "../lib/loom";
+import { isBoss, species, variant, type Kind, type Insect, type Ruler } from "../lib/expedition";
+import { chargeRange, geometry, HZ, offset, type Point, type Rush } from "../lib/loom";
 import { landscape, landmark } from "./rushArt";
 
 const { gold, indigo, teal, red, plum, ice } = geometry;
@@ -34,8 +34,18 @@ function path(c: Pen, points: Point[], stroke: string, width: number, fill?: str
   c.stroke();
 }
 function kite(c: Pen, p: Point, a: number, size: number, fill: string, edge: string, width = 1.4) {
-  path(c, [offset(p, a, size), offset(p, a + Math.PI / 2, size * .52),
-    offset(p, a + Math.PI, size), offset(p, a - Math.PI / 2, size * .52)], edge, width, fill);
+  const dx = Math.cos(a) * size, dy = Math.sin(a) * size;
+  c.beginPath();
+  c.moveTo(p.x + dx, p.y + dy);
+  c.lineTo(p.x - dy * .52, p.y + dx * .52);
+  c.lineTo(p.x - dx, p.y - dy);
+  c.lineTo(p.x + dy * .52, p.y - dx * .52);
+  c.closePath();
+  c.fillStyle = fill;
+  c.fill();
+  c.lineWidth = width;
+  c.strokeStyle = edge;
+  c.stroke();
 }
 
 // Draw each insect once at high resolution. Keep silhouettes distinct
@@ -52,6 +62,35 @@ export function sprite(key: Kind) {
   const color = colors[kind];
   const ring = (n: number, r: number, inner: number) => Array.from({ length: n * 2 }, (_, i) =>
     offset(origin, i * Math.PI / n, i % 2 ? inner : r));
+  const trait = variant(key)?.trait;
+  const amber = "#ffc261";
+  const plate = (d: string, fill: string, stroke = shell, width = 1.5) => {
+    const shape = new Path2D(d);
+    c.fillStyle = fill;
+    c.fill(shape);
+    c.lineWidth = width;
+    c.strokeStyle = stroke;
+    c.stroke(shape);
+  };
+  // Grow paired features out of the host's back, behind the face and wings.
+  const pair = (draw: () => void) => {
+    c.save();
+    draw();
+    c.scale(1, -1);
+    draw();
+    c.restore();
+  };
+  if (trait === "armored") {
+    pair(() => plate("M-15 0Q-15-17 4-15L10-7 0-1Z", "#d98537", shell, .8));
+  } else if (trait === "barbed") {
+    pair(() => plate("M-8 1-18-7-9-6-6-17 0-9 6-17 8-5Z", "#cc5c32", shell, 1));
+  } else if (trait === "hunter") {
+    pair(() => plate("M-2-5 8-12 17-7 8-7 1 0Z", amber, color));
+  } else if (trait === "spawn") {
+    pair(() => circle(c, { x: -12, y: 6 }, 5, amber, color, 2));
+  } else if (trait === "sapper") {
+    plate("M-19 0-6-6-6 6Z", amber, color);
+  }
   switch (kind) {
     case "queen": case "phoenix": case "siren":
       for (const side of [-1, 1]) for (let i = 0; i < 3; i++) {
@@ -84,67 +123,131 @@ export function sprite(key: Kind) {
       circle(c, origin, 15, color, shell);
       path(c, Array.from({ length: 48 }, (_, i) => offset(origin, i * .31, i * .28)), "#fbc586", 1.6);
       break;
-    case "gnat": case "dart":
-      path(c, [{ x: 15, y: 0 }, { x: -11, y: -10 }, { x: -6, y: 0 }, { x: -11, y: 10 }], shell, 2, color);
+    case "dart":
+      plate("M16 0-9-11-5 0-9 11Z", color);
+      plate("M-4-5 8 0-4 5-1 0Z", amber, color);
       break;
-    case "moth": case "shear": case "scissors":
-      for (const side of [-1, 1]) {
-        const wing = kind === "moth";
-        kite(c, { x: wing ? 0 : 3, y: side * 6 }, side * (wing ? .9 : .44), 12, color, shell);
-        circle(c, { x: -8, y: side * 5 }, 4, shell, color, 3);
-      }
+    case "gnat": case "moth": case "archer":
+      pair(() => {
+        if (kind === "moth") {
+          plate("M1-1Q-16-1-11-11Q-8-16 5-7L10-3Z", color);
+          circle(c, { x: -5, y: -8 }, 2.6, amber);
+        } else if (kind === "archer") {
+          plate("M-10-14Q3-14 11-2L-4-1Z", color);
+          path(c, [{ x: -4, y: -9 }, { x: 1, y: -6 }], amber, 2.5);
+        } else plate("M-9-11Q0-14 6-2Q-8-1-9-11Z", color);
+      });
+      plate("M-11 0Q0-10 13 0Q0 10-11 0Z", color);
       break;
-    case "bloom": case "spindle": case "eclipse":
-      path(c, ring(kind === "bloom" ? 6 : 10, 16, 10), shell, 1.6, color);
+    case "shear": case "scissors":
+      pair(() => {
+        plate("M-5 0Q5-12 15-8L3 0Z", color);
+        circle(c, { x: -6, y: -5 }, 4.6, shell, color, 3.2);
+      });
+      circle(c, origin, 5.5, color);
+      break;
+    case "spindle": case "eclipse":
+      path(c, ring(10, 16, 10), shell, 1.6, color);
       circle(c, origin, 7, color, "#f3b155");
       if (kind === "eclipse") path(c, ring(5, 10, 5), "#fcc482", 1, "#704159");
       break;
+    case "bloom":
+      plate("M-13 0Q-7-18 7-10L13 0 7 10Q-7 18-13 0Z", color);
+      plate("M-7 0Q-5-11 4-7L7 0 4 7Q-5 11-7 0Z", amber, color);
+      break;
     case "shell": case "guard":
-      path(c, ring(4, 14, 11), shell, 2, color);
-      path(c, ring(4, 9, 6), "#efaf79", 1.5, color);
+      plate("M-12 0-8-10 3-12 12-5V5L3 12-8 10Z", color);
+      path(c, [{ x: -5, y: -6 }, { x: -1, y: 0 }, { x: -5, y: 6 }], amber, 2.5);
       if (kind === "guard") {
         c.beginPath();
-        c.arc(0, 0, 14, -1.1, 1.1);
+        c.arc(0, 0, 15, -1.1, 1.1);
         c.lineWidth = 4;
-        c.strokeStyle = "#cd761d";
+        c.strokeStyle = "#cf731b";
         c.stroke();
       }
       break;
-    case "archer": case "split": case "brood":
-      path(c, ring(kind === "archer" ? 4 : 3, 14, 8), shell, 2, color);
-      for (let i = 0; i < 3; i++) circle(c, offset(origin, i * tau / 3, 6), 2, "#ffcbb7");
+    case "split": case "brood":
+      if (kind === "brood") pair(() => circle(c, { x: -7, y: -7 }, 6, color, shell));
+      plate("M-12 0Q-12-14 1-11Q10-9 13 0Q10 9 1 11Q-12 14-12 0Z", color);
+      pair(() => circle(c, { x: -2, y: -5 }, 2.8, amber));
+      circle(c, { x: -7, y: 0 }, 2.3, amber);
       break;
-    default:
-      for (const side of [-1, 1]) for (const x of [-6, 0, 6]) {
-        path(c, [{ x, y: 3 * side }, { x: x - 3, y: 11 * side }], color, 2);
-      }
-      if (kind === "leech") circle(c, { x: -9, y: 0 }, 6, color, shell);
-      circle(c, origin, 9, color, shell, 2);
+    case "leech":
+      circle(c, { x: -9, y: 3 }, 5.5, color, shell);
+      circle(c, { x: -3, y: 1 }, 7, color, shell);
+      circle(c, { x: 5, y: 0 }, 8, color, shell);
+      break;
+    case "mite":
+      pair(() => {
+        for (const x of [-5, 1, 7]) path(c, [{ x, y: 3 }, { x: x - 3, y: 11 }], color, 2.8);
+      });
+      circle(c, origin, 10, color, shell, 2);
   }
-  const trait = variant(key)?.trait;
-  if (trait) {
-    const badge = "#ffcd66";
-    if (trait === "armored") path(c, ring(6, 16, 13.8), color, 2);
-    if (trait === "barbed") path(c, ring(8, 17, 10), "#ae4226", 1.7);
-    if (trait === "hunter") {
-      for (const y of [-6, 6]) kite(c, { x: 10, y }, 0, 8, color, shell);
-    }
-    if (trait === "sapper") kite(c, { x: -11, y: 0 }, Math.PI / 2, 12, badge, color);
-    if (trait === "spawn") for (const y of [-5, 5]) circle(c, { x: -11, y }, 5, badge, color);
-    if (trait === "nurse") {
-      c.fillStyle = badge;
-      c.fillRect(-13, -2, 13, 4);
-      c.fillRect(-9, -6, 4, 12);
-    }
+  if (trait === "nurse") {
+    circle(c, { x: -6, y: 0 }, 7.5, color);
+    c.fillStyle = amber;
+    c.fillRect(-12, -2, 12, 4);
+    c.fillRect(-8, -6, 4, 12);
   }
-  circle(c, { x: 2, y: 0 }, 3, shell);
+  circle(c, { x: isBoss(kind) ? 2 : 5, y: 0 }, 2.7, shell);
   return bitmap;
 }
 
+function impact(c: Pen, p: Point, w: number, h: number, blocked: boolean, age: number, still: boolean) {
+  const tint = blocked ? teal : red;
+  c.save();
+  c.translate(p.x, p.y);
+  c.globalAlpha = still ? .8 : 1 - age;
+  if (!blocked) {
+    c.strokeStyle = "#dc44366b";
+    c.lineWidth = still ? 8 : 30 * (1 - age);
+    c.strokeRect(-w / 2, -h / 2, w, h);
+  }
+  const radius = still ? 34 : 25 + (blocked ? 36 : 55) * Math.sqrt(age);
+  for (let i = 0; i < 6; i++) {
+    const a = tau * i / 6;
+    if (blocked) {
+      c.beginPath();
+      c.arc(0, 0, radius, a + .08, a + .87);
+      c.strokeStyle = tint;
+      c.lineWidth = 4;
+      c.stroke();
+    } else {
+      kite(c, { x: Math.cos(a) * radius, y: Math.sin(a) * radius }, a, 9, red, shell, 2);
+    }
+  }
+  c.restore();
+}
+
+// Keep interpolation out of the replay state. Teleports, dashes and new
+// objects snap to their destination rather than crossing a danger zone.
+function motion() {
+  const frames = new WeakMap<Point, { tick: number; x: number; y: number; dx: number; dy: number }>();
+  return (point: Point, tick: number, mix: number) => {
+    if (mix === 1) return point;
+    let frame = frames.get(point);
+    if (!frame) {
+      frame = { tick, x: point.x, y: point.y, dx: 0, dy: 0 };
+      frames.set(point, frame);
+    } else if (frame.tick !== tick) {
+      const dx = point.x - frame.x, dy = point.y - frame.y;
+      const continuous = frame.tick === tick - 1 && dx * dx + dy * dy < 32 * 32;
+      frame.dx = continuous ? dx : 0;
+      frame.dy = continuous ? dy : 0;
+      frame.x = point.x;
+      frame.y = point.y;
+      frame.tick = tick;
+    }
+    return { x: frame.x - frame.dx * (1 - mix), y: frame.y - frame.dy * (1 - mix) };
+  };
+}
+
 export function painter() {
+  const position = motion();
+  const tiles = new Map<string, HTMLCanvasElement>();
   let ground: ReturnType<typeof landscape>, scene = "";
   const sprites = new Map<Kind, HTMLCanvasElement>();
-  const draw = (canvas: HTMLCanvasElement, g: Rush, still: boolean, intro: boolean) => {
+  const draw = (canvas: HTMLCanvasElement, g: Rush, still: boolean, intro: boolean, mix = 1) => {
     if (!canvas || canvas.hidden) return;
     const w = canvas.width, h = canvas.height;
     const c = canvas.getContext("2d")!;
@@ -152,25 +255,33 @@ export function painter() {
     const width = w / scale, height = h / scale;
     c.setTransform(scale, 0, 0, scale, w / 2, h / 2);
     c.lineJoin = c.lineCap = "round";
-    const p = g.player;
-    const key = g.route.realm + g.seed;
+    const p = position(g.player, g.tick, mix);
+    const at = Math.max(0, g.time - (1 - mix) / HZ);
+    const visible = (v: Point, pad: number) =>
+      Math.abs(v.x - p.x) <= width / 2 + pad && Math.abs(v.y - p.y) <= height / 2 + pad;
+    const key = g.route.realm + g.seed + "/" + g.act;
     if (scene !== key) {
       scene = key;
-      ground = landscape(g.route.realm, g.seed);
+      ground = landscape(g.route.realm, g.seed, g.act);
     }
     ground(c, still ? 0 : p.x, still ? 0 : p.y, width, height);
     c.save();
     c.translate(-p.x, -p.y);
-    const clock = still ? 0 : g.time;
+    const clock = still ? 0 : at;
     const lit = g.buildings.filter(b => b.lit);
     if (lit.length > 1) {
       path(c, lit, "#13786f88", 1.9, lit.length === 3 ? "#30bea41a" : undefined);
     }
     for (const b of g.buildings) {
-      c.save();
-      c.translate(b.x, b.y);
-      landmark(c, b.kind, b.lit, clock);
-      c.restore();
+      if (!visible(b, 36)) continue;
+      const key = b.kind + b.lit;
+      let tile = tiles.get(key);
+      if (!tile) { tile = landmark(b.kind, b.lit); tiles.set(key, tile); }
+      c.drawImage(tile, b.x - 34, b.y - 34, 68, 68);
+      if (b.lit && !still) for (let i = 0; i < 4; i++) {
+        const a = i * tau / 4 + clock;
+        kite(c, offset(b, a, 29), a, 4, "#75e6c7", teal, 1);
+      }
     }
     if (!still) {
       for (let i = 0; i < 15; i++) {
@@ -195,11 +306,14 @@ export function painter() {
       for (let i = 0; i < 10; i++) kite(c, offset(p, i * 2.4, 138 + i % 3 * 25), .8, 7, gold, shell);
     }
     for (const f of g.fibers) {
-      if (f.gift) circle(c, f, 11, "#f8ce63", gold);
-      kite(c, f, .94, f.gift ? 9 : 6, f.gift ? ink : "#1d9989", shell);
+      if (!visible(f, 20)) continue;
+      const item = f.pull ? position(f, g.tick, mix) : f;
+      if (f.gift) circle(c, item, 11, "#f8ce63", gold);
+      kite(c, item, .94, f.gift ? 9 : 6, f.gift ? ink : "#1d9989", shell);
     }
     for (const m of g.marks) {
-      const k = m.left / m.duration;
+      if (m.points.length === 1 && !visible(m.points[0], m.radius + 26)) continue;
+      const k = Math.min(1, (m.left + g.time - at) / m.duration);
       if (still && m.radius <= 20 && m.points.length === 1) continue;
       c.globalAlpha = still ? .6 : k;
       if (m.points.length > 1) {
@@ -229,10 +343,16 @@ export function painter() {
       } else if (m.radius > 18 || still) {
         circle(c, m.points[0], m.radius * (still ? 1 : 1 - k * .8), m.color + "19", m.color, 3);
       } else {
+        const { x, y } = m.points[0];
+        c.beginPath();
         for (let i = 0; i < 5; i++) {
-          const a = i * tau / 5;
-          path(c, [offset(m.points[0], a, 8 + 17 * (1 - k)), offset(m.points[0], a, 3 + 13 * (1 - k))], m.color, 2);
+          const a = i * tau / 5, dx = Math.cos(a), dy = Math.sin(a);
+          c.moveTo(x + dx * (25 - 17 * k), y + dy * (25 - 17 * k));
+          c.lineTo(x + dx * (16 - 13 * k), y + dy * (16 - 13 * k));
         }
+        c.strokeStyle = m.color;
+        c.lineWidth = 2;
+        c.stroke();
       }
       c.globalAlpha = 1;
     }
@@ -265,43 +385,55 @@ export function painter() {
         path(c, lane, red, 2);
         c.setLineDash([]);
       }
+      if (!visible(b, 65)) continue;
+      const pos = position(b, g.tick, mix);
       let img = sprites.get(b.kind);
       if (!img) { img = sprite(b.kind); sprites.set(b.kind, img); }
-      const size = b.radius * 1.85;
+      const hit = still ? 0 : Math.min(1, b.flash * 12);
+      const size = b.radius * (1.85 + .32 * hit);
       c.save();
-      c.translate(b.x, b.y);
+      c.translate(pos.x, pos.y);
       c.rotate(b.angle);
-      if (b.flash && !still) c.globalAlpha = .65;
+      if (hit) { c.scale(1 - hit * .24, 1); c.globalAlpha = 1 - hit * .28; }
       c.drawImage(img, -size, -size, size * 2, size * 2);
       c.restore();
       const ward = b.elite && g.ward > g.time;
       if (b.elite) {
         for (let i = 0; i < 6; i++) {
           const a = i * tau / 6 + clock * .64;
-          kite(c, offset(b, a, b.radius + 7), a + 1.57, 5.8, "#ffce69", "#74304a");
+          kite(c, offset(pos, a, b.radius + 7), a + 1.57, 5.8, "#ffce69", "#74304a");
         }
       }
-      if (b.ice || b.stain > 0 || ward) circle(c, b, b.radius + 4, "#ffffff24", ward ? gold : b.ice ? ice : plum, 2.5);
-    }
-    for (const s of g.shots) {
-      if (s.side === "enemy") continue;
-      if (s.side === "needle") {
-        path(c, [s, { x: s.x - s.vx / 24, y: s.y - s.vy / 24 }], indigo, 3);
-        circle(c, s, 2.8, gold);
-      } else {
-        circle(c, s, 8, "#faf3c4", plum, 3);
-        kite(c, s, still ? 0 : g.time * 8, 12, plum, shell);
+      if (b.ice || b.stain > 0 || ward) {
+        circle(c, pos, b.radius + 4, "#ffffff24", ward ? gold : b.ice ? ice : plum, 2.5);
       }
     }
-    for (const blade of g.wheels()) {
+    for (const s of g.shots) {
+      if (s.side === "enemy" || !visible(s, 38)) continue;
+      const shot = position(s, g.tick, mix);
+      if (s.side === "needle") {
+        path(c, [shot, { x: shot.x - s.vx / 24, y: shot.y - s.vy / 24 }], indigo, 3);
+        circle(c, shot, 2.8, gold);
+      } else {
+        circle(c, shot, 8, "#faf3c4", plum, 3);
+        kite(c, shot, clock * 8, 12, plum, shell);
+      }
+    }
+    for (const blade of g.wheels(p, at)) {
       circle(c, blade, 10, "#c8e3d4", teal, 2);
-      kite(c, blade, still ? 0 : g.time * 6, 12, ink, shell);
+      kite(c, blade, clock * 6, 12, ink, shell);
+    }
+    if (g.impact && g.time - g.impact.time < .34) {
+      impact(c, p, width, height, g.impact.blocked, Math.max(0, at - g.impact.time) / .34, still);
     }
     // Hostile projectiles stay above friendly effects, with a contrasting core.
     for (const s of g.shots) if (s.side === "enemy") {
-      if (!still) path(c, [s, { x: s.x - s.vx * .1, y: s.y - s.vy * .1 }], "#b1243159", 6);
-      circle(c, s, 6.5, "#ba2632", shell, 1.8);
-      circle(c, s, 2.5, "#ffbe71");
+      if (!visible(s, 30)) continue;
+      const shot = position(s, g.tick, mix);
+      const tail = { x: shot.x - s.vx * .1, y: shot.y - s.vy * .1 };
+      if (!still) path(c, [shot, tail], "#b1243159", 6);
+      circle(c, shot, 6.5, "#ba2632", shell, 1.8);
+      circle(c, shot, 2.5, "#ffbe71");
     }
     if (g.immune > 0) {
       circle(c, p, 22, "#fffdf7a0", gold, 2);
@@ -311,7 +443,7 @@ export function painter() {
       }
     }
     if (g.rank("shield") && g.shield === 0) circle(c, p, 25, "#33998112", teal, 2.6);
-    for (const q of g.companions().reverse()) {
+    for (const q of g.companions(p, at).reverse()) {
       const r = intro ? 42 : p === q ? 23 : 13;
       if (q === p) {
         for (const side of [-1, 1]) {

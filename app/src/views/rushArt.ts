@@ -1,4 +1,4 @@
-import type { Realm, Shrine } from "../lib/expedition";
+import { terrain, type Realm, type Shrine } from "../lib/expedition";
 
 const palette: Record<Realm, [string, string, string]> = {
   grove: ["#ebf2e4", "#497855", "#c69041"], kiln: ["#f8ebdc", "#b56540", "#a17b49"],
@@ -10,13 +10,15 @@ const side = 648;
 
 // A repeat of woven ground. Bake the paper, diagonals and local motifs
 // together once per region, leaving the high contrast for live objects.
-export function landscape(realm: Realm, seed: number) {
+export function landscape(realm: Realm, seed: number, act: number) {
+  const ground = terrain(seed, act);
   const [base, ridge, detail] = palette[realm];
   const tile = document.createElement("canvas");
-  tile.width = tile.height = side * 2;
+  tile.width = tile.height = side;
   const c = tile.getContext("2d")!;
-  c.scale(2, 2);
   c.fillStyle = base;
+  c.fillRect(0, 0, side, side);
+  c.fillStyle = ["#ffffff00", "#88d8ec31", "#ffbc8529", "#cba5db30", "#8abda22b", "#9585df27"][ground];
   c.fillRect(0, 0, side, side);
   const roll = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -41,10 +43,14 @@ export function landscape(realm: Realm, seed: number) {
     c.fillStyle = i % 2 ? "#ffffff66" : ridge + "1b";
     c.fillRect(roll() * side, roll() * side, 1 + roll() * 4, .85);
   }
-  // Opposite tile edges share both the elevation and slope of each bank.
+  // Six grounds per region. The tile repeats at the edges, so only the
+  // interior carries large motifs. Ink stays pale behind the red warnings.
   const shore = (x: number) => side * .48 + 80 * Math.sin(tau * x / side) + 24 * Math.sin(2 * tau * x / side);
-  for (const bank of [-1, 1]) {
-    for (let line = 0; line < 7; line++) {
+  c.lineWidth = 2;
+  c.fillStyle = detail + "17";
+  c.strokeStyle = ridge + "26";
+  if (ground === 0) {
+    for (const bank of [-1, 1]) for (let line = 0; line < 7; line++) {
       c.beginPath();
       for (let x = 0; x <= side; x += 4) {
         const spread = 34 + line * (8 + 4 * Math.cos(tau * x / side));
@@ -54,17 +60,69 @@ export function landscape(realm: Realm, seed: number) {
       c.lineWidth = line === 0 ? 2.5 : 1.1;
       c.stroke();
     }
+    c.lineWidth = 65;
+    c.beginPath();
+    for (let x = 0; x <= side; x += 4) c.lineTo(x, shore(x));
+    c.strokeStyle = detail + "16";
+    c.stroke();
+  } else if (ground === 1) {
+    // Ponds and ripples
+    for (const [x, y, r] of [[136, 114, 74], [418, 303, 138], [173, 478, 105], [544, 560, 41]]) {
+      for (let i = 0; i < 5; i++) {
+        c.beginPath();
+        c.ellipse(x, y, r + i * 9, r * .72 + i * 8, -.4, 0, tau);
+        if (!i) c.fill();
+        c.stroke();
+      }
+    }
+  } else if (ground === 2) {
+    // Terraced hills
+    for (let y = 0; y < side; y += 81) {
+      c.beginPath();
+      for (let x = 0; x <= side; x += 54) {
+        c.lineTo(x, y + 40 + 29 * Math.sin(tau * x / side + y / 130));
+      }
+      c.lineWidth = 24;
+      c.strokeStyle = detail + "12";
+      c.stroke();
+      c.lineWidth = 2;
+      c.strokeStyle = ridge + "26";
+      c.stroke();
+    }
+  } else if (ground === 3) {
+    // Arched bridges
+    for (const y of [105, 429]) for (let x = 0; x < side; x += 162) {
+      c.beginPath();
+      c.arc(x + 81, y + 68, 73, Math.PI, tau);
+      c.lineTo(x + 154, y + 109);
+      c.lineTo(x + 8, y + 109);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.fillRect(x, y - 31, 162, 14);
+    }
+  } else if (ground === 4) {
+    // Quilt of diamond fields
+    for (let y = 0; y <= side; y += 81) for (let x = y % 162; x <= side; x += 162) {
+      for (const r of [76, 54]) polygon([x - r, y, x, y - r, x + r, y, x, y + r], detail + "0d");
+      polygon([x - 37, y, x, y - 37, x + 37, y, x, y + 37], "#ffffff55");
+    }
+  } else {
+    // Ruined compass
+    c.save();
+    c.translate(side / 2, side / 2);
+    for (let i = 0; i < 24; i++) {
+      c.rotate(tau / 24);
+      c.fillRect(181, -4, i % 3 ? 28 : 72, 8);
+      if (i % 3 === 0) polygon([54, 0, 92, -20, 149, 0, 92, 20], detail + "26");
+    }
+    for (const radius of [42, 170, 220, 230, 280]) {
+      c.beginPath();
+      c.arc(0, 0, radius, 0, tau);
+      c.stroke();
+    }
+    c.restore();
   }
-  c.lineWidth = 65;
-  c.beginPath();
-  for (let x = 0; x <= side; x += 4) c.lineTo(x, shore(x));
-  c.strokeStyle = detail + "16";
-  c.stroke();
-  c.setLineDash([10, 8]);
-  c.lineWidth = 2.4;
-  c.strokeStyle = "#ffffff83";
-  c.stroke();
-  c.setLineDash([]);
   for (let i = 0; i < 30; i++) {
     c.save();
     const x = 56 + (side - 112) * roll();
@@ -76,7 +134,7 @@ export function landscape(realm: Realm, seed: number) {
     c.lineWidth = 2;
     c.lineCap = "round";
     c.globalAlpha = .12 + .12 * roll();
-    if (i > 11 || Math.abs(y - shore(x)) < 72) {
+    if (i > 11 || !ground && Math.abs(y - shore(x)) < 72) {
       polygon([0, -7, 4, 0, 0, 7, -4, 0], detail);
       c.fillStyle = detail;
       c.fillRect(-12, -1, 24, 2);
@@ -128,6 +186,8 @@ export function landscape(realm: Realm, seed: number) {
     c.restore();
   }
   return (c: CanvasRenderingContext2D, x: number, y: number, width: number, height: number) => {
+    x += side / 2;
+    y += side / 2;
     for (let l = Math.floor((x - width / 2) / side) * side; l < x + width / 2; l += side) {
       for (let t = Math.floor((y - height / 2) / side) * side; t < y + height / 2; t += side) {
         c.drawImage(tile, l - x, t - y, side + .5, side + .5);
@@ -136,7 +196,13 @@ export function landscape(realm: Realm, seed: number) {
   };
 }
 
-export function landmark(c: CanvasRenderingContext2D, kind: Shrine, lit: boolean, t: number) {
+export function landmark(kind: Shrine, lit: boolean) {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 136;
+  const c = tile.getContext("2d")!;
+  c.translate(68, 68);
+  c.scale(2, 2);
+  c.lineJoin = "round";
   const shell = "#fffdf0";
   const roof = lit ? "#127368" : "#83502c";
   const edge = lit ? "#61c9b4" : "#e8af52";
@@ -192,7 +258,7 @@ export function landmark(c: CanvasRenderingContext2D, kind: Shrine, lit: boolean
   c.fillStyle = "#39294b28";
   c.fill();
   c.beginPath();
-  c.arc(0, 0, 30 + Math.sin(t * 3), 0, tau);
+  c.arc(0, 0, 30, 0, tau);
   c.strokeStyle = color;
   c.setLineDash([3, 6]);
   c.lineWidth = 1.7;
@@ -244,12 +310,6 @@ export function landmark(c: CanvasRenderingContext2D, kind: Shrine, lit: boolean
       canopy(-7, 19);
     }
   }
-  if (lit) {
-    c.globalAlpha = .7;
-    for (let i = 0; i < 4; i++) {
-      const a = i * tau / 4 + t;
-      rect(26 * Math.cos(a) - 2, 26 * Math.sin(a) - 2, 4, 4, color);
-    }
-  }
   c.restore();
+  return tile;
 }

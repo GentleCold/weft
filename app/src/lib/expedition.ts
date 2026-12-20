@@ -58,3 +58,8 @@ export function crossroads(visited: Realm[], roll: () => number): Route[] {
     return { realm, ruler: rulers[realm][roll() < .5 ? 0 : 1], shrine: shrines[realms.indexOf(realm)], peril };
   });
 }
+
+// Cosmetic only. Changing the terrain must never advance the combat RNG.
+export function terrain(seed: number, act: number) {
+  return (seed % 6 + act) % 6;
+}
