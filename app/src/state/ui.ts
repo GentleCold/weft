@@ -306,8 +306,15 @@ function revealPane() {
 }
 
 export function showPane(sessionId: string | null) {
-  revealPane();
+  // Explicitly choosing the current tab also counts as a visit.
+  if (sessionId === arranged.panes[arranged.focus]) visitThread(sessionId);
   focusPane(sessionId);
+  returnToChat();
+}
+
+/** Close an overlay without treating the return to the composer as a visit. */
+export function returnToChat() {
+  revealPane();
   setPane("chat");
 }
 
@@ -784,7 +791,7 @@ export function pinPreview(preview: Zoomed) {
     setZoomed(null);
   }
   if (id && !selected()) displayThread(id);
-  else showPane(id);
+  else returnToChat();
   setPinnedPreview(preview);
 }
 

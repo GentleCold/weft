@@ -894,10 +894,14 @@ fn complete_options(mut reply: Value, early: &Value) -> Value {
     {
         return reply;
     }
-    let options = [
-        model_option(&reply).or_else(|| model_option(early)),
-        effort_option(&reply).or_else(|| effort_option(early)),
-    ];
+    // A model-only answer may complement an effort notification. An
+    // explicitly empty list or a mode-only answer withdraws the selector.
+    let levels = if reply.get("configOptions").is_some() && model_option(&reply).is_none() {
+        effort_option(&reply)
+    } else {
+        effort_option(&reply).or_else(|| effort_option(early))
+    };
+    let options = [model_option(&reply).or_else(|| model_option(early)), levels];
     reply["configOptions"] = Value::Array(options.into_iter().flatten().cloned().collect());
     reply
 }
@@ -1344,11 +1348,16 @@ mod tests {
         let reset = configuration_update(Some(&both), &model).unwrap();
         assert!(effort_options(&reset).is_none());
         for options in [json!([]), json!([{"id":"mode","type":"select"}])] {
-            let cleared =
-                configuration_update(Some(&both), &json!({"configOptions":options})).unwrap();
+            let reply = json!({"configOptions":options});
+            let cleared = configuration_update(Some(&both), &reply).unwrap();
             assert!(effort_options(&cleared).is_none());
             assert_eq!(configuration_model(&cleared), Some(("engine", "test")));
+            assert!(effort_options(&complete_options(reply, &both)).is_none());
         }
+        assert_eq!(
+            effort_options(&complete_options(json!({}), &both)),
+            effort_options(&both)
+        );
         let opened = complete_options(model.clone(), &alone);
         assert_eq!(effort_options(&opened), effort_options(&alone));
         assert_eq!(configuration_model(&opened), Some(("engine", "test")));
