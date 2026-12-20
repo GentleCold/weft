@@ -942,6 +942,7 @@ async fn configure(
         if launch
             .model
             .as_deref()
+            .or(model.as_deref())
             .is_some_and(|chosen| chosen != active)
         {
             let _ = events.send(AgentEvent::Efforts(None));
@@ -1139,7 +1140,9 @@ fn activity(update: &Value, pending: &mut PendingPlans) -> Activity {
     if let Some(id) = update["toolCallId"].as_str() {
         if start {
             pending.remove(id);
-            if update["name"] == "update_steps" && update["kind"] != "think" {
+            if update["name"] == "update_steps"
+                && matches!(update["kind"].as_str(), None | Some("other"))
+            {
                 pending.insert(id.to_owned(), PendingPlan::default());
             }
         }
@@ -1151,11 +1154,14 @@ fn activity(update: &Value, pending: &mut PendingPlans) -> Activity {
                 plan.steps = step_list(entries);
             }
             let status = tool_status(update["status"].as_str());
-            if status == ToolStatus::Running {
+            // A diff makes this a reviewable tool immediately. Subsequent
+            // patches then follow the ordinary tool path, even on cancellation.
+            let diffs = tool_content(&update["content"]);
+            if status == ToolStatus::Running && diffs.is_empty() {
                 return Activity::Pending;
             }
             let plan = pending.remove(id).unwrap();
-            if status == ToolStatus::Done {
+            if status == ToolStatus::Done && diffs.is_empty() {
                 if let Some(steps) = plan.steps {
                     return Activity::Place(plan.parent, Box::new(ItemBody::Plan { steps }));
                 }
@@ -1167,7 +1173,7 @@ fn activity(update: &Value, pending: &mut PendingPlans) -> Activity {
                     "update_steps",
                     None,
                     status,
-                    tool_content(&update["content"]),
+                    diffs,
                 )),
             );
         }
@@ -1198,7 +1204,8 @@ fn step_list(entries: &Value) -> Option<Vec<PlanStep>> {
 fn tool(update: &Value) -> ItemBody {
     let kind = update["kind"].as_str();
     let status = tool_status(update["status"].as_str());
-    if kind == Some("think") && status != ToolStatus::Failed {
+    let diffs = tool_content(&update["content"]);
+    if kind == Some("think") && status != ToolStatus::Failed && diffs.is_empty() {
         return ItemBody::Thought {
             text: update["title"].as_str().unwrap_or_default().to_string(),
             done: status == ToolStatus::Done,
@@ -1209,7 +1216,7 @@ fn tool(update: &Value) -> ItemBody {
         update["name"].as_str().or(kind).unwrap_or_default(),
         skill(update, None),
         status,
-        tool_content(&update["content"]),
+        diffs,
     )
 }
 
@@ -1218,19 +1225,19 @@ fn update_tool(body: &mut ItemBody, update: &Value) {
         if let Some(title) = update["title"].as_str().filter(|s| !s.is_empty()) {
             title.clone_into(text);
         }
-        if let Some(status) = update["status"].as_str() {
-            match tool_status(Some(status)) {
-                ToolStatus::Failed => {
-                    *body = super::step(
-                        ToolKind::Other,
-                        "think",
-                        None,
-                        ToolStatus::Failed,
-                        tool_content(&update["content"]),
-                    );
-                }
-                status => *done = status == ToolStatus::Done,
-            }
+        let diffs = tool_content(&update["content"]);
+        let status = update["status"]
+            .as_str()
+            .map(|s| tool_status(Some(s)))
+            .unwrap_or(if *done {
+                ToolStatus::Done
+            } else {
+                ToolStatus::Running
+            });
+        if !diffs.is_empty() || status == ToolStatus::Failed {
+            *body = super::step(ToolKind::Other, "think", None, status, diffs);
+        } else {
+            *done = status == ToolStatus::Done;
         }
         return;
     }
@@ -1401,6 +1408,40 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn file_changes_stay_reviewable_when_calls_resemble_steps_or_thoughts() {
+        let mut pending = PendingPlans::new();
+        let content =
+            json!([{"type":"diff","path":"note.md","oldText":"before","newText":"after"}]);
+        let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"});
+        for kind in ["other", "think"] {
+            let mut start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps",
+                "kind":kind,"status":"in_progress","rawInput":{"steps":[{"title":"Check","status":"done"}]}});
+            start["content"] = content.clone();
+            let (_, mut body) = placed(&start, &mut pending);
+            assert!(matches!(activity(&end, &mut pending), Activity::Patch));
+            update_tool(&mut body, &end);
+            assert!(
+                matches!(body, ItemBody::Tool { status: ToolStatus::Done, diffs, .. } if diffs.len() == 1)
+            );
+            start["content"] = json!([]);
+            let late =
+                json!({"toolCallId":"a","sessionUpdate":"tool_call_update","content":content});
+            let mut body = match activity(&start, &mut pending) {
+                Activity::Pending => placed(&late, &mut pending).1,
+                Activity::Place(_, mut body) => {
+                    update_tool(&mut body, &late);
+                    *body
+                }
+                Activity::Patch => panic!("unexpected patch"),
+            };
+            update_tool(&mut body, &end);
+            assert!(
+                matches!(body, ItemBody::Tool { status: ToolStatus::Done, diffs, .. } if diffs.len() == 1)
+            );
+        }
     }
 
     #[test]
