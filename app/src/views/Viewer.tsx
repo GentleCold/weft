@@ -65,7 +65,7 @@ function FileTools(props: { file: FileTab }) {
   };
   const cached = () => {
     const result = state();
-    return result.status === "ready" && !!result.validation;
+    return result.status === "ready" && (!!result.validation || !reachable(id()));
   };
   const fetching = () => {
     const result = state();

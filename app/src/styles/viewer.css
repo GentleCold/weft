@@ -182,7 +182,8 @@
 }
 @media (pointer: fine) {
   [data-ctrl] .viewer-code code, [data-ctrl] .patch-browser .diff-text { cursor: var(--cursor-link, pointer); }
-  [data-space] .dock-scroll:not([data-kind="image"]), [data-space] :is(.viewer-code code, .diff-text, .md), .zoom {
+  [data-space] .dock-scroll:not([data-kind="image"], [data-kind="video"]),
+  [data-space] :is(.viewer-code code, .diff-text, .md), .zoom {
     cursor: var(--cursor-grab, grab);
   }
   .dock-scroll.panning, .dock-scroll.panning :is(.viewer-code code, .diff-text, .md), .zoom:active {
