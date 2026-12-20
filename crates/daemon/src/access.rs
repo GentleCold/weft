@@ -213,7 +213,6 @@ impl Access {
             let before = old.by_scope.len() + old.local.len();
             if full {
                 old.purge.clear();
-                old.activating.clear();
                 old.by_scope.retain(|scope, _| next.contains_key(scope));
                 old.local.retain(|scope, _| local.contains_key(scope));
             }
@@ -223,7 +222,23 @@ impl Access {
                 old.by_scope.remove(&scope);
                 old.local.remove(&scope);
             }
-            old.activating.retain(|scope| !active.contains(scope));
+            // Presence changes can refresh the entire route table while
+            // the activation of a committed selection is in flight.
+            old.activating.retain(|scope| {
+                if active.contains(scope) {
+                    return false;
+                }
+                if let Some(link) = local.get(scope) {
+                    return old.local.get(scope) == Some(link);
+                }
+                if let Some(permit) = next.get(scope) {
+                    return old
+                        .by_scope
+                        .get(scope)
+                        .is_some_and(|p| p.link == permit.link);
+                }
+                !full
+            });
             // A parent can lose its read route and retain purge eligibility
             // in the very same frame. Never install this as a peer permit.
             for link in purge {

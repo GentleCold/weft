@@ -867,6 +867,8 @@ mod tests {
         access.update_links(LinkAction::Activate, vec![link.scope.clone()]);
         let pending = access.deletion(&a, &b, false).unwrap();
         assert_eq!(pending.scope, link.scope);
+        publish(false);
+        assert_eq!(access.deletion(&a, &b, false), Some(pending.clone()));
         let (_, ready, ()) = tokio::join!(wait, access.confirm_deletion(&pending, false), async {
             tokio::task::yield_now().await;
             publish(true)
