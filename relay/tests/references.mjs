@@ -67,7 +67,7 @@ test("a deep link, old revision, revoked target or expired selection cannot auth
   await assert.rejects(add());
 });
 
-test("a retained archive mention needs the source's activation after reconnect", async () => {
+test("activating a read-only archive mention never grants deletion, including after reconnect", async () => {
   const { routes, machines, records, vault, link, add } = fixture();
   link.collaborate = false;
   await add();
@@ -77,7 +77,9 @@ test("a retained archive mention needs the source's activation after reconnect",
   const view = id => restored.routes(id, machines);
   assert.deepEqual(view("a").purge, []);
   await restored.update(vault, "a", "activate", [link.scope]);
-  assert.deepEqual(view("a").purge, [link]);
+  assert.deepEqual(view("a").links, [link]);
+  assert.deepEqual(view("a").purge, []);
+  assert.equal(restored.deletion(link.scope, "a", link.source, link.target), undefined);
   assert.deepEqual(view("b").purge, []);
   assert.deepEqual(view("a").active, []);
   await restored.update(vault, "a", "retire", [link.scope]);
@@ -359,7 +361,7 @@ test("archiving a mentioned thread preserves only the original client's read dir
     const read = { ...link, target: { ...link.target, archive_seen: 9 }, collaborate: false };
     assert.deepEqual(view().links, [read]);
     assert.deepEqual(view().active, []);
-    assert.deepEqual(records.get(link.scope), { issuer: "client", link: read, active: true, purgeOnly: false });
+    assert.deepEqual(records.get(link.scope), { issuer: "client", link: read, active: true, archivedFrom: "mention" });
     assert.equal(records.has("3".repeat(64)), false);
     assert.equal(hub.references.allows(to, machine), false);
     if (!local) assert.deepEqual(view().revoked, ["r" + link.scope]);

@@ -255,30 +255,53 @@ impl Access {
         });
     }
 
-    pub fn deletion(
-        &self,
-        source: &weft_proto::ThreadRevision,
-        id: &str,
-        purge: bool,
-    ) -> Option<ThreadLink> {
+    // Freeze both revisions and the outgoing scope before queueing a
+    // proposal. Prefer an already active grant over a pending selection.
+    pub fn deletion(&self, source: &str, id: &str, purge: bool) -> Option<ThreadLink> {
         let permits = self.permits.borrow();
-        let matches = |link: &&ThreadLink| link.source == *source && link.target.id == id;
+        let matches = |link: &ThreadLink| link.source.id == source && link.target.id == id;
         if purge {
-            return permits.purge.values().find(matches).cloned();
+            return permits.purge.values().find(|link| matches(link)).cloned();
         }
         permits
             .local
             .values()
-            .filter(|link| link.collaborate)
+            .map(|link| (link, link.collaborate))
             .chain(
                 permits
                     .by_scope
                     .values()
-                    .filter(|p| p.active && !p.incoming && !p.link.scope.starts_with('r'))
-                    .map(|p| &p.link),
+                    .filter(|p| !p.incoming && !p.link.scope.starts_with('r') && p.link.collaborate)
+                    .map(|p| (&p.link, p.active)),
             )
-            .find(matches)
-            .cloned()
+            .filter(|(link, _)| matches(link))
+            .max_by_key(|(_, active)| *active)
+            .map(|(link, _)| link.clone())
+    }
+
+    // The source writer can commit a mention before activation returns.
+    // A purge must already be eligible at admission and never waits.
+    pub async fn confirm_deletion(&self, link: &ThreadLink, purge: bool) -> bool {
+        let key = &link.scope;
+        if purge {
+            return self.permits.borrow().purge.get(key) == Some(link);
+        }
+        let mut changes = self.watch_permits();
+        let active = |held: &Permits| {
+            let (current, active) = if let Some(local) = held.local.get(key) {
+                (local, local.collaborate)
+            } else {
+                let permit = held.by_scope.get(key)?;
+                (&permit.link, permit.active && !permit.incoming)
+            };
+            (current.source == link.source && current.target == link.target).then_some(active)
+        };
+        tokio::time::timeout(
+            Duration::from_millis(1500),
+            changes.wait_for(|held| active(held) != Some(false)),
+        )
+        .await
+        .is_ok_and(|result| result.is_ok_and(|held| active(&held) == Some(true)))
     }
 
     pub fn permit(&self, scope: &str) -> Option<Arc<Permit>> {

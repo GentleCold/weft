@@ -5,7 +5,7 @@ import type { Vault } from "./vault";
 
 // An uncommitted selection expires. Only the source writer can activate
 // the exact whole-thread scope after the prompt has entered the transcript.
-export type Grant = { issuer: string; link: ThreadLink; active?: boolean; purgeOnly?: boolean; expires?: number };
+export type Grant = { issuer: string; link: ThreadLink; active?: boolean; archivedFrom?: "child" | "mention"; expires?: number };
 
 export type RouteChanges = Map<string, Set<string>>;
 
@@ -138,9 +138,10 @@ export class References {
         // An archived child retains no read or collaboration route. Only
         // the original parent may still request its permanent deletion.
         const target = archives?.get(link.target.id);
-        const next = !revoked && active && link.collaborate && target &&
+        const next: Grant | undefined = !revoked && active && link.collaborate && target &&
           target.run_id === link.target.run_id && target.archive_seen > link.target.archive_seen
-          ? { issuer, active: true, purgeOnly: issuer === link.from, link: { ...link, target, collaborate: false } }
+          ? { issuer, active: true, archivedFrom: issuer === link.from ? "child" : "mention",
+              link: { ...link, target, collaborate: false } }
           : undefined;
         writes.set(key, next);
         changes.set(key, next);
@@ -161,15 +162,15 @@ export class References {
     const grant = this.grants.get(scope);
     const same = (a: ThreadRevision, b: ThreadRevision) =>
       a.id === b.id && a.run_id === b.run_id && a.archive_seen === b.archive_seen;
-    if (grant?.active && grant.link.from === machine &&
+    if (grant?.active && (grant.link.collaborate || grant.archivedFrom) && grant.link.from === machine &&
         same(grant.link.source, source) && same(grant.link.target, target)) return grant.link;
   }
 
   allows(from: string, to: string) {
     const now = Date.now();
     if (from === to) return false;
-    for (const { link, expires, active, purgeOnly } of this.grants.values()) {
-      if (purgeOnly || expires && expires <= now) continue;
+    for (const { link, expires, active, archivedFrom } of this.grants.values()) {
+      if (archivedFrom === "child" || expires && expires <= now) continue;
       if (link.from === from && link.to === to ||
           active && link.collaborate && link.to === from && link.from === to) return true;
     }
@@ -222,8 +223,8 @@ export class References {
         if (changed) revoked.push(key, "r" + key);
         continue;
       }
-      if (id === link.from && grant.active && !link.collaborate) purge.push(link);
-      if (grant.purgeOnly) {
+      if (id === link.from && grant.archivedFrom) purge.push(link);
+      if (grant.archivedFrom === "child") {
         if (changed) revoked.push(key, "r" + key);
         continue;
       }

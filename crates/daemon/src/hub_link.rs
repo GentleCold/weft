@@ -227,8 +227,8 @@ async fn connection(
                     });
                 }
                 routes @ HubToDaemon::ThreadRoutes { .. } => {
-                    if let HubToDaemon::ThreadRoutes { full: true, links, active, purge, .. } = &routes {
-                        crate::reader::peer::reconcile(node, identity.access.clone(), &identity.machine_id, links, active, purge);
+                    if let HubToDaemon::ThreadRoutes { full: true, links, active, .. } = &routes {
+                        crate::reader::peer::reconcile(node, identity.access.clone(), &identity.machine_id, links, active);
                     }
                     identity.access.thread_routes(&identity.machine_id, routes);
                     let permits = identity.access.watch_permits();

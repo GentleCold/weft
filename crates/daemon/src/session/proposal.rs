@@ -16,6 +16,7 @@ pub struct Request {
     pub proof: String,
     pub label: Option<String>,
     pub action: Action,
+    pub deletion: Option<weft_proto::ThreadLink>,
     pub reply: Answer,
 }
 
@@ -56,6 +57,7 @@ fn start_catalog_request(
     config: watch::Receiver<Arc<Config>>,
     source: weft_proto::ThreadRevision,
     action: Action,
+    deletion: Option<weft_proto::ThreadLink>,
     mut reply: Answer,
     turn: watch::Receiver<()>,
 ) {
@@ -68,7 +70,7 @@ fn start_catalog_request(
             result = async {
                 match action {
                     Action::CreateProject { path, name } => register_project(config, source, &path, name, &turn).await,
-                    Action::Delete { thread, purge } => delete_thread(config, source, thread, purge, turn).await,
+                    Action::Delete { thread, purge } => delete_thread(config, source, thread, purge, deletion, turn).await,
                     _ => unreachable!(),
                 }
             } => result,
@@ -161,27 +163,31 @@ async fn delete_thread(
     mut source: weft_proto::ThreadRevision,
     id: String,
     purge: bool,
+    observed: Option<weft_proto::ThreadLink>,
     turn: watch::Receiver<()>,
 ) -> Result<Value, String> {
     if crate::reader::target(&id).is_none() || source.id == id {
         return Err("Use the full ID of a different linked thread.".into());
     }
+    if !config.borrow().thread_deletion {
+        return Err("Update the Worker to delete threads.".into());
+    }
+    let link = observed.ok_or(if purge {
+        "Use a child or a thread linked before it was archived."
+    } else {
+        "Use an idle child or a thread mentioned from here by the user."
+    })?;
     let (pending, result) = oneshot::channel();
+    let reader = config.borrow().reader.clone().ok_or(CANCELLED)?;
+    if !reader.network.access.confirm_deletion(&link, purge).await {
+        return Err("The link is no longer active. Check its archive state.".into());
+    }
     {
         let snapshot = config.borrow();
-        if !snapshot.thread_deletion {
-            return Err("Update the Worker to delete threads.".into());
-        }
         let channel = catalog_channel(&snapshot, &mut source)?;
-        let link = snapshot
-            .reader
-            .as_ref()
-            .and_then(|reader| reader.network.access.deletion(&source, &id, purge))
-            .ok_or(if purge {
-                "Use an already archived child or a user-mentioned archive."
-            } else {
-                "Use an idle child or a thread mentioned from here by the user."
-            })?;
+        if link.source != source || link.target.id != id {
+            return Err(CANCELLED.into());
+        }
         channel
             .try_send(CatalogRequest {
                 message: weft_proto::DaemonToHub::DeleteThread {
@@ -413,6 +419,7 @@ impl Session {
     pub(super) async fn propose(&mut self, request: Request) {
         let Request {
             action,
+            deletion,
             run,
             proof,
             label,
@@ -448,7 +455,14 @@ impl Session {
                 .catalog_turn
                 .get_or_insert_with(|| watch::channel(()).0)
                 .subscribe();
-            start_catalog_request(self.shared.config.clone(), source, action, reply, turn);
+            start_catalog_request(
+                self.shared.config.clone(),
+                source,
+                action,
+                deletion,
+                reply,
+                turn,
+            );
             return;
         }
         if let Action::Wake {
@@ -841,6 +855,7 @@ mod tests {
                 path: root.path().to_str().unwrap().to_owned(),
                 name: None,
             },
+            None,
             reply,
             turn,
         );
@@ -859,11 +874,16 @@ mod tests {
             let mut config = snapshot(Some(channel.clone()));
             Arc::get_mut(&mut config).unwrap().thread_deletion = enabled;
             let (_settings, view) = watch::channel(config);
-            assert!(
-                delete_thread(view, source(), weft_common::new_id(), true, turn.clone())
-                    .await
-                    .is_err()
-            );
+            assert!(delete_thread(
+                view,
+                source(),
+                weft_common::new_id(),
+                true,
+                None,
+                turn.clone()
+            )
+            .await
+            .is_err());
             assert!(requests.try_recv().is_err());
         }
     }

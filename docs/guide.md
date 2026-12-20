@@ -263,7 +263,8 @@ Use `weft delete THREAD_ID` to archive an idle child or a thread the user
 mentioned from the current thread with `@`. Restore it from **Archive**.
 Only `weft delete THREAD_ID --purge` permanently removes an already
 archived thread, including its Weft history and note. Use the full ID.
-The link must still be valid. You cannot delete the current thread,
+The link must predate the archive and still be valid. Mentioning an
+already archived thread grants read access only. You cannot delete the current thread,
 a thread that only mentioned you, or an unrelated thread. Both machines
 must be online. If confirmation is lost, check Archive before retrying.
 

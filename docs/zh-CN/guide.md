@@ -118,7 +118,7 @@ weft create --project Workshop --title 'Check build'
 weft create --harness agy --account --title 'Review'
 ```
 
-用 `weft delete THREAD_ID` 归档空闲的子话题或用户从当前话题主动 `@` 关联的目标，可在「归档」中恢复。只有 `weft delete THREAD_ID --purge` 才会永久删除已经归档的话题，包括其 Weft 历史和笔记。请使用完整 ID。关联必须仍有效，不能删除当前话题、仅反向提及自己的话题或无关话题。跨机器时双方都要在线。未收到确认时，重试前先查看归档。
+用 `weft delete THREAD_ID` 归档空闲的子话题或用户从当前话题主动 `@` 关联的目标，可在「归档」中恢复。只有 `weft delete THREAD_ID --purge` 才会永久删除已经归档的话题，包括其 Weft 历史和笔记。请使用完整 ID。关联必须在归档前建立且仍有效。对已归档话题的新提及只授予读取权限。不能删除当前话题、仅反向提及自己的话题或无关话题。跨机器时双方都要在线。未收到确认时，重试前先查看归档。
 
 运行中的 Agent 可以用 `weft create-project PATH [--name NAME]` 在本机创建项目。使用绝对路径或以 `~/` 开头的路径。缺少的目录会自动创建，项目名默认取目录名。命令返回 `id`、`name` 和 `cwd`。把 ID 传给 `weft create --project` 就能在该项目下新建话题。未收到确认时可以用相同路径重试，已有项目保留原名，通用目录也保持不变。Worker 和 daemon 都需要支持项目登记。
 

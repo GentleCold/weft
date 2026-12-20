@@ -351,6 +351,10 @@ pub async fn serve(
             .map_err(|_| StatusCode::FORBIDDEN)?
             .run_id
             .clone();
+        let deletion = match &action {
+            Action::Delete { thread, purge } => reader.network.access.deletion(&id, thread, *purge),
+            _ => None,
+        };
         let (reply, result) = tokio::sync::oneshot::channel();
         node.tell(
             &id,
@@ -360,6 +364,7 @@ pub async fn serve(
                 proof: request_proof,
                 label,
                 action,
+                deletion,
                 reply,
             })),
         );

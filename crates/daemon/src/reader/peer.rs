@@ -219,15 +219,11 @@ pub(crate) fn reconcile(
     machine: &str,
     links: &[weft_proto::ThreadLink],
     active: &[String],
-    purge: &[weft_proto::ThreadLink],
 ) {
-    let active: std::collections::HashSet<_> = active
-        .iter()
-        .chain(purge.iter().map(|p| &p.scope))
-        .collect();
+    let active: std::collections::HashSet<_> = active.iter().collect();
     let mut pending = BTreeMap::<String, std::collections::HashSet<String>>::new();
     for link in links {
-        if link.from == machine && !active.contains(&link.scope) {
+        if link.from == machine && link.collaborate && !active.contains(&link.scope) {
             pending
                 .entry(link.source.id.clone())
                 .or_default()
@@ -828,7 +824,7 @@ mod tests {
             )
         };
         publish(false);
-        assert!(access.deletion(&link.source, &b, false).is_none());
+        assert!(access.deletion(&a, &b, true).is_none());
         assert!(partners(&config, &a).is_empty());
         assert!(partners(&config, &b).is_empty());
         // The first read can precede activation. Neither a route alone nor
@@ -854,10 +850,15 @@ mod tests {
         assert!(!readable().threads.contains(&b));
         publish(false);
         let wait = await_partner(&config, &a, &b);
-        tokio::join!(wait, async {
+        let pending = access.deletion(&a, &b, false).unwrap();
+        let (_, ready, ()) = tokio::join!(wait, access.confirm_deletion(&pending, false), async {
             tokio::task::yield_now().await;
             publish(true)
         });
+        assert!(ready);
+        let mut stale = pending.clone();
+        stale.target.archive_seen += 1;
+        assert!(!access.confirm_deletion(&stale, false).await);
         for (owner, target) in [(&a, &b), (&b, &a)] {
             assert!(partners(&config, owner).contains_key(target));
             assert!(local(&config, owner, target, &link.scope));
@@ -867,6 +868,8 @@ mod tests {
         assert!(partners(&config, &a).is_empty());
         let mut archived = link.clone();
         archived.collaborate = false;
+        archived.target.archive_seen += 1;
+        config.sessions.get_mut(&b).unwrap().archive_revision = 2;
         access.thread_routes(
             &machine,
             weft_proto::HubToDaemon::ThreadRoutes {
@@ -878,15 +881,17 @@ mod tests {
                 purge: vec![archived.clone()],
             },
         );
-        assert_eq!(access.deletion(&link.source, &b, true), Some(archived));
-        assert!(access.deletion(&link.source, &b, false).is_none());
+        assert!(!access.confirm_deletion(&pending, false).await);
+        assert_eq!(access.deletion(&a, &b, true), Some(archived.clone()));
+        assert!(access.confirm_deletion(&archived, true).await);
         assert!(read_only(&config, &a, &b, &link.scope));
         assert!(!read_only(&config, &b, &a, &link.scope));
         assert!(!local(&config, &a, &b, &link.scope));
-        config.sessions.get_mut(&b).unwrap().archive_revision = 2;
+        config.sessions.get_mut(&b).unwrap().archive_revision = 3;
         assert!(!read_only(&config, &a, &b, &link.scope));
         config.sessions.get_mut(&b).unwrap().archived = false;
         publish(true);
+        assert!(!access.confirm_deletion(&archived, true).await);
         config.sessions.get_mut(&b).unwrap().archive_revision = 2;
         assert!(!local(&config, &b, &a, &link.scope));
         config.sessions.get_mut(&b).unwrap().archive_revision = 1;
@@ -900,9 +905,9 @@ mod tests {
         access.retired(std::slice::from_ref(&link.scope));
         publish(true);
         assert!(local(&config, &a, &b, &link.scope));
-        assert_eq!(access.deletion(&link.source, &b, false), Some(link.clone()));
-        assert!(access.deletion(&link.target, &a, false).is_none());
-        assert!(access.deletion(&link.source, &b, true).is_none());
+        assert_eq!(access.deletion(&a, &b, false), Some(link.clone()));
+        assert!(access.deletion(&b, &a, false).is_none());
+        assert!(access.deletion(&a, &b, true).is_none());
         access.thread_routes(
             &machine,
             weft_proto::HubToDaemon::ThreadRoutes {
@@ -914,7 +919,7 @@ mod tests {
                 purge: vec![],
             },
         );
-        assert!(access.deletion(&link.source, &b, false).is_none());
+        assert!(access.deletion(&a, &b, false).is_none());
         assert!(!local(&config, &a, &b, &link.scope));
         Ok(())
     }

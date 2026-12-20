@@ -143,7 +143,8 @@ the provider's usage before manually repeating an uncertain request.
   available for explicit read references only.
 - A live main turn may archive a child it created or a thread the user
   explicitly mentioned from this thread. Only an explicit `--purge` can
-  permanently delete an already archived target. The Hub checks the
+  permanently delete an already archived target linked while live. A new
+  mention of an archive remains read-only. The Hub checks the
   direction, both revisions and the current link again before committing.
   An archived child grants no access to its contents through the parent link.
 - New managed Git worktrees may link individual missing project skills
