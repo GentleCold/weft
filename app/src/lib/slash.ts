@@ -76,7 +76,8 @@ function row(value: string, note: string, icon: IconName): Suggestion {
   return { value, label: value, note, icon };
 }
 
-export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions: Extension[]) {
+export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions: Extension[],
+  levels = cli === "agy" ? [] : EFFORTS[cli]) {
   const items = new Map<string, Suggestion>();
   const add = (choice: Suggestion) => {
     if (choice.value === "/plan" && canPlan(cli)) return;
@@ -85,7 +86,7 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
   add(row("/new", c.local.new, "fresh"));
   for (const [name, note] of Object.entries(native[cli])) add(row("/" + name, note, "shuttle"));
   for (const name of Object.keys(local) as Local[]) {
-    if (name === "effort" && !EFFORTS[cli].length || owns(cli, name)) continue;
+    if (name === "effort" && !levels.length || owns(cli, name)) continue;
     add(row("/" + name, c.local[name], local[name]));
   }
   const command = (label: string, note: string, icon: IconName) => {
@@ -114,15 +115,16 @@ export function completion(cli: Cli, text: string): string | null {
   if (text[0] !== "/") return null;
   if (/^\/[^\s/]*$/.test(text)) return text.toLowerCase();
   if (cli === "codex" && /^\/(?:goal|review|effort) [a-z]*$/.test(text)) return text;
+  if (cli === "agy" && /^\/effort [a-z]*$/.test(text)) return text;
   return null;
 }
 
-export function suggestions(menu: Suggestion[], typed: string): Suggestion[] {
+export function suggestions(menu: Suggestion[], typed: string, levels = EFFORTS.codex): Suggestion[] {
   const [name, part] = typed.split(" ");
   if (part !== undefined) {
     const choices = name === "/goal" ? Object.entries(c.goalAction) :
       name === "/review" ? [["base", c.reviewBase], ["commit", c.reviewCommit]] :
-      EFFORTS.codex.map((level) => [level, t.chat.effort]);
+      levels.map((level) => [level, t.chat.effort]);
     return choices.filter(([key]) => key.startsWith(part)).map(([key, note]) => row(name + " " + key, note, "shuttle"));
   }
   const starts: Suggestion[] = [];

@@ -28,7 +28,8 @@ const vite = await createServer({
       `;
       if (id.endsWith("/state/hub.ts")) return `
         export const targets = new Map(), targetOfMachine = id => targets.get(id);
-        export const hub = { projects: [], presets: [] }, projectAt = () => {}, importProject = async () => {};
+        export const hub = { projects: [], presets: [] }, projectAt = () => {};
+        export const importProject = async space => { hub.imported = space; };
         export const transferPresets = () => [], targetOf = projectAt, sessionOf = projectAt, executing = projectAt;
       `;
       if (id.endsWith("/state/pairing.ts")) return "export const profileKey = key => key, receiptStore = 'journal'";
@@ -184,6 +185,22 @@ test("closing before the primary welcome withdraws the waiting project", async (
   await assert.rejects(preparing, /offline/);
   await welcome(from);
   assert.equal(from.sockets.length, 1);
+});
+
+test("a copy leaves Antigravity levels and reminders behind even for explicit models", async t => {
+  const { hub } = await vite.ssrLoadModule("/src/state/hub.ts");
+  hub.presets = ["from", "to"].map(id => ({ id, machine_id: id, cli: "agy" }));
+  t.after(() => { hub.presets = []; delete hub.imported; });
+  const source = { preset_id: "from", model: "sample", effort: "high", unread_mark: "local" };
+  const job = projectTransfer(machine("from"), machine("to"), { machine_id: "to", name: "fixture", cwd: "/copy" },
+    [{ ...source, id: "one", provider_id: "provider" }, { ...source, id: "two" }, { ...source, id: "three", model: null }],
+    new Map([["from", "to"]]));
+  const preparing = job.prepare("/source");
+  job.close();
+  await preparing;
+  assert.deepEqual(hub.imported.sessions.map(s => [s.model, s.effort, s.unread_mark]), [
+    [null, null, undefined], ["sample", null, undefined], [null, null, undefined],
+  ]);
 });
 
 test("closing during a secondary dial releases the sole waiter", async () => {

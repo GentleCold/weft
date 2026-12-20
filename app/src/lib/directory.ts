@@ -17,8 +17,12 @@ export function directory(sessions: Session[]) {
   return { projects, pinned };
 }
 
-/** Pins from another device have no local position yet. Use immutable
- *  creation times so activity and project reordering never move them. */
+export function updatePins(order: string[], id: string, pinned: boolean) {
+  const rest = order.filter((other) => other !== id);
+  return pinned ? [id, ...rest] : rest;
+}
+
+/** Use immutable creation times for unranked pins, including restored threads. */
 export function machinePins(pinned: Session[], projects: Project[], order: string[]) {
   const scope = new Set(projects.map((project) => project.id));
   const rank = new Map(order.map((id, i) => [id, i]));

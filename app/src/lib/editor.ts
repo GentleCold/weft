@@ -226,7 +226,7 @@ export interface InlineFile {
   status: string;
   failed: boolean;
   remove: string;
-  open: (event: MouseEvent) => void;
+  open: ((event: MouseEvent) => void) | null;
 }
 
 // On an insertion immediately before a replacement CodeMirror can call
@@ -275,11 +275,13 @@ class FileWidget extends WidgetType {
     root.classList.toggle("selected", this.selected);
     root.classList.toggle("archived", !!this.file.archived);
     root.classList.toggle("inline-reference", this.file.marker.startsWith("@{"));
-    const open = document.createElement("button");
-    open.type = "button";
-    open.tabIndex = -1;
+    const open = document.createElement(this.file.open ? "button" : "span");
+    if (open instanceof HTMLButtonElement) {
+      open.type = "button";
+      open.tabIndex = -1;
+      open.onclick = this.file.open;
+    } else open.innerHTML = iconSvg("machine");
     open.title = this.file.status || this.file.name;
-    open.onclick = this.file.open;
     if (this.file.image) {
       const image = document.createElement("img");
       image.src = this.file.image;

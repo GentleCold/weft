@@ -301,6 +301,7 @@ pub(crate) fn selection(
                 .context("unsupported effort for this harness")?,
         ),
         None => same
+            .filter(|s| preset.cli != Cli::Agy || s.model == model)
             .map(|s| s.effort)
             .unwrap_or_else(|| preset.cli.effort(preset.last_effort)),
     };

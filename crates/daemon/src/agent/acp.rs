@@ -3,14 +3,15 @@
 
 use super::input::{self, Form};
 use super::local::{stamp, Continuation, Conversation, Kept, LISTED};
-use std::collections::HashMap;
-use weft_proto::CliSession;
+use std::collections::{BTreeMap, HashMap};
+use weft_proto::{Cli, CliSession, EffortOptions};
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use weft_common::VERSION;
 use weft_proto::{
-    Attachment, FileDiff, ItemBody, OptionStyle, PermissionOption, ToolKind, ToolStatus, Usage,
+    Attachment, FileDiff, ItemBody, OptionStyle, PermissionOption, PlanStep, ToolKind, ToolStatus,
+    Usage,
 };
 
 use super::rpc::{error_text, Incoming, Rpc};
@@ -36,7 +37,9 @@ struct Adapter {
     prompting: Option<u64>,
     cancelling: bool,
     configuration: Option<Value>,
+    active_model: Option<String>,
     open: HashMap<Prose, String>,
+    plan_calls: PlanCalls,
     forms: HashMap<String, (Value, Form)>,
     last_message: Option<String>,
     context: super::context::Pending,
@@ -128,9 +131,17 @@ pub async fn run(
         }
     };
     let _ = events.send(AgentEvent::CliSession(session.clone()));
-    if let Some(model) = select_model(&mut rpc, &launch, &session, &opened).await? {
-        let _ = events.send(AgentEvent::Model(model));
-    }
+    let opened = session_options(&mut rpc, &session, opened);
+    let mut active_model = None;
+    configure(
+        &mut rpc,
+        &launch,
+        &session,
+        opened,
+        &events,
+        &mut active_model,
+    )
+    .await?;
 
     let mut adapter = Adapter {
         rpc,
@@ -140,7 +151,9 @@ pub async fn run(
         prompting: None,
         cancelling: false,
         configuration: None,
+        active_model,
         open: HashMap::new(),
+        plan_calls: PlanCalls::default(),
         forms: HashMap::new(),
         last_message: None,
         context: Default::default(),
@@ -162,9 +175,10 @@ pub async fn run(
                 }),
                 Some(AgentCmd::Prompt { text, attachments, proposal }) => {
                     if let Some(updated) = adapter.configuration.take() {
-                        if let Some(model) = select_model(&mut adapter.rpc, &launch, &adapter.session, &updated).await? {
-                            adapter.emit(AgentEvent::Model(model));
-                        }
+                        configure(
+                            &mut adapter.rpc, &launch, &adapter.session, updated,
+                            &adapter.events, &mut adapter.active_model,
+                        ).await?;
                     }
                     let shown = match adapter.pictures {
                         true => pictures(&attachments).await,
@@ -292,7 +306,23 @@ fn compaction(update: &Value) -> Option<(&str, ToolStatus)> {
     Some((id, status))
 }
 
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        self.interrupt_plans();
+    }
+}
+
 impl Adapter {
+    fn interrupt_plans(&mut self) {
+        for (id, plan) in std::mem::take(&mut self.plan_calls.pending) {
+            self.place(
+                format!("{}-{id}", self.nonce),
+                interrupted_plan(),
+                plan.parent.as_deref(),
+            );
+        }
+    }
+
     async fn handle(&mut self, incoming: Incoming) -> anyhow::Result<()> {
         match incoming {
             Incoming::Response { id, result } => {
@@ -305,6 +335,7 @@ impl Adapter {
                     }
                     self.pending.clear();
                     self.forms.clear();
+                    self.interrupt_plans();
                     let outcome = prompt_outcome(result);
                     let mark = self.cursor.take();
                     self.emit(AgentEvent::Mark(mark));
@@ -376,40 +407,50 @@ impl Adapter {
                 self.emit(AgentEvent::Commands(commands));
             }
             "config_option_update" => {
+                let Some(next) = configuration_update(self.configuration.as_ref(), update) else {
+                    return;
+                };
                 if let Some((_, model)) = configuration_model(update) {
                     self.emit(AgentEvent::Model(model.to_owned()));
-                    self.configuration = Some(update.clone());
                 }
+                self.emit(AgentEvent::Efforts(effort_options(&next)));
+                self.configuration = Some(next);
             }
             "cursor_update" => {
                 track_cursor(update, self.last_message.as_deref(), &mut self.cursor);
             }
-            "tool_call" => {
-                if parent(update).is_none() {
-                    self.context.finish(&self.events);
+            "tool_call" | "tool_call_update" | "plan" => {
+                if update["sessionUpdate"] == "tool_call" {
+                    if parent(update).is_none() {
+                        self.context.finish(&self.events);
+                    }
+                    self.close_prose(parent(update));
                 }
-                self.close_prose(parent(update));
-                let id = self.tool_id(update);
-                let body = tool(update);
-                self.place(id, body, parent(update));
-            }
-            "tool_call_update" => {
-                let update = update.clone();
-                self.emit(AgentEvent::Update {
-                    id: self.tool_id(&update),
-                    apply: Box::new(move |body| update_tool(body, &update)),
-                });
-            }
-            "plan" => {
-                let steps = plan_steps(&update["entries"], "content");
-                let parent = parent(update);
-                let id = format!(
-                    "{}-plan-{}-{}",
-                    self.nonce,
-                    self.prompting.unwrap_or(0),
-                    parent.unwrap_or_default()
-                );
-                self.place(id, ItemBody::Plan { steps }, parent);
+                match activity(update, &mut self.plan_calls) {
+                    Activity::Pending => {}
+                    Activity::Patch => {
+                        let id = self.tool_id(update);
+                        let update = update.clone();
+                        self.emit(AgentEvent::Update {
+                            id,
+                            apply: Box::new(move |body| update_tool(body, &update)),
+                        });
+                    }
+                    Activity::Place(parent, body) => {
+                        let body = *body;
+                        let id = if matches!(body, ItemBody::Plan { .. }) {
+                            format!(
+                                "{}-plan-{}-{}",
+                                self.nonce,
+                                self.prompting.unwrap_or(0),
+                                parent.as_deref().unwrap_or_default()
+                            )
+                        } else {
+                            self.tool_id(update)
+                        };
+                        self.place(id, body, parent.as_deref());
+                    }
+                }
             }
             "usage_update" if self.prompting.is_some() && parent(update).is_none() => {
                 let Some(used) = super::context::tokens(&update["used"]) else {
@@ -624,6 +665,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
     let mut cursor = None;
     let mut chunks = HashMap::new();
     let mut plans: HashMap<Option<usize>, usize> = HashMap::new();
+    let mut plan_calls = PlanCalls::default();
     loop {
         match rpc.next().await? {
             Incoming::Response { id, result } if id == wanted => {
@@ -634,7 +676,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                 if method == "session/update" && params["sessionId"] == id =>
             {
                 let update = &params["update"];
-                let parent = parent(update).and_then(|id| calls.get(id).copied());
+                let mut parent = parent(update).and_then(|id| calls.get(id).copied());
                 if let Some((id, status)) = compaction(update) {
                     let at = *compactions
                         .entry((parent, id.to_owned()))
@@ -657,14 +699,20 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                 let kind = update["sessionUpdate"].as_str();
                 let message = update["messageId"].as_str();
                 let mut point = None;
-                if let Some(key) = message.filter(|_| {
-                    matches!(
-                        kind,
-                        Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk")
-                    )
-                }) {
-                    let boundary = (key.to_owned(), kind.unwrap_or_default().to_owned(), parent);
-                    if let Some(&at) = chunks.get(&boundary) {
+                let boundary = message
+                    .filter(|_| {
+                        matches!(
+                            kind,
+                            Some(
+                                "user_message_chunk"
+                                    | "agent_message_chunk"
+                                    | "agent_thought_chunk"
+                            )
+                        )
+                    })
+                    .map(|key| (key.to_owned(), kind.unwrap_or_default().to_owned(), parent));
+                if let Some(key) = &boundary {
+                    if let Some(&at) = chunks.get(key) {
                         if let Some(Kept {
                             body:
                                 ItemBody::Agent { text: held, .. }
@@ -677,12 +725,12 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                             continue;
                         }
                     }
-                    chunks.insert(boundary, items.len());
                 }
                 let body = match kind {
                     Some("user_message_chunk") => {
                         if parent.is_none() {
                             plans.clear();
+                            interrupt_history_plans(&mut plan_calls, &mut calls, &mut items);
                             point = cursor.take().map(|at| {
                                 Some(Origin {
                                     session: id.to_owned(),
@@ -709,30 +757,31 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                         ItemBody::Agent { text, done: true }
                     }
                     Some("agent_thought_chunk") => ItemBody::Thought { text, done: true },
-                    Some("plan") => {
-                        let body = ItemBody::Plan {
-                            steps: plan_steps(&update["entries"], "content"),
-                        };
-                        if let Some(&at) = plans.get(&parent) {
-                            items[at].body = body;
-                            continue;
+                    Some("plan" | "tool_call" | "tool_call_update") => {
+                        let key = update["toolCallId"].as_str();
+                        match activity(update, &mut plan_calls) {
+                            Activity::Pending => continue,
+                            Activity::Patch => {
+                                if let Some(at) = key.and_then(|key| calls.get(key)) {
+                                    update_tool(&mut items[*at].body, update);
+                                }
+                                continue;
+                            }
+                            Activity::Place(owner, body) => {
+                                let body = *body;
+                                parent = owner.as_ref().and_then(|id| calls.get(id).copied());
+                                if matches!(body, ItemBody::Plan { .. }) {
+                                    if let Some(&at) = plans.get(&parent) {
+                                        items[at].body = body;
+                                        continue;
+                                    }
+                                    plans.insert(parent, items.len());
+                                } else if let Some(key) = key {
+                                    calls.insert(key.to_owned(), items.len());
+                                }
+                                body
+                            }
                         }
-                        plans.insert(parent, items.len());
-                        body
-                    }
-                    Some("tool_call") => {
-                        if let Some(key) = update["toolCallId"].as_str() {
-                            calls.insert(key.to_owned(), items.len());
-                        }
-                        tool(update)
-                    }
-                    Some("tool_call_update") => {
-                        if let Some(at) =
-                            update["toolCallId"].as_str().and_then(|key| calls.get(key))
-                        {
-                            update_tool(&mut items[*at].body, update);
-                        }
-                        continue;
                     }
                     Some("cursor_update") => {
                         track_cursor(update, last_message.as_deref(), &mut cursor);
@@ -740,6 +789,9 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     }
                     _ => continue,
                 };
+                if let Some(key) = boundary {
+                    chunks.insert(key, items.len());
+                }
                 let mut item = Kept::new(0, body, point);
                 item.parent = parent;
                 items.push(item);
@@ -748,7 +800,11 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
             _ => {}
         }
     }
+    interrupt_history_plans(&mut plan_calls, &mut calls, &mut items);
     for item in &mut items {
+        if let ItemBody::Thought { done, .. } = &mut item.body {
+            *done = true;
+        }
         if let ItemBody::Tool { status, .. } = &mut item.body {
             if *status == ToolStatus::Running {
                 *status = ToolStatus::Done;
@@ -781,26 +837,188 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
     })
 }
 
+fn model_option(snapshot: &Value) -> Option<&Value> {
+    snapshot["configOptions"].as_array()?.iter().find(|option| {
+        option["type"] == "select" && (option["category"] == "model" || option["id"] == "model")
+    })
+}
+
 fn configuration_model(snapshot: &Value) -> Option<(&str, &str)> {
-    let option = snapshot["configOptions"]
-        .as_array()?
-        .iter()
-        .find(|option| {
-            option["type"] == "select" && (option["category"] == "model" || option["id"] == "model")
-        })?;
+    let option = model_option(snapshot)?;
     Some((option["id"].as_str()?, option["currentValue"].as_str()?))
+}
+
+fn current_model(snapshot: &Value) -> Option<&str> {
+    configuration_model(snapshot)
+        .map(|(_, model)| model)
+        .or_else(|| snapshot["models"]["currentModelId"].as_str())
+}
+
+fn effort_option(snapshot: &Value) -> Option<&Value> {
+    snapshot["configOptions"].as_array()?.iter().find(|row| {
+        row["type"] == "select"
+            && matches!(row["id"].as_str(), Some("thought_level" | "thinking_level"))
+    })
+}
+
+// Keep the latest model until the next prompt, even if a mode update
+// withdraws the level selector. Levels only come from the newest update.
+fn configuration_update(pending: Option<&Value>, update: &Value) -> Option<Value> {
+    update["configOptions"].as_array()?;
+    let mut next = update.clone();
+    if configuration_model(update).is_none() {
+        if let Some(model) = pending.and_then(model_option) {
+            next["configOptions"]
+                .as_array_mut()?
+                .insert(0, model.clone());
+        }
+    }
+    Some(next)
+}
+
+// ACP may announce selectors before answering new, resume or set_config_option.
+// A selector in the reply wins. Never replay an earlier value after applying an override.
+fn session_options(rpc: &mut Rpc, session: &str, reply: Value) -> Value {
+    let mut pending = None;
+    rpc.take_notifications(|method, params| {
+        let update = &params["update"];
+        if method != "session/update"
+            || params["sessionId"] != session
+            || update["sessionUpdate"] != "config_option_update"
+        {
+            return false;
+        }
+        if let Some(next) = configuration_update(pending.as_ref(), update) {
+            pending = Some(next);
+        }
+        true
+    });
+    match pending {
+        Some(early) => complete_options(reply, &early),
+        None => reply,
+    }
+}
+
+fn complete_options(mut reply: Value, early: &Value) -> Value {
+    if !reply.is_object() {
+        reply = json!({});
+    }
+    if current_model(&reply)
+        .is_some_and(|model| current_model(early).is_some_and(|old| old != model))
+    {
+        return reply;
+    }
+    // A model-only answer may complement an effort notification. An
+    // explicitly empty list or a mode-only answer withdraws the selector.
+    let levels = if reply.get("configOptions").is_some() && model_option(&reply).is_none() {
+        effort_option(&reply)
+    } else {
+        effort_option(&reply).or_else(|| effort_option(early))
+    };
+    let options = [model_option(&reply).or_else(|| model_option(early)), levels];
+    reply["configOptions"] = Value::Array(options.into_iter().flatten().cloned().collect());
+    reply
+}
+
+fn effort_options(snapshot: &Value) -> Option<EffortOptions> {
+    let row = effort_option(snapshot)?;
+    // ACP selectors can list values directly or in named groups.
+    let offered = row["options"].as_array()?.iter().flat_map(|item| {
+        item["options"]
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(item), Vec::as_slice)
+    });
+    let levels: Vec<_> = Cli::Agy
+        .efforts()
+        .iter()
+        .copied()
+        .filter(|level| offered.clone().any(|o| o["value"] == level.name()))
+        .collect();
+    let current = levels
+        .iter()
+        .copied()
+        .find(|level| row["currentValue"] == level.name());
+    Some(EffortOptions { current, levels })
+}
+
+async fn configure(
+    rpc: &mut Rpc,
+    launch: &Launch,
+    session: &str,
+    mut snapshot: Value,
+    events: &Events,
+    active_model: &mut Option<String>,
+) -> anyhow::Result<()> {
+    let model = if snapshot["sessionUpdate"] == "config_option_update"
+        && current_model(&snapshot).is_none()
+    {
+        // A level-only notification still applies to the last confirmed model.
+        active_model.clone()
+    } else {
+        select_model(rpc, launch, session, &mut snapshot).await?
+    };
+    let result = select_effort(rpc, launch, session, &mut snapshot).await;
+    // Applying a level can also select a different model family.
+    if let Some(active) = current_model(&snapshot).or(model.as_deref()) {
+        if launch
+            .model
+            .as_deref()
+            .or(model.as_deref())
+            .is_some_and(|chosen| chosen != active)
+        {
+            let _ = events.send(AgentEvent::Efforts(None));
+            anyhow::bail!(
+                "Antigravity changed models. Check the model and thinking level before retrying."
+            );
+        }
+        *active_model = Some(active.to_owned());
+        let _ = events.send(AgentEvent::Model(active.to_owned()));
+    }
+    // A rejected override must leave the new choices available for recovery.
+    let _ = events.send(AgentEvent::Efforts(effort_options(&snapshot)));
+    result
+}
+
+async fn select_effort(
+    rpc: &mut Rpc,
+    launch: &Launch,
+    session: &str,
+    snapshot: &mut Value,
+) -> anyhow::Result<()> {
+    if let Some(level) = launch.effort {
+        let Some((row, offered)) = effort_option(snapshot)
+            .zip(effort_options(snapshot))
+            .filter(|(_, o)| o.levels.contains(&level))
+        else {
+            anyhow::bail!("Antigravity does not offer {} for this model. Reset the thinking level to the CLI default.", level.name());
+        };
+        if offered.current != Some(level) {
+            let updated = rpc
+                .call(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": session, "configId": row["id"], "value": level.name()
+                    }),
+                )
+                .await?;
+            *snapshot = session_options(rpc, session, updated);
+            anyhow::ensure!(
+                effort_options(snapshot).and_then(|o| o.current) == Some(level),
+                "Antigravity did not confirm the selected thinking level."
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn select_model(
     rpc: &mut Rpc,
     launch: &Launch,
     session: &str,
-    opened: &Value,
+    opened: &mut Value,
 ) -> anyhow::Result<Option<String>> {
     let config = configuration_model(opened);
-    let current = config
-        .map(|(_, value)| value)
-        .or_else(|| opened["models"]["currentModelId"].as_str());
+    let current = current_model(opened);
     let Some(chosen) = &launch.model else {
         return Ok(current.map(str::to_owned));
     };
@@ -814,16 +1032,26 @@ async fn select_model(
                     }),
                 )
                 .await?;
+            let updated = session_options(rpc, session, updated);
             anyhow::ensure!(
                 configuration_model(&updated) == Some((id, chosen.as_str())),
                 "Antigravity did not confirm the selected model."
             );
+            *opened = updated;
         } else if current.is_some() {
-            rpc.call(
-                "session/set_model",
-                json!({"sessionId": session, "modelId": chosen}),
-            )
-            .await?;
+            let updated = rpc
+                .call(
+                    "session/set_model",
+                    json!({"sessionId": session, "modelId": chosen}),
+                )
+                .await?;
+            *opened = session_options(rpc, session, updated);
+            // Legacy set_model can return an empty acknowledgement, but a
+            // conflicting selector must fail before an effort RPC replaces it.
+            anyhow::ensure!(
+                current_model(opened).is_none_or(|active| active == chosen),
+                "Antigravity did not confirm the selected model."
+            );
         } else {
             // A custom gateway advertises only the requested model via
             // AGY_LLM_GATEWAY_MODELS. Account sessions have no such fallback.
@@ -892,18 +1120,179 @@ fn skill(update: &Value, previous: Option<ToolKind>) -> Option<String> {
         })
 }
 
-fn tool(update: &Value) -> ItemBody {
-    let name = update["kind"].as_str();
+// Structured calls can split the name, input and terminal status across
+// notifications. Publish successful updates under the native plan identity
+// for the turn and parent. Failures still belong to the individual call.
+#[derive(Default)]
+struct PlanCall {
+    parent: Option<String>,
+    steps: Option<Vec<PlanStep>>,
+}
+
+#[derive(Default)]
+struct PlanCalls {
+    pending: BTreeMap<String, PlanCall>,
+    // Published plans share a row, so keep just the native ID and parent
+    // for later amendments, scoped to this transport or history import.
+    published: HashMap<String, Option<String>>,
+}
+
+fn interrupted_plan() -> ItemBody {
     super::step(
-        tool_kind(name),
-        name.unwrap_or_default(),
+        ToolKind::Other,
+        "update_steps",
+        None,
+        ToolStatus::Failed,
+        Vec::new(),
+    )
+}
+
+fn interrupt_history_plans(
+    plans: &mut PlanCalls,
+    calls: &mut HashMap<String, usize>,
+    items: &mut Vec<Kept>,
+) {
+    for (id, plan) in std::mem::take(&mut plans.pending) {
+        let mut item = Kept::new(0, interrupted_plan(), None);
+        item.parent = plan.parent.as_ref().and_then(|id| calls.get(id).copied());
+        calls.insert(id, items.len());
+        items.push(item);
+    }
+}
+
+enum Activity {
+    Pending,
+    Patch,
+    Place(Option<String>, Box<ItemBody>),
+}
+
+fn activity(update: &Value, plans: &mut PlanCalls) -> Activity {
+    let owner = parent(update).map(str::to_owned);
+    if update["sessionUpdate"] == "plan" {
+        let steps = plan_steps(&update["entries"], "content");
+        return Activity::Place(owner, Box::new(ItemBody::Plan { steps }));
+    }
+    let start = update["sessionUpdate"] == "tool_call";
+    if let Some(id) = update["toolCallId"].as_str() {
+        if start {
+            plans.pending.remove(id);
+            plans.published.remove(id);
+            if update["name"] == "update_steps"
+                && matches!(update["kind"].as_str(), None | Some("other"))
+            {
+                plans.pending.insert(id.to_owned(), PlanCall::default());
+            }
+        }
+        if let Some(plan) = plans.pending.get_mut(id) {
+            if owner.is_some() {
+                plan.parent = owner;
+            }
+            if let Some(entries) = update["rawInput"].get("steps") {
+                plan.steps = step_list(entries);
+            }
+            let status = tool_status(update["status"].as_str());
+            let diffs = tool_content(&update["content"]);
+            if status == ToolStatus::Running && diffs.is_empty() {
+                return Activity::Pending;
+            }
+            let (key, plan) = plans.pending.remove_entry(id).unwrap();
+            if status == ToolStatus::Done && diffs.is_empty() {
+                if let Some(steps) = plan.steps {
+                    plans.published.insert(key, plan.parent.clone());
+                    return Activity::Place(plan.parent, Box::new(ItemBody::Plan { steps }));
+                }
+            }
+            return step_activity(plan.parent, status, diffs);
+        }
+        if plans.published.contains_key(id) {
+            let status = tool_status(update["status"].as_str().or(Some("completed")));
+            let diffs = tool_content(&update["content"]);
+            if status != ToolStatus::Failed && diffs.is_empty() {
+                return Activity::Pending;
+            }
+            return step_activity(
+                owner.or(plans.published.remove(id).flatten()),
+                status,
+                diffs,
+            );
+        }
+    }
+    if start {
+        Activity::Place(owner, Box::new(tool(update)))
+    } else {
+        Activity::Patch
+    }
+}
+
+fn step_activity(parent: Option<String>, status: ToolStatus, diffs: Vec<FileDiff>) -> Activity {
+    Activity::Place(
+        parent,
+        Box::new(super::step(
+            ToolKind::Other,
+            "update_steps",
+            None,
+            status,
+            diffs,
+        )),
+    )
+}
+
+fn step_list(entries: &Value) -> Option<Vec<PlanStep>> {
+    let rows = entries.as_array()?;
+    if rows.is_empty()
+        || rows.len() > 12
+        || rows.iter().any(|row| {
+            !matches!(
+                row["status"].as_str(),
+                Some("pending" | "in_progress" | "done" | "completed")
+            ) || row["title"].as_str().is_none_or(|s| s.trim().is_empty())
+        })
+    {
+        return None;
+    }
+    Some(plan_steps(entries, "title"))
+}
+
+fn tool(update: &Value) -> ItemBody {
+    let kind = update["kind"].as_str();
+    let status = tool_status(update["status"].as_str());
+    let diffs = tool_content(&update["content"]);
+    if kind == Some("think") && status != ToolStatus::Failed && diffs.is_empty() {
+        return ItemBody::Thought {
+            text: update["title"].as_str().unwrap_or_default().to_string(),
+            done: status == ToolStatus::Done,
+        };
+    }
+    super::step(
+        tool_kind(kind),
+        update["name"].as_str().or(kind).unwrap_or_default(),
         skill(update, None),
-        tool_status(update["status"].as_str()),
-        tool_content(&update["content"]),
+        status,
+        diffs,
     )
 }
 
 fn update_tool(body: &mut ItemBody, update: &Value) {
+    if let ItemBody::Thought { text, done } = body {
+        if let Some(title) = update["title"].as_str().filter(|s| !s.is_empty()) {
+            title.clone_into(text);
+        }
+        let diffs = tool_content(&update["content"]);
+        let status = update["status"]
+            .as_str()
+            .map(|s| tool_status(Some(s)))
+            .unwrap_or(if *done {
+                ToolStatus::Done
+            } else {
+                ToolStatus::Running
+            });
+        if !diffs.is_empty() || status == ToolStatus::Failed {
+            *body = super::step(ToolKind::Other, "think", None, status, diffs);
+        } else {
+            *done = status == ToolStatus::Done;
+        }
+        return;
+    }
     let ItemBody::Tool {
         tool,
         label,
@@ -943,7 +1332,7 @@ fn tool_kind(kind: Option<&str>) -> ToolKind {
 fn tool_status(status: Option<&str>) -> ToolStatus {
     match status {
         Some("completed") => ToolStatus::Done,
-        Some("failed") => ToolStatus::Failed,
+        Some("failed" | "cancelled") => ToolStatus::Failed,
         _ => ToolStatus::Running,
     }
 }
@@ -975,4 +1364,229 @@ fn tool_content(content: &Value) -> Vec<FileDiff> {
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weft_proto::{Effort, StepStatus};
+
+    #[test]
+    fn levels_follow_the_active_acp_model() {
+        assert_eq!(effort_options(&json!({"configOptions":[]})), None);
+        let options = json!([{"value":"low"},{"value":"other"},{"value":"high"},{"value":"high"}]);
+        let grouped = json!([{"group":"Reasoning","options":options}]);
+        for (id, choices) in [("thought_level", options), ("thinking_level", grouped)] {
+            let snapshot = json!({"configOptions":[
+                {"id":"model","type":"select","currentValue":"test"},
+                {"id":id,"type":"select","currentValue":"high",
+                 "options":choices}
+            ]});
+            assert_eq!(
+                effort_options(&snapshot),
+                Some(EffortOptions {
+                    current: Some(Effort::High),
+                    levels: vec![Effort::Low, Effort::High],
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn effort_notifications_can_arrive_separately_from_model_changes() {
+        let model = json!({"sessionUpdate":"config_option_update","configOptions":[
+            {"id":"engine","category":"model","type":"select","currentValue":"test"}
+        ]});
+        let levels = json!({"sessionUpdate":"config_option_update","configOptions":[
+            {"id":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"}]}
+        ]});
+        let alone = configuration_update(None, &levels).unwrap();
+        assert_eq!(effort_options(&alone).unwrap().current, Some(Effort::Low));
+        assert!(configuration_model(&alone).is_none());
+        let both = configuration_update(Some(&model), &levels).unwrap();
+        assert_eq!(configuration_model(&both), Some(("engine", "test")));
+        assert_eq!(effort_options(&both), effort_options(&alone));
+        let reset = configuration_update(Some(&both), &model).unwrap();
+        assert!(effort_options(&reset).is_none());
+        for options in [json!([]), json!([{"id":"mode","type":"select"}])] {
+            let reply = json!({"configOptions":options});
+            let cleared = configuration_update(Some(&both), &reply).unwrap();
+            assert!(effort_options(&cleared).is_none());
+            assert_eq!(configuration_model(&cleared), Some(("engine", "test")));
+            assert!(effort_options(&complete_options(reply, &both)).is_none());
+        }
+        assert_eq!(
+            effort_options(&complete_options(json!({}), &both)),
+            effort_options(&both)
+        );
+        let opened = complete_options(model.clone(), &alone);
+        assert_eq!(effort_options(&opened), effort_options(&alone));
+        assert_eq!(configuration_model(&opened), Some(("engine", "test")));
+        let mut other = model;
+        other["configOptions"][0]["currentValue"] = json!("other");
+        assert!(effort_options(&complete_options(other, &both)).is_none());
+        let confirmed = json!({"configOptions":[
+            {"id":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"}]}
+        ]});
+        assert_eq!(
+            effort_options(&complete_options(confirmed, &both))
+                .unwrap()
+                .current,
+            Some(Effort::High)
+        );
+    }
+
+    fn placed(update: &Value, pending: &mut PlanCalls) -> (Option<String>, ItemBody) {
+        let Activity::Place(parent, body) = activity(update, pending) else {
+            panic!("missing activity");
+        };
+        (parent, *body)
+    }
+
+    #[test]
+    fn interrupted_steps_do_not_replace_confirmed_plans() {
+        let mut pending = PlanCalls::default();
+        let start = json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"update_steps",
+            "parentToolCallId":"child","rawInput":{"steps":[{"title":"Check","status":"done"}]}});
+        assert!(matches!(activity(&start, &mut pending), Activity::Pending));
+        let mut calls = HashMap::from([("child".to_string(), 0)]);
+        let mut items = vec![Kept::new(0, ItemBody::Plan { steps: vec![] }, None)];
+        interrupt_history_plans(&mut pending, &mut calls, &mut items);
+        interrupt_history_plans(&mut pending, &mut calls, &mut items);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].parent, Some(0));
+        let late = json!({"sessionUpdate":"tool_call_update","toolCallId":"call",
+            "content":[{"type":"diff","path":"note.md","oldText":"before","newText":"after"}]});
+        assert!(matches!(activity(&late, &mut pending), Activity::Patch));
+        update_tool(&mut items[calls["call"]].body, &late);
+        assert!(matches!(&items[1].body,
+            ItemBody::Tool { status: ToolStatus::Failed, diffs, .. } if diffs.len() == 1));
+    }
+
+    #[test]
+    fn file_changes_stay_reviewable_when_calls_resemble_steps_or_thoughts() {
+        let mut pending = PlanCalls::default();
+        let content =
+            json!([{"type":"diff","path":"note.md","oldText":"before","newText":"after"}]);
+        let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"});
+        for kind in ["other", "think"] {
+            let mut start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps",
+                "kind":kind,"status":"in_progress","rawInput":{"steps":[{"title":"Check","status":"done"}]}});
+            start["content"] = content.clone();
+            let (_, mut body) = placed(&start, &mut pending);
+            assert!(matches!(activity(&end, &mut pending), Activity::Patch));
+            update_tool(&mut body, &end);
+            assert!(
+                matches!(body, ItemBody::Tool { status: ToolStatus::Done, diffs, .. } if diffs.len() == 1)
+            );
+            start["content"] = json!([]);
+            let late =
+                json!({"toolCallId":"a","sessionUpdate":"tool_call_update","content":content});
+            let mut body = match activity(&start, &mut pending) {
+                Activity::Pending => placed(&late, &mut pending).1,
+                Activity::Place(_, mut body) => {
+                    update_tool(&mut body, &late);
+                    *body
+                }
+                Activity::Patch => panic!("unexpected patch"),
+            };
+            update_tool(&mut body, &end);
+            assert!(
+                matches!(body, ItemBody::Tool { status: ToolStatus::Done, diffs, .. } if diffs.len() == 1)
+            );
+        }
+    }
+
+    #[test]
+    fn steps_can_arrive_after_the_tool_name() {
+        let mut pending = PlanCalls::default();
+        for id in ["first", "second"] {
+            let start = json!({"sessionUpdate":"tool_call","toolCallId":id,
+                "parentToolCallId":"child","name":"update_steps"});
+            assert!(matches!(activity(&start, &mut pending), Activity::Pending));
+            let end = json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed",
+                "rawInput":{"steps":[{"title":"Test","status":"done"}]}});
+            assert!(matches!(placed(&end, &mut pending),
+                (Some(parent), ItemBody::Plan { steps }) if parent == "child" && steps[0].text == "Test"));
+            assert!(matches!(activity(&end, &mut pending), Activity::Pending));
+        }
+    }
+
+    #[test]
+    fn completed_plan_can_gain_a_reviewable_diff_after_the_prompt_reply() {
+        let mut calls = PlanCalls::default();
+        let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps",
+            "parentToolCallId":"child","status":"completed","rawInput":{"steps":[{"title":"Test","status":"done"}]}});
+        let late = json!({"sessionUpdate":"tool_call_update","toolCallId":"a",
+            "content":[{"type":"diff","path":"note.md","oldText":"before","newText":"after"}]});
+        assert!(matches!(
+            placed(&start, &mut calls).1,
+            ItemBody::Plan { .. }
+        ));
+        assert!(calls.pending.is_empty());
+        assert!(matches!(placed(&late, &mut calls),
+            (Some(parent), ItemBody::Tool { status: ToolStatus::Done, diffs, .. })
+                if parent == "child" && diffs.len() == 1));
+        assert!(matches!(activity(&late, &mut calls), Activity::Patch));
+        assert!(matches!(
+            placed(&start, &mut calls).1,
+            ItemBody::Plan { .. }
+        ));
+        let mut items = Vec::new();
+        interrupt_history_plans(&mut calls, &mut HashMap::new(), &mut items);
+        assert!(items.is_empty());
+        assert!(matches!(
+            placed(&late, &mut calls),
+            (Some(_), ItemBody::Tool { .. })
+        ));
+        assert!(matches!(activity(&late, &mut calls), Activity::Patch));
+    }
+
+    #[test]
+    fn thinking_plans_and_generic_tools_stay_distinct() {
+        let mut pending = PlanCalls::default();
+        let mut thought = tool(&json!({"kind":"think","title":"Progress","status":"in_progress"}));
+        update_tool(
+            &mut thought,
+            &json!({"status":"completed","title":"Reviewed"}),
+        );
+        assert!(matches!(thought, ItemBody::Thought { text, done: true } if text == "Reviewed"));
+        let mut split = tool(&json!({"kind":"think","status":"in_progress"}));
+        update_tool(&mut split, &json!({"status":"failed"}));
+        let failed = tool(&json!({"kind":"think","status":"failed"}));
+        for item in [split, failed] {
+            assert!(matches!(
+                item,
+                ItemBody::Tool {
+                    status: ToolStatus::Failed,
+                    ..
+                }
+            ));
+        }
+        let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps","status":"in_progress",
+            "rawInput":{"steps":[{"title":"Review","status":"done"},{"title":"Test","status":"in_progress"}]}});
+        let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"});
+        assert!(matches!(activity(&start, &mut pending), Activity::Pending));
+        let other = json!({"sessionUpdate":"tool_call","toolCallId":"b","title":"Think","status":"completed"});
+        assert!(matches!(
+            placed(&other, &mut pending),
+            (None, ItemBody::Tool { .. })
+        ));
+        assert!(matches!(placed(&end, &mut pending),
+            (None, ItemBody::Plan { steps }) if steps[0].status == StepStatus::Done
+            && steps[1].status == StepStatus::Active));
+        assert!(matches!(activity(&start, &mut pending), Activity::Pending));
+        let failed = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"});
+        assert!(matches!(
+            placed(&failed, &mut pending),
+            (
+                None,
+                ItemBody::Tool {
+                    status: ToolStatus::Failed,
+                    ..
+                }
+            )
+        ));
+        assert!(pending.pending.is_empty() && pending.published.is_empty());
+    }
 }

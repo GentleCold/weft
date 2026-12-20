@@ -23,6 +23,7 @@ export type * from "./DeviceInfo";
 export type * from "./DeviceRole";
 export type * from "./DirEntry";
 export type * from "./Effort";
+export type * from "./EffortOptions";
 export type * from "./Endpoint";
 export type * from "./EventMarks";
 export type * from "./EventWatch";

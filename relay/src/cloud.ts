@@ -719,6 +719,12 @@ export class CloudHub extends DurableObject<Env> {
       // Undo an optimistic move if membership changed or the write failed.
       if (m.type === "order_machines") {
         send(socket, { type: "machines_ordered", ids: [...this.catalog.machines.keys()] });
+      } else if (m.type === "order_projects" || m.type === "order_pins" || m.type === "pin_session") {
+        const session = m.type === "pin_session" && this.catalog.sessions.get(m.id);
+        if (session) send(socket, { type: "session_changed", session });
+        const id = m.type === "pin_session" ? session && this.catalog.owner(session) : m.machine_id;
+        const machine = id && this.catalog.machines.get(id);
+        if (machine) send(socket, { type: "machine_changed", machine });
       }
       throw error;
     });
@@ -890,7 +896,7 @@ export class CloudHub extends DurableObject<Env> {
       } else {
         Object.assign(session, { cwd: m.cwd, updated_at: Math.floor(Date.now() / 1000), title: current.title,
           named: current.named, state: current.state, pinned: current.pinned, archived: current.archived,
-          unread: current.unread, notice: current.notice, notice_seq: current.notice_seq });
+          unread: current.unread, unread_mark: current.unread_mark, notice: current.notice, notice_seq: current.notice_seq });
       }
     }
     if (m.type === "worktree_made") {

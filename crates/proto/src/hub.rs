@@ -16,6 +16,9 @@ pub struct SpaceIndex {
     pub presets: Vec<Preset>,
     pub sessions: Vec<Session>,
     pub order: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin_order: Option<Vec<String>>,
 }
 
 use crate::{Cli, Effort, Machine, Preset, Project, ProjectInput, Session, SessionState};
@@ -150,6 +153,10 @@ pub enum ClientToHub {
         machine_id: String,
         ids: Vec<String>,
     },
+    OrderPins {
+        machine_id: String,
+        ids: Vec<String>,
+    },
     /// Removing an unused directory or preset never deletes a thread.
     RemoveConfig {
         id: String,
@@ -269,6 +276,12 @@ pub enum ClientToHub {
         thread: ThreadRevision,
         notice: Option<String>,
     },
+    /// Add a silent reminder when absent or clear the exact mark seen by the client.
+    ToggleUnreadMark {
+        #[serde(flatten)]
+        thread: ThreadRevision,
+        previous: Option<String>,
+    },
     /// Has the model requests of machine `id`'s agents leave through the
     /// machine `via`, which reaches the provider where `id` cannot; `None`
     /// has them leave from `id` itself again. A machine that others leave
@@ -348,6 +361,9 @@ pub enum HubToClient {
     },
     /// Full state, sent once after `Welcome`. Changes follow as they happen.
     Snapshot {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        features: Option<Vec<String>>,
         machines: Vec<Machine>,
         projects: Vec<Project>,
         presets: Vec<Preset>,

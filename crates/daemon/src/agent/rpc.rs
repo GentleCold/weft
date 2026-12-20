@@ -76,6 +76,14 @@ impl Rpc {
         }
     }
 
+    /// Consume notifications that complete a response, leaving other messages in order.
+    pub fn take_notifications(&mut self, mut take: impl FnMut(&str, &Value) -> bool) {
+        self.backlog.retain(|message| match message {
+            Incoming::Notification { method, params } => !take(method, params),
+            _ => true,
+        });
+    }
+
     /// Sends a notification. `Value::Null` sends it without `params`.
     pub async fn notify(&mut self, method: &str, params: Value) -> anyhow::Result<()> {
         let mut message = json!({ "method": method });

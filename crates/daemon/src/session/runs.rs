@@ -336,6 +336,7 @@ impl Session {
         }
         self.match_agent(None);
         self.meta.default_model = None;
+        self.effort_levels = None;
         if change.restart {
             self.meta.cli_session = None;
             self.meta.origin = None;

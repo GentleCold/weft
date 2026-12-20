@@ -31,6 +31,7 @@ pub(super) fn project(
             && project.machine_id == target
             && space.presets.is_empty()
             && space.order.is_empty()
+            && space.pin_order.is_none()
             && space.thread_only == links.first().and_then(|l| l.thread_only)
             && (space.thread_only.is_none() || space.thread_only == Some(true) && links.len() == 1)
             && space.sessions.len() == links.len(),
@@ -100,6 +101,18 @@ impl Backup {
                     && sessions
                         .insert(session.id.clone(), (cli, session.cwd.clone()))
                         .is_none(),
+                INVALID
+            );
+        }
+        if let Some(order) = &space.pin_order {
+            let mut pins: HashSet<_> = space
+                .sessions
+                .iter()
+                .filter(|s| s.pinned && s.archived.is_none())
+                .map(|s| &s.id)
+                .collect();
+            ensure!(
+                pins.len() == order.len() && order.iter().all(|id| pins.remove(id)),
                 INVALID
             );
         }
@@ -271,6 +284,21 @@ fn backup_preserves_thread_bindings_and_rejects_unsupported_presets() -> Result<
     assert_eq!(space.presets.len(), 2);
     assert_eq!(space.sessions[0].preset_id, "b");
     assert_eq!(space.sessions[0].provider_id.as_deref(), Some("remote"));
+    index["sessions"][0]["pinned"] = true.into();
+    index["pin_order"] = serde_json::json!(["s"]);
+    let raw = index.to_string();
+    let saved = Backup::parse(&raw, &STANDARD.encode(Sha256::digest(&raw)))?;
+    assert_eq!(saved.space.pin_order.unwrap(), ["s"]);
+    for order in [
+        serde_json::json!([]),
+        serde_json::json!(["s", "s"]),
+        serde_json::json!(["other"]),
+    ] {
+        let mut invalid = index.clone();
+        invalid["pin_order"] = order;
+        let raw = invalid.to_string();
+        assert!(Backup::parse(&raw, &STANDARD.encode(Sha256::digest(&raw))).is_err());
+    }
     for field in ["provider_id", "native_auth"] {
         index["presets"][0][field] = serde_json::Value::Null;
         let raw = index.to_string();

@@ -399,6 +399,7 @@ pub struct Attention {
     pub usage: Usage,
     pub default_model: Option<String>,
     pub active_model: Option<String>,
+    pub effort_options: Option<weft_proto::EffortOptions>,
     pub commands: Option<Arc<Vec<weft_proto::Choice>>>,
     pub hidden_files: Arc<weft_proto::FileSelection>,
     pub turn: Option<String>,
@@ -516,6 +517,7 @@ struct Agent {
     locations: crate::uploads::Locations,
     commands: Option<agent::Commands>,
     model: Option<String>,
+    default_effort: Option<Effort>,
     tx: mpsc::UnboundedSender<AgentCmd>,
     task: tokio::task::JoinHandle<()>,
     /// A control is confirmed by its durable notice. Dropping the agent
@@ -570,6 +572,8 @@ struct Session {
     questions: BTreeSet<usize>,
     /// Outgoing peer messages that may still receive a delivery receipt.
     unconfirmed: BTreeSet<usize>,
+    // The menu survives tuning. Only a live CLI can report its default.
+    effort_levels: Option<Vec<Effort>>,
     attention: watch::Sender<Arc<Attention>>,
     agent: Option<Agent>,
     /// Items with streamed text that is not on disk yet.
@@ -680,6 +684,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             open,
             questions,
             unconfirmed,
+            effort_levels: None,
             attention: watch::channel(Arc::new(Attention {
                 run_id: String::new(),
                 history_end: 0,
@@ -687,6 +692,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
                 usage: Usage::default(),
                 default_model: None,
                 active_model: None,
+                effort_options: None,
                 commands: None,
                 hidden_files: Arc::default(),
                 turn: None,
@@ -1383,6 +1389,15 @@ impl Session {
                     agent.commands = Some(commands);
                     self.notify_attention();
                 }
+            }
+            AgentEvent::Efforts(options) => {
+                if let Some(agent) = &mut self.agent {
+                    if agent.launch.effort.is_none() {
+                        agent.default_effort = options.as_ref().and_then(|o| o.current);
+                    }
+                }
+                self.effort_levels = options.map(|o| o.levels);
+                self.notify_attention();
             }
             AgentEvent::Model(model) => {
                 if let Some(agent) = &mut self.agent {
@@ -2164,6 +2179,13 @@ impl Session {
             usage: self.meta.usage,
             default_model: self.meta.default_model.clone(),
             active_model: self.agent.as_ref().and_then(|a| a.model.clone()),
+            effort_options: self
+                .effort_levels
+                .as_ref()
+                .map(|levels| weft_proto::EffortOptions {
+                    current: self.agent.as_ref().and_then(|a| a.default_effort),
+                    levels: levels.clone(),
+                }),
             commands: self
                 .agent
                 .as_ref()

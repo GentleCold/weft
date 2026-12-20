@@ -115,6 +115,10 @@ including in a draft with images.
 Open the model menu below the draft to adjust the model or reasoning
 effort. Changing only the effort
 keeps the current session and leaves queued messages alone.
+In Antigravity, start a turn first. If the connected model reports
+thinking levels, its choices appear here and under `/effort`. Switching
+models or providers leaves the next model at its own default. A copy on
+another machine uses the destination CLI's default thinking level.
 
 In Codex and Claude Code, choose **Plan** in that menu to plan the
 next message. The choice travels with the draft. Sending it returns the
@@ -160,6 +164,12 @@ Weft also shows skills and compaction when the CLI reports them. Read to the end
 of the latest reply to clear the unread mark. If you switch away early,
 this device keeps your place.
 
+To come back later, open the thread menu in the sidebar and choose
+**Mark as unread**. This reminder syncs silently and stays even in an
+open pane. Select the thread again or choose **Mark as read** to clear
+it. Archiving also removes the reminder. New replies and questions
+still get their own notifications.
+
 On a new device, keep the machine online. Weft shows recent messages
 first. Each tick on the left rail represents one message you sent, including
 messages inserted during a turn. Scroll or swipe the rail to browse a
@@ -182,9 +192,11 @@ extracting files and diagrams from incomplete Markdown.
 
 Click a thread title to rename it. **Pin** moves the thread above the
 projects on that machine. A tinted tile and a heavier title distinguish
-pinned threads. Drag a handle to rearrange them or
-focus a handle and press ↑ or ↓. Pins sync across devices. Each device
-keeps its own order, which stays put as replies arrive. **Unpin** takes
+pinned threads. They stay visible while you scroll projects when space
+allows. Longer groups scroll with the projects in one list.
+Drag a handle to rearrange them or
+focus a handle and press ↑ or ↓. Pins and their order sync across devices.
+New pins go first. Replies leave the order unchanged. **Unpin** takes
 the thread back to its project and opens the project if necessary.
 
 Hover anywhere on the collapsed sidebar or press Tab to reveal the list over the
@@ -269,6 +281,13 @@ available to view.
 Type `@` at a word boundary or directly after a Chinese character.
 The menus also recognize full-width `＠` and `／`. One list groups results under machine and
 project headings. Search locally, press Tab to move and Enter to insert.
+
+Choose an online peer under **Machines** to tell the agent which machine
+you mean. The message shows the name and carries `@{machine:ID}` so a
+rename keeps the same target. This keeps the current thread in place and
+grants no access to other threads. Both machines must be non-isolated.
+
+Choose a thread under its project to link it.
 For matching titles in one project, look for the branch or creation time
 and, when available, a short excerpt from a recent user message cached
 on this device. Only the thread reference goes into the draft.

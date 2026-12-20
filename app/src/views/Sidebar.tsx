@@ -1,5 +1,5 @@
 import {
-  createEffect, createMemo, createProjection, createSignal, For, onCleanup, Show, untrack,
+  createEffect, createMemo, createProjection, createSignal, For, onCleanup, onSettled, Show, untrack,
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 
@@ -14,13 +14,13 @@ import { revealSelection, scrollStrip } from "../lib/strip";
 import type { Machine, Project, Session } from "../proto";
 import { directoryLayer } from "../state/back";
 import {
-  archiveSession, archiving, deleteArchived, hub, orderMachines, orderProjects, pinSession, targetOf,
-  projectOf, sessionOf,
+  archiveSession, archiving, deleteArchived, hasUnread, hub, orderGroup, orderMachines, pinSession, targetOf,
+  projectOf, sessionOf, toggleUnread,
 } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import {
   allPanes, confirm, dialog, hasSessionWork, fold, isFolded, narrow, opened, pane, rail, restoreViewer, select,
-  pinOrder, selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
+  selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
 } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
@@ -87,7 +87,7 @@ function lineage(sessions: Session[]) {
 }
 
 const newestFirst = (a: Session, b: Session) => b.updated_at - a.updated_at || a.id.localeCompare(b.id);
-const firstUnread = (sessions: Session[]) => untrack(() => sessions.find((item) => item.unread));
+const firstUnread = (sessions: Session[]) => untrack(() => sessions.find(hasUnread));
 const [locating, locate] = createSignal<string>();
 
 export function Sidebar(props: { covered: boolean }): JSX.Element {
@@ -137,18 +137,11 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const toggleInbox = () => {
     setDialog(sharing() ? null : { kind: "shared" });
   };
-  const pinGroup = () => "pins:" + machineId();
-  const order = createMemo(() => pinOrder(machineId()));
-  const pins = createMemo(() => machinePins(groups().pinned, projects(), order().ids()));
+  const pins = createMemo(() => machinePins(groups().pinned, projects(), machine()?.pin_order ?? []));
   const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
-  let pinList!: HTMLDivElement;
-  const movePins = paneMotion(".row");
-  createEffect(pins, () => movePins(pinList));
   const togglePin = (session: Session) => {
     const { id, pinned, project_id } = session;
     if (!pinSession(id, !pinned)) return;
-    const ids = pins().map((s) => s.id).filter((other) => other !== id);
-    order().save(pinned ? ids : [id, ...ids]);
     if (pinned && isFolded(project_id)) fold(project_id);
     // Keep a moved row mounted even when it lands outside the virtual window.
     locate(id);
@@ -171,7 +164,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const unreadPins = createMemo(() => {
     const first = new Map<string, Session>();
     for (const item of groups().pinned) {
-      if (!item.unread) continue;
+      if (!hasUnread(item)) continue;
       const id = projectOf(item)?.machine_id;
       if (id && !first.has(id)) first.set(id, item);
     }
@@ -255,15 +248,12 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
               <Show when={browsing() && machineId()} keyed>
                 {(id) => <ArchiveList machineId={id} filter={filter()} />}
               </Show>
-              {/* Keep both scroll roots mounted while viewing the archive. */}
-              <Show when={pins().length}>
-                <section class="project pin-group" data-project={pinGroup()} aria-label={t.side.pinned}>
-                  <div class="side-list pin-list" ref={pinList}>
-                    <SessionRows sessions={pins()} onPin={togglePin} onOrder={(ids) => order().save(ids)} />
-                  </div>
-                </section>
-              </Show>
+              {/* Keep the directory mounted while viewing the archive. */}
               <div class="side-list">
+                <Show when={pins().length}>
+                  <PinnedThreads sessions={pins()} onPin={togglePin}
+                    onOrder={(ids) => orderGroup("order_pins", machineId(), ids)} />
+                </Show>
                 <Show when={current().endpoint && !projects().length}>
                   <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
                 </Show>
@@ -317,7 +307,7 @@ function ArchiveList(props: { machineId: string; filter: string }): JSX.Element 
 function activity(session: Session) {
   const waiting = session.question_seq !== undefined && session.state !== "error";
   const state = waiting ? "needs_input" as const : session.state;
-  return { state, background: session.background, unread: session.unread };
+  return { state, background: session.background, unread: hasUnread(session), manual: !!session.unread_mark };
 }
 
 function SessionMark(props: { session: Session }): JSX.Element {
@@ -464,9 +454,10 @@ function GroupGrip(props: {
     const list = handle.closest<HTMLElement>(".side-list, .machine-strip");
     if (!list) return;
     const bounds = list.getBoundingClientRect();
+    const pins = horizontal ? null : list.querySelector<HTMLElement>(".pin-list.fixed");
     const [point, start, end] = horizontal
-      ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top, bounds.bottom];
-    const speed = point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
+      ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top + (pins?.offsetHeight ?? 0), bounds.bottom];
+    const speed = pins && props.kind === "pin" ? 0 : point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
     if (speed) {
       const axis = horizontal ? "scrollLeft" : "scrollTop";
       const previous = list[axis];
@@ -541,7 +532,7 @@ function ProjectGroup(props: {
       <header class="project-head">
         <Show when={props.siblings.length > 1}>
           <GroupGrip kind="project" id={props.project.id} siblings={props.siblings}
-            onOrder={(ids) => orderProjects(props.project.machine_id, ids)} />
+            onOrder={(ids) => orderGroup("order_projects", props.project.machine_id, ids)} />
         </Show>
         <button
           type="button"
@@ -593,6 +584,35 @@ type RowActions = {
   onPin?: (session: Session) => void;
   onOrder?: (ids: string[]) => void;
 };
+
+function PinnedThreads(props: Required<RowActions> & { sessions: Session[] }): JSX.Element {
+  let group!: HTMLElement;
+  const move = paneMotion(".row");
+  createEffect(() => props.sessions, () => move(group));
+  // Keep pins in the directory's one scroll root. Fix the entire group only
+  // when a project heading and two rows still fit below it.
+  onSettled(() => {
+    const list = group.parentElement!;
+    const resize = new ResizeObserver(() => {
+      const height = group.offsetHeight;
+      const row = group.querySelector<HTMLElement>(".row")?.offsetHeight || 46;
+      const fixed = height + 3 * row <= list.clientHeight;
+      group.classList.toggle("fixed", fixed);
+      list.style.setProperty("--pin-height", fixed ? height + "px" : "0px");
+    });
+    resize.observe(group);
+    resize.observe(list);
+    return () => {
+      resize.disconnect();
+      list.style.removeProperty("--pin-height");
+    };
+  });
+  return (
+    <section class="project pin-list" ref={group} aria-label={t.side.pinned}>
+      <SessionRows sessions={props.sessions} onPin={props.onPin} onOrder={props.onOrder} />
+    </section>
+  );
+}
 
 function SessionRows(props: RowActions & { sessions: Session[]; depths?: Map<string, number> }): JSX.Element {
   const rows = (sessions: () => Session[]) => (
@@ -659,8 +679,14 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
       label: pinned ? t.side.unpin : t.side.pin,
       onSelect: () => props.onPin?.(props.session),
     };
+    const unread = hasUnread(props.session);
+    const read = {
+      icon: (unread ? "check" : "unread") as IconName,
+      label: unread ? t.side.markRead : t.side.markUnread,
+      onSelect: () => toggleUnread(props.session),
+    };
     return [
-      ...(archived ? [] : [pin]),
+      ...(archived ? [] : [pin, read]),
       ...(!archived && source ? [{
         icon: "copy" as const, label: t.project.copyThread,
         onSelect: () => setDialog({ kind: "project", project: source, copyId: id }),
@@ -688,7 +714,7 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
         pressed: menu(),
         current: current(),
         beside: !current() && slot() > 0,
-        unread: props.session.unread,
+        unread: hasUnread(props.session),
         forked: props.depth > 0,
         shelved: !!props.session.archived,
       }}
@@ -700,7 +726,7 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
       <button
         type="button"
         class="row-main"
-        aria-label={title()}
+        aria-label={title() + (hasUnread(props.session) ? " · " + t.side.unread : "")}
         aria-current={current() ? "true" : undefined}
         aria-haspopup="menu"
         aria-expanded={menu() ? "true" : "false"}

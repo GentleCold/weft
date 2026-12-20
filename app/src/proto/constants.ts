@@ -14,5 +14,5 @@ export const INDEX_REQUEST_LIMIT = 16777216;
 export const EFFORTS: Record<Cli, Effort[]> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
   codex: ["low", "medium", "high", "xhigh", "persistent"],
-  agy: [],
+  agy: ["low", "medium", "high", "xhigh", "max"],
 };

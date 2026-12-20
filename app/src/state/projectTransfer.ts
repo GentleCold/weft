@@ -34,9 +34,13 @@ function historyIndex(project: ProjectInput, sessions: Session[], presets: Map<s
       const worktree = thread_only ? null : s.worktree;
       links.push({ source: s.id, target, thread_only, project_id, run_id: s.run_id, worktree,
         preset_id: preset.id, cli: preset.cli });
-      return { ...s, id: target, provider_id: undefined, model: s.provider_id ? null : s.model, project_id, worktree, preset_id: preset.id, cwd: project.cwd,
+      const model = s.provider_id ? null : s.model;
+      return { ...s, id: target, provider_id: undefined, model, project_id, worktree, preset_id: preset.id,
+        // Only the destination CLI can confirm its model's supported levels.
+        cwd: project.cwd, effort: source.cli === "agy" ? null : s.effort,
         title: s.named ? s.title : "", forked_from: ids.get(s.forked_from ?? "") ?? null,
-        needs_access: true, notice: undefined, notice_seq: undefined, question_seq: undefined, unread: false };
+        needs_access: true, notice: undefined, notice_seq: undefined, question_seq: undefined,
+        unread: false, unread_mark: undefined };
     }),
   };
   return { links, space };

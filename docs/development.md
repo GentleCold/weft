@@ -286,7 +286,30 @@ Device authorization comes from the live Hub connection. Cached lists
 remain readable offline. See [setup](setup.md) for private bindings.
 
 The Hub syncs sidebar order across clients and accepts a reorder only when
-it lists every machine or every project on the chosen machine exactly once.
+it lists every machine, every project on one machine or every active pin on
+one machine exactly once. Protocol 11 adds an optional machine `pin_order`.
+Write it with changes to pin membership. Older records have no ranked pins.
+Use creation time and ID to place unranked pins consistently on every client.
+Full backups include the complete displayed order in `SpaceIndex.pin_order`.
+Validate it against all active pins on restore. An absent order uses the
+same creation-time fallback. Project copies never replace a machine's order.
+
+The optional thread `unread_mark` is a manual reminder. The Hub assigns it
+a fresh identifier. An explicit visit or menu action clears just the
+observed identifier. Keep this separate from notification tickets and
+automatic read receipts, so an open pane cannot consume a new reminder.
+
+The composer distinguishes `@{machine:ID}` from `@{THREAD_ID}`. Only a
+thread marker participates in linking. Machine markers travel as prompt
+text with the stable ID, without a display name or any route credentials.
+The agent can check the ID against `weft machines`. Remote commands still
+require a live route between paired, non-isolated machines.
+
+Antigravity reports model-specific thinking levels on the encrypted
+daemon status stream. The ACP adapter reads the current model's select
+options after model selection and confirms any requested level before
+prompting. Do not infer levels from the CLI's print-mode flags or set a
+global preference. The Hub stores only the explicit thread selection.
 
 ### Shared inbox
 

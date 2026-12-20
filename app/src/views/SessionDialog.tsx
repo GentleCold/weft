@@ -11,7 +11,7 @@ import { hasUnfinishedAnswers } from "../state/answers";
 import { continueSession, createSession, executing, hub, machineOf, sessionOf, tuneSession } from "../state/hub";
 import { profiles } from "../state/profiles";
 import { outbox } from "../state/outbox";
-import { content } from "../state/sessions";
+import { content, modelEfforts } from "../state/sessions";
 import { fold, fromPane, isFolded, select, setDialog } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
@@ -125,9 +125,17 @@ export function SessionDialog(props: {
   const defaultEffort = (p?: Preset) => {
     if (!p || !EFFORTS[p.cli].length) return;
     if (thread && p.cli === byId(presets(), thread.preset_id)?.cli) return thread.effort ?? undefined;
-    return p.last_effort ?? (p.cli === "codex" ? "xhigh" : "high");
+    return p.cli === "agy" ? undefined : p.last_effort ?? (p.cli === "codex" ? "xhigh" : "high");
   };
   const [effort, setEffort] = createSignal<Effort | undefined>(untrack(() => defaultEffort(chosen())));
+  const sameModel = () => thread && presetId() === thread.preset_id && provider() === thread.provider_id &&
+    (model().trim() || null) === thread.model;
+  const live = () => thread && sameModel() ? modelEfforts(thread) : undefined;
+  const levels = () => {
+    const cli = chosen()?.cli;
+    return cli === "agy" ? live()?.levels ?? [] : cli ? EFFORTS[cli] : [];
+  };
+  const selectedEffort = () => chosen()?.cli === "agy" && !sameModel() ? undefined : effort();
   const choose = (id: string, source?: string) => {
     if (id === presetId() && source === provider()) return;
     const next = byId(presets(), id);
@@ -159,11 +167,12 @@ export function SessionDialog(props: {
     if (!chosen()) return t.preset.failed;
     if (missing() && providersLoaded()) return t.settings.unavailableProvider;
     if (!thread) return "";
+    const level = selectedEffort();
+    if (chosen()?.cli === "agy" && level && !levels().includes(level)) return t.chat.unavailableEffort;
     return switchWarning(thread, unchanged());
   };
   const unchanged = () => !!thread && thread.project_id === projectId() &&
-    presetId() === thread.preset_id && provider() === thread.provider_id &&
-    (model().trim() || null) === thread.model && (reuse()?.cwd ?? project()?.cwd) === thread.cwd &&
+    sameModel() && (reuse()?.cwd ?? project()?.cwd) === thread.cwd &&
     tree() !== "new";
   const disabled = () => saving() || missing() || !!warning() || (unchanged() && effort() === (thread?.effort ?? undefined)) ||
     (tree() === "new" ? !branch().trim() : !!tree() && !reuse());
@@ -176,12 +185,13 @@ export function SessionDialog(props: {
     const destination = projectId();
     const current = fromPane();
     if (thread && unchanged()) {
-      tuneSession(thread.id, effort() ?? null);
-      props.onClose();
+      const error = tuneSession(thread.id, effort() ?? null);
+      if (error) setProblem(error);
+      else props.onClose();
       return;
     }
     const preset = chosen()!.id;
-    const level = effort();
+    const level = selectedEffort();
     const checkout = tree() === "new" ? branch().trim() : null;
     const selection = model().trim() || null;
     const shared = reuse()?.id ?? null;
@@ -248,14 +258,20 @@ export function SessionDialog(props: {
               <ModelPicker machine={machine} value={model()} provider={provider()} preset={presetId()} project={projectId()}
                 defaultModel={preferred.model(presetId(), provider())} disabled={saving()} onChange={setModel} />
             </Field>
-            <Show when={EFFORTS[preset().cli].length}>
+            <Show when={levels().length || preset().cli === "agy" && sameModel() && (thread?.effort || effort())} fallback={
+              <Show when={preset().cli === "agy"}>
+                <p class="muted">{sameModel() && thread && content.views[thread.id]?.activeModel
+                  ? t.chat.fixedEffort : t.chat.detectEffort}</p>
+              </Show>
+            }>
               <Field label={t.chat.effort} hint={thread ? t.chat.tuneHint : undefined}>
-                <Select value={effort() ?? ""} disabled={saving()}
+                <Select value={effort() ?? ""} placeholder={effort()} disabled={saving()}
                   options={[
-                    ...(!effort() ? [{ value: "", label: t.chat.cliModel }] : []),
-                    ...EFFORTS[preset().cli].map((value) => ({ value, label: value })),
+                    ...(!effort() || preset().cli === "agy" ? [{ value: "", label: t.chat.cliModel,
+                      note: !effort() ? live()?.current ?? undefined : undefined }] : []),
+                    ...levels().map((value) => ({ value, label: value })),
                   ]}
-                  onChange={(value) => setEffort(value as Effort)} />
+                  onChange={(value) => setEffort(value ? value as Effort : undefined)} />
               </Field>
             </Show>
             <Field label={t.session.checkout} hint={reuse() && reuse()!.id !== thread?.id ? t.session.reuse : undefined}>
@@ -281,7 +297,7 @@ export function SessionDialog(props: {
                 <Button disabled={saving() || missing()} onClick={() => setDialog({
                   kind: "local", preset: preset(), project: props.project,
                   choice: { preset_id: presetId(), provider_id: provider(), model: model().trim() || null,
-                    effort: effort() ?? null },
+                    effort: selectedEffort() ?? null },
                 })}>
                   {t.local.open}
                 </Button>

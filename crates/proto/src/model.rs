@@ -42,7 +42,7 @@ impl Cli {
         match self {
             Cli::Claude => &[Low, Medium, High, Xhigh, Max],
             Cli::Codex => &[Low, Medium, High, Xhigh, Persistent],
-            Cli::Agy => &[],
+            Cli::Agy => &[Low, Medium, High, Xhigh, Max],
         }
     }
 }
@@ -74,6 +74,9 @@ pub struct Machine {
     pub endpoint: Option<Endpoint>,
     #[serde(default)]
     pub project_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin_order: Option<Vec<String>>,
     #[serde(default)]
     pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,
@@ -129,6 +132,13 @@ pub enum Effort {
     Xhigh,
     Persistent,
     Max,
+}
+
+/// Supported overrides for the active model on this connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EffortOptions {
+    pub current: Option<Effort>,
+    pub levels: Vec<Effort>,
 }
 
 impl Effort {
@@ -218,6 +228,10 @@ pub struct Session {
     pub background: Option<bool>,
     /// Set when a turn ends or needs input; cleared when any device reads it.
     pub unread: bool,
+    /// User reminder, independent of notifications and automatic read receipts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unread_mark: Option<String>,
     /// Identifies this notification, even for two turns in one second.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

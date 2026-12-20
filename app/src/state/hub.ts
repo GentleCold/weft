@@ -9,6 +9,7 @@ import { createMemo, createSignal, createStore, merge, reconcile, snapshot, untr
 import {
   asset, assetScope, catalogCache, clearCache, deleteCache, onClearDownloads, pendingWork, readLists, writeLists,
 } from "../lib/cache";
+import { machinePins, updatePins } from "../lib/directory";
 import { deviceReader } from "../lib/credentials";
 import { clientVersion } from "../lib/update";
 import { t } from "../strings";
@@ -57,6 +58,7 @@ interface HubState {
   reason: string;
   /** The hub's version; "" until it has answered. */
   version: string;
+  features: string[];
   /** How long the hub takes to answer, in ms; null until it has. */
   delay: number | null;
   /** True once the lists are filled: by the first snapshot, or before it
@@ -81,6 +83,7 @@ function blank(pairing: Pairing | null): HubState {
     status: "offline",
     reason: "",
     version: "",
+    features: [],
     delay: null,
     loaded: false,
     machines: [],
@@ -220,15 +223,18 @@ function applyMachineOrder(machines: Machine[], ids: string[]) {
 }
 
 export function orderMachines(ids: string[]): void {
-  if (!link?.send({ type: "order_machines", ids })) return;
+  if (!link?.send({ type: "order_machines", ids })) return void setHubError(t.link.hubOffline);
   setHub((draft) => applyMachineOrder(draft.machines, ids));
 }
 
-export function orderProjects(machine_id: string, ids: string[]): void {
-  if (!link?.send({ type: "order_projects", machine_id, ids })) return;
+export function orderGroup(type: "order_projects" | "order_pins", machine_id: string, ids: string[]): void {
+  if (type === "order_pins" && hub.status === "online" && !byId(hub.machines, machine_id)?.pin_order) {
+    return void setHubError(t.side.updatePins);
+  }
+  if (!link?.send({ type, machine_id, ids })) return void setHubError(t.link.hubOffline);
   setHub((draft) => {
     const machine = byId(draft.machines, machine_id);
-    if (machine) machine.project_order = ids;
+    if (machine) machine[type === "order_pins" ? "pin_order" : "project_order"] = ids;
   });
 }
 
@@ -438,6 +444,7 @@ function visibleMachine(machine: Machine): Machine {
     ...machine,
     clis: stable(machine.clis, previous?.clis),
     project_order: stable(machine.project_order, previous?.project_order),
+    pin_order: machine.pin_order && stable(machine.pin_order, previous?.pin_order),
     purged: [],
   };
 }
@@ -532,7 +539,9 @@ function changed(draft: HubState, old: Session, next: Session) {
   if (next.updated_at !== old.updated_at || next.forked_from !== old.forked_from) {
     draft.orderRevision[id] = (draft.orderRevision[id] ?? 0) + 1;
   }
-  if (next.unread !== old.unread) draft.readRevision[id] = (draft.readRevision[id] ?? 0) + 1;
+  if (next.unread !== old.unread || next.unread_mark !== old.unread_mark) {
+    draft.readRevision[id] = (draft.readRevision[id] ?? 0) + 1;
+  }
 }
 
 /** Changes a session here at once, where the hub is told: what the hub
@@ -545,6 +554,10 @@ function change(id: string, fields: Partial<Session>, message: (thread: ThreadRe
   setHub((draft) => {
     const session = byId(draft.sessions, id);
     if (!session) return;
+    if (fields.pinned !== undefined && fields.pinned !== session.pinned) {
+      const machine = byId(draft.machines, byId(draft.presets, session.preset_id)?.machine_id);
+      if (machine?.pin_order) machine.pin_order = updatePins(machine.pin_order, id, fields.pinned);
+    }
     changed(draft, session, { ...session, ...fields });
     Object.assign(session, fields);
   });
@@ -559,8 +572,14 @@ export function renameMachine(id: string, name: string): void {
   link?.send({ type: "rename_machine", id, name });
 }
 
-export function tuneSession(id: string, effort: Session["effort"]): void {
-  change(id, { effort }, (thread) => ({ type: "tune_session", ...thread, effort }));
+export function tuneSession(id: string, effort: Session["effort"]): string | undefined {
+  const session = sessionOf(id);
+  if (!session || session.archived) return t.side.changed;
+  if (hub.status !== "online") return t.link.hubOffline;
+  if (byId(hub.presets, session.preset_id)?.cli === "agy" && !hub.features.includes("agy_effort")) {
+    return t.chat.updateEffort;
+  }
+  if (!change(id, { effort }, (thread) => ({ type: "tune_session", ...thread, effort }))) return t.link.hubOffline;
 }
 
 export async function setContextLimit(thread: Session, limit: number | null) {
@@ -600,6 +619,31 @@ export function markRead(id: string, notice: string | null): void {
   const session = sessionOf(id);
   if (!session?.unread || (session.notice ?? null) !== notice) return;
   change(id, { unread: false }, (thread) => ({ type: "mark_read", ...thread, notice }));
+}
+
+export const hasUnread = (session: Session) => session.unread || !!session.unread_mark;
+
+function toggleMark(session: Session) {
+  return link?.send({ type: "toggle_unread_mark", ...threadRevision(session), previous: session.unread_mark ?? null });
+}
+
+// Only deliberate navigation consumes a manual reminder. A visible pane on
+// this or another client can keep acknowledging real replies independently.
+export function visitThread(id: string | null) {
+  untrack(() => {
+    const session = sessionOf(id);
+    if (session?.unread_mark && !session.archived && hub.features.includes("unread_marks")) toggleMark(session);
+  });
+}
+
+export function toggleUnread(session: Session) {
+  if (session.archived) return;
+  if (hub.status !== "online") return void setHubError(t.link.hubOffline);
+  if (session.unread_mark || !session.unread) {
+    if (!hub.features.includes("unread_marks")) return void setHubError(t.side.updateUnread);
+    if (!toggleMark(session)) return void setHubError(t.link.hubOffline);
+  }
+  if (session.unread) markRead(session.id, session.notice ?? null);
 }
 
 /** Sends the model requests of a machine's agents out through the machine
@@ -695,6 +739,7 @@ function connect(pairing: Pairing, version: string): void {
         draft.reason = note.reason ?? "";
         if (status === "online") draft.version = note.version ?? "";
         else {
+          draft.features = [];
           draft.delay = null;
           draft.clients = {};
           for (const machine of draft.machines) machine.online = false;
@@ -752,11 +797,15 @@ export function portableSpaces() {
     const machine_id = machine.id;
     const agents = presets.filter((preset) => preset.machine_id === machine_id);
     const ids = new Set(agents.map((b) => b.id));
+    const owned = projects.filter((p) => p.machine_id === machine_id);
+    const threads = sessions.filter((s) => ids.has(s.preset_id));
+    const pins = threads.filter((s) => s.pinned && !s.archived);
     const space: SpaceIndex = {
       machine_id, order: machine.project_order,
-      projects: projects.filter((p) => p.machine_id === machine_id),
+      pin_order: machinePins(pins, owned, machine.pin_order ?? []).map((s) => s.id),
+      projects: owned,
       presets: agents,
-      sessions: sessions.filter((s) => ids.has(s.preset_id)).map(({ notice_seq: _, question_seq: _question, ...s }) => ({ ...s, title: s.named ? s.title : "" })),
+      sessions: threads.map(({ notice_seq: _, question_seq: _question, ...s }) => ({ ...s, title: s.named ? s.title : "" })),
     };
     return { name: machine.name, space };
   });
@@ -1034,6 +1083,7 @@ function receive(message: HubToClient): void {
   setHub((draft) => {
     switch (message.type) {
       case "snapshot": {
+        draft.features = message.features ?? [];
         fill(draft, message);
         break;
       }

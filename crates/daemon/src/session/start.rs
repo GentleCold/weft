@@ -48,6 +48,11 @@ impl Session {
                 return Err("Choose an effort supported by this agent.".into());
             }
             launch.effort = effort;
+        } else if launch.cli == Cli::Agy && !wake && source.is_none() {
+            // On a client prompt (including a follow-up answer), absence is
+            // the captured "follow CLI" choice. Only wakes and peer messages
+            // take the current Hub setting when their turn starts.
+            launch.effort = None;
         }
         let mut input = text.clone();
         let menu = self
@@ -214,6 +219,7 @@ impl Session {
                 locations,
                 commands: None,
                 model: None,
+                default_effort: None,
                 controls: HashMap::new(),
                 tx,
                 task,

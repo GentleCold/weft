@@ -129,6 +129,116 @@ function catalog(emit = () => {}) {
   return { vault, records, hub, machine, project, preset, parent };
 }
 
+test("sidebar orders persist only for complete lists and pin changes commit with their positions", async () => {
+  const events = [];
+  const { hub, machine, project, parent, vault, records } = catalog(m => events.push(m));
+  vault.put = (key, value) => vault.write(new Map([[key, value]]));
+  const peer = "1".repeat(32), other = "2".repeat(32), preset = "3".repeat(32);
+  const second = "4".repeat(32), foreign = "5".repeat(32);
+  hub.machines.set(peer, { id: peer, project_order: [] });
+  hub.projects.set(other, { id: other, machine_id: machine });
+  hub.presets.set(preset, { id: preset, machine_id: peer });
+  hub.sessions.set(second, { ...parent, id: second, project_id: other });
+  hub.sessions.set(foreign, { ...parent, id: foreign, preset_id: preset, pinned: true });
+  const pin = (id, pinned) => hub.update({ type: "pin_session", id, run_id: parent.run_id, archive_seen: 0, pinned });
+  const order = (type, ...ids) => hub.update({ type, machine_id: machine, ids });
+  const pins = (...ids) => order("order_pins", ...ids);
+  await order("order_machines", peer, machine);
+  assert.deepEqual(records.get("machine_order"), [peer, machine]);
+  assert.deepEqual(events.pop().ids, [peer, machine]);
+  await assert.rejects(order("order_machines", peer, peer));
+  await order("order_projects", other, project);
+  assert.deepEqual(events.pop().machine.project_order, [other, project]);
+  await assert.rejects(order("order_projects", project));
+  await pin(parent.id, true);
+  await pin(second, true);
+  assert.deepEqual(records.get(machine).pin_order, [second, parent.id]);
+  await pins(parent.id, second);
+  await pin(second, true);
+  for (const ids of [[second], [second, second], [foreign, second], [project, second]]) {
+    await assert.rejects(pins(...ids));
+  }
+  await hub.register(machine, "public", { machine_id: machine, room: machine, clis: ["codex"],
+    name: "Workshop", os: "linux", version: "test" });
+  assert.deepEqual(records.get(machine).pin_order, [parent.id, second]);
+  assert.deepEqual(records.get(machine).project_order, [other, project]);
+  const write = vault.write;
+  vault.write = async () => { throw Error("unavailable"); };
+  await assert.rejects(pin(second, false));
+  assert.equal(hub.sessions.get(second).pinned, true);
+  assert.deepEqual(hub.machines.get(machine).pin_order, [parent.id, second]);
+  vault.write = write;
+  await hub.update({ type: "archive_session", id: parent.id, run_id: parent.run_id, archive_seen: 0, restore: null });
+  assert.deepEqual(records.get(machine).pin_order, [second]);
+  await assert.rejects(pins(parent.id, second));
+  await pin(second, false);
+  assert.deepEqual(records.get(machine).pin_order, []);
+});
+
+test("full recovery validates and preserves ranked pins, including backups without ranks", async () => {
+  const [first, second, other, archived] = ["1", "2", "3", "4"].map(c => c.repeat(32));
+  const order = [second, first];
+  for (const pin_order of [order, undefined]) {
+    const { hub, machine, project, preset, parent, records } = catalog();
+    hub.sessions.clear();
+    hub.projects.clear();
+    hub.presets.clear();
+    const sessions = [first, second, other, archived].map(id => ({ ...parent, id, pinned: id !== other,
+      created_at: 1, updated_at: 1, archived: id === archived ? "stamp" : null }));
+    const space = { machine_id: machine, order: [project], sessions,
+      projects: [{ id: project, name: "Sample", cwd: "/example", created_at: 1 }],
+      presets: [{ id: preset, cli: "codex", created_at: 1 }] };
+    const restore = pins => hub.restore({ type: "restore_space", space: { ...space, pin_order: pins } }, true);
+    for (const invalid of [[first], [second, second], [first, other], [first, archived], [first, preset]]) {
+      await assert.rejects(restore(invalid));
+    }
+    await restore(pin_order);
+    assert.deepEqual(records.get(machine).pin_order, pin_order ?? []);
+    assert.deepEqual(hub.machines.get(machine).pin_order, pin_order ?? []);
+  }
+});
+
+test("Antigravity overrides survive backup restore but not legacy project or thread copies", async () => {
+  for (const mode of ["backup", "project", "thread"]) {
+    const { hub, machine, project, parent, preset } = catalog();
+    const target = hub.machines.get(machine);
+    target.clis.push("agy");
+    target.project_order = [];
+    hub.sessions.clear();
+    hub.presets.get(preset).cli = "agy";
+    if (mode !== "thread") hub.projects.clear();
+    if (mode === "backup") hub.presets.clear();
+    const space = { machine_id: machine, order: [], thread_only: mode === "thread" || undefined,
+      projects: [{ id: project, name: "Sample", cwd: "/example", created_at: 1 }],
+      presets: [{ ...hub.presets.get(preset), id: preset, cli: "agy", created_at: 1 }],
+      sessions: [{ ...parent, effort: "high", forked_from: null, created_at: 1, updated_at: 1 }] };
+    const type = mode === "backup" ? "restore_space" : "import_project";
+    await hub.restore({ type, source: "1".repeat(32), space }, true);
+    assert.equal(hub.sessions.get(parent.id).effort, mode === "backup" ? "high" : null);
+  }
+});
+
+test("Antigravity effort overrides stay with the thread and can return to the model default", async () => {
+  const { hub, machine, parent, preset, project } = catalog();
+  hub.machines.get(machine).clis.push("agy");
+  hub.presets.get(preset).cli = "agy";
+  const tune = effort => hub.update({ type: "tune_session", id: parent.id, run_id: parent.run_id, archive_seen: 0, effort });
+  await tune("high");
+  assert.equal(hub.sessions.get(parent.id).effort, "high");
+  assert.equal(hub.presets.get(preset).last_effort, undefined);
+  const next = hub.start({ type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0,
+    preset_id: preset, project_id: project, model: "next" }, "r");
+  assert.equal(next.session.effort, null);
+  for (const model of [null, "sample"]) {
+    const imported = hub.start({ type: "import_session", project_id: project, preset_id: preset,
+      cli_session: "conversation", model, effort: "high" }, "r");
+    assert.equal(imported.session.effort, model ? "high" : null);
+  }
+  await assert.rejects(tune("persistent"));
+  await tune(null);
+  assert.equal(hub.sessions.get(parent.id).effort, null);
+});
+
 test("a live machine adds a project once, preserving the default, existing names and other machines", async () => {
   const { hub, machine, project, parent, vault } = catalog();
   const source = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
@@ -369,6 +479,50 @@ test("archiving a mentioned thread preserves only the original client's read dir
     await hub.commit([{ ...archived, archived: null }]);
     assert.deepEqual(view().links, []);
   }
+});
+
+test("manual unread marks survive read receipts and clear only on the observed revision", async () => {
+  const events = [];
+  const { hub, parent, machine, records } = catalog(message => events.push(message));
+  const thread = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  const toggle = previous => hub.update({ type: "toggle_unread_mark", ...thread, previous });
+  const read = notice => hub.update({ type: "mark_read", ...thread, notice });
+  const current = () => hub.sessions.get(parent.id);
+  assert.ok(hub.snapshot().features.includes("unread_marks"));
+  assert.ok(hub.snapshot().features.includes("agy_effort"));
+  await toggle(null);
+  const first = current().unread_mark;
+  assert.ok(first);
+  await toggle(null);
+  assert.equal(records.get(parent.id).unread_mark, first);
+  assert.equal(current().updated_at, parent.updated_at);
+  assert.equal(current().notice, undefined);
+  assert.deepEqual(events.map(e => e.type), ["session_changed"]);
+  await hub.status(machine, { id: parent.id, state: "running", through: 5, question_seq: 4 });
+  const ticket = current().notice;
+  assert.ok(ticket);
+  await read(ticket);
+  assert.equal(current().unread_mark, first);
+  await toggle(first);
+  assert.equal(current().unread_mark, undefined);
+  await toggle(null);
+  const second = current().unread_mark;
+  assert.ok(second && second !== first);
+  await toggle(first);
+  assert.equal(current().unread_mark, second);
+  await hub.status(machine, { id: parent.id, state: "idle", through: 10 });
+  const done = current().notice;
+  await toggle(second);
+  assert.ok(done && current().unread);
+  assert.equal(current().notice, done);
+  assert.equal(events.filter(e => e.type === "notify").length, 2);
+  await assert.rejects(hub.update({ type: "toggle_unread_mark", ...thread, previous: null, archive_seen: 1 }));
+  await toggle(null);
+  await hub.update({ type: "archive_session", ...thread, restore: null });
+  assert.equal(current().unread_mark, undefined);
+  assert.equal(current().notice, done);
+  await assert.rejects(hub.update({ type: "toggle_unread_mark", ...thread,
+    previous: null, archive_seen: current().archive_revision }));
 });
 
 test("a live question survives completion and repeats do not issue another notice", async () => {

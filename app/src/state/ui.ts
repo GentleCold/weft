@@ -15,7 +15,7 @@ import type {
   Cli, CliLogin, ContextUsage, ExtensionKind, FileDiff, Preset, Project, Reply, ReviewRange, Session, ThreadSelection, Usage,
 } from "../proto";
 import { hasUnfinishedAnswers } from "./answers";
-import { projectOf, sessionFile } from "./hub";
+import { projectOf, sessionFile, visitThread } from "./hub";
 import { profileKey } from "./pairing";
 import { present } from "./presence";
 
@@ -228,6 +228,11 @@ export const canAddPane = () => !narrow() && !allPanes().includes(null) && paneC
 
 /** Shows a session: in the pane it already has, or else in the one the user is in. */
 export function select(sessionId: string): void {
+  visitThread(sessionId);
+  displayThread(sessionId);
+}
+
+function displayThread(sessionId: string): void {
   revealPane();
   const { panes, focus } = arranged;
   const at = panes.indexOf(sessionId);
@@ -269,6 +274,7 @@ export function split(beside: string | null, sessionId: string | null = null, ax
     return;
   }
   const at = panes.indexOf(beside) + 1 || panes.length;
+  visitThread(sessionId);
   if (!canArrange(axis)) axis = axis === "columns" ? "rows" : "columns";
   const tree = divide(arranged.tree, at - 1, axis);
   arrange({ tree, panes: [...panes.slice(0, at), sessionId, ...panes.slice(at)], focus: at });
@@ -300,12 +306,18 @@ function revealPane() {
 }
 
 export function showPane(sessionId: string | null) {
-  revealPane();
+  if (arranged.panes.includes(sessionId)) visitThread(sessionId);
   focusPane(sessionId);
+  returnToChat();
+}
+
+/** Close an overlay without treating the return to the composer as a visit. */
+export function returnToChat() {
+  revealPane();
   setPane("chat");
 }
 
-/** Puts the user in the pane that shows `sessionId`. */
+/** Focus can come from a close button or keyboard traversal. Keep reminders intact. */
 export function focusPane(sessionId: string | null): void {
   const at = arranged.panes.indexOf(sessionId);
   if (at >= 0 && at !== arranged.focus) arrange({ ...arranged, focus: at });
@@ -770,9 +782,12 @@ export function openPreview(preview: Preview, source?: Element | null) {
 
 export function pinPreview(preview: Zoomed) {
   const id = selected() || preview.sessionId;
-  if (id && narrow()) revealSession(id);
-  else if (!selected() && id) select(id);
-  else showPane(id);
+  if (id && narrow()) {
+    closeThreadPanel(id);
+    setZoomed(null);
+  }
+  if (id && !selected()) displayThread(id);
+  else returnToChat();
   setPinnedPreview(preview);
 }
 
@@ -798,19 +813,6 @@ function keptIds(key: string): string[] {
     // Nothing kept, or not in this form.
   }
   return [];
-}
-
-/** Pin membership follows the Hub. Each device arranges its own shortcuts. */
-export function pinOrder(machine: string) {
-  const key = profileKey("weft.pins." + machine);
-  const [ids, setIds] = createSignal(keptIds(key));
-  return {
-    ids,
-    save(next: string[]) {
-      setIds(next);
-      localStorage.setItem(key, JSON.stringify(next));
-    },
-  };
 }
 
 /** The groups collapsed in this device's list. */
