@@ -1,6 +1,7 @@
 // A connection multiplexes large replies and subscriptions. Only complete
 // JSON frames enter session state. The same lane is never used concurrently.
 
+import type { FileBlocks } from "./fileBlocks";
 import { inflateSync } from "fflate";
 import type { Attachment, DaemonToClient, Item, Lane, Queued, Reply } from "../proto";
 
@@ -29,6 +30,7 @@ interface Frame {
 }
 
 interface FileJob {
+  blocks?: FileBlocks;
   done: (reply?: Reply) => void;
   worker?: Worker;
 }
@@ -70,8 +72,8 @@ export class Frames {
     }
   }
 
-  file(id: string, done: (reply?: Reply) => void) {
-    this.files.set(id, { done });
+  file(id: string, done: (reply?: Reply) => void, blocks?: FileBlocks) {
+    this.files.set(id, { done, blocks });
   }
 
   private buffer?: Uint8Array;
@@ -100,8 +102,15 @@ export class Frames {
     this.partial.delete(key);
   }
 
-  read({ lane, last }: Extract<DaemonToClient, { type: "chunk" }>, data: Uint8Array): DaemonToClient | undefined {
+  read({ lane, last, file_size }: Extract<DaemonToClient, { type: "chunk" }>, data: Uint8Array): DaemonToClient | undefined {
     if (data.length > 60 << 10) throw new Error("oversized block");
+    if (file_size !== undefined) {
+      if (typeof lane !== "string" || this.partial.has(lane)) throw new Error("unexpected file block");
+      const job = this.files.get(lane);
+      if (!job?.blocks) throw new Error("unexpected file block");
+      if (!job.blocks.append(data, file_size, last)) job.done();
+      return;
+    }
     const bytes = inflateSync(data, { out: this.buffer ??= new Uint8Array(LIMIT + 1) });
     const key = laneKey(lane);
     const frame: Frame = this.partial.get(key) ?? {

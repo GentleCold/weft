@@ -11,7 +11,11 @@ import type { StashEdit } from "./StashEdit";
  * part in the session. Relative paths are taken from the session's working
  * directory.
  */
-export type Query = { "kind": "stashes" } | { "kind": "stash", run_id: string, key: string, edit: StashEdit, } | { "kind": "wakes" } | { "kind": "prompt_positions", before: number, } | { "kind": "history", cursor: HistoryCursor, } | { "kind": "text_page", id: string, ord: number, seq: number, page: number, } | { "kind": "related", section: HistorySection, before: number, } | { "kind": "resolve_uploads", ids: Array<string>, } | { "kind": "article", project: string, version: number, publish?: Article, } | { "kind": "note", version?: number, } | { "kind": "read_thread", read: ReadThread, } | { "kind": "run_history" } | { "kind": "fork_point" } | { "kind": "authorization", id: string, } | { "kind": "patch", patch: number, id: string, ord: number, seq: number, } | { "kind": "read_file", path: string, known?: string, } | { "kind": "list_dir", path: string, known?: string, } | { "kind": "net_changes" } | { "kind": "outside_git",
+export type Query = { "kind": "stashes" } | { "kind": "stash", run_id: string, key: string, edit: StashEdit, } | { "kind": "wakes" } | { "kind": "prompt_positions", before: number, } | { "kind": "history", cursor: HistoryCursor, } | { "kind": "text_page", id: string, ord: number, seq: number, page: number, } | { "kind": "related", section: HistorySection, before: number, } | { "kind": "resolve_uploads", ids: Array<string>, } | { "kind": "article", project: string, version: number, publish?: Article, } | { "kind": "note", version?: number, } | { "kind": "read_thread", read: ReadThread, } | { "kind": "run_history" } | { "kind": "fork_point" } | { "kind": "authorization", id: string, } | { "kind": "patch", patch: number, id: string, ord: number, seq: number, } | { "kind": "read_file", path: string,
+/**
+ * Accept raw file blocks before the metadata reply.
+ */
+binary?: boolean, known?: string, } | { "kind": "list_dir", path: string, known?: string, } | { "kind": "net_changes" } | { "kind": "outside_git",
 /**
  * An earlier run's exclusive end. A client cannot invent a directory.
  */

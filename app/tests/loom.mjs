@@ -572,9 +572,9 @@ test("leaving a live round saves once, releases the frame and restores a paused 
     delete globalThis.localStorage;
     delete globalThis.window;
   });
-  const open = () => createRoot(stop => {
+  const open = (smooth = false) => createRoot(stop => {
     dispose = stop;
-    return createLoom(round => { frame = round; paints++; }, () => 0, () => {});
+    return createLoom(round => { frame = round; paints++; }, () => 0, () => {}, () => smooth);
   });
   const game = open();
   game.start();
@@ -627,4 +627,15 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   invalid.dock();
   dispose();
   assert.equal(writes, before);
+  for (const hz of [60, 90, 120, 144, 240]) {
+    saved = undefined;
+    const live = open(true);
+    live.start();
+    draw(clock += 40);
+    const first = paints;
+    for (let i = 0; i < hz; i++) draw(clock += 1000 / hz);
+    assert.equal(paints - first, hz);
+    assert.equal(frame.tick, 1 + HZ);
+    dispose();
+  }
 });

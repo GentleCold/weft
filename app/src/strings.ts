@@ -1007,7 +1007,16 @@ export const t = {
     partial: "仅显示部分结果", back: "返回上次位置", emptyTree: "此目录为空",
   },
   viewer: {
-    readFailed: "未能解码文件，请重新加载。",
+    readFailed: "未能校验或解码文件，请重新加载。",
+    interrupted: "文件传输中断，请检查连接后重试。",
+    receiving: (received: string, total: string, refresh: boolean) =>
+      `${refresh ? "正在更新" : "正在接收"} · ${received} / ${total}`,
+    checking: "正在校验文件…",
+    videoFailed: "设备无法播放这段视频，可以下载原文件。",
+    cancelDownload: "取消接收后的下载",
+    downloadCached: "下载缓存副本",
+    unverified: "未能核对最新版本，下载已取消。请刷新后重试，或下载缓存副本。",
+    queuedDownload: "接收完成后将下载，切换文件会取消下载。",
     title: "查看器",
     arrangement: "工作区布局",
     layouts: { chat: "对话", compare: "对照", review: "审阅" },

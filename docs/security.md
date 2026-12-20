@@ -55,7 +55,7 @@ uses a fixed URL and includes no device, project or thread data. For a
 given Worker version, clients share the result for 24 hours. A failed
 check can retry after an hour.
 
-Large attachments and archives can open a second tunnel to the same
+Video reads, large attachments and archives can open a second tunnel to the same
 machine. The Hub authorizes it separately. It uses the same device
 identity, a fresh Noise handshake and independent request IDs. Losing the
 main connection also closes the transfer tunnel.
@@ -211,6 +211,8 @@ sandboxed frame. It displays sanitized output. The interpreter receives interact
 this preview, so never type secrets into it. Running follows updates to
 the visible file. Stop, hide the tab or switch to source to discard the
 interpreter and its state. Only run prototypes you trust.
+
+Video playback uses a local blob URL. The app blocks network media sources.
 
 Open trusted documents only. Downloading a file or image gives the chosen
 destination a regular, unencrypted copy. On iOS a temporary private copy

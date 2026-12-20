@@ -39,8 +39,12 @@ export function dragHints(): () => void {
     if (event.code !== "Space") return;
     if (event.type === "keyup") return root.removeAttribute("data-space");
     if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey ||
-        (event.target as Element)?.closest?.("input, textarea, button, summary, a, [contenteditable], .term, .scrim")) return;
-    const readers = document.querySelectorAll(".dock:not([hidden]) .dock-view:not([hidden]) .dock-scroll:not([data-kind=image])");
+        (event.target as Element)?.closest?.(
+          "input, textarea, button, summary, a, video, [contenteditable], .term, .scrim",
+        )) return;
+    const readers = document.querySelectorAll(
+      ".dock:not([hidden]) .dock-view:not([hidden]) .dock-scroll:not([data-kind=image], [data-kind=video])",
+    );
     if (![...readers].some((area) => area.getClientRects().length &&
       (area.contains(event.target as Node) || area.matches(":hover")))) return;
     event.preventDefault();

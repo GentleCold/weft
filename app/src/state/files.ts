@@ -1,6 +1,9 @@
 import { createSignal, getObserver, onCleanup } from "solid-js";
 
 import { fileKey, sessionAsset } from "./hub";
+import { FileBlocks } from "../lib/fileBlocks";
+import { videoPath } from "../lib/filetypes";
+import { t } from "../strings";
 import type { FileReply } from "../lib/fileWorker";
 import { fromBase64, hex } from "../lib/bytes";
 import { DaemonError, query, reachable } from "./sessions";
@@ -16,9 +19,11 @@ export interface LoadedFile {
   url: string | null;
 }
 
+interface Progress { received: number; size: number }
+
 export type FileState =
-  | { status: "loading" }
-  | { status: "ready"; file: LoadedFile }
+  | { status: "loading"; progress?: Progress }
+  | { status: "ready"; file: LoadedFile; validation?: "pending" | "offline"; progress?: Progress }
   | { status: "failed"; reason: string; offline?: boolean };
 
 // Each mounted consumer holds a lease. Readers that share a URL also
@@ -26,7 +31,7 @@ export type FileState =
 interface Entry {
   state: FileState;
   readers: number;
-  visible: number;
+  visible: Map<object, symbol>;
   sessions: Map<string, string>;
   digest?: string;
   stale?: boolean;
@@ -43,7 +48,8 @@ function entry(key: string, id: string, path: string): Entry {
   let value = files.get(key);
   if (!value) {
     const [track, change] = createSignal(0);
-    value = { state: { status: "loading" }, sessions: new Map([[id, path]]), readers: 0, visible: 0, track,
+    value = { state: { status: "loading" }, sessions: new Map([[id, path]]), readers: 0,
+      visible: new Map(), track,
       changed: () => change((n) => n + 1) };
   } else {
     files.delete(key);
@@ -61,6 +67,20 @@ function release(file: Entry) {
   file.request?.controller.abort();
   file.request = undefined;
   if (file.state.status === "ready" && file.state.file.url) URL.revokeObjectURL(file.state.file.url);
+}
+
+// Partial transfer details belong to the request, never to the cached URL.
+function cancelRead(file: Entry) {
+  if (!file.request) return;
+  file.request.controller.abort();
+  file.request = undefined;
+  file.stale = true;
+  // Another thread may have queued a save against this shared entry.
+  // A cancelled refresh leaves only an explicitly downloadable copy.
+  file.state = file.state.status === "ready"
+    ? { status: "ready", file: file.state.file, validation: "offline" }
+    : { status: "loading" };
+  file.changed();
 }
 
 function trim(): void {
@@ -93,21 +113,25 @@ export function fileOf(sessionId: string, path: string, active = true): FileStat
   // A cached URL survives a link loss. Keep a visibility dependency
   // after a placeholder becomes an image, and validate by digest on return.
   if (state.status === "ready" && !reachable(sessionId)) file.stale = true;
-  if (getObserver() && (active || state.status === "ready")) {
+  const observer = getObserver();
+  if (observer && (active || state.status === "ready")) {
     file.readers++;
-    if (active) file.visible++;
+    const lease = Symbol();
+    if (active) {
+      // A new viewer retries a timeout even with a thumbnail still open.
+      // An existing observer rerendering the same failure must not retry.
+      if (!file.visible.has(observer) && state.status === "ready" && state.validation === "offline") {
+        file.stale = true;
+      }
+      file.visible.set(observer, lease);
+    }
     onCleanup(() => {
       file.readers--;
-      if (active) file.visible--;
-      if (file.visible) return;
-      // Let a rerender or a thumbnail opening in the viewer take over.
+      // Keep the lease through a synchronous rerender or thumbnail handoff.
       queueMicrotask(() => {
-        if (file.visible || files.get(key) !== file) return;
-        if (file.request) {
-          file.request.controller.abort();
-          file.request = undefined;
-          if (file.state.status === "ready") file.stale = true;
-        }
+        if (file.visible.get(observer) === lease) file.visible.delete(observer);
+        if (file.visible.size || files.get(key) !== file) return;
+        cancelRead(file);
         if (!file.readers) trimTimer ??= window.setTimeout(trim, 1000);
       });
     });
@@ -115,7 +139,7 @@ export function fileOf(sessionId: string, path: string, active = true): FileStat
   if (active && !file.request && (state.status === "loading" ||
       (file.stale || (state.status === "failed" && state.offline)) && reachable(sessionId))) {
     queueMicrotask(() => {
-      if (file.visible && !file.request && file.state === state && files.get(key) === file &&
+      if (file.visible.size && !file.request && file.state === state && files.get(key) === file &&
           file.sessions.has(sessionId) && fileKey(sessionId, path) === key) void load(sessionId, path, file);
     });
   }
@@ -131,7 +155,7 @@ export function watchPrototype(sessionId: string, path: string) {
   const timer = window.setInterval(() => {
     if (document.hidden || !reachable(sessionId)) return;
     const file = files.get(fileKey(sessionId, path));
-    if (file?.visible && file.state.status === "ready" && !file.request && file.digest) {
+    if (file?.visible.size && file.state.status === "ready" && !file.request && file.digest) {
       void load(sessionId, path, file);
     }
   }, 2500);
@@ -167,12 +191,7 @@ export function clearFiles(sessionId?: string): void {
   for (const [key, file] of files) {
     if (sessionId && !file.sessions.delete(sessionId)) continue;
     if (sessionId && file.sessions.size) {
-      if (file.request?.session === sessionId) {
-        file.request.controller.abort();
-        file.request = undefined;
-        file.stale = true;
-        file.changed();
-      }
+      if (file.request?.session === sessionId) cancelRead(file);
       continue;
     }
     release(file);
@@ -180,9 +199,9 @@ export function clearFiles(sessionId?: string): void {
   }
 }
 
-function loaded(path: string, mime: string, size: number, data?: ArrayBuffer, prepared?: Blob): FileState {
+function loaded(path: string, mime: string, size: number, data?: ArrayBuffer, prepared?: Blob) {
   const blob = prepared ?? (data ? new Blob([data], { type: mime }) : null);
-  return { status: "ready", file: { path, mime, size, blob, url: blob && URL.createObjectURL(blob) } };
+  return { status: "ready" as const, file: { path, mime, size, blob, url: blob && URL.createObjectURL(blob) } };
 }
 
 async function load(sessionId: string, path: string, file: Entry) {
@@ -192,6 +211,10 @@ async function load(sessionId: string, path: string, file: Entry) {
   const { signal } = controller;
   file.request = { session: sessionId, controller };
   const cache = sessionAsset<Header>(sessionId, "file", path);
+  if (file.state.status !== "ready") {
+    file.state = { status: "loading" };
+    file.changed();
+  }
   try {
     if (file.state.status !== "ready") {
       const saved = await cache?.read();
@@ -200,18 +223,51 @@ async function load(sessionId: string, path: string, file: Entry) {
         const { path, mime, digest } = saved.meta;
         file.digest = digest;
         file.state = loaded(path, mime, saved.bytes.byteLength, saved.bytes);
-        file.changed();
       }
     }
     const known = file.state.status === "ready" ? file.digest : undefined;
-    const reply: FileReply = await query(sessionId, { kind: "read_file", path, known }, "file", signal);
+    // Cached bytes are immediately readable. A queued save must wait for
+    // the matching digest or the replacement, even on a manual refresh.
+    if (file.state.status === "ready" && known) {
+      file.state = { status: "ready", file: file.state.file, validation: "pending" };
+      file.changed();
+    }
+    const video = videoPath(path);
+    const request = { kind: "read_file", path, known, binary: video || undefined } as const;
+    const read = async (separate: boolean) => {
+      let percent = -1;
+      const blocks = video ? new FileBlocks((received, size) => {
+        const next = Math.floor(100 * received / size);
+        if (signal.aborted || file.state.status === "failed" || next === percent) return;
+        percent = next;
+        file.state = { ...file.state, progress: { received, size } };
+        file.changed();
+      }) : undefined;
+      const options = blocks ? { blocks, separate } : undefined;
+      const reply: FileReply = await query(sessionId, request, "file", signal, options);
+      const raw = await blocks?.finish(reply).catch(() => { throw new Error(t.viewer.readFailed); });
+      return { reply, raw };
+    };
+    // A failed secondary dial or interrupted video must not strand a live viewer.
+    const { reply, raw } = await read(video).catch(error => {
+      if (!video || signal.aborted || !(error instanceof Error) ||
+          error.message !== "offline" || !reachable(sessionId)) throw error;
+      if (file.state.status !== "failed" && file.state.progress) {
+        file.state = { ...file.state, progress: undefined };
+        file.changed();
+      }
+      return read(false);
+    });
     if (signal.aborted) return;
     file.stale = false;
-    if (known && reply.digest === known) {
+    if (known && reply.digest === known && file.state.status === "ready") {
       file.request = undefined;
+      file.state = { status: "ready", file: file.state.file };
+      file.changed();
       return;
     }
-    const bytes = reply.decoded?.bytes ?? (reply.data === null ? undefined : fromBase64(reply.data).buffer);
+    const bytes = raw ?? reply.decoded?.bytes ?? (reply.data === null ? undefined : fromBase64(reply.data).buffer);
+    if (bytes ? bytes.byteLength !== reply.size : reply.digest) throw new Error(t.viewer.readFailed);
     file.digest = reply.digest;
     put(file, loaded(reply.path, reply.mime, reply.size, bytes, reply.decoded?.blob));
     if (bytes && reply.digest) {
@@ -225,9 +281,14 @@ async function load(sessionId: string, path: string, file: Entry) {
     if (error instanceof DaemonError) void cache?.drop();
     if (file.state.status === "ready" && (offline || reason === "request timed out")) {
       file.request = undefined;
-      // Leave the cached view in place. A fresh reader or a reconnect
-      // retries validation. An immediate rerender would loop on timeout.
-      file.stale = true;
-    } else put(file, { status: "failed", reason, offline });
+      // Leave explicit offline saves available. A reconnect revalidates
+      // the copy, while an online timeout must not start a retry loop.
+      file.stale = !reachable(sessionId);
+      file.state = { status: "ready", file: file.state.file, validation: "offline" };
+      file.changed();
+    } else {
+      const message = offline || reason === "request timed out" ? t.viewer.interrupted : reason;
+      put(file, { status: "failed", reason: message, offline: offline && !reachable(sessionId) });
+    }
   }
 }

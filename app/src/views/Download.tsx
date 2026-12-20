@@ -16,14 +16,23 @@ export function SaveStatus() {
   )}</Show>;
 }
 
-export function Download(props: { file: Pick<LoadedFile, "blob" | "url"> | undefined; name: string }) {
+export function downloadReady(blob: Blob, url: string, name: string) {
+  if (inTauri) return void saveOnDevice(progress => saveDocument(blob, name, progress));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = suggestedName(name);
+  link.click();
+}
+
+export function Download(props: {
+  file: Pick<LoadedFile, "blob" | "url"> | undefined; name: string; cached?: boolean;
+}) {
+  const label = () => props.cached ? t.viewer.downloadCached : t.viewer.download;
   return <Show when={props.file?.blob}>{(blob) => inTauri
-    ? <IconButton icon="download" label={t.viewer.download} disabled={savingFile()} onClick={() => {
-        const file = blob(), name = props.name;
-        void saveOnDevice((progress) => saveDocument(file, name, progress));
-      }} />
+    ? <IconButton icon="download" label={label()} disabled={savingFile()} onClick={() =>
+        downloadReady(blob(), props.file?.url ?? "", props.name)} />
     : <a class="icon-btn" href={props.file?.url ?? undefined} download={suggestedName(props.name)}
-        title={t.viewer.download} aria-label={t.viewer.download}>
+        title={label()} aria-label={label()}>
         <Icon name="download" />
       </a>
   }</Show>;

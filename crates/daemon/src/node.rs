@@ -667,7 +667,11 @@ impl Node {
                     }
                     _ => Err("This file is no longer available.".into()),
                 }),
-            Query::ReadFile { path, known } => workspace::read_file(cwd, &path, known).await,
+            Query::ReadFile {
+                path,
+                known,
+                binary,
+            } => workspace::read_file(cwd, &path, known, binary == Some(true)).await,
             Query::ListDir { path, known } => workspace::list_dir(cwd, &path, known).await,
             Query::OutsideGit { paths, end: None } => workspace::outside_git(cwd, paths).await,
             Query::OutsideGit {

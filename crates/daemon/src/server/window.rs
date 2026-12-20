@@ -79,8 +79,18 @@ impl Window {
             .map_err(|_| ())
     }
 
-    pub async fn reply(&self, request_id: String, reply: Reply) {
+    pub async fn reply(&self, request_id: String, mut reply: Reply) {
         let lane = Lane::Request(request_id.clone());
+        if let Reply::File { bytes, .. } = &mut reply {
+            if !bytes.is_empty() {
+                let raw = std::mem::take(bytes);
+                if self.parts(lane.clone(), raw, true).await.is_err() {
+                    reply = Reply::Failed {
+                        text: TOO_LARGE.into(),
+                    };
+                }
+            }
+        }
         if self
             .transfer(
                 lane,
@@ -169,9 +179,13 @@ impl Window {
                 (space, json.into_bytes())
             }
         };
+        self.parts(lane, json, false).await
+    }
+
+    async fn parts(&self, lane: Lane, mut bytes: Vec<u8>, raw: bool) -> Result<(), ()> {
+        let file_size = raw.then_some(bytes.len() as u32);
         let mut at = 0;
         let mut ratio = None;
-        let mut bytes = json;
         while at < bytes.len() {
             let permit = tokio::select! {
                 _ = self.out.closed() => return Err(()),
@@ -182,32 +196,47 @@ impl Window {
                 .lock()
                 .unwrap()
                 .begin(Instant::now(), &self.credits);
-            let (rest, used, data) = tokio::task::spawn_blocking(move || {
-                let tail = &bytes[at..];
-                let size = ratio.map_or(PAGE, |(raw, encoded)| target * raw / encoded);
-                let mut used = tail.len().min(size.clamp(target / 2, PAGE));
-                let mut data = compress(&tail[..used])?;
-                if data.len() > (target + target / 8).min(WIRE) {
-                    used = (used * target / data.len()).max(target / 2);
-                    data = compress(&tail[..used])?;
-                    if data.len() > (target * 2).min(WIRE) {
-                        used = target / 2;
+            // Raw blocks share cancellation, acknowledgements and backpressure
+            // with JSON without a compression task or an intermediate copy.
+            let (chunk, encoded) = if raw {
+                let end = (at + target).min(bytes.len());
+                let data = &bytes[at..end];
+                at = end;
+                (
+                    block(lane.clone(), at == bytes.len(), file_size, data)?,
+                    data.len(),
+                )
+            } else {
+                let (rest, used, data) = tokio::task::spawn_blocking(move || {
+                    let tail = &bytes[at..];
+                    let size = ratio.map_or(PAGE, |(raw, encoded)| target * raw / encoded);
+                    let mut used = tail.len().min(size.clamp(target / 2, PAGE));
+                    let mut data = compress(&tail[..used])?;
+                    if data.len() > (target + target / 8).min(WIRE) {
+                        used = (used * target / data.len()).max(target / 2);
                         data = compress(&tail[..used])?;
+                        if data.len() > (target * 2).min(WIRE) {
+                            used = target / 2;
+                            data = compress(&tail[..used])?;
+                        }
                     }
-                }
-                Ok::<_, ()>((bytes, used, data))
-            })
-            .await
-            .map_err(|_| ())??;
-            bytes = rest;
-            let encoded = data.len();
-            ratio = Some((used, encoded));
-            at += used;
-            let chunk = block(lane.clone(), at == bytes.len(), &data)?;
+                    Ok::<_, ()>((bytes, used, data))
+                })
+                .await
+                .map_err(|_| ())??;
+                bytes = rest;
+                let encoded = data.len();
+                ratio = Some((used, encoded));
+                at += used;
+                (
+                    block(lane.clone(), at == bytes.len(), None, &data)?,
+                    encoded,
+                )
+            };
             let slot = self.out.reserve().await.map_err(|_| ())?;
             // Record enqueue times and sizes in socket order across producers.
             let mut pace = self.pace.lock().unwrap();
-            pace.pending.push_back((Instant::now(), encoded));
+            pace.pending.push_back((Instant::now(), encoded, raw));
             slot.send(chunk);
             permit.forget();
         }
@@ -242,7 +271,7 @@ const BLOCK_US: u128 = 70_000;
 
 #[derive(Default)]
 struct Pace {
-    pending: VecDeque<(Instant, usize)>,
+    pending: VecDeque<(Instant, usize, bool)>,
     updates: VecDeque<usize>,
     last: Option<(Instant, Instant)>,
     target: Option<usize>,
@@ -313,7 +342,7 @@ impl Pace {
     }
 
     fn received(&mut self, now: Instant) -> usize {
-        let Some((sent, bytes)) = self.pending.pop_front() else {
+        let Some((sent, bytes, raw)) = self.pending.pop_front() else {
             return 0;
         };
         let rtt = now.duration_since(sent);
@@ -338,9 +367,14 @@ impl Pace {
         // Cover one measured round trip and bound outstanding bulk bytes.
         // Grow faster only with a full window on a responsive connection.
         let size = self.target.unwrap_or(START);
-        let desired = ((base.as_micros() / BLOCK_US) as usize)
-            .min((512 << 10) / size)
-            .clamp(CREDITS, MAX_CREDITS);
+        // Once file blocks reach the packet ceiling, fill the remaining
+        // byte budget with credits while acknowledgements keep up.
+        let target = if raw && size == WIRE {
+            MAX_CREDITS
+        } else {
+            (base.as_micros() / BLOCK_US) as usize
+        };
+        let desired = target.min((512 << 10) / size).clamp(CREDITS, MAX_CREDITS);
         let credits = CREDITS + self.extra;
         if self.extra > 0 && (credits > desired || lag > 9 * BLOCK_US) {
             self.extra -= 1;
@@ -356,9 +390,17 @@ impl Pace {
     }
 }
 
-fn block(lane: Lane, last: bool, data: &[u8]) -> Result<Message, ()> {
+fn block(lane: Lane, last: bool, file_size: Option<u32>, data: &[u8]) -> Result<Message, ()> {
     let mut packet = Vec::with_capacity(data.len() + 96);
-    serde_json::to_writer(&mut packet, &Msg::Chunk { lane, last }).map_err(|_| ())?;
+    serde_json::to_writer(
+        &mut packet,
+        &Msg::Chunk {
+            lane,
+            last,
+            file_size,
+        },
+    )
+    .map_err(|_| ())?;
     if packet.len() > 1024 || data.len() > WIRE {
         return Err(());
     }
@@ -381,7 +423,8 @@ mod tests {
     fn one_authenticated_packet_fits_even_an_escaped_request_id() {
         let request = "\0\n".repeat(64);
         let data = vec![b'\n'; WIRE];
-        let Message::Binary(bytes) = block(Lane::Request(request.clone()), true, &data).unwrap()
+        let Message::Binary(bytes) =
+            block(Lane::Request(request.clone()), true, None, &data).unwrap()
         else {
             panic!("expected a binary block");
         };
@@ -389,10 +432,10 @@ mod tests {
         let mut parts = bytes.splitn(2, |&b| b == b'\n');
         let header: Msg = serde_json::from_slice(parts.next().unwrap()).unwrap();
         assert!(
-            matches!(header, Msg::Chunk { lane: Lane::Request(id), last: true } if id == request)
+            matches!(header, Msg::Chunk { lane: Lane::Request(id), last: true, file_size: None } if id == request)
         );
         assert_eq!(parts.next().unwrap(), data);
-        assert!(block(Lane::Stream(2), false, &vec![0; WIRE + 1]).is_err());
+        assert!(block(Lane::Stream(2), false, None, &vec![0; WIRE + 1]).is_err());
     }
 
     #[test]
@@ -405,9 +448,10 @@ mod tests {
             // and the return path adds jitter without reordering ACKs.
             for i in 0..64 {
                 while pace.pending.len() < CREDITS {
-                    pace.pending.push_back((now, pace.target.unwrap_or(START)));
+                    pace.pending
+                        .push_back((now, pace.target.unwrap_or(START), false));
                 }
-                let (sent, bytes) = pace.pending[0];
+                let (sent, bytes, _) = pace.pending[0];
                 let rate = if i < 32 { 1 << 20 } else { 128 << 10 };
                 wire = wire.max(sent) + Duration::from_secs_f64(bytes as f64 / rate as f64);
                 let delay = rtt + jitter[i % jitter.len()];
@@ -434,10 +478,11 @@ mod tests {
         let mut drained = false;
         for i in 0..140 {
             while free > 0 {
-                pace.pending.push_back((now, pace.target.unwrap_or(START)));
+                pace.pending
+                    .push_back((now, pace.target.unwrap_or(START), false));
                 free -= 1;
             }
-            let (sent, bytes) = pace.pending[0];
+            let (sent, bytes, _) = pace.pending[0];
             let rate = if i < 60 { 128 << 10 } else { 24 << 10 };
             wire = wire.max(sent) + Duration::from_secs_f64(bytes as f64 / rate as f64);
             now = wire + Duration::from_secs(1);
@@ -468,6 +513,60 @@ mod tests {
     }
 
     #[test]
+    fn fast_file_reads_grow_within_the_byte_budget_and_return_live_credits() {
+        let mut now = Instant::now();
+        let mut pace = Pace {
+            target: Some(WIRE),
+            ..Pace::default()
+        };
+        for raw in [true, false] {
+            for _ in 0..16 {
+                while pace.pending.len() < CREDITS + pace.extra {
+                    pace.pending.push_back((now, WIRE, raw));
+                }
+                now += Duration::from_millis(10);
+                pace.received(now);
+                assert!((CREDITS + pace.extra) * WIRE <= 512 << 10);
+            }
+            assert_eq!(pace.extra > 0, raw);
+        }
+    }
+
+    #[tokio::test]
+    async fn file_blocks_precede_the_digest_and_share_the_ack_window() {
+        let (sender, mut inbox) = mpsc::channel(16);
+        let window = Window::new(sender);
+        let bytes = vec![0xab; (1 << 20) + 7];
+        let size = bytes.len() as u64;
+        let reply = Reply::File {
+            path: "clip.mp4".into(),
+            mime: "video/mp4".into(),
+            size,
+            digest: Some("digest".into()),
+            data: None,
+            bytes: bytes.clone(),
+        };
+        let send = window.clone();
+        let task = tokio::spawn(async move { send.reply("file".into(), reply).await });
+        let mut received = Vec::new();
+        while let Message::Binary(block) = inbox.recv().await.unwrap() {
+            let mut parts = block.splitn(2, |&b| b == b'\n');
+            let header: Msg = serde_json::from_slice(parts.next().unwrap()).unwrap();
+            let data = parts.next().unwrap();
+            assert!(!data.is_empty() && data.len() <= WIRE);
+            received.extend_from_slice(data);
+            assert!(
+                matches!(header, Msg::Chunk { lane: Lane::Request(id), last, file_size: Some(n) }
+                if id == "file" && last == (received.len() == bytes.len()) && n as u64 == size)
+            );
+            window.received();
+        }
+        task.await.unwrap();
+        assert_eq!(received, bytes);
+        assert!(window.pace.lock().unwrap().pending.is_empty());
+    }
+
+    #[test]
     fn idle_recalibration_preserves_concurrent_reservations() {
         let start = Instant::now();
         let mut pace = Pace {
@@ -489,7 +588,7 @@ mod tests {
         assert!(pace.fastest.is_none());
         permits.forget();
         for _ in 0..reserved {
-            pace.pending.push_back((now, START));
+            pace.pending.push_back((now, START, false));
         }
         for i in 1..=reserved {
             credits.add_permits(pace.received(now + Duration::from_millis(10 * i as u64)));
@@ -508,7 +607,7 @@ mod tests {
         let start = Instant::now();
         for i in 0..CREDITS {
             let sent = start + Duration::from_millis(i as u64 * 70);
-            pace.pending.push_back((sent, START));
+            pace.pending.push_back((sent, START, false));
         }
         for _ in 0..CREDITS {
             pace.received(start + Duration::from_secs(1));

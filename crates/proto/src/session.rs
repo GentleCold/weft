@@ -255,6 +255,10 @@ pub enum Query {
     },
     ReadFile {
         path: String,
+        /// Accept raw file blocks before the metadata reply.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        binary: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         known: Option<String>,
@@ -912,11 +916,16 @@ pub enum Reply {
         mime: String,
         #[ts(type = "number")]
         size: u64,
-        /// Base64. Omitted on a digest match, or above the file limit.
+        /// SHA-256 of the file, omitted above the file limit.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         digest: Option<String>,
+        /// Base64 when sent inline.
         data: Option<String>,
+        /// Sent separately on the same request lane.
+        #[serde(skip)]
+        #[ts(skip)]
+        bytes: Vec<u8>,
     },
     Dir {
         path: String,
@@ -1405,9 +1414,13 @@ pub enum DaemonToClient {
         reason: String,
     },
     /// The JSON header of a binary block. A line feed separates it from
-    /// an independently deflated slice of the UTF-8 frame.
+    /// a deflated slice of a UTF-8 frame or an opt-in raw file block.
     Chunk {
         lane: Lane,
+        /// Total byte length on each raw file block.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        file_size: Option<u32>,
         last: bool,
     },
     /// Live frames have a separate window so a large file cannot hold up

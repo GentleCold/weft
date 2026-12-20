@@ -1,12 +1,58 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { deflateRawSync } from "node:zlib";
 import { Frames } from "../src/lib/history.ts";
 import { createRequests } from "../src/lib/requests.ts";
 
 globalThis.window = { setTimeout, clearTimeout };
+
+const imports = registerHooks({
+  resolve(name, context, next) {
+    if (name === "../proto") return next("../proto/constants.ts", context);
+    return next(["../lib/bytes", "../lib/fileBlocks", "../lib/filetypes", "../strings", "./icons", "./paths", "./bytes"]
+      .includes(name) ? name + ".ts" : name, context);
+  },
+});
+after(() => imports.deregister());
+const { FileBlocks } = await import("../src/lib/fileBlocks.ts");
+
+test("raw files require an active read, a single exact length and a matching digest", async () => {
+  const data = Buffer.alloc(14 << 20, 0xa5);
+  const reply = { kind: "file", data: null, size: data.length, digest: createHash("sha256").update(data).digest("hex") };
+  const frames = new Frames();
+  let received = 0;
+  const blocks = new FileBlocks((n, total) => {
+    assert(n > received && total === data.length);
+    received = n;
+  });
+  const header = { type: "chunk", lane: "file", file_size: data.length, last: false };
+  const part = data.subarray(0, 60 << 10);
+  assert.throws(() => frames.read(header, part), /unexpected/);
+  frames.file(header.lane, assert.fail, blocks);
+  frames.read(header, part);
+  await assert.rejects(blocks.finish(reply));
+  while (received < data.length) {
+    const end = Math.min(received + part.length, data.length);
+    frames.read({ ...header, last: end === data.length }, data.subarray(received, end));
+  }
+  assert.deepEqual(Buffer.from(await blocks.finish(reply)), data);
+  await assert.rejects(blocks.finish({ ...reply, digest: "stale" }));
+  await assert.rejects(blocks.finish({ ...reply, data: "mixed" }));
+  const bytes = new ArrayBuffer(data.length);
+  await assert.rejects(blocks.finish({ ...reply, decoded: { bytes, blob: new Blob([bytes]) } }));
+  frames.drop(header.lane);
+  assert.throws(() => frames.read(header, part), /unexpected/);
+  const other = new FileBlocks(() => {});
+  assert(!other.append(part, (20 << 20) + 1, false));
+  assert(!other.append(part, part.length, false));
+  assert(!other.append(part, data.length, true));
+  assert(other.append(part, data.length, false));
+  assert(!other.append(part, data.length - 1, false));
+  assert(!other.append(part, part.length, true));
+});
 
 test("completed file workers release assembly bytes and keep their download slots", async (t) => {
   const workers = new Map();
@@ -98,13 +144,16 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   const fixture = "data:text/javascript," + encodeURIComponent(`
     export const fileKey = (_, path) => path;
     export const sessionAsset = () => ({
+      retain: async () => {},
       read: async () => ({ bytes: new ArrayBuffer(1), meta: { path: "example", mime: "text/plain", digest: "old" } }),
     });
     export class DaemonError extends Error {}
-    export const reachable = () => true;
+    let online = true;
+    export const reachable = () => online;
+    export const connect = value => { online = value; };
     export const calls = [];
-    export const query = (_, request, kind, signal) => new Promise((resolve, reject) => {
-      calls.push({ request, signal, resolve });
+    export const query = (_, request, kind, signal, options) => new Promise((resolve, reject) => {
+      calls.push({ request, signal, resolve, reject, ...options });
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
   `);
@@ -113,14 +162,13 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
       if (name === "solid-js") return next(name, { ...context, conditions: ["browser", ...context.conditions] });
       if (context.parentURL.endsWith("/state/files.ts")) {
         if (name === "./hub" || name === "./sessions") return next(fixture, context);
-        if (name === "../lib/bytes") return next(name + ".ts", context);
       }
       return next(name, context);
     },
   });
   t.after(() => hooks.deregister());
   const { createRoot, createEffect, createSignal } = await import("solid-js");
-  const { calls } = await import(fixture);
+  const { calls, connect } = await import(fixture);
   const { fileOf, clearFiles } = await import("../src/state/files.ts");
   const [first, showFirst] = createSignal(true);
   const [second, showSecond] = createSignal(true);
@@ -132,6 +180,7 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   await tick();
   const cached = fileOf("s", "example", false).file;
   assert.ok(cached.url);
+  assert.equal(fileOf("s", "example", false).validation, "pending");
   assert.equal(calls.length, 1);
   showFirst(false);
   await tick();
@@ -147,4 +196,102 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   calls[1].resolve({ kind: "file", digest: "old", data: null });
   await tick();
   assert.equal(fileOf("s", "example", false).file, cached);
+  assert.equal(fileOf("s", "example", false).validation, undefined);
+
+  const [visible, show] = createSignal(true);
+  const stop = createRoot(dispose => {
+    createEffect(() => fileOf("s", "clip.mp4", visible()), () => {});
+    return dispose;
+  });
+  t.after(stop);
+  await tick();
+  const video = () => fileOf("s", "clip.mp4", false);
+  const copy = video().file;
+  assert.equal(video().validation, "pending");
+  assert.equal(calls[2].request.known, "old");
+  assert(calls[2].separate);
+  calls[2].blocks.append(new Uint8Array(1024), 4096, false);
+  await tick();
+  assert.equal(video().file, copy);
+  assert.deepEqual(video().progress, { received: 1024, size: 4096 });
+  calls[2].reject(Error("offline"));
+  await tick();
+  assert(!calls[3].separate);
+  assert.equal(video().progress, undefined);
+  assert.equal(video().file, copy);
+  assert.equal(video().validation, "pending");
+  calls[3].reject(Error("request timed out"));
+  await tick();
+  assert.equal(video().validation, "offline");
+  assert.equal(video().file, copy);
+  assert.equal(calls.length, 4);
+  show(false);
+  await tick();
+  show(true);
+  await tick();
+  assert.equal(calls.length, 5);
+  assert(calls[4].separate);
+  assert.equal(calls[4].request.known, "old");
+  assert.equal(video().validation, "pending");
+  calls[4].blocks.append(new Uint8Array(512), 1024, false);
+  await tick();
+  show(false);
+  await tick();
+  assert(calls[4].signal.aborted);
+  connect(false);
+  show(true);
+  await tick();
+  assert.equal(calls.length, 5);
+  assert.equal(video().file, copy);
+  assert.equal(video().progress, undefined);
+  assert.equal(video().validation, "offline");
+  show(false);
+  await tick();
+  connect(true);
+  show(true);
+  await tick();
+  assert.equal(calls[5].request.known, "old");
+  // A second thread sharing the URL must not observe cancellation as
+  // a successful validation, even for one render before its own read.
+  const shared = () => fileOf("other", "clip.mp4", false);
+  assert.equal(shared().validation, "pending");
+  show(false);
+  clearFiles("s");
+  assert.equal(shared().file, copy);
+  assert.equal(shared().validation, "offline");
+  assert(calls[5].signal.aborted);
+  await tick();
+  const leave = createRoot(dispose => {
+    createEffect(() => fileOf("other", "clip.mp4"), () => {});
+    return dispose;
+  });
+  t.after(leave);
+  await tick();
+  assert.equal(shared().validation, "pending");
+  calls[6].resolve({ kind: "file", digest: "old", data: null });
+  await tick();
+  assert.equal(shared().validation, undefined);
+
+  // A thumbnail may outlive the viewer. The timeout itself must not
+  // cause a loop, but mounting a second reader must try again.
+  const thumbnail = createRoot(dispose => {
+    createEffect(() => fileOf("other", "photo.jpg"), () => {});
+    return dispose;
+  });
+  t.after(thumbnail);
+  await tick();
+  calls[7].reject(Error("request timed out"));
+  await tick();
+  assert.equal(calls.length, 8);
+  const viewer = createRoot(dispose => {
+    createEffect(() => fileOf("other", "photo.jpg"), () => {});
+    return dispose;
+  });
+  t.after(viewer);
+  await tick();
+  assert.equal(calls.length, 9);
+  assert.equal(calls[8].request.known, "old");
+  calls[8].reject(Error("request timed out"));
+  await tick();
+  assert.equal(calls.length, 9);
 });
