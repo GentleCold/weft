@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.24 - 2026-12-20
+
+### Features
+
+- **game**: Add one-touch autoplay and smooth Weave Rush combat
+
 ## 0.1.23 - 2026-12-20
 
 ### Features
