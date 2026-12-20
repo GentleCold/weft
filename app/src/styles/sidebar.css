@@ -42,7 +42,7 @@
   overflow-y: auto;
   padding-bottom: 18px;
   overscroll-behavior-y: contain;
-  scroll-padding-block: calc(44px + var(--pin-height, 0px)) 16px;
+  scroll-padding-block: 44px 16px;
   --row-height: max(50px, 1.48em + 28px);
 }
 @supports not selector(:popover-open) {
@@ -61,7 +61,7 @@
 }
 .project-head {
   position: sticky;
-  top: var(--pin-height, 0px);
+  top: 0;
   z-index: 1;
   display: flex;
   align-items: center;
@@ -559,8 +559,7 @@
 }
 
 /* All pins share the same scroll position as the projects. */
-.pin-list { padding-block: 2px 12px; background: var(--canvas); }
-.pin-list.fixed { position: sticky; top: 0; z-index: 5; }
+.pin-list { padding-block: 2px 12px; }
 .pin-list::before { display: none; }
 .pin-list::after {
   content: "";

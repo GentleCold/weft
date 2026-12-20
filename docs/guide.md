@@ -192,10 +192,9 @@ extracting files and diagrams from incomplete Markdown.
 
 Click a thread title to rename it. **Pin** moves the thread above the
 projects on that machine. A tinted tile and a heavier title distinguish
-pinned threads. They stay visible while you scroll projects when space
-allows. Longer groups scroll with the projects in one list.
-Drag a handle to rearrange them or
-focus a handle and press ↑ or ↓. Pins and their order sync across devices.
+pinned threads. Pins and projects scroll together in one list. Drag a
+handle to rearrange pins or focus a handle and press ↑ or ↓. Pins and
+their order sync across devices.
 New pins go first. Replies leave the order unchanged. **Unpin** takes
 the thread back to its project and opens the project if necessary.
 
