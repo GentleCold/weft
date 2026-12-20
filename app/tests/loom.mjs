@@ -120,6 +120,32 @@ test("three connected loops release a wave, draw distant pickups and weave a gol
   assert(g.piece().yarns.includes(6));
 });
 
+test("seam damages outside enemies without inflating the capture count or triggering feast", () => {
+  for (const enclosed of [false, true]) {
+    const g = new Rush(9);
+    g.active.add("seam");
+    g.active.add("feast");
+    g.hp = 4;
+    g.bugs.length = 4;
+    for (const bug of g.bugs) Object.assign(bug, { x: enclosed ? 40 : -40, y: 40 });
+    g.trail = [[0, 0], [40, 0], [80, 0], [80, 80], [0, 80], [0, 20]].map(([x, y]) => ({ x, y, time: 0 }));
+    g.step();
+    assert.equal(g.kills, 4);
+    assert.equal(g.combo, enclosed ? 4 : 0);
+    assert.equal(g.hp, enclosed ? 5 : 4);
+  }
+});
+
+test("the newest boss takes priority if a previous one is still alive", () => {
+  const g = new Rush(7);
+  for (const [time, name] of [[55, "spindle"], [130, "scissors"], [FINAL, "eclipse"]]) {
+    g.tick = time * HZ - 1;
+    g.step();
+    assert.equal(g.boss.kind, name);
+  }
+  assert.equal(g.bugs.filter(b => b.elite).length, 3);
+});
+
 test("even lethal hits must wait out both final boss wards", () => {
   const g = new Rush(12);
   g.tick = FINAL * HZ - 1;

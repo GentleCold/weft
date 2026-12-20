@@ -177,6 +177,9 @@ export class Rush {
     for (let i = 0; i < 6; i++) this.spawn("mite", offset(this.player, i * TAU / 6, 96 + 25 * i));
   }
   get time() { return this.tick / HZ; }
+  get boss() {
+    for (let i = this.bugs.length - 1; i >= 0; i--) if (this.bugs[i].elite) return this.bugs[i];
+  }
   get max() { return 8 + 2 * this.rank("heart"); }
   get goal() { return 2 + Math.ceil(this.level ** 1.45 * 1.22); }
   get cooldown() { return 3.2 - .48 * this.rank("dash"); }
@@ -607,9 +610,9 @@ export class Rush {
       const power = (42 + Math.sqrt(area) * .43) * (1 + .4 * this.rank("knot"));
       let caught = 0;
       for (const b of this.bugs) {
-        if (!inside(b, points) && (!this.has("seam") || length(p, b) > 104)) continue;
-        this.hit(b, power);
-        caught++;
+        const enclosed = inside(b, points);
+        if (enclosed) caught++;
+        if (enclosed || this.has("seam") && length(p, b) <= 104) this.hit(b, power);
       }
       for (const s of this.shots) if (s.side === "enemy" && inside(s, points)) s.left = 0;
       for (const f of this.fibers) if (inside(f, points)) f.pull = true;

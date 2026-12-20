@@ -107,7 +107,7 @@ export function Loom(props: { onClose: () => void }) {
   const capacity = createMemo(() => run().max);
   const lives = createMemo(() => Array.from({ length: capacity() }, (_, i) => i));
   const boss = createMemo(() => {
-    const target = run().bugs.find(b => b.elite);
+    const target = run().boss;
     if (target) return { kind: target.kind, hp: target.hp, max: target.max };
   });
   const action = () => done() ? label.next : run().tick ? label.resume : label.start;

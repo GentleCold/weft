@@ -103,8 +103,9 @@ export function painter() {
     c.lineJoin = c.lineCap = "round";
     const p = g.player;
     c.save();
-    c.translate(-p.x, -p.y);
-    const l = p.x - width / 2, t = p.y - height / 2;
+    const grid = still ? { x: 0, y: 0 } : p;
+    c.translate(-grid.x, -grid.y);
+    const l = grid.x - width / 2, t = grid.y - height / 2;
     c.beginPath();
     for (let x = Math.ceil(l / 24) * 24; x < l + width; x += 24) {
       c.moveTo(x, t); c.lineTo(x, t + height);
@@ -122,6 +123,7 @@ export function painter() {
         c.fillRect(x - .7, y - 3, 1.4, 6);
       }
     }
+    if (still) c.translate(-p.x, -p.y);
     if (intro) {
       // A sample of a finished crossing behind the starting shuttle.
       for (let i = 0; i < 7; i++) {
