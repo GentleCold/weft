@@ -730,7 +730,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     Some("user_message_chunk") => {
                         if parent.is_none() {
                             plans.clear();
-                            interrupt_history_plans(&mut plan_calls, &calls, &mut items);
+                            interrupt_history_plans(&mut plan_calls, &mut calls, &mut items);
                             point = cursor.take().map(|at| {
                                 Some(Origin {
                                     session: id.to_owned(),
@@ -800,7 +800,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
             _ => {}
         }
     }
-    interrupt_history_plans(&mut plan_calls, &calls, &mut items);
+    interrupt_history_plans(&mut plan_calls, &mut calls, &mut items);
     for item in &mut items {
         if let ItemBody::Thought { done, .. } = &mut item.body {
             *done = true;
@@ -1149,12 +1149,13 @@ fn interrupted_plan() -> ItemBody {
 
 fn interrupt_history_plans(
     plans: &mut PlanCalls,
-    calls: &HashMap<String, usize>,
+    calls: &mut HashMap<String, usize>,
     items: &mut Vec<Kept>,
 ) {
-    for plan in std::mem::take(&mut plans.pending).into_values() {
+    for (id, plan) in std::mem::take(&mut plans.pending) {
         let mut item = Kept::new(0, interrupted_plan(), None);
         item.parent = plan.parent.as_ref().and_then(|id| calls.get(id).copied());
+        calls.insert(id, items.len());
         items.push(item);
     }
 }
@@ -1448,19 +1449,18 @@ mod tests {
         let start = json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"update_steps",
             "parentToolCallId":"child","rawInput":{"steps":[{"title":"Check","status":"done"}]}});
         assert!(matches!(activity(&start, &mut pending), Activity::Pending));
-        let calls = HashMap::from([("child".to_string(), 0)]);
+        let mut calls = HashMap::from([("child".to_string(), 0)]);
         let mut items = vec![Kept::new(0, ItemBody::Plan { steps: vec![] }, None)];
-        interrupt_history_plans(&mut pending, &calls, &mut items);
-        interrupt_history_plans(&mut pending, &calls, &mut items);
+        interrupt_history_plans(&mut pending, &mut calls, &mut items);
+        interrupt_history_plans(&mut pending, &mut calls, &mut items);
         assert_eq!(items.len(), 2);
         assert_eq!(items[1].parent, Some(0));
-        assert!(matches!(
-            items[1].body,
-            ItemBody::Tool {
-                status: ToolStatus::Failed,
-                ..
-            }
-        ));
+        let late = json!({"sessionUpdate":"tool_call_update","toolCallId":"call",
+            "content":[{"type":"diff","path":"note.md","oldText":"before","newText":"after"}]});
+        assert!(matches!(activity(&late, &mut pending), Activity::Patch));
+        update_tool(&mut items[calls["call"]].body, &late);
+        assert!(matches!(&items[1].body,
+            ItemBody::Tool { status: ToolStatus::Failed, diffs, .. } if diffs.len() == 1));
     }
 
     #[test]
@@ -1533,7 +1533,7 @@ mod tests {
             ItemBody::Plan { .. }
         ));
         let mut items = Vec::new();
-        interrupt_history_plans(&mut calls, &HashMap::new(), &mut items);
+        interrupt_history_plans(&mut calls, &mut HashMap::new(), &mut items);
         assert!(items.is_empty());
         assert!(matches!(
             placed(&late, &mut calls),
