@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  apply, bonds, chargeRange, command, enemies, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs, readShelf, REDRAW,
-  Rush, SELECT, skills, unlocks,
-} from "../src/lib/loom.ts";
+import { registerHooks } from "node:module";
+import { arms, arsenal, bosses, enemies, shrines, variants } from "../src/lib/expedition.ts";
+
+const imports = registerHooks({
+  resolve(name, context, next) {
+    return next(name === "./expedition" ? name + ".ts" : name, context);
+  },
+});
+const {
+  apply, bonds, chargeRange, command, core, empowered, FINAL, HZ, inside, KEEP, LIMIT, linked, loop, pairs,
+  readShelf, REDRAW, Rush, SELECT, skills, unlocks, weapons,
+} = await import("../src/lib/loom.ts");
+imports.deregister();
 
 test("a dash can cross the tail, but retracing a line or shaking the pointer cannot close a loop", () => {
   const square = [[0, 0], [50, 0], [100, 0], [100, 100], [20, 100], [20, 40]].map(([x, y]) => ({ x, y }));
@@ -18,9 +27,9 @@ test("a dash can cross the tail, but retracing a line or shaking the pointer can
 });
 
 test("each recipe requires both skills and a third rank, in either order", () => {
-  assert.equal(skills.length, 24);
+  assert.equal(core.length, 24);
   assert.equal(bonds.length, 24);
-  assert.deepEqual(new Set(Object.values(pairs).flat()), new Set(skills));
+  assert.deepEqual(new Set(Object.values(pairs).flat()), new Set(core));
   assert.equal(new Set(bonds.map(key => [...pairs[key]].sort().join("+"))).size, bonds.length);
   for (const key of bonds) {
     const [a, b] = pairs[key];
@@ -172,14 +181,131 @@ test("the charge lane ends where an unobstructed attacker stops", () => {
   }
 });
 
-test("the newest boss takes priority if a previous one is still alive", () => {
+test("all 42 sigils strike, inherit their own element and resonate only with the matching ability", () => {
+  assert.equal(new Set(skills).size, 66);
+  assert.equal(weapons.size, 51);
+  for (const key of arms) {
+    const { catalyst, dye } = arsenal.get(key);
+    const g = new Rush(9);
+    const [a, b] = g.bugs;
+    g.bugs = [a, b];
+    Object.assign(a, { x: 52, y: 0, hp: 1000 });
+    Object.assign(b, { x: 66, y: 0, hp: 1000 });
+    g.choices = [key];
+    assert(apply(g, SELECT));
+    g.attack();
+    assert.equal(a.hp, 977);
+    if (dye === "rime") assert(a.ice > 0);
+    if (dye === "blight") assert(a.stain > 0);
+    if (dye === "tide") assert.equal(b.x, a.x);
+    if (dye === "volt") assert(b.hp < a.hp);
+    if (dye === "quartz") assert.equal(g.shots.length, 6);
+    if (dye === "cinder") {
+      g.tick = HZ / 2;
+      g.attack();
+      assert(a.hp < 977);
+    }
+    assert(!empowered({ [key]: 3 }, key));
+    assert(!empowered({ [key]: 1, [catalyst]: 1 }, key));
+    assert(empowered({ [key]: 1, [catalyst]: 2 }, key));
+    assert(empowered({ [key]: 2, [catalyst]: 1 }, key));
+  }
+});
+
+test("full weapon slots leave room to improve gear and take support abilities", () => {
+  const g = new Rush(31);
+  for (const skill of arms.slice(0, 5)) {
+    g.choices = [skill];
+    g.choose(0);
+  }
+  for (let i = 0; i < 38; i++) {
+    g.xp = g.goal;
+    g.step();
+    assert.equal(new Set(g.choices).size, 3);
+    for (const skill of g.choices) {
+      assert(g.rank(skill) < 3 && (!weapons.has(skill) || g.rank(skill)));
+    }
+    assert(apply(g, SELECT));
+  }
+});
+
+test("boss kills stop the clock for a choice of two new regions, including at the deadline", () => {
   const g = new Rush(7);
-  for (const [time, name] of [[55, "spindle"], [130, "scissors"], [FINAL, "eclipse"]]) {
+  for (const [act, time] of [55, 130, FINAL].entries()) {
     g.tick = time * HZ - 1;
     g.step();
-    assert.equal(g.boss.kind, name);
+    assert.equal(g.boss.kind, g.route.ruler);
+    assert.equal(g.act, act);
+    if (act === 2) break;
+    g.tick = g.deadline * HZ - 1;
+    g.boss.hp = 0;
+    g.immune = 1;
+    g.hp = 4;
+    g.step();
+    assert(!g.done);
+    assert.equal(new Set([...g.visited, ...g.routes.map(r => r.realm)]).size, act + 3);
+    assert(!apply(g, REDRAW) && !apply(g, SELECT + 2) && !apply(g, 0));
+    const dest = g.routes[act];
+    assert(apply(g, SELECT + act));
+    assert.equal(g.route, dest);
+    assert.equal(g.rerolls, act ? 5 : 3);
+    assert.equal(g.hp, act ? 4 : 6);
+    assert(!g.choosing && !g.boss && !g.shots.length && !g.hazards.length);
+    assert.equal(g.buildings[0].kind, dest.shrine);
+    assert.equal(new Set(g.buildings.map(site => site.kind)).size, 3);
   }
-  assert.equal(g.bugs.filter(b => b.elite).length, 3);
+});
+
+test("each ruler attacks and all local hosts have a distinct trait pairing", () => {
+  assert.equal(new Set(enemies).size, 60);
+  assert.equal(new Set(variants.map(v => v.host + v.trait)).size, 36);
+  for (const kind of bosses) {
+    const g = new Rush(45);
+    g.bugs = [];
+    g.spawn(kind, { x: 100, y: 0 });
+    g.boss.timer = 1;
+    for (let i = 0; i < 17; i++) g.enemies();
+    assert(g.shots.length || g.hazards.length || g.bugs.length > 1, kind);
+  }
+});
+
+test("a loop activates a landmark once, two cut along a line and three freeze the interior", () => {
+  for (const kind of shrines) {
+    const g = new Rush(9);
+    g.buildings = [{ x: 40, y: 40, kind, lit: false }];
+    g.dash = 1;
+    g.hp = 3;
+    g.shots = [{ side: "enemy", x: -20, y: 0 }];
+    const loop = () => {
+      g.trail = [[0, 0], [40, 0], [80, 0], [80, 80], [0, 80], [0, 20]].map(([x, y]) => ({ x, y, time: 0 }));
+      g.stitch();
+    };
+    loop();
+    loop();
+    assert.equal(g.captured, 1);
+    g.network();
+    if (kind === "well") assert.equal(g.hp, 5);
+    if (kind === "bell") assert.equal(g.shots.length, 0);
+    if (kind === "forge") assert.equal(g.forgeUntil, 24);
+    if (kind === "gate") assert(!g.dash && g.immune === 4);
+    if (kind === "vault") assert(g.rerolls === 4 && g.xp);
+    if (kind === "tower") assert(g.bugs.some(b => b.hp <= 0));
+  }
+  const g = new Rush(9);
+  const [edge, center] = g.bugs;
+  Object.assign(edge, { x: 0, y: -80, hp: 200 });
+  Object.assign(center, { x: 0, y: 0, hp: 200 });
+  g.buildings = [
+    { x: -120, y: -80, kind: "forge", lit: true }, { x: 120, y: -80, kind: "well", lit: true },
+    { x: 0, y: 140, kind: "gate", lit: false },
+  ];
+  g.network();
+  assert.equal(edge.hp, 138);
+  assert.equal(center.hp, 200);
+  g.buildings[2].lit = true;
+  g.tick = 2 * HZ;
+  g.network();
+  assert(center.ice && center.hp === 158);
 });
 
 test("a loose fiber can heal only one leech in a step", () => {
@@ -209,9 +335,10 @@ test("plague spreads when the last tick of dye is lethal", () => {
 
 test("even lethal hits must wait out both final boss wards", () => {
   const g = new Rush(12);
+  g.visited = ["grove", "kiln", "frost"];
   g.tick = FINAL * HZ - 1;
   g.step();
-  const boss = g.bugs.find(b => b.kind === "eclipse");
+  const boss = g.boss;
   const strike = () => {
     g.shots.push({ side: "needle", x: boss.x, y: boss.y, vx: 0, vy: 0, left: 1, strength: boss.max,
       hits: 1, hit: new Set() });
@@ -236,7 +363,8 @@ function play(seed, move) {
   let moves = "";
   while (!game.done) {
     let code;
-    if (game.choices.length) {
+    if (game.routes.length) code = SELECT;
+    else if (game.choices.length) {
       const options = game.choices.map((key, index) => ({
         index, weight: (unlocks(game.build, key).length ? 10 : 0) + Number(!!game.rank(key)) +
           (key === "mend" || key === "shield" ? 4 : 0),
@@ -262,7 +390,9 @@ test("the same decisions cannot win standing still, a moving build can survive a
   const winner = seeds.map(seed => play(seed, true)).find(run => run.game.won);
   assert(winner, "a moving build should be able to finish the run");
   const { game, moves, seen, phases } = winner;
-  assert.deepEqual(seen, new Set(enemies));
+  assert.equal(game.visited.length, 3);
+  assert.equal(bosses.filter(b => seen.has(b)).length, 3);
+  assert(variants.some(v => seen.has(v.key)));
   assert.deepEqual(phases, new Set([0, 1, 2]));
   assert(game.won && game.time > FINAL + 6 && game.time < LIMIT);
   assert(game.loops > 10 && game.active.size >= 4);
@@ -278,7 +408,7 @@ test("the same decisions cannot win standing still, a moving build can survive a
 
 test("a time limit ends the round and malformed or oversized saves are rejected", () => {
   const game = new Rush(3);
-  game.tick = LIMIT * HZ - 1;
+  game.tick = game.deadline * HZ - 1;
   game.step();
   assert(game.done && !game.won && game.hp);
   const piece = game.piece();
@@ -292,7 +422,6 @@ test("a time limit ends the round and malformed or oversized saves are rejected"
 });
 
 test("leaving a live round saves once, releases the frame and restores a paused game", async t => {
-  const { registerHooks } = await import("node:module");
   const hooks = registerHooks({
     resolve(name, context, next) {
       if (name === "solid-js") return next(name, { ...context, conditions: ["browser", ...context.conditions] });

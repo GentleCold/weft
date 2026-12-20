@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { inTauri } from "../lib/device";
 import { saveDocument } from "../lib/documentSave";
-import { KEEP, type Piece } from "../lib/loom";
+import { KEEP, readShelf, type Piece } from "../lib/loom";
 import { landscapes, ribbons, textiles, unbound, weaveRush, wif, type Fabric, type Landscape } from "../lib/weaving";
 import { saveOnDevice, savingFile } from "../state/download";
 import { profileKey } from "../state/pairing";
@@ -42,6 +42,10 @@ export function FabricView(props: { art: Artwork; face?: Face; count?: number; s
 export function Album(props: { runs: Piece[]; hidden: boolean; view: (art: Artwork) => void }) {
   const previous: Artwork[] = [];
   let failed = false;
+  try {
+    const earlier = readShelf(localStorage.getItem(profileKey("weft.rush")));
+    previous.push(...earlier.pieces.map(woven));
+  } catch { failed = true; }
   try {
     for (const cloth of ribbons(localStorage.getItem(profileKey("weft.glow")))) {
       previous.push({ title: word.colors[cloth.palette], cloth });

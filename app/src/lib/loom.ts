@@ -1,15 +1,23 @@
+import {
+  arms, arsenal, crossroads, isBoss, shrines, species, variant, variants,
+  type Dye, type Insect, type Kind, type Realm, type Route, type Ruler, type Shrine, type Weapon,
+} from "./expedition";
+
 // Weave Rush. Only this simulation owns the clock and random stream.
 // One fixed step per input makes pausing independent of paint frequency.
 export const HZ = 30;
 export const FINAL = 210;
 export const LIMIT = 270;
 export const KEEP = 24;
-export const skills = [
+export const core = [
   "needle", "wheel", "bolt", "mine", "grid", "return", "twin", "frost", "pulse", "dye",
   "power", "haste", "pierce", "scope", "crit", "magnet", "step", "heart", "mend", "shield",
   "silk", "knot", "echo", "dash",
 ] as const;
+export const skills = [...core, ...arms];
 export type Skill = typeof skills[number];
+export const weapons = new Set<Skill>([...core.slice(0, 9), ...arms]);
+export const weapon = (key: Skill) => arsenal.get(key as Weapon);
 export const pairs = {
   arc: ["needle", "bolt"], satellites: ["wheel", "twin"], lattice: ["grid", "mine"],
   seam: ["return", "silk"], shatter: ["frost", "pulse"], plague: ["dye", "pierce"],
@@ -24,6 +32,10 @@ export type Bond = keyof typeof pairs;
 export const bonds = Object.keys(pairs) as Bond[];
 export type Build = Partial<Record<Skill, number>>;
 export const rank = (build: Build, skill: Skill) => build[skill] ?? 0;
+export function empowered(build: Build, key: Skill) {
+  const spec = weapon(key);
+  return !!spec && !!build[key] && !!build[spec.catalyst] && rank(build, key) + rank(build, spec.catalyst) >= 3;
+}
 export function linked(build: Build, bond: Bond) {
   const [a, b] = pairs[bond].map(key => rank(build, key));
   return a > 0 && b > 0 && a + b >= 3;
@@ -33,26 +45,23 @@ export function unlocks(build: Build, skill: Skill) {
   return bonds.filter(b => !linked(build, b) && linked(next, b));
 }
 
-export const enemies = [
-  "mite", "dart", "split", "gnat", "shear", "archer", "shell", "moth", "bloom", "leech", "guard", "brood",
-  "spindle", "scissors", "eclipse",
-] as const;
-export type Kind = typeof enemies[number];
 // Health, speed and contact radius in world units.
-const stats: Record<Kind, [number, number, number]> = {
+const stats: Record<Insect | Ruler, [number, number, number]> = {
   mite: [9, 51, 9], dart: [14, 54, 10], split: [23, 45, 13], gnat: [4, 95, 6],
   shear: [18, 71, 11], archer: [15, 52, 10], shell: [58, 36, 16], moth: [16, 83, 10],
   bloom: [24, 46, 12], leech: [13, 99, 8], guard: [32, 63, 13], brood: [38, 35, 14],
-  spindle: [260, 63, 23], scissors: [520, 72, 25], eclipse: [3900, 106, 32],
+  spindle: [460, 63, 23], queen: [485, 66, 24], anvil: [540, 56, 27], phoenix: [420, 86, 24],
+  siren: [450, 82, 23], nautilus: [510, 65, 26], scissors: [470, 72, 25], glacier: [520, 61, 25],
+  bastion: [530, 58, 26], oracle: [440, 86, 22], eclipse: [480, 90, 28], widow: [460, 69, 25],
 };
-export const waves = [0, 25, 55, 80, 110, 145, 180, FINAL];
-const groups: Kind[][] = [
+const waves = [0, 25, 55, 80, 110, 145, 180, FINAL];
+const groups: Insect[][] = [
   ["mite", "mite", "dart"], ["mite", "split", "moth", "mite"],
   ["mite", "dart", "shear", "shell"], ["archer", "mite", "split", "gnat", "moth"],
   ["shell", "bloom", "shear", "leech", "mite"], ["guard", "dart", "brood", "archer", "moth"],
   ["brood", "guard", "leech", "bloom", "split", "shear"], ["dart", "mite", "gnat", "moth"],
 ];
-export function wave(at: number) {
+function wave(at: number) {
   return waves.filter(start => at >= start).length - 1;
 }
 export interface Point { x: number; y: number }
@@ -62,7 +71,8 @@ interface Bug extends Point {
 }
 const windup = Math.floor(.62 * HZ);
 const chargeSteps = 16;
-const charges = (b: Bug) => b.kind === "dart" || b.kind === "scissors" || b.kind === "eclipse";
+const charges = (b: Bug) => species(b.kind) === "dart" || b.kind === "scissors" || b.kind === "eclipse" ||
+  b.kind === "phoenix" || b.kind === "anvil";
 const chargeSpeed = (b: Bug) => b.elite ? 465 : 380;
 
 // Timers count whole simulation steps. The warning marks the full
@@ -76,13 +86,19 @@ interface Shot extends Point {
   hits: number; returning?: boolean; hit: Set<number>;
 }
 interface Fiber extends Point { value: number; pull: boolean; gift: boolean }
-interface Mark { points: Point[]; color: string; left: number; duration: number; radius: number }
+interface Mark { closed: boolean; points: Point[]; color: string; left: number; duration: number; radius: number }
 interface Stitch extends Point { time: number }
+interface Building extends Point { kind: Shrine; lit: boolean }
+const encounters = [55, 130, FINAL];
+const deadlines = [95, 172, LIMIT];
 export interface Piece { seed: number; picks: number[]; yarns: number[]; points: number }
 export const geometry = {
   indigo: "#37477d", gold: "#c57614", teal: "#098676", red: "#c13f35", ice: "#2584bb", plum: "#92529a",
 };
 const { gold, teal, red, ice, plum } = geometry;
+export const pigments: Record<Dye, string> = {
+  rime: ice, cinder: gold, tide: teal, blight: plum, volt: "#4368c3", quartz: "#b76494",
+};
 const TAU = Math.PI * 2;
 const copy = ({ x, y }: Point) => ({ x, y });
 // Round distances so equidistant split enemies keep their spawn order
@@ -160,13 +176,24 @@ export class Rush {
   build: Build = { needle: 1 };
   active = new Set<Bond>();
   choices: Skill[] = [];
+  routes: Route[] = [];
+  route: Route;
+  visited: Realm[];
+  buildings: Building[] = [];
+  captured = 0;
+  private weaveAt = 0;
+  private forgeUntil = 0;
+  private volley = 0;
+  private sigils: { at: number; point: Point; power: number }[] = [];
+  private equipped: Weapon[] = [];
+  private spools = 0;
   bugs: Bug[] = [];
   shots: Shot[] = [];
   fibers: Fiber[] = [];
   mines: Stitch[] = [];
   trail: Stitch[] = [];
   marks: Mark[] = [];
-  hazards: (Point & { ends: number; radius: number })[] = [];
+  hazards: (Point & { ends: number; radius: number; delay: number })[] = [];
   phase = 0;
   ward = 0;
   private trapAt = 16;
@@ -185,6 +212,9 @@ export class Rush {
 
   constructor(seed: number) {
     this.seed = this.random = seed;
+    this.route = crossroads([], () => this.roll())[0];
+    this.visited = [this.route.realm];
+    this.place();
     for (let i = 0; i < 6; i++) this.spawn("mite", offset(this.player, i * TAU / 6, 96 + 25 * i));
   }
   get time() { return this.tick / HZ; }
@@ -193,8 +223,12 @@ export class Rush {
   }
   get max() { return 8 + 2 * this.rank("heart"); }
   get goal() { return 2 + Math.ceil(this.level ** 1.45 * 1.22); }
+  get held() { return skills.filter(s => weapons.has(s) && this.rank(s)).length; }
   get cooldown() { return 3.2 - .48 * this.rank("dash"); }
-  get done() { return this.won || this.hp <= 0 || this.time >= LIMIT; }
+  get act() { return this.visited.length - 1; }
+  get deadline() { return deadlines[this.act]; }
+  get choosing() { return !!(this.routes.length || this.choices.length); }
+  get done() { return this.won || this.hp <= 0 || this.time >= this.deadline && !this.routes.length; }
   rank(key: Skill) { return rank(this.build, key); }
   has(bond: Bond) { return this.active.has(bond); }
   private roll() {
@@ -202,7 +236,9 @@ export class Rush {
     return this.random / 4294967296;
   }
   private offer() {
-    const pool = skills.filter(s => this.rank(s) < 3 && !this.choices.includes(s));
+    const full = this.held >= 6;
+    const pool = skills.filter(s => this.rank(s) < 3 && !this.choices.includes(s) &&
+      (!full || !weapons.has(s) || this.rank(s)));
     const result: Skill[] = [];
     const take = (options: Skill[]) => {
       if (options.length) {
@@ -211,10 +247,14 @@ export class Rush {
         pool.splice(pool.indexOf(card), 1);
       }
     };
-    // A guaranteed build path alongside a fresh technique and a wild card.
-    const linked = pool.filter(s => unlocks(this.build, s).length);
-    take(linked.length && this.roll() < .68 ? linked : pool.filter(s => this.rank(s)));
-    take(pool.filter(s => !this.rank(s) && skills.indexOf(s) < 10));
+    // Leave room for growth and passives even with a large weapon pool.
+    const links = pool.filter(s => unlocks(this.build, s).length ||
+      this.equipped.some(k => weapon(k)?.catalyst === s && !empowered(this.build, k)));
+    take(links.length && this.roll() < .63 ? links : pool.filter(s => this.rank(s)));
+    const fresh = pool.filter(s => !this.rank(s) && weapons.has(s));
+    const classic = fresh.filter(s => !weapon(s));
+    take(classic.length && this.roll() < .42 ? classic : fresh);
+    take(pool.filter(s => !weapons.has(s)));
     while (result.length < 3 && pool.length) take(pool);
     for (let i = result.length - 1; i > 0; i--) {
       const j = Math.floor(this.roll() * (i + 1));
@@ -228,8 +268,36 @@ export class Rush {
     this.offer();
   }
   choose(index: number) {
+    if (this.routes.length) {
+      const route = this.routes[index];
+      if (!route) return;
+      this.route = route;
+      this.visited.push(route.realm);
+      this.routes = [];
+      this.place();
+      this.immune = Math.max(this.immune, 1.5);
+      this.bugs = [];
+      this.shots = [];
+      this.hazards = [];
+      this.mines = [];
+      this.trail = [];
+      this.marks = [];
+      this.echoes = [];
+      this.sigils = [];
+      this.vacuum = Math.max(this.vacuum, this.time + 1);
+      this.trapAt = this.time + 6;
+      this.volley = 0;
+      this.chain = 0;
+      if (route.peril) {
+        this.spools++;
+        this.rerolls += 2;
+      } else this.heal(2);
+      this.signal("arrival");
+      return;
+    }
     const card = this.choices[index];
     if (!card) return;
+    if (!this.rank(card) && weapon(card)) this.equipped.push(card as Weapon);
     this.build[card] = this.rank(card) + 1;
     this.color = skills.indexOf(card) % 6;
     if (card === "heart") this.heal(2);
@@ -247,14 +315,16 @@ export class Rush {
   }
   private mark(points: Point[], color: string, radius = 0, duration = .24) {
     if (this.marks.length < 96) {
-      this.marks.push({ points: points.map(copy), color, radius, duration, left: duration });
+      const closed = points.length > 3 && points[0] === points.at(-1);
+      this.marks.push({ closed, points: points.map(copy), color, radius, duration, left: duration });
     }
   }
   private spawn(kind: Kind, p: Point) {
-    const [health, , radius] = stats[kind];
-    const elite = enemies.indexOf(kind) >= 12;
+    const [health, , radius] = stats[species(kind)];
+    const elite = isBoss(kind);
     if (!elite && this.bugs.length >= 108) return;
-    const hp = elite ? health : Math.round(health * (1 + this.time / 70));
+    const scale = elite ? [1, 3.4, 8.75][this.act] : (1 + this.time / 70) * (variant(kind) ? 1.22 : 1);
+    const hp = Math.round(health * scale * (this.route.peril ? 1.23 : 1));
     this.bugs.push({ ...copy(p), id: ++this.serial, kind, radius, elite, hp, max: hp, angle: this.roll() * TAU,
       timer: Math.ceil((1 + this.roll() * 1.7) * HZ), flash: 0, ice: 0, bite: 0, stain: 0 });
   }
@@ -262,7 +332,9 @@ export class Rush {
     const phase = wave(this.time);
     const group = groups[phase];
     if (this.time >= this.spawnAt) {
-      const kind = group[Math.floor(this.roll() * group.length)];
+      const locals = variants.filter(v => v.realm === this.route.realm);
+      const kind = this.time >= 12 && this.roll() < (this.route.peril ? .55 : .34) ?
+        locals[Math.floor(this.roll() * locals.length)].key : group[Math.floor(this.roll() * group.length)];
       this.spawn(kind, offset(this.player, this.roll() * TAU, 285 + this.roll() * 48));
       this.spawnAt = this.time + Math.max(.125, .69 / (1 + this.time / 49));
     }
@@ -273,10 +345,118 @@ export class Rush {
       for (let i = 1; i < n - 1; i++) this.spawn(i % 3 ? "mite" : "gnat", offset(this.player, gap + TAU * i / n, 246));
       this.signal("ring");
     }
-    if ([55, 130, FINAL].includes(this.time)) {
-      const kind = this.time === FINAL ? "eclipse" : this.time === 55 ? "spindle" : "scissors";
-      this.spawn(kind, offset(this.player, this.facing + Math.PI, 218));
-      this.signal(kind);
+    if (this.time === encounters[this.act]) {
+      this.spawn(this.route.ruler, offset(this.player, this.facing + Math.PI, 218));
+      this.signal("boss");
+    }
+  }
+  private place() {
+    const start = this.roll() * TAU;
+    const pool = shrines.filter(s => s !== this.route.shrine);
+    this.buildings = [0, 1, 2].map(i => ({
+      ...offset(this.player, start + i * TAU / 3, 117 + this.roll() * 48),
+      kind: i ? pool.splice(Math.floor(this.roll() * pool.length), 1)[0] : this.route.shrine,
+      lit: false,
+    }));
+  }
+  private kindle(site: Building) {
+    site.lit = true;
+    this.captured++;
+    this.points += 180;
+    this.mark([site], teal, 78, .56);
+    switch (site.kind) {
+      case "well": this.heal(2); break;
+      case "forge": this.forgeUntil = this.time + 24; break;
+      case "bell": this.vacuum = this.time + 3; this.shots = this.shots.filter(s => s.side !== "enemy"); break;
+      case "gate": this.dash = 0; this.immune = Math.max(this.immune, 4); break;
+      case "vault": this.rerolls++; this.xp += Math.ceil(this.goal / 2); break;
+    }
+    this.signal(site.kind);
+  }
+  private network() {
+    // Unlit landmarks reappear down the road when left far behind.
+    for (const site of this.buildings) {
+      if (site.lit || length(site, this.player) < 485) continue;
+      const base = this.facing + (this.roll() - .5) * 2;
+      for (const turn of [0, .6, -.6]) {
+        const candidate = offset(this.player, base + turn, 214);
+        if (this.buildings.every(s => length(s, candidate) > 96)) {
+          Object.assign(site, candidate);
+          break;
+        }
+      }
+    }
+    if (this.weaveAt > this.time) return;
+    this.weaveAt = this.time + 1.4;
+    const sites = this.buildings.filter(s => s.lit);
+    for (const site of sites) {
+      if (site.kind === "tower") this.lightning(site, 4, 33);
+    }
+    for (let i = 0; i < sites.length; i++) for (let j = i + 1; j < sites.length; j++) {
+      const a = sites[i], b = sites[j];
+      this.mark([a, b], teal, 0, .45);
+      for (const bug of this.bugs) if (touches(bug, a, b, 15 + bug.radius)) this.hit(bug, 62);
+    }
+    if (sites.length === 3) {
+      for (const b of this.bugs) if (inside(b, sites)) this.hit(b, 42, true);
+    }
+  }
+  private ring(p: Point, count: number, direction: number) {
+    for (let k = 0; k < count; k++) this.fire(p, direction + TAU * k / count, "enemy");
+  }
+  private trap(p: Point, radius: number, delay: number) {
+    if (this.hazards.length < 14) this.hazards.push({ ...copy(p), radius, ends: this.time + delay, delay });
+  }
+  private barrage(kind: Ruler, origin: Point, a: number) {
+    const p = this.player;
+    const t = this.volley++ * .63;
+    const fan = (at: Point, center: number, n: number, arc: number) => {
+      for (let i = -n; i <= n; i++) this.fire(at, center + arc * i / n, "enemy");
+    };
+    switch (kind) {
+      case "spindle":
+        for (let i = 0; i < 3; i++) fan(origin, t + i * TAU / 3, 1, .26);
+        break;
+      case "queen":
+        this.ring(origin, 6, t);
+        for (const side of [-1, 1]) this.spawn("moth", offset(origin, a + side * 1.5, 40));
+        break;
+      case "anvil":
+        for (let i = -1; i <= 1; i++) this.trap(offset(p, a + Math.PI / 2, 101 * i), 54, 1.05);
+        break;
+      case "phoenix":
+        for (const side of [-1, 1]) fan(origin, a + side * 1.18, 3, .86);
+        break;
+      case "siren":
+        for (let i = -3; i <= 3; i++) {
+          if (i !== this.volley % 5 - 2) this.fire(offset(origin, a + Math.PI / 2, i * 44), a, "enemy");
+        }
+        break;
+      case "nautilus":
+        this.ring(origin, 7, t);
+        this.ring(origin, 7, -t + .45);
+        break;
+      case "scissors":
+        for (let i = 0; i < 4; i++) fan(origin, a + Math.PI * i / 2, 1, .2);
+        break;
+      case "glacier":
+        for (let i = 0; i < 6; i++) this.trap(offset(p, t + i * TAU / 6, 104), 48, 1 + .12 * i);
+        break;
+      case "bastion":
+        this.spawn("guard", offset(origin, a + Math.PI, 40));
+        fan(origin, a, 4, .98);
+        break;
+      case "oracle":
+        for (let i = 0; i < 4; i++) this.trap(offset(p, this.facing, i * 67), 44, .85 + i * .2);
+        break;
+      case "eclipse":
+        this.ring(origin, 12, a);
+        for (let k = 0; k < 3; k++) this.spawn("gnat", offset(origin, k * TAU / 3, 22));
+        break;
+      case "widow":
+        for (const side of [-1, 1]) this.spawn("shear", offset(origin, a + side, 28));
+        for (const s of this.trail.filter((_, i) => i % 28 === 0)) this.trap(s, 36, 1.04);
+        break;
     }
   }
   // A warning stays at its original world position. The attack lands
@@ -286,12 +466,12 @@ export class Rush {
       this.trapAt = this.time + (this.time < FINAL ? 7 - this.time / 46 : 2.25 - this.phase * .32);
       const p = this.player;
       const r = 50 + this.time * .1;
-      const ends = this.time + 1.12 - this.time * .0011;
-      this.hazards.push({ ...p, radius: r, ends });
+      const delay = 1.1 - this.time * .0011;
+      this.trap(p, r, delay);
       if (this.time >= 65) {
         const a = this.facing + Math.sin(this.tick) * .3;
-        this.hazards.push({ ...offset(p, a, 141), radius: r * .88, ends });
-        if (this.time >= 145) this.hazards.push({ ...offset(p, a + Math.PI, 111), radius: r * .76, ends });
+        this.trap(offset(p, a, 141), r * .88, delay);
+        if (this.time >= 145) this.trap(offset(p, a + Math.PI, 111), r * .76, delay);
       }
     }
     for (const h of this.hazards) if (this.time >= h.ends) {
@@ -316,11 +496,14 @@ export class Rush {
     this.signal(block ? "block" : "hurt");
   }
   private hit(bug: Bug, power: number, freeze = false) {
-    if (bug.hp <= 0 || bug.kind === "eclipse" && this.ward > this.time) return;
+    if (bug.hp <= 0 || bug.elite && this.ward > this.time) return;
     let amount = power * (1 + this.rank("power") * .2);
     if (this.roll() < this.rank("crit") * .12) amount *= this.has("forge") ? 3.5 : 2;
-    if (bug.kind === "shell" && length(bug, this.player) > 85 && !bug.ice) amount *= .5;
-    if (bug.kind === "guard" && Math.cos(angle(bug, this.player) - bug.angle) > .45) amount *= .35;
+    amount *= 1 + this.spools * .14;
+    if (this.time < this.forgeUntil) amount *= 1.4;
+    if (variant(bug.kind)?.trait === "armored" && bug.hp === bug.max) amount *= .22;
+    if (species(bug.kind) === "shell" && length(bug, this.player) > 85 && !bug.ice) amount *= .5;
+    if (species(bug.kind) === "guard" && Math.cos(angle(bug, this.player) - bug.angle) > .45) amount *= .35;
     if (freeze) bug.ice = bug.elite ? .55 : 1.5;
     if (this.rank("dye")) bug.stain = 2;
     this.damage(bug, amount);
@@ -328,7 +511,7 @@ export class Rush {
   }
   private damage(bug: Bug, amount: number) {
     bug.hp -= amount;
-    if (bug.kind !== "eclipse" || this.phase >= 2) return;
+    if (!bug.elite || this.act !== 2 || this.phase >= 2) return;
     const threshold = bug.max * (2 - this.phase) / 3;
     if (bug.hp <= threshold) {
       bug.hp = threshold;
@@ -408,7 +591,87 @@ export class Rush {
     }
     return blades;
   }
+  private technique(key: Weapon) {
+    const { form, dye } = arsenal.get(key)!;
+    const n = this.rank(key);
+    const boosted = empowered(this.build, key);
+    const p = this.player;
+    const target = this.nearest(p, form === "wake" ? 470 : 305);
+    if (!target) return;
+    const a = angle(p, target);
+    const aim = copy(target);
+    const power = (13 + 10 * n) * (boosted ? 1.55 : 1);
+    const reach = 1 + .12 * this.rank("scope");
+    const tint = pigments[dye];
+    const targets = new Set<Bug>();
+    const line = (from: Point, to: Point, width: number) => {
+      this.mark([from, to], tint);
+      for (const b of this.bugs) if (touches(b, from, to, width * reach + b.radius)) targets.add(b);
+    };
+    const radial = (center: Point, radius: number) => {
+      this.mark([center], tint, radius * reach, .36);
+      for (const b of this.bugs) if (length(b, center) <= radius * reach + b.radius) targets.add(b);
+    };
+    switch (form) {
+      case "lance":
+        line(p, offset(p, a, 380), 8 + 2 * n);
+        break;
+      case "fan":
+        for (let i = -n; i <= n; i++) line(p, offset(p, a + .31 * i, 174), 10);
+        break;
+      case "meteor":
+        radial(aim, 52 + n * 10);
+        break;
+      case "relay": {
+        const chain: Point[] = [p, target];
+        targets.add(target);
+        for (let i = 0; i < n + 1; i++) {
+          const next = this.nearest(chain.at(-1)!, 135 * reach, chain);
+          if (!next) break;
+          chain.push(next);
+          targets.add(next);
+        }
+        this.mark(chain, tint);
+        break;
+      }
+      case "wake":
+        for (let i = 1; i < this.trail.length; i++) {
+          const right = this.trail[i];
+          const left = this.trail[i - 1];
+          for (const b of this.bugs) if (touches(b, left, right, 30 * reach + b.radius)) targets.add(b);
+        }
+        if (this.trail.length > 1) this.mark(this.trail, tint, 0, .45);
+        radial(p, 64 + 13 * n);
+        break;
+      case "spokes":
+        for (let i = 0; i < 3 + n; i++) line(p, offset(p, a + TAU * i / (3 + n), 310), 6);
+        break;
+      case "seal":
+        line(offset(aim, a + 1.57, -164), offset(aim, a + 1.57, 164), 12 + n * 2);
+        break;
+    }
+    let applied = 0;
+    for (const b of targets) {
+      if (b.hp <= 0 || b.elite && this.time < this.ward) continue;
+      this.hit(b, power, dye === "rime");
+      if (dye === "blight") b.stain = 2.4;
+      if (dye === "tide" && !b.elite && !(charges(b) && b.timer <= windup)) {
+        move(b, angle(b, aim), Math.min(56, length(b, aim)));
+      }
+      if (applied++ >= (boosted ? 3 : 1)) continue;
+      if (dye === "cinder") this.sigils.push({ point: copy(b), at: this.time + .38, power: power * .68 });
+      if (dye === "volt") this.lightning(b, 3, power * .46);
+      if (dye === "quartz") {
+        for (let i = 0; i < 5; i++) this.fire(b, a + i * TAU / 5, "needle", power * .46);
+      }
+    }
+  }
   private attack() {
+    for (const key of this.equipped) {
+      if (this.ready(key, 2.3 - .23 * this.rank(key))) this.technique(key);
+    }
+    for (const s of this.sigils) if (this.time >= s.at) this.burst(s.point, 61, s.power);
+    this.sigils = this.sigils.filter(s => this.time < s.at);
     const p = this.player;
     const radius = 1 + this.rank("scope") * .18;
     if (this.ready("needle", .47)) {
@@ -498,7 +761,8 @@ export class Rush {
     for (let i = 0; i < count; i++) {
       const b = this.bugs[i];
       if (b.hp <= 0) continue;
-      const kind = b.kind;
+      const kind = species(b.kind);
+      const trait = variant(b.kind)?.trait;
       const d = length(b, p);
       if (d > 460) {
         Object.assign(b, offset(p, this.facing + (this.roll() - .5) * 3.8, 295));
@@ -508,8 +772,8 @@ export class Rush {
       b.flash = Math.max(0, b.flash - 1 / HZ);
       b.ice = Math.max(0, b.ice - 1 / HZ);
       b.bite -= 1 / HZ;
-      if (b.stain > 0 && !(kind === "eclipse" && this.ward > this.time)) {
-        this.damage(b, 5 * this.rank("dye") / HZ);
+      if (b.stain > 0 && !(b.elite && this.ward > this.time)) {
+        this.damage(b, 5 * Math.max(1, this.rank("dye")) / HZ);
         if (b.hp <= 0) continue;
         b.stain -= 1 / HZ;
       }
@@ -539,11 +803,22 @@ export class Rush {
       if (b.timer <= (charge ? 1 - chargeSteps : 0)) {
         const cooldown = b.elite ? (b.hp < b.max / 2 ? 1.75 : 2.7) : 2.8 + this.roll() * 1.8;
         b.timer = Math.ceil(cooldown * HZ);
-        if (b.elite || kind === "archer") {
-          const n = !b.elite ? 1 : kind === "eclipse" ? 12 : 8;
-          for (let k = 0; k < n; k++) this.fire(b, target + TAU * k / n, "enemy");
+        if (isBoss(kind)) this.barrage(kind, b, target);
+        if (kind === "archer") this.fire(b, target, "enemy");
+        if (trait === "hunter") {
+          this.fire(b, target - .19, "enemy");
+          this.fire(b, target + .19, "enemy");
         }
-        if (kind === "brood" || kind === "eclipse") {
+        if (trait === "nurse") {
+          for (const other of this.bugs) {
+            if (other !== b && !other.elite && other.hp > 0 && other.hp < other.max && length(b, other) < 90) {
+              other.hp = Math.min(other.hp + 12, other.max);
+              this.mark([b, other], plum);
+            }
+          }
+        }
+        if (trait === "sapper") this.trap(p, 34, 1.15);
+        if (kind === "brood") {
           for (let k = 0; k < 3; k++) this.spawn("gnat", offset(b, k * TAU / 3, 22));
         }
       }
@@ -553,7 +828,7 @@ export class Rush {
         if (at >= 0 && cuts) {
           this.trail.splice(0, at);
           this.mark([b], red, 20);
-        } else if (at >= 0) { b.stain = 2; speed *= .24; }
+        } else if (at >= 0) { b.stain = 2; if (!committed) speed *= .24; }
       }
       // Keep a crowd readable without an all-pairs repulsion pass.
       for (let k = 1; !committed && k <= Math.min(6, count - 1); k++) {
@@ -561,7 +836,7 @@ export class Rush {
         const separation = length(near, b);
         if (separation > 0 && separation < .85 * (near.radius + b.radius)) move(b, angle(near, b), 1.4);
       }
-      move(b, a, speed * (b.ice ? .28 : 1) / HZ);
+      move(b, a, speed * (b.ice && !committed ? .28 : 1) / HZ);
       if (length(b, p) < b.radius + 8) {
         this.hurt();
         if (!b.elite) move(b, target, -32);
@@ -580,26 +855,32 @@ export class Rush {
       if (b.hp > 0) { left.push(b); continue; }
       this.kills++;
       this.points += b.elite ? 500 : 10;
-      if (b.kind === "eclipse" && this.hp > 0) this.won = true;
-      if (b.kind === "split") for (let k = 0; k < 3; k++) this.spawn("gnat", offset(b, k * TAU / 3, 17));
-      if (b.kind === "bloom") for (let k = 0; k < 6; k++) this.fire(b, k * TAU / 6, "enemy");
+      if (b.elite && this.hp > 0) {
+        if (this.act === 2) this.won = true;
+        else this.routes = crossroads(this.visited, () => this.roll());
+      }
+      const trait = variant(b.kind)?.trait;
+      if (trait === "barbed") this.ring(b, 4, b.angle);
+      if (trait === "spawn") this.spawn("dart", b);
+      if (species(b.kind) === "split") for (let k = 0; k < 3; k++) this.spawn("gnat", offset(b, k * TAU / 3, 17));
+      if (species(b.kind) === "bloom") for (let k = 0; k < 6; k++) this.fire(b, k * TAU / 6, "enemy");
       if (this.has("plague") && b.stain > 0) {
         for (const other of this.bugs) if (length(b, other) < 92) other.stain = 2;
       }
-      const gift = b.elite || this.kills % 115 === 0;
+      const gift = b.elite || this.kills % 145 === 0;
       this.mark([b], gift ? gold : teal, gift ? 42 : 15);
       this.drop(b, b.elite ? 10 : 1, gift);
     }
     this.bugs = left.concat(this.bugs.slice(count));
     const radius = 84 + this.rank("magnet") * 43;
-    if (this.has("harvest") && this.tick % (8 * HZ) === 0) this.vacuum = this.time + 1;
+    if (this.has("harvest") && this.tick % (8 * HZ) === 0) this.vacuum = Math.max(this.vacuum, this.time + 1);
     for (const f of this.fibers) {
       const d = length(f, this.player);
       if (!f.value || d > 780 && !f.pull) { f.value = 0; continue; }
       if (f.pull || d < radius || this.time < this.vacuum) {
         f.pull = true;
         if (d < 19) {
-          if (f.gift) { this.heal(1); this.vacuum = this.time + 1; }
+          if (f.gift) { this.heal(1); this.vacuum = Math.max(this.vacuum, this.time + 1); }
           this.xp += f.value;
           f.value = 0;
         } else move(f, angle(f, this.player), 388 / HZ);
@@ -638,17 +919,18 @@ export class Rush {
       this.points += caught * Math.min(this.chain, 5) * 26;
       this.combo = caught;
       if (this.chain % 3 === 0) {
-        this.vacuum = this.time + .6;
+        this.vacuum = Math.max(this.vacuum, this.time + .6);
         this.burst(p, 156, 46);
         this.points += 100;
         this.signal("surge");
       } else this.signal("loop");
+      for (const site of this.buildings) if (!site.lit && inside(site, points)) this.kindle(site);
       tail.length = 0;
     }
     tail.push({ ...copy(p), time: this.time });
   }
   step(direction: number | undefined, dash = false) {
-    if (this.done || this.choices.length) return;
+    if (this.done || this.choosing) return;
     this.tick++;
     this.immune = Math.max(0, this.immune - 1 / HZ);
     this.shield = Math.max(0, this.shield - 1 / HZ);
@@ -685,6 +967,7 @@ export class Rush {
     }
     this.stitch();
     this.hazardsStep();
+    this.network();
     this.attack();
     this.projectiles();
     this.enemies();
@@ -697,7 +980,7 @@ export class Rush {
       this.yarns.push(this.area ? 6 : this.color);
       this.area = 0;
     }
-    if (!this.done && this.xp >= this.goal && this.level < 45) {
+    if (!this.routes.length && !this.done && this.xp >= this.goal && this.level < 45) {
       this.xp -= this.goal;
       this.level++;
       this.offer();
@@ -705,7 +988,7 @@ export class Rush {
   }
 }
 
-// One character per simulation step, plus one per upgrade. Even a
+// One character per simulation step, plus upgrades, redraws and forks. Even a
 // five-minute run takes under 18 KiB and contains no raw input events.
 export interface Tape { seed: number; moves: string }
 export interface Shelf { round?: Tape; pieces: Piece[]; record: number; sound: boolean; dock: boolean }
@@ -719,7 +1002,10 @@ export function command(direction: number | undefined, dash: boolean) {
 }
 export function apply(game: Rush, code: number) {
   if (game.done || !Number.isInteger(code)) return false;
-  if (game.choices.length) {
+  if (game.routes.length) {
+    if (!game.routes[code - SELECT]) return false;
+    game.choose(code - SELECT);
+  } else if (game.choices.length) {
     if (code === REDRAW && game.rerolls) game.redraw();
     else if (game.choices[code - SELECT]) game.choose(code - SELECT);
     else return false;
@@ -742,6 +1028,6 @@ export function readShelf(raw: string | null): Shelf {
     piece.picks.length === piece.yarns.length && piece.picks.every(n => valid(n, 100)) &&
     piece.yarns.every(n => valid(n, 6))) || !valid(record, Number.MAX_SAFE_INTEGER) || typeof dock !== "boolean" ||
     typeof sound !== "boolean" || round !== undefined && (!valid(round.seed, 0xffffffff) ||
-      typeof round.moves !== "string" || round.moves.length > HZ * LIMIT + 50)) throw new Error("Invalid run");
+      typeof round.moves !== "string" || round.moves.length > HZ * LIMIT + 56)) throw new Error("Invalid run");
   return { pieces, record, sound, dock, round };
 }

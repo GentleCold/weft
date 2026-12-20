@@ -201,17 +201,32 @@ their shots and gathers fiber inside. Close another loop within four
 seconds to keep a chain going. Every third loop in the chain sends out
 a shock wave and attracts all loose fiber. Taking damage breaks the chain.
 
-Collect teal fiber to level up. Choose one of three upgrades with a tap
-or the 1–3 keys. R redraws the choices up to three times per run. Each
-ability has three ranks. A pair activates when you have both abilities
-and at least three ranks between them. Try **分梭** with **纺轮** to put
-blades around every companion. **图鉴** lists all 24 combinations, the
-abilities and each enemy's attacks.
+Loop around a landmark to light it and claim its effect. Try catching
+a well when you need health or a bell when shots surround you. Two lit
+landmarks cut enemies crossing the line between them. Light all three
+to freeze and damage enemies inside the triangle. Each region has a
+fresh set of landmarks.
 
-Survive eight waves and defeat **蚀月** between 3:30 and 4:30. Watch for
-two invulnerable phases. Press P or tap pause to take a break. A thread
-notification or leaving the game pauses play. Tap the banner to return
-to that thread. Progress stays on this device.
+Collect teal fiber to level up. Tap one of three upgrades or press 1–3.
+Use R to redraw. You start with three redraws. Carry up to six weapons
+and raise each weapon or support ability to rank three. **图鉴** shows
+the 51 weapons, 15 abilities and 24 pair bonuses. Get both parts of
+a pair to a combined rank of three. Try **分梭** with **纺轮** to put
+blades around every companion. The 42 stamped weapons combine seven
+attack patterns with six elements. Match the small stamp to its listed
+ability for 55% more damage at the same rank threshold.
+
+Visit three of six regions per run. The first two bosses appear at
+0:55 and 2:10. Beat them by 1:35 and 2:52 to choose the next region.
+**缓行** heals two points. **险路** brings tougher enemies and more local
+variants in exchange for two redraws and a stacking 14% attack boost for
+the rest of the run. The last boss appears at 3:30 and shields itself
+twice. Finish by 4:30. The field guide lists the attacks of all 12
+bosses, 12 common enemies and 36 regional variants.
+
+Press P or tap pause to take a break. A thread notification or leaving
+the game pauses play. Tap the banner to return to that thread. Progress
+stays on this device. Runs started under the previous rules cannot resume.
 
 Every four seconds, the path or the area enclosed determines which warp
 ends rise. Upgrades choose the weft yarn. Closing a loop weaves in gold.
