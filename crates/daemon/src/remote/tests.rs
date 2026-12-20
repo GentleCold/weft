@@ -66,13 +66,16 @@ fn action_and_shape_must_match_the_approval() {
     assert!(validate(r, &action).is_err());
     action.argv.clear();
     action.title = "a task".into();
-    action.prompt = "review".into();
     r.kind = RemoteKind::Create;
     r.digest = digest(&action);
     assert!(validate(r, &action).is_ok());
     action.nonce = weft_common::new_id();
     assert!(validate(r, &action).is_err());
-    action.prompt = "x".repeat(6145);
+    action.prompt = "review".into();
+    r.digest = digest(&action);
+    assert!(validate(r, &action).is_err());
+    action.prompt.clear();
+    action.reference = true;
     r.digest = digest(&action);
     assert!(validate(r, &action).is_err());
 }
@@ -152,17 +155,12 @@ fn local_and_remote_proposals_require_explicit_argument_boundaries() {
     assert!(parse(&["machines"]).is_ok());
     assert!(parse(&["note", "--version", "2"]).is_err());
     assert!(parse(&["projects", "--machine", "device"]).is_ok());
-    let create = ["create", "--title", "title", "--prompt", "prompt"];
+    let create = ["create", "--title", "title"];
+    assert!(parse(&[&create[..], &["--prompt", "task"]].concat()).is_err());
+    assert!(parse(&[&create[..], &["--reference"]].concat()).is_err());
     assert!(parse(&create).is_ok());
     assert!(parse(&["fork", "--title", "x", "--prompt", "y"]).is_err());
-    assert!(parse(
-        &[
-            &create[..],
-            &["--harness", "agy", "--account", "--reference"]
-        ]
-        .concat()
-    )
-    .is_ok());
+    assert!(parse(&[&create[..], &["--harness", "agy", "--account"]].concat()).is_ok());
     assert!(parse(&[&create[..], &["--provider", "local", "--account"]].concat()).is_err());
     assert!(parse(&[&create[..], &["--harness", "unknown"]].concat()).is_err());
     assert!(parse(&[&create[..], &["--worktree", "branch"]].concat()).is_ok());

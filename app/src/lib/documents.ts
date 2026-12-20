@@ -13,6 +13,7 @@ export interface Reader {
   sheets?: { name: string; pages: number; partial?: boolean }[];
   pages: number;
   render: (page: number, sheet: number, width: number, signal: AbortSignal) => Promise<HTMLElement>;
+  live?: (signal: AbortSignal, fail: () => void) => Promise<HTMLIFrameElement>;
   close?: () => void;
 }
 
@@ -22,7 +23,14 @@ export async function openDocument(blob: Blob, suffix: string, signal: AbortSign
     if (blob.size > 2_000_000) throw new Error();
     const { htmlPage } = await import("./htmlPage");
     const source = await blob.text();
-    return { pages: 1, render: async () => htmlPage(source) };
+    return {
+      pages: 1, render: async () => htmlPage(source),
+      live: async (signal, fail) => {
+        const { livePage } = await import("./htmlLive");
+        signal.throwIfAborted();
+        return livePage(source, signal, fail);
+      },
+    };
   }
   const bytes = new Uint8Array(await blob.arrayBuffer());
   signal.throwIfAborted();

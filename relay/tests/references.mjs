@@ -373,3 +373,18 @@ test("a live question survives completion and repeats do not issue another notic
   await status(null, "idle");
   assert.equal(notices.at(-1).state, "idle");
 });
+
+test("registration and reconnect leave an empty project list empty", async () => {
+  const { hub } = catalog();
+  const id = "f".repeat(32);
+  const hello = { machine_id: id, room: "e".repeat(32), clis: ["codex"], name: "Workshop", os: "linux",
+    version: "0.1.21", workspace: "/example" };
+  const projects = () => [...hub.projects.values()].filter(p => p.machine_id === id);
+  await hub.register(id, "public", hello);
+  assert.deepEqual(projects(), []);
+  assert([...hub.presets.values()].some(p => p.machine_id === id));
+  const manual = { id: "8".repeat(32), machine_id: id, cwd: hello.workspace, name: "Manual", general: false };
+  hub.projects.set(manual.id, manual);
+  await hub.register(id, "public", hello);
+  assert.deepEqual(projects(), [manual]);
+});

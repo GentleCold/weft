@@ -7,7 +7,9 @@ import { IconButton } from "./ui";
 import { PageControls } from "./PageControls";
 import "../styles/documents.css";
 
-export function DocumentView(props: { blob: Blob; suffix: string; active: boolean }): JSX.Element {
+export function DocumentView(props: {
+  blob: Blob; suffix: string; active: boolean; running: boolean; run: (live: boolean) => void;
+}): JSX.Element {
   let area!: HTMLDivElement;
   const [reader, setReader] = createSignal<Reader>();
   const [problem, setProblem] = createSignal(false);
@@ -43,7 +45,7 @@ export function DocumentView(props: { blob: Blob; suffix: string; active: boolea
       opened = value;
       setReader(value);
     }, () => {
-      if (!job.signal.aborted) { setProblem(true); setBusy(false); }
+      if (!job.signal.aborted) { props.run(false); setProblem(true); setBusy(false); }
     });
     return () => {
       job.abort();
@@ -52,32 +54,41 @@ export function DocumentView(props: { blob: Blob; suffix: string; active: boolea
       area.replaceChildren();
     };
   });
-  createEffect(() => [reader(), page(), sheet(), resize() ? width() * scale() : 1] as const,
-    ([book, index, tab, size]) => {
+  createEffect(() => [reader(), page(), sheet(), resize() ? width() * scale() : 1, props.running] as const,
+    ([book, index, tab, size, live]) => {
       if (!book || !size) return;
       const task = new AbortController();
       const signal = task.signal;
       setBusy(true);
       setProblem(false);
-      book.render(index, tab, Math.max(120, Math.floor(size - 24)), signal).then((node) => {
+      const failure = () => {
+        if (signal.aborted) return;
+        area.replaceChildren();
+        setProblem(true);
+        setBusy(false);
+      };
+      const result = live && book.live ? book.live(signal, failure) :
+        book.render(index, tab, Math.max(120, Math.floor(size - 24)), signal);
+      result.then((node) => {
         if (signal.aborted) return;
         if (props.suffix === "pptx") node.style.width = Math.floor(size - 24) + "px";
         area.replaceChildren(node);
         if (position.page === index && position.sheet === tab) area.scrollTo(position);
         else area.scrollTo(0, 0);
         setBusy(false);
-      }, () => {
-        if (signal.aborted) return;
-        area.replaceChildren();
-        setProblem(true);
-        setBusy(false);
-      });
+      }, failure);
       return () => task.abort();
     });
   return <section class="document-view">
     <div class="document-controls">
-      <small>{props.suffix === "html" || props.suffix === "htm" ? t.viewer.staticHtml :
-        props.suffix === "pptx" || props.suffix === "docx" ? t.viewer.office : t.viewer.readOnly}</small>
+      <Show when={reader()?.live} fallback={
+        <small>{props.suffix === "pptx" || props.suffix === "docx" ? t.viewer.office : t.viewer.readOnly}</small>
+      }>
+        <span class="document-runtime">{props.running ? t.viewer.liveHtml : t.viewer.localHtml}</span>
+        <button type="button" class="document-run" onClick={() => props.run(!props.running)}>
+          {props.running ? t.viewer.stopHtml : t.viewer.runHtml}
+        </button>
+      </Show>
       <Show when={count() > 1}>
         <PageControls page={page()} count={count()} step={step} />
       </Show>
@@ -96,7 +107,9 @@ export function DocumentView(props: { blob: Blob; suffix: string; active: boolea
       </nav>}
     </Show>
     <Show when={current()?.partial}><small class="hint">{t.viewer.partial}</small></Show>
-    <Show when={problem()}><p class="hint problem" role="status">{t.viewer.previewFailed}</p></Show>
+    <Show when={problem()}><p class="hint problem" role="status">
+      {props.running ? t.viewer.liveFailed : t.viewer.previewFailed}
+    </p></Show>
     <div class="document-area" ref={area} aria-busy={busy() ? "true" : "false"}
       onScroll={() => { position = { left: area.scrollLeft, top: area.scrollTop, page: page(), sheet: sheet() }; }} />
     <Show when={busy()}><span class="document-loading" role="status">{t.chat.loading}</span></Show>

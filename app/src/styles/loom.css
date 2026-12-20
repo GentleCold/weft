@@ -10,7 +10,6 @@
   background: none;
 }
 .side-head .loom-entry { flex: none; height: 40px; }
-.activity .loom-entry { padding: 6px 0; margin-block: -6px; text-align: left; }
 @media (hover: hover) {
   .loom-entry:hover { color: var(--link); }
 }
@@ -50,7 +49,7 @@
     border-radius: var(--card);
   }
 }
-.loom-head, .loom-notice, .loom-title, .loom-score, .loom-options, .loom-actions {
+.loom-head, .loom-notice, .loom-level, .loom-guide {
   display: flex;
   flex: none;
   align-items: center;
@@ -77,114 +76,70 @@
 }
 .loom-notice bdi { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink); }
 .loom > small { color: var(--red-t); padding: 4px 12px; }
-.loom-game, .loom-play {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: clamp(4px, 1.55cqh, 16px);
-}
 .loom-game {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  align-items: center;
   justify-content: safe center;
-  padding: 12px 16px 20px;
-  background:
-    repeating-linear-gradient(90deg, #97613c06 0 1px, transparent 1px 4px),
-    repeating-linear-gradient(#97613c06 0 1px, transparent 1px 4px);
+  flex-direction: column;
+  padding: 12px 16px;
+  gap: clamp(12px, 3cqh, 28px);
+  --reserve: 305px;
 }
-.loom-art, .loom-play { width: min(100%, 428px); flex: none; }
-.loom-game canvas { display: block; width: 100%; height: auto; }
-.loom-cloth { margin-inline: auto; max-width: min(100%, 65cqh); }
-.loom-title {
-  height: 40px;
-  justify-content: center;
-  font-size: 13px;
-  color: var(--muted);
-}
-.loom-title strong { color: var(--ink); font-size: 17px; letter-spacing: .12em; }
-.loom-title > span { border-left: var(--line); padding-left: 10px; }
-.loom-title .icon { width: 15px; height: 15px; }
-.loom-score {
-  min-height: 24px;
-  text-align: center;
-  text-wrap: balance;
-  width: 100%;
-  justify-content: center;
-  padding: 0 4px;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-}
-.loom-score strong { color: var(--green-t); }
-.loom-multiplier { color: #995512; font-weight: 650; }
-.loom-lives { display: flex; gap: 7px; }
-.loom-lives i {
-  width: 11px;
-  height: 16px;
-  border-block: 2px solid #995512;
-  background: repeating-linear-gradient(#efbd65 0 2px, #dda153 2px 3px) center / 7px 100% no-repeat;
-}
-.loom-lives .empty { opacity: .3; background: none; }
-.loom-result { font-size: 13px; color: var(--muted); text-align: center; text-wrap: balance; }
-.loom-other { height: 48px; padding-inline: 16px; color: var(--indigo); background: #eee8db; border: 0; }
+.loom-notice ~ .loom-game { --reserve: 349px; }
+.loom-field, .loom-tools { width: min(100%, 412px); flex: none; }
+.loom-field { max-width: max(196px, (100cqh - var(--reserve)) * 1.23); }
 .loom-board {
   display: block;
-  position: relative;
   width: 100%;
   padding: 0;
-  background: #fffdf8;
-  border: 1px solid #b09a7354;
-  border-radius: var(--card);
-  box-shadow: inset 0 2px 6px #79512b0a;
-  touch-action: manipulation;
-}
-.loom-options {
-  height: 38px;
-  width: 100%;
-  justify-content: space-between;
-  font-size: 13px;
-  color: var(--muted);
-}
-.loom-options > span:only-child { margin: auto; }
-.loom-options > div {
-  flex: none;
-  display: flex;
-  background: #ece7dd;
-  padding: 3px;
-  border-radius: 12px;
-}
-.loom-options button {
-  height: 32px;
-  border: none;
-  padding: 0 13px;
-  background: transparent;
-  border-radius: 9px;
-}
-.loom-options [aria-pressed="true"] { color: var(--indigo); background: var(--paper); box-shadow: var(--surface); }
-.loom-actions { width: 100%; }
-.loom-main, .loom-actions .icon-btn {
-  height: 48px;
-  border: 0;
-  border-radius: 14px;
   background: var(--indigo);
-  color: white;
-  font-size: 16px;
-  font-weight: 600;
-  touch-action: manipulation;
+  border: none;
+  overflow: clip;
+  border-radius: 16px;
+}
+.loom-board, .loom-main {
+  touch-action: none;
+  -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
 }
-.loom-actions .icon-btn { width: 48px; background: #eee8db; color: var(--ink); }
-.loom-main { flex: 1; }
-.loom-saved {
-  display: flex;
-  gap: 6px;
-  align-items: center;
+.loom-board canvas { display: block; width: 100%; }
+.loom-level, .loom-guide { justify-content: space-between; font-size: 13px; color: var(--muted); }
+.loom-level { font-variant-numeric: tabular-nums; padding: 0 4px 12px; }
+.loom-level strong { font-size: 17px; color: var(--indigo); }
+.loom-lives { display: flex; gap: 6px; }
+.loom-lives i { width: 10px; height: 15px; border-block: 2px solid #975d27; background: #dea556; }
+.loom-lives i.empty { opacity: .32; background: transparent; outline: 1px dashed; }
+.loom-tools { display: grid; gap: clamp(10px, 2cqh, 18px); }
+.loom-guide strong { font-size: 15px; color: var(--green-t); }
+.loom-tools p { font-size: 14px; text-align: center; line-height: 1.6; text-wrap: balance; min-height: 3.2em; }
+.loom-ribbon { display: block; width: 100%; height: clamp(12px, 2.6cqh, 22px); margin-top: 8px; }
+.loom-main {
+  flex: 1;
   border: 0;
-  background: none;
-  color: var(--green-t);
-  min-height: 42px;
+  border-radius: 14px;
+  color: white;
+  background: var(--indigo);
+  height: 52px;
+  font-weight: 600;
 }
+.loom .loom-main.holding { background: var(--green-t); }
+.loom-result {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: #f3eee2;
+  gap: 8px;
+  padding: 8px;
+}
+.loom-result canvas { width: 27%; height: 78px; object-fit: contain; }
+.loom-result span { display: grid; text-align: left; gap: 4px; }
+.loom-result strong { color: var(--green-t); font-size: 15px; }
+.loom-result small { color: var(--muted); font-size: 13px; }
 .loom-album {
   display: grid;
   min-height: 0;
@@ -194,12 +149,11 @@
   overflow: auto;
   text-align: center;
 }
-.loom-album > :is(p, figure) { grid-column: 1 / -1; }
+.loom-album > p { grid-column: 1 / -1; }
 .loom-album p { color: var(--muted); font-size: 13px; }
 .loom-album button { padding: 5px 0; background: none; border: 0; font-size: 13px; }
 .loom-album small { margin-inline-start: 6px; color: var(--muted); }
-.loom-album figure { margin: 0; }
-.loom-album canvas { display: block; width: 100%; }
+.loom-album canvas { display: block; width: 100%; height: 118px; object-fit: contain; margin-bottom: 5px; }
 @media (hover: hover) {
   .loom-main:hover { background: #323c66; }
   .loom-album button:hover { background: var(--paper); }
@@ -216,42 +170,26 @@
     border-radius: 0;
   }
 }
-@container (height < 742px) {
-  .loom-game, .loom-play { gap: 4px; }
-  .loom-game { padding: 4px 12px 10px; }
-  .loom-title { height: 34px; }
-  .loom-art canvas { max-width: min(100%, 48cqh); }
-  .loom-play { max-width: 54cqh; }
-  .loom-notice ~ .loom-game .loom-art canvas { max-width: min(100%, 35cqh); }
+@container (height < 640px) or (width < 360px) {
+  .loom-game { padding: 6px 12px; gap: 12px; }
+  .loom-tools { gap: 8px; }
+  .loom-main { height: 46px; }
+  .loom-guide, .loom-tools p { font-size: 13px; }
 }
-@container (width > 520px) and (height < 520px) {
-  .loom-game { flex-direction: row; gap: 18px; padding-block: 3px; }
-  .loom-art, .loom-play { flex: 1; max-width: min(95cqh, 410px); }
-  .loom-art canvas, .loom-notice ~ .loom-game .loom-art canvas { max-width: min(100%, 85cqh); }
-  .loom-play { max-width: min(85cqh, 410px); }
+@container (width > 480px) and (height < 560px) {
+  .loom-game { flex-direction: row; gap: 18px; --reserve: 132px; }
+  .loom-notice ~ .loom-game { --reserve: 176px; }
+  .loom-field { width: 48%; }
+  .loom-tools { flex: 1; max-width: 360px; min-width: 0; }
   .loom-album { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
-@container (width > 520px) and (height < 375px) {
-  .loom-notice ~ .weave-tabs { display: none; }
-  .loom-play { max-width: 258px; gap: 2px; }
-  .loom-score { min-height: 20px; }
-  .loom-options { height: 36px; }
-  .loom-play :is(.loom-main, .loom-other, .loom-actions .icon-btn) { height: 42px; }
-  .loom-play .loom-result { font-size: 11px; }
+  .loom-guide { flex-wrap: wrap; }
+  .loom-result { gap: 6px; padding: 6px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .loom { animation: arrive 160ms ease-out; }
-  .loom-main:active { transform: translateY(1px); }
+  .loom, .loom-result, .loom-album { animation: arrive 160ms ease-out; }
+  .loom-main { transition: background-color 90ms; }
 }
 @media (forced-colors: active) {
-  .loom :is(button, [aria-pressed="true"]) { border: 1px solid ButtonText; }
-  .loom-options [aria-pressed="true"] { border-color: Highlight; }
-  .loom-lives i { border: 2px solid CanvasText; background: Highlight; }
-  .loom-lives .empty { background: Canvas; border-style: dashed; opacity: 1; }
-}
-
-@container (width < 390px) or (height < 520px) {
-  .loom-options button { padding-inline: 9px; }
-  .loom-result, .loom-score { font-size: 12px; }
-  .loom-options > span { font-size: 12px; text-align: right; text-wrap: balance; }
+  .loom button { border: 1px solid ButtonText; }
+  .loom-lives i { forced-color-adjust: none; }
 }

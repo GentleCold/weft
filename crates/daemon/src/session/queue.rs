@@ -130,7 +130,7 @@ impl Session {
             notify,
         } = message;
         if self.meta.creation.is_some() {
-            return Err("The first instruction is still being registered.".into());
+            return Err("Thread registration is still pending.".into());
         }
         if key
             .as_ref()

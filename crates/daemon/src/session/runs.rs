@@ -67,6 +67,9 @@ struct Switch {
 #[serde(default)]
 pub(crate) struct Timeline {
     pub parts: Vec<Part>,
+    /// Attribution only. The live Hub route is the sole collaboration grant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) creator: Option<String>,
     /// Coalesced outcomes, committed with their rows even while offline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) events: Option<weft_proto::EventMarks>,
@@ -220,7 +223,7 @@ impl Session {
             return Err("the thread has changed".into());
         }
         if self.meta.creation.is_some() {
-            return Err("The first instruction has not started yet.".into());
+            return Err("Thread registration is still pending.".into());
         }
         let preset = config
             .presets

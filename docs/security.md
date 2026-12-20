@@ -129,7 +129,8 @@ the provider's usage before manually repeating an uncertain request.
   no device administration rights.
 - A live agent can list registered projects and start threads on paired,
   non-isolated machines. The destination checks its directory and claims a
-  single-use ticket. A new thread can run tools as the destination user.
+  single-use ticket. Creation alone runs no model. A subsequent
+  message can run tools as the destination user.
   A live turn can also run `weft exec` directly between these machines.
 - A live main turn can create a directory and register it as a project
   on its own machine without a confirmation dialog. The daemon uses its
@@ -140,6 +141,9 @@ the provider's usage before manually repeating an uncertain request.
   and cancel pending continuations in the thread. Disconnects suspend
   delivery. A restore never runs old work. An archived thread remains
   available for explicit read references only.
+- New managed Git worktrees may link individual missing project skills
+  under `.agents/skills` and `.claude/skills`. Edits through those links
+  change files in the project. Existing checkout entries take priority.
 - Tool cards retain a short description. Diffs, permission details,
   questions, agent replies, stored transcripts and native histories can
   contain sensitive data. Review these before sharing or exporting.
@@ -191,8 +195,17 @@ Inspect omission counts, keep the source and verify a restore. See
 The client sanitizes Markdown before adding local images, math, code and
 diagrams. Mermaid uses strict mode. Weft controls the theme, fonts and
 sanitizer even when a diagram supplies its own configuration. Diagram
-links are inactive. HTML previews disable scripts and network resources
-in a sandbox. Office previews read embedded content and do not run macros.
+links are inactive. Office previews read embedded content and do not run macros.
+
+HTML opens with browser scripts disabled. **Run** starts an isolated
+interpreter for the selected local prototype. Inline JavaScript gets a
+virtual document, local controls and timers. It has no browser, app,
+network, device, credential or file APIs. Only a fixed renderer runs in an opaque
+sandboxed frame. It displays sanitized output. The interpreter receives interactions within
+this preview, so never type secrets into it. Running follows updates to
+the visible file. Stop, hide the tab or switch to source to discard the
+interpreter and its state. Only run prototypes you trust.
+
 Open trusted documents only. Downloading a file or image gives the chosen
 destination a regular, unencrypted copy. On iOS a temporary private copy
 lasts through the system export dialog.

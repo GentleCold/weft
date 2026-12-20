@@ -41,11 +41,13 @@ own revision so an old selection cannot overwrite a later change. A fork
 inherits the visible prefix. A rewind drops positions outside that prefix.
 Removing a listing never unlinks an upload or a project file.
 
-Each machine has a workspace with a general directory and registered projects.
+Registration advertises harnesses without creating directories or projects.
+An explicitly chosen general project still supplies the default for remote execution.
 A thread has a stable ID. Each installed harness has a machine-local identity.
 A thread chooses its own native account or provider ID, model, reasoning effort
 and directory. Agent-created threads always start empty. A manual client fork preserves the source settings.
-A new thread receives the source ID in its prompt only with `--reference`. Resolve
+Creation never submits a prompt. Add the parent ID to the harness briefing
+only while the child has a live collaboration route to it. Resolve
 provider names only on the executing machine. Bind remote choices to the
 encrypted action and the selected harness to the Hub challenge.
 The daemon reports only opaque provider IDs. The Hub serializes admission
@@ -157,11 +159,15 @@ registration. Check that quoted or partial markers grant no access.
 The daemon prepares a private snapshot and any requested checkout before
 registering a new thread with the Hub. Registration is idempotent by thread
 ID and restricted to the same machine, source run and registered project.
-The generated title and first instruction stay on the daemon. A fresh Hub
-configuration must confirm the target before its first turn can start.
+The generated title stays on the daemon. A fresh Hub configuration must
+confirm the target. Commit the parent ID locally and acknowledge registration
+without starting a model. Only a separate message starts work. Protocol 11
+keeps the remote action fields for stored receipts. New requests must leave
+the initial instruction empty and the reference flag unset.
 After a creation attempt expires, reconciliation can only find an
-existing registration or retire its ID. An existing thread keeps the instruction
-for review. Only a confirmed retirement releases the prepared checkout.
+existing registration or retire its ID. Only a confirmed retirement releases
+the prepared checkout. For a new worktree, link missing skill directories
+individually. Keep a private record of generated links for safe cleanup.
 
 When a client already holds the parent of a local fork, the daemon can
 confirm the copied range and an upper bound on reusable versions. The
@@ -509,6 +515,19 @@ only a complete draft. If publication stops, rerun the failed publish job
 with the original artifacts. Never mix builds or move an existing tag.
 
 Verify the public manifest and package signatures before updating any machine.
+
+## Interactive HTML
+
+Keep user code out of the WebView's JavaScript context. The file viewer
+starts a dedicated worker on explicit request. Its bundled WebAssembly
+interpreter runs inline code against an in-memory DOM with a memory cap
+and execution deadlines. The worker receives the file and limited input
+events, never a session or a native handle. Treat its output as untrusted.
+Send a sanitized tree over a private channel to an opaque frame.
+Only the bundled renderer may run there. Keep its SHA-256 in sync with
+the frame and Tauri policies. Disallow remote resources and navigation,
+and terminate on teardown. Never grant both same-origin
+and script privileges to a document frame.
 
 ## UI style
 

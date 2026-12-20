@@ -73,6 +73,6 @@ export default defineConfig({
   base: "./",
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  worker: { plugins: () => [workerLicenses()] },
+  worker: { format: "es", plugins: () => [workerLicenses()] },
   build: { target: "es2022", license: { fileName: webNotices } },
 });

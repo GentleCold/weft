@@ -1,95 +1,32 @@
-import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  beat, crossing, distance, GOLD, hint, KEEP, LIMIT, optimal, palettes, patterns, raised, readStudio,
-  rowLimit, sample, shaft, stars, startWork, streak, swap, target, unbound, weave, widths, wif,
-} from "../src/lib/weaving.ts";
+import { test } from "node:test";
 
-test("adjacent exchanges have the same minimum as an exhaustive search", () => {
-  for (const n of [4, 5, 6]) {
-    for (let a = 1; a < (1 << n) - 1; a++) {
-      const visited = new Map([[a, 0]]);
-      for (const [from, steps] of visited) {
-        for (let j = 0; j < n - 1; j++) {
-          const to = swap(from, j);
-          assert.equal(swap(to, j), from);
-          if (!visited.has(to)) visited.set(to, steps + 1);
-        }
-      }
-      for (let b = 1; b < (1 << n) - 1; b++) assert.equal(distance(a, b), visited.get(b) ?? Infinity);
+import { perfect, rhythm } from "../src/lib/loom.ts";
+import { crossing, GOLD, landscapes, palettes, raised, textiles, unbound, weave, wif } from "../src/lib/weaving.ts";
+
+test("each crossing captures actual spread, binds the warp and reverses on the back", () => {
+  const run = { seed: 2, picks: [100, 0, 80, 54, 35] };
+  const cloth = weave(run, rhythm(run.seed), perfect);
+  assert.equal(unbound(cloth), 0);
+  assert.equal(cloth.ends, 42);
+  assert.equal(cloth.rows.length, 10);
+  assert.equal(cloth.rows.filter(row => row.yarn === GOLD).length, 3);
+  for (const [i, pick] of run.picks.entries()) {
+    const front = cloth.rows[2 * i], back = cloth.rows[2 * i + 1];
+    assert.equal(255 ^ front.lift, back.lift);
+    const up = Array.from({ length: 8 }, (_, j) => raised(front.lift, j)).filter(Boolean);
+    assert.equal(up.length, Math.round(pick * .06) + 1);
+    for (let x = 0; x < cloth.ends; x++) {
+      const face = crossing(cloth, x, i);
+      assert.deepEqual(crossing(cloth, cloth.ends - x - 1, i, true), { ...face, over: !face.over });
     }
   }
-});
-
-test("every preset binds all shafts and its puzzle is solvable with exactly the advertised steps", () => {
-  assert.equal(patterns.length, 24);
-  assert.equal(palettes.length, 12);
-  for (const [index, plan] of patterns.entries()) {
-    const { lifts, shafts, threading } = plan;
-    assert.equal(new Set(threading).size, shafts);
-    for (let i = 0; i < shafts; i++) {
-      assert(lifts.some(n => raised(n, i)));
-      assert(lifts.some(n => !raised(n, i)));
-    }
-    let w = startWork("puzzle", index);
-    const minimum = optimal(index);
-    assert(Number.isFinite(minimum) && minimum > 0);
-    assert.equal(weave(w), w);
-    for (let n = 0; n < rowLimit("puzzle"); n++) {
-      const goal = target(index, n);
-      while (w.lift !== goal.lift) {
-        const step = hint(w);
-        assert(step >= 0 && step < shafts - 1 && w.moves < minimum);
-        w = { ...w, lift: swap(w.lift, step), moves: w.moves + 1 };
-      }
-      assert.equal(hint(w), undefined);
-      w = weave(w);
-      assert.deepEqual(w.rows[n], goal);
-    }
-    assert.equal(w.moves, minimum);
-    assert.equal(stars(w), 3);
-    assert.equal(stars({ ...w, moves: minimum + 2 }), 2);
-    assert.equal(stars({ ...w, moves: minimum + 4 }), 1);
-    assert.equal(weave(w), w);
-  }
-});
-
-test("an actual lift and yarn, including a mistake, determine both faces of each crossing", () => {
-  for (const [pattern] of patterns.entries()) {
-    for (const ends of widths) {
-      const w = startWork("free", pattern, 0, ends);
-      const lift = w.lift ^ ((1 << patterns[pattern].shafts) - 1);
-      const cloth = weave({ ...w, lift, yarn: GOLD });
-      assert.deepEqual(w.rows, []);
-      assert.notEqual(cloth.rows[0].lift, target(pattern, 0).lift);
-      for (let x = 0; x < ends; x++) {
-        const front = crossing(cloth, x, 0);
-        assert.deepEqual(front, { warp: w.warp[x], weft: GOLD, over: raised(lift, shaft(w, x)) });
-        assert.deepEqual(crossing(cloth, ends - 1 - x, 0, true), { ...front, over: !front.over });
-      }
-    }
-  }
-});
-
-test("the running loom rewards timing, weaves gold every fourth hit and keeps missed picks", () => {
-  let w = startWork("cross", 20);
-  for (let i = 0; i < 8; i++) {
-    assert(beat(w) > 0);
-    const ready = { ...w, lift: target(20, i).lift };
-    assert.equal(weave(ready, 1).points - weave(ready).points, 50);
-    assert.equal(weave({ ...ready, manual: true }, 1).points, weave(ready).points);
-    w = weave(ready, .8);
-    assert.equal(w.rows[i].yarn === GOLD, (i + 1) % 4 === 0);
-  }
-  const missed = weave(w);
-  assert.equal(missed.rows.at(-1).lift, w.lift);
-  assert.equal(missed.points, w.points);
-  assert.equal(streak(missed), 0);
 });
 
 test("a WIF lift plan reproduces each physical end, pick and palette in loom order", () => {
-  for (const [index, plan] of patterns.entries()) {
-    const cloth = sample(startWork("free", index, index % palettes.length, 48));
+  for (const [seed] of palettes.entries()) {
+    const picks = rhythm(seed);
+    const cloth = weave({ seed, picks }, picks, perfect);
     cloth.rows[3] = { lift: 1, yarn: GOLD };
     cloth.warp[1] = GOLD;
     const sections = {};
@@ -102,7 +39,7 @@ test("a WIF lift plan reproduces each physical end, pick and palette in loom ord
       }
     }
     assert.equal(sections.WIF.Version, "1.1");
-    assert.equal(+sections.WEAVING.Shafts, plan.shafts);
+    assert.equal(+sections.WEAVING.Shafts, cloth.shafts);
     assert.equal(+sections.WARP.Threads, cloth.ends);
     assert.equal(+sections.WEFT.Threads, cloth.rows.length);
     for (const [i, color] of palettes[cloth.palette].entries()) {
@@ -120,37 +57,19 @@ test("a WIF lift plan reproduces each physical end, pick and palette in loom ord
   }
 });
 
-test("drafts and finished cloth survive reload, invalid rows and impossible drafts are rejected", () => {
-  let w = startWork("free", 3);
-  assert.throws(() => wif(w));
-  for (let i = 0; i < LIMIT; i++) w = weave(w);
-  assert.equal(weave(w), w);
-  const free = weave(startWork("free", 2));
-  const album = { ...readStudio(null), pieces: [w], drafts: { free } };
-  const restore = data => readStudio(JSON.stringify(data));
-  assert.deepEqual(restore(album), album);
-  for (const draft of [null, w, { ...free, ends: 25 }, { ...free, palette: -1 }, { ...free, warp: [0] },
-    { ...free, rows: [{ lift: 0, yarn: 1 }] }, { ...free, rows: [{ lift: 1, yarn: 7 }] }]) {
-    assert.throws(() => restore({ ...album, drafts: { free: draft } }));
-  }
-  assert.throws(() => restore({ ...album, pieces: Array(KEEP + 1).fill(w) }));
-  assert.throws(() => restore({ ...album, drafts: { cross: free } }));
-});
-
-test("only ends that have crossed to both sides are bound", () => {
-  const first = weave(startWork("free", 0));
-  assert.equal(unbound(first), first.ends);
-  assert.equal(unbound(weave({ ...first, lift: first.rows[0].lift })), first.ends);
-  assert.equal(unbound(weave(first)), 0);
-  assert.equal(unbound(weave({ ...first, lift: 4 })), 27);
-});
-
-test("swapping mid-beat does not buy extra time and invalid clocks cannot resume", () => {
-  const start = startWork("cross", 0);
-  const draft = { ...start, lift: 5, remaining: .2 };
-  assert.equal(beat(draft), beat(start));
-  const load = cross => readStudio(JSON.stringify({ ...readStudio(null), drafts: { cross } }));
-  assert.equal(load(draft).drafts.cross.remaining, .2);
-  assert.equal(weave(draft).remaining, undefined);
-  for (const remaining of [-1, 2, "0"]) assert.throws(() => load({ ...draft, remaining }));
+test("earlier pieces and partially woven drafts can still be viewed and exported", () => {
+  const piece = { pattern: 17, ends: 36, palette: 4, warp: Array(36).fill(3), rows: [{ lift: 7, yarn: 4 }] };
+  const raw = JSON.stringify({ pieces: [piece], drafts: { free: piece, cross: { ...piece, rows: [] } } });
+  const previous = textiles(raw);
+  assert.equal(previous.length, 2);
+  assert.equal(previous[0].fabric.threading, "0123454321");
+  assert.equal(previous[1].fabric.shafts, 6);
+  assert.match(wif(previous[0].fabric), /Shafts=6/);
+  assert.equal(unbound(previous[0].fabric), 36);
+  assert.throws(() => textiles(raw.replace('"pattern":17', '"pattern":35')));
+  assert.throws(() => textiles(raw.replace('"lift":7', '"lift":99')));
+  const landscape = { seed: 12, stitches: "120".repeat(16) };
+  const round = { seed: 24, stitches: "10" };
+  assert.deepEqual(landscapes(JSON.stringify({ pieces: [landscape], round })), [round, landscape]);
+  assert.throws(() => landscapes(JSON.stringify({ pieces: [{ seed: -1, stitches: "x" }] })));
 });

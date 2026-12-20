@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-UtGeEnkrWLXRwTPqdV7E14pjKbGLBqobox2NsODKsTs='; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:",
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },

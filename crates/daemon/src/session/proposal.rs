@@ -142,7 +142,6 @@ struct Plan {
     project: ProjectLocation,
     start: Start,
     selection: ThreadSelection,
-    reference: bool,
 }
 
 struct Pending {
@@ -252,7 +251,6 @@ fn thread(
         provider,
         model,
         effort,
-        reference,
     } = options;
     ensure!(
         !account || provider.is_none(),
@@ -295,12 +293,10 @@ fn thread(
             "choose a valid branch name"
         );
     }
-    agenda::check_text(&start.prompt)?;
     Ok(Plan {
         project,
         start,
         selection: selected,
-        reference,
     })
 }
 
@@ -482,11 +478,9 @@ impl Session {
             start,
             selection,
             project,
-            reference,
         } = pending.plan;
         let Start {
             title,
-            prompt,
             worktree: branch,
         } = start;
         let directory = project.cwd.clone();
@@ -557,13 +551,12 @@ impl Session {
                     approved
                 };
                 let creation = Creation {
-                    reference,
                     issued,
                     enrollment: node.store().enrollment.to_string(),
                     directory: location,
                     root: project.cwd.clone(),
                     registration,
-                    prompt,
+                    prompt: String::new(),
                 };
                 // Last check on the writer, after slow Git operations. A
                 // stopped turn or a changed workspace cannot start work.

@@ -1,139 +1,132 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { advance, boosted, CAPACITY, castOn, collect, COLUMNS, finished, goldAt, LIVES, PICKS, position,
-  readCollection, route, ROWS, runScore, stitch, tally } from "../src/lib/loom.ts";
 
-test("shuttle alternates direction at the selvage without skipping or repeating a stitch", () => {
-  const path = route(1234);
-  let round = castOn(1234), turns = 0, elapsed = 0;
-  for (; elapsed < 65000 && round.stitches.length < PICKS; elapsed += 17) {
-    const old = position(round);
-    round = advance({ ...round, lane: path[round.stitches.length] }, path, 17);
-    const next = position(round);
-    assert.ok(next.step >= 0 && next.step <= COLUMNS + 1);
-    if (next.row !== old.row) {
-      assert.equal(next.row, old.row + 1);
-      assert.ok(old.step > COLUMNS + .9 && next.step < .1);
-      turns++;
+import { advance, beat, castOn, collect, KEEP, LIVES, PICKS, readShelf, rhythm, tally } from "../src/lib/loom.ts";
+
+test("opening and closing during the same beat samples the gap at the line, independent of frame rate", () => {
+  const play = ms => {
+    let round = castOn(156);
+    const gaps = rhythm(round.seed);
+    for (const [held, duration] of [[true, 1497], [false, 1090], [true, 1150], [false, 600], [true, 227]]) {
+      for (let t = 0; t < duration; t += ms) round = advance(round, held, Math.min(ms, duration - t), gaps);
     }
+    return round;
+  };
+  const first = play(1);
+  assert.deepEqual(first.picks.slice(0, 3), [100, 0, 100]);
+  for (const fps of [24, 30, 60, 120, 144]) {
+    const played = play(1000 / fps);
+    assert.deepEqual(played.picks, first.picks);
+    assert(Math.abs(first.phase - played.phase) < 1e-8);
   }
-  assert.equal(turns, ROWS - 1);
-  assert.ok(elapsed > 40000 && elapsed < 50000);
-  assert.deepEqual(tally(round), { score: PICKS, streak: PICKS, best: PICKS });
-  assert.deepEqual(advance(round, path, 100), round);
 });
 
-test("a saved pass resumes on the same track, even on a turn", () => {
-  const path = route(0xffffffff);
-  let round = castOn(0xffffffff);
-  assert.deepEqual(advance(round, path, 60000), advance(round, path, 100));
-  for (let n = 0; n < COLUMNS; ++n) round = stitch(round, path, n === 2 ? 1 - path[n] : path[n]);
-  assert.deepEqual(tally(round), { score: 5, streak: 3, best: 3 });
-  round.phase = -.53;
-  const { round: saved } = readCollection(JSON.stringify({ ...readCollection(null), round }));
-  assert.deepEqual(saved, round);
-  assert.deepEqual(route(saved.seed), path);
-  assert.deepEqual(position(saved), { row: 0, passed: 6, step: 6.47 });
-});
-
-test("manual weaving and misses still finish a piece, keeping the most recent patterns", () => {
-  let shelf = readCollection(null);
-  for (let seed = 0; seed < 100; seed++) {
-    const path = route(seed);
-    assert.deepEqual(path.slice(0, 2), [0, 1]);
-    assert.doesNotMatch(path.join(""), /0000|1111/);
+test("every gap can be reached from its predecessor, holding or releasing forever loses", () => {
+  for (let seed = 0; seed < 200; seed++) {
+    const gaps = rhythm(seed);
+    assert.equal(gaps.length, PICKS);
     let round = castOn(seed);
-    for (const side of path) round = stitch(round, path, side ? 0 : 1);
-    assert.equal(tally(round).score, 0);
-    shelf = collect({ ...shelf, round }, round);
-    assert.equal(shelf.round, undefined);
-  }
-  assert.equal(shelf.pieces.length, CAPACITY);
-  assert.equal(shelf.pieces[0].seed, 99);
-  assert.deepEqual(readCollection(JSON.stringify(shelf)).pieces, shelf.pieces);
-});
-
-test("invalid parts cannot become a saved game", () => {
-  const shelf = readCollection(null);
-  for (const round of [null, { ...castOn(2), lane: 8 }, { ...castOn(2), phase: -.1 },
-    { ...castOn(2), stitches: "x" }, { ...castOn(2), stitches: "1".repeat(PICKS) }, castOn(-1)]) {
-    assert.throws(() => readCollection(JSON.stringify({ ...shelf, round })));
-  }
-  assert.throws(() => readCollection(JSON.stringify({ ...shelf, pieces: [castOn(1)] })));
-});
-
-function rush(picks) {
-  let round = castOn(42, true);
-  const path = route(round.seed, true);
-  for (const [i, pick] of [...picks].entries()) {
-    round = stitch(round, path, pick === "1" ? path[i] : 1 - path[i]);
-  }
-  assert.equal(round.stitches, picks);
-  return round;
-}
-
-test("gold is optional, requires a switch from a clean line and speeds exactly two crossings", () => {
-  for (let seed = 0; seed < 100; seed++) {
-    const path = route(seed, true);
-    for (let i = 0; i < PICKS; i++) {
-      if (goldAt(i)) assert.equal(path[i], path[i - 1]);
+    for (const [i, goal] of gaps.entries()) {
+      const ms = (1 - round.phase) * beat(i);
+      const distance = goal - round.spread;
+      assert(Math.abs(distance) < ms * .215);
+      // Run opposite to the target, then reverse. Account for an end stop.
+      const start = round.spread;
+      const up = distance > 0;
+      const first = Math.max((ms - Math.abs(distance) / .215) / 2,
+        ms - (up ? goal : 100 - goal) / .215);
+      const split = Math.max(0, first);
+      const before = advance(round, !up, split, gaps);
+      round = advance(before, up, ms - split + 1e-6, gaps);
+      assert.equal(round.picks[i], goal, [i, start, goal].join(" "));
+    }
+    const score = tally(round);
+    assert.equal(score.gold, PICKS);
+    assert.equal(score.best, PICKS);
+    assert(score.done);
+    for (const held of [true, false]) {
+      let idle = castOn(seed);
+      while (!tally(idle).done) idle = advance(idle, held, 16, gaps);
+      assert(idle.picks.length < 10 && !tally(idle).lives);
     }
   }
-  const slow = rush("111"), fast = rush("112");
-  const path = route(slow.seed, true);
-  assert.ok(advance(fast, path, 20).phase > advance(slow, path, 20).phase);
-  assert.equal(runScore(fast).points - runScore(slow).points, 20);
-  assert.equal(boosted(rush("1121")), true);
-  assert.equal(boosted(rush("11211")), false);
-  assert.equal(boosted(rush("112111".repeat(3) + "121211")), false);
 });
 
-test("a clean line with all gold restores one spool, streaks raise the multiplier and misses reset it", () => {
-  const opening = "012111";
-  assert.equal(runScore(rush(opening)).lives, LIVES - 1);
-  assert.equal(runScore(rush(opening + "111111")).lives, LIVES - 1);
-  const healed = rush(opening + "112111");
-  const restored = readCollection(JSON.stringify({ ...readCollection(null), round: healed })).round;
-  assert.deepEqual(restored, healed);
-  assert.equal(runScore(restored).refilled, true);
-  assert.equal(runScore(restored).lives, LIVES);
-  assert.equal(runScore(restored).multiplier, 2);
-  assert.equal(runScore(rush(healed.stitches + "0")).multiplier, 1);
-  assert.equal(runScore(rush("112111".repeat(3) + "121111")).lives, LIVES);
-  assert.equal(runScore(rush(opening + "111111".repeat(2) + "121111")).lives, LIVES - 1);
+test("a near hit breaks the gold chain, a perfect run repairs a spool, and lives are capped", () => {
+  const targets = rhythm(17);
+  const run = { seed: 17, picks: [0, 0, 100, 54, 15] };
+  assert.equal(tally(run).lives, LIVES - 1);
+  assert.equal(tally(run).grade, "hit");
+  run.picks.push(...targets.slice(5, 9));
+  assert.equal(tally(run).grade, "repair");
+  assert.equal(tally(run).lives, LIVES);
+  run.picks.push(...targets.slice(9));
+  assert.equal(tally(run).lives, LIVES);
+  assert.equal(tally(run).streak, PICKS - 1);
 });
 
-test("the third knot ends a rush immediately and saves only the record", () => {
-  const lost = rush("0020"), path = route(lost.seed, true);
-  assert.ok(finished(lost));
-  assert.equal(advance(lost, path, 100), lost);
-  assert.equal(stitch(lost, path, 0), lost);
-  const shelf = collect({ ...readCollection(null), round: lost }, lost);
-  assert.equal(shelf.round, undefined);
-  assert.equal(shelf.record, 30);
-  assert.deepEqual(shelf.pieces, []);
-  const retry = castOn(lost.seed, true);
-  assert.equal(runScore(retry).lives, LIVES);
-  assert.deepEqual(route(retry.seed, retry.rush), path);
-});
-
-test("gold and safe finishes share the album without lowering the record", () => {
-  const gold = rush("112111".repeat(3) + "121211".repeat(5));
-  const safe = rush("1".repeat(PICKS));
-  assert.deepEqual(runScore(gold), { lives: LIVES, points: 1980, gold: 13, multiplier: 3, refilled: false });
-  assert.equal(runScore(safe).points, 1260);
-  const shelf = collect(collect(readCollection(null), gold), safe);
-  assert.equal(shelf.record, 1980);
-  assert.equal(shelf.pieces.length, 2);
-  assert.deepEqual(readCollection(JSON.stringify(shelf)).pieces, shelf.pieces);
-});
-
-test("old collections remain playable and impossible rush logs are rejected", () => {
-  const legacy = { manual: false, sound: true, dock: false, pieces: [], round: castOn(1) };
-  assert.deepEqual(readCollection(JSON.stringify(legacy)), legacy);
-  for (const stitches of ["2", "110", "0020", "11x"]) {
-    const round = { ...castOn(5, true), stitches };
-    assert.throws(() => readCollection(JSON.stringify({ ...legacy, round })));
+test("a pause retains the sub-beat position, finished pieces and personal best survive a restart", () => {
+  const round = advance(castOn(9), true, 215, rhythm(9));
+  const initial = { ...readShelf(null), round };
+  assert.deepEqual(readShelf(JSON.stringify(initial)), initial);
+  let shelf = initial;
+  for (let seed = 0; seed < KEEP + 2; seed++) {
+    const run = { ...castOn(seed), picks: rhythm(seed) };
+    shelf = collect(shelf, run);
   }
-  assert.throws(() => readCollection(JSON.stringify({ ...legacy, record: -1 })));
+  const best = shelf.record;
+  shelf = collect(shelf, { ...castOn(4), picks: [0, 100, 0] });
+  assert.equal(shelf.record, best);
+  assert.equal(shelf.pieces.length, KEEP);
+  assert.deepEqual(readShelf(JSON.stringify(shelf)).pieces, shelf.pieces);
+  for (const picks of [[0, 100, 0, 50], [101], ["10"], [0, 100, 0]]) {
+    assert.throws(() => readShelf(JSON.stringify({ ...initial, round: { ...round, picks } })));
+  }
+});
+
+test("a delayed release is graded before the crossing even if a frame has already painted", async t => {
+  const { registerHooks } = await import("node:module");
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      if (name === "solid-js") return next(name, { ...context, conditions: ["browser", ...context.conditions] });
+      if (name === "../lib/loom") return next(name + ".ts", context);
+      if (name === "./pairing") {
+        const source = "export const currentProfile=()=>true, leavePending=()=>false, profileKey=key=>key";
+        return next("data:text/javascript," + encodeURIComponent(source), context);
+      }
+      return next(name, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { createRoot } = await import("solid-js");
+  const { createLoom } = await import("../src/state/loom.ts");
+  let clock = 1000, draw, saved, dispose, frame;
+  t.mock.method(performance, "now", () => clock);
+  globalThis.requestAnimationFrame = callback => { draw = callback; return 1; };
+  globalThis.cancelAnimationFrame = () => { draw = undefined; };
+  globalThis.localStorage = { getItem: () => null, setItem: (_, value) => { saved = readShelf(value); } };
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+    delete globalThis.localStorage;
+  });
+  const game = createRoot(stop => {
+    dispose = stop;
+    return createLoom(round => { frame = round; });
+  });
+  game.press(clock);
+  const crossing = clock + beat(0) * 1.35;
+  for (; clock < crossing + 20; clock += 10) draw(clock);
+  assert.deepEqual(frame.picks, [100]);
+  game.release(performance.timeOrigin + crossing - 40);
+  clock += 80;
+  draw(clock);
+  assert.deepEqual(saved.round.picks, [91]);
+  assert.equal(tally(saved.round).grade, "hit");
+  const previous = saved.round.phase;
+  clock += 100;
+  draw(clock);
+  dispose();
+  assert(saved.round.phase > previous);
+  assert.equal(draw, undefined);
 });

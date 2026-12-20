@@ -912,12 +912,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               <Switch>
                 <Match when={view()?.state === "running"}>
                   <p class="activity" role="status">
-                    <button type="button" class="loom-entry" title={t.loom.open}
-                      onClick={() => setDialog({ kind: "loom" })}>
-                      <Show when={activity()} fallback={<><StateMark state="running" />{t.chat.running}</>}>
-                        {(tools) => <ToolStack activity={tools()} />}
-                      </Show>
-                    </button>
+                    <Show when={activity()} fallback={<><StateMark state="running" />{t.chat.running}</>}>
+                      {(tools) => <ToolStack activity={tools()} />}
+                    </Show>
                   </p>
                 </Match>
                 <Match when={view()?.state === "needs_input" && !openRequests().length}>

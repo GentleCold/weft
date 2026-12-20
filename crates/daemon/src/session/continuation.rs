@@ -1,4 +1,4 @@
-//! Scheduled prompts and first instructions use the normal session commit.
+//! Scheduled prompts and new thread registrations use the session writer.
 //! The next deadline goes to disk in the same transaction as the accepted
 //! message. Opening a thread, reconnecting or a stale clock tick cannot
 //! resume an already accepted occurrence.
@@ -75,7 +75,7 @@ impl Session {
     ) -> Result<(), String> {
         self.meta.timeline.ready()?;
         if self.meta.creation.is_some() {
-            return Err("The first instruction is still being registered.".into());
+            return Err("Thread registration is still pending.".into());
         }
         self.check_wake_run(run)?;
         let mut next = self.meta.clone();
@@ -237,7 +237,7 @@ impl Session {
             return false;
         }
         match action {
-            Due::First => self.first().await.is_ok(),
+            Due::First => self.finish_registration().await.is_ok(),
             Due::Resume(id) => {
                 if self.meta.timeline.ready_wake.as_ref() != Some(&id) {
                     return true;
@@ -297,7 +297,7 @@ impl Session {
         }
     }
 
-    async fn first(&mut self) -> Result<(), String> {
+    async fn finish_registration(&mut self) -> Result<(), String> {
         let Some(creation) = &self.meta.creation else {
             return Ok(());
         };
@@ -336,9 +336,6 @@ impl Session {
             return Err("thread changed".into());
         }
         self.writable()?;
-        let entry = creation.instruction(true);
-        // Never run on a changed checkout. Preserve the instruction
-        // for the user to inspect without rearming a reply capability.
         let remote = request.remote.as_ref().and_then(|_| {
             self.shared
                 .config
@@ -351,7 +348,9 @@ impl Session {
                 .creation(&request.id, &request.source)
         });
         let source = if request.remote.is_some() {
-            remote.is_some_and(|route| route.matches_creation(creation, &self.meta.title))
+            remote
+                .as_ref()
+                .is_some_and(|route| route.matches_creation(creation, &self.meta.title))
         } else {
             self.shared
                 .config
@@ -361,25 +360,34 @@ impl Session {
                     s.run_id == request.run_id && s.archive_revision == request.archive_seen
                 })
         };
+        let mut next = self.meta.clone();
+        next.creation = None;
+        let sender = request.source.clone();
+        let receipt = crate::agenda::receipt_id(&self.id);
+        if let Some(entry) = creation.held_instruction() {
+            next.queue.push(entry);
+            self.commit_queue(next).await?;
+            self.return_receipt(&sender, &receipt, SendStatus::Review);
+            return Err("Inspect the pending instruction before sending.".into());
+        }
         let result = if !expected || !source || request.retire {
             Err("The registered thread configuration changed.".to_string())
-        } else if let Err(error) = verified {
-            Err(error)
         } else {
-            self.start_turn(entry.clone(), false).await
+            verified
         };
+        if result.is_ok() {
+            next.timeline.creator = Some(sender.clone());
+        }
+        self.commit_queue(next).await?;
         if let Err(error) = result {
-            let mut next = self.meta.clone();
-            next.creation = None;
-            next.queue.push(Queued {
-                delivery: Some(SendStatus::Review),
-                notify: None,
-                ..entry.clone()
-            });
-            self.commit_queue(next).await?;
-            self.report_delivery(&entry, SendStatus::Failed);
-            self.notice(NoticeLevel::Error, error);
-            self.set_state(SessionState::Error);
+            self.return_receipt(&sender, &receipt, SendStatus::Failed);
+            self.notice(NoticeLevel::Error, error.clone());
+            return Err(error);
+        }
+        if let Some(route) = remote {
+            route.registered();
+        } else {
+            self.return_receipt(&sender, &receipt, SendStatus::Started);
         }
         Ok(())
     }

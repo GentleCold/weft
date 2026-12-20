@@ -125,15 +125,6 @@ pub(super) fn sender_available(
     id: &str,
     issued: u64,
 ) -> bool {
-    if id == crate::agenda::receipt_id(owner)
-        && config
-            .reader
-            .as_ref()
-            .and_then(|reader| reader.network.access.remote.creation(owner, sender))
-            .is_some()
-    {
-        return true;
-    }
     if id.starts_with("peer-") {
         peer::incoming(config, owner, sender, id).is_some()
     } else if id.starts_with("send-") {
@@ -402,13 +393,13 @@ impl Session {
         if self.meta.timeline.ready().is_err() {
             return Failed;
         }
-        // Registration can reach the parent before the agenda starts the
-        // child. Run the same checked first instruction on this writer.
+        // A parent's first send may race the agenda. Finalize registration
+        // here, then deliver exactly the submitted message.
         if let Some(creation) = self.meta.creation.as_ref() {
             if creation.registration.source != message.sender
                 || creation.registration.retire
                 || !self.due(crate::agenda::Due::First).await
-                || !self.in_turn()
+                || self.meta.creation.is_some()
                 || !message.authorized(self)
             {
                 return Failed;

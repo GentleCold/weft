@@ -734,6 +734,14 @@
   text-align: right;
   font-size: 12px;
 }
+.choices.completions li.described:has(> .icon) {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr);
+  row-gap: 3px;
+}
+.choices.completions li.described > .icon { grid-row: span 2; }
+.choices.completions li.described .choice-label { max-width: 100%; }
+.choices.completions li.described:has(> .icon) .choice-note { margin: 0; text-align: left; }
 .choices.completions {
   overflow: hidden;
 }

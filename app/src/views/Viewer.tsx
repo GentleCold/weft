@@ -17,7 +17,7 @@ import { Listing } from "./Listing";
 import { baseName, extension } from "../lib/paths";
 import type { FileDiff } from "../proto";
 import { fileLayout } from "../state/fileLayout";
-import { fileOf, reloadFile, type LoadedFile } from "../state/files";
+import { fileOf, reloadFile, watchPrototype, type LoadedFile } from "../state/files";
 import { isPinned, showPicture, togglePicture } from "../state/pictures";
 import { query } from "../state/sessions";
 import {
@@ -261,8 +261,17 @@ function HistoricalFile(props: FileTab & { active: boolean; commit: string; targ
 }
 
 function FileView(props: FileTab & { active: boolean; name: string; target?: FileTab }): JSX.Element {
+  const [running, run] = createSignal(false);
   const picture = () => ({ path: props.path, label: props.name, name: props.name });
   const state = createMemo(() => fileOf(props.sessionId, props.path, props.active));
+  createEffect(() => [props.active, running(), state().status] as const, ([active, live, status]) => {
+    if (!live) return;
+    if (!active || status !== "ready") { run(false); return; }
+    const stop = watchPrototype(props.sessionId, props.path);
+    const leave = () => { if (document.hidden) run(false); };
+    document.addEventListener("visibilitychange", leave);
+    return () => { stop(); document.removeEventListener("visibilitychange", leave); };
+  });
   const file = () => {
     const current = state();
     return current.status === "ready" ? current.file : undefined;
@@ -277,7 +286,7 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
           {(failed) => <p class="hint problem">{failed.status === "failed" ? failed.reason : ""}</p>}
         </Match>
         <Match when={file()} keyed>
-          {(loaded) => <FileBody {...props} file={loaded}
+          {(loaded) => <FileBody {...props} file={loaded} running={running()} run={run}
             enlarge={(image) => showPicture(props.sessionId, picture(), image, props.siblings)} />}
         </Match>
       </Switch>
@@ -286,6 +295,7 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
 }
 
 function FileBody(props: FileTab & {
+  running: boolean; run: (live: boolean) => void;
   file: LoadedFile; active: boolean; name: string; target?: FileTab; enlarge: (image: HTMLImageElement) => void;
 }): JSX.Element {
   const suffix = () => extension(props.file.path) || extension(props.name);
@@ -301,6 +311,7 @@ function FileBody(props: FileTab & {
     if (mime.startsWith("text/")) return ["md", "markdown"].includes(suffix()) ? "markdown" : "text";
     return "binary";
   });
+  createEffect(kind, value => { if (value !== "document") props.run(false); });
   const [text, setText] = createSignal("");
   const limit = () => kind() === "markdown" ? PROSE_LIMIT : TEXT_LIMIT;
   createEffect(
@@ -314,13 +325,14 @@ function FileBody(props: FileTab & {
   return (
     <div class="dock-scroll viewer-file" data-kind={kind()} onPointerDown={pan} aria-label={t.viewer.pan}>
       <Show when={canReadSource() && props.file.blob}>
-        <button class="git-toggle" type="button" onClick={() => setSource(!source())}>
+        <button class="git-toggle" type="button" onClick={() => { props.run(false); setSource(!source()); }}>
           <Icon name={source() ? "file" : "terminal"} />{source() ? t.viewer.preview : t.viewer.source}
         </button>
       </Show>
       <Switch>
         <Match when={kind() === "document"}>
-          <DocumentView active={props.active} blob={props.file.blob!} suffix={suffix()} />
+          <DocumentView active={props.active} blob={props.file.blob!} suffix={suffix()}
+            running={props.running} run={props.run} />
         </Match>
         <Match when={kind() === "image"}>
           <div class="viewer-image">

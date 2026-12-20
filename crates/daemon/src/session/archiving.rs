@@ -45,8 +45,10 @@ impl Session {
         if let Some(creation) = &mut self.meta.creation {
             if archived || hold {
                 if listed {
-                    reviewed = Some(self.meta.queue.len());
-                    self.meta.queue.push(creation.instruction(false));
+                    if let Some(entry) = creation.held_instruction() {
+                        reviewed = Some(self.meta.queue.len());
+                        self.meta.queue.push(entry);
+                    }
                     self.meta.creation = None;
                 } else {
                     // Keep checkout ownership until the Hub confirms or declines.

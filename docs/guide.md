@@ -26,7 +26,7 @@ Remove an older item if it fills up. Update the Worker and clients to
 
 ## Choose where to work
 
-Switch machines above the project list. Use the general directory or add a project.
+Switch machines above the project list. Add a project to get started.
 Weft can create the directory for you. In the machine picker or project list,
 drag an entry by its handle, or focus the handle and use ↑ and ↓. The
 order syncs across devices. A woven mark identifies each project. Each thread keeps
@@ -39,7 +39,9 @@ reply and disappears from the sidebar.
    a model. Check the account when changing harnesses.
 2. Leave **Branch** blank to work in the project. A branch name creates a
    separate checkout under `.weft/worktrees`. Threads sharing a checkout
-   see each other's file edits.
+   see each other's file edits. A new worktree links missing project
+   skills individually from `.agents/skills` and `.claude/skills`. Edits to
+   linked skills change the original. Windows may require Developer Mode.
 3. Choose an effort level if the harness supports it. Each message keeps
    the level it had when you sent it.
 
@@ -186,66 +188,27 @@ native checkpoint. **Rewind** on a supported idle run
 removes a prompt and later turns, returning the prompt and its files
 to an empty composer. Changes on disk survive both actions.
 
-### Loom
+### Weave light
 
-Tap **Weft** in the sidebar or the activity indicator below a running
-reply. Choose a game at the top of the loom. Pause to switch games.
-Each game keeps its own unfinished work on this device.
+Tap **Weft** at the top of the sidebar to play **织光**. Hold the board,
+the large button or Space to spread two shuttles apart. Release to bring
+them together. Pass both through their rings as they reach the vertical
+line. A single gold ring means close the pair. With reduced motion, the
+rings stay still and the bar marks the beat.
 
-#### Shuttle
+A run lasts 36 beats. After four opening beats, listen for short phrases
+that come back with a twist. The rings shrink and the tempo rises. Turn
+on sound to hear your hits. A miss costs one of three spools. Aim for
+the centres to weave in gold. Four perfect hits in a row restore a spool.
+Press P or tap pause to take a break. A notification or
+leaving the board pauses a run. Tap the banner to return to that thread.
 
-Choose **穿梭** to weave a landscape. A round takes about 45 seconds. Tap the board
-or press Space to switch tracks. The arrow keys ↑ and ↓ select a track
-directly. Collect diamonds and avoid knots. A missed stitch leaves a pale
-thread in the finished picture.
-
-For a faster round, choose **追金**. Stay on the diamonds or switch tracks
-for a gold star worth triple points. A star speeds up the next two
-stitches. From the fourth row on, you can chain two stars in each row.
-Every six consecutive hits raise your multiplier, up to 3×. A knot breaks
-the streak and costs one of your three spools. Finish a row without a miss
-and collect both stars (one in the first three rows) to regain one spool.
-When you run out, you can retry the same pattern. Only finished pieces go
-in the album. Your best score stays on this device under the current pairing.
-
-Choose **逐针** to play one stitch at a time without a timer. Weft uses
-this mode when your system requests reduced motion. Sound starts off.
-Phones use the full screen. On a wide desktop, you can dock the loom
-beside a conversation or switch to a floating window.
-
-Press **P** to pause or resume. Leaving the game pauses it. When a question
-or completion arrives, tap the banner to return to that thread. Your
-unfinished round and the last 12 finished pieces stay on this device
-under the current pairing. Open **织物册** to see your finished pieces.
-
-#### Weaving with real drafts
-
-Pick **全部纹样** for 24 patterns on four to six shafts and 12 palettes.
-Each shaft lifts a group of warp ends. The raised ends cross above the
-weft. The line above the beater previews your next pick. Press **打纬**
-or Space to weave it.
-
-- **交织**. Exchange adjacent shaft positions to move the beads into
-  their rings. Tap a swap button or press its number. The shuttle commits
-  the current lift when the timer runs out. Beat early for a speed bonus.
-  Every fourth consecutive match weaves in gold. Reduced motion disables
-  the timer and the speed bonus.
-- **织谜**. Match each of 12 rows. You have four moves beyond the minimum.
-  Finish at the minimum for three stars. Ask for the next exchange with
-  **提示** or undo an exchange on the current row.
-- **自由织造**. Choose 24, 36 or 48 warp ends and dye groups in the
-  pattern picker. Tap shafts to raise or lower them, keeping at least one
-  of each. Pick a weft colour. **织一轮** adds a full pattern repeat
-  starting with your edited pick. Undo a row or finish with **收边**.
-  The loom finishes automatically at 72 picks.
-
-**织物册** keeps the last 24 woven pieces separately from the 12 Shuttle
-landscapes. Tap the fabric to enlarge it. Flip it over, scrub through the
-picks or view the drawdown. **接着织** copies a piece into free weaving.
-Save the full front, back or drawdown as a PNG, or export the threading,
-lift plan and yarn colours as WIF 1.1. Check the sett, floats and shaft
-count against your loom before weaving. A short or edited draft may leave
-some ends unbound.
+The actual opening at each beat determines which warp ends rise, even
+on a miss. The strip beneath the board grows as you play. Tap the swatch
+or open **织物册** to see your latest 24 pieces.
+Inspect both faces, replay the picks and export PNG or WIF 1.1 files.
+Check the shaft count, floats and sett before weaving. Earlier cloth and
+landscapes, including partial pieces, remain available for viewing.
 
 ## Keep what you learn
 
@@ -261,6 +224,9 @@ some ends unbound.
 Type `@` at a word boundary or directly after a Chinese character.
 The menus also recognize full-width `＠` and `／`. One list groups results under machine and
 project headings. Search locally, press Tab to move and Enter to insert.
+For matching titles in one project, look for the branch or creation time
+and, when available, a short excerpt from a recent user message cached
+on this device. Only the thread reference goes into the draft.
 Select a creation result to open its thread. Sending `@{THREAD_ID}`
 links the two threads. The agents can look up their native session
 indexes and exchange messages across turns. Old message and note
@@ -282,8 +248,8 @@ weft read
 weft read ID
 weft send ID 'The build passed' --mode queue --key build-42
 weft create-project ~/work/workshop --name Workshop
-weft create --project Workshop --title 'Check build' --prompt 'Review the log'
-weft create --harness agy --account --reference --title 'Review' --prompt 'Check the build'
+weft create --project Workshop --title 'Check build'
+weft create --harness agy --account --title 'Review'
 ```
 
 `weft read` lists the current thread and its authorized links. Add a
@@ -314,10 +280,10 @@ with a name or ID, `--model` and `--effort` to change them. Switching
 harnesses defaults to native login. Add `--worktree BRANCH` for a separate
 checkout. No messages or native checkpoint are copied.
 
-The command returns the thread ID and registration status. Use
-`--reference` to include the source thread ID in the first instruction.
-The two threads can still find each other in `weft read` and
-exchange messages after registration. Use the current `--turn` label
+The command returns the thread ID and registration status. The new
+thread stays idle until you send a message, for example
+`weft send THREAD_ID "Check the build"`. A linked child can look up its
+parent with `weft read`. Its briefing includes the source ID. Use the current `--turn` label
 when supplied. To copy a conversation up to a reply, use **Fork** in the client.
 
 ## Work on another machine
@@ -332,14 +298,14 @@ weft machines
 weft projects --machine Birch
 weft exec Birch -- pwd
 weft exec Birch --project Workshop -- git status --short
-weft create --machine Birch --project Workshop --title 'Check build' --prompt 'Review the failed build'
+weft create --machine Birch --project Workshop --title 'Check build'
 ```
 
 Use a name or ID. If names collide, use the ID from the listing. Include
 `--turn` before the subcommand only when Weft supplies it for this prompt.
 Machine discovery includes offline peers. Project listings and thread
-creation run directly on eligible paired machines. Without `--project`, execution starts in
-the target's General directory. Arguments after `--` are separate values.
+creation run directly on eligible paired machines. Either specify `--project` or set
+a general directory on the target first. Arguments after `--` are separate values.
 To use shell syntax, explicitly invoke the destination shell.
 
 - `weft exec` runs directly between paired, non-isolated machines with
@@ -428,7 +394,11 @@ Click the sidebar toggle to keep it open after the pointer leaves.
   creates no files. Select text in a Mermaid diagram or Ctrl/Cmd+click to enlarge.
   Touch controls can enlarge and pin it too. Return to the reply, copy
   the diagram source or save it as a `.mmd` file.
-- **Documents.** Preview Markdown, images, PDF, static HTML, DOCX,
+- **HTML prototypes.** Select **运行** on a trusted single-file preview.
+  Try its controls and animations. While running, Weft checks for file
+  changes every 2.5 seconds. New contents restart the prototype. Select
+  **停止**, switch to source or hide the file to end the run.
+- **Documents.** Preview Markdown, images, PDF, HTML, DOCX,
   XLSX and PPTX. In the app, choose Download and select a destination
   in the system dialog. A cached copy can be saved while offline.
   Wait for confirmation. See [preview limits](limits.md).

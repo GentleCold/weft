@@ -1,8 +1,7 @@
-.weave-tabs { flex: none; padding: clamp(2px, 3cqh - 8px, 8px) 12px 0; }
 .loom .segmented { background: #ece7dd; }
 .loom .segmented button { padding: 5px 2px; font-size: 13px; min-height: 34px; border-radius: 8px; }
 .loom .segmented button.on { color: var(--indigo); background: var(--paper); box-shadow: var(--surface); }
-.weave-game, .weave-presets, .weave-piece {
+.weave-piece {
   min-height: 0;
   flex: 1;
   padding: 12px 16px 18px;
@@ -12,33 +11,10 @@
   flex-direction: column;
   gap: clamp(6px, 1.6cqh, 16px);
 }
-.weave-game {
-  align-items: center;
-  justify-content: safe center;
-  background: repeating-linear-gradient(90deg, #97613c06 0 1px, transparent 1px 4px),
-    repeating-linear-gradient(#97613c06 0 1px, transparent 1px 4px);
-}
-.weave-art, .weave-tools { width: min(100%, 420px); flex: none; min-width: 0; }
-.weave-beam { position: relative; width: min(100%, 64cqh); margin: auto; }
-.weave-beam canvas { display: block; width: 100%; }
-.weave-reed {
-  position: absolute;
-  left: 3%;
-  right: 3%;
-  height: 3px;
-  background: linear-gradient(to right, #855135 2%, #e1b779 4% 96%, #855135 98%);
-  border-radius: 4px;
-  box-shadow: 0 1px 2px #6e41234d;
-}
-.weave-tools, .weave-config { display: grid; gap: clamp(7px, 1.4cqh, 14px); }
-.weave-tools p { font-size: 14px; line-height: 1.65; text-wrap: pretty; }
-.weave-tools small, .weave-piece small { font-size: 13px; color: var(--muted); }
-.weave-tools .loom-other { padding-inline: 12px; }
-.weave-tools button, .weave-piece button, .weave-presets button {
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-.weave-line, .weave-exports, .weave-pattern {
+.weave-piece > canvas { width: 100%; margin: auto; }
+.weave-piece small { font-size: 13px; color: var(--muted); }
+.weave-piece button { touch-action: manipulation; }
+.weave-line, .weave-exports {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -46,106 +22,7 @@
 }
 .weave-line { min-height: 24px; font-size: 14px; font-variant-numeric: tabular-nums; }
 .weave-line span { font-size: 13px; color: var(--muted); }
-.weave-line strong:not(.weave-pattern) { color: var(--green-t); }
-.weave-pattern {
-  min-height: 40px;
-  font-size: 17px;
-  font-weight: 650;
-  letter-spacing: .08em;
-}
-.weave-clock { border-radius: 4px; height: 4px; background: #e8decc; overflow: clip; }
-.weave-clock i { display: block; height: 100%; background: var(--green-t); transform-origin: left; }
-.weave-shafts { border: 1px solid #ddcdb5; padding: 6px; border-radius: 16px; background: #fffdf8; }
-.weave-cords, .weave-switches, .weave-yarns, .weave-warp {
-  display: flex;
-  align-items: center;
-}
-.weave-cord { flex: 1; position: relative; height: 78px; }
-.weave-cord::before {
-  content: "";
-  position: absolute;
-  inset: 5px auto 5px calc(50% - 2px);
-  width: 4px;
-  background: repeating-linear-gradient(24deg, #53281445 0 1px, #ffffff35 1px 3px), var(--yarn);
-  border-radius: 3px;
-}
-.weave-cord i {
-  position: absolute;
-  top: calc(100% - 20px);
-  left: 50%;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  pointer-events: none;
-}
-.weave-cord .upper { top: 20px; }
-.weave-cord .ring { width: 32px; height: 32px; border: 2px dashed #a05329; background: #fff1d9; }
-.weave-cord .ring.aligned { border: 2px solid var(--green-t); background: #f1f8ed; }
-.weave-cord .bead {
-  width: 20px;
-  height: 20px;
-  background: radial-gradient(circle at 35% 27%, #fff8, #fff0 54%, #33170747), var(--yarn);
-  border: 1px solid #3e342849;
-  box-shadow: 0 1px 2px #341a0a40;
-}
-.weave-cord button, .weave-yarns button, .weave-warp button, .weave-switches button {
-  border: none;
-  background: transparent;
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-}
-.weave-cord button { display: block; height: 100%; width: 100%; position: relative; }
-.weave-cord button span { position: absolute; left: 50%; margin-left: -5px; color: var(--muted); font-size: 12px; }
-.weave-cord button[aria-pressed=true] span { bottom: 10px; }
-.weave-cord button[aria-pressed=false] span { top: 10px; }
-.weave-cord button span { background: #fffdf8; }
-.weave-switches button, .weave-warp button, .weave-exports button {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 4px;
-  min-height: 42px;
-  background: #ede9df;
-  color: var(--indigo);
-  border: none;
-  font-size: 13px;
-  font-weight: 600;
-}
-.weave-switches button { margin: 0 2px; }
-.weave-switches button:disabled { opacity: .33; }
-.weave-switches .guided { outline: 2px solid #ae6b23; background: #ffe5ad; }
-.weave-yarns button { min-height: 40px; }
-.weave-yarns i {
-  display: block;
-  margin: auto;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1px #3925192e;
-}
-.weave-yarns [aria-pressed=true] i, .weave-swatches [aria-pressed=true] {
-  outline: 2px solid var(--ink);
-  outline-offset: 2px;
-}
-.weave-warp { gap: 6px; }
-.weave-warp i { width: 12px; height: 20px; border-radius: 4px; border: 1px solid #3925192e; }
-.weave-presets { gap: 0; padding: 0; }
-.weave-scroll { flex: 1; min-height: 132px; overflow: auto; padding: 12px; }
-.weave-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.weave-grid button {
-  background: var(--paper);
-  border: 1px solid var(--soft);
-  padding: 5px 4px;
-  font-size: 13px;
-}
-.weave-grid button[aria-pressed=true] { border-color: var(--indigo); box-shadow: inset 0 0 0 1px var(--indigo); }
-.weave-grid canvas { display: block; width: 100%; margin-bottom: 4px; }
-.weave-grid small { display: block; color: var(--muted); }
-.weave-config { padding: 10px 16px 16px; gap: 7px; border-top: var(--line); }
-.weave-config canvas { width: 72px; }
-.weave-swatches { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 4px 0; }
-.weave-swatches button { display: flex; padding: 0; border: none; overflow: clip; height: 32px; }
-.weave-swatches i { flex: 1; height: 100%; }
+.weave-line strong { color: var(--green-t); }
 .weave-fabric { overflow: auto; min-height: 120px; margin-block: auto; }
 .weave-fabric button { display: block; padding: 0; width: 100%; background: none; border: none; }
 .weave-fabric button[aria-pressed=true] { width: 250%; }
@@ -154,49 +31,28 @@
 .weave-piece .weave-fabric { flex-shrink: 1; }
 .weave-piece input[type=range] { flex: 1; width: 0; accent-color: var(--indigo); min-height: 36px; }
 .weave-piece .weave-line button { border: 0; background: none; color: var(--indigo); min-height: 38px; }
-.weave-exports button { flex: 1; }
-.loom-album .weave-thumb canvas { height: 118px; object-fit: contain; margin-bottom: 6px; }
+.weave-exports button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  color: var(--indigo);
+  border: var(--line);
+  background: var(--paper);
+}
 @media (hover: hover) {
-  :is(.weave-shafts, .weave-warp, .weave-exports) button:enabled:hover { background: var(--hl-soft); }
+  .weave-exports button:enabled:hover { background: var(--hl-soft); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .weave-reed { transition: top 150ms ease-out; }
-  .weave-cord .bead { transition: top 130ms ease-out; }
-  .weave-game, .weave-piece, .weave-presets { animation: arrive 150ms ease-out; }
-}
-@container (width < 360px) or (height < 560px) {
-  .weave-tools .loom-other { padding-inline: 8px; font-size: 13px; }
-  .weave-tools .loom-actions { gap: 5px; }
-  .weave-tools .loom-actions .icon-btn { width: 40px; }
-  .weave-tools .loom-main { font-size: 14px; }
-  .weave-tools .weave-line { font-size: 13px; }
+  .weave-piece { animation: arrive 150ms ease-out; }
 }
 @container (height < 660px) {
-  .weave-game, .weave-piece { padding: 6px 12px 10px; gap: 6px; }
-  .weave-beam { width: min(100%, 46cqh); }
-  .weave-config { padding: 6px 12px 10px; gap: 4px; }
-  .weave-tools { gap: 5px; }
-  .weave-pattern { min-height: 34px; }
-  .weave-cord { height: 68px; }
+  .weave-piece { padding: 6px 12px 10px; gap: 6px; }
 }
 @container (height < 520px) and (width > 520px) {
-  .weave-game, .weave-presets { flex-direction: row; }
-  .weave-art, .weave-tools, .weave-config { flex: 1; }
-  .loom-notice ~ .weave-game .weave-beam { width: min(100%, 58cqh); }
-  .loom-notice ~ .weave-game .weave-tools p { font-size: 12px; }
-  .weave-tools .loom-other, .weave-piece .loom-other { padding-inline: 7px; }
-  .weave-beam { width: min(100%, 80cqh); }
-  .weave-tools small { display: none; }
-  .weave-config { border-top: none; border-left: var(--line); overflow-y: auto; display: block; }
-  .weave-config > * + * { margin-top: 10px; }
-  .weave-scroll { min-width: 0; }
-  .weave-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .weave-piece { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
-  .weave-piece .weave-fabric { grid-area: 1 / 1 / 7; max-height: 70cqh; }
+  .weave-piece .weave-fabric { grid-area: 1 / 1 / 6; max-height: 68cqh; }
   .weave-piece small { font-size: 12px; }
-}
-@media (forced-colors: active) {
-  .weave-cord .bead, .weave-yarns i, .weave-swatches i { forced-color-adjust: none; }
-  .weave-cord .ring { border-color: CanvasText; }
-  .weave-cord .ring.aligned { border-color: Highlight; }
 }

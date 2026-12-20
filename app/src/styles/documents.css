@@ -12,6 +12,8 @@
 .document-controls button:not(.icon-btn) { width: 48px; padding: 2px; font-family: var(--mono); color: var(--link); }
 .document-controls input { width: 4em; padding: 2px; font-family: var(--mono); text-align: center; background: var(--tint); }
 .document-controls span { white-space: nowrap; }
+.document-controls .document-runtime { flex: 1; padding-left: 5px; font: 12px var(--sans); color: var(--muted); }
+.document-controls button.document-run { font: 600 13px var(--sans); }
 .document-tabs button { font: 600 13px var(--sans); border-bottom: 2px solid transparent; }
 .document-tabs button[aria-pressed="true"] { border-color: var(--link); background: var(--hl-soft); }
 @container (max-width: 445px) {

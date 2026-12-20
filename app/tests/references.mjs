@@ -21,6 +21,13 @@ const vite = await createServer({
         export const sessionOf = id => hub.sessions.find(s => s.id === id);
         export const threadRevision = s => s.run_id;
       `;
+      if (id.endsWith("/state/sessions.ts")) return `
+        export const content = { views: {} };
+        export const readTail = (id, read) => read([{body:{kind:"user",text:"local context " + id.slice(-1)}}]);
+      `;
+      if (id.endsWith("/lib/format.ts")) return `
+        export const clockTime = () => "10:15", branchLabel = x => x;
+      `;
       if (id.endsWith("/state/ui.ts")) return "export function seek() {} export function select() {}";
       if (id.endsWith("/state/thread.ts")) return "export function openNote() {}";
     },
@@ -36,11 +43,11 @@ test("a flat picker tracks live access, disambiguates titles and inserts one exa
   const machines = ["here", "there", "private"].map((name, i) =>
     ({ name, id: name, online: true, endpoint: { isolated: i === 2 } }));
   const row = (n, at = "here") =>
-    ({ id: id(n), title: "春季", preset_id: at, project_id: at, run_id: String(n), updated_at: n });
+    ({ id: id(n), title: "春季", preset_id: at, project_id: at, run_id: String(n), created_at: n, updated_at: n });
   change(data => {
     data.machines = machines;
     data.projects = machines.map(({ id }) => ({ id, name: id + "-project", machine_id: id }));
-    data.presets = machines.map(({ id }) => ({ id, machine_id: id }));
+    data.presets = machines.map(({ id }) => ({ id, machine_id: id, cli: "codex" }));
     data.sessions = [row(1), row(2), row(3, "there"), row(4, "private"),
       { ...row(5), archived: "past" }, { ...row(6), needs_access: true }];
   });
@@ -54,6 +61,8 @@ test("a flat picker tracks live access, disambiguates titles and inserts one exa
     assert.notEqual(options()[0].label, options().at(-1).label);
     const name = n => label(id(1), references("@{" + id(n) + "}")[0]);
     assert.notEqual(name(2), name(5));
+    assert(!name(2).includes(id(2).slice(-8)));
+    assert.match(options()[0].note, /Codex.*10:15.*local context 2/);
     change(d => { d.sessions[1].title = d.sessions[4].title = ""; });
     flush();
     assert.notEqual(name(2), name(5));
@@ -70,6 +79,12 @@ test("a flat picker tracks live access, disambiguates titles and inserts one exa
     assert.equal(crossReferences(hub.sessions[0], references(a.value + " " + b.value)).length, 2);
     change(d => { d.sessions.splice(-2); d.membership++; });
     flush();
+    type(undefined); flush();
+    change(d => { d.sessions[1].worktree = "fix/stripe"; });
+    flush();
+    type("stripe"); flush();
+    assert.equal(options().length, 1);
+    assert.match(name(2), /fix\/stripe/);
     type("THERE"); flush();
     const remote = references(options()[0].value);
     assert.equal(crossReferences(hub.sessions[0], remote)[0].target, "3");
