@@ -262,7 +262,7 @@ export function SessionDialog(props: {
               </Show>
             }>
               <Field label={t.chat.effort} hint={thread ? t.chat.tuneHint : undefined}>
-                <Select value={effort() ?? ""} disabled={saving()}
+                <Select value={effort() ?? ""} placeholder={effort()} disabled={saving()}
                   options={[
                     ...(!effort() || preset().cli === "agy" ? [{ value: "", label: t.chat.cliModel,
                       note: !effort() ? live()?.current ?? undefined : undefined }] : []),

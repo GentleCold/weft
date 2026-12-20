@@ -516,7 +516,6 @@ struct Agent {
     request_label: Option<String>,
     locations: crate::uploads::Locations,
     commands: Option<agent::Commands>,
-    effort_options: Option<weft_proto::EffortOptions>,
     model: Option<String>,
     tx: mpsc::UnboundedSender<AgentCmd>,
     task: tokio::task::JoinHandle<()>,
@@ -572,6 +571,8 @@ struct Session {
     questions: BTreeSet<usize>,
     /// Outgoing peer messages that may still receive a delivery receipt.
     unconfirmed: BTreeSet<usize>,
+    // Tuning retires the idle transport but leaves the model's menu valid.
+    effort_options: Option<weft_proto::EffortOptions>,
     attention: watch::Sender<Arc<Attention>>,
     agent: Option<Agent>,
     /// Items with streamed text that is not on disk yet.
@@ -682,6 +683,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             open,
             questions,
             unconfirmed,
+            effort_options: None,
             attention: watch::channel(Arc::new(Attention {
                 run_id: String::new(),
                 history_end: 0,
@@ -1388,10 +1390,8 @@ impl Session {
                 }
             }
             AgentEvent::Efforts(options) => {
-                if let Some(agent) = &mut self.agent {
-                    agent.effort_options = options;
-                    self.notify_attention();
-                }
+                self.effort_options = options;
+                self.notify_attention();
             }
             AgentEvent::Model(model) => {
                 if let Some(agent) = &mut self.agent {
@@ -2173,7 +2173,7 @@ impl Session {
             usage: self.meta.usage,
             default_model: self.meta.default_model.clone(),
             active_model: self.agent.as_ref().and_then(|a| a.model.clone()),
-            effort_options: self.agent.as_ref().and_then(|a| a.effort_options.clone()),
+            effort_options: self.effort_options.clone(),
             commands: self
                 .agent
                 .as_ref()
