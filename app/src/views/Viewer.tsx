@@ -4,7 +4,7 @@
 import { createMemo, createSignal, createEffect, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { Download } from "./Download";
+import { Download, downloadReady } from "./Download";
 import { DocumentView } from "./DocumentView";
 import { formatOf } from "../lib/documents";
 import { captureDrag } from "../lib/drag";
@@ -18,6 +18,7 @@ import { baseName, extension } from "../lib/paths";
 import type { FileDiff } from "../proto";
 import { fileLayout } from "../state/fileLayout";
 import { fileOf, reloadFile, watchPrototype, type LoadedFile } from "../state/files";
+import { savingFile } from "../state/download";
 import { isPinned, showPicture, togglePicture } from "../state/pictures";
 import { query } from "../state/sessions";
 import {
@@ -55,10 +56,19 @@ function FileTools(props: { file: FileTab }) {
   const path = () => props.file.path;
   const name = () => props.file.name ?? baseName(path());
   const id = () => props.file.sessionId;
-  const loaded = createMemo(() => {
-    // The visible FileView owns the transfer.
-    const state = fileOf(id(), path(), false);
-    return state.status === "ready" ? state.file : undefined;
+  // The visible FileView owns the transfer. A pending save follows this tab only.
+  const state = createMemo(() => fileOf(id(), path(), false));
+  const loaded = () => {
+    const current = state();
+    return current.status === "ready" ? current.file : undefined;
+  };
+  const [pending, queue] = createSignal<FileTab>();
+  createEffect(() => [props.file, state(), pending(), savingFile()] as const, ([tab, result, waiting, busy]) => {
+    if (!waiting || tab === waiting && (result.status === "loading" || busy && result.status === "ready")) return;
+    queue(undefined);
+    if (tab === waiting && result.status === "ready" && result.file.blob && result.file.url) {
+      downloadReady(result.file.blob, result.file.url, name());
+    }
   });
   const pin = () => isPinned(id(), path());
   return <>
@@ -66,6 +76,12 @@ function FileTools(props: { file: FileTab }) {
     <Show when={loaded()?.url && loaded()?.mime.startsWith("image/")}>
       <IconButton icon="pin" on={pin()} label={pin() ? t.zoom.unpin : t.zoom.pin}
         onClick={() => togglePicture(id(), { path: path(), label: name(), name: name() }, props.file.siblings)} />
+    </Show>
+    <Show when={state().status === "loading"}>
+      <IconButton icon="download" on={!!pending()} disabled={!pending() && savingFile()}
+        label={pending() ? t.viewer.cancelDownload : t.viewer.download}
+        onClick={() => queue(pending() ? undefined : props.file)} />
+      <Show when={pending()}><span role="status" class="save-status">{t.viewer.queuedDownload}</span></Show>
     </Show>
     <Download file={loaded()} name={name()} />
     <IconButton icon="refresh" label={t.viewer.reload} onClick={() => reloadFile(id(), path())} />
@@ -201,7 +217,7 @@ export function Viewer(props: { covered: boolean }): JSX.Element {
 function pan(event: PointerEvent): void {
   if (event.pointerType !== "mouse" || event.button !== 0 || !document.documentElement.hasAttribute("data-space")) return;
   const target = event.target as Element;
-  if (target.closest("a, button, input, img, .diagram, summary, textarea")) return;
+  if (target.closest("a, button, input, img, video, .diagram, summary, textarea")) return;
   const room = target.closest<HTMLElement>(".document-area") ?? event.currentTarget as HTMLElement;
   const across = target.closest<HTMLElement>(".diff-lines, .viewer-prose pre") ?? room;
   if (room.scrollHeight <= room.clientHeight && across.scrollWidth <= across.clientWidth) return;
@@ -272,6 +288,10 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
     document.addEventListener("visibilitychange", leave);
     return () => { stop(); document.removeEventListener("visibilitychange", leave); };
   });
+  const progress = () => {
+    const current = state();
+    return current.status === "loading" ? current.progress : undefined;
+  };
   const file = () => {
     const current = state();
     return current.status === "ready" ? current.file : undefined;
@@ -280,10 +300,23 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
     <>
       <Switch>
         <Match when={state().status === "loading"}>
-          <p class="hint">{t.chat.loading}</p>
+          <div class="file-transfer hint">
+            <Show when={progress()} fallback={t.chat.loading}>
+              {(part) => <>
+                <progress max={part().size} value={part().received} aria-label={t.chat.loading} />
+                {part().received === part().size ? t.viewer.checking :
+                  t.viewer.receiving(compactBytes(part().received), compactBytes(part().size))}
+              </>}
+            </Show>
+          </div>
         </Match>
         <Match when={state().status === "failed" && state()} keyed>
-          {(failed) => <p class="hint problem">{failed.status === "failed" ? failed.reason : ""}</p>}
+          {(failed) => <div class="file-transfer hint" role="alert">
+            {failed.status === "failed" ? failed.reason : ""}
+            <button class="git-toggle" type="button" onClick={() => reloadFile(props.sessionId, props.path)}>
+              <Icon name="refresh" />{t.attach.retry}
+            </button>
+          </div>}
         </Match>
         <Match when={file()} keyed>
           {(loaded) => <FileBody {...props} file={loaded} running={running()} run={run}
@@ -292,6 +325,25 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
       </Switch>
     </>
   );
+}
+
+function LocalVideo(props: { active: boolean; url: string; name: string }) {
+  const [failed, fail] = createSignal(false);
+  let player: HTMLVideoElement | undefined;
+  createEffect(() => props.active, active => {
+    const pause = () => player?.pause();
+    if (!active) { pause(); return; }
+    const hide = () => { if (document.hidden) pause(); };
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      document.removeEventListener("visibilitychange", hide);
+      pause();
+    };
+  });
+  return <Show when={!failed()} fallback={<p class="hint">{t.viewer.videoFailed}</p>}>
+    <video ref={player} controls playsinline preload="metadata" src={props.url} aria-label={props.name}
+      onError={() => fail(true)} />
+  </Show>;
 }
 
 function FileBody(props: FileTab & {
@@ -306,6 +358,7 @@ function FileBody(props: FileTab & {
     const { mime, blob } = props.file;
     if (!blob) return "large";
     if (mime.startsWith("image/")) return "image";
+    if (mime === "video/mp4" || mime === "video/webm" || ["mp4", "m4v", "webm"].includes(suffix())) return "video";
     if (canReadSource() && source()) return "text";
     if (formatOf(suffix())) return "document";
     if (mime.startsWith("text/")) return ["md", "markdown"].includes(suffix()) ? "markdown" : "text";
@@ -333,6 +386,9 @@ function FileBody(props: FileTab & {
         <Match when={kind() === "document"}>
           <DocumentView active={props.active} blob={props.file.blob!} suffix={suffix()}
             running={props.running} run={props.run} />
+        </Match>
+        <Match when={kind() === "video"}>
+          <LocalVideo active={props.active} url={props.file.url!} name={props.name} />
         </Match>
         <Match when={kind() === "image"}>
           <div class="viewer-image">

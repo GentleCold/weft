@@ -222,12 +222,12 @@ function impact(c: Pen, p: Point, w: number, h: number, blocked: boolean, age: n
 // Keep interpolation out of the replay state. Teleports, dashes and new
 // objects snap to their destination rather than crossing a danger zone.
 function motion() {
-  const frames = new WeakMap<Point, { tick: number; x: number; y: number; dx: number; dy: number }>();
+  const frames = new WeakMap<Point, { tick: number; x: number; y: number; dx: number; dy: number; pose: Point }>();
   return (point: Point, tick: number, mix: number) => {
     if (mix === 1) return point;
     let frame = frames.get(point);
     if (!frame) {
-      frame = { tick, x: point.x, y: point.y, dx: 0, dy: 0 };
+      frame = { tick, x: point.x, y: point.y, dx: 0, dy: 0, pose: { x: point.x, y: point.y } };
       frames.set(point, frame);
     } else if (frame.tick !== tick) {
       const dx = point.x - frame.x, dy = point.y - frame.y;
@@ -238,12 +238,21 @@ function motion() {
       frame.y = point.y;
       frame.tick = tick;
     }
-    return { x: frame.x - frame.dx * (1 - mix), y: frame.y - frame.dy * (1 - mix) };
+    frame.pose.x = frame.x - frame.dx * (1 - mix);
+    frame.pose.y = frame.y - frame.dy * (1 - mix);
+    return frame.pose;
   };
 }
 
 export function painter() {
   const position = motion();
+  // Dense waves can leave hundreds of identical pickups on screen.
+  const fiber = document.createElement("canvas");
+  fiber.width = fiber.height = 48;
+  const pen = fiber.getContext("2d")!;
+  pen.scale(3, 3);
+  pen.lineJoin = "round";
+  kite(pen, { x: 8, y: 8 }, .94, 6, "#1d9989", shell);
   const tiles = new Map<string, HTMLCanvasElement>();
   let ground: ReturnType<typeof landscape>, scene = "";
   const sprites = new Map<Kind, HTMLCanvasElement>();
@@ -308,8 +317,10 @@ export function painter() {
     for (const f of g.fibers) {
       if (!visible(f, 20)) continue;
       const item = f.pull ? position(f, g.tick, mix) : f;
-      if (f.gift) circle(c, item, 11, "#f8ce63", gold);
-      kite(c, item, .94, f.gift ? 9 : 6, f.gift ? ink : "#1d9989", shell);
+      if (f.gift) {
+        circle(c, item, 11, "#f8ce63", gold);
+        kite(c, item, .94, 9, ink, shell);
+      } else c.drawImage(fiber, item.x - 8, item.y - 8, 16, 16);
     }
     for (const m of g.marks) {
       if (m.points.length === 1 && !visible(m.points[0], m.radius + 26)) continue;

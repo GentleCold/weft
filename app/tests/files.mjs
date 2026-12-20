@@ -1,12 +1,56 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { deflateRawSync } from "node:zlib";
 import { Frames } from "../src/lib/history.ts";
 import { createRequests } from "../src/lib/requests.ts";
 
 globalThis.window = { setTimeout, clearTimeout };
+
+const imports = registerHooks({
+  resolve(name, context, next) {
+    if (name === "../proto") return next("../proto/constants.ts", context);
+    return next(["../lib/bytes", "../lib/fileBlocks", "../lib/filetypes", "../strings", "./icons", "./paths", "./bytes"]
+      .includes(name) ? name + ".ts" : name, context);
+  },
+});
+after(() => imports.deregister());
+const { FileBlocks } = await import("../src/lib/fileBlocks.ts");
+
+test("raw files require an active read, a single exact length and a matching digest", async () => {
+  const data = Buffer.alloc(14 << 20, 0xa5);
+  const reply = { kind: "file", data: null, size: data.length, digest: createHash("sha256").update(data).digest("hex") };
+  const frames = new Frames();
+  let received = 0;
+  const blocks = new FileBlocks((n, total) => {
+    assert(n > received && total === data.length);
+    received = n;
+  });
+  const header = { type: "chunk", lane: "file", file_size: data.length, last: false };
+  const part = data.subarray(0, 60 << 10);
+  assert.throws(() => frames.read(header, part), /unexpected/);
+  frames.file(header.lane, assert.fail, blocks);
+  frames.read(header, part);
+  await assert.rejects(blocks.finish(reply));
+  while (received < data.length) {
+    const end = Math.min(received + part.length, data.length);
+    frames.read({ ...header, last: end === data.length }, data.subarray(received, end));
+  }
+  assert.deepEqual(Buffer.from(await blocks.finish(reply)), data);
+  await assert.rejects(blocks.finish({ ...reply, digest: "stale" }));
+  await assert.rejects(blocks.finish({ ...reply, data: "mixed" }));
+  frames.drop(header.lane);
+  assert.throws(() => frames.read(header, part), /unexpected/);
+  const other = new FileBlocks(() => {});
+  assert(!other.append(part, (20 << 20) + 1, false));
+  assert(!other.append(part, part.length, false));
+  assert(!other.append(part, data.length, true));
+  assert(other.append(part, data.length, false));
+  assert(!other.append(part, data.length - 1, false));
+  assert(!other.append(part, part.length, true));
+});
 
 test("completed file workers release assembly bytes and keep their download slots", async (t) => {
   const workers = new Map();
@@ -113,7 +157,6 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
       if (name === "solid-js") return next(name, { ...context, conditions: ["browser", ...context.conditions] });
       if (context.parentURL.endsWith("/state/files.ts")) {
         if (name === "./hub" || name === "./sessions") return next(fixture, context);
-        if (name === "../lib/bytes") return next(name + ".ts", context);
       }
       return next(name, context);
     },

@@ -14,6 +14,7 @@ import {
 import type { DeviceReader } from "../lib/credentials";
 import { activeAgent, needsReply, startsTurn, StepIndex } from "../lib/steps";
 import { lowerBound } from "../lib/list";
+import type { FileBlocks } from "../lib/fileBlocks";
 import { forkItems, itemSize, messageSize, queueSize, streamOf } from "../lib/history";
 import { createLink, type Link, type LinkStatus, type PreviewRequest } from "../lib/link";
 import { transmit, type TextCommand } from "../lib/commands";
@@ -204,7 +205,7 @@ function archiveGuard<T extends ClientToDaemon>(message: T): T {
   return { ...message, archive_seen: archiveThrough };
 }
 
-function sendCommand(daemon: Daemon, message: ClientToDaemon): boolean {
+function sendCommand(daemon: MachineLink, message: ClientToDaemon): boolean {
   if (message.type === "interrupt" || message.type === "stop_task" ||
       message.type === "open" && !message.background) prioritizeInput();
   return daemon.link.send(archiveGuard(message));
@@ -1794,15 +1795,21 @@ export async function query<K extends Reply["kind"]>(
   what: Query,
   expect: K,
   signal?: AbortSignal,
+  file?: { blocks: FileBlocks; separate: boolean },
 ): Promise<Extract<Reply, { kind: K }>> {
   const archive_seen = archiveThrough;
   const daemon = await reached(() => sessionDaemon(sessionId), signal);
   if (!daemon) throw new Error("offline");
-  return requestSession(daemon, sessionId, archive_seen, what, expect, signal);
+  if (what.kind === "read_file" && file?.separate) {
+    return daemon.transfers.run(channel =>
+      requestSession(channel, sessionId, archive_seen, what, expect, signal, file.blocks), signal);
+  }
+  return requestSession(daemon, sessionId, archive_seen, what, expect, signal, file?.blocks);
 }
 
 async function requestSession<K extends Reply["kind"]>(
-  daemon: Daemon, sessionId: string, archive_seen: number, what: Query, expect: K, signal?: AbortSignal,
+  daemon: MachineLink, sessionId: string, archive_seen: number, what: Query, expect: K, signal?: AbortSignal,
+  blocks?: FileBlocks,
 ) {
   const connection = daemon.commands;
   if (what.kind === "outside_git") {
@@ -1819,7 +1826,7 @@ async function requestSession<K extends Reply["kind"]>(
     if (what.kind === "read_file") daemon.frames.file(request_id, (file) => {
       if (file) daemon.requests.settle(request_id, file);
       else daemon.requests.reject(request_id, t.viewer.readFailed);
-    });
+    }, blocks);
     return sendCommand(daemon, { type: "request", request_id, session_id: sessionId, archive_seen, query: what });
   }, undefined, signal);
   // One restored file can contain hundreds of deferred patches. Queue

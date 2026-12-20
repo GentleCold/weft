@@ -436,7 +436,13 @@ command is at most 2 MiB plus 4 KiB of framing. Larger archive indexes
 must pass the separate 16 MiB multipart check.
 Flag 4 carries a complete block. Its JSON header ends at the first line
 feed. In a daemon reply, the `chunk` header precedes up to 60 KiB of raw
-DEFLATE. Client uploads, command parts and archive writes use a header of
+DEFLATE. A client can opt into raw file blocks with `read_file.binary`.
+For a large binary file the daemon sends up to 60 KiB per block on the
+request lane with `file_size` set to the total length. The final raw block
+sets `last`. A normal file reply follows with metadata, SHA-256 and no
+inline data. Verify the length and digest before using or caching bytes.
+Without opt-in, or on a peer without block support, keep the inline reply.
+Client uploads, command parts and archive writes use a header of
 at most 8 KiB followed by up to 52 KiB of raw bytes. Accept these three
 operations only as blocks. Only an empty attachment can have no payload.
 Reject a misplaced block before delivery. The relay enforces the
@@ -482,7 +488,7 @@ Bound both outstanding bytes and part count. Pause bulk writes when
 the local socket backs up and reserve capacity briefly after user input.
 Keep answer receipts on the connection even when the transcript is evicted.
 
-Use a second authenticated connection only for large attachments,
+Use a second authenticated connection only for video reads, large attachments,
 backups and project transfers. Its requests and receipts never enter the
 live subscription. Keep at most one such connection per machine and
 client window. Close it on loss of the primary connection or after a

@@ -1,6 +1,9 @@
 import { createSignal, getObserver, onCleanup } from "solid-js";
 
 import { fileKey, sessionAsset } from "./hub";
+import { FileBlocks } from "../lib/fileBlocks";
+import { fileType } from "../lib/filetypes";
+import { t } from "../strings";
 import type { FileReply } from "../lib/fileWorker";
 import { fromBase64, hex } from "../lib/bytes";
 import { DaemonError, query, reachable } from "./sessions";
@@ -17,7 +20,7 @@ export interface LoadedFile {
 }
 
 export type FileState =
-  | { status: "loading" }
+  | { status: "loading"; progress?: { received: number; size: number } }
   | { status: "ready"; file: LoadedFile }
   | { status: "failed"; reason: string; offline?: boolean };
 
@@ -192,6 +195,10 @@ async function load(sessionId: string, path: string, file: Entry) {
   const { signal } = controller;
   file.request = { session: sessionId, controller };
   const cache = sessionAsset<Header>(sessionId, "file", path);
+  if (file.state.status !== "ready") {
+    file.state = { status: "loading" };
+    file.changed();
+  }
   try {
     if (file.state.status !== "ready") {
       const saved = await cache?.read();
@@ -204,14 +211,37 @@ async function load(sessionId: string, path: string, file: Entry) {
       }
     }
     const known = file.state.status === "ready" ? file.digest : undefined;
-    const reply: FileReply = await query(sessionId, { kind: "read_file", path, known }, "file", signal);
+    const request = { kind: "read_file", path, known, binary: true } as const;
+    const read = async (separate: boolean) => {
+      let percent = -1;
+      const blocks = new FileBlocks((received, size) => {
+        const next = Math.floor(100 * received / size);
+        if (signal.aborted || file.state.status !== "loading" || next === percent) return;
+        percent = next;
+        file.state = { status: "loading", progress: { received, size } };
+        file.changed();
+      });
+      const reply: FileReply = await query(sessionId, request, "file", signal, { blocks, separate });
+      const raw = await blocks.finish(reply).catch(() => { throw new Error(t.viewer.readFailed); });
+      return { reply, raw };
+    };
+    // A failed secondary dial or interrupted video must not strand a live viewer.
+    const separate = !known && fileType(path).mark === "movie";
+    const { reply, raw } = await read(separate).catch(error => {
+      if (!separate || signal.aborted || !(error instanceof Error) ||
+          error.message !== "offline" || !reachable(sessionId)) throw error;
+      file.state = { status: "loading" };
+      file.changed();
+      return read(false);
+    });
     if (signal.aborted) return;
     file.stale = false;
     if (known && reply.digest === known) {
       file.request = undefined;
       return;
     }
-    const bytes = reply.decoded?.bytes ?? (reply.data === null ? undefined : fromBase64(reply.data).buffer);
+    const bytes = raw ?? reply.decoded?.bytes ?? (reply.data === null ? undefined : fromBase64(reply.data).buffer);
+    if (bytes ? bytes.byteLength !== reply.size : reply.digest) throw new Error(t.viewer.readFailed);
     file.digest = reply.digest;
     put(file, loaded(reply.path, reply.mime, reply.size, bytes, reply.decoded?.blob));
     if (bytes && reply.digest) {
@@ -228,6 +258,9 @@ async function load(sessionId: string, path: string, file: Entry) {
       // Leave the cached view in place. A fresh reader or a reconnect
       // retries validation. An immediate rerender would loop on timeout.
       file.stale = true;
-    } else put(file, { status: "failed", reason, offline });
+    } else {
+      const message = offline || reason === "request timed out" ? t.viewer.interrupted : reason;
+      put(file, { status: "failed", reason: message, offline: offline && !reachable(sessionId) });
+    }
   }
 }

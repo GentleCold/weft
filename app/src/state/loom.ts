@@ -32,7 +32,6 @@ export function createLoom(
   let game = new Rush(shelf.round?.seed ?? seed(), shelf.round?.gate);
   let moves = shelf.round?.moves ?? "";
   let running = false, dash = false, frame = 0, timer = 0, last = 0, elapsed = 0;
-  let lastPaint = 0;
   let audio: AudioContext | undefined;
   const [snapshot, update] = createSignal(game, { equals: false });
   function seed() { return Math.floor(Math.random() * 0x100000000); }
@@ -114,13 +113,9 @@ export function createLoom(
     if (now - last > 350) return pause();
     elapsed += Math.max(0, now - last) * HZ;
     last = now;
-    // Insert a visual frame between simulation ticks on faster displays.
-    // Reduced-motion and slow displays only need the authoritative frames.
+    // The display clock drives interpolation. Only fixed ticks consume input.
     if (elapsed < 1000) {
-      if (smooth() && game.tick && now - lastPaint >= 13) {
-        paint(game, elapsed / 1000);
-        lastPaint = now;
-      }
+      if (smooth() && game.tick) paint(game, elapsed / 1000);
       frame = requestAnimationFrame(tick);
       return;
     }
@@ -145,7 +140,6 @@ export function createLoom(
       if (Math.floor(game.tick / 3) !== step || game.hp !== hp || game.loops !== loops) update(game);
       frame = requestAnimationFrame(tick);
     }
-    lastPaint = now;
     paint(game, running && smooth() ? elapsed / 1000 : 1);
   }
   function start() {
@@ -156,7 +150,7 @@ export function createLoom(
       mark(false);
     }
     running = true;
-    lastPaint = last = performance.now();
+    last = performance.now();
     elapsed = 0;
     update(game);
     play(true);

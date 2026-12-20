@@ -442,6 +442,9 @@ Click the sidebar toggle to keep it open after the pointer leaves.
   Try its controls and animations. While running, Weft checks for file
   changes every 2.5 seconds. New contents restart the prototype. Select
   **停止**, switch to source or hide the file to end the run.
+- **Video.** Open an MP4 or WebM up to 20 MiB. Check transfer progress
+  in the viewer. After verification, play the local copy or download it
+  even if the device cannot decode the video. Switching tabs pauses playback.
 - **Documents.** Preview Markdown, images, PDF, HTML, DOCX,
   XLSX and PPTX. In the app, choose Download and select a destination
   in the system dialog. A cached copy can be saved while offline.

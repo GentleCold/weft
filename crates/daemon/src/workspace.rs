@@ -146,7 +146,12 @@ fn digest(data: &[u8]) -> String {
 
 /// A cached file can be displayed immediately. Confirm its exact bytes
 /// even for same-size replacements with an unchanged modification time.
-pub async fn read_file(cwd: &Path, path: &str, known: Option<String>) -> Result<Reply, String> {
+pub async fn read_file(
+    cwd: &Path,
+    path: &str,
+    known: Option<String>,
+    binary: bool,
+) -> Result<Reply, String> {
     let path = resolve(cwd, path);
     crate::store::blocking_read(move |request| {
         use std::io::Read;
@@ -160,6 +165,7 @@ pub async fn read_file(cwd: &Path, path: &str, known: Option<String>) -> Result<
             size: meta.len(),
             digest: None,
             data: None,
+            bytes: Vec::new(),
         };
         if meta.len() <= FILE_LIMIT {
             request.check()?;
@@ -181,12 +187,15 @@ pub async fn read_file(cwd: &Path, path: &str, known: Option<String>) -> Result<
                     "application/octet-stream"
                 }
             });
+            let changed = known.as_ref() != Some(&hash);
+            let raw = changed && binary && bytes.len() >= 512 << 10 && !mime.starts_with("text/");
             reply = Reply::File {
                 path: path.to_string_lossy().into_owned(),
                 mime: mime.to_owned(),
                 size: bytes.len() as u64,
-                data: (known.as_ref() != Some(&hash))
-                    .then(|| base64::engine::general_purpose::STANDARD.encode(bytes)),
+                data: (changed && !raw)
+                    .then(|| base64::engine::general_purpose::STANDARD.encode(&bytes)),
+                bytes: if raw { bytes } else { Vec::new() },
                 digest: Some(hash),
             };
         }
@@ -993,6 +1002,8 @@ pub fn mime_of(path: &Path) -> Option<&'static str> {
         "bmp" => "image/bmp",
         "svg" => "image/svg+xml",
         "pdf" => "application/pdf",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
         _ => return None,
     })
 }
@@ -1221,4 +1232,28 @@ async fn history_uses_the_review_target_across_merges() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn binary_reads_are_opt_in_and_respect_digests_and_size_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "test.MP4";
+    let path = dir.path().join(name);
+    let sample = vec![0xac; 512 << 10];
+    std::fs::write(&path, &sample).unwrap();
+    let hash = digest(&sample);
+    let read = |known, binary| read_file(dir.path(), name, known, binary);
+    assert!(matches!(read(None, true).await.unwrap(),
+        Reply::File { data: None, bytes, mime, digest: Some(d), .. }
+        if bytes == sample && mime == "video/mp4" && d == hash));
+    assert!(matches!(read(None, false).await.unwrap(),
+        Reply::File { data: Some(_), bytes, .. } if bytes.is_empty()));
+    assert!(matches!(read(Some(hash), true).await.unwrap(),
+        Reply::File { data: None, bytes, digest: Some(_), .. } if bytes.is_empty()));
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(FILE_LIMIT + 1)
+        .unwrap();
+    assert!(matches!(read(None, true).await.unwrap(),
+        Reply::File { data: None, bytes, digest: None, .. } if bytes.is_empty()));
 }
