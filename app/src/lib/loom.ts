@@ -643,6 +643,11 @@ export class Rush {
     for (const m of this.marks) m.left -= 1 / HZ;
     this.marks = this.marks.filter(m => m.left > 0);
     this.waves();
+    // A segment starts when the shuttle departs, even after a long stop
+    // or a dash on the very first tick.
+    const start = this.trail.at(-1);
+    if (start) start.time = this.time;
+    else this.trail.push({ ...this.player, time: this.time });
     if (direction !== undefined) {
       this.facing = direction;
       move(this.player, direction, (151 + this.rank("step") * 16) / HZ);

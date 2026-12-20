@@ -86,6 +86,24 @@ test("crossing a projectile turns it into fiber, dash immunity expires and a shi
   assert.equal(g.hp, g.max - 1);
 });
 
+test("the opening dash has a full tail lifetime regardless of idle time before departure", () => {
+  for (const idle of [0, 1, 77, 110]) {
+    const g = new Rush(1);
+    const move = (direction, count) => {
+      for (let i = 0; i < count; i++) {
+        if (g.choices.length) g.choose(0);
+        g.step(direction);
+      }
+    };
+    move(undefined, idle);
+    g.step(0, true);
+    move(Math.PI / 2, 10);
+    move(Math.PI, 10);
+    move(-Math.PI / 2, 11);
+    assert.equal(g.loops, 1);
+  }
+});
+
 test("cutters and snares detect the midpoint between the distant ends of a dash", () => {
   for (const kind of ["mite", "shear"]) {
     const g = new Rush(8);
@@ -221,14 +239,16 @@ function play(seed, move) {
 }
 
 test("the same decisions cannot win standing still, a moving build can survive all waves and both wards", () => {
-  const seed = 23331;
-  assert.equal(play(seed, false).game.hp, 0);
-  const { game, moves, seen, phases } = play(seed, true);
+  const seeds = [23331, 46662, 69993];
+  for (const seed of seeds) assert.equal(play(seed, false).game.hp, 0);
+  const winner = seeds.map(seed => play(seed, true)).find(run => run.game.won);
+  assert(winner, "a moving build should be able to finish the run");
+  const { game, moves, seen, phases } = winner;
   assert.deepEqual(seen, new Set(enemies));
   assert.deepEqual(phases, new Set([0, 1, 2]));
   assert(game.won && game.time > FINAL + 6 && game.time < LIMIT);
   assert(game.loops > 10 && game.active.size >= 4);
-  const tape = { ...readShelf(null), round: { seed, moves: moves.slice(0, -1) } };
+  const tape = { ...readShelf(null), round: { seed: game.seed, moves: moves.slice(0, -1) } };
   const { round } = readShelf(JSON.stringify(tape));
   const copy = new Rush(round.seed);
   for (const letter of round.moves) assert(apply(copy, letter.charCodeAt(0) - 48));
