@@ -199,7 +199,8 @@ export function createPage(sessionId: string, reveal: Reveal) {
       if (node.dataset.summary) {
         const files = node.querySelectorAll<HTMLElement>("[data-change]");
         const file = files[firstVisible(files, edge)];
-        return { id: node.dataset.summary, file: file?.dataset.change ?? "", offset: under(file ?? node) };
+        return { id: node.dataset.summary, file: file?.dataset.change ?? "", fileEnd: item(count() - 1)?.id,
+          offset: under(file ?? node) };
       }
       const id = (node.dataset.run ?? node.dataset.id)!;
       const saved: Anchor = { id, offset: box.top - edge, run: !!node.dataset.run, page: source.pageAt(id) };
@@ -407,9 +408,12 @@ export function createPage(sessionId: string, reveal: Reveal) {
         root = parent;
       }
     }
-    // The summary lives only at the tail. Its stable prompt ID can be
-    // thousands of rows before the file, outside the live window.
-    if (saved?.file !== undefined) root = count() - 1;
+    // A later turn can replace the summary while the reader is away.
+    // Locate the original turn by its last row if its prompt was clipped.
+    if (saved?.file !== undefined) {
+      const at = ord >= 0 ? ord : saved.fileEnd && position(saved.fileEnd);
+      root = (typeof at === "number" ? starts()[lowerBound(starts(), at + 1)] ?? count() : count()) - 1;
+    }
     const was = root >= from() && root < to();
     if (root >= 0 && !was) {
       setAway(true);
@@ -524,15 +528,16 @@ export function createPage(sessionId: string, reveal: Reveal) {
       if (resume && content.views[sessionId]?.loaded) {
         const saved = resume;
         const { id, file } = saved;
-        if (file === undefined && position(id) === undefined) {
+        const locator = file !== undefined && position(id) === undefined ? saved.fileEnd ?? id : id;
+        if (position(locator) === undefined && (file === undefined || starts().length)) {
           if (content.views[sessionId]?.syncing) {
-            setWaiting(id);
+            setWaiting(locator);
             return;
           }
           if (content.views[sessionId]?.start && !failed()) {
-            if (locating !== id) {
-              locating = id;
-              void seek(id, saved.page, () => resume === saved).then((found) => {
+            if (locating !== locator) {
+              locating = locator;
+              void seek(locator, saved.page, () => resume === saved).then((found) => {
                 locating = undefined;
                 if (resume !== saved || !resize) return;
                 if (!found) {

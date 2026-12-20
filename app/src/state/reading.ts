@@ -10,6 +10,7 @@ export interface Anchor {
   offset: number;
   run?: boolean;
   file?: string;
+  fileEnd?: string;
   page?: HistoryCursor;
   passage?: { index: number; offset: number };
 }
