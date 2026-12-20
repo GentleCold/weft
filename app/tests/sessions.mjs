@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 // Use the client's deferred stores with synthetic streams and no device storage.
 const solid = new URL("solid.js", import.meta.resolve("solid-js"));
-const { flush, createRoot } = await import(solid);
+const { flush, createRoot, createSignal } = await import(solid);
 const vite = await createServer({
   configFile: false, envDir: false,
   server: { middlewareMode: true, watch: null, hmr: false, ws: false },
@@ -662,9 +662,10 @@ test("resuming a long edit list stays bounded and does not include older turns",
   saved.anchor = { id: "start", file: "notes.md", offset: 0 };
   saved.edits = { turn: "start", first: 5 };
   t.after(() => { saved.anchor = saved.edits = undefined; });
+  const [clipped, show] = createSignal(true);
   const edits = createRoot((dispose) => {
     t.after(dispose);
-    return related("a", "edits");
+    return related("a", "edits", clipped);
   });
   flush();
   t.mock.timers.tick(360);
@@ -684,6 +685,14 @@ test("resuming a long edit list stays bounded and does not include older turns",
   assert.equal(queries().length, 23);
   assert.equal(edits.items()[0].ord, 77);
   assert(edits.more());
+  for (const visible of [false, true, false, true]) {
+    show(visible);
+    flush();
+    t.mock.timers.tick(360);
+    await tick();
+  }
+  assert.equal(queries().length, 23);
+  assert.equal(saved.edits.first, 5);
   edits.retry();
   flush();
   t.mock.timers.tick(0);

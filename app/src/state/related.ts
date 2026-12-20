@@ -84,7 +84,7 @@ export function related(id: string, section: HistorySection, active: () => boole
   const [result, setResult] = createSignal<{ revision: string; data: Batch }>();
   const [pending, setPending] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  const [attempt, retry] = createSignal(0);
+  const [attempt, retry] = createSignal<{ key?: string; next?: number }>();
   const revision = createMemo(() => {
     const view = content.views[id];
     if (view?.loaded && view.start) return JSON.stringify([view.epoch, historyRun(id), view.earlier, view.start]);
@@ -100,7 +100,11 @@ export function related(id: string, section: HistorySection, active: () => boole
   }, (target) => {
     setFailed(false);
     const prior = untrack(data);
-    if (!target || prior && !prior.next) {
+    // Replaying the live window can re-enable this effect. Only a click
+    // for this revision and cursor should extend a passive edit summary.
+    const requested = target?.attempt;
+    if (!target || prior && (!prior.next || section === "edits" &&
+        (requested?.key !== target.key || requested.next !== prior.next))) {
       setPending(false);
       return;
     }
@@ -118,10 +122,10 @@ export function related(id: string, section: HistorySection, active: () => boole
       void batch(id, section, cancel.signal, apply, prior).then(apply, () => {
         if (!cancel.signal.aborted) setFailed(true);
       }).finally(() => { if (!cancel.signal.aborted) setPending(false); });
-    }, !target.attempt && (section === "edits" || section === "prompts") ? 360 : 0);
+    }, requested?.key !== target.key && (section === "edits" || section === "prompts") ? 360 : 0);
     return () => { window.clearTimeout(timer); cancel.abort(); };
   });
   return { items: () => data()?.items ?? empty.items, loaded: () => !!data(), turn: () => data()?.turn,
     pending, failed, more: () => !!data()?.next && !pending(),
-    retry: () => retry((value) => value + 1) };
+    retry: () => retry({ key: revision(), next: data()?.next }) };
 }

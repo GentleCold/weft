@@ -395,6 +395,17 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       if (direction > 0 && fromBottom() < REACH) void more("down");
     }
   };
+  // A late child edit may close the turn without rendering a row.
+  // Use the nearest visible message or folded group in that turn.
+  const renderedEnd = (end: number) => {
+    const first = promptAt(end);
+    const rows = list.querySelectorAll<HTMLElement>(".chat-column > :is([data-id], [data-run])");
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const { id, run } = rows[i].dataset;
+      const at = position(run ?? id!);
+      if (at !== undefined && at >= first && at <= end) return rows[i];
+    }
+  };
   const bring = (itemId: string, place: (found: HTMLElement, was: boolean) => void, reveal?: Reveal, saved?: Anchor) => {
     const ord = position(itemId) ?? -1;
     if (!saved && ord >= 0) cancel();
@@ -427,7 +438,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
       flush();
     }
     const found = find(itemId, saved?.run, saved?.file) ??
-      (root >= 0 && saved?.file !== undefined ? nodeAt(root) ?? list.firstElementChild as HTMLElement : null);
+      (root >= 0 && saved?.file !== undefined ? renderedEnd(root) ?? list.firstElementChild as HTMLElement : null);
     if (!found) return false;
     resume = undefined;
     pinned = false;
@@ -494,7 +505,7 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     if (!id) return;
     const current = content.views[sessionId];
     void current?.rev;
-    return position(id) !== undefined || !current?.syncing && editTurn() !== undefined;
+    return position(id) !== undefined || !current?.syncing && (resume?.file === undefined || editTurn() !== undefined);
   }, (ready) => {
     if (!ready) return;
     const next = requestAnimationFrame(() => { if (resume) resize?.(); });
