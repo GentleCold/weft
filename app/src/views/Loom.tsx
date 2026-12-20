@@ -2,11 +2,11 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack }
 
 import { touch } from "../lib/device";
 import {
-  arms, bosses, insects, shrines, species, variant, variants, type Kind, type Realm, type Route, type Shrine,
+  arms, bosses, insects, shrines, species, terrain, variant, variants, type Kind, type Realm, type Route, type Shrine,
 } from "../lib/expedition";
-import { loomGlyphs } from "../lib/icons";
+import { bondGlyphs, loomGlyphs } from "../lib/icons";
 import {
-  bonds, empowered, linked, pairs, rank, skills, unlocks, weapon, weapons, type Build, type Skill,
+  bonds, empowered, linked, pairs, rank, skills, unlocks, weapon, weapons, type Bond, type Build, type Skill,
 } from "../lib/loom";
 import { dialogTrail } from "../state/back";
 import { sessionOf, threadNotice } from "../state/hub";
@@ -34,12 +34,20 @@ const controls = {
 };
 const steering = new Set(Object.values(controls).flat());
 const yarn = (s: Skill) => skills.indexOf(s) % 6;
-const actName = (act: number) => [label.first, label.second, label.third][act];
+const actName = (act: number) => act < 3 ? [label.first, label.second, label.third][act] : label.endless(act - 2);
+const scene = (realm: Realm, seed: number, act: number) => label.scenes[realm][terrain(seed, act)];
+
+function Recipe(props: { bond: Bond }) {
+  return <svg class="rush-symbol" viewBox="0 0 20 20" stroke="currentColor" aria-hidden="true"
+    fill="none" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <path d={bondGlyphs[props.bond]} />
+  </svg>;
+}
 
 function Badge(props: { item: Skill | Shrine }) {
   const spec = weapon(props.item as Skill);
   const key = spec?.form ?? props.item as keyof typeof loomGlyphs;
-  return <svg class="rush-symbol" viewBox="-1 -1 24 24" stroke="currentColor" aria-hidden="true"
+  return <svg class="rush-symbol" viewBox={spec ? "-1 -1 24 24" : "0 0 20 20"} stroke="currentColor" aria-hidden="true"
     fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <path d={loomGlyphs[key]} />
     <Show when={spec}>{sigil => <g transform="translate(11 11) scale(.57)">
@@ -81,7 +89,7 @@ function Guide(props: { build: Build; realm: Realm }) {
       <Show when={tab() === "recipe"}>
         <p>{label.bondRule}</p>
         <For each={bonds}>{key => <div class={{ unlocked: linked(props.build, key) }}>
-          <strong>{label.bonds[key][0]}</strong>
+          <Recipe bond={key} /><strong>{label.bonds[key][0]}</strong>
           <span>{pairs[key].map(name).join(" + ")}{linked(props.build, key) && " · " + label.unlocked}</span>
           <p>{label.bonds[key][1]}</p>
         </div>}</For>
@@ -104,6 +112,7 @@ function Guide(props: { build: Build; realm: Realm }) {
       </Show>
       <Show when={tab() === "map"}>
         <p>{label.chapters}</p><p>{label.road}</p><p>{label.network}</p>
+        <p>{label.restGift}</p><p>{label.challenge}</p><p>{label.pilot}</p>
         <For each={shrines}>{key => <div>
           <Badge item={key} /><strong>{label.buildings[key][0]}</strong><p>{label.buildings[key][1]}</p>
         </div>}</For>
@@ -115,7 +124,8 @@ function Guide(props: { build: Build; realm: Realm }) {
 function Card(props: { build: Build; skill: Skill; index: number; choose: () => void }) {
   const skill = props.skill, level = rank(props.build, skill);
   const next = { ...props.build, [skill]: level + 1 };
-  const gains = unlocks(props.build, skill).map(key => label.bonds[key]);
+  const recipes = unlocks(props.build, skill);
+  const gains = recipes.map(key => label.bonds[key]);
   for (const key of arms) {
     if (!empowered(props.build, key) && empowered(next, key)) gains.push([name(key) + label.attuned, label.boost]);
   }
@@ -130,22 +140,28 @@ function Card(props: { build: Build; skill: Skill; index: number; choose: () => 
     <span>
       <strong>{name(skill)} <small>{level ? label.level(level + 1) : label.fresh}</small></strong>
       <span>{detail(skill)[1]}</span>
-      <small>{gains.length ? label.unlock + " · " + gains.map(gain => gain[0]).join(" / ") :
-        label.bonus + " · " + partners.map(name).join(" / ")}</small>
+      <small>
+        <For each={recipes}>{key => <Recipe bond={key} />}</For>
+        {gains.length ? label.unlock + " · " + gains.map(gain => gain[0]).join(" / ") :
+          label.bonus + " · " + partners.map(name).join(" / ")}
+      </small>
       <Show when={gains.length === 1}><span>{gains[0][1]}</span></Show>
     </span>
     <kbd>{props.index + 1}</kbd>
   </button>;
 }
 
-function Fork(props: { paths: Route[]; act: number; choose: (index: number) => void }) {
+function Fork(props: { paths: Route[]; act: number; seed: number; choose: (index: number) => void }) {
   return <div class="rush-fork">
-    <div><strong>{label.depart}</strong><span>{actName(props.act + 1)}</span></div>
+    <div>
+      <strong>{props.act === 2 ? label.keep : props.act > 2 ? label.continue : label.depart}</strong>
+      <span>{actName(props.act + 1)}</span>
+    </div>
     <For each={props.paths}>{(path, i) =>
       <button type="button" class="rush-route" data-risk={String(path.peril)} onClick={() => props.choose(i())}>
         <span class="rush-specimen" aria-hidden="true">{sprite(path.ruler)}</span>
         <span>
-          <strong>{label.regions[path.realm]} · {path.peril ? label.risk : label.calm}</strong>
+          <strong>{scene(path.realm, props.seed, props.act + 1)} · {path.peril ? label.risk : label.calm}</strong>
           <span>{label.bugs[path.ruler][0]} · {label.buildings[path.shrine][0]}</span>
           <small>{path.peril ? label.riskGift : label.calmGift}</small>
         </span>
@@ -174,7 +190,7 @@ export function Loom(props: { onClose: () => void }) {
     return x || y ? Math.atan2(y, x) : aim;
   };
   const reset = () => { drag = aim = undefined; keys.clear(); };
-  const game = createLoom(r => draw(canvas, r, still(), !r.tick), direction, reset);
+  const game = createLoom((r, mix) => draw(canvas, r, still(), !r.tick, mix), direction, reset, () => !still());
   const { saved, snapshot: run, playing, pause } = game;
   const done = () => run().done;
   const choices = () => !game.restoring() && run().choosing;
@@ -186,11 +202,21 @@ export function Loom(props: { onClose: () => void }) {
   const level = () => label.level(run().level);
   const capacity = createMemo(() => run().max);
   const lives = createMemo(() => Array.from({ length: capacity() }, (_, i) => i));
+  const impact = () => {
+    const { impact, time } = run();
+    if (impact && time - impact.time < .34) return impact.blocked ? "block" : "hurt";
+  };
   const boss = createMemo(() => {
     const target = run().boss;
     if (target) return { kind: species(target.kind), hp: target.hp, max: target.max };
   });
   const action = () => done() ? label.next : run().tick ? label.resume : label.start;
+  const toggle = () => { focus(); game.toggle(); };
+  const Auto = () => <button type="button" class={{ "rush-auto": true, active: game.automatic() }}
+    aria-keyshortcuts="F" aria-label={game.automatic() ? label.manual : label.playAuto} onClick={toggle}>
+    <Icon name={game.automatic() ? "takeOver" : "autoplay"} />
+    {game.automatic() ? label.manual : playing() ? label.auto : label.playAuto}
+  </button>;
   const result = () => run().won ? label.won : run().hp ? label.timeUp : label.lost;
   const status = () => {
     const g = run();
@@ -200,7 +226,7 @@ export function Loom(props: { onClose: () => void }) {
       if (g.event === "loop") return label.chain(g.chain, g.combo);
       if (g.event in label.status) return label.status[g.event as keyof typeof label.status];
     }
-    return label.place(g.act, label.regions[g.route.realm]);
+    return actName(g.act) + " · " + scene(g.route.realm, g.seed, g.act);
   };
   const move = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.id) return;
@@ -216,6 +242,7 @@ export function Loom(props: { onClose: () => void }) {
     if (!playing() || event.button || drag || !event.isPrimary) return;
     event.preventDefault();
     focus();
+    game.manual();
     // The board hides for upgrades. Keep the capture on its persistent parent.
     root.setPointerCapture(event.pointerId);
     const rect = canvas.getBoundingClientRect();
@@ -293,7 +320,12 @@ export function Loom(props: { onClose: () => void }) {
     const key = event.code;
     if (playing() && steering.has(key)) {
       event.preventDefault();
+      if (game.automatic() && event.repeat) return;
+      game.manual();
       keys.add(key);
+    } else if (key === "KeyF") {
+      event.preventDefault();
+      if (!event.repeat) toggle();
     } else if (choices() && /^Digit[123]$/.test(key)) {
       event.preventDefault();
       if (!event.repeat) choose(Number(key.at(-1)) - 1);
@@ -355,6 +387,13 @@ export function Loom(props: { onClose: () => void }) {
             {label.bugs[target().kind][0]}
             <progress value={target().hp} max={target().max} aria-label={label.bugs[target().kind][0]} />
           </div>}</Show>
+          <Show when={game.picked()}>{pick =>
+            <Show when={run().time < pick().until}>
+              <div class="rush-picked">
+                <Badge item={pick().skill} />{name(pick().skill)} {run().rank(pick().skill)}
+              </div>
+            </Show>
+          }</Show>
           <div class="rush-sites" aria-label={label.site}>
             <For each={run().buildings}>{site =>
               <span class={{ lit: run().buildings.some(b => b === site && b.lit) }}
@@ -363,13 +402,13 @@ export function Loom(props: { onClose: () => void }) {
               </span>
             }</For>
           </div>
-          <div class="rush-hp" aria-label={label.lives(run().hp)}>
+          <div class="rush-hp" data-impact={impact()} aria-label={label.lives(run().hp)}>
             <For each={lives()}>{i => <i class={{ lost: i >= run().hp }} />}</For>
             <Show when={run().rank("shield") && !run().shield}><span>{label.shield}</span></Show>
           </div>
         </Show>
         <Show when={!run().tick && !playing()}>
-          <div class="rush-prologue">{actName(run().act)} · {label.regions[run().route.realm]}</div>
+          <div class="rush-prologue">{actName(run().act)} · {scene(run().route.realm, run().seed, run().act)}</div>
         </Show>
       </div>
       <Show when={game.restoring()}><p role="status">{label.restoring}</p></Show>
@@ -386,7 +425,7 @@ export function Loom(props: { onClose: () => void }) {
               <FabricView art={art()} small />
               <span>
                 <strong>{result()}{game.record() && label.record}</strong>
-                <small>{label.points(run().points)}</small>
+                <small>{label.points(run().points)} · {actName(run().act)}</small>
                 <small>{label.results(run().kills, run().loops)}</small>
               </span>
               <Icon name="tiles" />
@@ -401,16 +440,22 @@ export function Loom(props: { onClose: () => void }) {
                   </span>
                 }</For>
                 <strong>{label.captured(run().captured)}</strong>
-                <For each={[...run().active]}>{b => <strong>{label.bonds[b][0]}</strong>}</For>
+                <For each={[...run().active]}>{b =>
+                  <strong><Recipe bond={b} />{label.bonds[b][0]}</strong>
+                }</For>
               </div>
             </Show>
-            <button type="button" class="loom-main" onClick={start}>{action()}</button>
+            <div class="rush-actions">
+              <button type="button" class="loom-main" onClick={start}>{action()}</button>
+              <Auto />
+            </div>
           </>}>
             <div class="rush-controls">
               <span><strong>{status()}</strong>
                 <small>{boss() ? label.countdown + " " + clock(run().deadline - run().time) :
                   label.loops(run().loops) + " · " + label.points(run().points)}</small>
               </span>
+              <Auto />
               <button class="loom-main" type="button" disabled={run().dash > 0}
                 onClick={() => { game.dash(); focus(); }}>
                 {label.dash}{run().dash > 0 && " " + run().dash.toFixed(1)}
@@ -420,7 +465,15 @@ export function Loom(props: { onClose: () => void }) {
         </div>
       }>
         <Show when={!run().routes.length} fallback={
-          <Fork paths={run().routes} act={run().act} choose={choose} />
+          <div class="rush-paths">
+            <Fork paths={run().routes} seed={run().seed} act={run().act} choose={choose} />
+            <div class="rush-actions">
+              <Show when={run().canFinish}>
+                <button type="button" class="rush-redraw" onClick={() => choose(2)}>{label.finish}</button>
+              </Show>
+              <Auto />
+            </div>
+          </div>
         }>
           <div class="rush-offer">
             <div>
@@ -430,8 +483,11 @@ export function Loom(props: { onClose: () => void }) {
             <For each={run().choices} keyed={skill => skill}>{(skill, i) =>
               <Card skill={skill()} index={i()} build={run().build} choose={() => choose(i())} />
             }</For>
-            <button type="button" class="rush-redraw" disabled={!run().rerolls}
-              onClick={redraw}>{label.redraw(run().rerolls)}</button>
+            <footer class="rush-actions">
+              <button type="button" class="rush-redraw" disabled={!run().rerolls}
+                onClick={redraw}>{label.redraw(run().rerolls)}</button>
+              <Auto />
+            </footer>
           </div>
         </Show>
       </Show>

@@ -1,19 +1,3 @@
-.loom-entry {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: inherit;
-  font: inherit;
-  color: inherit;
-  border: 0;
-  padding: 0;
-  background: none;
-}
-.side-head .loom-entry { flex: none; height: 40px; }
-@media (hover: hover) {
-  .loom-entry:hover { color: var(--link); }
-}
-
 /* Reserve room in the measured workbench without touching its split tree. */
 .workbench { --loom-width: clamp(374px, 32vw, 472px); }
 .loom {
@@ -137,6 +121,8 @@
 .rush-hp { bottom: 9px; left: 9px; gap: 3px; padding: 6px 8px; border-radius: 8px; }
 .rush-hp i { width: 7px; height: 13px; background: #b06825; transform: skew(-12deg); border-radius: 1px; }
 .rush-hp i.lost { background: #e2dad0; }
+.rush-hp[data-impact="hurt"] { box-shadow: 0 0 0 2px #cd5541; }
+.rush-hp[data-impact="block"] { box-shadow: 0 0 0 2px #2d927d; }
 .rush-hp span { margin-left: 4px; color: var(--green-t); }
 .loom-tools { width: 100%; flex: none; display: grid; gap: 12px; }
 .rush-guide, .loom-tools > small { text-align: center; text-wrap: balance; }
@@ -145,9 +131,45 @@
 .loom-game small { display: block; color: var(--muted); font-size: 13px; }
 .loom-tools > small { color: var(--green-t); }
 .rush-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.rush-controls strong { font-size: 15px; color: var(--indigo); }
+.rush-controls strong { font-size: 14px; color: var(--indigo); }
 .rush-controls small { margin-top: 4px; font-variant-numeric: tabular-nums; }
-.rush-controls button { flex: 0 0 38%; font-variant-numeric: tabular-nums; }
+.rush-actions, .rush-auto { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.rush-actions > button { flex: 1; height: 46px; }
+.rush-actions > .loom-main { flex: 1.5; }
+.rush-controls > span { flex: 1; min-width: 0; }
+.rush-controls .loom-main { flex: 0 0 29%; font-variant-numeric: tabular-nums; }
+.rush-auto {
+  gap: 5px;
+  height: 46px;
+  background: #f2f0e9;
+  color: var(--indigo);
+  padding: 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+  border: var(--line);
+  border-radius: 13px;
+  touch-action: manipulation;
+}
+.rush-auto .icon { width: 17px; height: 17px; }
+.rush-auto.active { background: var(--green-soft); color: var(--green-t); border-color: #b6cfbe; }
+.rush-picked {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  bottom: 42px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: #fcfaf5e8;
+  color: var(--indigo);
+  border-radius: 16px;
+  font-weight: 600;
+  font-size: 12px;
+  padding: 5px 9px;
+}
+.rush-paths { display: grid; gap: 12px; width: 100%; }
+.rush-card small .rush-symbol { vertical-align: middle; margin-right: 4px; }
 .loom-main {
   border: 0;
   border-radius: 14px;
@@ -159,7 +181,16 @@
 .loom-main:disabled { background: #e5e4e7; color: #525473; opacity: 1; }
 .rush-build { display: flex; flex-wrap: wrap; gap: 4px; max-height: 11cqh; overflow: auto; }
 .rush-build:empty { display: none; }
-.rush-build > * { font-size: 12px; padding: 2px 5px; border-radius: 5px; color: var(--yarn); background: #f1eee7; }
+.rush-build > * {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  color: var(--yarn);
+  background: #f1eee7;
+}
 .rush-build strong { color: var(--green-t); background: var(--green-soft); }
 .loom [data-yarn="0"] { --yarn: #394d80; }
 .loom [data-yarn="1"] { --yarn: #a6453b; }
@@ -199,8 +230,7 @@
 .rush-sites span { display: flex; }
 .rush-sites .lit { color: var(--green-t); border-bottom: 2px solid; }
 .rush-symbol { width: 16px; height: 16px; flex: none; }
-.rush-list .rush-symbol { float: left; width: 32px; height: 32px; margin: 6px 16px 4px 2px; color: var(--yarn); }
-.rush-build span { display: flex; gap: 3px; align-items: center; }
+.rush-list .rush-symbol { width: 29px; height: 29px; color: var(--yarn, var(--indigo)); }
 .rush-card, .rush-route { position: relative; }
 .rush-route kbd, .rush-card kbd {
   position: absolute;
@@ -219,7 +249,7 @@
   color: var(--yarn);
   border-radius: 10px;
 }
-.rush-card .rush-symbol { width: 32px; height: 32px; }
+.rush-card b .rush-symbol { width: 32px; height: 32px; }
 .rush-fork { display: grid; width: 100%; gap: 14px; }
 .rush-fork > div { display: flex; place-items: center; justify-content: space-between; color: var(--indigo); }
 .rush-route {
@@ -256,7 +286,15 @@
 .rush-list strong { color: var(--indigo); font-size: 15px; }
 .rush-list span { color: var(--muted); margin-left: 8px; }
 .rush-list .unlocked :is(strong, span) { color: var(--green-t); }
-.rush-list .rush-specimen { float: left; margin: 0 10px 0 0; }
+.rush-list > div { position: relative; padding-left: 48px; }
+.rush-list .rush-specimen, .rush-list .rush-symbol {
+  position: absolute;
+  top: 50%;
+  left: 19px;
+  margin: 0;
+  transform: translate(-50%, -50%);
+}
+.rush-list .unlocked .rush-symbol { color: var(--green-t); }
 .rush-specimen canvas { width: 40px; height: 40px; }
 .rush-list div p { margin-top: 4px; }
 .loom-result {
@@ -307,6 +345,8 @@
   .loom-tools { gap: 8px; }
   .loom-main { height: 46px; }
   .rush-guide p { font-size: 13px; }
+  .rush-controls .rush-auto { padding: 0 7px; }
+  .rush-controls small { font-size: 12px; }
   .rush-hp { gap: 2px; }
   .rush-hp i { width: 5px; }
   .rush-card { padding: 10px; gap: 10px; }
@@ -315,19 +355,22 @@
 @container (width > 480px) and (height < 560px) {
   .loom-game { flex-direction: row; align-items: safe center; gap: 14px; }
   .rush-stage { height: 100%; max-width: 76cqh; }
+  .rush-controls { flex-wrap: wrap; }
+  .rush-controls > span { flex-basis: 100%; }
+  .rush-controls button { flex: 1; }
   .loom-tools { width: 42%; max-width: 324px; min-width: 0; }
   .rush-build { max-height: 15cqh; }
   .loom-album { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .loom-result { gap: 6px; padding: 6px; }
   .rush-offer { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .rush-offer > div { grid-column: 1 / 3; align-self: center; justify-content: start; gap: 12px; }
-  .rush-redraw { grid-area: 1 / 3; }
+  .rush-offer > div { grid-column: 1; flex-wrap: wrap; gap: 4px; }
+  .rush-offer footer { grid-area: 1 / 2 / 2 / 4; }
   .rush-card { align-items: start; }
   .rush-fork { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rush-fork > div { grid-column: 1 / -1; }
   .rush-route { padding: 12px 8px; gap: 6px; }
   .rush-route canvas { width: 36px; height: 36px; }
-  .rush-card .rush-symbol { width: 23px; height: 23px; }
+  .rush-card b .rush-symbol { width: 23px; height: 23px; }
   .rush-card b { position: absolute; width: 24px; height: 26px; }
   .rush-card strong { padding-left: 30px; line-height: 26px; }
 }
@@ -337,7 +380,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .loom, .loom-result, .loom-album { animation: arrive 160ms ease-out; }
-  .rush-offer, .rush-fork { animation: arrive 160ms ease-out; }
+  .rush-offer, .rush-fork, .rush-picked { animation: arrive 160ms ease-out; }
   .loom-main { transition: background-color 90ms; }
 }
 @media (forced-colors: active) {

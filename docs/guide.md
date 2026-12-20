@@ -216,22 +216,32 @@ blades around every companion. The 42 stamped weapons combine seven
 attack patterns with six elements. Match the small stamp to its listed
 ability for 55% more damage at the same rank threshold.
 
-Visit three of six regions per run. The first two bosses appear at
-0:55 and 2:10. Beat them by 1:35 and 2:52 to choose the next region.
-**缓行** heals two points. **险路** brings tougher enemies and more local
-variants in exchange for two redraws and a stacking 14% attack boost for
-the rest of the run. The last boss appears at 3:30 and shields itself
-twice. Finish by 4:30. The field guide lists the attacks of all 12
-bosses, 12 common enemies and 36 regional variants.
+The first three acts visit different regions. Each of the six regions
+has six landscapes. Beat the first two bosses by 1:35 and 2:52 to choose
+the next route. **缓行** heals two points. **险路** brings tougher enemies
+and more local variants in exchange for two redraws and a stacking 14%
+attack boost for the rest of the run. The third boss appears at 3:30,
+shields itself twice and must fall by 4:30.
 
-Press P or tap pause to take a break. A thread notification or leaving
-the game pauses play. Tap the banner to return to that thread. Progress
-stays on this device. Runs started under the previous rules cannot resume.
+After that boss and each one you beat in endless play, select **收织**
+to finish the cloth or choose a new route. Each crossing heals one
+extra point, gathers loose fiber and resets cooldowns and temporary
+effects. Your gear and score carry over. Expect faster projectiles,
+closing rings and more frequent attacks. At level 45 each full XP bar
+heals one point and adds 200 points to your score.
+
+Tap **自动游玩** or press F to steer, dash, upgrade and choose routes
+automatically, including into endless play. Tap **接管**, press F again,
+move or dash to take over. Press P or tap pause to take a break. Leaving
+the game or receiving a thread notification pauses play and turns off
+autoplay. Tap the banner to return to that thread. Saves stay on this
+device. Each new endless region starts a fresh replay from a checkpoint.
 
 Every four seconds, the path or the area enclosed determines which warp
 ends rise. Upgrades choose the weft yarn. Closing a loop weaves in gold.
-Open **织物册** to inspect the last 24 pieces, flip the cloth, replay
-the picks or export PNG and WIF 1.1 files. Check shaft count, floats and
+Each piece keeps the latest 70 samples. Open **织物册** to inspect the
+last 24 pieces, flip the cloth, replay the picks or export PNG
+and WIF 1.1 files. Check shaft count, floats and
 sett before weaving. Earlier work, including partial pieces, remains
 available to view.
 
