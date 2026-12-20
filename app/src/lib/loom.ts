@@ -323,9 +323,12 @@ export class Rush {
       const route = this.routes[index];
       if (!route) return;
       if (this.act >= 2) {
+        // Loot within pickup range was already credited on the killing tick.
+        const gifts = this.fibers.filter(f => f.gift).length;
         const gate: Gate = {
           ...this.piece(), act: this.act + 1, tick: this.tick, route, recent: [...this.visited.slice(-2), route.realm],
-          build: { ...this.build }, color: this.color, hp: Math.min(this.max, this.hp + (route.peril ? 1 : 3)),
+          build: { ...this.build }, color: this.color,
+          hp: Math.min(this.max, this.hp + gifts + (route.peril ? 0 : 2)),
           xp: this.xp + this.fibers.reduce((sum, f) => sum + f.value, 0),
           kills: this.kills, loops: this.loops, captured: this.captured,
           spools: this.spools + Number(route.peril), rerolls: this.rerolls + (route.peril ? 2 : 0),

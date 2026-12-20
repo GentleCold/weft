@@ -387,10 +387,10 @@ export function Loom(props: { onClose: () => void }) {
             {label.bugs[target().kind][0]}
             <progress value={target().hp} max={target().max} aria-label={label.bugs[target().kind][0]} />
           </div>}</Show>
-          <Show when={game.picked()}>{pick =>
-            <Show when={run().time < pick().until}>
+          <Show when={game.picked()} keyed>{pick =>
+            <Show when={run().time < pick.until}>
               <div class="rush-picked">
-                <Badge item={pick().skill} />{name(pick().skill)} {run().rank(pick().skill)}
+                <Badge item={pick.skill} />{name(pick.skill)} {run().rank(pick.skill)}
               </div>
             </Show>
           }</Show>

@@ -441,6 +441,23 @@ test("the same decisions cannot win standing still, a moving build can survive a
   assert.deepEqual(copy, game);
 });
 
+test("endless gates collect the boss gift exactly once at either pickup distance", () => {
+  for (const route of [0, 1]) for (const x of [0, 50]) {
+    const g = new Rush(12);
+    g.visited = ["grove", "kiln", "frost"];
+    g.tick = FINAL * HZ;
+    g.bugs = [];
+    g.hp = 3;
+    g.spawn("glacier", { x, y: 0 });
+    g.boss.hp = 0;
+    g.step();
+    assert.equal(g.hp, x ? 3 : 4);
+    assert(apply(g, SELECT + route));
+    assert.equal(g.hp, route ? 4 : 6);
+    assert.equal(g.xp, 10);
+  }
+});
+
 test("the automatic pilot takes ordinary inputs across gates, with bounded, replayable saves", () => {
   const g = new Rush(23331);
   let moves = "", dashed = false;
