@@ -389,33 +389,38 @@ impl Adapter {
             "cursor_update" => {
                 track_cursor(update, self.last_message.as_deref(), &mut self.cursor);
             }
-            "tool_call" => {
-                if parent(update).is_none() {
-                    self.context.finish(&self.events);
+            "tool_call" | "tool_call_update" | "plan" => {
+                if update["sessionUpdate"] == "tool_call" {
+                    if parent(update).is_none() {
+                        self.context.finish(&self.events);
+                    }
+                    self.close_prose(parent(update));
                 }
-                self.close_prose(parent(update));
-                let id = self.tool_id(update);
-                let body = tool(update, &mut self.pending_plans);
-                self.place(id, body, parent(update));
-            }
-            "tool_call_update" => {
-                let plan = plan(update, &mut self.pending_plans);
-                let update = update.clone();
-                self.emit(AgentEvent::Update {
-                    id: self.tool_id(&update),
-                    apply: Box::new(move |body| update_tool(body, &update, plan)),
-                });
-            }
-            "plan" => {
-                let steps = plan_steps(&update["entries"], "content");
-                let parent = parent(update);
-                let id = format!(
-                    "{}-plan-{}-{}",
-                    self.nonce,
-                    self.prompting.unwrap_or(0),
-                    parent.unwrap_or_default()
-                );
-                self.place(id, ItemBody::Plan { steps }, parent);
+                match activity(update, &mut self.pending_plans) {
+                    Activity::Pending => {}
+                    Activity::Patch => {
+                        let id = self.tool_id(update);
+                        let update = update.clone();
+                        self.emit(AgentEvent::Update {
+                            id,
+                            apply: Box::new(move |body| update_tool(body, &update)),
+                        });
+                    }
+                    Activity::Place(parent, body) => {
+                        let body = *body;
+                        let id = if matches!(body, ItemBody::Plan { .. }) {
+                            format!(
+                                "{}-plan-{}-{}",
+                                self.nonce,
+                                self.prompting.unwrap_or(0),
+                                parent.as_deref().unwrap_or_default()
+                            )
+                        } else {
+                            self.tool_id(update)
+                        };
+                        self.place(id, body, parent.as_deref());
+                    }
+                }
             }
             "usage_update" if self.prompting.is_some() && parent(update).is_none() => {
                 let Some(used) = super::context::tokens(&update["used"]) else {
@@ -641,7 +646,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                 if method == "session/update" && params["sessionId"] == id =>
             {
                 let update = &params["update"];
-                let parent = parent(update).and_then(|id| calls.get(id).copied());
+                let mut parent = parent(update).and_then(|id| calls.get(id).copied());
                 if let Some((id, status)) = compaction(update) {
                     let at = *compactions
                         .entry((parent, id.to_owned()))
@@ -717,34 +722,31 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                         ItemBody::Agent { text, done: true }
                     }
                     Some("agent_thought_chunk") => ItemBody::Thought { text, done: true },
-                    Some("plan") => {
-                        let body = ItemBody::Plan {
-                            steps: plan_steps(&update["entries"], "content"),
-                        };
-                        if let Some(&at) = plans.get(&parent) {
-                            items[at].body = body;
-                            continue;
+                    Some("plan" | "tool_call" | "tool_call_update") => {
+                        let key = update["toolCallId"].as_str();
+                        match activity(update, &mut pending_plans) {
+                            Activity::Pending => continue,
+                            Activity::Patch => {
+                                if let Some(at) = key.and_then(|key| calls.get(key)) {
+                                    update_tool(&mut items[*at].body, update);
+                                }
+                                continue;
+                            }
+                            Activity::Place(owner, body) => {
+                                let body = *body;
+                                parent = owner.as_ref().and_then(|id| calls.get(id).copied());
+                                if matches!(body, ItemBody::Plan { .. }) {
+                                    if let Some(&at) = plans.get(&parent) {
+                                        items[at].body = body;
+                                        continue;
+                                    }
+                                    plans.insert(parent, items.len());
+                                } else if let Some(key) = key {
+                                    calls.insert(key.to_owned(), items.len());
+                                }
+                                body
+                            }
                         }
-                        plans.insert(parent, items.len());
-                        body
-                    }
-                    Some("tool_call") => {
-                        if let Some(key) = update["toolCallId"].as_str() {
-                            calls.insert(key.to_owned(), items.len());
-                        }
-                        tool(update, &mut pending_plans)
-                    }
-                    Some("tool_call_update") => {
-                        if let Some(at) =
-                            update["toolCallId"].as_str().and_then(|key| calls.get(key))
-                        {
-                            update_tool(
-                                &mut items[*at].body,
-                                update,
-                                plan(update, &mut pending_plans),
-                            );
-                        }
-                        continue;
                     }
                     Some("cursor_update") => {
                         track_cursor(update, last_message.as_deref(), &mut cursor);
@@ -823,13 +825,12 @@ fn effort_option(snapshot: &Value) -> Option<&Value> {
 // An effort-only notification applies to the current model. Keep a pending
 // model change until the next prompt, but never carry levels to a new model.
 fn configuration_update(pending: Option<&Value>, update: &Value) -> Option<Value> {
-    if configuration_model(update).is_some() {
-        return Some(update.clone());
-    }
-    let effort = effort_option(update)?;
+    update["configOptions"].as_array()?;
     let mut next = update.clone();
-    if let Some(model) = pending.and_then(model_option) {
-        next["configOptions"] = json!([model, effort]);
+    if configuration_model(update).is_none() {
+        if let Some((model, effort)) = pending.and_then(model_option).zip(effort_option(update)) {
+            next["configOptions"] = json!([model, effort]);
+        }
     }
     Some(next)
 }
@@ -1059,29 +1060,69 @@ fn skill(update: &Value, previous: Option<ToolKind>) -> Option<String> {
         })
 }
 
-// Use only explicit ACP kinds and Antigravity's structured step list.
-// A tool title containing words like "think" is still an ordinary call.
-type PendingPlans = HashMap<String, Option<Vec<PlanStep>>>;
+// Structured calls can split the name, input and terminal status across
+// notifications. Publish successful updates under the native plan identity
+// for the turn and parent. Failures still belong to the individual call.
+#[derive(Default)]
+struct PendingPlan {
+    parent: Option<String>,
+    steps: Option<Vec<PlanStep>>,
+}
+type PendingPlans = HashMap<String, PendingPlan>;
 
-fn plan(update: &Value, pending: &mut PendingPlans) -> Option<ItemBody> {
-    let id = update["toolCallId"].as_str()?;
-    if update["sessionUpdate"] == "tool_call" {
-        pending.remove(id);
+enum Activity {
+    Pending,
+    Patch,
+    Place(Option<String>, Box<ItemBody>),
+}
+
+fn activity(update: &Value, pending: &mut PendingPlans) -> Activity {
+    let owner = parent(update).map(str::to_owned);
+    if update["sessionUpdate"] == "plan" {
+        let steps = plan_steps(&update["entries"], "content");
+        return Activity::Place(owner, Box::new(ItemBody::Plan { steps }));
     }
-    if update["name"] == "update_steps" {
-        pending.entry(id.to_owned()).or_default();
-    }
-    let steps = pending.get_mut(id)?;
-    if let Some(entries) = update["rawInput"].get("steps") {
-        *steps = step_list(entries);
-    }
-    match update["status"].as_str() {
-        Some("completed") => pending.remove(id)?.map(|steps| ItemBody::Plan { steps }),
-        Some("failed" | "cancelled") => {
+    let start = update["sessionUpdate"] == "tool_call";
+    if let Some(id) = update["toolCallId"].as_str() {
+        if start {
             pending.remove(id);
-            None
+            if update["name"] == "update_steps" && update["kind"] != "think" {
+                pending.insert(id.to_owned(), PendingPlan::default());
+            }
         }
-        _ => None,
+        if let Some(plan) = pending.get_mut(id) {
+            if owner.is_some() {
+                plan.parent = owner;
+            }
+            if let Some(entries) = update["rawInput"].get("steps") {
+                plan.steps = step_list(entries);
+            }
+            let status = tool_status(update["status"].as_str());
+            if status == ToolStatus::Running {
+                return Activity::Pending;
+            }
+            let plan = pending.remove(id).unwrap();
+            if status == ToolStatus::Done {
+                if let Some(steps) = plan.steps {
+                    return Activity::Place(plan.parent, Box::new(ItemBody::Plan { steps }));
+                }
+            }
+            return Activity::Place(
+                plan.parent,
+                Box::new(super::step(
+                    ToolKind::Other,
+                    "update_steps",
+                    None,
+                    status,
+                    tool_content(&update["content"]),
+                )),
+            );
+        }
+    }
+    if start {
+        Activity::Place(owner, Box::new(tool(update)))
+    } else {
+        Activity::Patch
     }
 }
 
@@ -1101,7 +1142,7 @@ fn step_list(entries: &Value) -> Option<Vec<PlanStep>> {
     Some(plan_steps(entries, "title"))
 }
 
-fn tool(update: &Value, pending: &mut PendingPlans) -> ItemBody {
+fn tool(update: &Value) -> ItemBody {
     let kind = update["kind"].as_str();
     let status = tool_status(update["status"].as_str());
     if kind == Some("think") && status != ToolStatus::Failed {
@@ -1109,9 +1150,6 @@ fn tool(update: &Value, pending: &mut PendingPlans) -> ItemBody {
             text: update["title"].as_str().unwrap_or_default().to_string(),
             done: status == ToolStatus::Done,
         };
-    }
-    if let Some(steps) = plan(update, pending) {
-        return steps;
     }
     super::step(
         tool_kind(kind),
@@ -1122,7 +1160,7 @@ fn tool(update: &Value, pending: &mut PendingPlans) -> ItemBody {
     )
 }
 
-fn update_tool(body: &mut ItemBody, update: &Value, plan: Option<ItemBody>) {
+fn update_tool(body: &mut ItemBody, update: &Value) {
     if let ItemBody::Thought { text, done } = body {
         if let Some(title) = update["title"].as_str().filter(|s| !s.is_empty()) {
             title.clone_into(text);
@@ -1141,10 +1179,6 @@ fn update_tool(body: &mut ItemBody, update: &Value, plan: Option<ItemBody>) {
                 status => *done = status == ToolStatus::Done,
             }
         }
-        return;
-    }
-    if let Some(steps) = plan {
-        *body = steps;
         return;
     }
     let ItemBody::Tool {
@@ -1186,7 +1220,7 @@ fn tool_kind(kind: Option<&str>) -> ToolKind {
 fn tool_status(status: Option<&str>) -> ToolStatus {
     match status {
         Some("completed") => ToolStatus::Done,
-        Some("failed") => ToolStatus::Failed,
+        Some("failed" | "cancelled") => ToolStatus::Failed,
         _ => ToolStatus::Running,
     }
 }
@@ -1260,6 +1294,12 @@ mod tests {
         assert_eq!(effort_options(&both), effort_options(&alone));
         let reset = configuration_update(Some(&both), &model).unwrap();
         assert!(effort_options(&reset).is_none());
+        for options in [json!([]), json!([{"id":"mode","type":"select"}])] {
+            let cleared =
+                configuration_update(Some(&both), &json!({"configOptions":options})).unwrap();
+            assert!(effort_options(&cleared).is_none());
+            assert!(configuration_model(&cleared).is_none());
+        }
         let opened = complete_options(model.clone(), &alone);
         assert_eq!(effort_options(&opened), effort_options(&alone));
         assert_eq!(configuration_model(&opened), Some(("engine", "test")));
@@ -1277,38 +1317,41 @@ mod tests {
         );
     }
 
+    fn placed(update: &Value, pending: &mut PendingPlans) -> (Option<String>, ItemBody) {
+        let Activity::Place(parent, body) = activity(update, pending) else {
+            panic!("missing activity");
+        };
+        (parent, *body)
+    }
+
     #[test]
     fn steps_can_arrive_after_the_tool_name() {
         let mut pending = PendingPlans::default();
-        let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps"});
-        let mut call = tool(&start, &mut pending);
-        let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed",
-            "rawInput":{"steps":[{"title":"Test","status":"done"}]}});
-        update_tool(&mut call, &end, plan(&end, &mut pending));
-        assert!(matches!(call, ItemBody::Plan { steps } if steps[0].text == "Test"));
-        assert!(pending.is_empty());
-        assert!(plan(&end, &mut pending).is_none());
+        for id in ["first", "second"] {
+            let start = json!({"sessionUpdate":"tool_call","toolCallId":id,
+                "parentToolCallId":"child","name":"update_steps"});
+            assert!(matches!(activity(&start, &mut pending), Activity::Pending));
+            let end = json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed",
+                "rawInput":{"steps":[{"title":"Test","status":"done"}]}});
+            assert!(matches!(placed(&end, &mut pending),
+                (Some(parent), ItemBody::Plan { steps }) if parent == "child" && steps[0].text == "Test"));
+            assert!(pending.is_empty());
+            assert!(matches!(activity(&end, &mut pending), Activity::Patch));
+        }
     }
 
     #[test]
     fn thinking_plans_and_generic_tools_stay_distinct() {
         let mut pending = PendingPlans::default();
-        let mut thought = tool(
-            &json!({"kind":"think","title":"Progress","status":"in_progress"}),
-            &mut pending,
-        );
+        let mut thought = tool(&json!({"kind":"think","title":"Progress","status":"in_progress"}));
         update_tool(
             &mut thought,
             &json!({"status":"completed","title":"Reviewed"}),
-            None,
         );
         assert!(matches!(thought, ItemBody::Thought { text, done: true } if text == "Reviewed"));
-        let mut split = tool(
-            &json!({"kind":"think","status":"in_progress"}),
-            &mut pending,
-        );
-        update_tool(&mut split, &json!({"status":"failed"}), None);
-        let failed = tool(&json!({"kind":"think","status":"failed"}), &mut pending);
+        let mut split = tool(&json!({"kind":"think","status":"in_progress"}));
+        update_tool(&mut split, &json!({"status":"failed"}));
+        let failed = tool(&json!({"kind":"think","status":"failed"}));
         for item in [split, failed] {
             assert!(matches!(
                 item,
@@ -1318,30 +1361,29 @@ mod tests {
                 }
             ));
         }
-        let start = json!({"toolCallId":"a","kind":"other","name":"update_steps","status":"in_progress",
+        let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps","status":"in_progress",
             "rawInput":{"steps":[{"title":"Review","status":"done"},{"title":"Test","status":"in_progress"}]}});
-        let end = json!({"toolCallId":"a","status":"completed"});
-        let mut call = tool(&start, &mut pending);
-        assert!(matches!(call, ItemBody::Tool { .. }));
-        assert!(plan(
-            &json!({"toolCallId":"b","status":"completed"}),
-            &mut pending
-        )
-        .is_none());
-        update_tool(&mut call, &end, plan(&end, &mut pending));
-        assert!(
-            matches!(call, ItemBody::Plan { steps } if steps[0].status == StepStatus::Done
-            && steps[1].status == StepStatus::Active)
-        );
-        let mut call = tool(&start, &mut pending);
-        let failed = json!({"toolCallId":"a","status":"failed"});
-        update_tool(&mut call, &failed, plan(&failed, &mut pending));
+        let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"});
+        assert!(matches!(activity(&start, &mut pending), Activity::Pending));
+        let other = json!({"sessionUpdate":"tool_call","toolCallId":"b","title":"Think","status":"completed"});
         assert!(matches!(
-            call,
-            ItemBody::Tool {
-                status: ToolStatus::Failed,
-                ..
-            }
+            placed(&other, &mut pending),
+            (None, ItemBody::Tool { .. })
+        ));
+        assert!(matches!(placed(&end, &mut pending),
+            (None, ItemBody::Plan { steps }) if steps[0].status == StepStatus::Done
+            && steps[1].status == StepStatus::Active));
+        assert!(matches!(activity(&start, &mut pending), Activity::Pending));
+        let failed = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"});
+        assert!(matches!(
+            placed(&failed, &mut pending),
+            (
+                None,
+                ItemBody::Tool {
+                    status: ToolStatus::Failed,
+                    ..
+                }
+            )
         ));
         assert!(pending.is_empty());
     }
