@@ -33,7 +33,10 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
       voice.connect(volume).connect(audio.destination);
       voice.start();
       voice.stop(now + .27);
-    } catch { shelf.sound = false; }
+    } catch {
+      shelf.sound = false;
+      save();
+    }
   }
   function persist() {
     const round = moves && !game.done ? { seed: game.seed, moves } : undefined;
@@ -70,6 +73,10 @@ export function createLoom(paint: (r: Rush) => void, direction: () => number | u
     if (now - last > 350) return pause();
     elapsed += Math.max(0, now - last) * HZ;
     last = now;
+    if (elapsed < 1000) {
+      frame = requestAnimationFrame(tick);
+      return;
+    }
     const step = Math.floor(game.tick / 3), loops = game.loops, hp = game.hp, kills = game.kills;
     while (elapsed >= 1000) {
       elapsed -= 1000;

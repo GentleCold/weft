@@ -219,7 +219,7 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   const { createRoot } = await import("solid-js");
   const { createLoom } = await import("../src/state/loom.ts");
   let clock = 1000, draw, saved, dispose, frame;
-  let writes = 0;
+  let writes = 0, paints = 0;
   t.mock.method(performance, "now", () => clock);
   globalThis.requestAnimationFrame = callback => { draw = callback; return 1; };
   globalThis.cancelAnimationFrame = () => { draw = undefined; };
@@ -236,12 +236,13 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   });
   const open = () => createRoot(stop => {
     dispose = stop;
-    return createLoom(round => { frame = round; }, () => 0, () => {});
+    return createLoom(round => { frame = round; paints++; }, () => 0, () => {});
   });
   const game = open();
   game.start();
   game.dash();
-  draw(clock += 220);
+  for (let i = 0; i < 26; i++) draw(clock += 1000 / 120);
+  assert.equal(paints, 6);
   const position = { ...frame.player };
   assert(position.x > 100);
   dispose();
@@ -258,12 +259,21 @@ test("leaving a live round saves once, releases the frame and restores a paused 
   assert.equal(draw, undefined);
   assert.equal(writes, 2);
   dispose();
+  // AudioContext is unavailable in this environment.
+  const silent = open();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  silent.sound();
+  await Promise.resolve();
+  assert.equal(readShelf(saved).sound, false);
+  assert.equal(silent.saved().sound, false);
+  const before = writes;
+  dispose();
   saved = JSON.stringify({ ...readShelf(null), round: { seed: 0, moves: "!" } });
   const invalid = open();
   invalid.dock();
-  assert.equal(writes, 2);
+  assert.equal(writes, before);
   await new Promise(resolve => setTimeout(resolve, 10));
   invalid.dock();
   dispose();
-  assert.equal(writes, 2);
+  assert.equal(writes, before);
 });

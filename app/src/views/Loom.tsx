@@ -18,6 +18,10 @@ const label = t.loom;
 const clock = (n: number) => Math.floor(n / 60) + ":" + String(Math.floor(n % 60)).padStart(2, "0");
 const name = (k: Skill) => label.abilities[k][0];
 const tabs = ["recipe", "skill", "bug"] as const;
+const controls = {
+  up: ["KeyW", "ArrowUp"], down: ["KeyS", "ArrowDown"], left: ["KeyA", "ArrowLeft"], right: ["KeyD", "ArrowRight"],
+};
+const steering = new Set(Object.values(controls).flat());
 
 function Guide(props: { build: Build }) {
   const [tab, select] = createSignal<typeof tabs[number]>("recipe");
@@ -83,8 +87,10 @@ export function Loom(props: { onClose: () => void }) {
   const keys = new Set<string>();
   let drag: { id: number; x: number; y: number } | undefined;
   let aim: number | undefined;
+  const held = (code: string) => keys.has(code);
   const direction = () => {
-    const x = +keys.has("right") - +keys.has("left"), y = +keys.has("down") - +keys.has("up");
+    const x = +controls.right.some(held) - +controls.left.some(held);
+    const y = +controls.down.some(held) - +controls.up.some(held);
     return x || y ? Math.atan2(y, x) : aim;
   };
   const reset = () => { drag = aim = undefined; keys.clear(); };
@@ -187,10 +193,6 @@ export function Loom(props: { onClose: () => void }) {
       }
     };
   });
-  const controls: Record<string, string> = {
-    KeyW: "up", ArrowUp: "up", KeyS: "down", ArrowDown: "down",
-    KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
-  };
   const choose = (i: number) => { focus(); game.choose(i); };
   const redraw = () => { focus(); game.redraw(); };
   const keydown = (event: KeyboardEvent) => {
@@ -198,9 +200,9 @@ export function Loom(props: { onClose: () => void }) {
     if (event.key === "Escape") { event.preventDefault(); return back(); }
     if (nested() || game.restoring()) return;
     const key = event.code;
-    if (playing() && controls[key]) {
+    if (playing() && steering.has(key)) {
       event.preventDefault();
-      keys.add(controls[key]);
+      keys.add(key);
     } else if (choices() && /^Digit[123]$/.test(key)) {
       event.preventDefault();
       if (!event.repeat) choose(Number(key.at(-1)) - 1);
@@ -216,7 +218,7 @@ export function Loom(props: { onClose: () => void }) {
     }
   };
   return <section ref={root} tabindex={-1} class={{ loom: true, docked: saved().dock }}
-    aria-label={label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(controls[e.code])}>
+    aria-label={label.title} onKeyDown={keydown} onKeyUp={e => keys.delete(e.code)}>
     <header class="loom-head">
       <Show when={nested()} fallback={<Icon name="shuttle" />}>
         <IconButton icon="back" label={viewed() && album() ? label.album : label.back} onClick={back} />
