@@ -747,6 +747,7 @@ export const t = {
     tuneHint: "从下一条消息生效，已排队的消息保持原档位。",
     detectEffort: "首轮对话启动后，这里会显示模型提供的思考档位。",
     fixedEffort: "当前模型未提供可切换的思考档位。",
+    updateEffort: "请先更新 Hub，再调整 Antigravity 的思考档位。",
     sentAt: (time: string) => `发送于 ${time}`,
     more: "更多",
     rename: "重命名",

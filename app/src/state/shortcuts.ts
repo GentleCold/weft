@@ -65,8 +65,7 @@ export function runShortcut(command: NonNullable<ReturnType<typeof shortcut>>, p
       const levels = preset.cli === "agy" ? modelEfforts(session)?.levels ?? [] : EFFORTS[preset.cli];
       const next = levels.find((value) => value === args);
       if (!next) return levels.length ? t.command.levels(levels) : t.command.unavailable;
-      tuneSession(session.id, next);
-      break;
+      return tuneSession(session.id, next);
     }
   }
 }

@@ -130,6 +130,7 @@ pub async fn run(
         }
     };
     let _ = events.send(AgentEvent::CliSession(session.clone()));
+    let opened = session_options(&mut rpc, &session, opened);
     configure(&mut rpc, &launch, &session, opened, &events).await?;
 
     let mut adapter = Adapter {
@@ -827,6 +828,48 @@ fn configuration_update(pending: Option<&Value>, update: &Value) -> Option<Value
     Some(next)
 }
 
+// ACP may announce selectors before answering new, resume or set_config_option.
+// A selector in the reply wins. Never replay an earlier value after applying an override.
+fn session_options(rpc: &mut Rpc, session: &str, reply: Value) -> Value {
+    let mut pending = None;
+    rpc.take_notifications(|method, params| {
+        let update = &params["update"];
+        if method != "session/update"
+            || params["sessionId"] != session
+            || update["sessionUpdate"] != "config_option_update"
+        {
+            return false;
+        }
+        if let Some(next) = configuration_update(pending.as_ref(), update) {
+            pending = Some(next);
+        }
+        true
+    });
+    match pending {
+        Some(early) => complete_options(reply, &early),
+        None => reply,
+    }
+}
+
+fn complete_options(mut reply: Value, early: &Value) -> Value {
+    if !reply.is_object() {
+        reply = json!({});
+    }
+    let current = configuration_model(&reply)
+        .map(|(_, model)| model)
+        .or_else(|| reply["models"]["currentModelId"].as_str());
+    if current.is_some_and(|model| configuration_model(early).is_some_and(|(_, old)| old != model))
+    {
+        return reply;
+    }
+    let options = [
+        model_option(&reply).or_else(|| model_option(early)),
+        effort_option(&reply).or_else(|| effort_option(early)),
+    ];
+    reply["configOptions"] = Value::Array(options.into_iter().flatten().cloned().collect());
+    reply
+}
+
 fn effort_options(snapshot: &Value) -> Option<EffortOptions> {
     let row = effort_option(snapshot)?;
     let offered = row["options"].as_array()?;
@@ -857,10 +900,24 @@ async fn configure(
     } else {
         select_model(rpc, launch, session, &mut snapshot).await?
     };
-    let mut options = effort_options(&snapshot);
+    if let Some(model) = model {
+        let _ = events.send(AgentEvent::Model(model));
+    }
+    let result = select_effort(rpc, launch, session, &mut snapshot).await;
+    // A rejected override must leave the new choices available for recovery.
+    let _ = events.send(AgentEvent::Efforts(effort_options(&snapshot)));
+    result
+}
+
+async fn select_effort(
+    rpc: &mut Rpc,
+    launch: &Launch,
+    session: &str,
+    snapshot: &mut Value,
+) -> anyhow::Result<()> {
     if let Some(level) = launch.effort {
-        let Some((row, offered)) = effort_option(&snapshot)
-            .zip(options.as_ref())
+        let Some((row, offered)) = effort_option(snapshot)
+            .zip(effort_options(snapshot))
             .filter(|(_, o)| o.levels.contains(&level))
         else {
             anyhow::bail!("Antigravity does not offer {} for this model. Reset the thinking level to the CLI default.", level.name());
@@ -874,17 +931,13 @@ async fn configure(
                     }),
                 )
                 .await?;
-            options = effort_options(&updated);
+            *snapshot = session_options(rpc, session, updated);
             anyhow::ensure!(
-                options.as_ref().and_then(|o| o.current) == Some(level),
+                effort_options(snapshot).and_then(|o| o.current) == Some(level),
                 "Antigravity did not confirm the selected thinking level."
             );
         }
     }
-    if let Some(model) = model {
-        let _ = events.send(AgentEvent::Model(model));
-    }
-    let _ = events.send(AgentEvent::Efforts(options));
     Ok(())
 }
 
@@ -911,19 +964,20 @@ async fn select_model(
                     }),
                 )
                 .await?;
+            let updated = session_options(rpc, session, updated);
             anyhow::ensure!(
                 configuration_model(&updated) == Some((id, chosen.as_str())),
                 "Antigravity did not confirm the selected model."
             );
             *opened = updated;
         } else if current.is_some() {
-            rpc.call(
-                "session/set_model",
-                json!({"sessionId": session, "modelId": chosen}),
-            )
-            .await?;
-            // A legacy model setter supplies no capabilities for the new model.
-            *opened = Value::Null;
+            let updated = rpc
+                .call(
+                    "session/set_model",
+                    json!({"sessionId": session, "modelId": chosen}),
+                )
+                .await?;
+            *opened = session_options(rpc, session, updated);
         } else {
             // A custom gateway advertises only the requested model via
             // AGY_LLM_GATEWAY_MODELS. Account sessions have no such fallback.
@@ -1181,6 +1235,21 @@ mod tests {
         assert_eq!(effort_options(&both), effort_options(&alone));
         let reset = configuration_update(Some(&both), &model).unwrap();
         assert!(effort_options(&reset).is_none());
+        let opened = complete_options(model.clone(), &alone);
+        assert_eq!(effort_options(&opened), effort_options(&alone));
+        assert_eq!(configuration_model(&opened), Some(("engine", "test")));
+        let mut other = model;
+        other["configOptions"][0]["currentValue"] = json!("other");
+        assert!(effort_options(&complete_options(other, &both)).is_none());
+        let confirmed = json!({"configOptions":[
+            {"id":"thought_level","type":"select","currentValue":"high","options":[{"value":"high"}]}
+        ]});
+        assert_eq!(
+            effort_options(&complete_options(confirmed, &both))
+                .unwrap()
+                .current,
+            Some(Effort::High)
+        );
     }
 
     #[test]

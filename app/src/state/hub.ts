@@ -11,7 +11,7 @@ import {
 } from "../lib/cache";
 import { updatePins } from "../lib/directory";
 import { deviceReader } from "../lib/credentials";
-import { clientVersion } from "../lib/update";
+import { clientVersion, newer } from "../lib/update";
 import { t } from "../strings";
 import { control, machineSecret, referenceScope, relayKey } from "../lib/cloud";
 import { createLink, type Link, type LinkStatus } from "../lib/link";
@@ -568,8 +568,14 @@ export function renameMachine(id: string, name: string): void {
   link?.send({ type: "rename_machine", id, name });
 }
 
-export function tuneSession(id: string, effort: Session["effort"]): void {
-  change(id, { effort }, (thread) => ({ type: "tune_session", ...thread, effort }));
+export function tuneSession(id: string, effort: Session["effort"]): string | undefined {
+  const session = sessionOf(id);
+  if (!session || session.archived) return t.side.changed;
+  if (hub.status !== "online") return t.link.hubOffline;
+  if (byId(hub.presets, session.preset_id)?.cli === "agy" && !newer(hub.version, "0.1.25")) {
+    return t.chat.updateEffort;
+  }
+  if (!change(id, { effort }, (thread) => ({ type: "tune_session", ...thread, effort }))) return t.link.hubOffline;
 }
 
 export async function setContextLimit(thread: Session, limit: number | null) {

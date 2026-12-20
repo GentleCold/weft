@@ -183,8 +183,9 @@ export function SessionDialog(props: {
     const destination = projectId();
     const current = fromPane();
     if (thread && unchanged()) {
-      tuneSession(thread.id, effort() ?? null);
-      props.onClose();
+      const error = tuneSession(thread.id, effort() ?? null);
+      if (error) setProblem(error);
+      else props.onClose();
       return;
     }
     const preset = chosen()!.id;
