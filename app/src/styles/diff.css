@@ -40,9 +40,11 @@
   min-width: fit-content;
 }
 .diff-pair { display: grid; grid-template-columns: repeat(2, minmax(260px, 1fr)); min-width: 520px; }
-.diff-pair .diff-line { grid-template-columns: var(--diff-gutter, 3.4em) 1.5em minmax(0, 1fr); min-width: 0; }
+.diff-pair .diff-line { grid-template-columns: var(--diff-gutter, 3.4em) 1.5em minmax(0, 1fr); }
 .diff-pair .diff-line + .diff-line { border-left: 1px solid var(--soft); }
-.diff-pair .diff-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-wrap .diff-line { min-width: 0; }
+.diff-wrap .diff-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-wrap .diff-no { align-self: start; }
 .diff-line[data-line="blank"] { background: var(--tint); }
 .diff-no:focus-visible { outline-offset: -2px; }
 .viewer-diffs .diff { border: 1px solid var(--soft); }

@@ -41,6 +41,11 @@ own revision so an old selection cannot overwrite a later change. A fork
 inherits the visible prefix. A rewind drops positions outside that prefix.
 Removing a listing never unlinks an upload or a project file.
 
+When the latest turn starts before the live window, the edits panel
+uses the turn index and the related-items index to page backward to that
+prompt. Each edits page identifies its prompt. Ignore unscoped pages
+from older daemons to keep unrelated patches out of the summary.
+
 Registration advertises harnesses without creating directories or projects.
 An explicitly chosen general project still supplies the default for remote execution.
 A thread has a stable ID. Each installed harness has a machine-local identity.

@@ -9,7 +9,7 @@ import type { HistorySection, Item, Reply } from "../proto";
 import { content, historyRun, liveIndex, query, reachable } from "./sessions";
 
 type Related = Extract<Reply, { kind: "related" }>;
-type Batch = { items: Item[]; next?: number };
+type Batch = { items: Item[]; next?: number; turn?: string };
 const empty: Batch = { items: [] };
 
 // A navigation through many threads should never start reading entire
@@ -28,7 +28,8 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
   let before = prior.next ?? start;
   let total = 0;
   let bytes = 0;
-  const rows = (next?: number) => ({ items: batches.slice().reverse().flat(), next });
+  let turn = prior.turn;
+  const rows = (next?: number) => ({ items: batches.slice().reverse().flat(), next, turn });
   while (current()) {
     const key = JSON.stringify([runId, earlier, start, section, before]);
     const cache = asset<Related>(id, owner, "related", key);
@@ -41,6 +42,12 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
     if (!current()) return empty;
     const { items } = page;
     if (page.indexing && !items.length) continue;
+    if (section === "edits") {
+      // Older daemons return edits across the entire thread.
+      if (!page.turn) return empty;
+      if (turn && page.turn !== turn) throw Error("edit turn changed");
+      turn = page.turn;
+    }
     const more = page.more || page.indexing;
     if (more && !items.length) throw Error("empty page");
     let last = -1;
@@ -101,6 +108,7 @@ export function related(id: string, section: HistorySection, active: () => boole
     }, !target.attempt && (section === "edits" || section === "prompts") ? 360 : 0);
     return () => { window.clearTimeout(timer); cancel.abort(); };
   });
-  return { items: () => data()?.items ?? empty.items, pending, failed, more: () => !!data()?.next && !pending(),
+  return { items: () => data()?.items ?? empty.items, turn: () => data()?.turn,
+    pending, failed, more: () => !!data()?.next && !pending(),
     retry: () => retry((value) => value + 1) };
 }

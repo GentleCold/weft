@@ -3,7 +3,7 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use weft_proto::{HistorySection, Item, ItemBody, Reply, ToolStatus};
 
 use super::{json_field, text, Store};
@@ -110,6 +110,22 @@ fn query(
     check: impl Fn() -> Result<()>,
 ) -> Result<Reply> {
     ensure!(!super::pending_history(conn, id)?, "incomplete thread");
+    // Prompt navigation also includes steering and excludes wakes. Only
+    // the turn index uses the same boundary as the live conversation.
+    let turn = if matches!(section, HistorySection::Edits) {
+        conn.query_row(
+            &format!(
+                "SELECT ord,id FROM item_outline INDEXED BY turn_starts
+                 WHERE session=?1 AND ord<?2 AND {} ORDER BY ord DESC LIMIT 1",
+                super::outline::TURN
+            ),
+            (id, upper(before)),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    } else {
+        None
+    };
     let mut stmt = candidates(conn, section)?;
     let mut body =
         conn.prepare("SELECT body FROM items WHERE session=?1 AND ord=?2 AND id=?3 AND seq=?4")?;
@@ -120,6 +136,10 @@ fn query(
     while !matches!(section, HistorySection::Prompts) || items.len() < PROMPTS {
         check()?;
         let Some(row) = rows.next()? else { break };
+        let ord: i64 = row.get(1)?;
+        if turn.as_ref().is_some_and(|(start, _)| ord <= *start) {
+            break;
+        }
         // Always allow one complete item so before=items[0].ord advances.
         let bytes = row.get::<_, u32>(5)? as usize;
         if !items.is_empty()
@@ -129,7 +149,6 @@ fn query(
             break;
         }
         let key: String = row.get(0)?;
-        let ord: i64 = row.get(1)?;
         let seq: i64 = row.get(2)?;
         let at: i64 = row.get(3)?;
         ensure!(
@@ -175,6 +194,7 @@ fn query(
     items.reverse();
     Ok(Reply::Related {
         items,
+        turn: turn.map(|(_, id)| id),
         more,
         indexing: false,
     })
