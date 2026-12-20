@@ -908,11 +908,12 @@
   padding-inline: 8px;
 }
 .composer-text .cm-line.cm-fence {
-  border-inline: 7px solid transparent;
-  background: var(--tint) padding-box;
+  background-color: var(--tint);
+  background-clip: padding-box;
   line-height: 1.65;
   box-shadow: none;
 }
+.composer-text .cm-fence:not(.cm-quote, .cm-item) { border-inline: 7px solid transparent; }
 .composer-text .cm-fence-first {
   padding-top: 6px;
   border-top-left-radius: 16px 9px;

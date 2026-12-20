@@ -325,7 +325,9 @@ function MachineStrip(props: {
   attention(machine: Machine): Session | undefined;
 }): JSX.Element {
   let strip!: HTMLDivElement;
-  revealSelection(() => strip, ".machine-group:has([aria-current])", () => props.current);
+  revealSelection(() => strip, ".machine-group:has([aria-current])", () => [
+    props.current, ...hub.machines.map((machine) => machine.id),
+  ]);
   const reorder = (ids: string[]) => {
     // The initial scope can be implicit. Keep it when a different machine moves to the front.
     props.select(props.current);
