@@ -193,8 +193,9 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   assert.equal(fileOf("s", "example", false).file, cached);
   assert.equal(fileOf("s", "example", false).validation, undefined);
 
+  const [visible, show] = createSignal(true);
   const stop = createRoot(dispose => {
-    createEffect(() => fileOf("s", "clip.mp4"), () => {});
+    createEffect(() => fileOf("s", "clip.mp4", visible()), () => {});
     return dispose;
   });
   t.after(stop);
@@ -214,4 +215,15 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   assert.equal(video().validation, "offline");
   assert.equal(video().file, copy);
   assert.equal(calls.length, 4);
+  show(false);
+  await tick();
+  show(true);
+  await tick();
+  assert.equal(calls.length, 5);
+  assert(calls[4].separate);
+  assert.equal(calls[4].request.known, "old");
+  assert.equal(video().validation, "pending");
+  calls[4].resolve({ kind: "file", digest: "old", data: null });
+  await tick();
+  assert.equal(video().validation, undefined);
 });

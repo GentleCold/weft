@@ -10,6 +10,13 @@ export { saveStatus, savingFile };
 let active = false;
 let timer = 0;
 
+export function reportInterruptedSave() {
+  if (active) return;
+  window.clearTimeout(timer);
+  report(t.viewer.unverified);
+  timer = window.setTimeout(() => report(""), 4500);
+}
+
 export async function saveOnDevice(save: (progress: (percent: number) => void) => Promise<boolean | null | void>) {
   if (active) return;
   active = true;

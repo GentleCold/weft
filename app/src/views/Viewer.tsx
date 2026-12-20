@@ -18,7 +18,7 @@ import { baseName, extension } from "../lib/paths";
 import type { FileDiff } from "../proto";
 import { fileLayout } from "../state/fileLayout";
 import { fileOf, reloadFile, watchPrototype, type LoadedFile } from "../state/files";
-import { savingFile } from "../state/download";
+import { reportInterruptedSave, savingFile } from "../state/download";
 import { isPinned, showPicture, togglePicture } from "../state/pictures";
 import { query, reachable } from "../state/sessions";
 import {
@@ -62,6 +62,10 @@ function FileTools(props: { file: FileTab }) {
     const current = state();
     return current.status === "ready" ? current.file : undefined;
   };
+  const cached = () => {
+    const result = state();
+    return result.status === "ready" && !!result.validation;
+  };
   const fetching = () => {
     const result = state();
     return result.status === "loading" || result.status === "ready" && result.validation === "pending" && reachable(id());
@@ -72,9 +76,9 @@ function FileTools(props: { file: FileTab }) {
     if (waiting === tab && (result.status === "loading" ||
         result.status === "ready" && (result.validation === "pending" || busy))) return;
     queue(undefined);
-    if (tab === waiting && result.status === "ready" && !result.validation && result.file.blob && result.file.url) {
-      downloadReady(result.file.blob, result.file.url, name());
-    }
+    if (tab !== waiting || result.status !== "ready") return;
+    if (result.validation === "offline") reportInterruptedSave();
+    else if (result.file.blob && result.file.url) downloadReady(result.file.blob, result.file.url, name());
   });
   const pin = () => isPinned(id(), path());
   return <>
@@ -83,7 +87,7 @@ function FileTools(props: { file: FileTab }) {
       <IconButton icon="pin" on={pin()} label={pin() ? t.zoom.unpin : t.zoom.pin}
         onClick={() => togglePicture(id(), { path: path(), label: name(), name: name() }, props.file.siblings)} />
     </Show>
-    <Show when={fetching() || pending()} fallback={<Download file={loaded()} name={name()} />}>
+    <Show when={fetching() || pending()} fallback={<Download file={loaded()} name={name()} cached={cached()} />}>
       <IconButton icon="download" on={!!pending()} disabled={!pending() && savingFile()}
         label={pending() ? t.viewer.cancelDownload : t.viewer.download}
         onClick={() => queue(pending() ? undefined : props.file)} />

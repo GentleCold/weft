@@ -111,6 +111,9 @@ export function fileOf(sessionId: string, path: string, active = true): FileStat
           file.request = undefined;
           if (file.state.status === "ready") file.stale = true;
         }
+        // After a timeout retry on the next open, never on the rerender
+        // that exposes the offline copy to the current reader.
+        if (file.state.status === "ready" && file.state.validation === "offline") file.stale = true;
         if (!file.readers) trimTimer ??= window.setTimeout(trim, 1000);
       });
     });

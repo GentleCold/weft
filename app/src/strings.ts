@@ -1013,6 +1013,8 @@ export const t = {
     checking: "正在校验文件…",
     videoFailed: "设备无法播放这段视频，可以下载原文件。",
     cancelDownload: "取消接收后的下载",
+    downloadCached: "下载缓存副本",
+    unverified: "未能核对最新版本，下载已取消。请刷新后重试，或下载缓存副本。",
     queuedDownload: "接收完成后将下载，切换文件会取消下载。",
     title: "查看器",
     arrangement: "工作区布局",
