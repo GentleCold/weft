@@ -632,7 +632,8 @@ export class Catalog {
         archive_revision: s.archived || s.archive_revision ? this.nextArchive() : undefined,
         unread: !!s.unread, notice: s.unread ? random() : undefined,
         unread_mark: !projectOnly && !s.archived && s.unread_mark ? random() : undefined,
-        effort: s.effort, created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
+        effort: projectOnly && preset.cli === "agy" ? null : s.effort,
+        created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
     });
     check(new Set(space.order).size === space.order.length && space.order.every((key) => directories.has(key)));
     if (space.pin_order !== undefined) {

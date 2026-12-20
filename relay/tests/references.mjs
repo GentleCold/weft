@@ -198,6 +198,26 @@ test("full recovery validates and preserves ranked pins, including backups witho
   }
 });
 
+test("Antigravity overrides survive backup restore but not legacy project or thread copies", async () => {
+  for (const mode of ["backup", "project", "thread"]) {
+    const { hub, machine, project, parent, preset } = catalog();
+    const target = hub.machines.get(machine);
+    target.clis.push("agy");
+    target.project_order = [];
+    hub.sessions.clear();
+    hub.presets.get(preset).cli = "agy";
+    if (mode !== "thread") hub.projects.clear();
+    if (mode === "backup") hub.presets.clear();
+    const space = { machine_id: machine, order: [], thread_only: mode === "thread" || undefined,
+      projects: [{ id: project, name: "Sample", cwd: "/example", created_at: 1 }],
+      presets: [{ ...hub.presets.get(preset), id: preset, cli: "agy", created_at: 1 }],
+      sessions: [{ ...parent, effort: "high", forked_from: null, created_at: 1, updated_at: 1 }] };
+    const type = mode === "backup" ? "restore_space" : "import_project";
+    await hub.restore({ type, source: "1".repeat(32), space }, true);
+    assert.equal(hub.sessions.get(parent.id).effort, mode === "backup" ? "high" : null);
+  }
+});
+
 test("Antigravity effort overrides stay with the thread and can return to the model default", async () => {
   const { hub, machine, parent, preset, project } = catalog();
   hub.machines.get(machine).clis.push("agy");

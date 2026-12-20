@@ -922,12 +922,17 @@ fn complete_options(mut reply: Value, early: &Value) -> Value {
 
 fn effort_options(snapshot: &Value) -> Option<EffortOptions> {
     let row = effort_option(snapshot)?;
-    let offered = row["options"].as_array()?;
+    // ACP selectors can list values directly or in named groups.
+    let offered = row["options"].as_array()?.iter().flat_map(|item| {
+        item["options"]
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(item), Vec::as_slice)
+    });
     let levels: Vec<_> = Cli::Agy
         .efforts()
         .iter()
         .copied()
-        .filter(|level| offered.iter().any(|o| o["value"] == level.name()))
+        .filter(|level| offered.clone().any(|o| o["value"] == level.name()))
         .collect();
     let current = levels
         .iter()
@@ -1359,11 +1364,13 @@ mod tests {
     #[test]
     fn levels_follow_the_active_acp_model() {
         assert_eq!(effort_options(&json!({"configOptions":[]})), None);
-        for id in ["thought_level", "thinking_level"] {
+        let options = json!([{"value":"low"},{"value":"other"},{"value":"high"},{"value":"high"}]);
+        let grouped = json!([{"group":"Reasoning","options":options}]);
+        for (id, choices) in [("thought_level", options), ("thinking_level", grouped)] {
             let snapshot = json!({"configOptions":[
                 {"id":"model","type":"select","currentValue":"test"},
                 {"id":id,"type":"select","currentValue":"high",
-                 "options":[{"value":"low"},{"value":"other"},{"value":"high"},{"value":"high"}]}
+                 "options":choices}
             ]});
             assert_eq!(
                 effort_options(&snapshot),
