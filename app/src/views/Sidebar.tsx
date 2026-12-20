@@ -10,6 +10,7 @@ import { clockTime, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
 import { paneMotion } from "../lib/motion";
 import { threadColor } from "../lib/patterns";
+import { revealSelection, scrollStrip } from "../lib/strip";
 import type { Machine, Project, Session } from "../proto";
 import { directoryLayer } from "../state/back";
 import {
@@ -26,9 +27,9 @@ import { t } from "../strings";
 import { projectName } from "../lib/names";
 import { WindowRows } from "./WindowRows";
 import { ProjectMark } from "./ProjectMark";
-import { Switcher } from "./Switcher";
 import { JoinCommand } from "./JoinCommand";
 import {
+  activityLabel,
   DragLine,
   Disclosure,
   Icon,
@@ -126,10 +127,10 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     setArchive(false);
     foot.querySelector("button")?.focus({ preventScroll: true });
   };
-  createEffect(() => browsing() && machineId(), (id) => {
+  createEffect(() => browsing() && machineId(), (id, previous) => {
     setFilter("");
     if (!id) return;
-    if (!touch) search.focus({ preventScroll: true });
+    if (!previous && !touch) search.focus({ preventScroll: true });
     return directoryLayer(leaveArchive);
   });
   const sharing = () => dialog()?.kind === "shared";
@@ -185,13 +186,6 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
       if (item) return item;
     }
   };
-  const elsewhere = createMemo(() => {
-    for (const entry of hub.machines) {
-      if (entry.id === machine()?.id) continue;
-      const item = attention(entry);
-      if (item) return item;
-    }
-  });
   return (
     <aside ref={side} class={{ side: true, rail: rail(), parked: parked() }} inert={props.covered}
       onPointerLeave={() => park(false)}>
@@ -252,23 +246,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
           <Show when={machine()} fallback={<div class="hint"><p>{t.side.noMachines}</p><JoinCommand /></div>}>
             {(current) => <>
               <div class="machine-head">
-                <Switcher label={t.side.switchMachine} trigger={<>
-                  <MachineName machine={current()} />
-                  <Show when={elsewhere()}>{(item) => <SessionMark session={item()} />}</Show>
-                </>}>
-                  {(dismiss) => <For each={hub.machines} keyed={(entry) => entry.id}>
-                    {(entry) => <div class="switch-row machine-group" data-machine={entry().id}>
-                      <button type="button" aria-current={entry().id === current().id ? "true" : undefined}
-                        onClick={() => { setScope(entry().id); dismiss(); }}>
-                        <MachineName machine={entry()} />
-                        <Show when={attention(entry())}>{(item) => <SessionMark session={item()} />}</Show>
-                      </button>
-                      <Show when={hub.machines.length > 1}>
-                        <GroupGrip kind="machine" id={entry().id} siblings={hub.machines} onOrder={orderMachines} />
-                      </Show>
-                    </div>}
-                  </For>}
-                </Switcher>
+                <MachineStrip current={current().id} select={setScope} attention={attention} />
                 <Show when={current().endpoint && !browsing()}>
                   <IconButton icon="addProject" label={t.side.newProject}
                     onClick={() => setDialog({ kind: "project", project: null, machineId: current().id })} />
@@ -336,20 +314,110 @@ function ArchiveList(props: { machineId: string; filter: string }): JSX.Element 
   );
 }
 
-function SessionMark(props: { session: Session }): JSX.Element {
-  const waiting = () => props.session.question_seq !== undefined && props.session.state !== "error";
-  return <StateMark state={waiting() ? "needs_input" : props.session.state}
-    background={props.session.background} unread={props.session.unread} />;
+function activity(session: Session) {
+  const waiting = session.question_seq !== undefined && session.state !== "error";
+  const state = waiting ? "needs_input" as const : session.state;
+  return { state, background: session.background, unread: session.unread };
 }
 
-function MachineName(props: { machine: Machine }): JSX.Element {
+function SessionMark(props: { session: Session }): JSX.Element {
+  return <StateMark {...activity(props.session)} />;
+}
+
+function MachineStrip(props: {
+  current: string;
+  select(id: string): void;
+  attention(machine: Machine): Session | undefined;
+}): JSX.Element {
+  let strip!: HTMLDivElement;
+  const target = () => strip.querySelector<HTMLElement>(".machine-group:has(.project-grip:focus-visible)") ??
+    strip.querySelector<HTMLElement>(".machine-group:has([aria-current])");
+  // Revealing a clipped activity mark resizes the strip while the reader is scrolling.
+  // Only a resize of the whole machine row should bring the selection back.
+  const order = createMemo(() => hub.machines.map((machine) => machine.id));
+  revealSelection(() => strip, target, () => [props.current, order()], () => strip.parentElement!);
+  // Activity on a clipped tab must remain reachable without scrolling to discover it.
+  const [clipped, setClipped] = createSignal(new Set<string>());
+  createEffect(order, () => {
+    const observer = new IntersectionObserver((changes) => {
+      setClipped((previous) => {
+        const ids = new Set(previous);
+        for (const change of changes) {
+          const id = (change.target as HTMLElement).dataset.machine!;
+          if (change.intersectionRatio < .99) ids.add(id);
+          else ids.delete(id);
+        }
+        return ids;
+      });
+    }, { root: strip, threshold: .99 });
+    for (const group of strip.querySelectorAll("[data-machine]")) observer.observe(group);
+    return () => observer.disconnect();
+  });
+  const outside = createMemo(() => {
+    for (const machine of hub.machines) {
+      if (machine.id === props.current || !clipped().has(machine.id)) continue;
+      const session = props.attention(machine);
+      if (session) return { machine, session };
+    }
+  });
+  const reorder = (ids: string[]) => {
+    // The initial scope can be implicit. Keep it when a different machine moves to the front.
+    props.select(props.current);
+    orderMachines(ids);
+  };
+  const selectAndFocus = (id: string) => {
+    props.select(id);
+    strip.querySelector<HTMLButtonElement>(`[data-machine="${CSS.escape(id)}"] .machine-tab`)?.focus();
+  };
+  const navigate = (event: KeyboardEvent, index: number) => {
+    if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    const last = hub.machines.length - 1;
+    const next = event.key === "ArrowLeft" ? index - 1 : event.key === "ArrowRight" ? index + 1 :
+      event.key === "Home" ? 0 : event.key === "End" ? last : undefined;
+    if (next === undefined) return;
+    event.preventDefault();
+    const target = next < 0 ? last : next > last ? 0 : next;
+    selectAndFocus(hub.machines[target].id);
+  };
   return <>
-    <Icon name="machine" />
-    <strong class="machine-name">{props.machine.name}</strong>
-    <Show when={props.machine.endpoint?.isolated}><Icon name="lock" /></Show>
-    <span class={{ "machine-status": true, online: props.machine.online }}>
-      {!props.machine.endpoint ? t.side.detached : props.machine.online ? t.side.connected : t.side.offline}
-    </span>
+    <div class="machine-strip" ref={strip} role="group" aria-label={t.side.switchMachine} onWheel={scrollStrip}>
+      <For each={hub.machines} keyed={(entry) => entry.id}>
+        {(entry, index) => {
+          const status = () => !entry().endpoint ? t.side.detached : entry().online ? t.side.connected : t.side.offline;
+          const unread = createMemo(() => entry().id === props.current ? undefined : props.attention(entry()));
+          const title = () => {
+            const item = unread();
+            return [entry().name, status(), entry().endpoint?.isolated && t.settings.isolatedState,
+              item && activityLabel(activity(item))].filter(Boolean).join(" · ");
+          };
+          return (
+            <div class="machine-group" data-machine={entry().id}>
+              <button type="button" class="machine-tab" title={title()} aria-label={title()}
+                aria-current={entry().id === props.current ? "true" : undefined} disabled={hub.machines.length === 1}
+                onClick={() => props.select(entry().id)} onKeyDown={(event) => navigate(event, index())}>
+                <Icon name="machine" />
+                <strong class="machine-name">{entry().name}</strong>
+                <Show when={entry().endpoint?.isolated}><Icon name="lock" /></Show>
+                <span class={{ "machine-status": true, online: entry().online, detached: !entry().endpoint }}>
+                  {status()}
+                </span>
+                <Show when={unread()}>{(item) => <SessionMark session={item()} />}</Show>
+              </button>
+              <Show when={hub.machines.length > 1}>
+                <GroupGrip kind="machine" id={entry().id} siblings={hub.machines} onOrder={reorder} />
+              </Show>
+            </div>
+          );
+        }}
+      </For>
+    </div>
+    <Show when={outside()}>
+      {(item) => <button type="button" class="icon-btn" title={item().machine.name}
+        aria-label={[t.side.switchMachine, item().machine.name, activityLabel(activity(item().session))].join(" · ")}
+        onClick={() => selectAndFocus(item().machine.id)}>
+        <SessionMark session={item().session} />
+      </button>}
+    </Show>
   </>;
 }
 
@@ -364,6 +432,9 @@ function GroupGrip(props: {
     : props.kind === "machine"
     ? touch ? t.side.reorderMachineTouch : t.side.reorderMachine
     : touch ? t.side.reorderTouch : t.side.reorder;
+  const horizontal = props.kind === "machine";
+  let handle!: HTMLButtonElement;
+  let pointer: number | undefined;
   let target: HTMLElement | undefined;
   let frame = 0;
   const indexOf = (id?: string) => props.siblings.findIndex((entry) => entry.id === id);
@@ -374,21 +445,33 @@ function GroupGrip(props: {
     ids.splice(to, 0, ...ids.splice(from, 1));
     props.onOrder(ids);
   };
-  const clear = () => {
+  const clearTarget = () => {
     cancelAnimationFrame(frame);
     target?.removeAttribute("data-drop");
     target = undefined;
   };
-  onCleanup(clear);
-  const drag = (button: HTMLElement, clientX: number, clientY: number) => {
-    clear();
-    const list = button.closest<HTMLElement>(".side-list, .switch-list");
+  const clear = () => {
+    clearTarget();
+    handle.removeAttribute("data-moving");
+    pointer = undefined;
+  };
+  const cancel = (event: PointerEvent) => {
+    if (pointer === event.pointerId) clear();
+  };
+  onCleanup(clearTarget);
+  const drag = (clientX: number, clientY: number) => {
+    clearTarget();
+    const list = handle.closest<HTMLElement>(".side-list, .machine-strip");
     if (!list) return;
     const bounds = list.getBoundingClientRect();
-    const speed = clientY < bounds.top + 32 ? -8 : clientY > bounds.bottom - 32 ? 8 : 0;
+    const [point, start, end] = horizontal
+      ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top, bounds.bottom];
+    const speed = point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
     if (speed) {
-      list.scrollTop += speed;
-      frame = requestAnimationFrame(() => drag(button, clientX, clientY));
+      const axis = horizontal ? "scrollLeft" : "scrollTop";
+      const previous = list[axis];
+      list[axis] += speed;
+      if (list[axis] !== previous) frame = requestAnimationFrame(() => drag(clientX, clientY));
     }
     const row = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(`[data-${props.kind}]`);
     if (!row || row.dataset[props.kind] === props.id) return;
@@ -398,15 +481,16 @@ function GroupGrip(props: {
     target.dataset.drop = index < indexOf(props.id) ? "before" : "after";
   };
   return (
-    <button type="button" class="project-grip" title={label} aria-label={label}
+    <button ref={handle} type="button" class="project-grip" title={label} aria-label={label}
       onKeyDown={(event) => {
-        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        const back = horizontal ? "ArrowLeft" : "ArrowUp";
+        if (event.key !== back && event.key !== (horizontal ? "ArrowRight" : "ArrowDown")) return;
         event.preventDefault();
         event.stopPropagation();
         const button = event.currentTarget;
-        const list = button.closest(".side-list, .switch-list");
+        const list = button.closest(".side-list, .machine-strip");
         const selector = `[data-${props.kind}="${CSS.escape(props.id)}"] .project-grip`;
-        move(indexOf(props.id) + (event.key === "ArrowUp" ? -1 : 1));
+        move(indexOf(props.id) + (event.key === back ? -1 : 1));
         requestAnimationFrame(() => {
           // Crossing a virtual group creates a new handle for the same thread.
           const grip = button.isConnected ? button : list?.querySelector<HTMLElement>(selector);
@@ -415,18 +499,20 @@ function GroupGrip(props: {
         });
       }}
       onPointerDown={(event) => {
-        if (event.isPrimary) captureDrag(event.currentTarget, event, clear);
+        if (pointer === undefined && event.isPrimary && captureDrag(handle, event, clear)) {
+          pointer = event.pointerId;
+          handle.toggleAttribute("data-moving", true);
+        }
       }}
       onPointerMove={(event) => {
-        const button = event.currentTarget;
-        if (button.hasPointerCapture(event.pointerId)) drag(button, event.clientX, event.clientY);
+        if (pointer === event.pointerId && handle.hasPointerCapture(pointer)) drag(event.clientX, event.clientY);
       }}
       onPointerUp={(event) => {
-        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        if (pointer !== event.pointerId || !handle.hasPointerCapture(pointer)) return;
         move(indexOf(target?.dataset[props.kind]));
         clear();
       }}
-      onLostPointerCapture={clear} onPointerCancel={clear}>
+      onLostPointerCapture={cancel} onPointerCancel={cancel}>
       <Icon name="grip" />
     </button>
   );

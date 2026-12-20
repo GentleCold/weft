@@ -26,10 +26,14 @@ Remove an older item if it fills up. Update the Worker and clients to
 
 ## Choose where to work
 
-Switch machines above the project list. Add a project to get started.
-Weft can create the directory for you. In the machine picker or project list,
-drag an entry by its handle, or focus the handle and use ↑ and ↓. The
-order syncs across devices. A woven mark identifies each project. Each thread keeps
+Choose a machine above the project list. Scroll horizontally to see more
+machines, or focus a machine name and press ← or →. Browsing another machine
+keeps your conversation open. Add a project to get started. Weft can create
+the directory for you.
+
+Drag a handle to reorder machines or projects. With the handle focused,
+use ← and → for machines or ↑ and ↓ for projects. The order syncs across
+devices. A woven mark identifies each project. Each thread keeps
 its own message colour across devices, even after you rename, pin or
 archive it. A green woven check marks a completed turn you haven't
 read. Once you read it, the check stays beside the duration under the final
@@ -71,6 +75,12 @@ Enter adds a line. **Shift+Enter sends.** Paste, drop or insert files at
 the caret. Select all or use Copy on a sent message to include attachments.
 Paste into the same window on the same machine to keep their order. Other
 apps receive text. Draft conflicts let you compare both versions.
+
+At the end of a draft, type three backticks and an optional language, then
+press Enter to start a code block with a matching closing line. Inside a
+top-level block, use **Alt+Enter** or the return arrow beside Send to write
+below it. This also closes an unfinished block. Fences nested in lists or
+quotes stay manual.
 
 The composer and sent messages show a bar for Markdown quotes and a box
 for each task. Move the caret into a marker to edit it. Copying the

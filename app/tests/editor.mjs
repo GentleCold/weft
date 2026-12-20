@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { insertNewlineContinueMarkupCommand, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
-import { editorMarkdown } from "../src/lib/editorMarkdown.ts";
+import { editorMarkdown, leaveFence, pairFence } from "../src/lib/editorMarkdown.ts";
 
 test("plain pastes and the following edit bypass per-character Markdown rules", () => {
   // Count parser calls instead of asserting a wall-clock budget on CI.
@@ -60,6 +60,43 @@ test("Markdown commands still continue lists after plain text", () => {
   assert.ok(enter({ state, dispatch: (transaction) => { state = transaction.state; } }));
   assert.equal(state.doc.toString(), "- first\n- ");
   assert.equal(state.selection.main.head, state.doc.length);
+});
+
+test("a new code block keeps the caret inside and lets prose resume below it", () => {
+  for (const [start, end] of [["```markdown", "```"], ["  ~~~~js", "  ~~~~"]]) {
+    const doc = "Before\n" + start;
+    let state = EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [editorMarkdown] });
+    const dispatch = transaction => { state = transaction.state; };
+    assert.ok(pairFence({ state, dispatch }));
+    assert.equal(state.doc.toString(), doc + "\n\n" + end);
+    assert.equal(state.selection.main.head, doc.length + 1);
+    assert.ok(!pairFence({ state, dispatch }));
+    assert.ok(leaveFence({ state, dispatch }));
+    assert.equal(state.doc.toString(), doc + "\n\n" + end + "\n");
+    assert.equal(state.selection.main.head, state.doc.length);
+    assert.ok(!leaveFence({ state, dispatch }));
+  }
+});
+
+test("leaving a pasted fence preserves the text after it and reuses an empty line", () => {
+  const source = "```js\nvalue";
+  const closed = source + "\n```";
+  for (const [doc, expected] of [
+    [source, closed + "\n"], [source + "\n", closed + "\n"], [closed, closed + "\n"],
+    [closed + "\nAfter", closed + "\n\nAfter"], [closed + "\n\nAfter", closed + "\n\nAfter"],
+  ]) {
+    let state = EditorState.create({ doc, selection: { anchor: source.length }, extensions: [editorMarkdown] });
+    const dispatch = transaction => { state = transaction.state; };
+    assert.ok(!pairFence({ state, dispatch }));
+    assert.ok(leaveFence({ state, dispatch }));
+    assert.equal(state.doc.toString(), expected);
+    assert.equal(state.selection.main.head, closed.length + 1);
+  }
+  for (const doc of ["- ```js", "> ```", "inline `code`", "plain"]) {
+    const state = EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [editorMarkdown] });
+    assert.ok(!pairFence({ state, dispatch: assert.fail }));
+    assert.ok(!leaveFence({ state, dispatch: assert.fail }));
+  }
 });
 
 test("thread completion only takes an entire token at the caret", async () => {

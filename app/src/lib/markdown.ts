@@ -170,6 +170,10 @@ function sanitize(parsed: string): Block {
   return { clean, open: / data-(?:mermaid|lang|math)=| data-file="(?:image|thumbnail)"/.test(clean) };
 }
 
+function plainBlock(text: string): Block {
+  return { clean: `<span class="raw-prose">${escapeHtml(text)}</span>`, open: false };
+}
+
 function fill(clean: string, options: RenderOptions): string {
   return clean
     .replace(/<pre data-mermaid="true"><code>([\s\S]*?)<\/code><\/pre>/g, (_, source: string) =>
@@ -188,24 +192,14 @@ function fill(clean: string, options: RenderOptions): string {
 
 export function blockRenderer(): (text: string, options: RenderOptions) => string[] {
   let kept = new Map<string, Block>();
-  return (text, options) => {
-    // Reuse only sanitized placeholders. Never share file URLs or a
-    // machine's image state across messages, runs or sessions.
-    const cached = options.final && prose.get(text);
-    if (cached) {
-      kept.clear();
-      return cached.map((block) => block.open ? fill(block.clean, options) : block.clean);
-    }
+  const parse = (text: string, final: boolean): Block[] => {
     const tokens = tokensFor(text);
     // A complete long reply can have hundreds of plain paragraphs. Parse
     // them together on first mount. Streamed, interactive and embedded
     // content keeps independent blocks for updates and selection.
-    if (options.final && !kept.size && tokens.length > 40 && !/[<`$!\\~]/.test(text)) {
+    if (final && !kept.size && tokens.length > 40 && !/[<`$!\\~]/.test(text)) {
       const block = parseBlock(tokens);
-      if (!block.open) {
-        prose.set(text, [block]);
-        return [block.clean];
-      }
+      if (!block.open) return [block];
     }
     const linked = Object.keys(tokens.links).length > 0;
     const seen = new Map<string, Block>();
@@ -221,11 +215,28 @@ export function blockRenderer(): (text: string, options: RenderOptions) => strin
       while (first.type === "text" && tokens[at + 1]?.type === "text") group.push(tokens[++at]);
       const raw = group.length === 1 ? first.raw : group.map((token) => token.raw).join("");
       const block = (!linked && kept.get(raw)) || parseBlock(group);
-      if (!linked && !options.final) seen.set(raw, block);
+      if (!linked && !final) seen.set(raw, block);
       blocks.push(block);
     }
     kept = seen;
-    if (options.final) prose.set(text, blocks);
+    return blocks;
+  };
+  return (text, options) => {
+    // Reuse only sanitized placeholders, never resolved file URLs.
+    const final = options.final;
+    let blocks = final ? prose.get(text) : undefined;
+    if (blocks) kept.clear();
+    else {
+      try {
+        blocks = parse(text, final);
+      } catch {
+        // Even a short file can exhaust the parser stack with nested
+        // quotes. Never let an input error halt the reactive update.
+        kept.clear();
+        blocks = [plainBlock(text)];
+      }
+      if (final) prose.set(text, blocks);
+    }
     return blocks.map((block) => block.open ? fill(block.clean, options) : block.clean);
   };
 }
@@ -254,8 +265,7 @@ export function messageRenderer(source: () => string, options: RenderOptions, pa
         const start = performance.now();
         for (let n = 0; n < 8 && (left || right < count); n++) {
           const i = right === count || left > 0 && n % 2 === 1 ? --left : right++;
-          blocks[i] = cached ? cached[i] : pages ? sanitize(pages[i]) :
-            { clean: `<span class="raw-prose">${escapeHtml(plain![i])}</span>`, open: false };
+          blocks[i] = cached ? cached[i] : pages ? sanitize(pages[i]) : plainBlock(plain![i]);
           if (performance.now() - start > 4) break;
         }
         const complete = left === 0 && right === count;
