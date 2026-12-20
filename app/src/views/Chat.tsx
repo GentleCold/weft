@@ -312,7 +312,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     if (editTurn() === undefined) return;
     const paths = edits()?.paths;
     if (!paths?.length) return;
-    return { paths, key: JSON.stringify([props.session.run_id, paths]) };
+    const turn = view().turns.length ? undefined : earlier.turn();
+    const run = props.session.run_id;
+    return { paths, run, turn, key: JSON.stringify([run, turn, paths]) };
   }, { equals: (a, b) => a?.key === b?.key });
   const outside = createLoad(async (_, signal) => {
     const request = batch()!;
@@ -338,14 +340,20 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     return { request, allowed };
   });
   useWorkingCopy(id, outside, { active: () => !!batch() && !view().syncing, history: true, key: () => batch()!.key });
+  const filterFailed = () => !!batch() && !view().syncing && !!outside.problem();
   const allowed = createMemo(() => {
     const result = outside.data();
     if (result && result.request === batch()) return result.allowed;
   });
-  const changes = createMemo(() => {
+  const changes = createMemo<FileChange[]>((previous) => {
     const files = allowed();
     const current = edits();
-    return current && files ? untrack(() => current.changes(files)) : [];
+    if (current && files) return untrack(() => current.changes(files));
+    // Keep the measured rows until the new Git result can replace them
+    // in one frame. Only the same clipped turn may reuse this list.
+    const prior = outside.data()?.request;
+    const next = batch();
+    return prior?.turn && prior.turn === next?.turn && prior.run === next.run ? previous ?? [] : [];
   });
   // A click can land between a tool replacement and the next batched read.
   const latestFile = (file: FileChange) => {
@@ -942,9 +950,10 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               <Show when={summaryId()}>
                 {(anchor) => <ThreadChanges sessionId={id} anchor={anchor()} changes={changes()} latest={latestFile} />}
               </Show>
-              <Show when={clipped() && (earlier.failed() || earlier.more())}>
-                <button type="button" class="thread-earlier" onClick={earlier.retry}>
-                  {earlier.failed() ? t.attach.retry : t.chat.moreRecords}
+              <Show when={filterFailed() || clipped() && (earlier.failed() || earlier.more())}>
+                <button type="button" class="thread-earlier"
+                  onClick={() => filterFailed() ? outside.reload() : earlier.retry()}>
+                  {filterFailed() || earlier.failed() ? t.attach.retry : t.chat.moreRecords}
                 </button>
               </Show>
             </Show>

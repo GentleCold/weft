@@ -80,6 +80,8 @@ export interface SessionView extends Transcript {
   earlier: number;
   /** Only a replacement of the prefix can move its user messages. */
   positionsAt?: number;
+  /** Appending text cannot change an earlier tool's edits. */
+  editsAt?: number;
   runId?: string;
   historyEnd?: number;
   timeline?: { id: string; runs: RunLocation[] };
@@ -1803,6 +1805,15 @@ async function requestSession<K extends Reply["kind"]>(
   daemon: Daemon, sessionId: string, archive_seen: number, what: Query, expect: K, signal?: AbortSignal,
 ) {
   const connection = daemon.commands;
+  if (what.kind === "outside_git") {
+    // Other panes can be sending path batches on the same connection.
+    while (daemon.online && daemon.commands === connection) {
+      signal?.throwIfAborted();
+      const writing = daemon.link.drain();
+      if (!writing) break;
+      await writing;
+    }
+  }
   const send = () => daemon.requests.ask((request_id) => {
     if (!daemon.online || daemon.commands !== connection) return false;
     if (what.kind === "read_file") daemon.frames.file(request_id, (file) => {
@@ -2643,7 +2654,7 @@ function receive(machineId: string, message: DaemonToClient): void {
     case "append": {
       const ord = held.ords.get(message.item_id);
       if (ord === undefined && held.start) {
-        changedEarlier(sessionId, held, message.seq, held.reading?.has(message.item_id));
+        changedEarlier(sessionId, held, message.seq, "text", held.reading?.has(message.item_id));
         break;
       }
       if (ord === undefined) return resync(sessionId, held);
@@ -2657,7 +2668,10 @@ function receive(machineId: string, message: DaemonToClient): void {
       const items = held.start ? message.items.filter((item) => item.ord >= held.start) : message.items;
       if (items.length < message.items.length) {
         const through = message.items.reduce((max, item) => Math.max(max, item.seq), 0);
-        changedEarlier(sessionId, held, through, message.items.some((item) => held.reading?.has(item.id)));
+        const refresh = message.items.some((item) => held.reading?.has(item.id));
+        const edits = message.items.some(({ ord, body }) => ord < held.start &&
+          body.kind !== "agent" && body.kind !== "thought");
+        changedEarlier(sessionId, held, through, edits ? "upsert" : "text", refresh);
         if (!items.length) break;
       }
       const last = items.at(-1);
@@ -2786,7 +2800,7 @@ function receive(machineId: string, message: DaemonToClient): void {
       cut(sessionId, held, message.len);
       place(sessionId, held, message.items, false);
       if (start && (moved || edited)) {
-        changedEarlier(sessionId, held, range.through, !moved && edited && !!held.reading, true);
+        changedEarlier(sessionId, held, range.through, "replace", !moved && edited && !!held.reading);
       }
       held.seq = range.through;
       // Start sealing a finished snapshot now. Only live edits need
@@ -2963,14 +2977,15 @@ function setQueue(sessionId: string, held: Track, queue: Queued[]): void {
 }
 
 // Only streamed text modifies a row in place.
-function changedEarlier(id: string, held: Track, seq: number, refresh = false, replaced = false) {
+function changedEarlier(id: string, held: Track, seq: number, change: "text" | "upsert" | "replace", refresh = false) {
   held.seq = Math.max(held.seq, seq);
   if (seq <= held.earlier) return;
   held.earlier = seq;
   setContent((draft) => {
     const view = draft.views[id];
     view.earlier = seq;
-    if (replaced) view.positionsAt = seq;
+    if (change === "replace") view.positionsAt = seq;
+    if (change !== "text") view.editsAt = seq;
     if (refresh) view.epoch++;
   });
   keepSoon(id, held);
@@ -3172,6 +3187,7 @@ function clearRows(sessionId: string, held: Track, start: number, unchanged = 0)
     draft.views[sessionId].start = start;
     draft.views[sessionId].earlier = 0;
     delete draft.views[sessionId].positionsAt;
+    delete draft.views[sessionId].editsAt;
     draft.views[sessionId].rev++;
     draft.views[sessionId].items = [];
     draft.views[sessionId].turns = [];

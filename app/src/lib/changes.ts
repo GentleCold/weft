@@ -1,7 +1,7 @@
 // What a session's items say about files: the edits tools made and the files
 // the agent pointed the user at.
 
-import { PROMPT_LIMIT, type FileDiff, type FileSelection, type Item, type RunLocation } from "../proto";
+import type { FileDiff, FileSelection, Item, RunLocation } from "../proto";
 import { utf8 } from "./bytes";
 import { diffCounts } from "./diff";
 import { filePath, isImagePath, placeOf } from "./paths";
@@ -17,13 +17,15 @@ export interface FileChange {
   removed: number;
 }
 
-// The daemon reserves 4096 bytes beyond PROMPT_LIMIT for the envelope.
-// Each validated path fits alone, including after JSON escaping.
+// Leave room on the live socket for encrypted framing and other panes.
+// Even a fully escaped 4096-byte path fits in a single batch.
+const PATH_BYTES = 128 << 10;
+
 export function* editBatches(files: readonly string[]) {
   let start = 0, bytes = 1;
   for (const [i, path] of files.entries()) {
     const size = utf8.encode(JSON.stringify(path)).length + 1;
-    if (i - start === 2000 || bytes + size > PROMPT_LIMIT) {
+    if (i - start === 2000 || bytes + size > PATH_BYTES) {
       yield files.slice(start, i);
       start = i;
       bytes = 1;

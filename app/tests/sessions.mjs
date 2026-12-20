@@ -50,7 +50,7 @@ test("Up can extend an in-progress prompt history without losing attachments or 
   assert.deepEqual(recent.map(({ body }) => body.attachments[0].name), [13, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
 });
 
-async function fixture(t, start = 0) {
+async function fixture(t, start = 0, drain = () => undefined) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   Object.assign(window, { setTimeout, clearTimeout });
   t.after(() => { closeAll(); flush(); });
@@ -59,7 +59,7 @@ async function fixture(t, start = 0) {
   const target = { machineId: "machine", online: true, meeting: {
     open(events) {
       link = events;
-      return { drain() {}, send(message) { sent.push(message); return !events.stalled; }, close() {} };
+      return { drain, send(message) { sent.push(message); return !events.stalled; }, close() {} };
     },
   } };
   const visit = (id) => watch(id, target, false);
@@ -659,9 +659,28 @@ test("Git filters obey both the path count and encoded size limits", async () =>
   assert.deepEqual([...editBatches(files)].map((paths) => paths.length), [2000, 100]);
   const long = Array.from({ length: 650 }, (_, i) => '文"'.repeat(800) + i);
   const batches = [...editBatches(long)];
-  assert.equal(batches.length, 2);
+  assert(batches.length > 2);
   assert.deepEqual(batches.flat(), long);
-  for (const paths of batches) assert(Buffer.byteLength(JSON.stringify(paths)) <= 2 << 20);
+  for (const paths of batches) assert(Buffer.byteLength(JSON.stringify(paths)) <= 128 << 10);
+});
+
+test("Git filters wait for pending native writes before registering a request", async (t) => {
+  const writing = Promise.withResolvers();
+  let queued = false;
+  const { sent, link, target } = await fixture(t, 0, () => queued ? writing.promise : undefined);
+  preloadRecent(() => target);
+  const { query } = await vite.ssrLoadModule("/src/state/sessions.ts");
+  queued = true;
+  const filter = query("a", { kind: "outside_git", paths: ["notes.md"] }, "outside_git");
+  const request = () => sent.find((m) => m.query?.kind === "outside_git");
+  await tick();
+  assert.equal(request(), undefined);
+  queued = false;
+  writing.resolve();
+  await tick();
+  link.onMessage({ type: "response", request_id: request().request_id,
+    reply: { kind: "outside_git", paths: ["notes.md"] } });
+  assert.deepEqual((await filter).paths, ["notes.md"]);
 });
 
 test("deferred patches share the two download slots across a long edit history", async (t) => {
@@ -703,7 +722,10 @@ test("resuming a long edit list stays bounded and does not include older turns",
     return related("a", "edits", clipped);
   });
   flush();
-  t.mock.timers.tick(360);
+  for (let seq = 102; seq < 110; seq++) {
+    receive({ type: "append", item_id: "child", seq, text: "." });
+    t.mock.timers.tick(120);
+  }
   const queries = () => sent.filter((m) => m.query?.section === "edits");
   const answer = async (ord, turn) => {
     await tick();
@@ -735,14 +757,16 @@ test("resuming a long edit list stays bounded and does not include older turns",
   assert(edits.failed());
   assert.equal(edits.items()[0].ord, 77);
   const previous = edits.items();
-  for (let seq = 102; seq < 110; seq++) {
+  for (let seq = 110; seq < 118; seq++) {
     receive({ type: "append", item_id: "child", seq, text: "." });
     t.mock.timers.tick(120);
     assert.equal(edits.items(), previous);
     assert.equal(edits.turn(), "start");
-    assert.equal(edits.more(), false);
+    assert(edits.more());
   }
-  receive({ type: "upsert", items: [{ id: "child", seq: 110, ord: 70, body: { kind: "agent", text: "done" } }] });
+  receive({ type: "upsert", items: [{ id: "edit", seq: 118, ord: 70,
+    body: { kind: "tool", tool: "edit", status: "done", label: "", diffs: [] } }] });
+  assert.equal(edits.more(), false);
   assert.equal(edits.items(), previous);
   t.mock.timers.tick(360);
   await tick();

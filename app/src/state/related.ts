@@ -7,11 +7,15 @@ import { asset } from "../lib/cache";
 import { itemSize } from "../lib/history";
 import type { HistorySection, Item, Reply } from "../proto";
 import { reading } from "./reading";
-import { content, historyRun, liveIndex, query, reachable } from "./sessions";
+import { content, historyRun, liveIndex, query, reachable, type SessionView } from "./sessions";
 
 type Related = Extract<Reply, { kind: "related" }>;
 type Batch = { items: Item[]; next?: number; turn?: string };
 const empty: Batch = { items: [] };
+
+function version(view: SessionView, section: HistorySection) {
+  return section === "edits" ? Math.max(view.editsAt ?? 0, view.positionsAt ?? 0) : view.earlier;
+}
 
 // A navigation through many threads should never start reading entire
 // archives. Offer the next batch explicitly for unusually large panels.
@@ -20,11 +24,13 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
   const index = liveIndex(id);
   const view = content.views[id];
   if (!view?.start || !index?.owner) return empty;
-  const { epoch, earlier, start } = view;
+  const { epoch, start } = view;
+  const earlier = version(view, section);
   const runId = historyRun(id);
   const { owner } = index;
   const current = () => !signal.aborted && liveIndex(id) === index && index.owner === owner &&
-    content.views[id]?.epoch === epoch && view.earlier === earlier && view.start === start && historyRun(id) === runId;
+    content.views[id]?.epoch === epoch && version(view, section) === earlier &&
+    view.start === start && historyRun(id) === runId;
   const batches = prior.items.length ? [prior.items] : [];
   const saved = section === "edits" && !prior.items.length ? reading(id) : undefined;
   const restore = saved?.anchor?.file && saved.anchor.id === saved.edits?.turn ? saved.edits : undefined;
@@ -89,7 +95,10 @@ export function related(id: string, section: HistorySection, active: () => boole
     const view = content.views[id];
     if (view?.loaded && view.start) return JSON.stringify([view.epoch, historyRun(id), view.positionsAt, view.start]);
   });
-  const revision = () => range() && range() + ":" + content.views[id].earlier;
+  const revision = createMemo(() => {
+    const key = range();
+    if (key) return key + ":" + version(content.views[id], section);
+  });
   const data = () => {
     const saved = result();
     return saved && saved.revision === revision() ? saved.data : undefined;
