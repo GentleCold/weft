@@ -261,16 +261,18 @@
   .rush-card > span { gap: 3px; }
 }
 @container (width > 480px) and (height < 560px) {
-  .loom-game { flex-direction: row; gap: 14px; }
+  .loom-game { flex-direction: row; align-items: safe center; gap: 14px; }
   .rush-stage { height: 100%; max-width: 76cqh; }
   .loom-tools { width: 42%; max-width: 324px; min-width: 0; }
   .rush-build { max-height: 15cqh; }
   .loom-album { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .loom-result { gap: 6px; padding: 6px; }
   .rush-offer { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .rush-offer > div, .rush-redraw { grid-column: 1 / -1; }
-  .rush-card { flex-direction: column; align-items: start; gap: 6px; }
-  .rush-card b { height: 26px; }
+  .rush-offer > div { grid-column: 1 / 3; align-self: center; justify-content: start; gap: 12px; }
+  .rush-redraw { grid-area: 1 / 3; }
+  .rush-card { position: relative; align-items: start; }
+  .rush-card b { position: absolute; width: 24px; height: 26px; }
+  .rush-card strong { padding-left: 30px; line-height: 26px; }
 }
 @media (hover: hover) {
   .rush-card:hover { border-color: var(--yarn); }
