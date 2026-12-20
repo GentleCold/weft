@@ -167,6 +167,8 @@ export function SessionDialog(props: {
     if (!chosen()) return t.preset.failed;
     if (missing() && providersLoaded()) return t.settings.unavailableProvider;
     if (!thread) return "";
+    const level = selectedEffort();
+    if (chosen()?.cli === "agy" && level && !levels().includes(level)) return t.chat.unavailableEffort;
     return switchWarning(thread, unchanged());
   };
   const unchanged = () => !!thread && thread.project_id === projectId() &&
@@ -256,7 +258,7 @@ export function SessionDialog(props: {
               <ModelPicker machine={machine} value={model()} provider={provider()} preset={presetId()} project={projectId()}
                 defaultModel={preferred.model(presetId(), provider())} disabled={saving()} onChange={setModel} />
             </Field>
-            <Show when={levels().length || preset().cli === "agy" && sameModel() && thread?.effort} fallback={
+            <Show when={levels().length || preset().cli === "agy" && sameModel() && (thread?.effort || effort())} fallback={
               <Show when={preset().cli === "agy"}>
                 <p class="muted">{sameModel() && thread && content.views[thread.id]?.activeModel
                   ? t.chat.fixedEffort : t.chat.detectEffort}</p>

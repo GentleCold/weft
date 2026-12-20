@@ -219,6 +219,7 @@ impl Session {
                 locations,
                 commands: None,
                 model: None,
+                default_effort: None,
                 controls: HashMap::new(),
                 tx,
                 task,
