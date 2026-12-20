@@ -306,6 +306,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   // Reuse a check for new patches to the same files. Starting a turn
   // invalidates the result even when the names are identical.
   const batch = createMemo(() => {
+    // An intermediate tail-only list can consume a saved file position
+    // before the page containing that file has arrived.
+    if (clipped() && !earlier.loaded() && !earlier.failed()) return;
     const paths = edits()?.paths;
     if (!paths?.length) return;
     return { paths, key: JSON.stringify([props.session.run_id, paths]) };
@@ -354,7 +357,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     const last = view()?.turns.at(-1);
     if (busy() || !changes().length) return;
     if (last !== undefined) return page.answer(last) && page.item(last)?.id;
-    return earlier.turn() ?? view()?.items.at(-1)?.id;
+    // A prompt outside the live window would restore a detached history
+    // page where this summary is never mounted.
+    return view()?.items.at(-1)?.id;
   };
   const [covered, setCovered] = createSignal(false);
   let stack!: HTMLDivElement;

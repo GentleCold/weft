@@ -62,7 +62,7 @@ async function batch(id: string, section: HistorySection, signal: AbortSignal,
     if (!more || section === "prompts" && total >= 10) return rows();
     before = items[0].ord;
     if (bytes >= 4 << 20 || total >= 4096 || batches.length >= 12) return rows(before);
-    if (total === items.length) progress?.(rows(before));
+    if (section !== "edits" && total === items.length) progress?.(rows(before));
   }
   return empty;
 }
@@ -108,7 +108,7 @@ export function related(id: string, section: HistorySection, active: () => boole
     }, !target.attempt && (section === "edits" || section === "prompts") ? 360 : 0);
     return () => { window.clearTimeout(timer); cancel.abort(); };
   });
-  return { items: () => data()?.items ?? empty.items, turn: () => data()?.turn,
+  return { items: () => data()?.items ?? empty.items, loaded: () => !!data(),
     pending, failed, more: () => !!data()?.next && !pending(),
     retry: () => retry((value) => value + 1) };
 }

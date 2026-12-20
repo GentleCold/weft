@@ -362,6 +362,13 @@ export function createPage(sessionId: string, reveal: Reveal) {
     // one pixel without triggering another ResizeObserver callback.
     const moved = Math.abs(list.scrollHeight - seen) <= 1 && list.clientHeight === viewportHeight;
     const direction = list.scrollTop - previousTop;
+    // While the file list is pending, entrance motion can shrink the
+    // scroll range and clamp us to its new end. Keep the file anchor
+    // until a scroll actually leaves that edge.
+    if (pendingFile?.top === previousTop && direction < 0 && Math.abs(fromBottom()) <= 1) {
+      pendingFile.top = previousTop = heldTop = list.scrollTop;
+      return;
+    }
     previousTop = list.scrollTop;
     // A small upward gesture must win even if a stream update changed
     // the height in the same frame. Only approach the tail from above.

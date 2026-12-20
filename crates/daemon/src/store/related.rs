@@ -80,7 +80,7 @@ fn candidates(conn: &Connection, section: HistorySection) -> Result<rusqlite::St
             return Ok(conn.prepare(
                 "SELECT id,ord,seq,at,parent,octets
                  FROM item_outline INDEXED BY message_position
-                 WHERE session=?1 AND id GLOB 'weft-remote-*' AND ord<?2 ORDER BY ord DESC",
+                 WHERE session=?1 AND id GLOB 'weft-remote-*' AND ord<?2 AND ord>?3 ORDER BY ord DESC",
             )?);
         }
         HistorySection::Files => 1,
@@ -96,7 +96,7 @@ fn candidates(conn: &Connection, section: HistorySection) -> Result<rusqlite::St
     // Look ahead on the outline so "more" never loads a second patch or prompt.
     let stmt = conn.prepare(&format!(
         "SELECT id,ord,seq,at,parent,octets
-         FROM item_outline h {candidates} AND h.session=?1 AND h.ord<?2 AND h.parts & {mask} != 0
+         FROM item_outline h {candidates} AND h.session=?1 AND h.ord<?2 AND h.ord>?3 AND h.parts & {mask} != 0
          ORDER BY h.ord DESC"
     ))?;
     Ok(stmt)
@@ -129,7 +129,7 @@ fn query(
     let mut stmt = candidates(conn, section)?;
     let mut body =
         conn.prepare("SELECT body FROM items WHERE session=?1 AND ord=?2 AND id=?3 AND seq=?4")?;
-    let mut rows = stmt.query((id, upper(before)))?;
+    let mut rows = stmt.query((id, upper(before), turn.as_ref().map_or(-1, |(ord, _)| *ord)))?;
     let mut items = Vec::new();
     let (mut raw, mut size) = (0, 0);
     let mut more = false;
@@ -137,9 +137,6 @@ fn query(
         check()?;
         let Some(row) = rows.next()? else { break };
         let ord: i64 = row.get(1)?;
-        if turn.as_ref().is_some_and(|(start, _)| ord <= *start) {
-            break;
-        }
         // Always allow one complete item so before=items[0].ord advances.
         let bytes = row.get::<_, u32>(5)? as usize;
         if !items.is_empty()
