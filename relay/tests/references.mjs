@@ -224,6 +224,27 @@ test("global pin reorders validate membership, persist atomically and survive ol
   assert.deepEqual(records.get(peer).pin_ranks, []);
 });
 
+test("a rollback can shorten a machine's pin order without updating its global ranks", async () => {
+  const { hub, machine, parent, records } = catalog();
+  await hub.register(machine, "public", { machine_id: machine, room: machine, clis: ["codex"],
+    name: "Workshop", os: "linux", version: "test" });
+  await hub.update({ type: "pin_session", id: parent.id, run_id: parent.run_id, archive_seen: 0, pinned: true });
+  // The previous Worker spread the machine record and replaced only pin_order on unpin.
+  const old = { ...records.get(machine), pin_order: [] };
+  assert.deepEqual(old.pin_ranks, [1]);
+  const load = async (pin_ranks = old.pin_ranks) => {
+    const next = new Catalog({
+      async *entries() { yield { ...old, pin_ranks }; },
+      async read() {},
+      write: () => assert.fail("unexpected write"),
+    }, () => {}, () => {});
+    await next.load();
+    return next.machines.get(machine);
+  };
+  assert.deepEqual((await load()).pin_ranks, []);
+  for (const invalid of ["1", [0], [1, 2], [1, 1], [1.5]]) await assert.rejects(load(invalid));
+});
+
 test("full recovery validates and preserves ranked pins, including backups without ranks", async () => {
   const [first, second, other, archived] = ["1", "2", "3", "4"].map(c => c.repeat(32));
   const order = [second, first];

@@ -141,8 +141,10 @@ export class Catalog {
         check(Array.isArray(row.pin_order));
         const ranks = row.pin_ranks;
         if (ranks !== undefined) {
-          check(Array.isArray(ranks) && ranks.length <= row.pin_order.length &&
+          check(Array.isArray(ranks) &&
             ranks.every((rank, i) => Number.isSafeInteger(rank) && rank > 0 && (!i || rank < ranks[i - 1])));
+          // A rolled-back Worker may shorten pin_order without updating the ranks.
+          if (ranks.length > row.pin_order.length) row.pin_ranks = ranks.slice(0, row.pin_order.length);
         }
         if (row.endpoint) check(typeof row.endpoint.isolated === "boolean");
       }
