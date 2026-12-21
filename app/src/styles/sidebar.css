@@ -357,7 +357,7 @@
 }
 .empty-directory .icon { width: 16px; height: 16px; }
 /* Keep the directory laid out behind the archive, including virtual rows. */
-.directory.browsing {
+.directory {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
@@ -662,7 +662,7 @@
 }
 /* Share a row for the brand and search on short touch screens. */
 @media (pointer: coarse) and (min-width: 560px) and (max-height: 540px) {
-  .directory, .directory.browsing {
+  .directory {
     display: grid;
     grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
     grid-template-rows: auto auto minmax(116px, 1fr) auto;

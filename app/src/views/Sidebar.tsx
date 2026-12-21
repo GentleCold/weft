@@ -96,6 +96,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const reorderable = () => projects().length > 1 || pins().length > 1 ||
     hub.features.includes("thread_order") && projects().some((p) => (groups().projects.get(p.id)?.length ?? 0) > 1);
   const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
+  let revealed: string | undefined;
   // Reveal selection changes once. Remounting the same row in another
   // virtual group during a reorder must not scroll away from the grip.
   createEffect(() => {
@@ -107,9 +108,12 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
       return thread.id;
     }
   }, (id) => {
-    if (!id) return;
+    if (!id || revealed === id) return;
     const frame = requestAnimationFrame(() => {
-      side.querySelector(`.side-list [data-thread="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+      const row = side.querySelector(`.side-list [data-thread="${CSS.escape(id)}"]`);
+      if (!row) return;
+      revealed = id;
+      row.scrollIntoView({ block: "nearest" });
     });
     return () => cancelAnimationFrame(frame);
   });
