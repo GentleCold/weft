@@ -519,9 +519,12 @@ function ProjectGroup(props: {
   registered: boolean; project: Project; siblings: Project[]; sessions: Session[]; hasPins: boolean;
   onPin(session: Session): void;
 }): JSX.Element {
+  // Let activity wait until the grip is released. Moving it to another
+  // virtual group would unmount the button that owns pointer capture.
+  const activity = createMemo<number>((last = 0) => locating() ? last : hub.orderRevision[props.project.id] ?? 0);
   const active = createMemo(() => {
     const list = props.sessions;
-    void hub.orderRevision[props.project.id];
+    activity();
     const order = props.project.thread_order?.slice();
     return untrack(() => lineage(list, order));
   });
