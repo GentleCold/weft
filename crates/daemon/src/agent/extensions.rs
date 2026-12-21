@@ -510,7 +510,9 @@ impl DefinitionScan {
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                     ) =>
                 {
-                    self.incomplete |= tokio::fs::symlink_metadata(&file).await.is_ok();
+                    // Either the entry or its SKILL.md may be a broken link.
+                    self.incomplete |= tokio::fs::metadata(entry.path()).await.is_err()
+                        || tokio::fs::symlink_metadata(&file).await.is_ok();
                     continue;
                 }
                 Err(_) => {
@@ -564,7 +566,8 @@ impl DefinitionScan {
                     }
                     continue;
                 }
-                if kind.is_symlink() && tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_dir()) {
+                if kind.is_symlink() && !tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_file())
+                {
                     // Do not descend through a link into another command tree.
                     self.incomplete = true;
                     continue;
@@ -640,6 +643,20 @@ mod tests {
         let mut scan = DefinitionScan::default();
         std::fs::create_dir_all(dir.path().join("check/SKILL.md")).unwrap();
         scan.skills(dir.path(), "audit", true).await;
+        assert!(scan.incomplete);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn broken_definition_links_are_not_an_empty_inventory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::os::unix::fs::symlink(root.join("unavailable"), root.join("linked")).unwrap();
+        let mut scan = DefinitionScan::default();
+        scan.skills(root, "user", true).await;
+        assert!(scan.incomplete);
+        let mut scan = DefinitionScan::default();
+        scan.commands(root, "user", true).await;
         assert!(scan.incomplete);
     }
 

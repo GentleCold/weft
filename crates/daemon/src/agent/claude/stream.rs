@@ -17,7 +17,7 @@ pub(super) struct Channel {
     corrections: Vec<Correction>,
     seen: std::collections::HashSet<(String, String)>,
     tool_starts: std::collections::HashSet<String>,
-    tool_positions: HashMap<String, Vec<u64>>,
+    tool_positions: HashMap<String, Vec<(u64, String)>>,
     pub(super) compacting: Option<String>,
     pub(super) pending: std::collections::HashSet<String>,
 }
@@ -190,10 +190,11 @@ impl Channel {
                 .is_some_and(|part| part["type"] == kind)
         };
         parts.len() > 1
-            && self
-                .tool_positions
-                .get(key)
-                .is_none_or(|tools| tools.iter().all(|&index| matches(index, "tool_use")))
+            && self.tool_positions.get(key).is_none_or(|tools| {
+                tools.iter().all(|(index, id)| {
+                    matches(*index, "tool_use") && parts[*index as usize]["id"] == *id
+                })
+            })
             && self.messages.get(key).is_some_and(|blocks| {
                 blocks.iter().all(|(&index, block)| {
                     matches(index, if block.thought { "thinking" } else { "text" })
@@ -520,14 +521,17 @@ impl Adapter {
             }
             "content_block_start" => {
                 let part = &event["content_block"];
-                if part["type"] == "tool_use" {
+                let tool = if part["type"] == "tool_use" {
                     let Some(id) = part["id"].as_str() else {
                         return;
                     };
                     if !channel.tool_starts.insert(id.to_owned()) {
                         return;
                     }
-                }
+                    Some(id)
+                } else {
+                    None
+                };
                 // Some providers omit message_start. Follow each new keyed
                 // block, but do not switch back for a replayed block start.
                 if let Some(id) = key {
@@ -550,9 +554,13 @@ impl Adapter {
                     // index is the only signal that a new reply has begun.
                     channel.start(None, None);
                 }
-                if part["type"] == "tool_use" {
+                if let Some(id) = tool {
                     let name = channel.key(key.unwrap_or(&channel.current)).to_owned();
-                    channel.tool_positions.entry(name).or_default().push(index);
+                    channel
+                        .tool_positions
+                        .entry(name)
+                        .or_default()
+                        .push((index, id.to_owned()));
                 }
                 match part["type"].as_str().unwrap_or("") {
                     kind @ ("text" | "thinking") => {
@@ -981,11 +989,15 @@ mod tests {
                 serde_json::json!({"type":"tool_use"})
             ]
         ));
-        channel.tool_positions.insert(String::new(), vec![0]);
+        channel
+            .tool_positions
+            .insert(String::new(), vec![(0, "read".into())]);
         let text = serde_json::json!({"type":"text","text":"Hello"});
         let next = serde_json::json!({"type":"text","text":"second"});
         assert!(!channel.snapshot(None, &[text.clone(), next]));
-        assert!(channel.snapshot(None, &[serde_json::json!({"type":"tool_use"}), text]));
+        let tool = |id: &str| serde_json::json!({"type":"tool_use","id":id});
+        assert!(!channel.snapshot(None, &[tool("other"), text.clone()]));
+        assert!(channel.snapshot(None, &[tool("read"), text]));
         assert_eq!(
             channel.echo(None, None, Some("a"), false, "Hello world"),
             Some(Echo::Update("after-tool".into()))
