@@ -456,9 +456,6 @@ impl Adapter {
             }
             "result" if parent.is_none() => {
                 self.active = false;
-                if let Some(main) = self.streams.get("") {
-                    main.contexts(&self.events, &message["modelUsage"]);
-                }
                 let subtype = message["subtype"].as_str().unwrap_or_default();
                 let errors = message["errors"].as_array();
                 let interrupted = self.interrupting.take().is_some()
@@ -489,7 +486,17 @@ impl Adapter {
                     .iter()
                     .filter_map(|task| self.tasks.get(task))
                     .collect();
-                self.streams.retain(|parent, _| live.contains(parent));
+                self.streams.retain(|parent, channel| {
+                    if live.contains(parent) {
+                        return true;
+                    }
+                    let parent = (!parent.is_empty()).then_some(parent.as_str());
+                    channel.reconcile(&self.events, parent, true);
+                    if parent.is_none() {
+                        channel.contexts(&self.events, &message["modelUsage"]);
+                    }
+                    false
+                });
                 let continuing: HashSet<_> = self
                     .streams
                     .values()
@@ -604,9 +611,10 @@ impl Adapter {
     }
 
     fn close_channel(&mut self, parent: &str) {
-        let Some(channel) = self.streams.remove(parent) else {
+        let Some(mut channel) = self.streams.remove(parent) else {
             return;
         };
+        channel.reconcile(&self.events, Some(parent), true);
         let open: Vec<_> = channel.unfinished().collect();
         for id in &open {
             self.pending.remove(id);

@@ -88,6 +88,7 @@ fn listed(
             enabled: server["disabled"] != true && server["enabled"] != false && !off(name),
             disabled_by_cli: None,
             user_invocable: None,
+            aliases: None,
             switchable,
             path: String::new(),
         })

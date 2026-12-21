@@ -226,8 +226,10 @@ the working directory up to its checkout, or only in that directory
 outside a checkout. An optional `user_invocable` flag keeps model-only
 Claude skills in the inventory and out of slash completions. Announced
 command aliases can carry an optional `alias_of` spelling so the same
-visibility decision applies to each alias. Only merge announcements
-with a complete Claude inventory.
+visibility decision applies to each alias. Extensions can list alternate
+folder names and symlink spellings in `aliases` for the same check,
+without adding rows to the inventory. Only merge announcements with a
+complete Claude inventory.
 
 ## Project snapshots
 

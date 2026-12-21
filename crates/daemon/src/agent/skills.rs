@@ -118,8 +118,9 @@ pub async fn include(extensions: &mut Vec<Extension>) {
             };
             if let Some(index) = index {
                 if !skill.enabled && shared[index].enabled {
-                    shared[index].disabled_by_cli = Some(skill.id);
+                    shared[index].disabled_by_cli = Some(skill.id.clone());
                 }
+                super::extensions::merge_spellings(&mut shared[index], skill);
                 continue;
             }
         }

@@ -23,6 +23,10 @@ disabled_by_cli?: string,
  */
 user_invocable?: boolean,
 /**
+ * Other spellings of the same file, for checking live CLI announcements.
+ */
+aliases?: Array<string>,
+/**
  * Whether `SetExtension` works for it.
  */
 switchable: boolean,

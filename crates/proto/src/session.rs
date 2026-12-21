@@ -715,6 +715,10 @@ pub struct Extension {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub user_invocable: Option<bool>,
+    /// Other spellings of the same file, for checking live CLI announcements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aliases: Option<Vec<String>>,
     /// Whether `SetExtension` works for it.
     pub switchable: bool,
     /// The file that says what it is, for `ReadFile`: a skill's `SKILL.md`,

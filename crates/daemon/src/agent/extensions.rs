@@ -104,19 +104,36 @@ async fn claude_files(config: &Path, cwd: &Path) -> (Vec<Extension>, bool) {
             );
         }
     }
-    let mut paths = std::collections::HashSet::new();
+    let mut paths = std::collections::HashMap::<_, usize>::new();
     let mut names = std::collections::HashSet::new();
-    let mut result = Vec::new();
+    let mut result: Vec<Extension> = Vec::new();
     for item in skills.into_iter().chain(commands) {
         let Some(real) = files.read(tokio::fs::canonicalize(&item.path).await) else {
             continue;
         };
-        if !paths.contains(&real) && names.insert(item.name.clone()) {
-            paths.insert(real);
+        if let Some(&index) = paths.get(&real) {
+            merge_spellings(&mut result[index], item);
+        } else if names.insert(item.name.clone()) {
+            paths.insert(real, result.len());
             result.push(item);
         }
     }
     (result, files.incomplete)
+}
+
+// A single definition may be linked into several discovery roots.
+pub(super) fn merge_spellings(target: &mut Extension, other: Extension) {
+    if other.user_invocable == Some(false) {
+        target.user_invocable = Some(false);
+    }
+    for name in std::iter::once(other.name).chain(other.aliases.into_iter().flatten()) {
+        if name != target.name {
+            let aliases = target.aliases.get_or_insert_default();
+            if !aliases.contains(&name) {
+                aliases.push(name);
+            }
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -161,6 +178,7 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
             enabled,
             disabled_by_cli: None,
             user_invocable: None,
+            aliases: None,
             switchable: true,
             path: String::new(),
         };
@@ -193,7 +211,9 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     // The command name is also the key used to filter stale CLI announcements.
     // A plugin must never hide a personal skill with the same short name.
     for mut command in plugin_skills.into_iter().chain(plugin_commands) {
-        command.name = format!("{}:{}", command.source, command.name);
+        for name in std::iter::once(&mut command.name).chain(command.aliases.iter_mut().flatten()) {
+            *name = format!("{}:{name}", command.source);
+        }
         extensions.push(command);
     }
     extensions.extend(plugin_servers);
@@ -226,6 +246,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 enabled: plugin["enabled"] == true,
                 disabled_by_cli: None,
                 user_invocable: None,
+                aliases: None,
                 switchable: false,
                 path: String::new(),
             });
@@ -246,6 +267,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 enabled: skill["enabled"] == true,
                 disabled_by_cli: None,
                 user_invocable: None,
+                aliases: None,
                 switchable: true,
                 path: text(&skill["path"]),
             });
@@ -271,6 +293,7 @@ async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
                 enabled: plugin["enabled"].as_bool().unwrap_or(true),
                 disabled_by_cli: None,
                 user_invocable: None,
+                aliases: None,
                 switchable: true,
                 path: String::new(),
             }
@@ -461,15 +484,18 @@ impl DefinitionScan {
             let fields = self.metadata(&header);
             let user_invocable = fields.user_invocable();
             let folder = entry.file_name().to_string_lossy().into_owned();
+            let name = fields.name.unwrap_or_else(|| folder.clone());
+            let aliases = (name != folder).then(|| vec![folder]);
             skills.push(Extension {
                 id: format!("skill:{}", entry.path().display()),
                 kind: ExtensionKind::Skill,
-                name: fields.name.unwrap_or(folder),
+                name,
                 description: describe(fields.description.as_deref().unwrap_or_default()),
                 source: source.to_string(),
                 enabled,
                 disabled_by_cli: None,
                 user_invocable,
+                aliases,
                 switchable: false,
                 path: file.to_string_lossy().into_owned(),
             });
@@ -522,6 +548,7 @@ impl DefinitionScan {
                     enabled,
                     disabled_by_cli: None,
                     user_invocable,
+                    aliases: None,
                     switchable: false,
                     path: file.to_string_lossy().into_owned(),
                 });
@@ -674,6 +701,8 @@ mod tests {
         let (items, partial) = claude_files(&config, &root.join("src")).await;
         assert!(!partial);
         assert_eq!(items[0].user_invocable, Some(false));
+        #[cfg(unix)]
+        assert_eq!(items[0].aliases.as_ref().unwrap(), &["linked"]);
         assert_eq!(items[1].user_invocable, None);
         let names: Vec<_> = items
             .iter()

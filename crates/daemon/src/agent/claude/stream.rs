@@ -14,6 +14,7 @@ pub(super) struct Channel {
     aliases: HashMap<String, String>,
     messages: HashMap<String, BTreeMap<u64, Block>>,
     requests: HashMap<String, Request>,
+    corrections: Vec<Correction>,
     tool_starts: std::collections::HashSet<String>,
     pub(super) compacting: Option<String>,
     pub(super) pending: std::collections::HashSet<String>,
@@ -73,6 +74,25 @@ enum Echo {
     Duplicate,
 }
 
+// A one-part echo can omit the block index. Only let it correct a
+// block that was already awaiting confirmation when the echo arrived.
+struct Correction {
+    key: String,
+    candidates: Vec<u64>,
+    uuid: String,
+    thought: bool,
+    text: String,
+}
+
+fn complete(id: String, thought: bool, text: String, parent: Option<&str>) -> AgentEvent {
+    let body = if thought {
+        ItemBody::Thought { text, done: true }
+    } else {
+        ItemBody::Agent { text, done: true }
+    };
+    AgentEvent::placed(id, body, parent)
+}
+
 struct Block {
     id: String,
     thought: bool,
@@ -94,12 +114,7 @@ impl Block {
             self.echo_id = Some(id);
             if self.text.trim().is_empty() {
                 self.text.clone_from(&text);
-                let body = if self.thought {
-                    ItemBody::Thought { text, done: true }
-                } else {
-                    ItemBody::Agent { text, done: true }
-                };
-                return Some(AgentEvent::placed(self.id.clone(), body, parent));
+                return Some(complete(self.id.clone(), self.thought, text, parent));
             }
         }
         (!self.text.is_empty()).then(|| AgentEvent::finished(self.id.clone()))
@@ -190,7 +205,8 @@ impl Channel {
         thought: bool,
         text: &str,
     ) -> Option<Echo> {
-        let blocks = self.messages.get_mut(key.unwrap_or(&self.current))?;
+        let key = key.unwrap_or(&self.current);
+        let blocks = self.messages.get_mut(key)?;
         // Providers can trim the final event on either side of block_stop.
         let normalized = text.trim();
         let same = |b: &Block| b.text == text || b.text.trim() == normalized;
@@ -229,7 +245,30 @@ impl Channel {
                 })
                 .max_by_key(|b| (b.text == text, same(b), b.text.trim().len()));
             let Some(next) = candidate else {
-                return repeated.then_some(Echo::Duplicate);
+                if repeated {
+                    return Some(Echo::Duplicate);
+                }
+                if single {
+                    return None;
+                }
+                if !self.corrections.iter().any(|c| {
+                    c.key == key
+                        && c.thought == thought
+                        && c.text.trim() == normalized
+                        && uuid.is_none_or(|id| id == c.uuid)
+                }) {
+                    self.corrections.push(Correction {
+                        key: key.to_owned(),
+                        candidates: blocks
+                            .iter()
+                            .filter_map(|(&i, b)| pending(b).then_some(i))
+                            .collect(),
+                        uuid: uuid.unwrap_or_default().to_owned(),
+                        thought,
+                        text: text.to_owned(),
+                    });
+                }
+                return Some(Echo::Duplicate);
             };
             // A reissued UUID cannot distinguish a replay from a new
             // empty block with identical final text. Wait for its deltas.
@@ -249,6 +288,51 @@ impl Channel {
         } else {
             Echo::Finish(block.id.clone())
         })
+    }
+
+    // Match after the entire envelope so an indexed snapshot takes
+    // precedence. At channel close preserve genuinely unmatched prose.
+    pub(super) fn reconcile(
+        &mut self,
+        events: &super::Events,
+        parent: Option<&str>,
+        closing: bool,
+    ) {
+        self.corrections.retain_mut(|c| {
+            let blocks = self.messages.get_mut(&c.key).unwrap();
+            c.candidates.retain(|index| {
+                let block = &blocks[index];
+                block.echo_id.is_none()
+            });
+            if blocks.values().any(|b| {
+                b.thought == c.thought && b.echo_id.is_some() && b.text.trim() == c.text.trim()
+            }) {
+                return false;
+            }
+            let id = if let [index] = c.candidates.as_slice() {
+                let block = blocks.get_mut(index).unwrap();
+                block.echo_id = Some(std::mem::take(&mut c.uuid));
+                block.deferred = None;
+                block.text.clone_from(&c.text);
+                block.id.clone()
+            } else if closing {
+                let id = if c.uuid.is_empty() {
+                    weft_common::new_id()
+                } else {
+                    std::mem::take(&mut c.uuid)
+                };
+                if !c.thought {
+                    if let Some(request) = self.requests.get_mut(&c.key) {
+                        request.replies.push(id.clone());
+                    }
+                }
+                id
+            } else {
+                return true;
+            };
+            let _ = events.send(complete(id, c.thought, std::mem::take(&mut c.text), parent));
+            false
+        });
     }
 
     // Late keyed events must never redirect subsequent unkeyed deltas.
@@ -362,12 +446,10 @@ impl Adapter {
                     request.replies.push(id.clone());
                 }
             }
-            let body = if thought {
-                ItemBody::Thought { text, done: true }
-            } else {
-                ItemBody::Agent { text, done: true }
-            };
-            self.emit(AgentEvent::placed(id, body, parent));
+            self.emit(complete(id, thought, text, parent));
+        }
+        if let Some(channel) = self.streams.get_mut(parent.unwrap_or_default()) {
+            channel.reconcile(&self.events, parent, false);
         }
     }
 
@@ -899,6 +981,54 @@ mod tests {
                 Some(Echo::Update("original".into()))
             );
             assert_eq!(channel.message(None)[&0].text, "The answer is 43");
+        }
+    }
+
+    #[tokio::test]
+    async fn fragment_corrections_wait_for_a_unique_stream_position() {
+        for first in [true, false] {
+            let (events, mut rx) = super::super::super::events::channel();
+            let mut channel = Channel::default();
+            channel.start(None, Some("native"));
+            for (index, text) in [(0, "The answer is 42"), (1, "Introduction")] {
+                channel.message(None).insert(
+                    index,
+                    Block {
+                        id: index.to_string(),
+                        text: text.into(),
+                        thought: false,
+                        done: true,
+                        echo_id: None,
+                        deferred: None,
+                    },
+                );
+            }
+            let corrected = "The answer is 43";
+            let mut parts = [("corrected", corrected), ("intro", "Introduction")];
+            if !first {
+                parts.reverse();
+            }
+            for (uuid, text) in parts {
+                match channel.echo(None, None, Some(uuid), false, text) {
+                    Some(Echo::Update(id)) => {
+                        assert!(!first);
+                        assert_eq!(id, "0");
+                    }
+                    Some(Echo::Duplicate) => {}
+                    outcome => panic!("unexpected echo: {outcome:?}"),
+                }
+                channel.reconcile(&events, None, false);
+            }
+            assert_eq!(channel.message(None)[&0].text, corrected);
+            assert_eq!(channel.message(None)[&1].text, "Introduction");
+            assert!(channel.corrections.is_empty());
+            drop(events);
+            if first {
+                assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {
+                    id, body: ItemBody::Agent {text, done: true}
+                }) if id == "0" && text == corrected));
+            }
+            assert!(rx.recv().await.is_none());
         }
     }
 
