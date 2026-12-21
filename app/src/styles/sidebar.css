@@ -799,8 +799,10 @@
   .directory .machine-group[data-unread]::before {
     content: "";
     position: absolute;
-    top: 3px;
-    right: 1px;
+    /* Keep the dot visible until the row centre passes the scroll edge. */
+    top: 50%;
+    translate: 0 -50%;
+    right: 0;
     border: 3px solid var(--link);
     border-radius: 50%;
     pointer-events: none;
