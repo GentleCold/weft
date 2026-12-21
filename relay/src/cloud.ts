@@ -273,7 +273,7 @@ export class CloudHub extends DurableObject<Env> {
     if (!machine.endpoint.isolated) {
       for (const other of this.catalog.machines.values()) {
         if (other.id === id || !other.endpoint || other.endpoint.isolated || !this.access.find(other.id)) continue;
-        machines.push({ id: other.id, name: other.name, online: other.online });
+        machines.push({ id: other.id, name: other.name, online: other.online, version: other.version });
         if (other.online) peers.push(other.id);
         if (other.via === id) callers.push(other.endpoint.public_key);
       }
@@ -634,7 +634,7 @@ export class CloudHub extends DurableObject<Env> {
         const id = random();
         const { machine, session, command } = this.catalog.start(m, id);
         if (!command) {
-          await this.catalog.commit([session]);
+          await this.catalog.commitChoice(session);
           this.configure(machine);
           return send(socket, { type: "session_created", request_id: m.request_id, session_id: session.id, error: null });
         }
@@ -719,9 +719,6 @@ export class CloudHub extends DurableObject<Env> {
       // Undo an optimistic move if membership changed or the write failed.
       if (m.type === "order_machines") {
         send(socket, { type: "machines_ordered", ids: [...this.catalog.machines.keys()] });
-      } else if (m.type === "order_threads") {
-        const project = this.catalog.projects.get(m.project_id);
-        if (project) send(socket, { type: "project_changed", project });
       } else if (m.type === "order_all_pins") {
         for (const machine of this.catalog.machines.values()) send(socket, { type: "machine_changed", machine });
       } else if (m.type === "order_projects" || m.type === "order_pins" || m.type === "pin_session") {
@@ -782,7 +779,9 @@ export class CloudHub extends DurableObject<Env> {
       if (!socket) return;
       try {
         const pending = Array.from(this.waiting.values(), (job) => job.session);
+        const previous = this.catalog.machines.get(machine)?.thread_defaults;
         const ok = await this.catalog.providerIndex(machine, m.ids, m.removing, pending);
+        if (previous !== this.catalog.machines.get(machine)?.thread_defaults) this.configure(machine);
         return send(socket, { type: "providers_checked", request_id: m.request_id, ok });
       } catch {
         return socket.close(1011, "provider index unavailable");
@@ -913,7 +912,8 @@ export class CloudHub extends DurableObject<Env> {
     }
     if (!error) {
       try {
-        await this.catalog.commit([session]);
+        if (copied) await this.catalog.commit([session]);
+        else await this.catalog.commitChoice(session);
       } catch (failure) {
         // A committed local copy can be replayed after reconnect.
         if (copied) this.machine(machine)?.close(1011, "copy registration unavailable");

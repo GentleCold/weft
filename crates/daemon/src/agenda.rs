@@ -515,17 +515,19 @@ impl Clock {
                 let Ok(spec) = current.available_session(id, false) else {
                     continue;
                 };
-                let earliest = job
+                let mut active = job
                     .wakes
                     .iter()
                     .filter(|wake| {
-                        !spec.needs_access
-                            && wake.run_id == spec.run_id
-                            && wake.problem.is_none()
-                            && wake
-                                .watch
-                                .as_ref()
-                                .is_none_or(|w| triggered(w, &signals.borrow(), &current, id))
+                        !spec.needs_access && wake.run_id == spec.run_id && wake.problem.is_none()
+                    })
+                    .peekable();
+                let paused = active.peek().is_none();
+                let earliest = active
+                    .filter(|wake| {
+                        wake.watch
+                            .as_ref()
+                            .is_none_or(|w| triggered(w, &signals.borrow(), &current, id))
                     })
                     .min_by_key(|wake| wake.when.at);
                 let mut digest = DefaultHasher::new();
@@ -535,6 +537,7 @@ impl Clock {
                 index.insert(
                     id.clone(),
                     NextWake {
+                        paused: Some(paused),
                         at: earliest
                             .filter(|w| w.watch.is_none())
                             .map(|wake| wake.when.at),

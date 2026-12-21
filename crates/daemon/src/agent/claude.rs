@@ -194,23 +194,7 @@ pub async fn run(
     let mut child = spawn(&launch, args)?;
     let (stdin, stdout) = pipes(&mut child)?;
     let mut lines = BufReader::new(stdout).lines();
-    let mut adapter = Adapter {
-        stdin,
-        events,
-        cwd: launch.cwd.clone(),
-        streams: HashMap::new(),
-        pending: HashMap::new(),
-        forms: HashMap::new(),
-        tasks: HashMap::new(),
-        background: HashSet::new(),
-        usage: Usage::default(),
-        boundaries: HashSet::new(),
-        active: false,
-        interrupting: None,
-        requests: 0,
-        menu: Default::default(),
-        local_output: None,
-    };
+    let mut adapter = Adapter::new(stdin, events, launch.cwd.clone());
     adapter
         .control(json!({ "subtype": "initialize", "forwardSubagentText":true, "perTaskStopAffordance":true }))
         .await?;
@@ -295,6 +279,26 @@ pub(super) fn boundary(metadata: &Value) -> ItemBody {
 }
 
 impl Adapter {
+    fn new(stdin: ChildStdin, events: Events, cwd: PathBuf) -> Self {
+        Self {
+            stdin,
+            events,
+            cwd,
+            streams: HashMap::new(),
+            pending: HashMap::new(),
+            forms: HashMap::new(),
+            tasks: HashMap::new(),
+            background: HashSet::new(),
+            usage: Usage::default(),
+            boundaries: HashSet::new(),
+            active: false,
+            interrupting: None,
+            requests: 0,
+            menu: Default::default(),
+            local_output: None,
+        }
+    }
+
     async fn handle(&mut self, message: Value) -> anyhow::Result<()> {
         let parent = message["parent_tool_use_id"].as_str();
         match message["type"].as_str().unwrap_or("") {
@@ -389,12 +393,7 @@ impl Adapter {
                 self.task(&message)
             }
             "stream_event" => self.stream(parent, &message),
-            "assistant" => {
-                if let Some(uuid) = message["uuid"].as_str().filter(|_| parent.is_none()) {
-                    self.emit(AgentEvent::Mark(Some(uuid.to_string())));
-                }
-                self.assistant(parent, &message);
-            }
+            "assistant" => self.assistant(parent, &message),
             "user" => {
                 for block in message["message"]["content"]
                     .as_array()
@@ -452,9 +451,6 @@ impl Adapter {
             }
             "result" if parent.is_none() => {
                 self.active = false;
-                if let Some(main) = self.streams.get("") {
-                    main.contexts(&self.events, &message["modelUsage"]);
-                }
                 let subtype = message["subtype"].as_str().unwrap_or_default();
                 let errors = message["errors"].as_array();
                 let interrupted = self.interrupting.take().is_some()
@@ -485,7 +481,17 @@ impl Adapter {
                     .iter()
                     .filter_map(|task| self.tasks.get(task))
                     .collect();
-                self.streams.retain(|parent, _| live.contains(parent));
+                self.streams.retain(|parent, channel| {
+                    if live.contains(parent) {
+                        return true;
+                    }
+                    let parent = (!parent.is_empty()).then_some(parent.as_str());
+                    channel.reconcile(&self.events, parent, true);
+                    if parent.is_none() {
+                        channel.contexts(&self.events, &message["modelUsage"]);
+                    }
+                    false
+                });
                 let continuing: HashSet<_> = self
                     .streams
                     .values()
@@ -600,9 +606,10 @@ impl Adapter {
     }
 
     fn close_channel(&mut self, parent: &str) {
-        let Some(channel) = self.streams.remove(parent) else {
+        let Some(mut channel) = self.streams.remove(parent) else {
             return;
         };
+        channel.reconcile(&self.events, Some(parent), true);
         let open: Vec<_> = channel.unfinished().collect();
         for id in &open {
             self.pending.remove(id);

@@ -8,7 +8,7 @@ import type { Item, Question, ToolKind } from "../proto";
 import { ownPrompt } from "./history";
 import { lowerBound } from "./list";
 
-/** The summary and inspectable steps of a visible turn, excluding nested calls. */
+/** The summary and inspectable steps of a continuous run, excluding nested calls. */
 export interface Run {
   id: string;
   start: number;
@@ -156,13 +156,16 @@ class LiveTools {
     this.calls.length = lowerBound(this.calls, end);
   }
 
-  activity(item: (ord: number) => Item, first = 0) {
-    const count = this.calls.length - lowerBound(this.calls, first);
+  activity(item: (ord: number) => Item, first = 0, group = first) {
+    // A concurrent call may still be running before the latest progress message.
+    const active = this.running.at(-1);
+    const earlier = active !== undefined && active >= first && active < group;
+    const count = earlier ? this.running.length - lowerBound(this.running, first)
+      : this.calls.length - lowerBound(this.calls, Math.max(first, group));
     if (!count) return;
-    const ord = this.running.at(-1);
-    const latest = ord !== undefined && ord >= first ? item(ord) : undefined;
+    const latest = active !== undefined && active >= first ? item(active) : undefined;
     const call = latest?.body.kind === "tool"
-      ? { id: latest.id, tool: latest.body.tool, label: latest.body.label } : undefined;
+      ? { id: latest.id, tool: latest.body.tool, label: latest.body.label, earlier } : undefined;
     return { count, call };
   }
 }
@@ -315,8 +318,8 @@ export class StepIndex {
   }
 
   // A tool can outlive the page on which it started.
-  toolActivity(first: number, item: (ord: number) => Item) {
-    return this.live.activity(item, first);
+  toolActivity(first: number, item: (ord: number) => Item, group?: number) {
+    return this.live.activity(item, first, group);
   }
 
   lastAnswer(before: number) {
@@ -381,15 +384,15 @@ export class StepIndex {
   }
 }
 
-/** Count once per visible turn, including steps between progress messages. Lookups include the
- * steps omitted from the DOM so search can reveal any page of a run. */
+/** Join adjacent block fragments until a visible message or card interrupts the run.
+ * Include steps omitted from the DOM so search can reveal any page of a run. */
 export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>) {
   const runs: Run[] = [];
   let run: Run | undefined;
   for (const item of items) {
     const part = parts.get(item.ord);
     if (!part) {
-      if (startsTurn(item)) run = undefined;
+      run = undefined;
       continue;
     }
     if (!run) {
@@ -404,6 +407,8 @@ export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>
   const ends = runs.map((run) => run.end);
   return {
     current: run,
+    // After a progress message only outstanding calls belong in the status line.
+    activityFrom: run?.start ?? Infinity,
     get(ord: number) {
       const found = runs[lowerBound(ends, ord)];
       if (found?.start === ord) return found;

@@ -52,8 +52,14 @@ export class Catalog {
     }
     const previous = this.providers.get(machine);
     if (next.size !== (previous?.size ?? 0) || ids.some((id) => !previous?.has(id))) {
-      await this.vault.write(new Map([["providers-" + machine, next.size ? [...next] : undefined]]));
+      const owner = this.machines.get(machine)!;
+      const choices = owner.thread_defaults?.filter((c) => !c.provider_id || next.has(c.provider_id));
+      const changed = choices?.length !== owner.thread_defaults?.length ? [{ ...owner, thread_defaults: choices }] : [];
+      const writes = this.records(changed);
+      writes.set("providers-" + machine, next.size ? [...next] : undefined);
+      await this.vault.write(writes);
       this.providers.set(machine, next);
+      this.apply(changed, true);
     }
     return true;
   }
@@ -136,11 +142,6 @@ export class Catalog {
           check(!("native_auth" in row || "provider_id" in row), "unsupported preset layout");
         } else {
           check(typeof row.general === "boolean");
-          const order = row.thread_order;
-          if (order !== undefined) {
-            check(Array.isArray(order) && new Set(order).size === order.length);
-            order.forEach(key);
-          }
         }
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
@@ -157,12 +158,11 @@ export class Catalog {
       }
       this.add(row, false);
     }
-    // A rolled-back Worker may have moved or purged threads without pruning their order.
-    for (const p of this.projects.values()) {
-      if (p.thread_order) p.thread_order = p.thread_order.filter((id) => this.sessions.get(id)?.project_id === p.id);
-    }
-    for (const id of this.machines.keys()) {
+    for (const [id, machine] of this.machines) {
       const ids = await this.vault.read<string[]>("providers-" + id);
+      // A previous Worker may have removed a provider or restored the machine.
+      machine.thread_defaults = machine.thread_defaults?.filter((c) =>
+        this.presets.get(c.preset_id)?.machine_id === id && (!c.provider_id || ids?.includes(c.provider_id))) ?? [];
       if (ids) this.providers.set(id, new Set(ids));
     }
     const order = await this.vault.read<string[]>("machine_order");
@@ -175,7 +175,7 @@ export class Catalog {
     const changes: RecordOf[] = [];
     for (const machine of this.machines.values()) {
       if (machine.id === id && (machine.endpoint || machine.online || machine.via)) {
-        changes.push({ ...machine, endpoint: undefined, online: false, via: null });
+        changes.push({ ...machine, endpoint: undefined, online: false, via: null, thread_defaults: [] });
       } else if (machine.via === id) {
         routes.push(machine.id);
         changes.push({ ...machine, via: null });
@@ -216,14 +216,12 @@ export class Catalog {
       writes.set("providers-" + retire, undefined);
     }
     const threads = new Set(remove);
-    const departed = new Set(remove);
     const archives = new Map<string, ThreadRevision>();
     const isolated = new Set<string>();
     const added: string[] = [];
     for (const row of rows) {
       if ("preset_id" in row) {
         const before = this.sessions.get(row.id);
-        if (before && before.project_id !== row.project_id) departed.add(row.id);
         if (before && !before.archived && row.archived && !row.needs_access && before.run_id === row.run_id &&
             row.archive_revision && row.archive_revision > (before.archive_revision ?? 0)) {
           archives.set(row.id, { id: row.id, run_id: row.run_id, archive_seen: row.archive_revision });
@@ -234,18 +232,6 @@ export class Catalog {
         if (row.endpoint?.isolated && !this.machines.get(row.id)?.endpoint?.isolated) isolated.add(row.id);
         if (!this.machines.has(row.id)) added.push(row.id);
       }
-    }
-    // Even older clients forward the complete project record to backups.
-    // Publish the shorter order before announcing a move or deletion.
-    if (departed.size) {
-      const changed: Project[] = [];
-      for (const project of this.projects.values()) {
-        if (writes.has(project.id) || !project.thread_order?.some((id) => departed.has(id))) continue;
-        const next = { ...project, thread_order: project.thread_order.filter((id) => !departed.has(id)) };
-        changed.push(next);
-        writes.set(project.id, next);
-      }
-      rows = [...changed, ...rows];
     }
     if (added.length || retire) {
       writes.set("machine_order", [...this.machines.keys(), ...added].filter((id) => id !== retire));
@@ -269,7 +255,7 @@ export class Catalog {
   }
 
   snapshot(): HubToClient {
-    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins", "thread_order"],
+    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins"],
       machines: [...this.machines.values()], presets: [...this.presets.values()],
       projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }
@@ -287,6 +273,7 @@ export class Catalog {
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
       clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
+      thread_defaults: old?.thread_defaults ?? [],
       pin_order: old?.pin_order ?? [], pin_ranks: old?.pin_ranks, purged: old?.purged ?? [], via: old?.via ?? null },
       ...defaults]);
   }
@@ -314,6 +301,7 @@ export class Catalog {
     const projects = [...this.projects.values()].filter((p) => p.machine_id === machine.id)
       .map(({ id, name, cwd }) => ({ id, name, cwd }));
     return { type: "config", preparing, purged: machine.purged, presets, sessions, projects,
+      thread_defaults: machine.thread_defaults,
       project_registration: true, thread_deletion: true, via: !!machine.via };
   }
 
@@ -468,7 +456,7 @@ export class Catalog {
         const reset = p.make_general === true ? existing.filter((one) => one.general && one.id !== old?.id)
           .map((one) => ({ ...one, general: false })) : [];
         await this.commit([...reset, { id: old?.id ?? random(), name, general: p.make_general === true || !!old?.general,
-          machine_id, cwd, created_at: old?.created_at ?? now(), thread_order: old?.thread_order }]);
+          machine_id, cwd, created_at: old?.created_at ?? now() }]);
         // The daemon resolves CLI project names from its current configuration.
         return machine_id;
       }
@@ -477,19 +465,6 @@ export class Catalog {
         await this.vault.put("machine_order", m.ids);
         this.orderMachines(m.ids);
         this.emit({ type: "machines_ordered", ids: [...this.machines.keys()] });
-        return;
-      }
-      case "order_threads": {
-        const project = this.projects.get(m.project_id);
-        check(project);
-        if (m.ids !== null) {
-          const ids = new Set<string>();
-          for (const s of this.sessions.values()) {
-            if (s.project_id === project.id && !s.pinned && !s.archived) ids.add(s.id);
-          }
-          checkOrder(ids, m.ids);
-        }
-        await this.commit([{ ...project, thread_order: m.ids ?? undefined }]);
         return;
       }
       case "order_all_pins": {
@@ -593,8 +568,7 @@ export class Catalog {
           const dynamic = preset.cli === "agy";
           check(m.effort === null ? dynamic : EFFORTS[preset.cli].includes(m.effort));
           next.effort = m.effort;
-          // Antigravity offers a different set for each model.
-          await this.commit(dynamic ? [next] : [{ ...preset, last_effort: m.effort! }, next]);
+          await this.commitChoice(next, true);
           return preset.machine_id;
         }
         await this.commitSession(session, next);
@@ -654,7 +628,6 @@ export class Catalog {
     const machine_id = machine.id;
     const projects: Project[] = threadOnly ? [this.projects.get(space.projects[0].id)!] : space.projects.map((p) => ({
       machine_id, id: id(p.id, "project"), general: !projectOnly && !!p.general, name: field(p.name), cwd: field(p.cwd, 8192), created_at: stamp(p.created_at),
-      thread_order: projectOnly ? undefined : p.thread_order,
     }));
     check(projects.filter((p) => p.general).length <= 1);
     const directories = new Set(projects.map((p) => p.id));
@@ -697,14 +670,6 @@ export class Catalog {
         created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
     });
     check(new Set(space.order).size === space.order.length && space.order.every((key) => directories.has(key)));
-    if (!projectOnly && projects.some((p) => p.thread_order !== undefined)) {
-      const owners = new Map(sessions.map((s) => [s.id, s.project_id]));
-      for (const { id, thread_order: order } of projects) {
-        if (order === undefined) continue;
-        check(Array.isArray(order) && new Set(order).size === order.length &&
-          order.every((thread) => owners.get(thread) === id));
-      }
-    }
     if (space.pin_order !== undefined) {
       checkOrder(new Set(sessions.filter((s) => s.pinned).map((s) => s.id)), space.pin_order);
     }
@@ -735,8 +700,39 @@ export class Catalog {
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
     await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [], pin_ranks: undefined,
-      purged: machine.purged.filter((key) => !ids.has(key)) },
+      thread_defaults: [], purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
+  }
+
+  // Only a committed client choice seeds later threads. A fresh context
+  // keeps the original thread's settings without changing the user's default.
+  async commitChoice(session: Session, tune = false) {
+    const { preset_id, provider_id, model, effort } = session;
+    const preset = this.presets.get(preset_id)!;
+    const machine = this.machines.get(preset.machine_id)!;
+    const before = this.sessions.get(session.id);
+    const rows: RecordOf[] = [session];
+    const defaults = machine.thread_defaults ?? [];
+    const changed = !before || before.preset_id !== preset_id || before.provider_id !== provider_id ||
+      before.model !== model;
+    if (changed && !preset.env_id) {
+      const prior = defaults.filter(c => c.preset_id !== preset_id);
+      // Antigravity effort options are only known for the current live model.
+      const choice = { preset_id, provider_id, model, effort: preset.cli === "agy" ? null : effort };
+      rows.unshift({ ...machine, thread_defaults: [choice, ...prior] });
+    } else if (!changed && !tune && before.project_id === session.project_id &&
+        before.cwd === session.cwd && before.worktree === session.worktree) {
+      // A fresh context can race a tune on another device while the daemon prepares it.
+      rows[0] = { ...session, effort: before.effort };
+    } else if (tune && !changed && preset.cli !== "agy" && effort && before.effort !== effort) {
+      // Tuning an older thread does not reselect its account, model or harness.
+      rows.unshift({ ...preset, last_effort: effort });
+      if (defaults.some(c => c.preset_id === preset_id && c.effort !== effort)) {
+        const choices = defaults.map(c => c.preset_id === preset_id ? { ...c, effort } : c);
+        rows.unshift({ ...machine, thread_defaults: choices });
+      }
+    }
+    await this.commit(rows);
   }
 
   async registerChild(machine: string, parent: Session, child: Session) {

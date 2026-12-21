@@ -98,6 +98,7 @@ pub struct Config {
     pub reader: Option<Arc<crate::reader::Reader>>,
     pub preparing: std::sync::Mutex<HashSet<String>>,
     pub presets: HashMap<String, Preset>,
+    pub thread_defaults: Vec<weft_proto::ThreadSelection>,
     pub projects: Vec<weft_proto::ProjectLocation>,
     pub project_registration: bool,
     pub thread_deletion: bool,
@@ -229,10 +230,6 @@ pub enum Cmd {
         edit: weft_proto::StashEdit,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    EditNote {
-        change: weft_proto::NoteEdit,
-        receipt: input::Receipt,
-    },
     Authorization {
         id: String,
         reply: oneshot::Sender<Reply>,
@@ -335,7 +332,6 @@ impl Cmd {
                 | Self::SnapshotReady(_)
                 | Self::Draft { .. }
                 | Self::Stash { .. }
-                | Self::EditNote { .. }
                 | Self::Unqueue { .. }
                 | Self::RecallQueued { .. }
         )
@@ -400,7 +396,7 @@ pub struct Attention {
     pub default_model: Option<String>,
     pub active_model: Option<String>,
     pub effort_options: Option<weft_proto::EffortOptions>,
-    pub commands: Option<Arc<Vec<weft_proto::Choice>>>,
+    pub commands: Option<Arc<Vec<weft_proto::SlashCommand>>>,
     pub hidden_files: Arc<weft_proto::FileSelection>,
     pub turn: Option<String>,
     pub through: u64,
@@ -991,25 +987,6 @@ impl Session {
                 reply,
             } => {
                 let _ = reply.send(self.stash(&run_id, key, edit).await);
-            }
-            Cmd::EditNote { change, receipt } => {
-                let version = change.base.saturating_add(1);
-                let ok = self
-                    .shared
-                    .config
-                    .borrow()
-                    .available_session(&self.id, true)
-                    .is_ok();
-                let result = if ok {
-                    self.shared
-                        .store
-                        .edit_note(self.id.clone(), change)
-                        .await
-                        .map(|_| Reply::NoteSaved { version })
-                } else {
-                    Err("thread unavailable".into())
-                };
-                let _ = receipt.send(result);
             }
             Cmd::PrepareRun {
                 run_id,

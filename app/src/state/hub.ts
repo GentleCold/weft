@@ -227,14 +227,6 @@ export function orderMachines(ids: string[]): void {
   setHub((draft) => applyMachineOrder(draft.machines, ids));
 }
 
-export function orderThreads(project_id: string, ids: string[] | null): void {
-  if (!link?.send({ type: "order_threads", project_id, ids })) return void setHubError(t.link.hubOffline);
-  setHub((draft) => {
-    const project = byId(draft.projects, project_id);
-    if (project) project.thread_order = ids ?? undefined;
-  });
-}
-
 export function orderPins(ids: string[], current: Session[]): void {
   if (hub.status !== "online") return void setHubError(t.link.hubOffline);
   const orders = pinOrders(ids, (id) => {
@@ -841,15 +833,13 @@ export function portableSpaces() {
     const ids = new Set(agents.map((b) => b.id));
     const owned = projects.filter((p) => p.machine_id === machine_id);
     const threads = sessions.filter((s) => ids.has(s.preset_id));
-    // A saved preference may still name a thread moved or deleted since the last drag.
-    const projectsByThread = new Map(threads.map((s) => [s.id, s.project_id]));
     const pins = threads.filter((s) => s.pinned && !s.archived);
     const space: SpaceIndex = {
       machine_id, order: machine.project_order,
       pin_order: orderedPins(pins, owned, [machine]).map((s) => s.id),
-      projects: owned.map((p) => ({
-        ...p, thread_order: p.thread_order?.filter((id) => projectsByThread.get(id) === p.id),
-      })),
+      // Keep transient catalog fields out of the portable project format.
+      projects: owned.map(({ id, name, general, cwd, created_at }) =>
+        ({ id, name, general, machine_id, cwd, created_at })),
       presets: agents,
       sessions: threads.map(({ notice_seq: _, question_seq: _question, ...s }) => ({ ...s, title: s.named ? s.title : "" })),
     };
@@ -1133,7 +1123,6 @@ function receive(message: HubToClient): void {
         // A rolled-back Hub can echo orders it can no longer edit. Filter live
         // records here so the offline cache keeps the last usable ordering.
         if (!draft.features.includes("global_pins")) for (const m of message.machines) delete m.pin_ranks;
-        if (!draft.features.includes("thread_order")) for (const p of message.projects) delete p.thread_order;
         fill(draft, message);
         break;
       }
@@ -1145,7 +1134,6 @@ function receive(message: HubToClient): void {
         applyMachineOrder(draft.machines, message.ids);
         break;
       case "project_changed":
-        if (!draft.features.includes("thread_order")) delete message.project.thread_order;
         upsertById(draft.projects, message.project);
         break;
       case "project_deleted":

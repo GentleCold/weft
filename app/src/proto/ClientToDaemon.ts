@@ -6,7 +6,6 @@ import type { CommandLane } from "./CommandLane";
 import type { Effort } from "./Effort";
 import type { FileSelection } from "./FileSelection";
 import type { MachineQuery } from "./MachineQuery";
-import type { NoteEdit } from "./NoteEdit";
 import type { PromptIntent } from "./PromptIntent";
 import type { Query } from "./Query";
 import type { Retained } from "./Retained";
@@ -18,7 +17,7 @@ export type ClientToDaemon = { "type": "schedule", request_id: string, session_i
 /**
  * Last Hub archive revision visible when this change was sent.
  */
-archive_seen?: number, run_id: string, change: Schedule, } | { "type": "change_files", request_id: string, session_id: string, archive_seen?: number, selection: FileSelection, restore: boolean, } | { "type": "edit_note", request_id: string, session_id: string, archive_seen?: number, change: NoteEdit, } | { "type": "hello", protocol: number, token: string, } | { "type": "open", session_id: string,
+archive_seen?: number, run_id: string, change: Schedule, } | { "type": "change_files", request_id: string, session_id: string, archive_seen?: number, selection: FileSelection, restore: boolean, } | { "type": "hello", protocol: number, token: string, } | { "type": "open", session_id: string,
 /**
  * Unique on this connection, including across close and reopen.
  */

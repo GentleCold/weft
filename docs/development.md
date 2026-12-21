@@ -62,6 +62,17 @@ saved selection on a pending registration. Reject an unsupported record
 before startup recovery. Read the encrypted catalog and backup index
 without merging harnesses or moving provider IDs. Store the provider ID
 on the thread.
+
+Commit a client's successful new thread or changed harness, account or
+model with the machine's `thread_defaults`, newest choice first. Keep one
+selection per installed harness. No branch, credential or working directory
+belongs in a default. Agent jobs, forks, imports, fresh contexts and
+background activity never become defaults. Forget a removed provider's
+choice. Send each daemon only its own defaults. A remote action may opt
+into destination defaults when both daemons and the Hub support them.
+An absent flag preserves native login for old senders and explicit
+`--account` requests. Machine restore does not transfer defaults.
+
 Changing the harness or directory starts a new native conversation at a turn
 boundary. Keep the old checkpoints and source directories on that machine.
 A continuation with the same harness, account, model and working location
@@ -78,7 +89,7 @@ thread's native CLI IDs in timeline order. Deduplicate model-only changes.
 Omit missing IDs and fork origins. Read from the committed timeline and
 current session. A fresh context can opt in to earlier CLI history.
 Keep the reminder in the harness briefing, outside the user's message.
-The cloud catalog never receives note bodies, native history or tool output.
+The cloud catalog never receives native history or tool output.
 
 The optional context limit follows the thread through the Hub. It never
 changes the run ID. Adapters may lower a native compaction threshold at a
@@ -203,9 +214,11 @@ override a stop, manufacture a reference or change workspaces silently.
 Only the next deadlines, never the instructions, appear in the private
 machine-wide index. Restored schedules need fresh user confirmation.
 
-The editor uses Unicode scalar offsets and checks the last saved note
-version. Retain revisions for concurrent edits and recovery. Never serve
-notes or Weft message bodies through the agent reader. Peer index lookup
+Protocol 11 clients can still send retired requests. Reject them with a
+failed reply and the original request ID. Keep historical revisions
+confined to version 3 backup recovery and permanent thread deletion.
+Leave device-only records sealed. Never serve Weft message bodies
+through the agent reader. Peer index lookup
 uses the optional Index operation on the authenticated protocol 11 route.
 Unsupported operations fail closed. Update both daemons for remote
 indexes. The client transport and version 3 backup format are unchanged.
@@ -216,6 +229,21 @@ A rewind records revocations in the same transaction as the cut. The
 daemon suppresses both directions until the Hub acknowledges retirement
 and replays unacknowledged revocations after a disconnect. Event watches
 retain the exact grant. A new link cannot awaken an old watch.
+
+Claude extension replies may set `partial` when the CLI or the filesystem
+cannot list all extensions. Keep available files visible, offer a
+retry and cache only complete replies. Search project extensions from
+the working directory up to its checkout, or only in that directory
+outside a checkout. An optional `user_invocable` flag keeps model-only
+Claude skills in the inventory and out of slash completions. Announced
+command aliases can carry an optional `alias_of` spelling so the same
+visibility decision applies to each alias. Extensions can list alternate
+folder names and symlink spellings in `aliases` for the same check,
+without adding rows to the inventory. Only merge announcements with a
+complete Claude inventory.
+
+The optional `NextWake.paused` distinguishes a paused schedule from a
+subscription waiting on an event. An absent time alone cannot tell them apart.
 
 ## Project snapshots
 
@@ -245,7 +273,7 @@ attachment bytes. Project registration carries the destination presets as
 signed references. Verify the destination CLI and environment. A project copy
 uses the destination account and never installs providers. Full backups keep
 thread provider IDs, machine profiles, withdrawn prompt keys, saved exchanges
-and the note records needed for concurrent editing and recovery.
+and historical revisions for recovery.
 
 A snapshot records physical project roots once. Linked checkouts have their
 own files and index, with a shared Git object store where history is safe to
@@ -297,13 +325,8 @@ time and ID as the fallback. Replies never change ranks. A Worker rollback
 can shorten the order without updating ranks. Ignore excess positions after
 validating the full rank list.
 
-The `thread_order` feature lets a client send `order_threads` for exactly the
-visible (unpinned, unarchived) threads of one project. The optional project
-`thread_order` ranks siblings only. A parent travels with its forks. Unranked
-threads precede ranked ones in creation order, newest first. A null request
-restores ordering by the latest activity in each family. A preference never
-changes project membership or the source of a fork. Full backups keep the
-project's order. Copies leave the destination order alone.
+Project threads follow the latest activity of each family. Keep forks under
+their parents and sort siblings by the latest activity in their own branches.
 
 Full backups include the complete order on each machine in `SpaceIndex.pin_order`.
 Validate it against that machine's active pins on restore. Cross-machine
@@ -475,8 +498,9 @@ must pass the separate 16 MiB multipart check.
 Flag 4 carries a complete block. Its JSON header ends at the first line
 feed. In a daemon reply, the `chunk` header precedes up to 60 KiB of raw
 DEFLATE. A client can opt into raw file blocks with `read_file.binary`.
-For MP4 and WebM videos of at least 512 KiB, the daemon sends up to 60 KiB per block on the
-request lane with `file_size` set to the total length. The final raw block
+For PDFs, MP4 and WebM files of at least 512 KiB, the daemon sends up to
+60 KiB per block on the request lane with `file_size` set to the total length.
+PDFs use the open connection to avoid a second handshake for small files. The final raw block
 sets `last`. A normal file reply follows with metadata, SHA-256 and no
 inline data. Verify the length and digest before using or caching bytes.
 Without opt-in, or on a peer without block support, keep the inline reply.
@@ -613,8 +637,8 @@ The layout stores a split tree separately from the ordered list of threads.
 Each divider belongs to one split. Render the visible leaves as siblings
 so a change of geometry keeps mounted readers. At smaller sizes, fit the
 largest subset containing the active thread and keep the full tree for
-when the window grows. Keep project tools and layout above the panes,
-and notes and wakes inside the owning thread.
+when the window grows. Use one toolbar for project and thread actions. Keep a title on each
+visible split and apply thread actions to the focused pane.
 
 The logo uses four distinct ribbon colours, including the desktop and
 mobile sources in `docs/design`. Keep Windows icon corners transparent.

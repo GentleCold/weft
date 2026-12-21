@@ -153,10 +153,6 @@ pub enum ClientToHub {
         machine_id: String,
         ids: Vec<String>,
     },
-    OrderThreads {
-        project_id: String,
-        ids: Option<Vec<String>>,
-    },
     OrderPins {
         machine_id: String,
         ids: Vec<String>,
@@ -647,6 +643,9 @@ pub enum HubToDaemon {
         preparing: Vec<String>,
         purged: Vec<String>,
         presets: Vec<Preset>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread_defaults: Option<Vec<crate::ThreadSelection>>,
         /// Older Workers omit this and cannot accept RegisterProject.
         #[serde(default)]
         project_registration: bool,

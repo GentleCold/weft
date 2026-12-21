@@ -117,7 +117,6 @@ impl Session {
             Cmd::Prompt { .. } | Cmd::Receive(_) => return Some(cmd),
             Cmd::Schedule { receipt, .. }
             | Cmd::ChangeFiles { receipt, .. }
-            | Cmd::EditNote { receipt, .. }
             | Cmd::Respond { receipt, .. } => {
                 let _ = receipt.send(Err(problem));
             }

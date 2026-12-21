@@ -267,7 +267,7 @@ export function Composer(props: {
   let picker!: HTMLInputElement;
   let editor: Editor | undefined;
 
-  const [skills, setSkills] = createSignal<{ key: string; items: Extension[] }>();
+  const [skills, setSkills] = createSignal<{ key: string; items: Extension[]; partial: boolean }>();
   const [shut, setShut] = createSignal(false);
   const [active, setActive] = createSignal(0);
   const typed = createMemo(() => history() ? null : completion(cli(), text()));
@@ -281,8 +281,11 @@ export function Composer(props: {
     return view?.commandRun === props.session.run_id ? view.commands : undefined;
   };
   const levels = () => cli() === "agy" ? modelEfforts(props.session)?.levels ?? [] : EFFORTS[cli()];
-  const catalog = createMemo(() => choosing()
-    ? slashMenu(cli(), announced(), skills()?.key === scope() ? skills()!.items : [], levels()) : []);
+  const catalog = createMemo(() => {
+    if (!choosing()) return [];
+    const inventory = skills()?.key === scope() ? skills() : undefined;
+    return slashMenu(cli(), inventory?.partial ? undefined : announced(), inventory?.items, levels());
+  });
   const matches = createMemo(() => {
     if (mention() !== undefined) return pickerRefs.options();
     const word = typed();
@@ -295,11 +298,13 @@ export function Composer(props: {
   // A remote draft does not launch a CLI to look up completions. A
   // previous harness's delayed reply cannot populate this one's menu.
   let wanted = "";
-  createEffect(() => [choosing(), scope()] as const, ([open, key]) => {
+  createEffect(() => [choosing() && !shut(), scope()] as const, ([open, key]) => {
     if (!open || wanted === key) return;
     wanted = key;
-    extensions(sessionId).then(({ extensions }) => {
-      if (wanted === key) setSkills({ key, items: extensions });
+    extensions(sessionId).then(({ extensions, partial }) => {
+      if (wanted !== key) return;
+      setSkills({ key, items: extensions, partial: !!partial });
+      if (partial) wanted = "";
     }).catch(() => { if (wanted === key) wanted = ""; });
   });
 

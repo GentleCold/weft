@@ -7,6 +7,7 @@ use weft_proto::ThreadRevision;
 pub(crate) fn fixture() -> (RemoteTicket, RemoteAction) {
     let action = RemoteAction {
         reference: false,
+        use_defaults: None,
         provider: None,
         model: None,
         effort: None,
@@ -69,6 +70,14 @@ fn action_and_shape_must_match_the_approval() {
     r.kind = RemoteKind::Create;
     r.digest = digest(&action);
     assert!(validate(r, &action).is_ok());
+    action.use_defaults = Some(true);
+    assert!(validate(r, &action).is_err());
+    r.digest = digest(&action);
+    assert!(validate(r, &action).is_ok());
+    action.provider = Some("explicit".into());
+    r.digest = digest(&action);
+    assert!(validate(r, &action).is_err());
+    action.provider = None;
     action.nonce = weft_common::new_id();
     assert!(validate(r, &action).is_err());
     action.prompt = "review".into();
@@ -92,6 +101,7 @@ fn only_one_delivery_per_ticket_and_no_replay_across_challenges() {
     let source = PeerMachine {
         id: "a".into(),
         name: "source".into(),
+        version: None,
         online: true,
     };
     control.peers("b".into(), vec![source.clone()]);
@@ -192,6 +202,7 @@ fn ambiguous_and_offline_targets_are_never_selected_implicitly() {
     let peer = |id: &str, online| PeerMachine {
         id: id.into(),
         name: "Birch".into(),
+        version: Some("0.1.29".into()),
         online,
     };
     control.peers("source".into(), vec![peer("b", true), peer("c", false)]);
@@ -200,7 +211,7 @@ fn ambiguous_and_offline_targets_are_never_selected_implicitly() {
         .unwrap_err()
         .to_string()
         .contains("Ambiguous"));
-    assert_eq!(control.target("b").unwrap().1, "b");
+    assert_eq!(control.target("b").unwrap().1.id, "b");
     assert!(control
         .target("c")
         .unwrap_err()

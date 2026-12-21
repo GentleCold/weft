@@ -5,7 +5,7 @@
 Weft is a personal workbench for one person on Windows, macOS, Android
 and iOS. A thread follows a question across devices, agents and projects.
 Design each feature around the next step in that question. Make it easy to
-bring evidence back to a discussion, a reviewed change or a note.
+bring evidence back to a discussion or a reviewed change.
 
 ## Design decisions
 
@@ -13,7 +13,7 @@ bring evidence back to a discussion, a reviewed change or a note.
   and scroll position while switching views. Hide panes when space runs out.
   Only the user closes them. Keep the active thread identifiable once.
 - **Connect work deliberately.** Fork a fixed past for independent work.
-  Cite a live source with a reference. Keep a note with its thread.
+  Cite a live source with a reference.
   Use these plain action names. Let the weave show through relationships,
   patterns and motion.
 - **Give the conversation room.** Use one entrance per task. Keep related
@@ -62,14 +62,14 @@ before changing a boundary. Document changes to these rules first.
   Preserve the source directory and native checkpoint for each run.
   A blank branch uses the project. Remove only unused, clean managed worktrees.
 - Serialize mutations in the daemon. Persist before acknowledging. Keep
-  prompt IDs stable across retries, compare note versions, and carry the
+  prompt IDs stable across retries and carry the
   observed archive revision with changes. Archived threads can be referenced for reading only.
   Never send to or run an archived thread. Restoration never starts old work.
 - Keep CLI formats inside `agent/`. Nest subagent activity under its parent.
   Keep terminals independent of threads. A user-selected thread or a newly
   created parent and child can exchange scoped messages across turns.
   Accept whole-thread references only. Expose ordered native session IDs to agents.
-  Reserve note text for the client editor. Bind cross-machine links to
+  Bind cross-machine links to
   both live revisions and a blinded scope. A live main turn can register
   a project directory on its own machine. Preserve existing names and the
   general project. Let a live agent create independent threads in registered

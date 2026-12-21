@@ -130,7 +130,6 @@ type Ack = oneshot::Sender<Result<(), String>>;
 pub struct Store {
     /// The local device fingerprint changes on every new enrollment.
     pub enrollment: Arc<str>,
-    pub notes: tokio::sync::watch::Sender<()>,
     pub agenda: tokio::sync::broadcast::Sender<Option<String>>,
     writes: mpsc::Sender<Write>,
     usage: Arc<tokio::sync::Semaphore>,
@@ -207,7 +206,6 @@ impl Store {
             .spawn(move || write_loop(conn, queue, uploads, &database, pacer))?;
         Ok(Self {
             enrollment: room.into(),
-            notes: tokio::sync::watch::channel(()).0,
             agenda: tokio::sync::broadcast::channel(128).0,
             writes,
             usage: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -258,21 +256,6 @@ impl Store {
 
     pub async fn complete_review(&self, range: weft_proto::ReviewRange) -> Result<(), String> {
         self.write(move |done| Write::Review { range, done }).await
-    }
-
-    pub async fn edit_note(
-        &self,
-        session: String,
-        change: weft_proto::NoteEdit,
-    ) -> Result<(), String> {
-        self.write(move |done| Write::Note {
-            session,
-            change,
-            done,
-        })
-        .await?;
-        self.notes.send_replace(());
-        Ok(())
     }
 
     pub fn reserve(
@@ -667,9 +650,17 @@ fn validate_schema(db: &Connection) -> anyhow::Result<()> {
 
 /// Shared by new live stores and private archive staging databases.
 pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
-    crate::notebook::schema(conn)?;
     conn.execute_batch(
-        "CREATE TABLE sessions (
+        "CREATE TABLE notes (
+            session TEXT PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL,
+            title TEXT NOT NULL, projects TEXT NOT NULL, body TEXT NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE note_edits (
+            session TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL,
+            start INTEGER NOT NULL, removed INTEGER NOT NULL, inserted TEXT NOT NULL,
+            source TEXT, PRIMARY KEY(session,version)
+         ) WITHOUT ROWID;
+         CREATE TABLE sessions (
                  id          TEXT PRIMARY KEY,
                  cli_session TEXT,
                  title       TEXT NOT NULL DEFAULT '',

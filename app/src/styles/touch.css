@@ -13,9 +13,12 @@
      the focused composer accessible without closing the reader or tree. */
   .workbench.typing > .dock.over,
   .workbench.typing.panel-over > :is(.panel, .panel-curtain) { display: none; }
-  .workbench.typing > .workspace-bar { display: none; }
-  .workbench.typing { grid-template-rows: 0 minmax(0, 1fr); }
-  .workbench.typing.below { grid-template-rows: 0 minmax(0, 1fr) var(--lower); }
+  /* /rename transfers focus from the composer before the keyboard closes. */
+  .workbench.typing:not(:has(> .workspace-bar .title-input)) {
+    grid-template-rows: 0 minmax(0, 1fr);
+    &.below { grid-template-rows: 0 minmax(0, 1fr) var(--lower); }
+    & > .workspace-bar { display: none; }
+  }
   .chat { container-type: size; }
   .composer-text .cm-content, .choices .choices-find, .term-command input { font-size: 16px; }
   .chat-foot .composer-text .cm-editor { max-height: clamp(44px, 34cqh, 280px); }
@@ -26,7 +29,7 @@
     padding-bottom: 6px;
   }
   @container (max-height: 218px) {
-    [data-keyboard] .chat-head { display: none; }
+    [data-keyboard] .chat-head:not(:has(.title-input)) { display: none; }
     [data-keyboard] .chat-foot { max-height: 100cqh; }
     [data-keyboard] .chat-foot .composer-text .cm-editor { max-height: clamp(28px, 100cqh - 68px, 56px); }
   }

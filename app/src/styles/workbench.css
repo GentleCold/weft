@@ -121,6 +121,8 @@
   padding: 0 10px;
   font-size: 13px;
 }
+.workspace-bar > .chat-title { margin-inline: 3px 6px; font-size: 14px; }
+.workspace-tools > .icon-btn { width: auto; }
 .workspace-name { gap: 7px; padding-left: 4px; }
 .workspace-name strong {
   overflow: hidden;
@@ -160,7 +162,7 @@
   color: inherit;
   --thread-color: currentColor;
 }
-.chat-head .workspace-tools button, .chat-head > .icon-btn:has(span) { color: #555968; }
+.chat-head .workspace-tools button { color: #555968; }
 @media (hover: hover) {
   .chat-head .workspace-tools button:not(.on):hover { background: var(--hl-soft); }
 }
@@ -179,14 +181,16 @@
   }
 }
 @media (width > 760px) and (not ((pointer: coarse) and (max-height: 540px))) {
-  @container (max-width: 650px) {
+  @container (max-width: 740px) {
     .workspace-tools button { padding-inline: 8px; }
     .workspace-tools button span, .workspace-bar .resume-views span { display: none; }
     .workspace-tools { gap: 0; }
   }
   @container (max-width: 490px) {
     .pane-layout .switch-trigger > span { display: none; }
-    .workspace-name { padding-left: 0; gap: 4px; }
+    .workspace-name { display: none; }
+    .workspace-tools button { padding-inline: 6px; }
+    .pane-layout { margin-left: 0; padding-left: 4px; }
     .workspace-bar > .icon-btn { width: 28px; }
   }
   .chat-head:has(.switch-list) { z-index: 6; }
@@ -264,8 +268,8 @@
   .chat-head .switch-list:has(.pane-choices) { width: min(264px, 90vw); }
   .chat-head .workspace-bar { display: block; padding: 0; height: auto; border: 0; background: none; }
   .workspace-tools { flex-direction: column; gap: 0; }
-  .workspace-tools button[data-panel] { position: relative; margin-top: 7px; }
-  .workspace-tools button[data-panel]::before {
+  .workspace-tools button + button[data-panel] { position: relative; margin-top: 7px; }
+  .workspace-tools button + button[data-panel]::before {
     content: "";
     position: absolute;
     inset: -4px 9px auto;

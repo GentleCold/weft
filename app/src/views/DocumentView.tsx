@@ -28,7 +28,10 @@ export function DocumentView(props: {
     let timer = 0;
     const watcher = new ResizeObserver(() => {
       clearTimeout(timer);
-      if (area.clientWidth) timer = window.setTimeout(() => setWidth(area.clientWidth), 100);
+      const next = area.clientWidth;
+      if (!next) return;
+      if (!width()) setWidth(next);
+      else if (width() !== next) timer = window.setTimeout(() => setWidth(next), 100);
     });
     watcher.observe(area);
     return () => { watcher.disconnect(); clearTimeout(timer); };

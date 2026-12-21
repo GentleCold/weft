@@ -8,7 +8,7 @@ import type { JSX } from "@solidjs/web";
 import { reasonOf } from "../lib/format";
 import { createLoad } from "../lib/load";
 import type { Extension } from "../proto";
-import { content, extensions, extensionVersion, reachable, setExtension } from "../state/sessions";
+import { content, extensions, extensionVersion, reachable, refreshContext, setExtension } from "../state/sessions";
 import { extensionKind, setExtensionKind, view } from "../state/ui";
 import { t } from "../strings";
 import { Icon } from "./ui";
@@ -18,6 +18,7 @@ const KINDS = ["plugin", "skill", "command", "mcp"] as const;
 export function Extensions(props: { sessionId: string }): JSX.Element {
   const listing = createLoad(() => extensions(props.sessionId), { clearOnError: true });
   const list = () => listing.data()?.extensions;
+  const partial = () => !!listing.data()?.partial;
   const [failure, setFailure] = createSignal("");
   const problem = () => listing.problem() || failure();
   const switching = () => content.views[props.sessionId]?.switchingExtension;
@@ -47,10 +48,16 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
   /** The kinds with a heading: while something is looked for, those that
    *  hold it; otherwise plugins and skills, and commands and MCP servers
    *  where the CLI has any. */
-  const shown = () =>
-    extensionKind() ? [extensionKind()!] : KINDS.filter((kind) =>
-      sought().trim() || kind === "command" || kind === "mcp" ? groups()[kind].length > 0 : true,
-    );
+  const missingPlugins = () => partial() && !groups().plugin.length;
+  const shown = () => {
+    const selected = extensionKind();
+    if (selected) return selected === "plugin" && missingPlugins() ? [] : [selected];
+    return KINDS.filter((kind) => {
+      if (kind === "plugin" && missingPlugins()) return false;
+      if (sought().trim() || kind === "command" || kind === "mcp") return groups()[kind].length > 0;
+      return true;
+    });
+  };
   return (
     <Show when={list()} fallback={
       <>
@@ -72,10 +79,23 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
           onInput={(event) => setSought(event.currentTarget.value)}
         />
       </label>
+      <Show when={partial()}>
+        <p class="hint" role="status">
+          {t.panel.partialExtensions}{" "}
+          <Show when={extensionKind() === "plugin" && missingPlugins()}>
+            <button type="button" class="link" onClick={() => setExtensionKind(undefined)}>
+              {t.panel.showExtensions}
+            </button>{" "}
+          </Show>
+          <button type="button" class="link" disabled={pending()} onClick={() => refreshContext(props.sessionId)}>
+            {t.viewer.reload}
+          </button>
+        </p>
+      </Show>
       <Show when={problem()}>
         <p class="hint problem">{problem()}</p>
       </Show>
-      <Show when={sought().trim() && shown().length === 0}>
+      <Show when={sought().trim() && shown().length === 0 && !partial()}>
         <p class="hint">{t.panel.noMatch}</p>
       </Show>
       <For each={shown()}>
@@ -101,7 +121,10 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
                       <Name extension={extension()} sessionId={props.sessionId} />
                       {/* Where it comes from, unless that is its own name. */}
                       <Show when={extension().source && extension().source !== extension().name}>
-                        <span class="extension-source">{extension().source === "shared" ? t.panel.shared : extension().source}</span>
+                        <span class="extension-source">
+                          {extension().source === "shared" ? t.panel.shared : extension().source === "user"
+                            ? t.panel.userScope : extension().source === "project" ? t.panel.projectScope : extension().source}
+                        </span>
                       </Show>
                       <Show
                         when={extension().switchable}

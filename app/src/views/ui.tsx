@@ -79,19 +79,17 @@ export function IconButton(props: {
   label: string;
   mark?: string;
   caption?: string;
-  showClose?: boolean;
   disabled?: boolean;
   /** Whether what the button shows is on screen now. */
   on?: boolean;
   onClick: () => void;
 }): JSX.Element {
   const label = () => (props.mark ? `${props.label} · ${props.mark}` : props.label);
-  const closing = () => props.on && props.showClose;
   return (
     <button
       type="button"
       class={{ "icon-btn": true, marked: !!props.mark, on: !!props.on }}
-      title={closing() ? `${t.common.close} · ${label()}` : label()}
+      title={label()}
       aria-label={label()}
       disabled={props.disabled}
       aria-pressed={props.on === undefined ? undefined : props.on ? "true" : "false"}
@@ -99,7 +97,6 @@ export function IconButton(props: {
     >
       <Icon name={props.icon} />
       <Show when={props.caption}><span>{props.caption}</span></Show>
-      <Show when={closing()}><Icon name="close" /></Show>
     </button>
   );
 }

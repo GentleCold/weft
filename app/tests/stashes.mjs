@@ -22,7 +22,6 @@ const vite = await createServer({
         export const messageFits = () => false;
         export const connectMachine = () => {};
       `;
-      if (id.endsWith("/state/noteDraft.ts")) return "export const notesSafe = () => true, restoreNote = () => {}";
       if (id.endsWith("/state/answers.ts")) return "export const restoreAnswer = () => {}";
       if (id.endsWith("/state/pairing.ts")) return "export const profileKey = k => k, reserve = async () => () => {}";
       if (id.endsWith("/lib/cache.ts")) return `

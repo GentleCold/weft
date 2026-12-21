@@ -134,6 +134,10 @@ pub struct Wake {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct NextWake {
+    /// A live event subscription has no delivery time, but is not paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paused: Option<bool>,
     #[ts(type = "number | null")]
     pub at: Option<u64>,
     pub revision: String,

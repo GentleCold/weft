@@ -13,7 +13,6 @@ mod hub_link;
 mod language;
 mod navigation;
 mod node;
-mod notebook;
 mod profiles;
 mod reader;
 mod remote;

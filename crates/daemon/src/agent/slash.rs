@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::Value;
-use weft_proto::Choice;
+use weft_proto::SlashCommand;
 
 use super::clip;
 
@@ -81,7 +81,7 @@ fn entries(list: &Value) -> Vec<Entry> {
 }
 
 pub struct Commands {
-    pub available: Arc<Vec<Choice>>,
+    pub available: Arc<Vec<SlashCommand>>,
     terminal: HashSet<String>,
 }
 
@@ -104,14 +104,19 @@ fn choices(entries: &[Entry], terminal: &HashSet<String>) -> Commands {
         if terminal.contains(name) || !seen.insert(name) {
             continue;
         }
-        let bytes = name.len() + entry.description.len() + 32;
+        let alias_of = (name != &entry.name).then(|| format!("/{}", entry.name));
+        let bytes = name.len()
+            + entry.description.len()
+            + 32
+            + alias_of.as_ref().map_or(0, |s| s.len() + 14);
         if bytes > budget || menu.len() == 256 {
             break;
         }
         budget -= bytes;
-        menu.push(Choice {
+        menu.push(SlashCommand {
             label: format!("/{name}"),
             description: entry.description.clone(),
+            alias_of,
         });
     }
     let mut blocked = terminal.clone();
@@ -143,4 +148,23 @@ impl Menu {
         let items = self.entries.insert(entries(list));
         Some(choices(items, self.terminal.as_ref()?))
     }
+}
+
+#[test]
+fn command_aliases_retain_their_source_but_cannot_replace_a_primary_name() {
+    let list = serde_json::json!([{"name":"prepare","aliases":["prep","check"]},"check"]);
+    let menu = acp(&list);
+    let labels: Vec<_> = menu
+        .available
+        .iter()
+        .map(|item| (item.label.as_str(), item.alias_of.as_deref()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("/prepare", None),
+            ("/check", None),
+            ("/prep", Some("/prepare"))
+        ]
+    );
 }

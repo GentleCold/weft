@@ -11,62 +11,24 @@ fn reserve(id: &str) -> (Write, oneshot::Receiver<Result<(), String>>) {
     (write, result)
 }
 
-fn note(insert: String) -> (Write, oneshot::Receiver<Result<(), String>>) {
-    let (done, result) = oneshot::channel();
-    let write = Write::Note {
-        session: "note".into(),
-        change: weft_proto::NoteEdit {
-            base: 0,
-            start: 0,
-            remove: 0,
-            insert,
-            source: None,
-        },
-        done,
-    };
-    (write, result)
-}
-
 #[test]
-fn failed_note_head_rolls_back_its_revision_only() -> Result<()> {
-    let mut db = Connection::open_in_memory()?;
-    crate::store::schema(&db)?;
-    db.execute_batch(
-        "CREATE TRIGGER fail_head BEFORE INSERT ON notes
-         BEGIN SELECT raise(ABORT,'head failed'); END;",
-    )?;
-    let (first, before) = reserve("before");
-    let (edit, rejected) = note("draft".into());
-    let (last, after) = reserve("after");
-    Background::default().commit_batch(
-        &mut db,
-        &mut false,
-        vec![first, edit, last],
-        &Uploads::new("uploads".into()),
-    );
-    assert!(before.blocking_recv()?.is_ok());
-    assert!(rejected
-        .blocking_recv()?
-        .unwrap_err()
-        .contains("head failed"));
-    assert!(after.blocking_recv()?.is_ok());
-    assert!(!db.prepare("SELECT 1 FROM note_edits")?.exists([])?);
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, u32>(0))?,
-        2
-    );
-    Ok(())
-}
-
-#[test]
-fn disk_full_during_note_stops_the_batch_before_autocommit() -> Result<()> {
+fn disk_full_during_draft_stops_the_batch_before_autocommit() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     crate::store::schema(&db)?;
     let pages: u32 = db.pragma_query_value(None, "page_count", |r| r.get(0))?;
     let _: u32 = db.pragma_update_and_check(None, "max_page_count", pages, |r| r.get(0))?;
-    // Both reservations fit in existing pages. Only the note needs more.
+    // Both reservations fit in existing pages. Only the draft needs more.
     let (first, before) = reserve("before");
-    let (edit, rejected) = note("x".repeat(1 << 20));
+    let (done, rejected) = oneshot::channel();
+    let edit = Write::Commit {
+        session: "draft".into(),
+        meta: Meta {
+            draft: "x".repeat(1 << 20),
+            ..Meta::default()
+        },
+        change: Change::Draft,
+        done,
+    };
     let (last, after) = reserve("after");
     Background::default().commit_batch(
         &mut db,
@@ -79,7 +41,7 @@ fn disk_full_during_note_stops_the_batch_before_autocommit() -> Result<()> {
     assert!(!matches!(after.blocking_recv(), Ok(Ok(()))));
     assert!(db.is_autocommit());
     assert!(!db
-        .prepare("SELECT 1 FROM sessions UNION ALL SELECT 1 FROM note_edits")?
+        .prepare("SELECT 1 FROM sessions UNION ALL SELECT 1 FROM drafts")?
         .exists([])?);
     Ok(())
 }

@@ -225,16 +225,10 @@ pub enum Query {
     ResolveUploads {
         ids: Vec<String>,
     },
-    Article {
-        project: String,
-        version: u32,
-        #[ts(optional)]
-        publish: Option<crate::Article>,
-    },
-    Note {
-        #[ts(optional)]
-        version: Option<u32>,
-    },
+    // Protocol 11 callers get a failed reply instead of waiting for a timeout.
+    #[ts(skip)]
+    #[serde(rename = "note", alias = "article")]
+    Retired,
     ReadThread {
         read: crate::ReadThread,
     },
@@ -461,7 +455,9 @@ pub enum ProfileAction {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
-    Notes,
+    #[ts(skip)]
+    #[serde(rename = "notes")]
+    Retired,
     /// Successive local midnights on the viewing device, in Unix milliseconds.
     /// Each pair bounds one day, including short and long daylight-saving days.
     Usage {
@@ -689,6 +685,16 @@ pub enum ExtensionKind {
     Mcp,
 }
 
+/// One command announced by a harness. Aliases inherit the original command's visibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SlashCommand {
+    pub label: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alias_of: Option<String>,
+}
+
 /// A skill, plugin, command or MCP server of an agent CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Extension {
@@ -705,6 +711,14 @@ pub struct Extension {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub disabled_by_cli: Option<String>,
+    /// False for extensions that only the model can invoke in Claude Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_invocable: Option<bool>,
+    /// Other spellings of the same file, for checking live CLI announcements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aliases: Option<Vec<String>>,
     /// Whether `SetExtension` works for it.
     pub switchable: bool,
     /// The file that says what it is, for `ReadFile`: a skill's `SKILL.md`,
@@ -799,24 +813,6 @@ pub enum Reply {
     },
     Uploads {
         files: Vec<Attachment>,
-    },
-    Notes {
-        notes: Vec<crate::NoteHead>,
-    },
-    Note {
-        note: crate::Note,
-    },
-    ArticlePreview {
-        folder: String,
-        categories: Vec<crate::Category>,
-        images: Vec<String>,
-        digest: String,
-    },
-    ArticleSaved {
-        path: String,
-    },
-    NoteSaved {
-        version: u32,
     },
     FilesChanged {
         revision: String,
@@ -979,6 +975,10 @@ pub enum Reply {
     },
     Extensions {
         extensions: Vec<Extension>,
+        /// Discovery was incomplete. Show available entries and allow a retry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        partial: Option<bool>,
     },
     /// The answer to `Query::Memory`, in the order the files are listed.
     Memory {
@@ -1141,13 +1141,10 @@ pub enum ClientToDaemon {
         selection: FileSelection,
         restore: bool,
     },
-    EditNote {
+    #[ts(skip)]
+    #[serde(rename = "edit_note")]
+    Retired {
         request_id: String,
-        session_id: String,
-        #[serde(default)]
-        #[ts(optional, type = "number")]
-        archive_seen: ArchiveRevision,
-        change: crate::NoteEdit,
     },
     Hello {
         protocol: u32,
@@ -1406,7 +1403,6 @@ pub enum DaemonToClient {
         reset: bool,
         entries: std::collections::BTreeMap<String, Option<crate::NextWake>>,
     },
-    NotesChanged,
     Welcome {
         version: String,
     },
@@ -1462,7 +1458,7 @@ pub enum DaemonToClient {
         items: Vec<Item>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        commands: Option<Vec<crate::Choice>>,
+        commands: Option<Vec<SlashCommand>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         hidden_files: Option<FileSelection>,

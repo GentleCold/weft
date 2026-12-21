@@ -170,6 +170,54 @@ test("the composer offers a fresh session first, including after full-width inpu
   }
 });
 
+test("Claude omits model-only skills from manual completions", async () => {
+  const { slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
+  const skill = { name: "prepare", kind: "skill", enabled: true, user_invocable: false };
+  const announced = ["/prepare", "/audit:check"].map(label => ({ label, description: "stale" }));
+  announced.push({ label: "/prep", description: "alias", alias_of: "/prepare" });
+  announced.push({ label: "/verify", description: "plugin alias", alias_of: "/audit:check" });
+  const linked = { ...skill, aliases: ["linked"] };
+  const names = [{ label: "/linked" }, { label: "/alt", alias_of: "/linked" }];
+  const visible = list => slashMenu("claude", names, list).map(x => x.value).filter(v => ["/linked", "/alt"].includes(v));
+  assert.deepEqual(visible([linked]), []);
+  const shadowed = { ...linked, enabled: false, source: "project" };
+  const winner = { ...skill, user_invocable: true, source: "user" };
+  for (const list of [[winner, shadowed], [shadowed, { ...winner, source: "shared" }]]) {
+    assert.deepEqual(visible(list), []);
+    assert.ok(slashMenu("claude", names, list).some(x => x.value === "/prepare"));
+  }
+  assert.deepEqual(visible([linked, { ...skill, name: "linked", user_invocable: true }]), ["/linked", "/alt"]);
+  const disabled = { kind: "plugin", name: "audit", enabled: false };
+  assert.ok(!slashMenu("claude", announced, [disabled]).some(x => x.value === "/audit:check" || x.value === "/verify"));
+  const replacement = { ...skill, name: "audit:check", user_invocable: true };
+  assert.ok(slashMenu("claude", announced, [disabled, replacement]).some(x => x.value === "/audit:check"));
+  const loading = slashMenu("claude", announced, undefined);
+  assert.ok(loading.some(x => x.value === "/new"));
+  assert.ok(!loading.some(x => x.value === "/prepare"));
+  assert.ok(slashMenu("claude", announced, []).some(x => x.value === "/prepare"));
+  const menu = slashMenu("claude", announced, [
+    skill, { ...skill, name: "check", user_invocable: true }, { ...skill, name: "audit:check", source: "audit" },
+  ]);
+  assert.ok(!menu.some(x => x.value === "/audit:check"));
+  assert.ok(!menu.some(x => x.value === "/prepare" || x.value === "/prep"));
+  assert.ok(menu.some(x => x.value === "/check"));
+  assert.ok(slashMenu("codex", [], [skill]).some(x => x.value === "$prepare"));
+  for (const off of [{ ...skill, enabled: false }, { ...skill, disabled_by_cli: "disabled" }]) {
+    assert.ok(!slashMenu("claude", announced, [off]).some(x => x.value === "/prepare" || x.value === "/prep"));
+    const on = { ...skill, user_invocable: true, source: "shared" };
+    for (const list of [[off, on], [on, off]]) {
+      assert.ok(slashMenu("claude", announced, list).some(x => x.value === "/prepare"));
+    }
+  }
+  for (const user_invocable of [false, true]) {
+    const personal = { ...skill, user_invocable, source: "user" };
+    const shared = { ...skill, user_invocable: !user_invocable, source: "shared" };
+    for (const list of [[personal, shared], [shared, personal]]) {
+      assert.equal(slashMenu("claude", announced, list).some(x => x.value === "/prepare"), user_invocable);
+    }
+  }
+});
+
 test("Antigravity effort completion uses only the active model's choices", async () => {
   const { completion, slashMenu, suggestions } = await vite.ssrLoadModule("/src/lib/slash.ts");
   assert.equal(slashMenu("agy", [], []).some(x => x.value === "/effort"), false);

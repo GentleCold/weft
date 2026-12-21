@@ -1,6 +1,6 @@
 // Resolve shortcuts from a fixed vocabulary. The daemon can suggest a
 // spelling and description, never a client action or a shell command.
-import { EFFORTS, type Choice, type Cli, type Extension, type Item } from "../proto";
+import { EFFORTS, type Cli, type Extension, type Item, type SlashCommand } from "../proto";
 import { t } from "../strings";
 import type { IconName } from "./icons";
 
@@ -27,7 +27,7 @@ const aliases = new Map<string, Local>([
 
 const owns = (cli: Cli, name: string) => Object.hasOwn(native[cli], name);
 
-export function isNative(cli: Cli, name: string, announced?: Choice[]) {
+export function isNative(cli: Cli, name: string, announced?: SlashCommand[]) {
   return owns(cli, name.slice(1)) || !!announced?.some((choice) => choice.label === name);
 }
 
@@ -49,7 +49,7 @@ export function canGuide(cli: Cli, row?: Item) {
 
 /** Keep commands, including a manually typed /plan, in their own mode.
  *  A slash alone or the first component of an absolute path stays editable. */
-export function planPrompt(cli: Cli, text: string, announced?: Choice[]): string {
+export function planPrompt(cli: Cli, text: string, announced?: SlashCommand[]): string {
   const input = text.trimStart();
   const token = /^\/[^/\s]+(?=\s|$)/.exec(input)?.[0];
   if (token && (token.startsWith("/cli:") ||
@@ -76,7 +76,7 @@ function row(value: string, note: string, icon: IconName): Suggestion {
   return { value, label: value, note, icon };
 }
 
-export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions: Extension[],
+export function slashMenu(cli: Cli, announced: SlashCommand[] | undefined, extensions: Extension[] | undefined,
   levels = cli === "agy" ? [] : EFFORTS[cli]) {
   const items = new Map<string, Suggestion>();
   const add = (choice: Suggestion) => {
@@ -89,20 +89,51 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
     if (name === "effort" && !levels.length || owns(cli, name)) continue;
     add(row("/" + name, c.local[name], local[name]));
   }
+  // Local and built-in choices are safe to show before checking the inventory.
+  if (cli === "claude" && !extensions) return [...items.values()];
+  // The daemon lists resolved harness skills before shared fallbacks.
+  // Keep the active definition even if a CLI still announces the old one.
+  const definitions = new Map<string, Extension>();
+  const plugins = new Map<string, boolean>();
+  const restricted = new Set<string>();
+  const enabled = (item: Extension) => item.enabled && !item.disabled_by_cli;
+  for (const item of extensions ?? []) {
+    if (item.kind === "plugin") plugins.set(item.name, plugins.get(item.name) || enabled(item));
+    if (item.kind !== "skill" && item.kind !== "command") continue;
+    if (cli === "claude" && (!enabled(item) || item.user_invocable === false)) {
+      for (const alias of item.aliases ?? []) restricted.add(alias);
+    }
+    const previous = definitions.get(item.name);
+    const local = cli === "claude" && previous?.source === "shared" && item.source !== "shared";
+    if (!previous || enabled(item) && (!enabled(previous) || local)) definitions.set(item.name, item);
+  }
+  const hidden = (label: string) => {
+    if (cli !== "claude") return false;
+    const name = label.slice(1);
+    const item = definitions.get(name);
+    if (item) return !enabled(item) || item.user_invocable === false;
+    if (restricted.has(name)) return true;
+    // A disabled plugin may not have an install path to enumerate.
+    const colon = name.indexOf(":");
+    return colon > 0 && plugins.get(name.slice(0, colon)) === false;
+  };
   const command = (label: string, note: string, icon: IconName) => {
     // A remote command cannot silently replace a local action. The
     // explicit spelling survives history recall, copying and offline sends.
     if (label === "/btw" || label === "/note") return;
+    if (hidden(label)) return;
     if (shortcut(cli, label) || label.startsWith("/cli:")) {
       if (cli === "codex") return;
       if (["/new", "/reset", "/clear"].includes(label) && cli === "claude" && icon === "shuttle") return;
       add(row("/cli:" + label.slice(1), t.cli[cli] + " · " + (note || label), icon));
     } else add(row(label, note, icon));
   };
-  for (const item of announced ?? []) command(item.label, item.description, "shuttle");
-  for (const item of extensions) {
-    if (!item.enabled || item.disabled_by_cli || item.kind !== "skill" && item.kind !== "command" ||
-        !/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
+  for (const item of announced ?? []) {
+    if (item.alias_of && hidden(item.alias_of)) continue;
+    command(item.label, item.description, "shuttle");
+  }
+  for (const item of definitions.values()) {
+    if (!enabled(item) || !/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
     const call = (cli === "codex" ? "$" : "/") + item.name;
     command(call, item.description, "extension");
   }

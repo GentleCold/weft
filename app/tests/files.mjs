@@ -12,8 +12,9 @@ globalThis.window = { setTimeout, clearTimeout };
 const imports = registerHooks({
   resolve(name, context, next) {
     if (name === "../proto") return next("../proto/constants.ts", context);
-    return next(["../lib/bytes", "../lib/fileBlocks", "../lib/filetypes", "../strings", "./icons", "./paths", "./bytes"]
-      .includes(name) ? name + ".ts" : name, context);
+    const modules = ["../lib/bytes", "../lib/fileBlocks", "../lib/filetypes", "../lib/paths", "../strings",
+      "./icons", "./paths", "./bytes"];
+    return next(modules.includes(name) ? name + ".ts" : name, context);
   },
 });
 after(() => imports.deregister());
@@ -294,4 +295,20 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   calls[8].reject(Error("request timed out"));
   await tick();
   assert.equal(calls.length, 9);
+
+  // A PDF can use raw blocks without opening another connection. An older
+  // daemon can still answer with the existing inline metadata.
+  const pdf = createRoot(dispose => {
+    createEffect(() => fileOf("other", "pages.PDF"), () => {});
+    return dispose;
+  });
+  t.after(pdf);
+  await tick();
+  const request = calls[9];
+  assert.equal(request.request.binary, true);
+  assert.equal(request.separate, false);
+  assert.ok(request.blocks);
+  request.resolve({ kind: "file", digest: "old", data: null });
+  await tick();
+  assert.equal(fileOf("other", "pages.PDF", false).validation, undefined);
 });

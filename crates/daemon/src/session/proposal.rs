@@ -270,17 +270,18 @@ fn delay(input: &str) -> anyhow::Result<u64> {
 pub(crate) fn selection(
     config: &Config,
     preset_id: String,
-    inherit: Option<&SessionSpec>,
+    inherit: Option<&ThreadSelection>,
     provider: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
 ) -> anyhow::Result<weft_proto::ThreadSelection> {
     let preset = config.presets.get(&preset_id).context("unknown harness")?;
+    let inherit = inherit.filter(|s| s.preset_id == preset_id);
     let provider_id = match provider {
         Some(name) => Some(config.profiles.resolve_provider(name)?),
         None => inherit.and_then(|s| s.provider_id.clone()),
     };
-    let same = inherit.filter(|s| s.provider_id == provider_id && s.preset_id == preset_id);
+    let same = inherit.filter(|s| s.provider_id == provider_id);
     let model = match model {
         Some(name) => {
             ensure!(
@@ -354,7 +355,22 @@ fn thread(
             .clone(),
         None => spec.preset_id.clone(),
     };
-    let inherit = (!account && preset_id == spec.preset_id).then_some(spec);
+    let current = ThreadSelection {
+        preset_id: spec.preset_id.clone(),
+        provider_id: spec.provider_id.clone(),
+        model: spec.model.clone(),
+        effort: spec.effort,
+    };
+    let inherit = if account {
+        None
+    } else if preset_id == current.preset_id {
+        Some(&current)
+    } else {
+        config
+            .thread_defaults
+            .iter()
+            .find(|s| s.preset_id == preset_id)
+    };
     let selected = selection(
         config,
         preset_id,
@@ -799,6 +815,79 @@ mod tests {
             .unwrap(),
         );
         Arc::new(config)
+    }
+
+    #[test]
+    fn switching_from_claude_uses_only_the_executing_machines_codex_choice() {
+        let mut config = Arc::try_unwrap(snapshot(None)).ok().unwrap();
+        config.projects.push(ProjectLocation {
+            id: "p".into(),
+            name: "Example".into(),
+            cwd: ".".into(),
+        });
+        for (id, cli) in [("a", Cli::Claude), ("b", Cli::Codex)] {
+            config.presets.insert(
+                id.into(),
+                Preset {
+                    id: id.into(),
+                    cli,
+                    machine_id: "here".into(),
+                    env_id: None,
+                    last_effort: None,
+                    created_at: 1,
+                },
+            );
+        }
+        let parent = config.sessions.get_mut("source").unwrap();
+        parent.provider_id = Some("claude-only".into());
+        parent.model = Some("parent".into());
+        let create = |config: &Config, harness: Option<&str>, account| {
+            let options = Options {
+                harness: harness.map(str::to_owned),
+                account,
+                provider: None,
+                model: None,
+                effort: None,
+            };
+            let start = Start {
+                title: "Example".into(),
+                worktree: None,
+            };
+            thread(config, &config.sessions["source"], None, options, start)
+                .unwrap()
+                .selection
+        };
+        assert_eq!(
+            create(&config, None, false).provider_id.as_deref(),
+            Some("claude-only")
+        );
+        assert_eq!(create(&config, Some("codex"), false).provider_id, None);
+        for provider_id in [Some("codex-only".to_owned()), None] {
+            let saved = ThreadSelection {
+                preset_id: "b".into(),
+                provider_id,
+                model: Some("chosen".into()),
+                effort: Some(Effort::Low),
+            };
+            config.thread_defaults = vec![saved.clone()];
+            assert_eq!(create(&config, Some("codex"), false), saved);
+            let login = create(&config, Some("codex"), true);
+            assert_eq!(login.provider_id, None);
+            assert_eq!(login.model, None);
+            let override_model = selection(
+                &config,
+                "b".into(),
+                Some(&saved),
+                None,
+                Some("custom"),
+                Some("high"),
+            )
+            .unwrap();
+            assert_eq!(override_model.model.as_deref(), Some("custom"));
+            assert_eq!(override_model.effort, Some(Effort::High));
+            let foreign = selection(&config, "a".into(), Some(&saved), None, None, None).unwrap();
+            assert_eq!((foreign.provider_id, foreign.model), (None, None));
+        }
     }
 
     #[test]

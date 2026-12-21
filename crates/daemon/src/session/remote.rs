@@ -99,6 +99,7 @@ impl Session {
                 .map_err(anyhow::Error::msg)?;
             let mut payload = RemoteAction {
                 reference: false,
+                use_defaults: None,
                 provider: None,
                 model: None,
                 effort: None,
@@ -128,6 +129,9 @@ impl Session {
                         "Remote creation uses the registered directory."
                     );
                     payload.title = start.title;
+                    if !options.account && options.provider.is_none() {
+                        payload.use_defaults = Some(true);
+                    }
                     payload.provider = options.provider;
                     payload.model = options.model;
                     payload.effort = options.effort;
@@ -135,10 +139,18 @@ impl Session {
                 }
                 _ => anyhow::bail!("Choose a destination project."),
             };
-            let (from, to) = control.target(&name)?;
+            let (from, target) = control.target(&name)?;
+            // Older peers sign the original action shape and use native login.
+            if !target
+                .version
+                .as_deref()
+                .is_some_and(|v| weft_common::release::newer(v, "0.1.28"))
+            {
+                payload.use_defaults = None;
+            }
             let request = RemoteRequest {
                 from,
-                to,
+                to: target.id,
                 turn: self.remote_turn.clone().unwrap_or_else(weft_common::new_id),
                 source: ThreadRevision {
                     id: self.id.clone(),

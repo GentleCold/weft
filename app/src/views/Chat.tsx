@@ -6,7 +6,7 @@ import type { JSX } from "@solidjs/web";
 
 import { editBatches, type FileChange, threadEdits, visibleStep } from "../lib/changes";
 import { touch } from "../lib/device";
-import { branchLabel, clockTime, reasonOf, spanText } from "../lib/format";
+import { clockTime, reasonOf, spanText } from "../lib/format";
 import type { LinkStatus } from "../lib/link";
 import { byId, lowerBound } from "../lib/list";
 import { createLoad } from "../lib/load";
@@ -14,20 +14,20 @@ import { briefPath } from "../lib/paths";
 import { firstStep, needsReply, startsTurn, type Run, STEP_PAGE, type StepPage, stepRuns } from "../lib/steps";
 import type { ContextUsage, Session, TurnStats, Usage } from "../proto";
 import { boundaries, followRuns, locations } from "../state/runs";
-import { closeThreadPanel, openNote, openWakes, panelOf } from "../state/thread";
+import { closeThreadPanel, panelOf } from "../state/thread";
 import { reading } from "../state/reading";
 import { related } from "../state/related";
 import { attach, insertText } from "../state/attachments";
 import {
   archiveSession, archiving, confirmAccess, forkSession, hub, machineOf, markRead, missingMessages,
-  renameSession, targetOf, sessionOf, threadRevision,
+  targetOf, sessionOf, threadRevision,
 } from "../state/hub";
 import {
   content, query, readTail, receivedThrough, retryMachine,
   rewind, rewindOccupied, synchronized, syncSession, unwatch, type ViewItem, watch,
 } from "../state/sessions";
 import {
-  pinnedPreview, setPinnedPreview, narrow,
+  browsingMachine, pinnedPreview, setPinnedPreview, narrow,
   opened,
   restoreViewer,
   viewerLayer,
@@ -46,7 +46,7 @@ import {
   setDialog,
   setSought,
   sought,
-  showPanel, panelTarget, split, switchRun,
+  showPanel, panelTarget, split,
 } from "../state/ui";
 import { paneMotion } from "../lib/motion";
 import { t } from "../strings";
@@ -60,7 +60,7 @@ import { useWorkingCopy } from "./workingCopy";
 import { Switcher } from "./Switcher";
 import { WorkspaceBar } from "./WorkspaceBar";
 import { ExcerptTools } from "./ExcerptTools";
-import { ThreadNote } from "./ThreadNote";
+import { renameThread, ThreadTitle } from "./ThreadTitle";
 import { Wakes } from "./Wakes";
 import { TurnRail } from "./TurnRail";
 import { Button, CopyMessage, Icon, IconButton, StateMark, BusyDots, ThreadFinish, ThreadLoader, Weave } from "./ui";
@@ -75,6 +75,12 @@ export function Chat(props: {
   const id = untrack(() => props.session);
   const session = createMemo(() => sessionOf(id));
   const focused = createMemo(() => selected() === id);
+  const destination = createMemo(() => {
+    const current = byId(hub.machines, browsingMachine()) ?? hub.machines[0];
+    if (current?.endpoint) return current;
+    return hub.machines.find(m => m.online && m.endpoint) ?? hub.machines.find(m => m.endpoint);
+  });
+  const firstProject = () => hub.projects.find(p => p.machine_id === destination()?.id);
   let root!: HTMLElement;
   // Files dragged over a session are dropped into its next message.
   const [dropping, setDropping] = createSignal(false);
@@ -134,13 +140,14 @@ export function Chat(props: {
               <Show when={hub.loaded} fallback={<p>{t.link.connecting}</p>}>
                 <p>{hub.machines.length ? t.chat.empty : t.chat.firstSteps}</p>
                 <div class="start-actions">
-                  <Show when={hub.machines.length} fallback={
+                  <Show when={destination()} fallback={
                     <Button kind="primary" onClick={() => setDialog({ kind: "settings" })}>{t.side.settings}</Button>
                   }>
                     <Button kind="primary" onClick={() => {
-                      const project = hub.projects.find((item) => byId(hub.machines, item.machine_id)?.online) ?? hub.projects[0];
-                      setDialog(project ? { kind: "session", project } : { kind: "project", project: null });
-                    }}><Icon name="plus" />{hub.projects.length ? t.side.newSession : t.side.newProject}</Button>
+                      const project = firstProject();
+                      setDialog(project ? { kind: "session", project }
+                        : { kind: "project", project: null, machineId: destination()?.id });
+                    }}><Icon name="plus" />{firstProject() ? t.side.newSession : t.side.newProject}</Button>
                     <Button onClick={() => setDialog({ kind: "search" })}><Icon name="search" />{t.search.open}</Button>
                   </Show>
                 </div>
@@ -198,9 +205,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const syncing = () => machine()?.online && (daemon() === "online" || daemon() === "connecting") && view()?.syncing;
   const opening = () => !view()?.loaded && !view()?.preview?.length && machine()?.online &&
     !view()?.syncError && !view()?.error && (daemon() === "connecting" || syncing());
-  const progress = () => view()?.rewinding ? t.chat.rewinding :
-    syncing() && (view()?.loaded || view()?.preview?.length) ? t.chat.syncing : undefined;
-
   // A cached machine id is enough to display local items. Only a current
   // Hub grant can start a tunnel. The pane outlives either connection.
   createEffect(
@@ -218,33 +222,18 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   createEffect(() => props.session.id, (mounted) => () => unwatch(mounted));
 
   followRuns(id);
-  const tab = () => panelOf(id)?.tab;
-  createEffect(() => archived() && tab() === "wake", (hide) => { if (hide) closeThreadPanel(id); });
-  const wake = () => content.wakes[machine()?.id ?? ""]?.[id];
+  const wakeOpen = () => panelOf(id);
+  createEffect(() => archived() && wakeOpen(), (hide) => { if (hide) closeThreadPanel(id); });
   const close = () => {
     if (stack.querySelector(".thread-panel")?.contains(document.activeElement)) {
-      stack.closest(".chat")?.querySelector<HTMLButtonElement>(
-        ".chat-head > button[aria-pressed=true], .workspace-tools .icon-btn[aria-pressed=true]",
-      )?.focus({ preventScroll: true });
+      const trigger = narrow() ? ".chat.focused .switch-trigger" : ".workspace-tools .icon-btn[aria-pressed=true]";
+      stack.closest(".workbench")?.querySelector<HTMLButtonElement>(trigger)?.focus({ preventScroll: true });
     }
     closeThreadPanel(id);
   };
   const move = paneMotion(":scope > .thread-main");
-  createEffect(tab, () => move(stack));
-  const ThreadActions = () => <>
-    <Show when={!archived()}>
-      <IconButton icon="fresh" label={t.session.freshTitle} caption={t.session.fresh}
-        onClick={() => setDialog({ kind: "fresh", thread: { ...props.session } })} />
-    </Show>
-    <IconButton icon="note" caption={t.thread.noteTab} showClose={!narrow()}
-      label={t.thread.note} on={tab() === "note"}
-      onClick={() => tab() === "note" ? close() : openNote(id)} />
-  </>;
-  const Wake = () => <IconButton icon="wake" caption={t.wake.tab} showClose={!narrow()}
-      label={t.wake.title} on={tab() === "wake"}
-      mark={wake() ? wake()?.at ? t.wake.next(clockTime(wake()!.at!)) : t.wake.count(wake()!.count) : undefined}
-      onClick={() => tab() === "wake" ? close() : openWakes(id)} />;
-  createEffect(() => !!tab() && props.focused, (visible) => {
+  createEffect(wakeOpen, () => move(stack));
+  createEffect(() => wakeOpen() && props.focused, (visible) => {
     if (!visible) return;
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
@@ -373,7 +362,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   };
   const [covered, setCovered] = createSignal(false);
   let stack!: HTMLDivElement;
-  createEffect(() => !!tab(), (open) => {
+  createEffect(() => wakeOpen(), (open) => {
     if (!open) { setCovered(false); return; }
     const watch = new ResizeObserver(() => setCovered(getComputedStyle(list).visibility === "hidden"));
     watch.observe(stack);
@@ -395,7 +384,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   const scan = <T,>(items: ViewItem[], project: (items: ViewItem[]) => T) => untrack(() => project(items));
   const visible = createMemo(() => scan(page.shown(), (items) => items.filter(visibleStep)));
 
-  // Keep one summary per visible turn. Follow only a live detail page.
+  // Keep one summary per consecutive run. Follow only a live detail page.
   const runs = createMemo(() => {
     const parts = page.parts();
     return scan(visible(), (items) => stepRuns(items, parts));
@@ -528,12 +517,14 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     if (run && !run.positions.length && page.attached() && view()?.state === "running") return run;
   });
   const activity = createMemo(() => {
-    const tools = page.toolActivity();
+    const tools = page.toolActivity(page.attached() ? runs().activityFrom : Infinity);
     return tools?.call || liveRun() ? tools : undefined;
   });
   const runFrom = (ord: number) => {
     const run = runs().get(ord);
-    if (run?.start === ord && grouped(run) && run !== liveRun()) return run;
+    // An older concurrent call can occupy the status line. In that case
+    // the newest compact group needs its own header in the transcript.
+    if (run?.start === ord && grouped(run) && (run !== liveRun() || activity()?.call?.earlier)) return run;
   };
   const folded = (ord: number) => {
     const run = runs().get(ord);
@@ -712,12 +703,6 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     }
   };
 
-  const [renaming, setRenaming] = createSignal(false);
-  const title = () => props.session.title || t.side.untitled;
-  const rename = (title: string | null) => {
-    setRenaming(false);
-    if (!archived() && title?.trim() && title.trim() !== props.session.title) renameSession(id, title.trim());
-  };
   /** Whether the agent is at work on a message it has not answered yet. */
   const awaited = () => busy() && (view()?.items.at(-1)?.body.kind ?? "user") === "user";
   // Why the last fork did not happen, until a turn starts.
@@ -755,70 +740,32 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
 
   return (
     <>
-      <header class="chat-head" onDblClick={(event) => {
-        if (!narrow() && !event.target.closest("button, input, textarea")) toggleSolo();
-      }}>
-        <span class="only-narrow">
-          <IconButton icon="back" label={tab() ? t.thread.main : t.chat.back}
-            onClick={() => tab() ? close() : setPane("list")} />
-        </span>
-        <div class="chat-title">
-          <Show when={renaming() && !archived()} fallback={
-            <button type="button" class="chat-name" disabled={archived()} title={title()}
-              aria-label={archived() ? title() : title() + " · " + t.chat.rename} onClick={() => setRenaming(true)}>
-              <strong>{title()}</strong>
-            </button>
+      <Show when={narrow() || paneCount() > 1}>
+        <header class="chat-head" onDblClick={(event) => {
+          if (!narrow() && !event.target.closest("button, input, textarea")) toggleSolo();
+        }}>
+          <Show when={narrow()}>
+            <IconButton icon="back" label={wakeOpen() ? t.thread.main : t.chat.back}
+              onClick={() => wakeOpen() ? close() : setPane("list")} />
+          </Show>
+          <ThreadTitle session={props.session} />
+          <Show when={narrow()} fallback={
+            <IconButton icon="close" label={t.chat.closePane} onClick={() => closePane(id)} />
           }>
-            <TitleInput title={props.session.title} onDone={rename} />
-          </Show>
-          <button type="button" class="chat-meta" disabled={archived()} title={archived() ? props.session.cwd : t.session.change} onClick={() => switchRun(props.session)}>
-            <Show when={progress()}>{(label) => (
-              <span class="sync-badge" role="status" aria-label={label()}>
-                <ThreadLoader />
-                <span class="sync-full">{label()}</span>
-                <span class="sync-short">{view()?.rewinding ? t.chat.rewindShort : t.chat.syncing}</span>
-              </span>
-            )}</Show>
-            <span class="chat-who">
-              <span class="chat-engine">{preset() && t.cli[preset()!.cli]} · </span>{machine()?.name}
-            </span>
-            <Show
-              when={props.session.worktree}
-              fallback={
-                <span class="chat-dir" title={props.session.cwd}>
-                  {briefPath(props.session.cwd)}
-                </span>
-              }
-            >
-              {(branch) => (
-                <span class="chip chip-branch" title={`${branch()} · ${props.session.cwd}`}>{branchLabel(branch())}</span>
-              )}
+            <Show when={opened().length && !viewing()}>
+              <button type="button" class="resume-views" aria-label={t.viewer.open(opened().length)}
+                title={t.viewer.open(opened().length)} onClick={restoreViewer}>
+                <Icon name="tabs" /><span>{opened().length}</span>
+              </button>
             </Show>
-          </button>
-        </div>
-        <Show when={!narrow()} fallback={
-          <Show when={opened().length && !viewing()}>
-            <button type="button" class="resume-views" aria-label={t.viewer.open(opened().length)}
-              title={t.viewer.open(opened().length)} onClick={restoreViewer}>
-              <Icon name="tabs" /><span>{opened().length}</span>
-            </button>
+            <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
+            <IconButton icon="folder" label={t.panel.groups.tree} onClick={() => showPanel(panelTarget("tree"))} />
+            <Switcher label={t.panel.title} trigger={<Icon name="tiles" />}>
+              {(dismiss) => <WorkspaceBar dismiss={dismiss} />}
+            </Switcher>
           </Show>
-        }><ThreadActions /></Show>
-        <Show when={!narrow() && !archived()}><Wake /></Show>
-        <Show when={narrow()}>
-          <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
-          <IconButton icon="folder" label={t.panel.groups.tree} onClick={() => showPanel(panelTarget("tree"))} />
-          <Switcher label={t.panel.title} trigger={<Icon name="tiles" />}>
-            {(dismiss) => <WorkspaceBar dismiss={dismiss}>
-              <ThreadActions />
-              <Show when={!archived()}><Wake /></Show>
-            </WorkspaceBar>}
-          </Switcher>
-        </Show>
-        <Show when={paneCount() > 1 && !narrow()}>
-          <IconButton icon="close" label={t.chat.closePane} onClick={() => closePane(id)} />
-        </Show>
-      </header>
+        </header>
+      </Show>
 
       <div class="thread-stack" ref={stack}>
       <div class="thread-main">
@@ -1063,7 +1010,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
               queue={view()?.queue ?? []}
               // Whoever sends a message wants to see what comes of it.
               onSend={latest}
-              onRename={(title) => title ? rename(title) : setRenaming(true)}
+              onRename={(title) => renameThread(props.session, title)}
               onFork={() => {
                 if (activeForks.has(id)) return true;
                 const items = view()?.items ?? [];
@@ -1084,12 +1031,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
         </Show>
       </div>
       </div>
-      <Show when={tab()}>
-        <aside class="thread-panel" aria-label={tab() === "note" ? t.thread.note : t.wake.title}>
-          <Switch>
-            <Match when={tab() === "note"}><ThreadNote id={id} /></Match>
-            <Match when={tab() === "wake"}><Wakes session={props.session} machine={machine()?.id ?? ""} /></Match>
-          </Switch>
+      <Show when={wakeOpen()}>
+        <aside class="thread-panel" aria-label={t.wake.title}>
+          <Wakes session={props.session} machine={machine()?.id ?? ""} />
         </aside>
       </Show>
       <Show when={!archived()}>
@@ -1097,41 +1041,5 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
       </Show>
       </div>
     </>
-  );
-}
-
-/** The session's title while it is being changed. Enter or leaving the
- *  field keeps the new title, Escape the old one. */
-function TitleInput(props: { title: string; onDone: (title: string | null) => void }): JSX.Element {
-  let field!: HTMLInputElement;
-  let done = false;
-  const finish = (title: string | null) => {
-    if (done) return;
-    done = true;
-    props.onDone(title);
-  };
-  onSettled(() => {
-    field.focus();
-    field.select();
-  });
-  return (
-    <input
-      ref={field}
-      class="title-input"
-      value={props.title}
-      aria-label={t.chat.rename}
-      onKeyDown={(event) => {
-        if (event.isComposing || event.keyCode === 229) return;
-        if (event.key === "Enter") {
-          event.preventDefault();
-          finish(event.currentTarget.value);
-        }
-        else if (event.key === "Escape") {
-          event.preventDefault();
-          finish(null);
-        }
-      }}
-      onBlur={(event) => finish(event.currentTarget.value)}
-    />
   );
 }

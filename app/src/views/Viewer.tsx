@@ -296,6 +296,10 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
   const [running, run] = createSignal(false);
   const picture = () => ({ path: props.path, label: props.name, name: props.name });
   const state = createMemo(() => fileOf(props.sessionId, props.path, props.active));
+  // Fetch the reader in parallel with the file. openDocument handles import errors.
+  createEffect(() => props.active && state().status === "loading" && extension(props.path) === "pdf", (pdf) => {
+    if (pdf) void import("../lib/pdf").catch(() => {});
+  });
   createEffect(() => [props.active, running(), state().status] as const, ([active, live, status]) => {
     if (!live) return;
     if (!active || status !== "ready") { run(false); return; }

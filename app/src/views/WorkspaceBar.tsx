@@ -3,16 +3,20 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import type { Arrangement, Axis } from "../lib/panes";
+import { clockTime } from "../lib/format";
 import { byId } from "../lib/list";
 import { projectName } from "../lib/names";
+import { content } from "../state/sessions";
+import { closeThreadPanel, openWakes, panelOf } from "../state/thread";
 import { hub, sessionOf, targetOf } from "../state/hub";
 import {
   allPanes, arrangedAs, arrangePanes, canArrange, canAddPane, canCompare, canMoveDock, changeMode, closePane,
   dockBelow, groupOf, moveDock, movePane, narrow, opened,
   paneCount, paneTree, panel, panelTarget, rail, restoreViewer, selected, setDialog, showPane, showPanel, sidebarHidden,
-  singlePane, split, toggleSidebar, toggleSolo, viewing, workMode, type PanelGroup, type WorkMode,
+  panelLayer, returnToChat, viewerLayer, singlePane, split, toggleSidebar, toggleSolo, viewing, workMode, type PanelGroup, type WorkMode,
 } from "../state/ui";
 import { t } from "../strings";
+import { ThreadTitle } from "./ThreadTitle";
 import { ProjectMark } from "./ProjectMark";
 import { Switcher } from "./Switcher";
 import { Icon, IconButton, type IconName } from "./ui";
@@ -124,10 +128,24 @@ function Layout() {
   );
 }
 
-export function WorkspaceBar(props: { children?: JSX.Element; dismiss?: () => void }): JSX.Element {
+export function WorkspaceBar(props: { dismiss?: () => void }): JSX.Element {
   const session = () => sessionOf(selected());
   const groups = Object.keys(TOOLS) as PanelGroup[];
   const project = () => byId(hub.projects, session()?.project_id);
+  const active = () => {
+    const thread = session();
+    return thread?.archived ? undefined : thread;
+  };
+  const showingWakes = (id: string) => panelOf(id) && !panelLayer() && !viewerLayer();
+  const toggleWakes = (id: string) => {
+    if (showingWakes(id)) return closeThreadPanel(id);
+    returnToChat();
+    openWakes(id);
+  };
+  const wakeMark = () => {
+    const wake = content.wakes[project()?.machine_id ?? ""]?.[selected() ?? ""];
+    return wake && (wake.at ? t.wake.next(clockTime(wake.at)) : t.wake.count(wake.count));
+  };
   const machine = () => selected() && targetOf(selected()!)?.machineId;
   return (
     <nav class="workspace-bar" aria-label={t.panel.title}>
@@ -137,12 +155,15 @@ export function WorkspaceBar(props: { children?: JSX.Element; dismiss?: () => vo
           <IconButton icon="search" label={t.search.open} onClick={() => setDialog({ kind: "search" })} />
           <IconButton icon="sliders" label={t.side.settings} onClick={() => setDialog({ kind: "settings" })} />
         </Show>
-        <Show when={project()}>
-          <span class="workspace-name" title={session()?.cwd}>
-            <ProjectMark id={project()!.id} size={24} /><strong>{projectName(project()!)}</strong>
+        <Show when={project()}>{(p) => (
+          <span class="workspace-name" title={projectName(p())}>
+            <ProjectMark id={p().id} size={22} />
+            <Show when={paneCount() > 1}><strong>{projectName(p())}</strong></Show>
           </span>
+        )}</Show>
+        <Show when={paneCount() === 1 && session()?.id} keyed fallback={<span class="grow" />}>
+          {(id) => <ThreadTitle session={sessionOf(id)!} />}
         </Show>
-        <span class="grow" />
         <Show when={opened().length && !viewing()}>
           <button type="button" class="resume-views" onClick={restoreViewer} aria-label={t.viewer.open(opened().length)} title={t.viewer.open(opened().length)}>
             <Icon name="tabs" /><span>{t.viewer.open(opened().length)}</span>
@@ -151,7 +172,13 @@ export function WorkspaceBar(props: { children?: JSX.Element; dismiss?: () => vo
       </Show>
       <Show when={session() || hub.machines.some((m) => m.endpoint)}>
         <div class="workspace-tools" onClick={(event) => { if (event.target.closest("button")) props.dismiss?.(); }}>
-          {props.children}
+          <Show when={active()}>{(current) => <>
+            <IconButton icon="fresh" label={t.session.freshTitle} caption={t.session.fresh}
+              onClick={() => setDialog({ kind: "fresh", thread: { ...current() } })} />
+            <IconButton icon="wake" caption={t.wake.tab} label={t.wake.title} on={showingWakes(current().id)}
+              mark={wakeMark()}
+              onClick={() => toggleWakes(current().id)} />
+          </>}</Show>
           <For each={session() ? groups.filter((group) => !narrow() || group !== "tree") : []}>{(group) => {
             const active = () => !narrow() && !!panel() && groupOf(panel()!) === group;
             return (

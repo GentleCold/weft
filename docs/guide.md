@@ -40,7 +40,9 @@ read. Once you read it, the check stays beside the duration under the final
 reply and disappears from the sidebar.
 
 1. In the project, choose a harness, its account or model provider, and
-   a model. Check the account when changing harnesses.
+   a model. Weft remembers the last successful selection for each
+   harness on that machine. Changing harnesses restores its own choices.
+   Choose a worktree separately each time.
 2. Leave **Branch** blank to work in the project. A branch name creates a
    separate checkout under `.weft/worktrees`. Threads sharing a checkout
    see each other's file edits. A new worktree links missing project
@@ -51,7 +53,7 @@ reply and disappears from the sidebar.
 
 Choose **New session** in the thread header or send `/new` to start
 with an empty model context in the same thread. The model, working
-directory, messages and notes stay in place. The previous conversation
+directory and messages stay in place. The previous conversation
 stays in your history. On weftd 0.1.16 and later, a short hint after
 `/new` or a harness switch lets the agent decide whether to look up
 prior native sessions with `weft read`. Wait for pending turns and
@@ -156,7 +158,7 @@ Select one to enlarge it. Remote images stay links.
 
 A small stack below the conversation shows the
 current tool. Its top card changes with each call. Completed steps fold
-into one summary per turn. Each subagent has its own stack and counts.
+in place. A progress message, skill or remote card starts a new group. Each subagent has its own stack and counts.
 Running subagents stay at the end of the thread. Each card returns to
 its original step when the subagent stops. Expand it for replies and steps with details. Calls without details
 contribute only to the counts, even if a call failed.
@@ -200,12 +202,8 @@ Pins and projects scroll together. Drag a handle or focus it and press
 New pins go first. Replies leave the order unchanged. **Unpin** takes
 you to the original project and expands it if necessary.
 
-Within a project, threads start in order of recent activity. Drag a thread
-by its handle or focus the handle and press ↑ or ↓ to set a custom order.
-A parent moves with its forks. Forks of the same parent can also change
-places. New threads appear first among their siblings. The order syncs
-across devices and stays put when replies arrive. To return to automatic
-sorting, open an unpinned thread's menu and choose **Sort project by recent activity**.
+Project threads follow recent activity. Forks stay with their parent.
+A new reply moves the whole group up.
 
 Hover anywhere on the collapsed sidebar or press Tab to reveal the list over the
 conversation. Layout transitions follow your system motion preference.
@@ -275,14 +273,10 @@ and WIF 1.1 files. Check shaft count, floats and
 sett before weaving. Earlier work, including partial pieces, remains
 available to view.
 
-## Keep what you learn
+## Quote a selection
 
-- **Quote a selection.** Add a passage to the current composer,
-  keeping any existing draft. The fork button below a reply opens a new
-  thread to the right when space permits.
-- **Take a note.** Open the note in the thread header to edit and save it.
-  If another device saves first, compare the two versions before replacing
-  the saved one. Agents cannot read the note through Weft.
+Add a passage to the current composer, keeping any existing draft.
+The fork button below a reply opens a new thread to the right when space permits.
 
 ## Connect threads
 
@@ -334,7 +328,7 @@ An unavailable index is marked `unavailable`.
 Use `weft delete THREAD_ID` to archive an idle child or a thread the user
 mentioned from the current thread with `@`. Restore it from **Archive**.
 Only `weft delete THREAD_ID --purge` permanently removes an already
-archived thread, including its Weft history and note. Use the full ID.
+archived thread, including its Weft history and any legacy notes. Use the full ID.
 The link must predate the archive and still be valid. Mentioning an
 already archived thread grants read access only. You cannot delete the current thread,
 a thread that only mentioned you, or an unrelated thread. Both machines
@@ -358,7 +352,9 @@ An agent starts an empty thread with `weft create`. The local defaults
 match the current harness, account, model and effort. Use `--harness`
 (`codex`, `claude` or `agy`), `--account` for native login or `--provider`
 with a name or ID, `--model` and `--effort` to change them. Switching
-harnesses defaults to native login. Add `--worktree BRANCH` for a separate
+harnesses uses the last client selection for that harness on the same
+machine. Without a saved choice it uses the native login. Agent-created
+threads leave the client's choice intact. Add `--worktree BRANCH` for a separate
 checkout. No messages or native checkpoint are copied.
 
 The command returns the thread ID and registration status. The new
@@ -395,7 +391,9 @@ To use shell syntax, explicitly invoke the destination shell.
 - Creation requires a project. Use `--harness` to select a CLI
   on the destination. The destination resolves provider names locally.
   Remote creation uses the registered directory and does not accept
-  `--worktree`. By default it prefers the same CLI and uses native login.
+  `--worktree`. By default it prefers the same CLI and uses the last
+  selection on the destination. Update the Worker and both daemons to
+  0.1.29 or later. Older versions use the destination's native login.
 - Project listings and thread creation have a progress card. Stop the
   source turn to cancel its running commands. This cannot undo changes.
   Stop an already started thread separately.
@@ -411,6 +409,8 @@ run or archiving the source thread invalidates it.
 ## Scheduled wakes
 
 Use the clock to manage time plans and see or cancel event subscriptions.
+A clock in the sidebar indicates a wake. Pause bars inside it mean that
+all plans are paused. Open the schedule to check the details.
 Agents can schedule these directly. The machine must be running and
 connected for delivery. Your client can close.
 
@@ -440,8 +440,8 @@ of run. Review held messages separately.
 
 ## Arrange the workspace
 
-The shared bar holds project tools and **Layout**. Each thread has its
-own new session, notes and wake controls. Split the active pane to the
+The toolbar groups **New session** and **Wakes** for the active thread
+with the project tools and **Layout**. Split the active pane to the
 right, choose another thread and split that pane below to keep one tall
 pane next to two stacked panes. Arrange up to six threads and drag them
 in the layout menu or use Alt+←/→. Drag a divider or use its arrow keys.
@@ -483,7 +483,9 @@ Click the sidebar toggle to keep it open after the pointer leaves.
   in the viewer. After verification, play the local copy or download it
   even if the device cannot decode the video. Switching tabs pauses playback.
 - **Documents.** Preview Markdown, images, PDF, HTML, DOCX,
-  XLSX and PPTX. In the app, choose Download and select a destination
+  XLSX and PPTX. With an updated daemon, PDFs of 512 KiB or larger show
+  transfer progress before the first page opens. A cached copy opens
+  while Weft checks for changes. Choose Download and select a destination
   in the system dialog. A cached copy can be saved while offline.
   Wait for confirmation. See [preview limits](limits.md).
 
@@ -531,7 +533,7 @@ selection Ctrl+C can interrupt a job. Ctrl/Cmd+click opens a link.
 Check multiline pastes. Restarting the daemon ends its terminals.
 
 On a phone, Search and Files sit beside the title. Open the grid for
-notes, instructions, terminals, scheduled wakes and other open panes.
+a new session, wakes, instructions, terminals and other open panes.
 Find Git under Files.
 Choose Archive at the foot of the sidebar to replace the project list
 with archived threads on the selected machine. The current conversation
@@ -559,7 +561,10 @@ through another machine. Only the trusted client can approve invitations.
   memories. A missing index can mean the CLI has yet to consolidate them.
 - **Extensions** manages shared skills in `~/.agents/skills`. Disabling
   moves them to `~/.agents/skills-disabled`. Weft maintains links for
-  Claude Code. Built-in, project and separately installed skills keep
+  Claude Code. Its personal skills and commands come from
+  `~/.claude/skills` and `~/.claude/commands` or the active
+  `CLAUDE_CONFIG_DIR`. Local Claude sessions use auto memory by default.
+  Built-in, project and separately installed skills keep
   their own scope. Restart the CLI after changes.
 - **Usage** shows daily activity by machine, project and engine. Select a day
   in the calendar to see its totals and shares. Select it again to clear it.
@@ -590,7 +595,7 @@ on Antigravity. It cannot enlarge the model window.
 ## Moving a project between machines
 
 For one thread, choose **Copy to another machine** in its menu. Pick an
-existing project to copy the discussion, notes, attachments and available
+existing project to copy the discussion, attachments and available
 native history without changing the destination files or worktrees.
 Choose a new directory to include project files and related worktrees.
 The original thread stays in place. Verify the copy before using it.
@@ -615,12 +620,12 @@ Check [what it contains](security.md#client-archives).
 
 ## Archive and restore
 
-Archive a finished thread to keep its messages, files and notes available
+Archive a finished thread to keep its messages and files available
 for reading. An `@` reference still gives read-only access to its session
 index. It cannot
 receive instructions or run a schedule. Restore it to continue.
 Review held messages and schedules explicitly.
 
-Permanent deletion is available in the archive. It leaves the native
-conversation in the CLI. Weft cleans up only unused, clean managed
+Permanent deletion in the archive removes messages and any legacy notes.
+It leaves the native conversation in the CLI. Weft cleans up only unused, clean managed
 checkouts with merged work.

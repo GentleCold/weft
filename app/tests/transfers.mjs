@@ -448,6 +448,38 @@ test("model suggestions follow a thread's harness and provider without creating 
   assert.deepEqual(threadChoices("m", list, sessions).order, ["a", "b"]);
 });
 
+test("new threads restore explicit machine and harness choices even after background activity", async () => {
+  const { threadChoices } = await vite.ssrLoadModule("/src/lib/accounts.ts");
+  const presets = [{ id: "c", machine_id: "one", cli: "codex" }, { id: "a", machine_id: "one", cli: "claude" },
+    { id: "other", machine_id: "two", cli: "codex" }];
+  const saved = [{ preset_id: "c", model: null, effort: "low" },
+    { preset_id: "a", provider_id: "local", model: "chosen", effort: "high" }];
+  const current = { ...saved[1], provider_id: "original", model: "active" };
+  const sessions = [{ preset_id: "other", provider_id: "remote", model: "foreign", updated_at: 1000 },
+    { preset_id: "c", provider_id: "old", model: "stale", updated_at: 500 },
+    { ...saved[1], model: "background", updated_at: 900 }];
+  const empty = threadChoices("one", presets, [...sessions, { preset_id: "a", model: "bot", updated_at: 950 }],
+    undefined, []);
+  assert.deepEqual(empty.order, ["c", "a"]);
+  assert.equal(empty.provider("c"), undefined);
+  assert.equal(empty.model("a", undefined), undefined);
+  const menu = threadChoices("one", presets, sessions, undefined, saved);
+  assert.deepEqual(menu.order, ["c", "a"]);
+  assert.equal(menu.provider("c"), undefined);
+  assert.equal(menu.model("c", undefined), null);
+  assert.equal(menu.model("c", "old"), undefined);
+  assert.equal(menu.effort("c"), "low");
+  assert.equal(menu.provider("a"), "local");
+  assert.equal(menu.model("a", "local"), "chosen");
+  assert.equal(menu.provider("other"), undefined);
+  assert.equal(menu.model("other", "remote"), undefined);
+  const change = threadChoices("one", presets, sessions, current, saved);
+  assert.equal(change.provider("a"), "original");
+  assert.equal(change.model("a", "original"), "active");
+  assert.equal(change.model("a", "local"), "chosen");
+  assert.equal(change.provider("c"), undefined);
+});
+
 test("background upload reads a file in bounded slices and sends exactly the original bytes", async () => {
   const file = Buffer.alloc(5_900_000, "loom");
   let reads = 0;

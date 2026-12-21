@@ -26,8 +26,8 @@ them from any device.
 The same idea shapes how you work. A thread holds a question steady as
 you move between discussion, research and practice. Ask why a test
 fails on your phone. At your desk, follow a function to its definition,
-send the relevant lines to an agent and review the fix. Save the
-explanation in a note you can revisit alongside the thread.
+send the relevant lines to an agent and review the fix. Return to the
+thread later to see how the solution came together.
 
 <p align="center">
   <img src="docs/screenshots/question.png" width="41%" alt="A question from the agent and a queued follow-up">
@@ -43,8 +43,6 @@ explanation in a note you can revisit alongside the thread.
 
 - **Build and review.** Work in a project or a Git worktree. Review a
   branch file by file and return to just the changes since your last pass.
-- **Keep what you learn.** Write a personal note in the thread and
-  continue editing it on your other devices.
 - **Pick up where you left off.** Insert a message, queue a follow-up
   or [wake one thread when another finishes](docs/guide.md#scheduled-wakes). Open the
   encrypted local copy while changes arrive in the background. Scroll up
