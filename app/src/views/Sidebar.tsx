@@ -279,9 +279,18 @@ function SessionMark(props: { session: Session }): JSX.Element {
 
 function MachineList(props: { current: string; unread(id: string): number; archive: boolean }): JSX.Element {
   let list!: HTMLDivElement;
-  const target = () => list.querySelector<HTMLElement>(".machine-group:has(.project-grip:focus-visible)") ??
+  const target = () => list.querySelector<HTMLElement>(".machine-group:has(:focus-visible)") ??
     list.querySelector<HTMLElement>(".machine-group:has([aria-current])");
-  revealSelection(() => list, target, () => [props.current, hub.machines.map((machine) => machine.id)], "vertical");
+  const order = createMemo(() => hub.machines.map((machine) => machine.id));
+  revealSelection(() => list, target, () => [props.current, order()], "vertical");
+  // Mark the scroll edge without adding a second control or resizing the list.
+  createEffect(order, () => {
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) entry.target.toggleAttribute("data-visible", entry.intersectionRatio >= .5);
+    }, { root: list, threshold: .5 });
+    for (const row of list.querySelectorAll("[data-machine]")) observer.observe(row);
+    return () => observer.disconnect();
+  });
   const reorder = (ids: string[]) => {
     // The initial scope can be implicit. Keep it when a different machine moves to the front.
     browseMachine(props.current);
@@ -309,7 +318,7 @@ function MachineList(props: { current: string; unread(id: string): number; archi
           const title = () => [entry().name, status(), entry().endpoint?.isolated && t.settings.isolatedState,
             unread() && t.side.unreadThreads(unread())].filter(Boolean).join(" · ");
           return (
-            <div class="machine-group" data-machine={entry().id}>
+            <div class="machine-group" data-machine={entry().id} data-unread={unread() || undefined}>
               <Show when={hub.machines.length > 1}>
                 <GroupGrip kind="machine" id={entry().id} name={entry().name}
                   siblings={hub.machines} onOrder={reorder} />

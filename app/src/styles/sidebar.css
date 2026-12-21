@@ -107,6 +107,20 @@
   margin: 0 10px 6px;
   scrollbar-width: thin;
 }
+.machine-head:has([data-unread]:not([data-visible]) ~ [data-visible])::before,
+.machine-head:has([data-visible] ~ [data-unread]:not([data-visible]))::after {
+  content: "";
+  position: sticky;
+  display: block;
+  z-index: 1;
+  width: 24px;
+  margin-inline: auto;
+  border-top: 5px solid var(--link);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  pointer-events: none;
+}
+.machine-head::before { top: 0; margin-bottom: -5px; rotate: 180deg; }
+.machine-head::after { bottom: 0; margin-top: -5px; }
 .machine-group {
   position: relative;
   display: flex;

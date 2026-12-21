@@ -29,7 +29,9 @@ Remove an older item if it fills up. Update the Worker and clients to
 Choose a machine above the project list or focus its name and press ↑ or ↓.
 Scroll down for more machines. Switching machines leaves the conversation open.
 A number beside another machine counts unread threads outside the shared
-pin list. Add a project to get started. Weft can create the directory for you.
+pin list. A small arrow at the edge of the list points toward unread
+machines out of view. Add a project to get started. Weft can create the
+directory for you.
 
 Drag a handle to reorder machines or projects. With the handle focused,
 press ↑ or ↓ to move the row. The order syncs across
@@ -51,9 +53,8 @@ reply and disappears from the sidebar.
 3. Choose an effort level if the harness supports it. Each message keeps
    the level it had when you sent it.
 
-Send `/new` to start
-with an empty model context in the same thread. The model, working
-directory and messages stay in place. The previous conversation
+Send `/new` to start with an empty model context in the same thread.
+The model, working directory and messages stay in place. The previous conversation
 stays in your history. On weftd 0.1.16 and later, a short hint after
 `/new` or a harness switch lets the agent decide whether to look up
 prior native sessions with `weft read`. Wait for pending turns and
