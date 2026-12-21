@@ -400,7 +400,10 @@ fn user_invocable(header: &str) -> Option<bool> {
 /// The value of `key` in the YAML block at the top of a skill file: a plain
 /// or quoted value on the key's line, or the indented lines of a block value.
 fn front_matter(text: &str, key: &str) -> Option<String> {
-    let mut lines = text.lines().skip_while(|line| line.trim() != "---").skip(1);
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next()?.trim() != "---" || !lines.clone().any(|line| line.trim_end() == "---") {
+        return None;
+    }
     let mut value = loop {
         let line = lines.next()?;
         if line.trim() == "---" {
@@ -432,6 +435,15 @@ fn describe(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_leading_skill_metadata_can_hide_a_command() {
+        let example = "---\nuser-invocable: false\n---\n";
+        assert_eq!(user_invocable(example), Some(false));
+        assert_eq!(user_invocable(&format!("# Example\n{example}")), None);
+        assert_eq!(user_invocable("---\nuser-invocable: false\n"), None);
+        assert_eq!(user_invocable("---\nuser-invocable: true\n---"), None);
+    }
 
     #[tokio::test]
     async fn claude_finds_personal_skills_commands_and_checkout_skills_once() {

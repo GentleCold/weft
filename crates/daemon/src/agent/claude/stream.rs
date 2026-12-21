@@ -67,6 +67,7 @@ impl Request {
 
 #[derive(Debug, PartialEq)]
 enum Echo {
+    Finish(String),
     Update(String),
     Duplicate,
 }
@@ -147,8 +148,9 @@ impl Channel {
         text: &str,
     ) -> Option<Echo> {
         let blocks = self.messages.get_mut(key.unwrap_or(&self.current))?;
-        // A completed stream may retain a newline trimmed by the complete event.
-        let same = |b: &Block| b.text == text || (b.done && b.text.trim() == text.trim());
+        // Providers can trim the final event on either side of block_stop.
+        let normalized = text.trim();
+        let same = |b: &Block| b.text == text || b.text.trim() == normalized;
         let matches = |b: &Block| b.thought == thought && b.echo_id.is_some() && same(b);
         // A snapshot addresses blocks by position. A single-block event has no
         // position, so a replay must not consume the next block of its kind.
@@ -184,14 +186,13 @@ impl Channel {
             next
         };
         block.echo_id = Some(uuid.unwrap_or_default().to_owned());
-        let finished = block.done && same(block);
-        if !finished && block.text != text {
+        Some(if !same(block) {
             text.clone_into(&mut block.text);
-        }
-        Some(if finished {
+            Echo::Update(block.id.clone())
+        } else if block.done {
             Echo::Duplicate
         } else {
-            Echo::Update(block.id.clone())
+            Echo::Finish(block.id.clone())
         })
     }
 
@@ -273,6 +274,10 @@ impl Adapter {
             let streamed = echo.is_some();
             let id = match echo {
                 Some(Echo::Duplicate) => continue,
+                Some(Echo::Finish(id)) => {
+                    self.emit(AgentEvent::finished(id));
+                    continue;
+                }
                 Some(Echo::Update(id)) => id,
                 None => uuid.map_or_else(weft_common::new_id, |uuid| format!("{uuid}-{index}")),
             };
@@ -538,6 +543,22 @@ mod tests {
             adapter.streams[""].messages["api"][&3].echo_id.as_deref(),
             Some("another")
         );
+        // The final assistant echo can be trimmed before block_stop.
+        adapter.stream(None, &json!({"event":{
+            "index":4,"type":"content_block_start","content_block":{"type":"text","text":"trimmed\n"}
+        }}));
+        adapter.assistant(
+            None,
+            &json!({"uuid":"final","message":{
+                "id":"native","content":[{"type":"text","text":"trimmed"}]
+            }}),
+        );
+        adapter.stream(
+            None,
+            &json!({"event":{"index":4,"type":"content_block_stop"}}),
+        );
+        assert_eq!(adapter.streams[""].messages["api"][&4].text, "trimmed\n");
+        assert_eq!(adapter.streams[""].requests["api"].replies.len(), 5);
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -545,7 +566,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 4);
+        assert_eq!(visible, 5);
     }
 
     #[test]
@@ -569,7 +590,7 @@ mod tests {
             for (index, thought) in [(0, true), (1, false)] {
                 assert_eq!(
                     channel.echo(Some(&key), None, None, thought, "same"),
-                    Some(Echo::Update(format!("{native}-{index}")))
+                    Some(Echo::Finish(format!("{native}-{index}")))
                 );
                 assert_eq!(
                     channel.echo(Some(api), None, None, thought, "same"),
@@ -598,7 +619,7 @@ mod tests {
             );
             assert_eq!(
                 channel.echo(None, Some(2), None, false, "same"),
-                Some(Echo::Update("next".into()))
+                Some(Echo::Finish("next".into()))
             );
         }
     }
