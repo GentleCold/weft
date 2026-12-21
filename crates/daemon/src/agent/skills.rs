@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context};
-use weft_proto::{Extension, ExtensionKind};
+use weft_proto::{Cli, Extension, ExtensionKind};
 
 static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -77,7 +77,7 @@ pub(crate) fn link(source: &Path, alias: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-pub(super) async fn include(extensions: &mut Vec<Extension>, mut shared: Vec<Extension>) {
+pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut shared: Vec<Extension>) {
     let mut paths = HashMap::new();
     for (index, skill) in shared.iter_mut().enumerate() {
         let file = Path::new(&skill.path);
@@ -101,7 +101,8 @@ pub(super) async fn include(extensions: &mut Vec<Extension>, mut shared: Vec<Ext
     let mut distinct = Vec::with_capacity(extensions.len() + shared.len());
     for skill in extensions.drain(..) {
         if skill.kind == ExtensionKind::Skill
-            && matches!(skill.source.as_str(), "user" | "admin" | "shared")
+            && (matches!(skill.source.as_str(), "user" | "admin" | "shared")
+                || cli == Cli::Agy && skill.source == "project")
         {
             let file = Path::new(&skill.path);
             let index = match paths.get(file) {

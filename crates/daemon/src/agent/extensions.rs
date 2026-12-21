@@ -37,7 +37,7 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
     if let Some(home) = dirs::home_dir() {
         let mut scan = DefinitionScan::default();
         let shared = scan.shared(&home).await;
-        super::skills::include(&mut extensions, shared).await;
+        super::skills::include(launch.cli, &mut extensions, shared).await;
         partial |= launch.cli != Cli::Codex && scan.incomplete;
     }
     extensions.extend(mcp::servers(launch, &mut partial).await);
@@ -325,13 +325,17 @@ async fn agy_files(home: Option<&Path>, cwd: &Path) -> (Vec<Extension>, bool) {
     } else {
         scan.incomplete = true;
     }
-    let mut targets = std::collections::HashSet::new();
+    let mut targets = std::collections::HashMap::<_, usize>::new();
     let mut result = Vec::new();
     for item in skills {
-        if let Some(path) = scan.read(tokio::fs::canonicalize(&item.path).await) {
-            if targets.insert(path) {
-                result.push(item);
-            }
+        let Some(path) = scan.read(tokio::fs::canonicalize(&item.path).await) else {
+            continue;
+        };
+        if let Some(&index) = targets.get(&path) {
+            merge_spellings(&mut result[index], item);
+        } else {
+            targets.insert(path, result.len());
+            result.push(item);
         }
     }
     (result, scan.incomplete)
@@ -926,6 +930,32 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_project_links_keep_one_shared_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let shared = home.join(".agents/skills/check");
+        let project = home.join("project");
+        let cwd = project.join("nested");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("SKILL.md"), "Test").unwrap();
+        for (base, alias) in [(&project, "review"), (&cwd, "inspect")] {
+            let root = base.join(".agent/skills");
+            std::fs::create_dir_all(&root).unwrap();
+            std::os::unix::fs::symlink(&shared, root.join(alias)).unwrap();
+        }
+        let (mut items, partial) = agy_files(Some(home), &cwd).await;
+        assert!(!partial);
+        let shared = DefinitionScan::default().shared(home).await;
+        super::super::skills::include(Cli::Agy, &mut items, shared).await;
+        assert_eq!(items.len(), 1);
+        assert!(items[0].switchable && items[0].enabled);
+        assert_eq!(items[0].id, "shared:check");
+        assert_eq!(items[0].aliases.as_ref().unwrap(), &["review", "inspect"]);
+    }
+
     #[tokio::test]
     async fn agy_scans_project_and_user_roots_in_native_priority_order() {
         let temp = tempfile::tempdir().unwrap();
@@ -1035,7 +1065,7 @@ mod tests {
             assert!(!partial);
             let mut scan = DefinitionScan::default();
             let shared = scan.shared(dir.path()).await;
-            super::super::skills::include(&mut items, shared).await;
+            super::super::skills::include(Cli::Claude, &mut items, shared).await;
             assert_eq!(items.len(), 2);
             assert_eq!(items[0].source, "user");
             assert_eq!(items[0].user_invocable.unwrap_or(true), invocable);
@@ -1069,7 +1099,7 @@ mod tests {
         let mut scan = DefinitionScan::default();
         let shared = scan.skills(&config.join("skills"), "shared", true).await;
         let mut resolved = items;
-        crate::agent::skills::include(&mut resolved, shared).await;
+        crate::agent::skills::include(Cli::Claude, &mut resolved, shared).await;
         assert_eq!(resolved.len(), 2);
         assert!(!resolved[0].enabled);
         assert!(resolved[1].enabled && resolved[1].switchable);

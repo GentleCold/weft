@@ -315,18 +315,14 @@ fn compaction(update: &Value) -> Option<(&str, ToolStatus)> {
 
 impl Drop for Adapter {
     fn drop(&mut self) {
-        self.interrupt_plans();
+        self.interrupt_calls();
     }
 }
 
 impl Adapter {
-    fn interrupt_plans(&mut self) {
-        for (id, plan) in std::mem::take(&mut self.structured.pending) {
-            self.place(
-                format!("{}-{id}", self.nonce),
-                interrupted_plan(),
-                plan.parent.as_deref(),
-            );
+    fn interrupt_calls(&mut self) {
+        for (id, owner, body) in self.structured.interrupted() {
+            self.place(format!("{}-{id}", self.nonce), body, owner.as_deref());
         }
     }
 
@@ -342,8 +338,7 @@ impl Adapter {
                     }
                     self.pending.clear();
                     self.forms.clear();
-                    self.structured.asking.clear();
-                    self.interrupt_plans();
+                    self.interrupt_calls();
                     let outcome = prompt_outcome(result);
                     let mark = self.cursor.take();
                     self.emit(AgentEvent::Mark(mark));
@@ -1176,6 +1171,25 @@ struct StructuredCalls {
 }
 
 impl StructuredCalls {
+    // A suppressed call that never produced its structured row still needs
+    // an item for later amendments. Leave published IDs intact.
+    fn interrupted(&mut self) -> impl Iterator<Item = (String, Option<String>, ItemBody)> + use<> {
+        let plans = std::mem::take(&mut self.pending);
+        let questions = std::mem::take(&mut self.asking);
+        plans
+            .into_iter()
+            .map(|(id, plan)| (id, plan.parent, "update_steps"))
+            .chain(
+                questions
+                    .into_iter()
+                    .map(|(id, owner)| (id, owner, "ask_question")),
+            )
+            .map(|(id, owner, name)| {
+                let body = super::step(ToolKind::Other, name, None, ToolStatus::Failed, Vec::new());
+                (id, owner, body)
+            })
+    }
+
     fn live(&mut self, update: &Value) -> Activity {
         if let Some(id) = update["toolCallId"].as_str() {
             if update["sessionUpdate"] == "tool_call" {
@@ -1203,24 +1217,14 @@ impl StructuredCalls {
     }
 }
 
-fn interrupted_plan() -> ItemBody {
-    super::step(
-        ToolKind::Other,
-        "update_steps",
-        None,
-        ToolStatus::Failed,
-        Vec::new(),
-    )
-}
-
 fn interrupt_history_plans(
     plans: &mut StructuredCalls,
     calls: &mut HashMap<String, usize>,
     items: &mut Vec<Kept>,
 ) {
-    for (id, plan) in std::mem::take(&mut plans.pending) {
-        let mut item = Kept::new(0, interrupted_plan(), None);
-        item.parent = plan.parent.as_ref().and_then(|id| calls.get(id).copied());
+    for (id, owner, body) in plans.interrupted() {
+        let mut item = Kept::new(0, body, None);
+        item.parent = owner.as_ref().and_then(|id| calls.get(id).copied());
         calls.insert(id, items.len());
         items.push(item);
     }
@@ -1614,6 +1618,14 @@ mod tests {
             json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"});
         assert!(matches!(calls.live(&start), Activity::Pending));
         assert!(matches!(calls.live(&done), Activity::Place(_, _)));
+        assert!(matches!(calls.live(&start), Activity::Pending));
+        let (id, owner, body) = calls.interrupted().next().unwrap();
+        assert_eq!(id, "a");
+        assert_eq!(owner.as_deref(), Some("child"));
+        assert!(
+            matches!(body, ItemBody::Tool { label, status: ToolStatus::Failed, .. } if label == "ask_question")
+        );
+        assert!(matches!(calls.live(&done), Activity::Patch));
         for late in [
             json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
             json!({"sessionUpdate":"tool_call_update","toolCallId":"a",
@@ -1623,7 +1635,7 @@ mod tests {
             let (key, owner) = calls.asking.remove_entry("a").unwrap();
             calls.published.insert(key, ("ask_question", owner));
             assert!(matches!(calls.live(&done), Activity::Pending));
-            calls.asking.clear();
+            assert!(calls.interrupted().next().is_none());
             let Activity::Place(parent, body) = calls.live(&late) else {
                 panic!("missing late update")
             };
