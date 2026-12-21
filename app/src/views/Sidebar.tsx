@@ -96,6 +96,23 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const reorderable = () => projects().length > 1 || pins().length > 1 ||
     hub.features.includes("thread_order") && projects().some((p) => (groups().projects.get(p.id)?.length ?? 0) > 1);
   const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
+  // Reveal selection changes once. Remounting the same row in another
+  // virtual group during a reorder must not scroll away from the grip.
+  createEffect(() => {
+    if (browsing() || dialog()?.kind === "shared") return;
+    if (narrow() ? pane() !== "list" : sidebarHidden() && !rail()) return;
+    const thread = sessionOf(focus());
+    if (!thread || thread.archived) return;
+    if (thread.pinned || (activeProject()?.machine_id === machineId() && !isFolded(thread.project_id))) {
+      return thread.id;
+    }
+  }, (id) => {
+    if (!id) return;
+    const frame = requestAnimationFrame(() => {
+      side.querySelector(`.side-list [data-thread="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
   const togglePin = (session: Session) => {
     const { id, pinned, project_id } = session;
     if (!pinSession(id, !pinned)) return;
@@ -656,15 +673,6 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
   const [menu, setMenu] = createSignal(false);
   let row!: HTMLDivElement;
   const slot = () => paneSlots[props.session.id]?.number ?? 0;
-  // A pin, search result or pane switch may move the active row out of view.
-  createEffect(() => current() && !props.session.archived && (!sidebarHidden() || rail()) &&
-    (!narrow() || pane() === "list"), (active) => {
-    // A reorder can remount the selected row far from the focused grip.
-    // Only the grip should scroll the list during that move.
-    if (!active || untrack(locating)) return;
-    const frame = requestAnimationFrame(() => row.scrollIntoView({ block: "nearest" }));
-    return () => cancelAnimationFrame(frame);
-  });
   let timer: number | undefined;
   let heldOpen = false;
   const cancelPress = () => window.clearTimeout(timer);
@@ -691,7 +699,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
     };
     return [
       ...(archived ? [] : [pin, read]),
-      ...(props.family && source?.thread_order && hub.features.includes("thread_order") ? [{
+      ...(!archived && !pinned && source?.thread_order && hub.features.includes("thread_order") ? [{
         icon: "history" as const, label: t.side.resetThreadOrder,
         onSelect: () => orderThreads(source.id, null),
       }] : []),
