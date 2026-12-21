@@ -175,6 +175,55 @@ test("sidebar orders persist only for complete lists and pin changes commit with
   assert.deepEqual(records.get(machine).pin_order, []);
 });
 
+test("global pin reorders validate membership, persist atomically and survive older clients", async () => {
+  const events = [];
+  const { hub, machine, parent, vault, records } = catalog(message => events.push(message));
+  const peer = "1".repeat(32), preset = "2".repeat(32), second = "3".repeat(32), remote = "4".repeat(32);
+  const archived = "5".repeat(32);
+  hub.machines.set(peer, { id: peer, online: false, project_order: [], purged: [] });
+  hub.presets.set(preset, { id: preset, machine_id: peer });
+  hub.sessions.set(second, { ...parent, id: second });
+  hub.sessions.set(remote, { ...parent, id: remote, preset_id: preset });
+  hub.sessions.set(archived, { ...parent, id: archived, archived: "old", pinned: true });
+  const pin = (id, pinned) => hub.update({ type: "pin_session", id, run_id: parent.run_id, archive_seen: 0, pinned });
+  const reorder = (...ids) => hub.update({ type: "order_all_pins", ids });
+  for (const id of [remote, parent.id, second]) await pin(id, true);
+  assert.ok(hub.snapshot().features.includes("global_pins"));
+  assert.deepEqual(records.get(machine).pin_ranks, [3, 2]);
+  assert.deepEqual(records.get(peer).pin_ranks, [1]);
+  for (const ids of [[parent.id, second], [parent.id, second, second], [parent.id, second, archived]]) {
+    await assert.rejects(reorder(...ids));
+  }
+  const write = vault.write;
+  events.length = 0;
+  vault.write = async () => { throw Error("unavailable"); };
+  await assert.rejects(reorder(parent.id, remote, second));
+  assert.deepEqual(events, []);
+  assert.deepEqual(hub.machines.get(machine).pin_order, [second, parent.id]);
+  assert.deepEqual(hub.machines.get(peer).pin_ranks, [1]);
+  vault.write = async rows => {
+    assert.deepEqual(new Set(rows.keys()), new Set([machine, peer]));
+    await write(rows);
+  };
+  await reorder(parent.id, remote, second);
+  vault.write = write;
+  assert.deepEqual(records.get(machine).pin_order, [parent.id, second]);
+  assert.deepEqual(records.get(machine).pin_ranks, [3, 1]);
+  assert.deepEqual(records.get(peer).pin_order, [remote]);
+  assert.deepEqual(records.get(peer).pin_ranks, [2]);
+  assert.equal(events.filter(e => e.type === "machine_changed").length, 2);
+  await hub.update({ type: "order_pins", machine_id: machine, ids: [second, parent.id] });
+  await hub.register(machine, "public", { machine_id: machine, room: machine, clis: ["codex"],
+    name: "Workshop", os: "linux", version: "test" });
+  assert.deepEqual(records.get(machine).pin_ranks, [3, 1]);
+  await hub.update({ type: "archive_session", id: second, run_id: parent.run_id, archive_seen: 0, restore: null });
+  assert.deepEqual(records.get(machine).pin_order, [parent.id]);
+  assert.deepEqual(records.get(machine).pin_ranks, [1]);
+  await assert.rejects(reorder(parent.id, remote, second));
+  await pin(remote, false);
+  assert.deepEqual(records.get(peer).pin_ranks, []);
+});
+
 test("full recovery validates and preserves ranked pins, including backups without ranks", async () => {
   const [first, second, other, archived] = ["1", "2", "3", "4"].map(c => c.repeat(32));
   const order = [second, first];

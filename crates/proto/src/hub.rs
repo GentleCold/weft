@@ -157,6 +157,9 @@ pub enum ClientToHub {
         machine_id: String,
         ids: Vec<String>,
     },
+    OrderAllPins {
+        ids: Vec<String>,
+    },
     /// Removing an unused directory or preset never deletes a thread.
     RemoveConfig {
         id: String,

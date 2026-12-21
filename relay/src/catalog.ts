@@ -2,7 +2,7 @@ import type {
   Preset, ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, Project, Session, SessionSpec, SpaceIndex,
   ThreadRevision, ThreadSelection,
 } from "../../app/src/proto";
-import { updatePins } from "../../app/src/lib/directory";
+import { pinOrders, updatePins } from "../../app/src/lib/directory";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
 import { random, type Vault } from "./vault";
 import { Remote } from "./remote";
@@ -139,6 +139,11 @@ export class Catalog {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
         if (row.pin_order === undefined) row.pin_order = [];
         check(Array.isArray(row.pin_order));
+        const ranks = row.pin_ranks;
+        if (ranks !== undefined) {
+          check(Array.isArray(ranks) && ranks.length <= row.pin_order.length &&
+            ranks.every((rank, i) => Number.isSafeInteger(rank) && rank > 0 && (!i || rank < ranks[i - 1])));
+        }
         if (row.endpoint) check(typeof row.endpoint.isolated === "boolean");
       }
       this.add(row, false);
@@ -237,7 +242,7 @@ export class Catalog {
   }
 
   snapshot(): HubToClient {
-    return { type: "snapshot", features: ["agy_effort", "unread_marks"],
+    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins"],
       machines: [...this.machines.values()], presets: [...this.presets.values()],
       projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }
@@ -255,7 +260,8 @@ export class Catalog {
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
       clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
-      pin_order: old?.pin_order ?? [], purged: old?.purged ?? [], via: old?.via ?? null }, ...defaults]);
+      pin_order: old?.pin_order ?? [], pin_ranks: old?.pin_ranks, purged: old?.purged ?? [], via: old?.via ?? null },
+      ...defaults]);
   }
 
   online(id: string, online: boolean, emit = true) {
@@ -416,8 +422,8 @@ export class Catalog {
     const owner = this.owner(before);
     const machine = owner && this.machines.get(owner);
     check(machine);
-    const pin_order = updatePins(machine.pin_order ?? [], next.id, next.pinned);
-    await this.commit([{ ...machine, pin_order }, next]);
+    const order = updatePins(machine, next.id, next.pinned, this.machines.values());
+    await this.commit([{ ...machine, ...order }, next]);
   }
 
   async update(m: ClientToHub): Promise<string | undefined> {
@@ -444,6 +450,20 @@ export class Catalog {
         await this.vault.put("machine_order", m.ids);
         this.orderMachines(m.ids);
         this.emit({ type: "machines_ordered", ids: [...this.machines.keys()] });
+        return;
+      }
+      case "order_all_pins": {
+        const owners = new Map<string, string>();
+        for (const session of this.sessions.values()) {
+          if (!session.pinned || session.archived) continue;
+          const owner = this.owner(session);
+          check(owner && this.machines.has(owner));
+          owners.set(session.id, owner);
+        }
+        checkOrder(new Set(owners.keys()), m.ids);
+        const orders = pinOrders(m.ids, (id) => owners.get(id));
+        check(orders);
+        await this.commit(Array.from(orders, ([id, order]) => ({ ...this.machines.get(id)!, ...order })));
         return;
       }
       case "order_projects": case "order_pins": {
@@ -665,7 +685,7 @@ export class Catalog {
     if (!commit) return;
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
-    await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [],
+    await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [], pin_ranks: undefined,
       purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }

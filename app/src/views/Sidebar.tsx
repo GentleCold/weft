@@ -3,7 +3,7 @@ import {
 } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 
-import { directory, machinePins } from "../lib/directory";
+import { directory, orderedPins } from "../lib/directory";
 import { mac, touch } from "../lib/device";
 import { captureDrag } from "../lib/drag";
 import { clockTime, relativeTime } from "../lib/format";
@@ -14,7 +14,7 @@ import { revealSelection, scrollStrip } from "../lib/strip";
 import type { Machine, Project, Session } from "../proto";
 import { directoryLayer } from "../state/back";
 import {
-  archiveSession, archiving, deleteArchived, hasUnread, hub, orderGroup, orderMachines, pinSession, targetOf,
+  archiveSession, archiving, deleteArchived, hasUnread, hub, orderGroup, orderMachines, orderPins, pinSession, targetOf,
   projectOf, sessionOf, toggleUnread,
 } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
@@ -137,12 +137,15 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const toggleInbox = () => {
     setDialog(sharing() ? null : { kind: "shared" });
   };
-  const pins = createMemo(() => machinePins(groups().pinned, projects(), machine()?.pin_order ?? []));
+  const pins = createMemo(() => orderedPins(groups().pinned, hub.projects, hub.machines));
   const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
   const togglePin = (session: Session) => {
     const { id, pinned, project_id } = session;
     if (!pinSession(id, !pinned)) return;
-    if (pinned && isFolded(project_id)) fold(project_id);
+    if (pinned) {
+      setScope(projectOf(session)?.machine_id);
+      if (isFolded(project_id)) fold(project_id);
+    }
     // Keep a moved row mounted even when it lands outside the virtual window.
     locate(id);
     requestAnimationFrame(() => {
@@ -251,8 +254,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
               {/* Keep the directory mounted while viewing the archive. */}
               <div class={{ "side-list": true, reorderable: projects().length > 1 || pins().length > 1 }}>
                 <Show when={pins().length}>
-                  <PinnedThreads sessions={pins()} onPin={togglePin}
-                    onOrder={(ids) => orderGroup("order_pins", machineId(), ids)} />
+                  <PinnedThreads sessions={pins()} onPin={togglePin} onOpenPin={setScope} />
                 </Show>
                 <Show when={current().endpoint && !projects().length}>
                   <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
@@ -583,7 +585,7 @@ const largeSidebar = createMemo(() => hub.sessions.length > 160);
 
 type RowActions = {
   onPin?: (session: Session) => void;
-  onOrder?: (ids: string[]) => void;
+  onOpenPin?: (machine: string) => void;
 };
 
 function PinnedThreads(props: Required<RowActions> & { sessions: Session[] }): JSX.Element {
@@ -592,7 +594,7 @@ function PinnedThreads(props: Required<RowActions> & { sessions: Session[] }): J
   createEffect(() => props.sessions, () => move(group));
   return (
     <section class="project pin-list" ref={group} aria-label={t.side.pinned}>
-      <SessionRows sessions={props.sessions} onPin={props.onPin} onOrder={props.onOrder} />
+      <SessionRows sessions={props.sessions} onPin={props.onPin} onOpenPin={props.onOpenPin} />
     </section>
   );
 }
@@ -601,7 +603,7 @@ function SessionRows(props: RowActions & { sessions: Session[]; depths?: Map<str
   const rows = (sessions: () => Session[]) => (
     <For each={sessions()} keyed={(s) => s.id}>
       {(session) => <SessionRow session={session()} depth={props.depths?.get(session().id) ?? 0}
-        onPin={props.onPin} onOrder={props.onOrder} siblings={props.sessions} />}
+        onPin={props.onPin} onOpenPin={props.onOpenPin} siblings={props.sessions} />}
     </For>
   );
   const chosen = createMemo(() => {
@@ -625,11 +627,12 @@ function forkTitle(sourceId: string): string {
  *  that far in, hung from the row it was copied from. */
 function SessionRow(props: RowActions & { session: Session; depth: number; siblings: Session[] }): JSX.Element {
   const project = createMemo(() => projectOf(props.session));
-  const origin = () => props.onOrder && project();
+  const origin = () => props.onOpenPin && project();
+  const machineName = () => origin() && hub.machines.length > 1 && byId(hub.machines, origin()?.machine_id)?.name;
   const title = () => {
     const project = origin();
     const name = props.session.title || t.side.untitled;
-    return project ? name + " · " + projectName(project) : name;
+    return project ? [name, machineName(), projectName(project)].filter(Boolean).join(" · ") : name;
   };
   const current = () => !!paneSlots[props.session.id]?.current && dialog()?.kind !== "shared";
   // A long press, or the other mouse button, lists what the buttons do:
@@ -687,7 +690,7 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
     <div
       ref={row}
       data-thread={props.session.id}
-      data-pin={props.onOrder ? props.session.id : undefined}
+      data-pin={props.onOpenPin ? props.session.id : undefined}
       onContextMenu={(event) => {
         event.preventDefault();
         setMenu(true);
@@ -703,8 +706,9 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
       }}
       style={{ "--depth": Math.min(props.depth, 5) }}
     >
-      <Show when={props.onOrder && props.siblings.length > 1}>
-        <GroupGrip kind="pin" id={props.session.id} siblings={props.siblings} onOrder={props.onOrder!} />
+      <Show when={props.onOpenPin && props.siblings.length > 1}>
+        <GroupGrip kind="pin" id={props.session.id} siblings={props.siblings}
+          onOrder={(ids) => orderPins(ids, props.siblings)} />
       </Show>
       <button
         type="button"
@@ -735,6 +739,9 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
           if (heldOpen && event.detail) return;
           if (menu()) return setMenu(false);
           if (dialog()?.kind === "shared") setDialog(null);
+          // Reopening the already selected pin must also return to its machine.
+          const source = origin();
+          if (source) props.onOpenPin?.(source.machine_id);
           if (event.ctrlKey || event.metaKey) split(selected(), props.session.id);
           else select(props.session.id);
         }}
@@ -787,7 +794,9 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
             </Show>
             <Show when={slot()} fallback={
               <Show when={origin()} fallback={<span class="row-time">{relativeTime(props.session.updated_at)}</span>}>
-                {(project) => <span class="pin-origin">{projectName(project())}</span>}
+                {(project) => <span class={{ "pin-origin": true, "pin-machine": !!machineName() }} title={title()}>
+                  {machineName() || projectName(project())}
+                </span>}
               </Show>
             }>
               {(number) => <span class="pane-number mono" aria-label={t.side.paneNumber(number())}>{number()}</span>}

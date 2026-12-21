@@ -607,8 +607,8 @@
   [data-project] .row-main { gap: 8px; }
   .pin-list { container-type: inline-size; }
   @container (max-width: 340px) {
-    .pin-list .pin-origin { display: none; }
-    .pin-list .row-body small:not(:has(.row-wake, .problem, .pane-number, .row-branch)) { display: none; }
+    .pin-list .pin-origin:not(.pin-machine) { display: none; }
+    .pin-list .row-body small:not(:has(.pin-machine, .row-wake, .problem, .pane-number, .row-branch)) { display: none; }
   }
 }
 @media (pointer: fine) {

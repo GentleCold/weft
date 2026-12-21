@@ -9,7 +9,7 @@ import { createMemo, createSignal, createStore, merge, reconcile, snapshot, untr
 import {
   asset, assetScope, catalogCache, clearCache, deleteCache, onClearDownloads, pendingWork, readLists, writeLists,
 } from "../lib/cache";
-import { machinePins, updatePins } from "../lib/directory";
+import { orderedPins, pinOrders, updatePins } from "../lib/directory";
 import { deviceReader } from "../lib/credentials";
 import { clientVersion } from "../lib/update";
 import { t } from "../strings";
@@ -227,6 +227,34 @@ export function orderMachines(ids: string[]): void {
   setHub((draft) => applyMachineOrder(draft.machines, ids));
 }
 
+export function orderPins(ids: string[], current: Session[]): void {
+  const orders = pinOrders(ids, (id) => {
+    const session = sessionOf(id);
+    return session && projectOf(session)?.machine_id;
+  });
+  if (!orders) return void setHubError(t.side.changed);
+  if (!hub.features.includes("global_pins")) {
+    // An older Hub accepts only complete lists from one machine at a time.
+    let moved: string | undefined;
+    for (const [i, session] of current.entries()) {
+      if (session.id === ids[i]) continue;
+      const machine = projectOf(session)?.machine_id;
+      if (!machine || moved && moved !== machine) return void setHubError(t.side.updatePins);
+      moved = machine;
+    }
+    const order = moved && orders.get(moved);
+    if (moved && order) orderGroup("order_pins", moved, order.pin_order);
+    return;
+  }
+  if (!link?.send({ type: "order_all_pins", ids })) return void setHubError(t.link.hubOffline);
+  setHub((draft) => {
+    for (const machine of draft.machines) {
+      const order = orders.get(machine.id);
+      if (order) Object.assign(machine, order);
+    }
+  });
+}
+
 export function orderGroup(type: "order_projects" | "order_pins", machine_id: string, ids: string[]): void {
   if (type === "order_pins" && hub.status === "online" && !byId(hub.machines, machine_id)?.pin_order) {
     return void setHubError(t.side.updatePins);
@@ -438,13 +466,14 @@ function visibleMachine(machine: Machine): Machine {
   const previous = byId(raw.machines, machine.id);
   // A presence change carries the whole machine. Retain unchanged lists
   // so every connected pane does not need to rebuild its selectors.
-  const stable = <T extends string>(next: T[], old?: T[]) =>
+  const stable = <T extends string | number>(next: T[], old?: T[]) =>
     old && old.length === next.length && old.every((value, i) => value === next[i]) ? snapshot(old) : next;
   return {
     ...machine,
     clis: stable(machine.clis, previous?.clis),
     project_order: stable(machine.project_order, previous?.project_order),
     pin_order: machine.pin_order && stable(machine.pin_order, previous?.pin_order),
+    pin_ranks: machine.pin_ranks && stable(machine.pin_ranks, previous?.pin_ranks),
     purged: [],
   };
 }
@@ -556,7 +585,11 @@ function change(id: string, fields: Partial<Session>, message: (thread: ThreadRe
     if (!session) return;
     if (fields.pinned !== undefined && fields.pinned !== session.pinned) {
       const machine = byId(draft.machines, byId(draft.presets, session.preset_id)?.machine_id);
-      if (machine?.pin_order) machine.pin_order = updatePins(machine.pin_order, id, fields.pinned);
+      if (machine?.pin_order) {
+        const order = updatePins(machine, id, fields.pinned, draft.machines);
+        machine.pin_order = order.pin_order;
+        if (draft.features.includes("global_pins")) machine.pin_ranks = order.pin_ranks;
+      }
     }
     changed(draft, session, { ...session, ...fields });
     Object.assign(session, fields);
@@ -802,7 +835,7 @@ export function portableSpaces() {
     const pins = threads.filter((s) => s.pinned && !s.archived);
     const space: SpaceIndex = {
       machine_id, order: machine.project_order,
-      pin_order: machinePins(pins, owned, machine.pin_order ?? []).map((s) => s.id),
+      pin_order: orderedPins(pins, owned, [machine]).map((s) => s.id),
       projects: owned,
       presets: agents,
       sessions: threads.map(({ notice_seq: _, question_seq: _question, ...s }) => ({ ...s, title: s.named ? s.title : "" })),
