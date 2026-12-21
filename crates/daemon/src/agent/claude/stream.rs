@@ -317,6 +317,22 @@ impl Channel {
         })
     }
 
+    // A new reply must not appear before unplaced prose from a completed
+    // message. Leave interleaved streams open until their blocks stop.
+    fn before_reply(&mut self, events: &super::Events, parent: Option<&str>, key: Option<&str>) {
+        if self.corrections.is_empty() {
+            return;
+        }
+        let next = key.map_or(self.current.as_str(), |id| self.key(id));
+        if self
+            .corrections
+            .iter()
+            .all(|c| c.key != next && c.candidates.iter().all(|i| self.messages[&c.key][i].done))
+        {
+            self.reconcile(events, parent, true);
+        }
+    }
+
     // Match after the entire envelope so an indexed snapshot takes
     // precedence. At channel close preserve genuinely unmatched prose.
     pub(super) fn reconcile(
@@ -440,6 +456,9 @@ impl Adapter {
                     return;
                 }
             }
+        }
+        if !blocks.is_empty() {
+            channel.before_reply(&self.events, parent, key);
         }
         let snapshot = !local && channel.snapshot(key, blocks);
         if snapshot {
@@ -586,6 +605,7 @@ impl Adapter {
                     // index is the only signal that a new reply has begun.
                     channel.start(None, None);
                 }
+                channel.before_reply(&self.events, parent, key);
                 if let Some(id) = tool {
                     let name = channel.key(key.unwrap_or(&channel.current)).to_owned();
                     channel
@@ -1148,6 +1168,41 @@ mod tests {
             }
             assert!(rx.recv().await.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn an_unplaced_fragment_precedes_the_next_reply() {
+        let (events, mut rx) = super::super::super::events::channel();
+        let mut channel = Channel::default();
+        channel.start(Some("api"), Some("original"));
+        for (index, text) in [(0, "The answer is 42"), (1, "Introduction")] {
+            channel.message(None).insert(
+                index,
+                Block {
+                    id: index.to_string(),
+                    text: text.into(),
+                    thought: false,
+                    done: true,
+                    echo_id: None,
+                    deferred: None,
+                },
+            );
+        }
+        channel.echo(None, None, Some("early"), false, "The answer is 43");
+        channel.before_reply(&events, None, Some("original"));
+        assert_eq!(channel.corrections.len(), 1);
+        channel.start(Some("later"), None);
+        channel.before_reply(&events, None, None);
+        assert!(channel.corrections.is_empty());
+        events
+            .send(complete("last".into(), false, "Final answer".into(), None))
+            .unwrap();
+        channel.reconcile(&events, None, true);
+        drop(events);
+        for expected in ["early", "last"] {
+            assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {id, ..}) if id == expected));
+        }
+        assert!(rx.recv().await.is_none());
     }
 
     #[tokio::test]
