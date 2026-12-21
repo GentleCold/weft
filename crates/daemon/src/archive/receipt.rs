@@ -57,10 +57,11 @@ impl Files {
 
 // An older copy of the database can have the right installation key and
 // all the same thread ids. Verify the exact archived prefixes, permitting
-// new turns and note versions after the snapshot. Stream the stored bytes
-// in primary-key order without materializing an additional transcript.
+// new turns after the snapshot. Stream stored bytes in primary-key order
+// without materializing an additional transcript.
 #[derive(Serialize, Deserialize)]
 pub(super) struct History {
+    // Keep the middle count at zero for v3 receipt compatibility.
     lengths: BTreeMap<String, (u32, u32, bool)>,
     digest: [u8; 32],
 }
@@ -70,11 +71,10 @@ impl History {
         let mut lengths = BTreeMap::new();
         let mut count = db.prepare_cached(
             "SELECT (SELECT COUNT(*) FROM items WHERE session=?1),
-                    (SELECT COUNT(*) FROM note_edits WHERE session=?1),
                     EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
         )?;
         for id in ids {
-            let size = count.query_row([&id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            let size = count.query_row([&id], |row| Ok((row.get(0)?, 0, row.get(1)?)))?;
             lengths.insert(id, size);
         }
         let digest = Self::measure(db, &lengths)?;
@@ -91,11 +91,9 @@ impl History {
             "SELECT ord,seq,id,body,point,at,parent,upload_ids FROM items
              WHERE session=?1 ORDER BY ord LIMIT ?2",
         )?;
-        let mut revisions = db.prepare_cached(
-            "SELECT version,at,start,removed,inserted,source FROM note_edits
-             WHERE session=?1 ORDER BY version LIMIT ?2",
-        )?;
-        for (id, &(items, notes, persisted)) in lengths {
+        let columns = messages.column_count();
+        for (id, &(items, retired, persisted)) in lengths {
+            ensure!(retired == 0, "receipt covers deleted revisions");
             // A first prompt may materialize an empty Hub row. A new
             // execution context, even in that empty thread, invalidates it.
             let current = run
@@ -107,27 +105,24 @@ impl History {
             let (active, pending) = current.unwrap_or_default();
             ensure!(!pending, "wait for the workspace change");
             hash.update(serde_json::to_vec(&(id, active))?);
-            for (query, limit) in [(&mut messages, items), (&mut revisions, notes)] {
-                let columns = query.column_count();
-                let mut rows = query.query(rusqlite::params![id, limit])?;
-                for _ in 0..limit {
-                    let row = rows
-                        .next()?
-                        .ok_or_else(|| anyhow::anyhow!("incomplete history"))?;
-                    for i in 0..columns {
-                        match row.get_ref(i)? {
-                            ValueRef::Null => hash.update([0]),
-                            ValueRef::Integer(n) => {
-                                hash.update([1]);
-                                hash.update(n.to_be_bytes());
-                            }
-                            ValueRef::Text(text) | ValueRef::Blob(text) => {
-                                hash.update([2]);
-                                hash.update((text.len() as u64).to_be_bytes());
-                                hash.update(text);
-                            }
-                            ValueRef::Real(_) => anyhow::bail!("invalid history field"),
+            let mut rows = messages.query(rusqlite::params![id, items])?;
+            for _ in 0..items {
+                let row = rows
+                    .next()?
+                    .ok_or_else(|| anyhow::anyhow!("incomplete history"))?;
+                for i in 0..columns {
+                    match row.get_ref(i)? {
+                        ValueRef::Null => hash.update([0]),
+                        ValueRef::Integer(n) => {
+                            hash.update([1]);
+                            hash.update(n.to_be_bytes());
                         }
+                        ValueRef::Text(text) | ValueRef::Blob(text) => {
+                            hash.update([2]);
+                            hash.update((text.len() as u64).to_be_bytes());
+                            hash.update(text);
+                        }
+                        ValueRef::Real(_) => anyhow::bail!("invalid history field"),
                     }
                 }
             }
@@ -244,5 +239,27 @@ pub fn release(data: &Path, restoration: &str) -> Result<()> {
         "UPDATE archive_receipts SET restoration=NULL WHERE restoration=?1",
         [restoration],
     )?;
+    Ok(())
+}
+
+#[test]
+fn v3_receipts_keep_the_transcript_check_and_reject_unverifiable_prefixes() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    crate::store::schema(&db)?;
+    db.execute_batch(
+        "INSERT INTO sessions(id) VALUES('s');
+         INSERT INTO items(session,ord,seq,id,body) VALUES('s',0,1,'m','{}');",
+    )?;
+    let mut history = History::capture(&db, HashSet::from(["s".into()]))?;
+    assert_eq!(history.lengths["s"], (1, 0, true));
+    db.execute(
+        "INSERT INTO items(session,ord,seq,id,body) VALUES('s',1,2,'n','{}')",
+        [],
+    )?;
+    assert_eq!(History::measure(&db, &history.lengths)?, history.digest);
+    db.execute("UPDATE items SET body='changed' WHERE ord=0", [])?;
+    assert_ne!(History::measure(&db, &history.lengths)?, history.digest);
+    history.lengths.insert("s".into(), (1, 1, true));
+    assert!(History::measure(&db, &history.lengths).is_err());
     Ok(())
 }

@@ -397,8 +397,6 @@ impl Batch {
                 )?;
                 tx.execute("DELETE FROM unlisted_copies WHERE target=?1", [&session])?;
                 tx.execute("DELETE FROM rejected_threads WHERE source=?1", [&session])?;
-                tx.execute("DELETE FROM notes WHERE session=?1", [&session])?;
-                tx.execute("DELETE FROM note_edits WHERE session=?1", [&session])?;
                 tx.execute("DELETE FROM asides WHERE session=?1", [&session])?;
                 upload_refs::release(tx, &session, i64::MIN, 0)?;
                 self.released = true;

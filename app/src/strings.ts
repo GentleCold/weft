@@ -458,7 +458,7 @@ export const t = {
     restoring: "正在恢复…",
     deleteArchived: "永久删除",
     deleteConfirm: (name: string) =>
-      `永久删除「${name}」及其消息和旧版笔记？此操作无法撤销。保留 CLI 原始会话和项目文件，只清理不再使用、没有本地改动且已合并的托管工作树。`,
+      `永久删除「${name}」及其消息？此操作无法撤销。保留 CLI 原始会话和项目文件，只清理不再使用、没有本地改动且已合并的托管工作树。`,
     unfinished: " 本机还有未保存的唤醒计划、回答或审阅留言，删除会将它们一起丢弃。",
     reorderTouch: "拖动调整目录顺序",
     reorder: "拖动调整目录顺序，也可以按上下方向键",
@@ -1418,10 +1418,7 @@ export const t = {
     recoverDraft: "连接已被拒绝。请先复制未同步的文字，并另存附件。",
     unreadableWork: "部分草稿或待发消息无法读取。可先关闭其他窗口并重新打开 Weft。重新配对会清除本机未同步的内容。",
     discardDraft: "我同意放弃本机未同步的草稿、附件和待发消息，包括无法读取的部分。",
-    discardAndUnpair: "丢弃旧草稿并解除配对",
-    unpairConfirm: (retired: boolean) =>
-      (retired ? "本机还有旧版未同步的笔记草稿，解除配对后将永久丢失。" : "") +
-      "撤销本机的设备凭据，清除本地会话缓存和本机暂存。已加密的备份仍保留在本机。",
+    unpairConfirm: "撤销本机的设备凭据，清除本地会话缓存和本机暂存。已加密的备份仍保留在本机。",
     online: "在线",
     offline: "离线",
     via: "请求出口",

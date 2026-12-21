@@ -415,10 +415,7 @@ impl Store {
         &self,
     ) -> anyhow::Result<BTreeMap<String, crate::session::runs::Timeline>> {
         self.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, timeline FROM sessions UNION ALL
-                 SELECT session, '{}' FROM notes WHERE session NOT IN (SELECT id FROM sessions)",
-            )?;
+            let mut stmt = conn.prepare("SELECT id, timeline FROM sessions")?;
             let rows = stmt.query_map([], |row| Ok((row.get(0)?, json_field(row, 1)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
@@ -557,7 +554,10 @@ fn initialize(db: &mut Connection) -> anyhow::Result<()> {
         .exists([])?;
     if !empty {
         use anyhow::Context;
-        validate_schema(db).context("unsupported or incomplete Weft database")?;
+        let tx = db.transaction()?;
+        validate_schema(&tx).context("unsupported or incomplete Weft database")?;
+        discard_notebook(&tx)?;
+        tx.commit()?;
     }
     weft_common::configure_database(db)?;
     if empty {
@@ -598,8 +598,6 @@ fn validate_schema(db: &Connection) -> anyhow::Result<()> {
         "SELECT digest,required,restoration,origin,layout FROM archive_receipts",
         "SELECT target,token,source,boundary,operation FROM pending_history",
         "SELECT target,request,enrollment FROM unlisted_copies",
-        "SELECT session,version,at,title,projects,body FROM notes",
-        "SELECT session,version,at,start,removed,inserted,source FROM note_edits",
         "SELECT directory,branch,target,head,at FROM review_points",
         "SELECT session,series,number,exchange FROM asides",
         "SELECT source,target FROM rejected_threads",
@@ -648,10 +646,9 @@ fn validate_schema(db: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Shared by new live stores and private archive staging databases.
-pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE notes (
+// Match both original definitions before deleting anything. A partial pair
+// or a table that merely shares the name is not a known Weft store.
+const RETIRED_NOTEBOOK: &str = "CREATE TABLE notes (
             session TEXT PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL,
             title TEXT NOT NULL, projects TEXT NOT NULL, body TEXT NOT NULL
          ) WITHOUT ROWID;
@@ -659,8 +656,32 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
             session TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL,
             start INTEGER NOT NULL, removed INTEGER NOT NULL, inserted TEXT NOT NULL,
             source TEXT, PRIMARY KEY(session,version)
-         ) WITHOUT ROWID;
-         CREATE TABLE sessions (
+         ) WITHOUT ROWID";
+
+fn discard_notebook(tx: &Transaction) -> anyhow::Result<()> {
+    let definitions: Option<String> = tx.query_row(
+        "SELECT group_concat(sql, '; ') FROM (
+            SELECT sql FROM sqlite_schema WHERE name IN ('notes','note_edits') ORDER BY name DESC
+         )",
+        [],
+        |row| row.get(0),
+    )?;
+    let Some(sql) = definitions else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        sql.split_whitespace()
+            .eq(RETIRED_NOTEBOOK.split_whitespace()),
+        "unsupported or incomplete notebook schema"
+    );
+    tx.execute_batch("DROP TABLE note_edits; DROP TABLE notes;")?;
+    Ok(())
+}
+
+/// Shared by new live stores and private archive staging databases.
+pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE sessions (
                  id          TEXT PRIMARY KEY,
                  cli_session TEXT,
                  title       TEXT NOT NULL DEFAULT '',
@@ -757,6 +778,49 @@ pub(crate) fn schema(conn: &Connection) -> anyhow::Result<()> {
     )?;
     drafts::schema(conn)?;
     forks::preserve_changes(conn)?;
+    Ok(())
+}
+
+#[test]
+fn reopen_removes_only_the_recognized_notebook() -> anyhow::Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db)?;
+    assert!(!db.table_exists(None, "notes")? && !db.table_exists(None, "note_edits")?);
+    db.execute_batch(RETIRED_NOTEBOOK)?;
+    db.execute_batch(
+        "INSERT INTO sessions(id,title) VALUES('s','keep');
+         INSERT INTO drafts VALUES('s','draft','[]','revision');
+         INSERT INTO notes VALUES('s',1,0,'old','[]','old');
+         INSERT INTO note_edits VALUES('s',1,0,0,0,'old',NULL);",
+    )?;
+    initialize(&mut db)?;
+    initialize(&mut db)?;
+    assert!(!db.table_exists(None, "notes")? && !db.table_exists(None, "note_edits")?);
+    assert!(db
+        .prepare(
+            "SELECT 1 FROM sessions JOIN drafts USING(id) WHERE title='keep' AND draft='draft'"
+        )?
+        .exists([])?);
+    Ok(())
+}
+
+#[test]
+fn unknown_notebook_layout_is_left_intact() -> anyhow::Result<()> {
+    for change in [
+        "DROP TABLE note_edits",
+        "ALTER TABLE note_edits ADD COLUMN extra TEXT",
+        "DROP INDEX turn_starts",
+    ] {
+        let mut db = Connection::open_in_memory()?;
+        initialize(&mut db)?;
+        db.execute_batch(RETIRED_NOTEBOOK)?;
+        db.execute_batch("INSERT INTO notes VALUES('s',1,0,'sample','[]','keep')")?;
+        db.execute_batch(change)?;
+        assert!(initialize(&mut db).is_err());
+        assert!(db
+            .prepare("SELECT 1 FROM notes WHERE body='keep'")?
+            .exists([])?);
+    }
     Ok(())
 }
 
