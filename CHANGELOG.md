@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.31 - 2026-12-21
+
+### Fixes
+
+- **antigravity**: Align questions, plans and context with the native CLI
+
 ## 0.1.30 - 2026-12-21
 
 ### Fixes
