@@ -51,14 +51,6 @@
 .directory .side-list { --row-height: max(37px, 1.55em + 11px); }
 @media (pointer: coarse) { .directory .side-list { --row-height: max(46px, 1.55em + 11px); } }
 .project { padding-bottom: 9px; position: relative; }
-.project:before {
-  content: "";
-  position: absolute;
-  left: 27px;
-  top: 42px;
-  bottom: 12px;
-  border-left: 1px solid var(--soft);
-}
 .project-head {
   position: sticky;
   top: 0;
@@ -401,8 +393,8 @@
   border-radius: 11px;
   background: var(--canvas);
 }
-.project .row { margin-left: 33px; border-radius: 9px; }
-.project .row-main { padding-left: 9px; }
+.project .row { border-radius: 9px; }
+.project .row-main { padding-left: 9px; gap: 8px; }
 .project .row-body { display: flex; align-items: center; gap: 6px; }
 .project .row-title { flex: 1; }
 .project .row-body small { margin: 0; flex: none; max-width: 57%; gap: 5px; }
@@ -447,10 +439,11 @@
 .stitch .icon { width: 16px; height: 16px; color: inherit; }
 @media (forced-colors: active) { .stitch { color: CanvasText !important; } }
 /* A fork hangs from the row it was copied from. */
-.forked .stitch { margin-left: calc(var(--depth) * 16px); }
+.forked { --indent: calc(var(--depth) * clamp(7px, (var(--directory) - 228px) / 6, 16px)); }
+.forked .stitch { margin-left: var(--indent); }
 .row-elbow {
   position: absolute;
-  left: calc(1px + var(--depth) * 16px);
+  left: calc(1px + var(--indent));
   bottom: 50%;
   width: 7px;
   height: 14px;
@@ -561,14 +554,12 @@
 
 /* All pins share the same scroll position as the projects. */
 .pin-list { padding-block: 2px 12px; }
-.pin-list::before { display: none; }
 .pin-list::after {
   content: "";
   position: absolute;
   inset: auto 12px 5px;
   border-bottom: 1px solid var(--soft);
 }
-.pin-list .row { margin-left: 9px; }
 .pin-list .row-title { font-weight: 600; }
 .pin-list .stitch {
   border-radius: 7px;
@@ -603,9 +594,7 @@
   .side-list .project-grip { flex: none; align-self: center; width: var(--grip-space); }
   .project-fold:first-child, .project .row-main:first-child { padding-left: var(--grip-space, 9px); }
   .project .project-grip + .row-main { padding-left: 0; }
-  [data-project] .row { margin-left: 9px; }
-  [data-project] .row-main { gap: 8px; }
-  [data-project] .row-elbow { left: calc(var(--grip-space, 9px) - 8px + var(--depth) * 16px); }
+  [data-project] .row-elbow { left: calc(var(--grip-space, 9px) - 8px + var(--indent)); }
   .pin-list { container-type: inline-size; }
   @container (max-width: 340px) {
     .pin-list .pin-origin:not(.pin-machine) { display: none; }
@@ -613,6 +602,8 @@
   }
 }
 @media (pointer: fine) {
+  .pin-list .stitch { margin: -4px; }
+  .directory .row.current::before { left: 0; height: 18px; top: calc(50% - 9px); }
   .project .row-acts { right: 35px; padding: 0; }
   .project .row-menu { position: absolute; right: 5px; top: calc(50% - 14px); width: 30px; height: 28px; }
   .project .row:has(:focus-visible, [data-moving]) small {
@@ -639,6 +630,13 @@
   .project .row:hover small { width: var(--action-space, 61px); max-width: none; visibility: hidden; }
   .project .row:hover .row-menu { display: grid; }
   .row-menu:hover, .project .row > .project-grip:hover { background: var(--paper); color: var(--ink); }
+  /* Keep the fork title legible. Pin remains available in the row menu. */
+  .side-list { container-type: inline-size; }
+  @container (max-width: 286px) {
+    .project .forked:has(> .project-grip) { --action-space: 61px; }
+    .project .forked:has(> .project-grip) > .row-acts { display: none; }
+    .directory .project .forked > .project-grip { right: 35px; }
+  }
 }
 @media (pointer: coarse) {
   .project .row > .row-acts { display: none; }
@@ -736,13 +734,8 @@
 @media (width >= 980px) and (pointer: fine) {
   .directory .side-head .not-narrow button { width: 36px; }
   .directory .side-tools .icon-btn { padding-inline: 9px; }
-  .directory .project::before { display: none; }
   .directory .project-grip { width: 16px; }
   .directory .project-fold { padding-left: 16px; }
-  .directory .project .row { margin-left: 9px; }
-  .directory .project .row-main { gap: 8px; }
-  .pin-list .stitch { margin: -4px; }
-  .directory .row.current::before { left: 0; height: 18px; top: calc(50% - 9px); }
   .directory .project-head { padding-bottom: 1px; }
   .directory .side-list > [data-project] + [data-project] { border-top: 1px solid var(--soft); }
 }
@@ -750,7 +743,7 @@
 @container rail (width < 75px) {
   .directory :is(.row-title, .project-name, .machine-name, .project-fold small, .side-head > :not(.not-narrow),
     .empty-directory, .row-elbow, .side-tools .icon-btn span, .project-fold .icon-chevron) { visibility: hidden; }
-  .directory .project .row { margin-left: 9px; width: 34px; }
+  .directory .project .row { width: 34px; }
   .directory .project .row-main { padding-left: 9px; }
   .directory .project .project-fold { padding-left: 16px; }
   .directory .forked .stitch { margin-left: 0; }

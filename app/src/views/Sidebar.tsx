@@ -342,7 +342,8 @@ function MachineStrip(props: {
           return (
             <div class="machine-group" data-machine={entry().id}>
               <Show when={hub.machines.length > 1}>
-                <GroupGrip kind="machine" id={entry().id} siblings={hub.machines} onOrder={reorder} />
+                <GroupGrip kind="machine" id={entry().id} name={entry().name}
+                  siblings={hub.machines} onOrder={reorder} />
               </Show>
               <button type="button" class="machine-tab" title={title()} aria-label={title()}
                 aria-current={entry().id === props.current ? "true" : undefined} disabled={hub.machines.length === 1}
@@ -373,6 +374,7 @@ function MachineStrip(props: {
 function GroupGrip(props: {
   kind: "machine" | "project" | "pin" | "thread";
   id: string;
+  name: string;
   siblings: { id: string }[];
   onOrder(ids: string[]): void;
 }): JSX.Element {
@@ -437,7 +439,7 @@ function GroupGrip(props: {
     target.dataset.drop = index < indexOf(props.id) ? "before" : "after";
   };
   return (
-    <button ref={handle} type="button" class="project-grip" title={label} aria-label={label}
+    <button ref={handle} type="button" class="project-grip" title={label} aria-label={props.name + " · " + label}
       onKeyDown={(event) => {
         const back = horizontal ? "ArrowLeft" : "ArrowUp";
         if (event.key !== back && event.key !== (horizontal ? "ArrowRight" : "ArrowDown")) return;
@@ -484,17 +486,16 @@ function ProjectGroup(props: {
   registered: boolean; project: Project; siblings: Project[]; sessions: Session[]; hasPins: boolean;
   onPin(session: Session): void;
 }): JSX.Element {
-  const manual = createMemo(() => props.project.thread_order?.slice());
   const active = createMemo(() => {
     const list = props.sessions;
     void hub.orderRevision[props.project.id];
-    const order = manual();
+    const order = props.project.thread_order?.slice();
     return untrack(() => lineage(list, order));
   });
   let group!: HTMLElement;
   const move = paneMotion(".row");
-  createEffect(manual, () => move(group));
   const open = () => !isFolded(props.project.id);
+  createEffect(() => open() && active().order, () => move(group));
   const unread = () => {
     void hub.readRevision[props.project.id];
     return firstUnread(props.sessions);
@@ -507,7 +508,7 @@ function ProjectGroup(props: {
     <section ref={group} class="project" data-project={props.project.id}>
       <header class="project-head">
         <Show when={props.siblings.length > 1}>
-          <GroupGrip kind="project" id={props.project.id} siblings={props.siblings}
+          <GroupGrip kind="project" id={props.project.id} name={projectName(props.project)} siblings={props.siblings}
             onOrder={(ids) => orderGroup("order_projects", props.project.machine_id, ids)} />
         </Show>
         <button
@@ -691,7 +692,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
     >
       <Show when={peers()}>
         {(rows) => <Show when={rows().length > 1}>
-          <GroupGrip kind={props.onOpenPin ? "pin" : "thread"} id={props.session.id} siblings={rows()}
+          <GroupGrip kind={props.onOpenPin ? "pin" : "thread"} id={props.session.id} name={title()} siblings={rows()}
             onOrder={(ids) => props.family
               ? orderThreads(props.session.project_id, props.family.reorder(rows(), ids))
               : orderPins(ids, props.sessions)} />
