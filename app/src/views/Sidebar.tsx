@@ -249,7 +249,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
                 {(id) => <ArchiveList machineId={id} filter={filter()} />}
               </Show>
               {/* Keep the directory mounted while viewing the archive. */}
-              <div class="side-list">
+              <div class={{ "side-list": true, reorderable: projects().length > 1 || pins().length > 1 }}>
                 <Show when={pins().length}>
                   <PinnedThreads sessions={pins()} onPin={togglePin}
                     onOrder={(ids) => orderGroup("order_pins", machineId(), ids)} />
@@ -382,20 +382,20 @@ function MachineStrip(props: {
           };
           return (
             <div class="machine-group" data-machine={entry().id}>
+              <Show when={hub.machines.length > 1}>
+                <GroupGrip kind="machine" id={entry().id} siblings={hub.machines} onOrder={reorder} />
+              </Show>
               <button type="button" class="machine-tab" title={title()} aria-label={title()}
                 aria-current={entry().id === props.current ? "true" : undefined} disabled={hub.machines.length === 1}
                 onClick={() => props.select(entry().id)} onKeyDown={(event) => navigate(event, index())}>
                 <Icon name="machine" />
                 <strong class="machine-name">{entry().name}</strong>
-                <Show when={entry().endpoint?.isolated}><Icon name="lock" /></Show>
                 <span class={{ "machine-status": true, online: entry().online, detached: !entry().endpoint }}>
                   {status()}
                 </span>
+                <Show when={entry().endpoint?.isolated}><Icon name="lock" /></Show>
                 <Show when={unread()}>{(item) => <SessionMark session={item()} />}</Show>
               </button>
-              <Show when={hub.machines.length > 1}>
-                <GroupGrip kind="machine" id={entry().id} siblings={hub.machines} onOrder={reorder} />
-              </Show>
             </div>
           );
         }}

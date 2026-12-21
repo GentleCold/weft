@@ -146,18 +146,19 @@
   min-width: 0;
   gap: 6px;
   border: 0;
-  padding: 0 0 0 7px;
+  padding: 0;
   background: transparent;
   color: inherit;
   font-size: 13px;
   height: 34px;
   outline-offset: -2px;
 }
+.project-grip + .machine-tab { padding-right: 7px; }
 .machine-tab:disabled { opacity: 1; cursor: default; }
-.machine-tab .icon-machine { width: 18px; height: 18px; flex: none; }
+.machine-tab .icon-machine { width: 18px; height: 18px; flex: none; margin-left: 7px; }
 .machine-tab .icon-lock { width: 13px; height: 13px; flex: none; }
 .machine-group:not(:only-child) .icon-machine { display: none; }
-.machine-group:not(:only-child) .machine-status { order: -1; font-size: 0; gap: 0; }
+.machine-group:not(:only-child) .machine-status { font-size: 0; gap: 0; }
 .machine-group:not(:only-child) .machine-status::before { width: 7px; height: 7px; }
 .machine-status.detached::before { background: var(--red-t); }
 .directory .machine-group .project-grip { width: 23px; height: 34px; flex: none; }
@@ -568,13 +569,12 @@
   border-bottom: 1px solid var(--soft);
 }
 .pin-list .row { margin-left: 9px; }
-.pin-list .row-main { padding-left: 9px; }
 .pin-list .row-title { font-weight: 600; }
 .pin-list .stitch {
   border-radius: 7px;
   background: color-mix(in srgb, currentColor 11%, var(--paper));
-  padding: 5px;
-  margin: -5px 1px -5px -5px;
+  padding: 4px;
+  margin: -4px -2.5px;
 }
 @media (forced-colors: active) { .pin-list .stitch { outline: 1px solid ButtonText; } }
 .pin-list .row-body small { max-width: 42%; }
@@ -597,8 +597,14 @@
   .archive-filter input[type="search"] { font-size: 16px; }
 }
 @media (pointer: coarse), (hover: none) {
-  .directory .pin-list .project-grip { flex: none; align-self: center; width: 30px; }
-  .pin-list .project-grip + .row-main { padding-left: 5px; }
+  /* Reserve the grip column even when all draggable rows have scrolled out of the DOM. */
+  .side-list.reorderable { --grip-space: 36px; }
+  .project-head { padding-left: 9px; }
+  .side-list .project-grip { flex: none; align-self: center; width: var(--grip-space); }
+  .project-fold:first-child, .pin-list .row-main:first-child { padding-left: var(--grip-space, 9px); }
+  .pin-list .project-grip + .row-main { padding-left: 0; }
+  [data-project] .row { margin-left: 38px; }
+  [data-project] .row-main { gap: 8px; }
   .pin-list { container-type: inline-size; }
   @container (max-width: 340px) {
     .pin-list .pin-origin { display: none; }
@@ -733,7 +739,8 @@
   .directory .project-grip { width: 16px; }
   .directory .project-fold { padding-left: 16px; }
   .directory .project .row { margin-left: 9px; }
-  .directory .project .row-main { padding-left: 9px; gap: 9px; }
+  .directory .project .row-main { gap: 8px; }
+  .pin-list .stitch { margin: -4px; }
   .directory .row.current::before { left: 0; height: 18px; top: calc(50% - 9px); }
   .directory .project-head { padding-bottom: 1px; }
   .directory .side-list > [data-project] + [data-project] { border-top: 1px solid var(--soft); }
