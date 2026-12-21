@@ -25,17 +25,20 @@ const COMMAND_DEPTH: usize = 2;
 pub async fn list(launch: &Launch) -> Result<Reply, String> {
     let listing = async {
         match launch.cli {
-            Cli::Claude => claude(launch).await,
-            Cli::Codex => from_codex(launch).await,
-            Cli::Agy => agy(launch).await,
+            Cli::Claude => Ok(claude(launch).await),
+            Cli::Codex => from_codex(launch).await.map(|list| (list, false)),
+            Cli::Agy => agy(launch).await.map(|list| (list, false)),
         }
     };
-    let mut extensions = tokio::time::timeout(LIMIT, listing)
+    let (mut extensions, partial) = tokio::time::timeout(LIMIT, listing)
         .await
         .map_err(|_| "the CLI took too long to answer".to_string())??;
     super::skills::include(&mut extensions).await;
     extensions.extend(mcp::servers(launch).await);
-    Ok(Reply::Extensions { extensions })
+    Ok(Reply::Extensions {
+        extensions,
+        plugins_unavailable: partial.then_some(true),
+    })
 }
 
 /// Turns the extension `id` on or off and returns the new list.
@@ -72,21 +75,25 @@ pub async fn set(launch: &Launch, id: &str, enabled: bool) -> Result<Reply, Stri
 async fn claude_files(config: &Path, cwd: &Path) -> Vec<Extension> {
     let mut skills = skills_in(&config.join("skills"), "user", true).await;
     let mut commands = commands_in(&config.join("commands"), "user", true).await;
-    let mut dir = cwd;
-    loop {
+    let canonical = tokio::fs::canonicalize(cwd).await.ok();
+    let cwd = canonical.as_deref().unwrap_or(cwd);
+    let mut checkout = None;
+    for dir in cwd.ancestors() {
+        match tokio::fs::try_exists(dir.join(".git")).await {
+            Ok(true) => {
+                checkout = Some(dir);
+                break;
+            }
+            Ok(false) => continue,
+            Err(_) => break,
+        }
+    }
+    for dir in super::memory::within(cwd, checkout) {
         let project = dir.join(".claude");
         if project != config {
             skills.extend(skills_in(&project.join("skills"), "project", true).await);
             commands.extend(commands_in(&project.join("commands"), "project", true).await);
         }
-        if tokio::fs::try_exists(dir.join(".git"))
-            .await
-            .unwrap_or(true)
-        {
-            break;
-        }
-        let Some(parent) = dir.parent() else { break };
-        dir = parent;
     }
     let mut paths = std::collections::HashSet::new();
     let mut names = std::collections::HashSet::new();
@@ -103,15 +110,17 @@ async fn claude_files(config: &Path, cwd: &Path) -> Vec<Extension> {
     result
 }
 
-async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
+async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     super::skills::prepare_claude(launch).await;
     // Local skills and commands do not depend on the plugin registry.
     let mut extensions = claude_files(&claude::config_dir(launch), &launch.cwd).await;
     let listing = run(launch, &["plugin", "list", "--json"]);
     let Ok(Ok(listed)) = tokio::time::timeout(Duration::from_secs(5), listing).await else {
-        return Ok(extensions);
+        return (extensions, true);
     };
-    let plugins: Vec<Value> = serde_json::from_str(&listed).unwrap_or_default();
+    let Ok(plugins) = serde_json::from_str::<Vec<Value>>(&listed) else {
+        return (extensions, true);
+    };
     let mut plugin_skills = Vec::new();
     let mut plugin_commands = Vec::new();
     let mut plugin_servers = Vec::new();
@@ -149,7 +158,7 @@ async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
     extensions.extend(plugin_skills);
     extensions.extend(plugin_commands);
     extensions.extend(plugin_servers);
-    Ok(extensions)
+    (extensions, false)
 }
 
 async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
@@ -269,6 +278,16 @@ async fn run(launch: &Launch, args: &[&str]) -> Result<String, String> {
         .to_string())
 }
 
+async fn header(file: &Path) -> std::io::Result<String> {
+    let input = tokio::fs::File::open(file).await?;
+    let mut text = Vec::new();
+    input
+        .take(HEADER_BYTES as u64)
+        .read_to_end(&mut text)
+        .await?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
 /// The skills in a directory of skills: every subdirectory with a `SKILL.md`.
 pub(super) async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
     let mut skills = Vec::new();
@@ -277,19 +296,9 @@ pub(super) async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Ex
     };
     while let Ok(Some(entry)) = reader.next_entry().await {
         let file = entry.path().join("SKILL.md");
-        let Ok(input) = tokio::fs::File::open(&file).await else {
+        let Ok(header) = header(&file).await else {
             continue;
         };
-        let mut text = Vec::new();
-        if input
-            .take(HEADER_BYTES as u64)
-            .read_to_end(&mut text)
-            .await
-            .is_err()
-        {
-            continue;
-        }
-        let header = String::from_utf8_lossy(&text);
         let folder = entry.file_name().to_string_lossy().into_owned();
         skills.push(Extension {
             id: format!("skill:{}", entry.path().display()),
@@ -332,11 +341,9 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
             else {
                 continue;
             };
-            let Ok(text) = tokio::fs::read(&file).await else {
+            let Ok(header) = header(&file).await else {
                 continue;
             };
-            let header =
-                String::from_utf8_lossy(&text[..text.len().min(HEADER_BYTES)]).into_owned();
             let said =
                 front_matter(&header, "description").unwrap_or_else(|| opening_line(&header));
             commands.push(Extension {
@@ -414,6 +421,7 @@ mod tests {
         let root = dir.path().join("work");
         let project = root.join(".claude");
         std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
         for (folder, name) in [
             (&config, "global"),
             (&project, "global"),
@@ -437,5 +445,19 @@ mod tests {
             names,
             [("global", "user"), ("local", "project"), ("check", "user")]
         );
+    }
+
+    #[tokio::test]
+    async fn non_git_directories_do_not_inherit_another_profile() {
+        let home = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
+        let cwd = home.path().join("work");
+        for (root, name) in [(home.path(), "other"), (cwd.as_path(), "local")] {
+            let commands = root.join(".claude/commands");
+            std::fs::create_dir_all(&commands).unwrap();
+            std::fs::write(commands.join(format!("{name}.md")), "Test").unwrap();
+        }
+        let items = claude_files(&home.path().join("custom"), &cwd).await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "local");
     }
 }

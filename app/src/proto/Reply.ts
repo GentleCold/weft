@@ -69,7 +69,11 @@ data: string | null, } | { "kind": "dir", path: string, digest?: string, entries
 /**
  * Present only for a working file that stayed stable while Git read it.
  */
-revision: string | null, root: string, patch: string, deleted: boolean, truncated: boolean, } | { "kind": "extensions", extensions: Array<Extension>, } | { "kind": "memory", files: Array<MemoryFile>,
+revision: string | null, root: string, patch: string, deleted: boolean, truncated: boolean, } | { "kind": "extensions", extensions: Array<Extension>,
+/**
+ * Local files are available even when the CLI cannot list plugins.
+ */
+plugins_unavailable?: boolean, } | { "kind": "memory", files: Array<MemoryFile>,
 /**
  * Absent when the harness setting could not be determined.
  */

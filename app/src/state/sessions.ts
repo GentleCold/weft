@@ -735,7 +735,7 @@ export function extensions(id: string): Promise<ExtensionList> {
   const entry = { until: Infinity, reply };
   held.extensions = entry;
   reply.then(
-    () => { entry.until = performance.now() + EXTENSION_TTL; },
+    (result) => { entry.until = result.plugins_unavailable ? 0 : performance.now() + EXTENSION_TTL; },
     () => { if (held.extensions === entry) held.extensions = undefined; },
   );
   return reply;
@@ -759,7 +759,7 @@ export async function setExtension(sessionId: string, id: string, enabled: boole
       const current = held.machineId === machine && extensionVersion(sessionId) === version;
       setContent((draft) => { draft.views[sessionId].switchingExtension = undefined; });
       invalidateExtensions(machine);
-      if (current && result) {
+      if (current && result && !result.plugins_unavailable) {
         held.extensions = { until: performance.now() + EXTENSION_TTL, reply: Promise.resolve(result) };
       }
     }

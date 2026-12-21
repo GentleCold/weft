@@ -194,23 +194,7 @@ pub async fn run(
     let mut child = spawn(&launch, args)?;
     let (stdin, stdout) = pipes(&mut child)?;
     let mut lines = BufReader::new(stdout).lines();
-    let mut adapter = Adapter {
-        stdin,
-        events,
-        cwd: launch.cwd.clone(),
-        streams: HashMap::new(),
-        pending: HashMap::new(),
-        forms: HashMap::new(),
-        tasks: HashMap::new(),
-        background: HashSet::new(),
-        usage: Usage::default(),
-        boundaries: HashSet::new(),
-        active: false,
-        interrupting: None,
-        requests: 0,
-        menu: Default::default(),
-        local_output: None,
-    };
+    let mut adapter = Adapter::new(stdin, events, launch.cwd.clone());
     adapter
         .control(json!({ "subtype": "initialize", "forwardSubagentText":true, "perTaskStopAffordance":true }))
         .await?;
@@ -295,6 +279,26 @@ pub(super) fn boundary(metadata: &Value) -> ItemBody {
 }
 
 impl Adapter {
+    fn new(stdin: ChildStdin, events: Events, cwd: PathBuf) -> Self {
+        Self {
+            stdin,
+            events,
+            cwd,
+            streams: HashMap::new(),
+            pending: HashMap::new(),
+            forms: HashMap::new(),
+            tasks: HashMap::new(),
+            background: HashSet::new(),
+            usage: Usage::default(),
+            boundaries: HashSet::new(),
+            active: false,
+            interrupting: None,
+            requests: 0,
+            menu: Default::default(),
+            local_output: None,
+        }
+    }
+
     async fn handle(&mut self, message: Value) -> anyhow::Result<()> {
         let parent = message["parent_tool_use_id"].as_str();
         match message["type"].as_str().unwrap_or("") {

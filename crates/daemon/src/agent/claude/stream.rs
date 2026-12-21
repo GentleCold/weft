@@ -170,12 +170,16 @@ impl Channel {
         })
     }
 
-    fn message(&mut self, id: Option<&str>) -> &mut BTreeMap<u64, Block> {
+    fn select(&mut self, id: Option<&str>) {
         if let Some(id) = id {
+            let id = self.key(id);
             if id != self.current {
                 self.current = id.into();
             }
         }
+    }
+
+    fn message(&mut self) -> &mut BTreeMap<u64, Block> {
         if !self.messages.contains_key(&self.current) {
             self.messages.insert(self.current.clone(), BTreeMap::new());
         }
@@ -284,7 +288,11 @@ impl Adapter {
             .streams
             .entry(parent.unwrap_or_default().into())
             .or_default();
-        match event["type"].as_str().unwrap_or("") {
+        let kind = event["type"].as_str().unwrap_or("");
+        if kind != "message_start" {
+            channel.select(key);
+        }
+        match kind {
             "message_start" => {
                 channel.start(
                     key,
@@ -303,20 +311,18 @@ impl Adapter {
                 let part = &event["content_block"];
                 match part["type"].as_str().unwrap_or("") {
                     kind @ ("text" | "thinking") => {
-                        if channel.message(key).contains_key(&index) {
+                        if channel.message().contains_key(&index) {
                             return;
                         }
                         let id = weft_common::new_id();
                         let thought = kind == "thinking";
                         let initial = part[kind].as_str().filter(|s| !s.is_empty());
                         if !thought && parent.is_none() {
-                            if let Some(request) =
-                                channel.requests.get_mut(key.unwrap_or(&channel.current))
-                            {
+                            if let Some(request) = channel.requests.get_mut(&channel.current) {
                                 request.replies.push(id.clone());
                             }
                         }
-                        channel.message(key).insert(
+                        channel.message().insert(
                             index,
                             Block {
                                 id: id.clone(),
@@ -364,7 +370,7 @@ impl Adapter {
                 let Some(text) = text.filter(|t| !t.is_empty()) else {
                     return;
                 };
-                let Some(block) = channel.message(key).get_mut(&index) else {
+                let Some(block) = channel.message().get_mut(&index) else {
                     return;
                 };
                 if block.done || block.echo.is_some() {
@@ -382,7 +388,7 @@ impl Adapter {
                 });
             }
             "content_block_stop" => {
-                if let Some(block) = channel.message(key).get_mut(&index) {
+                if let Some(block) = channel.message().get_mut(&index) {
                     block.done = true;
                     if block.shown && block.echo.is_none() {
                         let id = block.id.clone();
@@ -391,7 +397,7 @@ impl Adapter {
                 }
             }
             "message_delta" if parent.is_none() => {
-                if let Some(request) = channel.requests.get_mut(key.unwrap_or(&channel.current)) {
+                if let Some(request) = channel.requests.get_mut(&channel.current) {
                     if request.update(&event["usage"], &mut self.usage) {
                         self.emit(AgentEvent::Usage(self.usage));
                     }
@@ -406,13 +412,65 @@ impl Adapter {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn mixed_stream_ids_share_reply_context_and_usage() {
+        use serde_json::json;
+        use std::process::Stdio;
+
+        // Obtain a portable child pipe without requiring a Claude installation.
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (events, mut rx) = super::super::super::events::channel();
+        let mut adapter = Adapter::new(child.stdin.take().unwrap(), events, Default::default());
+        child.wait().await.unwrap();
+        for (key, event) in [
+            (
+                "api",
+                json!({"type":"message_start","message":{"id":"native","usage":{"input_tokens":4}}}),
+            ),
+            (
+                "native",
+                json!({"type":"content_block_start","content_block":{"type":"text"}}),
+            ),
+            (
+                "api",
+                json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"once"}}),
+            ),
+            ("native", json!({"type":"content_block_stop"})),
+            (
+                "native",
+                json!({"type":"message_delta","usage":{"output_tokens":3}}),
+            ),
+        ] {
+            adapter.stream(None, &json!({"api_message_id":key, "event":event}));
+        }
+        assert_eq!(adapter.usage.output, 3);
+        adapter.assistant(
+            None,
+            &json!({"message":{"id":"native","content":[{"type":"text","text":"once"}]}}),
+        );
+        assert_eq!(adapter.streams[""].requests["api"].replies.len(), 1);
+        drop(adapter);
+        let mut visible = 0;
+        while let Some(event) = rx.recv().await {
+            if matches!(event, AgentEvent::Upsert { .. }) {
+                visible += 1;
+            }
+        }
+        assert_eq!(visible, 1);
+    }
+
     #[test]
     fn separate_native_and_stream_ids_share_one_block_per_message() {
         let mut channel = Channel::default();
         for (api, native) in [("api-a", "a"), ("api-b", "b")] {
             channel.start(Some(api), Some(native));
             for (index, thought) in [(0, true), (1, false)] {
-                channel.message(None).insert(
+                channel.message().insert(
                     index,
                     Block {
                         id: format!("{native}-{index}"),
@@ -437,7 +495,7 @@ mod tests {
             }
             // Identical content at another snapshot position was not streamed.
             assert_eq!(channel.echo(None, Some(2), false, "same"), None);
-            channel.message(None).insert(
+            channel.message().insert(
                 2,
                 Block {
                     id: "next".into(),

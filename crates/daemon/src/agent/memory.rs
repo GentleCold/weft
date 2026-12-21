@@ -117,7 +117,10 @@ fn files(launch: &Launch, notes: bool) -> Vec<MemoryFile> {
 }
 
 /// The directories from `cwd` up to its checkout; `cwd` alone without one.
-fn within<'a>(cwd: &'a Path, checkout: Option<&'a Path>) -> impl Iterator<Item = &'a Path> {
+pub(super) fn within<'a>(
+    cwd: &'a Path,
+    checkout: Option<&'a Path>,
+) -> impl Iterator<Item = &'a Path> {
     let mut done = false;
     cwd.ancestors().take_while(move |dir| {
         let take = !done;
