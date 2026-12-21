@@ -177,8 +177,17 @@ impl Channel {
         let normalized = text.trim();
         let same = |b: &Block| b.text == text || b.text.trim() == normalized;
         let matches = |b: &Block| b.thought == thought && b.echo_id.is_some() && same(b);
-        // A snapshot addresses blocks by position. A single-block event has no
-        // position, so a replay must not consume the next block of its kind.
+        // Complete snapshots address blocks by position. A fragment may
+        // omit earlier thinking or tools and start at a different index.
+        let index = index.filter(|index| {
+            let Some(at) = blocks.get(index) else {
+                return !blocks
+                    .values()
+                    .any(|b| b.echo_id.is_none() && b.thought == thought && same(b));
+            };
+            at.thought == thought
+                && (same(at) || !blocks.values().any(|b| b.thought == thought && same(b)))
+        });
         let block = if let Some(index) = index {
             let block = blocks.get_mut(&index).filter(|b| b.thought == thought)?;
             if block.echo_id.is_some() {
@@ -208,12 +217,7 @@ impl Channel {
                 .values_mut()
                 .rev()
                 .filter(|b| pending(b))
-                .filter(|b| {
-                    same(b)
-                        || single
-                        || (b.text.trim().is_empty() && (!repeated || uuid.is_some()))
-                        || prefix(b)
-                })
+                .filter(|b| same(b) || single || b.text.trim().is_empty() || prefix(b))
                 .max_by_key(|b| (b.text == text, same(b), b.text.trim().len()));
             let Some(next) = candidate else {
                 return repeated.then_some(Echo::Duplicate);
@@ -719,6 +723,39 @@ mod tests {
             }
         }
         assert_eq!(visible, 12);
+    }
+
+    #[test]
+    fn partial_snapshots_and_unidentified_repetitions_keep_stream_positions() {
+        let mut channel = Channel::default();
+        for (index, thought, text) in [(0, true, "thinking"), (1, false, "reply"), (2, false, "")] {
+            channel.message(None).insert(
+                index,
+                Block {
+                    id: index.to_string(),
+                    thought,
+                    text: text.into(),
+                    done: index != 2,
+                    echo_id: None,
+                    deferred: None,
+                },
+            );
+        }
+        // A [text, tool] fragment omitted the leading thought.
+        assert_eq!(
+            channel.echo(None, Some(0), None, false, "reply"),
+            Some(Echo::Duplicate)
+        );
+        assert!(channel.message(None)[&0].echo_id.is_none());
+        assert!(channel.message(None)[&1].echo_id.is_some());
+        // The next empty block only receives text via an unkeyed echo.
+        assert_eq!(
+            channel.echo(None, None, None, false, "reply"),
+            Some(Echo::Duplicate)
+        );
+        let second = channel.message(None).get_mut(&2).unwrap();
+        assert!(second.stop(None).is_some());
+        assert_eq!(second.text, "reply");
     }
 
     #[test]

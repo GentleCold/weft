@@ -175,6 +175,11 @@ test("Claude omits model-only skills from manual completions", async () => {
   const skill = { name: "prepare", kind: "skill", enabled: true, user_invocable: false };
   const announced = ["/prepare", "/audit:check"].map(label => ({ label, description: "stale" }));
   announced.push({ label: "/prep", description: "alias", alias_of: "/prepare" });
+  announced.push({ label: "/verify", description: "plugin alias", alias_of: "/audit:check" });
+  const disabled = { kind: "plugin", name: "audit", enabled: false };
+  assert.ok(!slashMenu("claude", announced, [disabled]).some(x => x.value === "/audit:check" || x.value === "/verify"));
+  const replacement = { ...skill, name: "audit:check", user_invocable: true };
+  assert.ok(slashMenu("claude", announced, [disabled, replacement]).some(x => x.value === "/audit:check"));
   const loading = slashMenu("claude", announced, undefined);
   assert.ok(loading.some(x => x.value === "/new"));
   assert.ok(!loading.some(x => x.value === "/prepare"));

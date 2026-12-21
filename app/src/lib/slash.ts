@@ -94,16 +94,23 @@ export function slashMenu(cli: Cli, announced: SlashCommand[] | undefined, exten
   // The daemon lists resolved harness skills before shared fallbacks.
   // Keep the active definition even if a CLI still announces the old one.
   const definitions = new Map<string, Extension>();
+  const plugins = new Map<string, boolean>();
   const enabled = (item: Extension) => item.enabled && !item.disabled_by_cli;
   for (const item of extensions ?? []) {
+    if (item.kind === "plugin") plugins.set(item.name, plugins.get(item.name) || enabled(item));
     if (item.kind !== "skill" && item.kind !== "command") continue;
     const previous = definitions.get(item.name);
     const local = cli === "claude" && previous?.source === "shared" && item.source !== "shared";
     if (!previous || enabled(item) && (!enabled(previous) || local)) definitions.set(item.name, item);
   }
   const hidden = (label: string) => {
-    const item = definitions.get(label.slice(1));
-    return cli === "claude" && item && (!enabled(item) || item.user_invocable === false);
+    if (cli !== "claude") return false;
+    const name = label.slice(1);
+    const item = definitions.get(name);
+    if (item) return !enabled(item) || item.user_invocable === false;
+    // A disabled plugin may not have an install path to enumerate.
+    const colon = name.indexOf(":");
+    return colon > 0 && plugins.get(name.slice(0, colon)) === false;
   };
   const command = (label: string, note: string, icon: IconName) => {
     // A remote command cannot silently replace a local action. The
