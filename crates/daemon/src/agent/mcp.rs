@@ -50,7 +50,7 @@ pub async fn servers(launch: &Launch, partial: &mut bool) -> Vec<Extension> {
             found
         }
         Cli::Agy => {
-            let kept = json(&home.join(".gemini/config/mcp_config.json"), &mut false).await;
+            let kept = json(&home.join(".gemini/config/mcp_config.json"), partial).await;
             listed(&kept["mcpServers"], "user", &|_| false, true)
         }
     }

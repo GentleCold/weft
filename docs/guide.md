@@ -49,7 +49,7 @@ reply and disappears from the sidebar.
 2. Leave **Branch** blank to work in the project. A branch name creates a
    separate checkout under `.weft/worktrees`. Threads sharing a checkout
    see each other's file edits. A new worktree links missing project
-   skills individually from `.agents/skills` and `.claude/skills`. Edits to
+   skills individually from `.agents/skills`, `.agent/skills` and `.claude/skills`. Edits to
    linked skills change the original. Windows may require Developer Mode.
 3. Choose an effort level if the harness supports it. Each message keeps
    the level it had when you sent it.
@@ -124,8 +124,8 @@ thinking levels, its choices appear here and under `/effort`. Switching
 models or providers leaves the next model at its own default. A copy on
 another machine uses the destination CLI's default thinking level.
 
-In Codex and Claude Code, choose **Plan** in that menu to plan the
-next message. The choice travels with the draft. Sending it returns the
+Choose **Plan** in that menu to plan the next message.
+The choice travels with the draft. Sending it returns the
 composer to **Normal**. Messages into or out of plan mode wait for the
 current turn to finish. You can still type `/plan` followed by the task.
 
@@ -566,6 +566,9 @@ through another machine. Only the trusted client can approve invitations.
   Claude Code. Its personal skills and commands come from
   `~/.claude/skills` and `~/.claude/commands` or the active
   `CLAUDE_CONFIG_DIR`. Local Claude sessions use auto memory by default.
+  Antigravity also looks in `~/.gemini/antigravity-cli/skills`,
+  `~/.gemini/config/skills` and `~/.gemini/skills`. In a project, Weft
+  looks for `.agents/skills` and `.agent/skills` up to the checkout root.
   Built-in, project and separately installed skills keep
   their own scope. Restart the CLI after changes.
 - **Usage** shows daily activity by machine, project and engine. Select a day
@@ -590,9 +593,10 @@ occupied window. Weft skips missing readings. Changing the limit leaves
 usage totals and message text intact.
 
 After a window is known, Weft can request earlier native compaction on
-the next turn with Codex (at least 32,768 tokens) or Claude Code (at least
-100,000). The CLI controls timing. Otherwise the limit only warns, including
-on Antigravity. It cannot enlarge the model window.
+the next turn with Codex or Antigravity (at least 32,768 tokens) or
+Claude Code (at least 100,000). The CLI controls timing. Older Antigravity
+versions may ignore this request. A smaller limit only warns, and no
+setting can enlarge the model window.
 
 ## Moving a project between machines
 

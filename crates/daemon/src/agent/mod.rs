@@ -285,10 +285,9 @@ impl Launch {
     pub fn context_limit(&mut self, limit: u32, window: u32) {
         if limit < window
             && match self.cli {
-                Cli::Codex => limit >= 32_768,
+                Cli::Codex | Cli::Agy => limit >= 32_768,
                 // Claude Code ignores smaller auto-compaction windows.
                 Cli::Claude => limit >= 100_000,
-                Cli::Agy => false,
             }
         {
             self.compact_at = Some(limit);
@@ -464,7 +463,12 @@ fn start(
     command
         .args(args)
         .current_dir(&launch.cwd)
-        .envs(&launch.env)
+        .envs(&launch.env);
+    if launch.cli == Cli::Agy {
+        // Only an explicit selection for this provider can pin its model list.
+        command.env_remove("AGY_LLM_GATEWAY_MODELS");
+    }
+    command
         .envs(provider_env.iter().cloned())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -636,6 +640,7 @@ fn questions(input: &Value) -> Vec<Question> {
             text: text(question.get("question").unwrap_or(&question["title"])),
             secret: private || secret(question),
             optional: false,
+            other_index: None,
             restricted: question["isOther"] == false
                 && question["options"]
                     .as_array()

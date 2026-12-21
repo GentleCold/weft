@@ -15,13 +15,13 @@ export function issue(cli: Cli, text: string, files: boolean, announced?: Choice
     if (files) return t.command.noFiles;
   }
   if (files && (shortcut(cli, text) ||
-      isNative(cli, name, announced) && !(name === "/plan" && cli !== "agy"))) {
+      isNative(cli, name, announced) && name !== "/plan")) {
     return t.command.noFiles;
   }
   if (cli === "claude" && ["/doctor", "/color", "/focus", "/reload-plugins"].includes(name)) {
     return t.command.terminalOnly;
   }
-  if (name === "/plan" && !args && cli !== "agy") return t.command.planTask;
+  if (name === "/plan" && !args) return t.command.planTask;
   if (cli === "codex" && args && ["/compact", "/ps", "/status", "/hooks", "/permissions"].includes(name)) return t.command.noArgs(name.slice(1));
 }
 

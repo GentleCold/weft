@@ -132,6 +132,11 @@ pub struct Question {
     /// preserve the selected labels as a JSON array, including commas.
     #[serde(default)]
     pub restricted: bool,
+    /// Index of an optional free-text companion. Both fields retain their
+    /// answer slots, including when displayed by an older client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub other_index: Option<u8>,
 }
 
 /// A file the user sent along with a message. The daemon keeps it on the

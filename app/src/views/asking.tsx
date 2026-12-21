@@ -5,7 +5,7 @@ import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-j
 import type { JSX } from "@solidjs/web";
 
 import { ANSWER_LIMIT, type PermissionOption, type QueuedReply } from "../proto";
-import { questionIntro } from "../lib/steps";
+import { questionIntro, questionRows } from "../lib/steps";
 import { utf8 } from "../lib/bytes";
 import { answerDraft } from "../state/answers";
 import { query, type Body } from "../state/sessions";
@@ -123,20 +123,23 @@ export function Questions(props: {
   const draft = untrack(() => answerDraft(props.sessionId, props.id, props.body.questions, !given()));
   onCleanup(draft.dispose);
   const [values, show] = createSignal(draft.initial);
-  const count = draft.initial.typed.length;
+  const rows = createMemo(() => questionRows(props.body.questions));
   const typed = () => values().typed;
   const picked = () => values().picked;
   const replace = <T,>(list: T[], at: number, value: T) => list.map((old, index) => (index === at ? value : old));
-  const pick = (at: number, label: string, multi: boolean, optional: boolean) => {
+  const pick = (at: number, input: number, label: string, multi: boolean, optional: boolean) => {
     const mine = picked()[at];
     const next = (multi || optional) && mine.includes(label)
       ? mine.filter((other) => other !== label) : multi ? [...mine, label] : [label];
     show(draft.update({
       picked: replace(picked(), at, next),
-      typed: multi ? typed() : replace(typed(), at, ""),
+      typed: multi ? typed() : replace(typed(), input, ""),
     }));
   };
-  const type = (at: number, value: string) => show(draft.update({ typed: replace(typed(), at, value) }));
+  const type = (at: number, input: number, value: string) => show(draft.update({
+    typed: replace(typed(), input, value),
+    picked: input !== at && value.trim() && !props.body.questions[at].multi ? replace(picked(), at, []) : picked(),
+  }));
   // The user's own words stand in for a single choice and add to several.
   const answerTo = (at: number) => {
     const question = props.body.questions[at];
@@ -148,7 +151,7 @@ export function Questions(props: {
   const answers = createMemo(() => props.body.questions.map((_, at) => answerTo(at)));
   const tooLong = createMemo(() => answers().map((value) => value.length > ANSWER_LIMIT ||
     value.length * 3 > ANSWER_LIMIT && utf8.encode(value).length > ANSWER_LIMIT));
-  const done = () => answers().filter(Boolean).length;
+  const done = () => rows().filter(({ at, input }) => answers()[at] || answers()[input]).length;
   const ready = () => props.body.questions.every((question, at) => !tooLong()[at] && (question.optional || !!answers()[at]));
   return (
     <Show
@@ -157,11 +160,11 @@ export function Questions(props: {
         <Show when={given()?.length} fallback={<p class="answers muted">{t.item.skipped}</p>}>
           <div class="answers">
             <Show when={props.queued && !props.body.answers}><span class="chip">{t.chat.queued}</span></Show>
-            <For each={props.body.questions}>
-              {(question, at) => (
+            <For each={rows()}>
+              {({ question, at, input }) => (
                 <p>
                   <span class="muted">{question.header || question.text}</span>
-                  <strong>{given()?.[at()]}</strong>
+                  <strong>{[given()?.[at], input !== at && given()?.[input]].filter(Boolean).join(", ")}</strong>
                 </p>
               )}
             </For>
@@ -173,8 +176,8 @@ export function Questions(props: {
         <Show when={questionIntro(props.body.prompt, props.body.questions)}>
           {(intro) => <p class="ask-prompt">{intro()}</p>}
         </Show>
-        <For each={props.body.questions}>
-          {(question, at) => (
+        <For each={rows()}>
+          {({ question, at, input }) => (
             <div class="ask-question" role="group" aria-label={question.text}>
               <div class="ask-head">
                 <Show when={question.header}>
@@ -188,14 +191,14 @@ export function Questions(props: {
               </div>
               <For each={question.options}>
                 {(option) => {
-                  const on = () => picked()[at()].includes(option.label) && !(typed()[at()].trim() && !question.multi);
+                  const on = () => picked()[at].includes(option.label) && !(typed()[input].trim() && !question.multi);
                   return (
                     <button
                       type="button"
                       class={{ "ask-row": true, on: on() }}
                       disabled={props.pending}
                       aria-pressed={on() ? "true" : "false"}
-                      onClick={() => pick(at(), option.label, question.multi, question.optional)}
+                      onClick={() => pick(at, input, option.label, question.multi, question.optional)}
                     >
                       <AskMark multi={question.multi} />
                       <span class="ask-label">
@@ -208,8 +211,8 @@ export function Questions(props: {
                   );
                 }}
               </For>
-              <Show when={!question.restricted}>
-                <label class={{ "ask-row": true, "ask-own": true, on: !!typed()[at()].trim() }}>
+              <Show when={!question.restricted || input !== at}>
+                <label class={{ "ask-row": true, "ask-own": true, on: !!typed()[input].trim() }}>
                   <Show when={question.options.length > 0}>
                     <AskMark multi={question.multi} />
                   </Show>
@@ -218,15 +221,15 @@ export function Questions(props: {
                     type={question.secret ? "password" : "text"}
                     autocomplete={question.secret ? "new-password" : "off"}
                     spellcheck={!question.secret}
-                    value={typed()[at()]}
-                    aria-invalid={tooLong()[at()] ? "true" : undefined}
+                    value={typed()[input]}
+                    aria-invalid={tooLong()[input] ? "true" : undefined}
                     placeholder={question.options.length > 0 ? t.item.other : t.item.yourAnswer}
                     aria-label={question.options.length > 0 ? t.item.other : t.item.yourAnswer}
-                    onInput={(event) => type(at(), event.currentTarget.value)}
+                    onInput={(event) => type(at, input, event.currentTarget.value)}
                   />
                 </label>
               </Show>
-              <Show when={tooLong()[at()]}>
+              <Show when={tooLong()[at] || tooLong()[input]}>
                 <p class="problem" role="alert">{t.item.answerTooLong(ANSWER_LIMIT / 1024)}</p>
               </Show>
             </div>
@@ -249,9 +252,9 @@ export function Questions(props: {
           <button type="button" class="btn" disabled={props.pending || !props.ready} onClick={() => props.onAnswer([])}>
             {t.item.skip}
           </button>
-          <Show when={count > 1}>
+          <Show when={rows().length > 1}>
             <span class="grow" />
-            <span class="muted">{t.item.answered(done(), count)}</span>
+            <span class="muted">{t.item.answered(done(), rows().length)}</span>
           </Show>
         </div>
       </div>}>

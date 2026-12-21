@@ -28,7 +28,7 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
         match launch.cli {
             Cli::Claude => Ok(claude(launch).await),
             Cli::Codex => from_codex(launch).await.map(|list| (list, false)),
-            Cli::Agy => agy(launch).await.map(|list| (list, false)),
+            Cli::Agy => Ok(agy(launch).await),
         }
     };
     let (mut extensions, mut partial) = tokio::time::timeout(LIMIT, listing)
@@ -38,7 +38,7 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
         let mut scan = DefinitionScan::default();
         let shared = scan.shared(&home).await;
         super::skills::include(&mut extensions, shared).await;
-        partial |= launch.cli == Cli::Claude && scan.incomplete;
+        partial |= launch.cli != Cli::Codex && scan.incomplete;
     }
     extensions.extend(mcp::servers(launch, &mut partial).await);
     Ok(Reply::Extensions {
@@ -82,23 +82,7 @@ async fn claude_files(config: &Path, cwd: &Path) -> (Vec<Extension>, bool) {
     let mut files = DefinitionScan::default();
     let mut skills = files.skills(&config.join("skills"), "user", true).await;
     let mut commands = files.commands(&config.join("commands"), "user", true).await;
-    let canonical = files.read(tokio::fs::canonicalize(cwd).await);
-    let cwd = canonical.as_deref().unwrap_or(cwd);
-    let mut checkout = None;
-    for dir in cwd.ancestors() {
-        match tokio::fs::try_exists(dir.join(".git")).await {
-            Ok(true) => {
-                checkout = Some(dir);
-                break;
-            }
-            Ok(false) => continue,
-            Err(_) => {
-                files.incomplete = true;
-                break;
-            }
-        }
-    }
-    for dir in super::memory::within(cwd, checkout) {
+    for dir in files.project_dirs(cwd).await {
         let project = dir.join(".claude");
         if project != config {
             skills.extend(files.skills(&project.join("skills"), "project", true).await);
@@ -199,8 +183,7 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     // Local skills and commands do not depend on the plugin registry.
     let (mut extensions, mut partial) =
         claude_files(&claude::config_dir(launch), &launch.cwd).await;
-    let listing = run(launch, &["plugin", "list", "--json"]);
-    let Ok(Ok(listed)) = tokio::time::timeout(Duration::from_secs(5), listing).await else {
+    let Some(listed) = plugin_list(launch).await else {
         return (extensions, true);
     };
     let Some(plugins) = claude_plugins(&listed) else {
@@ -322,43 +305,78 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
     Ok(extensions)
 }
 
-async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
-    let listed = run(launch, &["plugin", "list", "--json"]).await?;
-    // Without plugins the CLI prints a sentence instead of a list.
-    let plugins: Vec<Value> = serde_json::from_str(&listed).unwrap_or_default();
-    let mut extensions: Vec<Extension> = plugins
-        .iter()
-        .map(|plugin| {
-            let name = plugin["name"].as_str().unwrap_or("");
-            Extension {
-                id: format!("plugin:{name}"),
-                kind: ExtensionKind::Plugin,
-                name: name.to_string(),
-                description: describe(plugin["description"].as_str().unwrap_or("")),
-                source: plugin["marketplace"].as_str().unwrap_or("").to_string(),
-                enabled: plugin["enabled"].as_bool().unwrap_or(true),
-                disabled_by_cli: None,
-                user_invocable: None,
-                aliases: None,
-                switchable: true,
-                path: String::new(),
-            }
-        })
-        .collect();
-    // Its own directory, then the one agents share. The skills that ship
-    // with the CLI are left out: it loads only some of them.
+async fn agy_files(home: Option<&Path>, cwd: &Path) -> (Vec<Extension>, bool) {
     let mut scan = DefinitionScan::default();
-    if let Some(home) = dirs::home_dir() {
-        extensions.extend(
-            scan.skills(&home.join(".gemini/config/skills"), "user", true)
-                .await,
-        );
+    let mut skills = Vec::new();
+    // ACP announces the checkout definitions before nested and user skills.
+    for dir in scan.project_dirs(cwd).await.into_iter().rev() {
+        for path in [".agent/skills", ".agents/skills"] {
+            skills.extend(scan.skills(&dir.join(path), "project", true).await);
+        }
     }
-    extensions.extend(
-        scan.skills(&launch.cwd.join(".agents/skills"), "project", true)
-            .await,
-    );
-    Ok(extensions)
+    if let Some(home) = home {
+        for path in [
+            ".gemini/antigravity-cli/skills",
+            ".gemini/config/skills",
+            ".gemini/skills",
+        ] {
+            skills.extend(scan.skills(&home.join(path), "user", true).await);
+        }
+    } else {
+        scan.incomplete = true;
+    }
+    let mut targets = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for item in skills {
+        if let Some(path) = scan.read(tokio::fs::canonicalize(&item.path).await) {
+            if targets.insert(path) {
+                result.push(item);
+            }
+        }
+    }
+    (result, scan.incomplete)
+}
+
+async fn agy(launch: &Launch) -> (Vec<Extension>, bool) {
+    let (mut extensions, mut partial) = agy_files(dirs::home_dir().as_deref(), &launch.cwd).await;
+    let Some(listed) = plugin_list(launch).await else {
+        return (extensions, true);
+    };
+    let Ok(plugins) = serde_json::from_str::<Vec<Value>>(&listed) else {
+        // Older versions print a sentence when the list is empty.
+        return (
+            extensions,
+            partial || !listed.trim().starts_with("No plugins"),
+        );
+    };
+    for plugin in plugins {
+        let Some(name) = plugin["name"].as_str().filter(|s| !s.trim().is_empty()) else {
+            partial = true;
+            continue;
+        };
+        extensions.push(Extension {
+            id: format!("plugin:{name}"),
+            kind: ExtensionKind::Plugin,
+            name: name.to_string(),
+            description: describe(plugin["description"].as_str().unwrap_or("")),
+            source: plugin["marketplace"].as_str().unwrap_or("").to_string(),
+            enabled: plugin["enabled"].as_bool().unwrap_or(true),
+            disabled_by_cli: None,
+            user_invocable: None,
+            aliases: None,
+            switchable: true,
+            path: String::new(),
+        });
+    }
+    (extensions, partial)
+}
+
+async fn plugin_list(launch: &Launch) -> Option<String> {
+    let listing = run(launch, &["plugin", "list", "--json"]);
+    tokio::time::timeout(Duration::from_secs(5), listing)
+        .await
+        .ok()?
+        .ok()
 }
 
 /// The file in a plugin's directory that says what the plugin is, if it
@@ -463,6 +481,28 @@ struct DefinitionScan {
 }
 
 impl DefinitionScan {
+    async fn project_dirs(&mut self, cwd: &Path) -> Vec<std::path::PathBuf> {
+        let canonical = self.read(tokio::fs::canonicalize(cwd).await);
+        let cwd = canonical.as_deref().unwrap_or(cwd);
+        let mut checkout = None;
+        for dir in cwd.ancestors() {
+            match tokio::fs::try_exists(dir.join(".git")).await {
+                Ok(true) => {
+                    checkout = Some(dir);
+                    break;
+                }
+                Ok(false) => continue,
+                Err(_) => {
+                    self.incomplete = true;
+                    break;
+                }
+            }
+        }
+        super::memory::within(cwd, checkout)
+            .map(Path::to_owned)
+            .collect()
+    }
+
     fn metadata(&mut self, header: &str) -> Metadata {
         let Some((yaml, complete)) = front_matter(header) else {
             return Metadata::default();
@@ -884,6 +924,45 @@ mod tests {
             assert_eq!(metadata(&text).name.as_deref(), Some("late"));
             assert_eq!(metadata(&text).user_invocable(), Some(false));
         }
+    }
+
+    #[tokio::test]
+    async fn agy_scans_project_and_user_roots_in_native_priority_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let repo = home.join("repo");
+        let cwd = repo.join("sub");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        for (dir, name) in [
+            (repo.join(".agent"), "top"),
+            (cwd.join(".agents"), "nested"),
+            (home.join(".gemini/antigravity-cli"), "cli"),
+            (home.join(".gemini/config"), "personal"),
+            (home.join(".gemini"), "fallback"),
+        ] {
+            let path = dir.join("skills").join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("SKILL.md"), "---\ndescription: Test\n---\n").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(repo.join(".agent"), repo.join(".agents")).unwrap();
+        let (list, partial) = agy_files(Some(home), &cwd).await;
+        assert!(!partial);
+        assert_eq!(
+            list.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["top", "nested", "cli", "personal", "fallback"]
+        );
+        assert_eq!(list[0].source, "project");
+        assert_eq!(list[2].source, "user");
+        let (local, partial) = agy_files(None, &cwd).await;
+        assert!(partial);
+        assert_eq!(local.len(), 2);
+        std::fs::write(
+            home.join(".gemini/skills/fallback/SKILL.md"),
+            "---\nname: [\n---\n",
+        )
+        .unwrap();
+        assert!(agy_files(Some(home), &cwd).await.1);
     }
 
     #[tokio::test]

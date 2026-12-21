@@ -59,8 +59,8 @@ impl Session {
         let plan = self.agent.as_ref().is_some_and(|agent| {
             let launch = &agent.launch;
             launch.plan
-                || matches!(launch.cli, Cli::Claude | Cli::Codex) && planning(&entry.text)
-                || launch.cli == Cli::Codex && self.last_prompt.is_some_and(|at| {
+                || planning(&entry.text)
+                || self.last_prompt.is_some_and(|at| {
                     matches!(&self.items[at].body, ItemBody::User { text, .. } if planning(text))
                 })
         });

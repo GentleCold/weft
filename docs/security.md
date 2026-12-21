@@ -191,6 +191,11 @@ The Claude memory panel reads the user-level `autoMemoryDirectory`
 when it is absolute or starts with `~/`. Project settings can turn
 memory off but cannot redirect the panel to another directory.
 
+Antigravity reads user instructions under `~/.gemini` and
+`~/.gemini/config`. Inspect project skills and rules only between
+the working directory and its checkout root. Skip duplicate file targets.
+A project cannot enable the user's native memory or choose its location.
+
 Upgrading permanently deletes Weft notes and their edit history. The client
 deletes unsynced note drafts when it opens each profile. Save any needed
 text before upgrading. Older daemons that require the two retired tables

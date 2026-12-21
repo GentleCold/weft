@@ -6,7 +6,7 @@ use tokio::fs;
 
 use super::{line, plain_directory};
 
-const ROOTS: [&str; 2] = [".agents", ".claude"];
+const ROOTS: [&str; 3] = [".agents", ".agent", ".claude"];
 const INVENTORY: &str = "weft-skill-links";
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -184,6 +184,7 @@ mod tests {
         let local = "sub/.agents/skills/local";
         let extra = "sub/.agents/skills/extra";
         let shared = ".claude/skills/shared";
+        let legacy = ".agent/skills/legacy";
         let skill = |name: &str, text: &str| {
             std::fs::create_dir_all(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("SKILL.md"), text).unwrap();
@@ -195,6 +196,7 @@ mod tests {
         skill(local, "changed");
         skill(extra, "untracked");
         skill(shared, "root");
+        skill(legacy, "legacy");
         let project = root.join("sub");
         let path = prepare(project.to_str().unwrap(), "topic/test")
             .await
@@ -211,7 +213,7 @@ mod tests {
         if !top.join(extra).exists() {
             return;
         }
-        for name in [shared, extra] {
+        for name in [shared, extra, legacy] {
             assert!(top.join(name).is_symlink());
             assert_eq!(
                 fs::canonicalize(top.join(name)).await.unwrap(),

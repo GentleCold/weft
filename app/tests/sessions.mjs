@@ -670,6 +670,21 @@ test("custom context limits stop at one million tokens", async () => {
   for (const value of ["1000001", "0", "3.5", "1e10"]) assert.equal(tokenLimit(value), undefined);
 });
 
+test("Antigravity companions keep their answer indices and never hide protected fields", async () => {
+  const { questionRows, questionIntro } = await vite.ssrLoadModule("/src/lib/steps.ts");
+  const choice = { text: "Pick", optional: true, restricted: true, options: [{ label: "Apple, red" }], other_index: 1 };
+  const extra = { text: "Other", optional: true, options: [] };
+  const group = [choice, extra, { ...choice, multi: true, other_index: 3 }, extra];
+  assert.deepEqual(questionRows(group).map(r => [r.at, r.input]), [[0, 1], [2, 3]]);
+  assert.equal(questionIntro("The agent has 2 questions.", group), "");
+  assert.equal(questionIntro("Read these first", group), "Read these first");
+  for (const change of [{ optional: false }, { secret: true }, { site: "example" }, { restricted: true }]) {
+    assert.equal(questionRows([choice, { ...extra, ...change }]).length, 2);
+  }
+  assert.deepEqual(questionRows([choice, extra, choice]).map(r => r.input), [1, 2]);
+  assert.equal(questionRows([{ ...choice, other_index: 55 }, extra]).length, 2);
+});
+
 test("async questions suppress an echoed bullet list and retain additional guidance", async () => {
   const { questionIntro } = await vite.ssrLoadModule("/src/lib/steps.ts");
   const questions = [{ text: "Which module?", options: [{ label: "A" }, { label: "B" }] }];

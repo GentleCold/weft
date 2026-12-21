@@ -2,7 +2,7 @@ import { snapshot, createEffect, createMemo, createSignal, For, onSettled, Show,
 import { Portal, type JSX } from "@solidjs/web";
 
 import {
-  canGuide, canPlan, completion, planPrompt, planTask, shortcut, slashMenu, suggestions,
+  canGuide, completion, planPrompt, planTask, shortcut, slashMenu, suggestions,
 } from "../lib/slash";
 import { issue, runShortcut } from "../state/shortcuts";
 import { goalAction } from "../lib/commands";
@@ -144,7 +144,7 @@ function Tune(props: {
   const effort = () => props.session.effort ?? modelEfforts(props.session)?.current;
   const mode = () => props.planning ? t.item.plan : t.chat.normal;
   const title = () => [model(), effort() && t.chat.effort + " " + effort(),
-    canPlan(props.cli) && t.chat.mode(mode()), t.session.change]
+    t.chat.mode(mode()), t.session.change]
     .filter(Boolean).join(" · ");
   const compactModel = () => {
     const name = model();
@@ -158,24 +158,17 @@ function Tune(props: {
     </span>
   );
   return (
-    <Show when={canPlan(props.cli)} fallback={
-      <button type="button" class="model-only" title={title()} aria-label={title()}
-        onClick={() => switchRun(props.session)}>
-        {summary()}<Icon name="down" />
-      </button>
-    }>
-      <Select small value={props.planning ? "plan" : "default"} label={title()}
-        lead={summary()} disabled={props.locked}
-        options={[
-          { value: "default", label: t.chat.normal, note: t.chat.normalNote },
-          { value: "plan", label: t.item.plan, note: t.chat.planNote },
-          { value: "model", label: t.chat.tune, note: [model(), effort()].filter(Boolean).join(" · ") },
-        ]}
-        onChange={(choice) => {
-          if (choice === "model") switchRun(props.session);
-          else props.onPlan(choice === "plan");
-        }} />
-    </Show>
+    <Select small value={props.planning ? "plan" : "default"} label={title()}
+      lead={summary()} disabled={props.locked}
+      options={[
+        { value: "default", label: t.chat.normal, note: t.chat.normalNote },
+        { value: "plan", label: t.item.plan, note: t.chat.planNote },
+        { value: "model", label: t.chat.tune, note: [model(), effort()].filter(Boolean).join(" · ") },
+      ]}
+      onChange={(choice) => {
+        if (choice === "model") switchRun(props.session);
+        else props.onPlan(choice === "plan");
+      }} />
   );
 }
 
@@ -202,9 +195,9 @@ export function Composer(props: {
   // An empty mode selection is local. Once typing starts the draft carries
   // its mode across devices, stash retrieval, failed sends and queue edits.
   const [emptyPlan, setEmptyPlan] = createSignal<string>();
-  const task = createMemo(() => canPlan(cli()) ? planTask(draft()) : undefined);
+  const task = createMemo(() => planTask(draft()));
   const planning = () => task() !== undefined ||
-    (!draft() && canPlan(cli()) && !!emptyPlan() && emptyPlan() === props.session.run_id);
+    (!draft() && !!emptyPlan() && emptyPlan() === props.session.run_id);
   const text = () => task() ?? draft();
   const stopping = () => !!content.views[sessionId]?.stopping;
   const savedFiles = () => history()?.attachments ?? content.views[sessionId]?.draftFiles ?? [];
@@ -284,7 +277,8 @@ export function Composer(props: {
   const catalog = createMemo(() => {
     if (!choosing()) return [];
     const inventory = skills()?.key === scope() ? skills() : undefined;
-    return slashMenu(cli(), inventory?.partial ? undefined : announced(), inventory?.items, levels());
+    const commands = inventory?.partial && cli() === "claude" ? undefined : announced();
+    return slashMenu(cli(), commands, inventory?.items, levels());
   });
   const matches = createMemo(() => {
     if (mention() !== undefined) return pickerRefs.options();
@@ -317,7 +311,7 @@ export function Composer(props: {
   const regularTurn = createMemo(() => readTail(sessionId, (items) => {
     const view = content.views[sessionId];
     const at = view?.turns.at(-1);
-    return canGuide(cli(), at !== undefined && view ? items[at - view.start] : undefined);
+    return canGuide(at !== undefined && view ? items[at - view.start] : undefined);
   }));
   const prompts = related(sessionId, "prompts", () => tail().length < 10);
   const leaveHistory = () => {
@@ -409,7 +403,7 @@ export function Composer(props: {
               run !== props.session.run_id || !editor || editor.text() || text()) throw new Error("draft changed");
           restoreStashFiles(sessionId, files);
           setDraft(sessionId, entry.local.text, []);
-          editor.setText(canPlan(cli()) ? planTask(entry.local.text) ?? entry.local.text : entry.local.text);
+          editor.setText(planTask(entry.local.text) ?? entry.local.text);
           editor.focus();
           showStashes(false);
           if (await draftStored(sessionId, [...files.keys()])) await deleteStash(entry.local);

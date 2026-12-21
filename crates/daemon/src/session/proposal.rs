@@ -304,7 +304,10 @@ pub(crate) fn selection(
         None => same
             .filter(|s| preset.cli != Cli::Agy || s.model == model)
             .map(|s| s.effort)
-            .unwrap_or_else(|| preset.cli.effort(preset.last_effort)),
+            .unwrap_or_else(|| match preset.cli {
+                Cli::Agy => None,
+                cli => cli.effort(preset.last_effort),
+            }),
     };
     Ok(weft_proto::ThreadSelection {
         preset_id,
@@ -888,6 +891,38 @@ mod tests {
             let foreign = selection(&config, "a".into(), Some(&saved), None, None, None).unwrap();
             assert_eq!((foreign.provider_id, foreign.model), (None, None));
         }
+    }
+
+    #[tokio::test]
+    async fn agy_defaults_are_scoped_to_the_matching_account_and_model() {
+        let mut config = Arc::try_unwrap(snapshot(None)).ok().unwrap();
+        config.presets.insert(
+            "agy".into(),
+            Preset {
+                id: "agy".into(),
+                cli: Cli::Agy,
+                machine_id: "here".into(),
+                env_id: None,
+                last_effort: Some(Effort::High),
+                created_at: 1,
+            },
+        );
+        let saved = ThreadSelection {
+            preset_id: "agy".into(),
+            provider_id: Some("local".into()),
+            model: Some("chosen".into()),
+            effort: Some(Effort::Low),
+        };
+        let select =
+            |model| selection(&config, "agy".into(), Some(&saved), None, model, None).unwrap();
+        assert_eq!(select(None), saved);
+        assert_eq!(select(Some("other")).effort, None);
+        let mut login = crate::session::preset_launch(&config, "agy", ".", None).unwrap();
+        login
+            .env
+            .insert("AGY_LLM_GATEWAY_MODELS".into(), "unrelated".into());
+        assert_eq!(crate::agent::default_model(&login).await, None);
+        assert!(crate::agent::native_models(&login).await.is_empty());
     }
 
     #[test]

@@ -353,6 +353,17 @@ options after model selection and confirms any requested level before
 prompting. Do not infer levels from the CLI's print-mode flags or set a
 global preference. The Hub stores only the explicit thread selection.
 
+An Antigravity plan is a single native `/plan` prompt. Keep the command
+first and retain the next ordinary turn's briefing. A per-process
+`AGY_CLI_AUTO_COMPACT_OVERRIDE` requests an earlier threshold once the
+model window is known. The CLI decides when to compact.
+
+Antigravity can send a named `ask_question` tool and an ACP form for the
+same call. Show the form once. An optional `Question.other_index` associates
+a choice with its optional free-text field. Keep both answers in the same
+wire positions, including the original JSON array for multiple choices.
+Older clients can still show separate fields. No protocol bump is needed.
+
 ### Shared inbox
 
 Protocol 11 clients use the optional `sharing` welcome flag on an

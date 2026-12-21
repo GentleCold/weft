@@ -27,6 +27,12 @@ struct Prose {
     parent: Option<String>,
 }
 
+#[derive(Default)]
+struct QuestionCall {
+    parent: Option<String>,
+    displayed: bool,
+}
+
 struct Adapter {
     rpc: Rpc,
     events: Events,
@@ -41,6 +47,8 @@ struct Adapter {
     open: HashMap<Prose, String>,
     plan_calls: PlanCalls,
     forms: HashMap<String, (Value, Form)>,
+    /// Pending native questions, keyed by the tool that requests the form.
+    asking: HashMap<String, QuestionCall>,
     last_message: Option<String>,
     context: super::context::Pending,
     cursor: Option<String>,
@@ -75,6 +83,12 @@ async fn connect(launch: &Launch, interactive: bool) -> anyhow::Result<(Rpc, boo
     }
     if let Some(model) = &launch.model {
         env.push(("AGY_LLM_GATEWAY_MODELS".to_string(), model.clone()));
+    }
+    if let Some(limit) = launch.compact_at {
+        env.push((
+            "AGY_CLI_AUTO_COMPACT_OVERRIDE".to_string(),
+            limit.to_string(),
+        ));
     }
     let child = start(launch, &args, &env)?;
     let mut rpc = Rpc::new(child, true)?;
@@ -155,6 +169,7 @@ pub async fn run(
         open: HashMap::new(),
         plan_calls: PlanCalls::default(),
         forms: HashMap::new(),
+        asking: HashMap::new(),
         last_message: None,
         context: Default::default(),
         cursor: None,
@@ -185,14 +200,15 @@ pub async fn run(
                         false => Vec::new(),
                     };
                     let is_shown = |file: &Attachment| shown.iter().any(|picture| picture.path == file.path);
+                    // A native /plan may follow images but must be the first text
+                    // block. Identify it before expanding any file markers.
+                    let command = super::slash::parse(&text)
+                        .is_some_and(|(name, _)| attachments.is_empty() || name == "plan");
                     let text = with_files(&text, &attachments, is_shown);
                     let mut prompt: Vec<Value> = shown
                         .iter()
                         .map(|picture| json!({ "type": "image", "mimeType": picture.mime, "data": picture.data }))
                         .collect();
-                    // ACP only recognizes a slash command when it is the
-                    // sole block. Save the briefing for a normal prompt.
-                    let command = attachments.is_empty() && super::slash::parse(&text).is_some();
                     if !command {
                         for brief in instructions.take().into_iter().chain(proposal) {
                             prompt.push(json!({ "type": "text", "text": brief }));
@@ -335,6 +351,7 @@ impl Adapter {
                     }
                     self.pending.clear();
                     self.forms.clear();
+                    self.asking.clear();
                     self.interrupt_plans();
                     let outcome = prompt_outcome(result);
                     let mark = self.cursor.take();
@@ -353,16 +370,31 @@ impl Adapter {
                 "session/request_permission" if self.cancelling || self.prompting.is_none() => {
                     self.rpc.respond(id, cancelled()).await?;
                 }
-                "elicitation/create" if self.cancelling || self.prompting.is_none() => {
+                "elicitation/create"
+                    if self.cancelling
+                        || self.prompting.is_none()
+                        || params["sessionId"]
+                            .as_str()
+                            .is_some_and(|session| session != self.session) =>
+                {
                     self.rpc.respond(id, json!({"action": "cancel"})).await?;
                 }
                 "session/request_permission" => self.permission(id, &params),
                 "elicitation/create" => {
-                    self.close_prose(parent(&params));
+                    let call = params["toolCallId"].as_str();
+                    let inherited = call
+                        .and_then(|id| self.asking.get(id))
+                        .and_then(|question| question.parent.clone());
+                    let owner = parent(&params).or(inherited.as_deref());
+                    self.close_prose(owner);
                     let item = format!("{}-ask-{id}", self.nonce);
-                    if let Some((form, body)) = Form::read(&params, &item, &self.events) {
+                    if let Some((form, mut body)) = Form::read(&params, &item, &self.events) {
+                        if let Some(question) = call.and_then(|id| self.asking.get_mut(id)) {
+                            form.pair_choices(&mut body);
+                            question.displayed = true;
+                        }
                         self.forms.insert(item.clone(), (id, form));
-                        self.place(item, body, parent(&params));
+                        self.place(item, body, owner);
                     } else {
                         self.rpc.respond(id, input::decline()).await?;
                         self.emit(AgentEvent::InputError(input::UNSUPPORTED.into()));
@@ -426,6 +458,9 @@ impl Adapter {
                     }
                     self.close_prose(parent(update));
                 }
+                if self.question_update(update) {
+                    return;
+                }
                 match activity(update, &mut self.plan_calls) {
                     Activity::Pending => {}
                     Activity::Patch => {
@@ -477,6 +512,39 @@ impl Adapter {
             }
             _ => {}
         }
+    }
+
+    /// Prefer the form. Keep calls without a form, failures and late edits.
+    fn question_update(&mut self, update: &Value) -> bool {
+        let Some(id) = update["toolCallId"].as_str() else {
+            return false;
+        };
+        if update["sessionUpdate"] == "tool_call" {
+            self.asking.remove(id);
+            if update["name"] == "ask_question" && update["kind"] == "other" {
+                self.asking.insert(id.to_owned(), QuestionCall::default());
+            }
+        }
+        let Some(call) = self.asking.get_mut(id) else {
+            return false;
+        };
+        if let Some(owner) = parent(update) {
+            call.parent = Some(owner.to_owned());
+        }
+        let status = tool_status(update["status"].as_str());
+        let diffs = tool_content(&update["content"]);
+        if status == ToolStatus::Failed
+            || !diffs.is_empty()
+            || (status == ToolStatus::Done && !call.displayed)
+        {
+            let owner = self.asking.remove(id).unwrap().parent;
+            self.place(
+                self.tool_id(update),
+                super::step(ToolKind::Other, "ask_question", None, status, diffs),
+                owner.as_deref(),
+            );
+        }
+        true
     }
 
     /// Appends a chunk of agent text or thought, starting an item if needed.
@@ -857,7 +925,9 @@ fn current_model(snapshot: &Value) -> Option<&str> {
 fn effort_option(snapshot: &Value) -> Option<&Value> {
     snapshot["configOptions"].as_array()?.iter().find(|row| {
         row["type"] == "select"
-            && matches!(row["id"].as_str(), Some("thought_level" | "thinking_level"))
+            && row["id"].is_string()
+            && (row["category"] == "thought_level"
+                || matches!(row["id"].as_str(), Some("thought_level" | "thinking_level")))
     })
 }
 
@@ -1108,16 +1178,21 @@ fn skill(update: &Value, previous: Option<ToolKind>) -> Option<String> {
     if name != "read" {
         return None;
     }
-    [&raw["path"], &raw["file_path"], &raw["AbsolutePath"]]
-        .iter()
-        .filter_map(|v| v.as_str())
-        .find_map(super::skill_file)
-        .or_else(|| {
-            update["locations"]
-                .as_array()?
-                .iter()
-                .find_map(|loc| super::skill_file(loc["path"].as_str()?))
-        })
+    [
+        &raw["Path"],
+        &raw["path"],
+        &raw["file_path"],
+        &raw["AbsolutePath"],
+    ]
+    .iter()
+    .filter_map(|v| v.as_str())
+    .find_map(super::skill_file)
+    .or_else(|| {
+        update["locations"]
+            .as_array()?
+            .iter()
+            .find_map(|loc| super::skill_file(loc["path"].as_str()?))
+    })
 }
 
 // Structured calls can split the name, input and terminal status across
@@ -1263,13 +1338,21 @@ fn tool(update: &Value) -> ItemBody {
             done: status == ToolStatus::Done,
         };
     }
-    super::step(
-        tool_kind(kind),
-        update["name"].as_str().or(kind).unwrap_or_default(),
-        skill(update, None),
-        status,
-        diffs,
-    )
+    let name = update["name"].as_str().or(kind).unwrap_or_default();
+    let mut body = super::step(tool_kind(kind), name, skill(update, None), status, diffs);
+    if name == "invoke_subagent" {
+        if let ItemBody::Tool { agent, label, .. } = &mut body {
+            let field = |key: &str| update["rawInput"][key].as_str().unwrap_or_default();
+            let role = super::clip(field("TypeName"), 80);
+            label.clone_from(&role);
+            *agent = Some(Box::new(weft_proto::AgentActivity {
+                path: role,
+                model: super::clip(field("Model"), 80),
+                ..Default::default()
+            }));
+        }
+    }
+    body
 }
 
 fn update_tool(body: &mut ItemBody, update: &Value) {
@@ -1372,7 +1455,28 @@ mod tests {
     use weft_proto::{Effort, StepStatus};
 
     #[test]
+    fn native_tools_use_skill_and_agent_names_without_prompt_details() {
+        for path in [
+            "/sample/.agent/skills/check/SKILL.md",
+            r"C:\sample\check\SKILL.md",
+        ] {
+            let item = tool(&json!({"name":"read_file","kind":"read","rawInput":{"Path":path}}));
+            assert!(
+                matches!(item, ItemBody::Tool { tool:ToolKind::Skill, label, .. } if label=="check")
+            );
+        }
+        let item = tool(&json!({"name":"invoke_subagent","kind":"other",
+            "rawInput":{"TypeName":"Explorer","Model":"small","Prompt":"hidden","Role":"hidden"}}));
+        assert!(!serde_json::to_string(&item).unwrap().contains("hidden"));
+        assert!(matches!(item, ItemBody::Tool { agent:Some(a), label, .. }
+            if label=="Explorer" && a.path==label && a.model=="small"));
+    }
+
+    #[test]
     fn levels_follow_the_active_acp_model() {
+        let custom = json!({"configOptions":[{"category":"thought_level", "id":"vendor_budget",
+            "type":"select","currentValue":"high","options":[{"value":"high"}]}]});
+        assert_eq!(effort_options(&custom).unwrap().current, Some(Effort::High));
         assert_eq!(effort_options(&json!({"configOptions":[]})), None);
         let options = json!([{"value":"low"},{"value":"other"},{"value":"high"},{"value":"high"}]);
         let grouped = json!([{"group":"Reasoning","options":options}]);
