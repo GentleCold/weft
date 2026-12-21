@@ -177,15 +177,11 @@ impl Channel {
                 let start = b.text.trim();
                 !repeated && !start.is_empty() && normalized.starts_with(start)
             };
-            // The first complete event may correct a single block of its
-            // kind even after the stream stops. An explicit message ID
-            // prevents a correction from crossing message boundaries.
+            // Only one unacknowledged block may accept a correction.
+            // A replay of an earlier block is never such a correction.
             let single = key.is_some()
-                && blocks
-                    .values()
-                    .filter(|b| b.thought == thought)
-                    .nth(1)
-                    .is_none();
+                && !repeated
+                && blocks.values().filter(|b| pending(b)).nth(1).is_none();
             let candidate = blocks
                 .values_mut()
                 .rev()
@@ -688,6 +684,22 @@ mod tests {
                     echo_id: None,
                 },
             );
+            if done {
+                channel.message(None).insert(
+                    1,
+                    Block {
+                        id: "intro".into(),
+                        text: "Introduction".into(),
+                        thought: false,
+                        done: true,
+                        echo_id: Some("first".into()),
+                    },
+                );
+                assert_eq!(
+                    channel.echo(Some("native"), None, Some("replay"), false, "Introduction"),
+                    Some(Echo::Duplicate)
+                );
+            }
             for key in ["other", "native"] {
                 let result =
                     channel.echo(Some(key), None, Some("reply"), false, "The answer is 43");

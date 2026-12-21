@@ -111,6 +111,22 @@ async fn claude_files(config: &Path, cwd: &Path) -> Vec<Extension> {
     result
 }
 
+#[derive(serde::Deserialize)]
+struct ClaudePlugin {
+    id: String,
+    enabled: bool,
+    #[serde(rename = "installPath")]
+    path: Option<std::path::PathBuf>,
+}
+
+fn claude_plugins(listed: &str) -> Option<Vec<ClaudePlugin>> {
+    let plugins: Vec<ClaudePlugin> = serde_json::from_str(listed).ok()?;
+    plugins
+        .iter()
+        .all(|p| !p.id.split('@').next().unwrap_or_default().trim().is_empty())
+        .then_some(plugins)
+}
+
 async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     super::skills::prepare_claude(launch).await;
     // Local skills and commands do not depend on the plugin registry.
@@ -119,18 +135,14 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     let Ok(Ok(listed)) = tokio::time::timeout(Duration::from_secs(5), listing).await else {
         return (extensions, true);
     };
-    let Ok(plugins) = serde_json::from_str::<Vec<Value>>(&listed) else {
+    let Some(plugins) = claude_plugins(&listed) else {
         return (extensions, true);
     };
     let mut plugin_skills = Vec::new();
     let mut plugin_commands = Vec::new();
     let mut plugin_servers = Vec::new();
-    for plugin in &plugins {
-        let Some(id) = plugin["id"].as_str().filter(|id| !id.is_empty()) else {
-            continue;
-        };
-        let (name, market) = id.split_once('@').unwrap_or((id, ""));
-        let enabled = plugin["enabled"].as_bool().unwrap_or(false);
+    for ClaudePlugin { id, enabled, path } in plugins {
+        let (name, market) = id.split_once('@').unwrap_or((&id, ""));
         let mut item = Extension {
             id: format!("plugin:{id}"),
             kind: ExtensionKind::Plugin,
@@ -143,11 +155,7 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
             switchable: true,
             path: String::new(),
         };
-        if let Some(root) = plugin["installPath"]
-            .as_str()
-            .map(Path::new)
-            .filter(|p| p.is_absolute())
-        {
+        if let Some(root) = path.as_deref().filter(|p| p.is_absolute()) {
             let manifest = tokio::fs::read_to_string(root.join(".claude-plugin/plugin.json"))
                 .await
                 .ok()
@@ -479,6 +487,15 @@ fn describe(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_inventory_requires_identity_and_status_but_not_an_install_path() {
+        assert!(claude_plugins(r#"[{"id":"check@tools","enabled":false}]"#).is_some());
+        assert!(claude_plugins(r#"[{"name":"check"}]"#).is_none());
+        assert!(claude_plugins(r#"[{"id":"check@tools"}]"#).is_none());
+        assert!(claude_plugins(r#"[{"id":"","enabled":true}]"#).is_none());
+        assert!(claude_plugins(r#"[{"id":"a","enabled":true},{"name":"b"}]"#).is_none());
+    }
 
     #[test]
     fn only_leading_skill_metadata_can_hide_a_command() {
