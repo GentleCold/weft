@@ -164,17 +164,22 @@ impl Channel {
                 }
                 repeated = true;
             }
-            let Some(next) = blocks
+            // A provider can omit an echo or send it out of order. Prefer
+            // an exact match, then the longest compatible unfinished prefix.
+            // Never replace different, completed prose by arrival order.
+            let candidate = blocks
                 .values_mut()
-                .find(|b| b.thought == thought && b.echo_id.is_none())
-            else {
+                .filter(|b| b.thought == thought && b.echo_id.is_none())
+                .filter(|b| {
+                    b.text == text
+                        || (!repeated
+                            && (!b.done || b.text.is_empty())
+                            && text.starts_with(&b.text))
+                })
+                .max_by_key(|b| (b.text == text, b.done, b.text.len()));
+            let Some(next) = candidate else {
                 return repeated.then_some(Echo::Duplicate);
             };
-            // A relay can reissue an echo with another UUID. Only accept
-            // repeated prose if the new stream is consistent with it.
-            if repeated && (next.text.is_empty() || !text.starts_with(&next.text)) {
-                return Some(Echo::Duplicate);
-            }
             next
         };
         block.echo_id = Some(uuid.unwrap_or_default().to_owned());
@@ -489,6 +494,33 @@ mod tests {
         adapter.assistant(None, &echo);
         adapter.stream(None, &append("er"));
         assert_eq!(adapter.streams[""].messages["api"][&1].text, "other");
+        adapter.stream(
+            None,
+            &json!({"event":{"index":1,"type":"content_block_stop"}}),
+        );
+        adapter.stream(
+            None,
+            &json!({"event":{
+                "index":2,"type":"content_block_start","content_block":{"type":"text","text":"last"}
+            }}),
+        );
+        adapter.stream(
+            None,
+            &json!({"event":{"index":2,"type":"content_block_stop"}}),
+        );
+        // The third echo arrives before the second. Neither may replace an
+        // already displayed row, even when its predecessor has no echo.
+        for (text, index) in [("last", 2), ("other", 1)] {
+            adapter.assistant(
+                None,
+                &json!({"uuid":text, "message":{
+                    "id":"native","content":[{"type":"text","text":text}]
+                }}),
+            );
+            let block = &adapter.streams[""].messages["api"][&index];
+            assert_eq!(block.echo_id.as_deref(), Some(text));
+            assert_eq!(block.text, text);
+        }
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -496,7 +528,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 2);
+        assert_eq!(visible, 3);
     }
 
     #[test]
