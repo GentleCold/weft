@@ -320,10 +320,39 @@ async fn run(launch: &Launch, args: &[&str]) -> Result<String, String> {
         .to_string())
 }
 
-fn open_front_matter(text: &str) -> bool {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    lines.next().is_some_and(|line| line.trim() == "---")
-        && !lines.any(|line| line.trim_end() == "---")
+// Return just the leading YAML document and whether its closing line
+// was read. Horizontal rules in a Markdown body are not metadata.
+fn front_matter(text: &str) -> Option<(&str, bool)> {
+    let (first, body) = text.trim_start_matches('\u{feff}').split_once('\n')?;
+    if first.trim() != "---" {
+        return None;
+    }
+    let mut end = 0;
+    for line in body.split_inclusive('\n') {
+        if line.trim_end() == "---" {
+            return Some((&body[..end], true));
+        }
+        end += line.len();
+    }
+    Some((body, false))
+}
+
+#[derive(Default, serde::Deserialize)]
+struct Metadata {
+    name: Option<String>,
+    description: Option<String>,
+    #[serde(rename = "user-invocable")]
+    invocation: Option<String>,
+}
+
+impl Metadata {
+    fn user_invocable(&self) -> Option<bool> {
+        self.invocation
+            .as_ref()?
+            .trim()
+            .eq_ignore_ascii_case("false")
+            .then_some(false)
+    }
 }
 
 async fn header(file: &Path) -> std::io::Result<String> {
@@ -338,7 +367,12 @@ async fn header(file: &Path) -> std::io::Result<String> {
         .await?;
     // Most descriptions fit in the first read. Only long YAML headers
     // need a second bounded read to find invocation flags near the end.
-    if text.len() == HEADER_BYTES && open_front_matter(&String::from_utf8_lossy(&text)) {
+    if text.len() == HEADER_BYTES
+        && matches!(
+            front_matter(&String::from_utf8_lossy(&text)),
+            Some((_, false))
+        )
+    {
         input
             .take((MAX_FRONT_MATTER + 1 - HEADER_BYTES) as u64)
             .read_to_end(&mut text)
@@ -357,6 +391,33 @@ struct DefinitionScan {
 }
 
 impl DefinitionScan {
+    fn metadata(&mut self, header: &str) -> Metadata {
+        let Some((yaml, complete)) = front_matter(header) else {
+            return Metadata::default();
+        };
+        if yaml.trim().is_empty() || (!complete && header.len() <= MAX_FRONT_MATTER) {
+            return Metadata::default();
+        }
+        let options = serde_saphyr::options! {
+            budget: serde_saphyr::budget! {
+                max_depth: 24,
+                max_events: 16_384,
+                max_aliases: 64,
+                max_total_scalar_bytes: 2 * MAX_FRONT_MATTER,
+            },
+        };
+        let result = serde_saphyr::from_str_with_options::<Metadata>(yaml, options);
+        let uncertain = !complete || result.is_err();
+        let mut fields = result.unwrap_or_default();
+        if uncertain {
+            self.incomplete = true;
+            fields.invocation = Some("false".into());
+        }
+        fields.name = fields.name.filter(|s| !s.trim().is_empty());
+        fields.description = fields.description.filter(|s| !s.trim().is_empty());
+        fields
+    }
+
     fn read<T>(&mut self, result: std::io::Result<T>) -> Option<T> {
         self.incomplete |= result.is_err();
         result.ok()
@@ -397,16 +458,18 @@ impl DefinitionScan {
                     continue;
                 }
             };
+            let fields = self.metadata(&header);
+            let user_invocable = fields.user_invocable();
             let folder = entry.file_name().to_string_lossy().into_owned();
             skills.push(Extension {
                 id: format!("skill:{}", entry.path().display()),
                 kind: ExtensionKind::Skill,
-                name: front_matter(&header, "name").unwrap_or(folder),
-                description: describe(&front_matter(&header, "description").unwrap_or_default()),
+                name: fields.name.unwrap_or(folder),
+                description: describe(fields.description.as_deref().unwrap_or_default()),
                 source: source.to_string(),
                 enabled,
                 disabled_by_cli: None,
-                user_invocable: user_invocable(&header),
+                user_invocable,
                 switchable: false,
                 path: file.to_string_lossy().into_owned(),
             });
@@ -447,8 +510,9 @@ impl DefinitionScan {
                 let Some(header) = self.read(header(&file).await) else {
                     continue;
                 };
-                let said =
-                    front_matter(&header, "description").unwrap_or_else(|| opening_line(&header));
+                let fields = self.metadata(&header);
+                let user_invocable = fields.user_invocable();
+                let said = fields.description.unwrap_or_else(|| opening_line(&header));
                 commands.push(Extension {
                     id: format!("command:{}", file.display()),
                     kind: ExtensionKind::Command,
@@ -457,7 +521,7 @@ impl DefinitionScan {
                     source: source.to_string(),
                     enabled,
                     disabled_by_cli: None,
-                    user_invocable: user_invocable(&header),
+                    user_invocable,
                     switchable: false,
                     path: file.to_string_lossy().into_owned(),
                 });
@@ -481,79 +545,6 @@ fn opening_line(text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("")
         .to_string()
-}
-
-fn user_invocable(header: &str) -> Option<bool> {
-    // Do not advertise manual invocation when the flag may be beyond the cap.
-    if header.len() > MAX_FRONT_MATTER && open_front_matter(header) {
-        return Some(false);
-    }
-    front_matter(header, "user-invocable")?
-        .eq_ignore_ascii_case("false")
-        .then_some(false)
-}
-
-// A comment may follow a quoted scalar, but a # inside it is text.
-fn scalar_value(raw: &str) -> &str {
-    let raw = raw.trim();
-    let quote = raw.chars().next().filter(|c| matches!(c, '\'' | '"'));
-    raw.match_indices('#')
-        .find_map(|(at, _)| {
-            let part = &raw[..at];
-            if at > 0 && !part.ends_with(char::is_whitespace) {
-                return None;
-            }
-            let part = part.trim_end();
-            quote.is_none_or(|q| part.ends_with(q)).then_some(part)
-        })
-        .unwrap_or(raw)
-}
-
-/// The value of `key` in the YAML block at the top of a skill file: a plain
-/// or quoted value on the key's line, or the indented lines of a block value.
-fn front_matter(text: &str, key: &str) -> Option<String> {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next()?.trim() != "---" || (text.len() <= MAX_FRONT_MATTER && open_front_matter(text))
-    {
-        return None;
-    }
-    // YAML allows indentation on the whole mapping. Keep indentation
-    // relative to its first field so nested metadata stays nested.
-    let first = lines.clone().find(|line| {
-        let line = line.trim_start();
-        !line.is_empty() && !line.starts_with('#')
-    })?;
-    let base = &first[..first.len() - first.trim_start().len()];
-    let mut lines = lines.map(|line| line.strip_prefix(base).unwrap_or(line));
-    let mut value = loop {
-        let line = lines.next()?;
-        if line.trim_end() == "---" {
-            return None;
-        }
-        if let Some((_, rest)) = line
-            .split_once(':')
-            .filter(|(field, _)| field.trim_end().trim_matches(['"', '\'']) == key)
-        {
-            let scalar = scalar_value(rest);
-            break scalar.to_string();
-        }
-    };
-    if value.is_empty() {
-        value = lines
-            .skip_while(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
-            .take_while(|line| line.starts_with([' ', '\t']))
-            .map(scalar_value)
-            .collect::<Vec<_>>()
-            .join(" ");
-    } else if matches!(value.as_str(), ">" | "|" | ">-" | "|-") {
-        value = lines
-            .take_while(|line| line.starts_with([' ', '\t']))
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join(" ");
-    }
-    let value = value.trim_matches(['"', '\'']).to_string();
-    (!value.is_empty()).then_some(value)
 }
 
 /// A description as the panel shows it: its beginning.
@@ -590,39 +581,40 @@ mod tests {
         assert!(claude_plugins(r#"[{"id":"a","enabled":true},{"name":"b"}]"#).is_none());
     }
 
+    fn metadata(text: &str) -> Metadata {
+        DefinitionScan::default().metadata(text)
+    }
+
     #[test]
     fn only_leading_skill_metadata_can_hide_a_command() {
-        let example = "---\nuser-invocable: false\n---\n";
-        assert_eq!(user_invocable(example), Some(false));
-        for key in ["user-invocable ", "\"user-invocable\"", "'user-invocable' "] {
-            let text = format!("---\n{key}: false\n---");
-            assert_eq!(user_invocable(&text), Some(false));
+        for yaml in [
+            "name: prepare\nuser-invocable: false",
+            "{name: prepare, user-invocable: false}",
+            "# comment\n  name: prepare\n  'user-invocable' : false",
+            "name: prepare # name\n\"user-invocable\": \"false\" # visibility",
+            "name: prepare\nuser-invocable: # private\n  false # hidden",
+        ] {
+            let mut scan = DefinitionScan::default();
+            let fields = scan.metadata(&format!("---\n{yaml}\n---\nBody"));
+            assert!(!scan.incomplete, "{yaml}");
+            assert_eq!(fields.name.as_deref(), Some("prepare"));
+            assert_eq!(fields.user_invocable(), Some(false));
+        }
+        for text in [
+            "---\nmetadata:\n  user-invocable: false\n---",
+            "---\n  metadata:\n    user-invocable: false\n---",
+            "# Example\n---\nuser-invocable: false\n---",
+            "---\nuser-invocable: false\n",
+            "---\nuser-invocable: true\n---",
+        ] {
+            assert_eq!(metadata(text).user_invocable(), None);
         }
         assert_eq!(
-            user_invocable("---\nmetadata:\n  user-invocable: false\n---"),
-            None
-        );
-        let indented = "---\n# comment\n  name: check\n  user-invocable: false\n---";
-        assert_eq!(front_matter(indented, "name").as_deref(), Some("check"));
-        assert_eq!(user_invocable(indented), Some(false));
-        assert_eq!(
-            user_invocable("---\n  metadata:\n    user-invocable: false\n---"),
-            None
-        );
-        assert_eq!(
-            user_invocable("---\nuser-invocable: # private\n  false # hidden\n---"),
-            Some(false)
-        );
-        let quoted = "---\nuser-invocable: \"false\" # model only\nname: private # note\n---";
-        assert_eq!(user_invocable(quoted), Some(false));
-        assert_eq!(front_matter(quoted, "name").as_deref(), Some("private"));
-        assert_eq!(
-            front_matter("---\ndescription: 'Use # tags'\n---", "description").as_deref(),
+            metadata("---\ndescription: 'Use # tags'\n---")
+                .description
+                .as_deref(),
             Some("Use # tags")
         );
-        assert_eq!(user_invocable(&format!("# Example\n{example}")), None);
-        assert_eq!(user_invocable("---\nuser-invocable: false\n"), None);
-        assert_eq!(user_invocable("---\nuser-invocable: true\n---"), None);
     }
 
     #[tokio::test]
@@ -636,8 +628,8 @@ mod tests {
         std::fs::write(&file, content).unwrap();
         let text = header(&file).await.unwrap();
         assert!(text.len() > HEADER_BYTES);
-        assert_eq!(front_matter(&text, "name").as_deref(), Some("model-only"));
-        assert_eq!(user_invocable(&text), Some(false));
+        assert_eq!(metadata(&text).name.as_deref(), Some("model-only"));
+        assert_eq!(metadata(&text).user_invocable(), Some(false));
         for size in [HEADER_BYTES, MAX_FRONT_MATTER + 1] {
             let content = format!(
                 "---\nname: late\ndescription: {}\nuser-invocable: false\n---\n",
@@ -646,8 +638,8 @@ mod tests {
             std::fs::write(&file, content).unwrap();
             let text = header(&file).await.unwrap();
             assert!(text.len() <= MAX_FRONT_MATTER + 1);
-            assert_eq!(front_matter(&text, "name").as_deref(), Some("late"));
-            assert_eq!(user_invocable(&text), Some(false));
+            assert_eq!(metadata(&text).name.as_deref(), Some("late"));
+            assert_eq!(metadata(&text).user_invocable(), Some(false));
         }
     }
 

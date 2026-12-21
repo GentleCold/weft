@@ -328,8 +328,13 @@ impl Adapter {
                 .get_mut(parent.unwrap_or_default())
                 .filter(|_| !local);
             let position = snapshot.then_some(index as u64);
-            let uuid = message["uuid"].as_str().filter(|id| !id.is_empty());
-            let echo = channel.and_then(|c| c.echo(key, position, uuid, thought, text));
+            // A fragment can contain several equal parts under one event UUID.
+            let event_id = message["uuid"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(|uuid| format!("{uuid}-{index}"));
+            let echo =
+                channel.and_then(|c| c.echo(key, position, event_id.as_deref(), thought, text));
             let streamed = echo.is_some();
             let id = match echo {
                 Some(Echo::Duplicate) => continue,
@@ -338,7 +343,7 @@ impl Adapter {
                     continue;
                 }
                 Some(Echo::Update(id)) => id,
-                None => uuid.map_or_else(weft_common::new_id, |uuid| format!("{uuid}-{index}")),
+                None => event_id.unwrap_or_else(weft_common::new_id),
             };
             if local && !thought && parent.is_none() {
                 self.local_output(id, text);
@@ -612,7 +617,7 @@ mod tests {
                 }}),
             );
             let block = &adapter.streams[""].messages["api"][&index];
-            assert_eq!(block.echo_id.as_deref(), Some(text));
+            assert_eq!(block.echo_id, Some(format!("{text}-0")));
             assert_eq!(block.text, if index == 2 { "last\n" } else { text });
         }
         // An empty stream may only supply text in the complete event.
@@ -634,7 +639,7 @@ mod tests {
         );
         assert_eq!(
             adapter.streams[""].messages["api"][&3].echo_id.as_deref(),
-            Some("another")
+            Some("another-0")
         );
         // The final assistant echo can be trimmed before block_stop.
         adapter.stream(None, &json!({"event":{
@@ -742,6 +747,28 @@ mod tests {
         let snapshot = &adapter.streams[""].messages["overlap"];
         assert_eq!(snapshot[&0].text, "Hello world");
         assert_eq!(snapshot[&1].text, "Hello again");
+        for index in [1, 2] {
+            adapter.stream(
+                None,
+                &json!({"api_message_id":"fragment", "event":{
+                    "type":"content_block_start","index":index,"content_block":{"type":"text"}
+                }}),
+            );
+            adapter.stream(
+                None,
+                &json!({"api_message_id":"fragment", "event":{
+                    "type":"content_block_stop","index":index
+                }}),
+            );
+        }
+        let fragment = json!({"uuid":"one-envelope","message":{"id":"fragment","content":[
+            {"type":"text","text":"same"},{"type":"text","text":"same"}
+        ]}});
+        adapter.assistant(None, &fragment);
+        adapter.assistant(None, &fragment);
+        let blocks = &adapter.streams[""].messages["fragment"];
+        assert_eq!(blocks[&1].text, "same");
+        assert_eq!(blocks[&2].text, "same");
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -749,7 +776,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 16);
+        assert_eq!(visible, 18);
     }
 
     #[test]
