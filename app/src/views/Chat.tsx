@@ -510,7 +510,7 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
     if (run && !run.positions.length && page.attached() && view()?.state === "running") return run;
   });
   const activity = createMemo(() => {
-    const tools = page.toolActivity(page.attached() ? runs().current?.start : undefined);
+    const tools = page.toolActivity(page.attached() ? runs().activityFrom : Infinity);
     return tools?.call || liveRun() ? tools : undefined;
   });
   const runFrom = (ord: number) => {

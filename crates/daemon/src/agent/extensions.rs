@@ -426,6 +426,22 @@ fn user_invocable(header: &str) -> Option<bool> {
         .then_some(false)
 }
 
+// A comment may follow a quoted scalar, but a # inside it is text.
+fn scalar_value(raw: &str) -> &str {
+    let raw = raw.trim();
+    let quote = raw.chars().next().filter(|c| matches!(c, '\'' | '"'));
+    raw.match_indices('#')
+        .find_map(|(at, _)| {
+            let part = &raw[..at];
+            if at > 0 && !part.ends_with(char::is_whitespace) {
+                return None;
+            }
+            let part = part.trim_end();
+            quote.is_none_or(|q| part.ends_with(q)).then_some(part)
+        })
+        .unwrap_or(raw)
+}
+
 /// The value of `key` in the YAML block at the top of a skill file: a plain
 /// or quoted value on the key's line, or the indented lines of a block value.
 fn front_matter(text: &str, key: &str) -> Option<String> {
@@ -451,24 +467,18 @@ fn front_matter(text: &str, key: &str) -> Option<String> {
             .split_once(':')
             .filter(|(field, _)| field.trim_end().trim_matches(['"', '\'']) == key)
         {
-            let raw = rest.trim();
-            // A comment may follow a quoted scalar, but a # inside it is text.
-            let quote = raw.chars().next().filter(|c| matches!(c, '\'' | '"'));
-            let scalar = raw
-                .match_indices('#')
-                .find_map(|(at, _)| {
-                    let part = &raw[..at];
-                    if !part.ends_with(char::is_whitespace) {
-                        return None;
-                    }
-                    let part = part.trim_end();
-                    quote.is_none_or(|q| part.ends_with(q)).then_some(part)
-                })
-                .unwrap_or(raw);
+            let scalar = scalar_value(rest);
             break scalar.to_string();
         }
     };
-    if matches!(value.as_str(), "" | ">" | "|" | ">-" | "|-") {
+    if value.is_empty() {
+        value = lines
+            .skip_while(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+            .take_while(|line| line.starts_with([' ', '\t']))
+            .map(scalar_value)
+            .collect::<Vec<_>>()
+            .join(" ");
+    } else if matches!(value.as_str(), ">" | "|" | ">-" | "|-") {
         value = lines
             .take_while(|line| line.starts_with([' ', '\t']))
             .map(str::trim)
@@ -515,6 +525,10 @@ mod tests {
         assert_eq!(
             user_invocable("---\n  metadata:\n    user-invocable: false\n---"),
             None
+        );
+        assert_eq!(
+            user_invocable("---\nuser-invocable: # private\n  false # hidden\n---"),
+            Some(false)
         );
         let quoted = "---\nuser-invocable: \"false\" # model only\nname: private # note\n---";
         assert_eq!(user_invocable(quoted), Some(false));

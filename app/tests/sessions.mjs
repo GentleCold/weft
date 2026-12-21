@@ -519,11 +519,12 @@ test("progress, skill and remote cards keep the next tool stack in chronological
     return ord;
   }
   const call = (tool, status = "done") => ({ kind: "tool", tool, status, diffs: [], label: "" });
-  const progress = () => index.toolActivity(0, ord => rows[ord], current()?.start);
-  const current = () => {
+  const runs = () => {
     const { items, parts } = index.page(rows, 0, rows.length);
-    return stepRuns(items, parts).current;
+    return stepRuns(items, parts);
   };
+  const current = () => runs().current;
+  const progress = () => index.toolActivity(0, ord => rows[ord], runs().activityFrom);
   put({ kind: "user" });
   for (let i = 0; i < 9; i++) put(call("execute"));
   put(call("search"));
@@ -554,6 +555,11 @@ test("progress, skill and remote cards keep the next tool stack in chronological
   put(call("execute", "failed"), command);
   assert.deepEqual(progress(), { count: 2, call: undefined });
   assert.deepEqual(current().tools, [["execute", 1], ["read", 1]]);
+  put(call("read", "running"));
+  put({ kind: "agent", text: "Another update", done: true });
+  assert.equal(current(), undefined);
+  assert.equal(progress().count, 1);
+  assert.equal(progress().call.tool, "read");
   const next = put({ kind: "user" });
   assert.equal(current(), undefined);
   assert.equal(index.toolActivity(next, ord => rows[ord]), undefined);

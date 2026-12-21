@@ -203,9 +203,7 @@ impl Channel {
             };
             // Only one unacknowledged block may accept a correction.
             // A replay of an earlier block is never such a correction.
-            let single = key.is_some()
-                && !repeated
-                && blocks.values().filter(|b| pending(b)).nth(1).is_none();
+            let single = !repeated && blocks.values().filter(|b| pending(b)).nth(1).is_none();
             let candidate = blocks
                 .values_mut()
                 .rev()
@@ -724,10 +722,11 @@ mod tests {
     }
 
     #[test]
-    fn an_identified_block_can_be_corrected_before_or_after_stop() {
+    fn a_single_pending_block_can_be_corrected_before_or_after_stop() {
         for done in [false, true] {
             let mut channel = Channel::default();
-            channel.start(None, Some("native"));
+            let native = done.then_some("native");
+            channel.start(native, native);
             channel.message(None).insert(
                 0,
                 Block {
@@ -756,14 +755,20 @@ mod tests {
                     Some(Echo::Duplicate)
                 );
             }
-            for key in ["other", "native"] {
-                let result =
-                    channel.echo(Some(key), None, Some("reply"), false, "The answer is 43");
-                assert_eq!(
-                    result,
-                    (key == "native").then(|| Echo::Update("original".into()))
-                );
-            }
+            assert_eq!(
+                channel.echo(
+                    Some("other"),
+                    None,
+                    Some("reply"),
+                    false,
+                    "The answer is 43"
+                ),
+                None
+            );
+            assert_eq!(
+                channel.echo(native, None, Some("reply"), false, "The answer is 43"),
+                Some(Echo::Update("original".into()))
+            );
             assert_eq!(channel.message(None)[&0].text, "The answer is 43");
         }
     }

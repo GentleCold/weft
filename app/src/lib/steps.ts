@@ -160,7 +160,8 @@ class LiveTools {
     // A concurrent call may still be running before the latest progress message.
     const active = this.running.at(-1);
     const earlier = active !== undefined && active >= first && active < group;
-    const count = earlier ? 1 : this.calls.length - lowerBound(this.calls, Math.max(first, group));
+    const count = earlier ? this.running.length - lowerBound(this.running, first)
+      : this.calls.length - lowerBound(this.calls, Math.max(first, group));
     if (!count) return;
     const latest = active !== undefined && active >= first ? item(active) : undefined;
     const call = latest?.body.kind === "tool"
@@ -406,6 +407,8 @@ export function stepRuns(items: readonly Item[], parts: ReadonlyMap<number, Run>
   const ends = runs.map((run) => run.end);
   return {
     current: run,
+    // After a progress message only outstanding calls belong in the status line.
+    activityFrom: run?.start ?? Infinity,
     get(ord: number) {
       const found = runs[lowerBound(ends, ord)];
       if (found?.start === ord) return found;
