@@ -77,7 +77,14 @@ pub(crate) fn link(source: &Path, alias: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut shared: Vec<Extension>) {
+/// Merge shared switches, reporting an incomplete Antigravity inventory
+/// when a discovered file disappears before its target can be resolved.
+pub(super) async fn include(
+    cli: Cli,
+    extensions: &mut Vec<Extension>,
+    mut shared: Vec<Extension>,
+) -> bool {
+    let mut incomplete = false;
     let mut paths = HashMap::new();
     for (index, skill) in shared.iter_mut().enumerate() {
         let file = Path::new(&skill.path);
@@ -95,14 +102,18 @@ pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut share
         // Antigravity still discovers independently must remain active.
         if cli != Cli::Agy || skill.enabled {
             paths.insert(file.to_owned(), index);
-            if let Ok(real) = tokio::fs::canonicalize(file).await {
-                paths.insert(real, index);
+            match tokio::fs::canonicalize(file).await {
+                Ok(real) => {
+                    paths.entry(real).or_insert(index);
+                }
+                Err(_) => incomplete |= cli == Cli::Agy,
             }
         }
         skill.id = format!("shared:{folder}");
         skill.switchable = true;
     }
     let mut distinct = Vec::with_capacity(extensions.len() + shared.len());
+    let mut resolved = HashMap::<PathBuf, usize>::new();
     let mut shared: Vec<_> = shared.into_iter().map(Some).collect();
     for skill in extensions.drain(..) {
         if skill.kind == ExtensionKind::Skill
@@ -110,12 +121,30 @@ pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut share
                 || cli == Cli::Agy && skill.source == "project")
         {
             let file = Path::new(&skill.path);
-            let index = match paths.get(file) {
-                Some(index) => Some(*index),
-                None => tokio::fs::canonicalize(file)
-                    .await
-                    .ok()
-                    .and_then(|path| paths.get(&path).copied()),
+            let index = if cli == Cli::Agy {
+                // Resolve each discovered skill once for both alias detection
+                // and shared switch lookup, in the CLI's precedence order.
+                let Ok(real) = tokio::fs::canonicalize(file).await else {
+                    incomplete = true;
+                    continue;
+                };
+                if let Some(&prior) = resolved.get(&real) {
+                    super::extensions::merge_spellings(&mut distinct[prior], skill);
+                    continue;
+                }
+                let index = paths.get(&real).copied();
+                resolved.insert(real, distinct.len());
+                index
+            } else if paths.is_empty() {
+                None
+            } else {
+                match paths.get(file) {
+                    Some(index) => Some(*index),
+                    None => tokio::fs::canonicalize(file)
+                        .await
+                        .ok()
+                        .and_then(|path| paths.get(&path).copied()),
+                }
             };
             if let Some(index) = index {
                 let Some(mut target) = shared[index].take() else {
@@ -125,7 +154,6 @@ pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut share
                     target.disabled_by_cli = Some(skill.id.clone());
                 }
                 super::extensions::merge_spellings(&mut target, skill);
-                // Antigravity already deduplicated links in resolution order.
                 // A checkout link outranks a same-named personal definition.
                 if cli == Cli::Agy {
                     distinct.push(target);
@@ -139,6 +167,7 @@ pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut share
     }
     *extensions = distinct;
     extensions.extend(shared.into_iter().flatten());
+    incomplete
 }
 
 pub async fn change(name: String, enabled: bool) -> Result<(), String> {

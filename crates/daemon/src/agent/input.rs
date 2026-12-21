@@ -223,6 +223,7 @@ impl Form {
         };
         for (at, field) in self.fields.iter().enumerate() {
             if field.options.is_empty()
+                || !matches!(field.schema["type"].as_str(), Some("string" | "array"))
                 || field.required
                 || field
                     .key
@@ -236,11 +237,20 @@ impl Form {
                 continue;
             };
             let extra = &self.fields[other];
-            if extra.schema["type"] == "string"
-                && extra.options.is_empty()
-                && !extra.required
-                && !questions[other].secret
-            {
+            // Only fold the plain native companion. A constraint or additional
+            // instructions need a separate row with their own validation hints.
+            let plain = extra.schema.as_object().is_some_and(|props| {
+                props.iter().all(|(key, value)| match key.as_str() {
+                    "type" => value == "string",
+                    "title" => value == "Other",
+                    "description" => value
+                        .as_str()
+                        .and_then(|s| s.strip_prefix("Optional free-form answer to: "))
+                        .is_some_and(|text| text == field.schema["title"]),
+                    _ => false,
+                })
+            });
+            if plain && !extra.required && !questions[other].secret {
                 questions[at].other_index = u8::try_from(other).ok();
             }
         }
@@ -370,8 +380,8 @@ fn valid_text(schema: &Value, text: &str) -> bool {
 fn native_companions_keep_their_wire_slots_and_original_values() {
     let (events, _rx) = super::events::channel();
     let mut params = json!({"mode":"form","requestedSchema":{"type":"object","properties":{
-        "q1":{"type":"string","oneOf":[{"title":"Blue","const":"1"}]},
-        "q1_other":{"type":"string"},
+        "q1":{"type":"string","title":"Pick a color","oneOf":[{"title":"Blue","const":"1"}]},
+        "q1_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Pick a color"},
         "q2":{"type":"array","items":{"anyOf":[{"title":"Apple, red","const":"1"},{"title":"Pear","const":"2"}]}},
         "q2_other":{"type":"string"}
     }}});
@@ -403,8 +413,16 @@ fn native_companions_keep_their_wire_slots_and_original_values() {
         reply,
         json!({"action":"accept","content":{"q1":"1","q2":["1","2"],"q2_other":"Other"}})
     );
-    params["requestedSchema"]["properties"]["q1_other"]["format"] = json!("password");
-    assert_eq!(read(&params).1[0], None);
+    for extra in [
+        json!({"type":"string","format":"password"}),
+        json!({"type":"string","format":"email"}),
+        json!({"type":"string","minLength":10}),
+        json!({"type":"string","description":"Add a reference"}),
+    ] {
+        params["requestedSchema"]["properties"]["q1_other"] = extra;
+        assert_eq!(read(&params).1[0], None);
+    }
+    params["requestedSchema"]["properties"]["q1_other"] = json!({"type":"string"});
     params["requestedSchema"]["required"] = json!(["q1_other", "q2"]);
     assert_eq!(read(&params).1, [None; 4]);
 }
