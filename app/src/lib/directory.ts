@@ -76,7 +76,19 @@ export function lineage(sessions: Session[], manual?: string[]) {
     const lookup = new Map(rows.map((s) => [s.id, s]));
     return flatten({ from: rows, to: ids.map((id) => lookup.get(id)!) }).map((s) => s.id);
   };
-  return { order: flatten(), depths, siblings, reorder };
+  const order = flatten();
+  // Hovering any descendant targets its whole branch at the dragged thread's level.
+  const branch = (dragged: string, over: string) => {
+    if (!forks.size) return;
+    const depth = depths.get(dragged) ?? 0;
+    let first = order.findIndex((row) => row.id === over);
+    while (first >= 0 && (depths.get(order[first].id) ?? 0) > depth) first--;
+    if (first < 0) return;
+    let last = order[first].id;
+    while (forks.has(last)) last = forks.get(last)!.at(-1)!.id;
+    return { first: order[first].id, last };
+  };
+  return { order, depths, siblings, reorder, branch };
 }
 
 type PinOrder = { pin_order: string[]; pin_ranks: number[] };

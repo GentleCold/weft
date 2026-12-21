@@ -67,6 +67,8 @@ test("project order moves a whole family and its children can be sorted independ
     { ...thread("child", "atlas", 5), forked_from: "older" }];
   const active = lineage(rows);
   assert.deepEqual(ids(active.order), ["parent", "older", "child", "newer", "other"]);
+  assert.deepEqual(active.branch("other", "child"), { first: "parent", last: "newer" });
+  assert.deepEqual(active.branch("newer", "older"), { first: "older", last: "child" });
   const moved = active.reorder(active.siblings(rows[0]), ["other", "parent"]);
   assert.deepEqual(moved, ["other", "parent", "older", "child", "newer"]);
   const manual = lineage(rows, moved);

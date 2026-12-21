@@ -376,6 +376,7 @@ function GroupGrip(props: {
   id: string;
   name: string;
   siblings: { id: string }[];
+  branch?: ReturnType<typeof lineage>["branch"];
   onOrder(ids: string[]): void;
 }): JSX.Element {
   const label = props.kind === "pin"
@@ -389,7 +390,7 @@ function GroupGrip(props: {
   const thread = props.kind === "pin" || props.kind === "thread";
   let handle!: HTMLButtonElement;
   let pointer: number | undefined;
-  let target: HTMLElement | undefined;
+  let target: { id: string; marker: HTMLElement | null } | undefined;
   let frame = 0;
   const indexOf = (id?: string) => props.siblings.findIndex((entry) => entry.id === id);
   const move = (to: number) => {
@@ -401,7 +402,7 @@ function GroupGrip(props: {
   };
   const clearTarget = () => {
     cancelAnimationFrame(frame);
-    target?.removeAttribute("data-drop");
+    target?.marker?.removeAttribute("data-drop");
     target = undefined;
   };
   const clear = () => {
@@ -432,11 +433,17 @@ function GroupGrip(props: {
       if (list[axis] !== previous) frame = requestAnimationFrame(() => drag(clientX, clientY));
     }
     const row = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(`[data-${props.kind}]`);
-    if (!row || row.dataset[props.kind] === props.id) return;
-    const index = indexOf(row.dataset[props.kind]);
-    if (index < 0) return;
-    target = row;
-    target.dataset.drop = index < indexOf(props.id) ? "before" : "after";
+    const over = row?.dataset[props.kind];
+    if (!row || !over) return;
+    const branch = props.branch?.(props.id, over);
+    const id = branch?.first ?? over;
+    const index = indexOf(id);
+    if (index < 0 || id === props.id) return;
+    const before = index < indexOf(props.id);
+    const edge = before ? id : branch?.last ?? id;
+    const marker = edge === over ? row : list.querySelector<HTMLElement>(`[data-thread="${CSS.escape(edge)}"]`);
+    target = { id, marker };
+    if (marker) marker.dataset.drop = before ? "before" : "after";
   };
   return (
     <button ref={handle} type="button" class="project-grip" title={label} aria-label={props.name + " · " + label}
@@ -473,7 +480,7 @@ function GroupGrip(props: {
       }}
       onPointerUp={(event) => {
         if (pointer !== event.pointerId || !handle.hasPointerCapture(pointer)) return;
-        move(indexOf(target?.dataset[props.kind]));
+        move(indexOf(target?.id));
         clear();
       }}
       onLostPointerCapture={cancel} onPointerCancel={cancel}>
@@ -693,6 +700,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
       <Show when={peers()}>
         {(rows) => <Show when={rows().length > 1}>
           <GroupGrip kind={props.onOpenPin ? "pin" : "thread"} id={props.session.id} name={title()} siblings={rows()}
+            branch={props.family?.branch}
             onOrder={(ids) => props.family
               ? orderThreads(props.session.project_id, props.family.reorder(rows(), ids))
               : orderPins(ids, props.sessions)} />
