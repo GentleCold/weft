@@ -312,6 +312,7 @@ function MachineList(props: { current: string; unread(id: string): number; archi
     <div class="machine-head" role="group" aria-label={t.side.switchMachine} ref={list}>
       <For each={hub.machines} keyed={(entry) => entry.id}>
         {(entry, index) => {
+          let short!: HTMLSpanElement;
           const current = () => entry().id === props.current;
           const status = () => !entry().endpoint ? t.side.detached : entry().online ? t.side.connected : t.side.offline;
           const unread = createMemo(() => current() ? 0 : props.unread(entry().id));
@@ -325,8 +326,15 @@ function MachineList(props: { current: string; unread(id: string): number; archi
               </Show>
               <button type="button" class="machine-tab" title={title()} aria-label={title()}
                 aria-current={current() ? "true" : undefined} disabled={hub.machines.length === 1}
-                onClick={() => browseMachine(entry().id)} onKeyDown={(event) => navigate(event, index())}>
+                onClick={(event) => {
+                  // Touch has no hover preview. Reveal full names before switching.
+                  if (event.detail && rail() && short.offsetWidth) toggleSidebar();
+                  else browseMachine(entry().id);
+                }} onKeyDown={(event) => navigate(event, index())}>
                 <Icon name="machine" />
+                <span ref={short} class="machine-short" aria-hidden="true">
+                  {Array.from(entry().name).slice(0, 2).join("")}
+                </span>
                 <strong class="machine-name">{entry().name}</strong>
                 <span class={{ "machine-status": true, online: entry().online, detached: !entry().endpoint }}>
                   {status()}

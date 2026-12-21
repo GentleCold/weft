@@ -30,8 +30,9 @@ Choose a machine above the project list or focus its name and press ↑ or ↓.
 Scroll down for more machines. Switching machines leaves the conversation open.
 A number beside another machine counts unread threads outside the shared
 pin list. A small arrow at the edge of the list points toward unread
-machines out of view. Add a project to get started. Weft can create the
-directory for you.
+machines out of view. On a tablet, tap a shortened machine name in the
+collapsed sidebar to see the full list before choosing. Add a project
+to get started. Weft can create the directory for you.
 
 Drag a handle to reorder machines or projects. With the handle focused,
 press ↑ or ↓ to move the row. The order syncs across
