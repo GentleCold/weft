@@ -2,7 +2,7 @@ import { snapshot, createEffect, createMemo, createSignal, For, onSettled, Show,
 import { Portal, type JSX } from "@solidjs/web";
 
 import {
-  canGuide, completion, planPrompt, planTask, shortcut, slashMenu, suggestions,
+  canGuide, completion, planCommand, planPrompt, planTask, shortcut, slashMenu, suggestions,
 } from "../lib/slash";
 import { issue, runShortcut } from "../state/shortcuts";
 import { goalAction } from "../lib/commands";
@@ -211,7 +211,7 @@ export function Composer(props: {
   const queueing = () => props.busy && !waitForIdle() && !goalControl() && !action();
   // Steering shares the current turn's permissions. A change of mode
   // needs a new turn even when the queue is empty.
-  const canInsert = () => queueing() && !planning() && regularTurn();
+  const canInsert = () => queueing() && !planCommand(cli(), draft()) && regularTurn();
   const automatic = () => canInsert() && !props.queue.length;
   const sendLabel = () => action() ? t.command.local[action()!.name] : goalControl() ? t.chat.goalNow :
     automatic() ? t.chat.insert : queueing() ? t.chat.queue : t.chat.send;
@@ -311,7 +311,7 @@ export function Composer(props: {
   const regularTurn = createMemo(() => readTail(sessionId, (items) => {
     const view = content.views[sessionId];
     const at = view?.turns.at(-1);
-    return canGuide(at !== undefined && view ? items[at - view.start] : undefined);
+    return canGuide(cli(), at !== undefined && view ? items[at - view.start] : undefined);
   }));
   const prompts = related(sessionId, "prompts", () => tail().length < 10);
   const leaveHistory = () => {

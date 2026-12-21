@@ -239,14 +239,24 @@ test("Antigravity effort completion uses only the active model's choices", async
   assert.equal(completion("claude", "/effort "), null);
 });
 
-test("a partial or missing turn prompt cannot authorize automatic guidance", async () => {
-  const { canGuide } = await vite.ssrLoadModule("/src/lib/slash.ts");
+test("only complete ordinary turns can accept guidance, including routed slash text", async () => {
+  const { canGuide, planCommand } = await vite.ssrLoadModule("/src/lib/slash.ts");
   const prompt = { body: { kind: "user", text: "Continue", active: true } };
-  assert.equal(canGuide(), false);
-  assert.equal(canGuide({ ...prompt, source_bytes: 130000 }), false);
-  assert.equal(canGuide({ body: { ...prompt.body, active: false } }), false);
-  assert.equal(canGuide({ body: { ...prompt.body, text: "/plan draft" } }), false);
-  assert.equal(canGuide(prompt), true);
+  for (const cli of ["codex", "claude", "agy"]) {
+    assert.equal(canGuide(cli), false);
+    assert.equal(canGuide(cli, { ...prompt, source_bytes: 130000 }), false);
+    assert.equal(canGuide(cli, { body: { ...prompt.body, active: false } }), false);
+    assert.equal(canGuide(cli, { body: { ...prompt.body, text: "/plan draft" } }), false);
+    assert.equal(canGuide(cli, prompt), true);
+    assert.equal(planCommand(cli, "/cli:plan outline"), cli === "agy");
+    assert.equal(planCommand(cli, "/planning"), false);
+  }
+  for (const text of ["/plan draft", "/cli:plan draft"]) {
+    assert.equal(canGuide("agy", { body: { ...prompt.body, text } }), false);
+    for (const route of [{ source: "peer" }, { wake_at: 1 }]) {
+      assert.equal(canGuide("agy", { body: { ...prompt.body, text, route } }), true);
+    }
+  }
 });
 
 test("plan mode follows a draft without masking commands or duplicating the menu", async () => {

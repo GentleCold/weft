@@ -38,10 +38,17 @@ export function planTask(text: string): string | undefined {
   return prefix ? text.slice(prefix[0].length) : undefined;
 }
 
-/** A long turn can open without its prompt or with only an excerpt. */
-export function canGuide(row?: Item) {
-  return !!row && !row.source_bytes && row.body.kind === "user" &&
-    row.body.active && planTask(row.body.text) === undefined;
+/** Keep the literal /cli: spelling in drafts and history. */
+export function planCommand(cli: Cli, text: string) {
+  return /^\s*\/plan(?=\s|$)/.test(text) || cli === "agy" && /^\/cli:plan(?=\s|$)/.test(text);
+}
+
+/** A long turn can open without its prompt or with only an excerpt.
+ * The daemon prefixes routed messages before they reach the harness. */
+export function canGuide(cli: Cli, row?: Item) {
+  if (!row || row.source_bytes || row.body.kind !== "user" || !row.body.active) return false;
+  const { route, text } = row.body;
+  return route?.source != null || route?.wake_at !== undefined || !planCommand(cli, text);
 }
 
 /** Keep commands, including a manually typed /plan, in their own mode.

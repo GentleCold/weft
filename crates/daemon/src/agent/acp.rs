@@ -27,12 +27,6 @@ struct Prose {
     parent: Option<String>,
 }
 
-#[derive(Default)]
-struct QuestionCall {
-    parent: Option<String>,
-    displayed: bool,
-}
-
 struct Adapter {
     rpc: Rpc,
     events: Events,
@@ -45,10 +39,8 @@ struct Adapter {
     configuration: Option<Value>,
     active_model: Option<String>,
     open: HashMap<Prose, String>,
-    plan_calls: PlanCalls,
+    structured: StructuredCalls,
     forms: HashMap<String, (Value, Form)>,
-    /// Pending native questions, keyed by the tool that requests the form.
-    asking: HashMap<String, QuestionCall>,
     last_message: Option<String>,
     context: super::context::Pending,
     cursor: Option<String>,
@@ -167,9 +159,8 @@ pub async fn run(
         configuration: None,
         active_model,
         open: HashMap::new(),
-        plan_calls: PlanCalls::default(),
+        structured: StructuredCalls::default(),
         forms: HashMap::new(),
-        asking: HashMap::new(),
         last_message: None,
         context: Default::default(),
         cursor: None,
@@ -330,7 +321,7 @@ impl Drop for Adapter {
 
 impl Adapter {
     fn interrupt_plans(&mut self) {
-        for (id, plan) in std::mem::take(&mut self.plan_calls.pending) {
+        for (id, plan) in std::mem::take(&mut self.structured.pending) {
             self.place(
                 format!("{}-{id}", self.nonce),
                 interrupted_plan(),
@@ -351,7 +342,7 @@ impl Adapter {
                     }
                     self.pending.clear();
                     self.forms.clear();
-                    self.asking.clear();
+                    self.structured.asking.clear();
                     self.interrupt_plans();
                     let outcome = prompt_outcome(result);
                     let mark = self.cursor.take();
@@ -383,15 +374,20 @@ impl Adapter {
                 "elicitation/create" => {
                     let call = params["toolCallId"].as_str();
                     let inherited = call
-                        .and_then(|id| self.asking.get(id))
-                        .and_then(|question| question.parent.clone());
+                        .and_then(|id| self.structured.asking.get(id))
+                        .cloned()
+                        .flatten();
                     let owner = parent(&params).or(inherited.as_deref());
                     self.close_prose(owner);
                     let item = format!("{}-ask-{id}", self.nonce);
                     if let Some((form, mut body)) = Form::read(&params, &item, &self.events) {
-                        if let Some(question) = call.and_then(|id| self.asking.get_mut(id)) {
+                        if let Some((key, _)) =
+                            call.and_then(|id| self.structured.asking.remove_entry(id))
+                        {
+                            self.structured
+                                .published
+                                .insert(key, ("ask_question", owner.map(str::to_owned)));
                             form.pair_choices(&mut body);
-                            question.displayed = true;
                         }
                         self.forms.insert(item.clone(), (id, form));
                         self.place(item, body, owner);
@@ -458,10 +454,7 @@ impl Adapter {
                     }
                     self.close_prose(parent(update));
                 }
-                if self.question_update(update) {
-                    return;
-                }
-                match activity(update, &mut self.plan_calls) {
+                match self.structured.live(update) {
                     Activity::Pending => {}
                     Activity::Patch => {
                         let id = self.tool_id(update);
@@ -512,39 +505,6 @@ impl Adapter {
             }
             _ => {}
         }
-    }
-
-    /// Prefer the form. Keep calls without a form, failures and late edits.
-    fn question_update(&mut self, update: &Value) -> bool {
-        let Some(id) = update["toolCallId"].as_str() else {
-            return false;
-        };
-        if update["sessionUpdate"] == "tool_call" {
-            self.asking.remove(id);
-            if update["name"] == "ask_question" && update["kind"] == "other" {
-                self.asking.insert(id.to_owned(), QuestionCall::default());
-            }
-        }
-        let Some(call) = self.asking.get_mut(id) else {
-            return false;
-        };
-        if let Some(owner) = parent(update) {
-            call.parent = Some(owner.to_owned());
-        }
-        let status = tool_status(update["status"].as_str());
-        let diffs = tool_content(&update["content"]);
-        if status == ToolStatus::Failed
-            || !diffs.is_empty()
-            || (status == ToolStatus::Done && !call.displayed)
-        {
-            let owner = self.asking.remove(id).unwrap().parent;
-            self.place(
-                self.tool_id(update),
-                super::step(ToolKind::Other, "ask_question", None, status, diffs),
-                owner.as_deref(),
-            );
-        }
-        true
     }
 
     /// Appends a chunk of agent text or thought, starting an item if needed.
@@ -733,7 +693,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
     let mut cursor = None;
     let mut chunks = HashMap::new();
     let mut plans: HashMap<Option<usize>, usize> = HashMap::new();
-    let mut plan_calls = PlanCalls::default();
+    let mut structured = StructuredCalls::default();
     loop {
         match rpc.next().await? {
             Incoming::Response { id, result } if id == wanted => {
@@ -798,7 +758,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     Some("user_message_chunk") => {
                         if parent.is_none() {
                             plans.clear();
-                            interrupt_history_plans(&mut plan_calls, &mut calls, &mut items);
+                            interrupt_history_plans(&mut structured, &mut calls, &mut items);
                             point = cursor.take().map(|at| {
                                 Some(Origin {
                                     session: id.to_owned(),
@@ -827,7 +787,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
                     Some("agent_thought_chunk") => ItemBody::Thought { text, done: true },
                     Some("plan" | "tool_call" | "tool_call_update") => {
                         let key = update["toolCallId"].as_str();
-                        match activity(update, &mut plan_calls) {
+                        match activity(update, &mut structured) {
                             Activity::Pending => continue,
                             Activity::Patch => {
                                 if let Some(at) = key.and_then(|key| calls.get(key)) {
@@ -868,7 +828,7 @@ pub async fn read(launch: &Launch, id: &str) -> anyhow::Result<Conversation> {
             _ => {}
         }
     }
-    interrupt_history_plans(&mut plan_calls, &mut calls, &mut items);
+    interrupt_history_plans(&mut structured, &mut calls, &mut items);
     for item in &mut items {
         if let ItemBody::Thought { done, .. } = &mut item.body {
             *done = true;
@@ -1205,11 +1165,42 @@ struct PlanCall {
 }
 
 #[derive(Default)]
-struct PlanCalls {
+struct StructuredCalls {
     pending: BTreeMap<String, PlanCall>,
-    // Published plans share a row, so keep just the native ID and parent
-    // for later amendments, scoped to this transport or history import.
-    published: HashMap<String, Option<String>>,
+    // Only live transports receive elicitation requests. Native history
+    // without a form retains the ordinary tool instead.
+    asking: HashMap<String, Option<String>>,
+    // A structured row replaces the original tool. Keep its identity for
+    // amendments that can arrive even after the prompt reply.
+    published: HashMap<String, (&'static str, Option<String>)>,
+}
+
+impl StructuredCalls {
+    fn live(&mut self, update: &Value) -> Activity {
+        if let Some(id) = update["toolCallId"].as_str() {
+            if update["sessionUpdate"] == "tool_call" {
+                self.asking.remove(id);
+                if update["name"] == "ask_question" && update["kind"] == "other" {
+                    self.pending.remove(id);
+                    self.published.remove(id);
+                    self.asking.insert(id.to_owned(), None);
+                }
+            }
+            if let Some(owner) = self.asking.get_mut(id) {
+                if let Some(parent) = parent(update) {
+                    *owner = Some(parent.to_owned());
+                }
+                let status = tool_status(update["status"].as_str());
+                let diffs = tool_content(&update["content"]);
+                if status == ToolStatus::Running && diffs.is_empty() {
+                    return Activity::Pending;
+                }
+                let parent = self.asking.remove(id).flatten();
+                return step_activity("ask_question", parent, status, diffs);
+            }
+        }
+        activity(update, self)
+    }
 }
 
 fn interrupted_plan() -> ItemBody {
@@ -1223,7 +1214,7 @@ fn interrupted_plan() -> ItemBody {
 }
 
 fn interrupt_history_plans(
-    plans: &mut PlanCalls,
+    plans: &mut StructuredCalls,
     calls: &mut HashMap<String, usize>,
     items: &mut Vec<Kept>,
 ) {
@@ -1241,7 +1232,7 @@ enum Activity {
     Place(Option<String>, Box<ItemBody>),
 }
 
-fn activity(update: &Value, plans: &mut PlanCalls) -> Activity {
+fn activity(update: &Value, plans: &mut StructuredCalls) -> Activity {
     let owner = parent(update).map(str::to_owned);
     if update["sessionUpdate"] == "plan" {
         let steps = plan_steps(&update["entries"], "content");
@@ -1273,11 +1264,13 @@ fn activity(update: &Value, plans: &mut PlanCalls) -> Activity {
             let (key, plan) = plans.pending.remove_entry(id).unwrap();
             if status == ToolStatus::Done && diffs.is_empty() {
                 if let Some(steps) = plan.steps {
-                    plans.published.insert(key, plan.parent.clone());
+                    plans
+                        .published
+                        .insert(key, ("update_steps", plan.parent.clone()));
                     return Activity::Place(plan.parent, Box::new(ItemBody::Plan { steps }));
                 }
             }
-            return step_activity(plan.parent, status, diffs);
+            return step_activity("update_steps", plan.parent, status, diffs);
         }
         if plans.published.contains_key(id) {
             let status = tool_status(update["status"].as_str().or(Some("completed")));
@@ -1285,11 +1278,8 @@ fn activity(update: &Value, plans: &mut PlanCalls) -> Activity {
             if status != ToolStatus::Failed && diffs.is_empty() {
                 return Activity::Pending;
             }
-            return step_activity(
-                owner.or(plans.published.remove(id).flatten()),
-                status,
-                diffs,
-            );
+            let (name, initial) = plans.published.remove(id).unwrap();
+            return step_activity(name, owner.or(initial), status, diffs);
         }
     }
     if start {
@@ -1299,16 +1289,15 @@ fn activity(update: &Value, plans: &mut PlanCalls) -> Activity {
     }
 }
 
-fn step_activity(parent: Option<String>, status: ToolStatus, diffs: Vec<FileDiff>) -> Activity {
+fn step_activity(
+    name: &str,
+    parent: Option<String>,
+    status: ToolStatus,
+    diffs: Vec<FileDiff>,
+) -> Activity {
     Activity::Place(
         parent,
-        Box::new(super::step(
-            ToolKind::Other,
-            "update_steps",
-            None,
-            status,
-            diffs,
-        )),
+        Box::new(super::step(ToolKind::Other, name, None, status, diffs)),
     )
 }
 
@@ -1540,7 +1529,7 @@ mod tests {
         );
     }
 
-    fn placed(update: &Value, pending: &mut PlanCalls) -> (Option<String>, ItemBody) {
+    fn placed(update: &Value, pending: &mut StructuredCalls) -> (Option<String>, ItemBody) {
         let Activity::Place(parent, body) = activity(update, pending) else {
             panic!("missing activity");
         };
@@ -1549,7 +1538,7 @@ mod tests {
 
     #[test]
     fn interrupted_steps_do_not_replace_confirmed_plans() {
-        let mut pending = PlanCalls::default();
+        let mut pending = StructuredCalls::default();
         let start = json!({"sessionUpdate":"tool_call","toolCallId":"call","name":"update_steps",
             "parentToolCallId":"child","rawInput":{"steps":[{"title":"Check","status":"done"}]}});
         assert!(matches!(activity(&start, &mut pending), Activity::Pending));
@@ -1569,7 +1558,7 @@ mod tests {
 
     #[test]
     fn file_changes_stay_reviewable_when_calls_resemble_steps_or_thoughts() {
-        let mut pending = PlanCalls::default();
+        let mut pending = StructuredCalls::default();
         let content =
             json!([{"type":"diff","path":"note.md","oldText":"before","newText":"after"}]);
         let end = json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"});
@@ -1603,7 +1592,7 @@ mod tests {
 
     #[test]
     fn steps_can_arrive_after_the_tool_name() {
-        let mut pending = PlanCalls::default();
+        let mut pending = StructuredCalls::default();
         for id in ["first", "second"] {
             let start = json!({"sessionUpdate":"tool_call","toolCallId":id,
                 "parentToolCallId":"child","name":"update_steps"});
@@ -1617,8 +1606,38 @@ mod tests {
     }
 
     #[test]
+    fn native_questions_preserve_late_edits_failures_and_calls_without_forms() {
+        let mut calls = StructuredCalls::default();
+        let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"ask_question",
+            "kind":"other","parentToolCallId":"child","status":"in_progress"});
+        let done =
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"});
+        assert!(matches!(calls.live(&start), Activity::Pending));
+        assert!(matches!(calls.live(&done), Activity::Place(_, _)));
+        for late in [
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"failed"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"a",
+                "content":[{"type":"diff","path":"example.md","oldText":"a","newText":"b"}]}),
+        ] {
+            assert!(matches!(calls.live(&start), Activity::Pending));
+            let (key, owner) = calls.asking.remove_entry("a").unwrap();
+            calls.published.insert(key, ("ask_question", owner));
+            assert!(matches!(calls.live(&done), Activity::Pending));
+            calls.asking.clear();
+            let Activity::Place(parent, body) = calls.live(&late) else {
+                panic!("missing late update")
+            };
+            assert_eq!(parent.as_deref(), Some("child"));
+            assert!(matches!(*body, ItemBody::Tool { label, status, diffs, .. }
+                if label == "ask_question" && (status == ToolStatus::Failed ||
+                    status == ToolStatus::Done && diffs.len() == 1)));
+            assert!(matches!(calls.live(&late), Activity::Patch));
+        }
+    }
+
+    #[test]
     fn completed_plan_can_gain_a_reviewable_diff_after_the_prompt_reply() {
-        let mut calls = PlanCalls::default();
+        let mut calls = StructuredCalls::default();
         let start = json!({"sessionUpdate":"tool_call","toolCallId":"a","name":"update_steps",
             "parentToolCallId":"child","status":"completed","rawInput":{"steps":[{"title":"Test","status":"done"}]}});
         let late = json!({"sessionUpdate":"tool_call_update","toolCallId":"a",
@@ -1648,7 +1667,7 @@ mod tests {
 
     #[test]
     fn thinking_plans_and_generic_tools_stay_distinct() {
-        let mut pending = PlanCalls::default();
+        let mut pending = StructuredCalls::default();
         let mut thought = tool(&json!({"kind":"think","title":"Progress","status":"in_progress"}));
         update_tool(
             &mut thought,

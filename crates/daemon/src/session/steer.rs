@@ -23,15 +23,33 @@ pub(super) fn locked(entry: &Queued) -> bool {
     entry.delivery == Some(SendStatus::Steering)
 }
 
-fn planning(text: &str) -> bool {
-    text.split_whitespace().next() == Some("/plan")
+fn planning(cli: Cli, text: &str, route: Option<&MessageRoute>) -> bool {
+    if route.is_some_and(|r| r.source.is_some() || r.wake_at.is_some()) {
+        return false;
+    }
+    match text.split_whitespace().next() {
+        Some("/plan") => true,
+        Some("/cli:plan") => cli == Cli::Agy && text.starts_with("/cli:"),
+        _ => false,
+    }
 }
 
 #[test]
-fn plan_is_a_separate_turn() {
-    assert!(planning(" /plan\noutline"));
-    assert!(!planning("/planning"));
-    assert!(!planning("please /plan this"));
+fn only_user_plan_commands_need_a_separate_turn() {
+    assert!(planning(Cli::Codex, " /plan\noutline", None));
+    assert!(planning(Cli::Agy, "/cli:plan outline", None));
+    assert!(!planning(Cli::Claude, "/cli:plan outline", None));
+    assert!(!planning(Cli::Agy, "/planning", None));
+    assert!(!planning(Cli::Agy, "please /plan this", None));
+    for (source, wake_at) in [(Some("peer".into()), None), (None, Some(1))] {
+        let route = MessageRoute {
+            source,
+            wake_at,
+            mode: SendMode::Queue,
+        };
+        assert!(!planning(Cli::Agy, "/plan text", Some(&route)));
+        assert!(!planning(Cli::Agy, "/cli:plan text", Some(&route)));
+    }
 }
 
 impl Schedule {
@@ -59,9 +77,10 @@ impl Session {
         let plan = self.agent.as_ref().is_some_and(|agent| {
             let launch = &agent.launch;
             launch.plan
-                || planning(&entry.text)
+                || planning(launch.cli, &entry.text, entry.route.as_ref())
                 || self.last_prompt.is_some_and(|at| {
-                    matches!(&self.items[at].body, ItemBody::User { text, .. } if planning(text))
+                    matches!(&self.items[at].body, ItemBody::User { text, route, .. }
+                        if planning(launch.cli, text, route.as_ref()))
                 })
         });
         let mode = match intent {

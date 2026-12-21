@@ -1,5 +1,5 @@
 import { EFFORTS, type Choice, type Cli, type Preset, type Session } from "../proto";
-import { isNative, shortcut } from "../lib/slash";
+import { isNative, planCommand, shortcut } from "../lib/slash";
 import { t } from "../strings";
 import { projectOf, tuneSession } from "./hub";
 import { modelEfforts } from "./sessions";
@@ -21,7 +21,7 @@ export function issue(cli: Cli, text: string, files: boolean, announced?: Choice
   if (cli === "claude" && ["/doctor", "/color", "/focus", "/reload-plugins"].includes(name)) {
     return t.command.terminalOnly;
   }
-  if (name === "/plan" && !args) return t.command.planTask;
+  if (planCommand(cli, name) && !args) return t.command.planTask;
   if (cli === "codex" && args && ["/compact", "/ps", "/status", "/hooks", "/permissions"].includes(name)) return t.command.noArgs(name.slice(1));
 }
 
