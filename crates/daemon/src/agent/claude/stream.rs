@@ -177,12 +177,16 @@ impl Channel {
                 let start = b.text.trim();
                 !repeated && !start.is_empty() && normalized.starts_with(start)
             };
+            // A complete event can correct the only open block of an
+            // identified message, even when the text is not a prefix.
+            let single = key.is_some() && blocks.len() == 1;
             let candidate = blocks
                 .values_mut()
                 .rev()
                 .filter(|b| pending(b))
                 .filter(|b| {
                     same(b)
+                        || (single && !b.done)
                         || (b.text.trim().is_empty() && (!repeated || uuid.is_some()))
                         || prefix(b)
                 })
@@ -661,6 +665,30 @@ mod tests {
             }
         }
         assert_eq!(visible, 11);
+    }
+
+    #[test]
+    fn an_identified_open_block_can_be_corrected_without_inserting_new_prose() {
+        let mut channel = Channel::default();
+        channel.start(None, Some("native"));
+        channel.message(None).insert(
+            0,
+            Block {
+                id: "original".into(),
+                text: "The answer is 42".into(),
+                thought: false,
+                done: false,
+                echo_id: None,
+            },
+        );
+        for key in ["other", "native"] {
+            let result = channel.echo(Some(key), None, Some("reply"), false, "The answer is 43");
+            assert_eq!(
+                result,
+                (key == "native").then(|| Echo::Update("original".into()))
+            );
+        }
+        assert_eq!(channel.message(None)[&0].text, "The answer is 43");
     }
 
     #[test]

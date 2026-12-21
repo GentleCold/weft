@@ -103,7 +103,7 @@ export interface SessionView extends Transcript {
   defaultModel?: string | null;
   activeModel?: string | null;
   effortOptions?: import("../proto").EffortOptions;
-  commands?: import("../proto").Choice[];
+  commands?: import("../proto").SlashCommand[];
   commandRun?: string;
   extensionVersion?: number;
   switchingExtension?: string;

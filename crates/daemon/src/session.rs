@@ -395,7 +395,7 @@ pub struct Attention {
     pub default_model: Option<String>,
     pub active_model: Option<String>,
     pub effort_options: Option<weft_proto::EffortOptions>,
-    pub commands: Option<Arc<Vec<weft_proto::Choice>>>,
+    pub commands: Option<Arc<Vec<weft_proto::SlashCommand>>>,
     pub hidden_files: Arc<weft_proto::FileSelection>,
     pub turn: Option<String>,
     pub through: u64,

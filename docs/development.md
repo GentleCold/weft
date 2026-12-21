@@ -224,7 +224,10 @@ cannot list plugins. Keep personal and project files visible, offer a
 retry and cache only complete replies. Search project extensions from
 the working directory up to its checkout, or only in that directory
 outside a checkout. An optional `user_invocable` flag keeps model-only
-Claude skills in the inventory and out of slash completions.
+Claude skills in the inventory and out of slash completions. Announced
+command aliases can carry an optional `alias_of` spelling so the same
+visibility decision applies to each alias. Only merge announcements
+with a complete Claude inventory.
 
 ## Project snapshots
 

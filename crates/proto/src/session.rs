@@ -685,6 +685,16 @@ pub enum ExtensionKind {
     Mcp,
 }
 
+/// One command announced by a harness. Aliases inherit the original command's visibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SlashCommand {
+    pub label: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alias_of: Option<String>,
+}
+
 /// A skill, plugin, command or MCP server of an agent CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Extension {
@@ -1444,7 +1454,7 @@ pub enum DaemonToClient {
         items: Vec<Item>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        commands: Option<Vec<crate::Choice>>,
+        commands: Option<Vec<SlashCommand>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         hidden_files: Option<FileSelection>,

@@ -1,6 +1,6 @@
 // Resolve shortcuts from a fixed vocabulary. The daemon can suggest a
 // spelling and description, never a client action or a shell command.
-import { EFFORTS, type Choice, type Cli, type Extension, type Item } from "../proto";
+import { EFFORTS, type Cli, type Extension, type Item, type SlashCommand } from "../proto";
 import { t } from "../strings";
 import type { IconName } from "./icons";
 
@@ -27,7 +27,7 @@ const aliases = new Map<string, Local>([
 
 const owns = (cli: Cli, name: string) => Object.hasOwn(native[cli], name);
 
-export function isNative(cli: Cli, name: string, announced?: Choice[]) {
+export function isNative(cli: Cli, name: string, announced?: SlashCommand[]) {
   return owns(cli, name.slice(1)) || !!announced?.some((choice) => choice.label === name);
 }
 
@@ -49,7 +49,7 @@ export function canGuide(cli: Cli, row?: Item) {
 
 /** Keep commands, including a manually typed /plan, in their own mode.
  *  A slash alone or the first component of an absolute path stays editable. */
-export function planPrompt(cli: Cli, text: string, announced?: Choice[]): string {
+export function planPrompt(cli: Cli, text: string, announced?: SlashCommand[]): string {
   const input = text.trimStart();
   const token = /^\/[^/\s]+(?=\s|$)/.exec(input)?.[0];
   if (token && (token.startsWith("/cli:") ||
@@ -76,7 +76,7 @@ function row(value: string, note: string, icon: IconName): Suggestion {
   return { value, label: value, note, icon };
 }
 
-export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions: Extension[] | undefined,
+export function slashMenu(cli: Cli, announced: SlashCommand[] | undefined, extensions: Extension[] | undefined,
   levels = cli === "agy" ? [] : EFFORTS[cli]) {
   const items = new Map<string, Suggestion>();
   const add = (choice: Suggestion) => {
@@ -112,7 +112,10 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
       add(row("/cli:" + label.slice(1), t.cli[cli] + " · " + (note || label), icon));
     } else add(row(label, note, icon));
   };
-  for (const item of announced ?? []) command(item.label, item.description, "shuttle");
+  for (const item of announced ?? []) {
+    if (cli === "claude" && item.alias_of && available.get(item.alias_of.slice(1))?.user_invocable === false) continue;
+    command(item.label, item.description, "shuttle");
+  }
   for (const item of available.values()) {
     if (!/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
     const call = (cli === "codex" ? "$" : "/") + item.name;
