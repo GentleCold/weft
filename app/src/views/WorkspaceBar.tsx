@@ -13,7 +13,7 @@ import {
   allPanes, arrangedAs, arrangePanes, canArrange, canAddPane, canCompare, canMoveDock, changeMode, closePane,
   dockBelow, groupOf, moveDock, movePane, narrow, opened,
   paneCount, paneTree, panel, panelTarget, rail, restoreViewer, selected, setDialog, showPane, showPanel, sidebarHidden,
-  singlePane, split, toggleSidebar, toggleSolo, viewing, workMode, type PanelGroup, type WorkMode,
+  panelLayer, returnToChat, viewerLayer, singlePane, split, toggleSidebar, toggleSolo, viewing, workMode, type PanelGroup, type WorkMode,
 } from "../state/ui";
 import { t } from "../strings";
 import { ThreadTitle } from "./ThreadTitle";
@@ -136,6 +136,12 @@ export function WorkspaceBar(props: { dismiss?: () => void }): JSX.Element {
     const thread = session();
     return thread?.archived ? undefined : thread;
   };
+  const showingWakes = (id: string) => panelOf(id) && !panelLayer() && !viewerLayer();
+  const toggleWakes = (id: string) => {
+    if (showingWakes(id)) return closeThreadPanel(id);
+    returnToChat();
+    openWakes(id);
+  };
   const wakeMark = () => {
     const wake = content.wakes[project()?.machine_id ?? ""]?.[selected() ?? ""];
     return wake && (wake.at ? t.wake.next(clockTime(wake.at)) : t.wake.count(wake.count));
@@ -169,9 +175,9 @@ export function WorkspaceBar(props: { dismiss?: () => void }): JSX.Element {
           <Show when={active()}>{(current) => <>
             <IconButton icon="fresh" label={t.session.freshTitle} caption={t.session.fresh}
               onClick={() => setDialog({ kind: "fresh", thread: { ...current() } })} />
-            <IconButton icon="wake" caption={t.wake.tab} label={t.wake.title} on={panelOf(current().id)}
+            <IconButton icon="wake" caption={t.wake.tab} label={t.wake.title} on={showingWakes(current().id)}
               mark={wakeMark()}
-              onClick={() => panelOf(current().id) ? closeThreadPanel(current().id) : openWakes(current().id)} />
+              onClick={() => toggleWakes(current().id)} />
           </>}</Show>
           <For each={session() ? groups.filter((group) => !narrow() || group !== "tree") : []}>{(group) => {
             const active = () => !narrow() && !!panel() && groupOf(panel()!) === group;

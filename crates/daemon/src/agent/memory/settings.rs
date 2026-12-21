@@ -150,6 +150,7 @@ fn claude_settings(config: &Path, cwd: &Path) -> Option<MemoryMode> {
     // Local settings can live at the checkout root, including for sessions
     // started in a subdirectory. Also honor an explicit checkout opt-out
     // before listing memory shared by the whole repository.
+    let cwd = std::fs::canonicalize(cwd).ok()?;
     let checkout = cwd
         .ancestors()
         .find(|dir| dir.join(".git").exists())
@@ -257,11 +258,20 @@ fn checkout_can_disable_memory_for_nested_threads() {
     std::fs::create_dir_all(&project).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
     std::fs::create_dir(root.join(".git")).unwrap();
+    #[cfg(unix)]
+    let alias = home.join("nested-link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&cwd, &alias).unwrap();
     for name in ["settings.json", "settings.local.json"] {
         let path = project.join(name);
         std::fs::write(&path, r#"{"autoMemoryEnabled":false}"#).unwrap();
         assert!(matches!(
             claude_settings(home, &cwd),
+            Some(MemoryMode::Disabled)
+        ));
+        #[cfg(unix)]
+        assert!(matches!(
+            claude_settings(home, &alias),
             Some(MemoryMode::Disabled)
         ));
         std::fs::remove_file(path).unwrap();

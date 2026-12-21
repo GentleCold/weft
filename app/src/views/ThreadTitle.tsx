@@ -7,15 +7,22 @@ import { briefPath } from "../lib/paths";
 import type { Session } from "../proto";
 import { hub, machineOf, renameSession } from "../state/hub";
 import { content } from "../state/sessions";
-import { switchRun } from "../state/ui";
+import { selected, switchRun } from "../state/ui";
 import { t } from "../strings";
 import { ThreadLoader } from "./ui";
 
 // The /rename command can reach the title in the toolbar or a split pane.
-const [editing, edit] = createSignal<string>();
+interface Rename {
+  id: string;
+  value: string;
+  start: number;
+  end: number;
+}
+
+const [editing, edit] = createSignal<Rename>();
 export function renameThread(session: Session, name?: string) {
   if (session.archived) return;
-  if (!name) edit(session.id);
+  if (!name) edit({ id: session.id, value: session.title, start: 0, end: session.title.length });
   else if (name.trim() && name.trim() !== session.title) renameSession(session.id, name.trim());
 }
 
@@ -35,19 +42,21 @@ export function ThreadTitle(props: { session: Session }): JSX.Element {
     if (status === "online" || status === "connecting") return t.chat.syncing;
   };
   const finish = (name: string | null) => {
-    if (untrack(editing) === id) edit(undefined);
+    if (untrack(editing)?.id !== id) return;
+    edit(undefined);
     if (name) renameThread(props.session, name);
   };
-  onCleanup(() => finish(null));
+  // A resize can transfer the same title between the toolbar and its pane.
+  onCleanup(() => { if (untrack(selected) !== id) finish(null); });
   return (
     <div class="chat-title">
-      <Show when={editing() === id && !archived()} fallback={
+      <Show when={editing()?.id === id && !archived()} fallback={
         <button type="button" class="chat-name" disabled={archived()} title={title()}
-          aria-label={archived() ? title() : title() + " · " + t.chat.rename} onClick={() => edit(id)}>
+          aria-label={archived() ? title() : title() + " · " + t.chat.rename} onClick={() => renameThread(props.session)}>
           <strong>{title()}</strong>
         </button>
       }>
-        <TitleInput title={props.session.title} onDone={finish} />
+        <TitleInput draft={editing()!} onDone={finish} />
       </Show>
       <button type="button" class="chat-meta" disabled={archived()} title={archived() ? props.session.cwd : t.session.change}
         onClick={() => switchRun(props.session)}>
@@ -80,9 +89,16 @@ export function ThreadTitle(props: { session: Session }): JSX.Element {
 
 /** The session's title while it is being changed. Enter or leaving the
  *  field keeps the new title, Escape the old one. */
-function TitleInput(props: { title: string; onDone: (title: string | null) => void }): JSX.Element {
+function TitleInput(props: { draft: Rename; onDone: (title: string | null) => void }): JSX.Element {
   let field!: HTMLInputElement;
   let done = false;
+  const draft = untrack(() => props.draft);
+  const remember = () => {
+    draft.value = field.value;
+    draft.start = field.selectionStart ?? field.value.length;
+    draft.end = field.selectionEnd ?? draft.start;
+  };
+  onCleanup(() => { done = true; });
   const finish = (title: string | null) => {
     if (done) return;
     done = true;
@@ -90,13 +106,15 @@ function TitleInput(props: { title: string; onDone: (title: string | null) => vo
   };
   onSettled(() => {
     field.focus();
-    field.select();
+    field.setSelectionRange(draft.start, draft.end);
   });
   return (
     <input
       ref={field}
       class="title-input"
-      value={props.title}
+      value={draft.value}
+      onInput={remember}
+      onSelect={remember}
       aria-label={t.chat.rename}
       onKeyDown={(event) => {
         if (event.isComposing || event.keyCode === 229) return;
@@ -109,7 +127,7 @@ function TitleInput(props: { title: string; onDone: (title: string | null) => vo
           finish(null);
         }
       }}
-      onBlur={(event) => finish(event.currentTarget.value)}
+      onBlur={() => queueMicrotask(() => finish(field.value))}
     />
   );
 }
