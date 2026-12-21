@@ -295,11 +295,13 @@ export function Composer(props: {
   // A remote draft does not launch a CLI to look up completions. A
   // previous harness's delayed reply cannot populate this one's menu.
   let wanted = "";
-  createEffect(() => [choosing(), scope()] as const, ([open, key]) => {
+  createEffect(() => [choosing() && !shut(), scope()] as const, ([open, key]) => {
     if (!open || wanted === key) return;
     wanted = key;
-    extensions(sessionId).then(({ extensions }) => {
-      if (wanted === key) setSkills({ key, items: extensions });
+    extensions(sessionId).then(({ extensions, plugins_unavailable }) => {
+      if (wanted !== key) return;
+      setSkills({ key, items: extensions });
+      if (plugins_unavailable) wanted = "";
     }).catch(() => { if (wanted === key) wanted = ""; });
   });
 

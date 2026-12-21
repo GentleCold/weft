@@ -74,8 +74,9 @@ enum Echo {
 struct Block {
     id: String,
     thought: bool,
-    shown: bool,
-    echo: Option<String>,
+    text: String,
+    // Some providers omit the event UUID. An empty string records that echo.
+    echo_id: Option<String>,
     done: bool,
 }
 
@@ -112,7 +113,7 @@ impl Channel {
         self.messages
             .values()
             .flat_map(|blocks| blocks.values())
-            .filter(|block| block.shown && !block.done && block.echo.is_none())
+            .filter(|block| !block.text.is_empty() && !block.done && block.echo_id.is_none())
             .map(|block| block.id.clone())
             .chain(self.compacting.iter().cloned())
             .chain(self.pending.iter().cloned())
@@ -141,29 +142,47 @@ impl Channel {
         &mut self,
         key: Option<&str>,
         index: Option<u64>,
+        uuid: Option<&str>,
         thought: bool,
         text: &str,
     ) -> Option<Echo> {
         let blocks = self.messages.get_mut(key.unwrap_or(&self.current))?;
-        let matches = |b: &Block| b.thought == thought && b.echo.as_deref() == Some(text);
-        // An accumulated snapshot addresses blocks by their original indices.
-        // A single-block event addresses the next unacknowledged block of its kind.
+        let matches = |b: &Block| b.thought == thought && b.echo_id.is_some() && b.text == text;
+        // A snapshot addresses blocks by position. A single-block event has no
+        // position, so a replay must not consume the next block of its kind.
         let block = if let Some(index) = index {
             let block = blocks.get_mut(&index).filter(|b| b.thought == thought)?;
-            if block.echo.is_some() {
+            if block.echo_id.is_some() {
                 return matches(block).then_some(Echo::Duplicate);
             }
             block
-        } else if let Some(next) = blocks
-            .values_mut()
-            .find(|b| b.thought == thought && b.echo.is_none())
-        {
-            next
         } else {
-            return blocks.values().any(matches).then_some(Echo::Duplicate);
+            let mut repeated = false;
+            for block in blocks.values().filter(|b| matches(b)) {
+                if uuid.is_some() && block.echo_id.as_deref() == uuid {
+                    return Some(Echo::Duplicate);
+                }
+                repeated = true;
+            }
+            let Some(next) = blocks
+                .values_mut()
+                .find(|b| b.thought == thought && b.echo_id.is_none())
+            else {
+                return repeated.then_some(Echo::Duplicate);
+            };
+            // A relay can reissue an echo with another UUID. Only accept
+            // repeated prose if the new stream is consistent with it.
+            if repeated && (next.text.is_empty() || !text.starts_with(&next.text)) {
+                return Some(Echo::Duplicate);
+            }
+            next
         };
-        block.echo = Some(text.to_owned());
-        Some(if block.shown && block.done {
+        block.echo_id = Some(uuid.unwrap_or_default().to_owned());
+        let finished = block.done && block.text == text;
+        if block.text != text {
+            text.clone_into(&mut block.text);
+        }
+        Some(if finished {
             Echo::Duplicate
         } else {
             Echo::Update(block.id.clone())
@@ -243,14 +262,13 @@ impl Adapter {
                 .get_mut(parent.unwrap_or_default())
                 .filter(|_| !local);
             let position = (blocks.len() > 1).then_some(index as u64);
-            let echo = channel.and_then(|c| c.echo(key, position, thought, text));
+            let uuid = message["uuid"].as_str().filter(|id| !id.is_empty());
+            let echo = channel.and_then(|c| c.echo(key, position, uuid, thought, text));
             let streamed = echo.is_some();
             let id = match echo {
                 Some(Echo::Duplicate) => continue,
                 Some(Echo::Update(id)) => id,
-                None => message["uuid"]
-                    .as_str()
-                    .map_or_else(weft_common::new_id, |uuid| format!("{uuid}-{index}")),
+                None => uuid.map_or_else(weft_common::new_id, |uuid| format!("{uuid}-{index}")),
             };
             if local && !thought && parent.is_none() {
                 self.local_output(id, text);
@@ -327,8 +345,8 @@ impl Adapter {
                             Block {
                                 id: id.clone(),
                                 thought,
-                                shown: initial.is_some(),
-                                echo: None,
+                                text: initial.unwrap_or_default().to_owned(),
+                                echo_id: None,
                                 done: false,
                             },
                         );
@@ -373,12 +391,13 @@ impl Adapter {
                 let Some(block) = channel.message().get_mut(&index) else {
                     return;
                 };
-                if block.done || block.echo.is_some() {
+                if block.done || block.echo_id.is_some() {
                     return;
                 }
                 let id = block.id.clone();
-                if !block.shown {
-                    block.shown = true;
+                let first = block.text.is_empty();
+                block.text.push_str(text);
+                if first {
                     let body = prose(block.thought);
                     self.emit(AgentEvent::placed(id.clone(), body, parent));
                 }
@@ -390,7 +409,7 @@ impl Adapter {
             "content_block_stop" => {
                 if let Some(block) = channel.message().get_mut(&index) {
                     block.done = true;
-                    if block.shown && block.echo.is_none() {
+                    if !block.text.is_empty() && block.echo_id.is_none() {
                         let id = block.id.clone();
                         self.emit(AgentEvent::finished(id));
                     }
@@ -449,11 +468,27 @@ mod tests {
             adapter.stream(None, &json!({"api_message_id":key, "event":event}));
         }
         assert_eq!(adapter.usage.output, 3);
-        adapter.assistant(
-            None,
-            &json!({"message":{"id":"native","content":[{"type":"text","text":"once"}]}}),
-        );
+        let mut echo = json!({"uuid":"first","message":{"id":"native","content":[{"type":"text","text":"once"}]}});
+        adapter.assistant(None, &echo);
         assert_eq!(adapter.streams[""].requests["api"].replies.len(), 1);
+        adapter.stream(
+            None,
+            &json!({"api_message_id":"native","event":{
+                "index":1,"type":"content_block_start","content_block":{"type":"text","text":"o"}
+            }}),
+        );
+        // First the same event, then a reissued echo after the streams diverge.
+        adapter.assistant(None, &echo);
+        let append = |text| {
+            json!({"api_message_id":"api","event":{
+                "index":1,"type":"content_block_delta","delta":{"type":"text_delta","text":text}
+            }})
+        };
+        adapter.stream(None, &append("th"));
+        echo["uuid"] = json!("reissued");
+        adapter.assistant(None, &echo);
+        adapter.stream(None, &append("er"));
+        assert_eq!(adapter.streams[""].messages["api"][&1].text, "other");
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -461,7 +496,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 1);
+        assert_eq!(visible, 2);
     }
 
     #[test]
@@ -475,42 +510,45 @@ mod tests {
                     Block {
                         id: format!("{native}-{index}"),
                         thought,
-                        shown: true,
+                        text: "same".into(),
                         done: false,
-                        echo: None,
+                        echo_id: None,
                     },
                 );
             }
             let key = channel.key(native).to_owned();
             for (index, thought) in [(0, true), (1, false)] {
                 assert_eq!(
-                    channel.echo(Some(&key), None, thought, "same"),
+                    channel.echo(Some(&key), None, None, thought, "same"),
                     Some(Echo::Update(format!("{native}-{index}")))
                 );
                 assert_eq!(
-                    channel.echo(Some(api), None, thought, "same"),
+                    channel.echo(Some(api), None, None, thought, "same"),
                     Some(Echo::Duplicate)
                 );
-                assert_eq!(channel.echo(Some(api), None, thought, "different"), None);
+                assert_eq!(
+                    channel.echo(Some(api), None, None, thought, "different"),
+                    None
+                );
             }
             // Identical content at another snapshot position was not streamed.
-            assert_eq!(channel.echo(None, Some(2), false, "same"), None);
+            assert_eq!(channel.echo(None, Some(2), None, false, "same"), None);
             channel.message().insert(
                 2,
                 Block {
                     id: "next".into(),
                     thought: false,
-                    shown: true,
+                    text: "same".into(),
                     done: false,
-                    echo: None,
+                    echo_id: None,
                 },
             );
             assert_eq!(
-                channel.echo(None, Some(1), false, "same"),
+                channel.echo(None, Some(1), None, false, "same"),
                 Some(Echo::Duplicate)
             );
             assert_eq!(
-                channel.echo(None, Some(2), false, "same"),
+                channel.echo(None, Some(2), None, false, "same"),
                 Some(Echo::Update("next".into()))
             );
         }
