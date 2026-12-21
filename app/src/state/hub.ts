@@ -837,7 +837,9 @@ export function portableSpaces() {
     const space: SpaceIndex = {
       machine_id, order: machine.project_order,
       pin_order: orderedPins(pins, owned, [machine]).map((s) => s.id),
-      projects: owned,
+      // Keep transient catalog fields out of the portable project format.
+      projects: owned.map(({ id, name, general, cwd, created_at }) =>
+        ({ id, name, general, machine_id, cwd, created_at })),
       presets: agents,
       sessions: threads.map(({ notice_seq: _, question_seq: _question, ...s }) => ({ ...s, title: s.named ? s.title : "" })),
     };

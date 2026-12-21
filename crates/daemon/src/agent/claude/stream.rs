@@ -244,12 +244,22 @@ impl Channel {
             // Only one unacknowledged block may accept a correction.
             // A replay of an earlier block is never such a correction.
             let single = !repeated && blocks.values().filter(|b| pending(b)).nth(1).is_none();
+            // An empty live block may still receive its first delta. A
+            // correction for an earlier row must not silence that stream.
+            let empty = repeated
+                || blocks
+                    .values()
+                    .filter(|b| pending(b))
+                    .all(|b| b.done && b.text.trim().is_empty());
             let candidate = blocks
                 .values_mut()
                 .rev()
                 .filter(|b| pending(b))
                 .filter(|b| {
-                    same(b) || single || b.text.trim().is_empty() || (!repeated && prefix(b))
+                    same(b)
+                        || single
+                        || (empty && b.text.trim().is_empty())
+                        || (!repeated && prefix(b))
                 })
                 .max_by_key(|b| (b.text == text, same(b), b.text.trim().len()));
             let Some(next) = candidate else {
@@ -1040,18 +1050,21 @@ mod tests {
 
     #[tokio::test]
     async fn fragment_corrections_wait_for_a_unique_stream_position() {
-        for first in [true, false] {
+        for (first, empty) in [(true, true), (true, false), (false, false)] {
             let (events, mut rx) = super::super::super::events::channel();
             let mut channel = Channel::default();
             channel.start(None, Some("native"));
-            for (index, text) in [(0, "The answer is 42"), (1, "Introduction")] {
+            for (index, text) in [
+                (0, "The answer is 42"),
+                (1, if empty { "" } else { "Introduction" }),
+            ] {
                 channel.message(None).insert(
                     index,
                     Block {
                         id: index.to_string(),
                         text: text.into(),
                         thought: false,
-                        done: true,
+                        done: !(empty && index == 1),
                         echo_id: None,
                         deferred: None,
                     },
@@ -1063,6 +1076,12 @@ mod tests {
                 parts.reverse();
             }
             for (uuid, text) in parts {
+                if empty && uuid == "intro" {
+                    let live = channel.message(None).get_mut(&1).unwrap();
+                    assert!(live.echo_id.is_none() && !live.done && live.text.is_empty());
+                    live.text.push_str(text);
+                    assert!(live.stop(None).is_some());
+                }
                 match channel.echo(None, None, Some(uuid), false, text) {
                     Some(Echo::Update(id)) => {
                         assert!(!first);

@@ -475,6 +475,7 @@ test("new threads restore explicit machine and harness choices even after backgr
   const change = threadChoices("one", presets, sessions, current, saved);
   assert.equal(change.provider("a"), "original");
   assert.equal(change.model("a", "original"), "active");
+  assert.equal(change.model("a", "local"), "chosen");
   assert.equal(change.provider("c"), undefined);
 });
 

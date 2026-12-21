@@ -20,12 +20,13 @@ export function threadChoices(machine: string, presets: Preset[], sessions: Sess
     if (time(models.get(key)) < time(s)) models.set(key, s);
   }
   if (!defaults) available.sort((a, b) => time(recent.get(b.id)) - time(recent.get(a.id)));
-  const choice = (id: string) => active?.id === id ? current : saved.get(id) ?? recent.get(id);
+  const choice = (id: string) => saved.get(id) ?? recent.get(id);
   return {
     order: [...new Set([...saved.keys(), ...available.map(p => p.id)])],
-    provider: (id: string) => choice(id)?.provider_id,
+    provider: (id: string) => active?.id === id ? current?.provider_id : choice(id)?.provider_id,
     effort: (id: string) => saved.get(id)?.effort,
     model: (id: string, provider: string | undefined) => {
+      if (current && active?.id === id && current.provider_id === provider) return current.model;
       const selected = choice(id);
       if (selected?.provider_id === provider) return selected?.model;
       return models.get(id + "/" + (provider ?? ""))?.model;
