@@ -659,7 +659,9 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
   // A pin, search result or pane switch may move the active row out of view.
   createEffect(() => current() && !props.session.archived && (!sidebarHidden() || rail()) &&
     (!narrow() || pane() === "list"), (active) => {
-    if (!active) return;
+    // A reorder can remount the selected row far from the focused grip.
+    // Only the grip should scroll the list during that move.
+    if (!active || untrack(locating)) return;
     const frame = requestAnimationFrame(() => row.scrollIntoView({ block: "nearest" }));
     return () => cancelAnimationFrame(frame);
   });
