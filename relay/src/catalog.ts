@@ -157,6 +157,10 @@ export class Catalog {
       }
       this.add(row, false);
     }
+    // A rolled-back Worker may have moved or purged threads without pruning their order.
+    for (const p of this.projects.values()) {
+      if (p.thread_order) p.thread_order = p.thread_order.filter((id) => this.sessions.get(id)?.project_id === p.id);
+    }
     for (const id of this.machines.keys()) {
       const ids = await this.vault.read<string[]>("providers-" + id);
       if (ids) this.providers.set(id, new Set(ids));
@@ -212,12 +216,14 @@ export class Catalog {
       writes.set("providers-" + retire, undefined);
     }
     const threads = new Set(remove);
+    const departed = new Set(remove);
     const archives = new Map<string, ThreadRevision>();
     const isolated = new Set<string>();
     const added: string[] = [];
     for (const row of rows) {
       if ("preset_id" in row) {
         const before = this.sessions.get(row.id);
+        if (before && before.project_id !== row.project_id) departed.add(row.id);
         if (before && !before.archived && row.archived && !row.needs_access && before.run_id === row.run_id &&
             row.archive_revision && row.archive_revision > (before.archive_revision ?? 0)) {
           archives.set(row.id, { id: row.id, run_id: row.run_id, archive_seen: row.archive_revision });
@@ -228,6 +234,18 @@ export class Catalog {
         if (row.endpoint?.isolated && !this.machines.get(row.id)?.endpoint?.isolated) isolated.add(row.id);
         if (!this.machines.has(row.id)) added.push(row.id);
       }
+    }
+    // Even older clients forward the complete project record to backups.
+    // Publish the shorter order before announcing a move or deletion.
+    if (departed.size) {
+      const changed: Project[] = [];
+      for (const project of this.projects.values()) {
+        if (writes.has(project.id) || !project.thread_order?.some((id) => departed.has(id))) continue;
+        const next = { ...project, thread_order: project.thread_order.filter((id) => !departed.has(id)) };
+        changed.push(next);
+        writes.set(project.id, next);
+      }
+      rows = [...changed, ...rows];
     }
     if (added.length || retire) {
       writes.set("machine_order", [...this.machines.keys(), ...added].filter((id) => id !== retire));

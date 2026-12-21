@@ -252,6 +252,27 @@ test("project sorting accepts only the current unpinned threads and can return t
   assert.equal(records.get(project).thread_order, undefined);
 });
 
+test("the project order sent to backup clients excludes moved and purged threads", async () => {
+  const { hub, parent, project, records, vault } = catalog();
+  const other = "1".repeat(32), next = "2".repeat(32);
+  hub.projects.set(next, { ...hub.projects.get(project), id: next });
+  hub.sessions.set(other, { ...parent, id: other });
+  await hub.update({ type: "order_threads", project_id: project, ids: [other, parent.id] });
+  const move = () => hub.commit([{ ...parent, project_id: next }]);
+  const write = vault.write;
+  vault.write = async () => { throw Error("offline"); };
+  await assert.rejects(move());
+  assert.deepEqual(hub.projects.get(project).thread_order, [other, parent.id]);
+  vault.write = write;
+  await move();
+  assert.deepEqual(records.get(project).thread_order, [other]);
+  await hub.update({ type: "archive_session", id: other, run_id: parent.run_id, archive_seen: 0, restore: null });
+  assert.deepEqual(hub.projects.get(project).thread_order, [other]);
+  await hub.update({ type: "delete_archived", id: other, stamp: hub.sessions.get(other).archived });
+  assert.deepEqual(records.get(project).thread_order, []);
+  assert.deepEqual(hub.projects.get(project).thread_order, []);
+});
+
 test("a rollback can shorten a machine's pin order without updating its global ranks", async () => {
   const { hub, machine, parent, records } = catalog();
   await hub.register(machine, "public", { machine_id: machine, room: machine, clis: ["codex"],
