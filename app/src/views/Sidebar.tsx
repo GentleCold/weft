@@ -297,7 +297,7 @@ function MachineList(props: { current: string; unread(id: string): number; archi
     event.preventDefault();
     const at = next < 0 ? last : next > last ? 0 : next;
     browseMachine(hub.machines[at].id);
-    list.querySelectorAll<HTMLButtonElement>(".machine-tab")[at]?.focus({ preventScroll: true });
+    list.querySelectorAll<HTMLButtonElement>(".machine-tab")[at]?.focus();
   };
   return (
     <div class="machine-head" role="group" aria-label={t.side.switchMachine} ref={list}>

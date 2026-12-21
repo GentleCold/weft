@@ -169,6 +169,8 @@
 }
 @media (forced-colors: active) {
   .machine-group:has([aria-current]) { outline: 2px solid Highlight; outline-offset: -2px; }
+  .machine-tab .machine-status { font-size: 12px; }
+  .machine-tab .machine-status::before { display: none; }
 }
 @media (pointer: coarse) {
   .machine-head { --machine-height: 44px; --machine-leading: 36px; }
