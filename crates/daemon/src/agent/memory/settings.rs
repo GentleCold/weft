@@ -116,7 +116,15 @@ pub(super) fn claude_directory(
     // through a directory symlink. Such a file is not a trusted user override.
     let root = std::fs::canonicalize(workspace).ok()?;
     let real = std::fs::canonicalize(config).ok()?;
-    if config.starts_with(workspace) || real.starts_with(&root) {
+    // A session can start in the user's home. Trust only the actual
+    // default settings there, never a checkout or a link into one.
+    let inside = config.starts_with(workspace) || real.starts_with(&root);
+    if inside
+        && !(config == home.join(".claude")
+            && root == std::fs::canonicalize(home).ok()?
+            && real == root.join(".claude")
+            && !root.join(".git").try_exists().ok()?)
+    {
         return None;
     }
     let settings = json_settings(&real.join("settings.json")).ok()??;
@@ -246,6 +254,22 @@ fn claude_defaults_are_overridden_by_settings_and_unreadable_layers_fail_closed(
     ));
     std::fs::write(local, "{").unwrap();
     assert!(claude_settings(home, &cwd).is_none());
+}
+
+#[test]
+fn home_sessions_can_use_the_default_user_memory_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let config = home.join(".claude");
+    let settings = r#"{"autoMemoryDirectory":"~/memory"}"#;
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("settings.json"), settings).unwrap();
+    assert_eq!(
+        claude_directory(&config, home, home),
+        Some(home.join("memory"))
+    );
+    std::fs::create_dir(home.join(".git")).unwrap();
+    assert!(claude_directory(&config, home, home).is_none());
 }
 
 #[test]

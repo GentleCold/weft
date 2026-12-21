@@ -395,10 +395,7 @@ fn opening_line(text: &str) -> String {
 }
 
 fn user_invocable(header: &str) -> Option<bool> {
-    let value = front_matter(header, "user-invocable")?;
-    value
-        .split_once(" #")
-        .map_or(value.as_str(), |(raw, _)| raw.trim())
+    front_matter(header, "user-invocable")?
         .eq_ignore_ascii_case("false")
         .then_some(false)
 }
@@ -421,7 +418,21 @@ fn front_matter(text: &str, key: &str) -> Option<String> {
             .strip_prefix(key)
             .and_then(|rest| rest.strip_prefix(':'))
         {
-            break rest.trim().to_string();
+            let raw = rest.trim();
+            // A comment may follow a quoted scalar, but a # inside it is text.
+            let quote = raw.chars().next().filter(|c| matches!(c, '\'' | '"'));
+            let scalar = raw
+                .match_indices('#')
+                .find_map(|(at, _)| {
+                    let part = &raw[..at];
+                    if !part.ends_with(char::is_whitespace) {
+                        return None;
+                    }
+                    let part = part.trim_end();
+                    quote.is_none_or(|q| part.ends_with(q)).then_some(part)
+                })
+                .unwrap_or(raw);
+            break scalar.to_string();
         }
     };
     if matches!(value.as_str(), "" | ">" | "|" | ">-" | "|-") {
@@ -448,6 +459,13 @@ mod tests {
     fn only_leading_skill_metadata_can_hide_a_command() {
         let example = "---\nuser-invocable: false\n---\n";
         assert_eq!(user_invocable(example), Some(false));
+        let quoted = "---\nuser-invocable: \"false\" # model only\nname: private # note\n---";
+        assert_eq!(user_invocable(quoted), Some(false));
+        assert_eq!(front_matter(quoted, "name").as_deref(), Some("private"));
+        assert_eq!(
+            front_matter("---\ndescription: 'Use # tags'\n---", "description").as_deref(),
+            Some("Use # tags")
+        );
         assert_eq!(user_invocable(&format!("# Example\n{example}")), None);
         assert_eq!(user_invocable("---\nuser-invocable: false\n"), None);
         assert_eq!(user_invocable("---\nuser-invocable: true\n---"), None);

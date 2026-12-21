@@ -169,27 +169,23 @@ impl Channel {
                 repeated = true;
             }
             // Echoes can arrive out of order, or extend a truncated stream
-            // even after block_stop. Only use a prefix when it is unambiguous.
+            // even after block_stop. Prefer exact text, then the longest
+            // matching prefix. Break ties in stream order.
             let pending = |b: &Block| b.thought == thought && b.echo_id.is_none();
             let prefix = |b: &Block| {
                 let start = b.text.trim();
                 !repeated && !start.is_empty() && normalized.starts_with(start)
             };
-            let unique = blocks
-                .values()
-                .filter(|b| pending(b))
-                .filter(|b| prefix(b))
-                .nth(1)
-                .is_none();
             let candidate = blocks
                 .values_mut()
+                .rev()
                 .filter(|b| pending(b))
                 .filter(|b| {
                     same(b)
                         || (b.text.trim().is_empty() && (!repeated || uuid.is_some()))
-                        || (unique && prefix(b))
+                        || prefix(b)
                 })
-                .max_by_key(|b| (b.text == text, same(b), b.text.len(), b.done));
+                .max_by_key(|b| (b.text == text, same(b), b.text.trim().len()));
             let Some(next) = candidate else {
                 return repeated.then_some(Echo::Duplicate);
             };
@@ -583,7 +579,7 @@ mod tests {
     fn a_stopped_stream_can_supply_the_prefix_of_a_later_complete_event() {
         let mut channel = Channel::default();
         channel.start(None, Some("message"));
-        for (index, text) in [(0, "\nHello  "), (1, "Separate")] {
+        for (index, text) in [(0, "\nHello  "), (1, "Separate"), (2, "Hell")] {
             channel.message().insert(
                 index,
                 Block {
@@ -601,6 +597,7 @@ mod tests {
         );
         assert_eq!(channel.message()[&0].text, "Hello world");
         assert_eq!(channel.message()[&1].text, "Separate");
+        assert_eq!(channel.message()[&2].text, "Hell");
         assert_eq!(
             channel.echo(None, None, Some("reply"), false, "Hello world"),
             Some(Echo::Duplicate)
