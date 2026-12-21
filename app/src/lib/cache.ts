@@ -283,9 +283,16 @@ export interface StoredEdit {
   sealed: string;
 }
 
+// Keep retired drafts sealed for the old client. They must not prevent
+// switching profiles or restoring a connection in the current client.
+async function activeEdits(store: IDBObjectStore): Promise<StoredEdit[]> {
+  const headers: StoredEdit[] = await settled(store.getAll(recordKeys()));
+  return headers.filter((entry) => entry.kind !== "note");
+}
+
 export async function savedEdits(): Promise<StoredEdit[]> {
   const db = await database();
-  return settled(db.transaction(EDITS).objectStore(EDITS).getAll(recordKeys()));
+  return activeEdits(db.transaction(EDITS).objectStore(EDITS));
 }
 
 // Compound keys keep completed snapshots out of draft recovery and the
@@ -324,9 +331,9 @@ export async function pendingWork() {
   const db = await database();
   const tx = db.transaction([EDITS, OUTGOING]);
   const [edits, messages] = await Promise.all([
-    settled(tx.objectStore(EDITS).count(recordKeys())), settled(tx.objectStore(OUTGOING).count(recordKeys())),
+    activeEdits(tx.objectStore(EDITS)), settled(tx.objectStore(OUTGOING).count(recordKeys())),
   ]);
-  return { edits, messages };
+  return { edits: edits.length, messages };
 }
 
 const itemsFrom = (id: string, from: number) => IDBKeyRange.bound([id, from], [id, Infinity]);

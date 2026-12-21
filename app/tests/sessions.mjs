@@ -519,7 +519,7 @@ test("progress, skill and remote cards keep the next tool stack in chronological
     return ord;
   }
   const call = (tool, status = "done") => ({ kind: "tool", tool, status, diffs: [], label: "" });
-  const progress = () => index.toolActivity(current()?.start ?? 0, ord => rows[ord]);
+  const progress = () => index.toolActivity(0, ord => rows[ord], current()?.start);
   const current = () => {
     const { items, parts } = index.page(rows, 0, rows.length);
     return stepRuns(items, parts).current;
@@ -577,7 +577,12 @@ test("the live tool follows progress, completion out of order and turn boundarie
   const activity = first => index.toolActivity(first, ord => rows[ord]);
   assert.equal(activity(0).call.id, "129");
   assert.equal(activity(0).count, 129);
+  const latestGroup = () => index.toolActivity(0, ord => rows[ord], 129);
+  assert.equal(latestGroup().count, 1);
+  assert.equal(latestGroup().call.id, "129");
   put(129, { ...call, tool: "search", status: "done" });
+  assert.equal(latestGroup().call.id, "0");
+  assert.equal(latestGroup().count, 1);
   for (let i = 131; i < 170; i++) put(i, { kind: "agent", text: "Progress" });
   const start = index.boundary(0, 169);
   assert.ok(start > 0);

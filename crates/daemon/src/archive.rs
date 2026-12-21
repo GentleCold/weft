@@ -1269,7 +1269,10 @@ fn unpack(
                     redirect.side(note);
                 }
                 let id = current.as_deref().context("missing thread")?;
-                entry.install(&tx, id)?;
+                // Older protocol 11 sources also sent revisions with project copies.
+                if !project || !matches!(entry, thread::Entry::Revision(_)) {
+                    entry.install(&tx, id)?;
+                }
             }
             Record::Upload { name, bytes } => {
                 let (name, expected) = files.remove(&name).context("unexpected upload")?;

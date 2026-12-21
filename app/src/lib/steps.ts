@@ -156,11 +156,13 @@ class LiveTools {
     this.calls.length = lowerBound(this.calls, end);
   }
 
-  activity(item: (ord: number) => Item, first = 0) {
-    const count = this.calls.length - lowerBound(this.calls, first);
+  activity(item: (ord: number) => Item, first = 0, group = first) {
+    // A concurrent call may still be running before the latest progress message.
+    const active = this.running.at(-1);
+    const earlier = active !== undefined && active >= first && active < group;
+    const count = earlier ? 1 : this.calls.length - lowerBound(this.calls, Math.max(first, group));
     if (!count) return;
-    const ord = this.running.at(-1);
-    const latest = ord !== undefined && ord >= first ? item(ord) : undefined;
+    const latest = active !== undefined && active >= first ? item(active) : undefined;
     const call = latest?.body.kind === "tool"
       ? { id: latest.id, tool: latest.body.tool, label: latest.body.label } : undefined;
     return { count, call };
@@ -315,8 +317,8 @@ export class StepIndex {
   }
 
   // A tool can outlive the page on which it started.
-  toolActivity(first: number, item: (ord: number) => Item) {
-    return this.live.activity(item, first);
+  toolActivity(first: number, item: (ord: number) => Item, group?: number) {
+    return this.live.activity(item, first, group);
   }
 
   lastAnswer(before: number) {

@@ -55,8 +55,6 @@ export async function readEdits(restore: (edit: Edit) => void, read: DeviceReade
   const saved = await savedEdits();
   let failed = false;
   for (const { id, key, revision, sealed, kind } of saved.sort((a, b) => b.at - a.at)) {
-    // Leave retired drafts sealed and unclaimed for their original client.
-    if (kind === "note") continue;
     const release = await lock(key);
     if (!release) continue;
     try {

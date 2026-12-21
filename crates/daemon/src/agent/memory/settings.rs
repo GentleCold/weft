@@ -136,11 +136,21 @@ fn claude_settings(config: &Path, cwd: &Path) -> Option<MemoryMode> {
     // Local Claude Code sessions enable auto memory unless explicitly disabled.
     let mut enabled = true;
     let mut env = None;
-    for path in [
-        config.join("settings.json"),
-        cwd.join(".claude/settings.json"),
-        cwd.join(".claude/settings.local.json"),
-    ] {
+    // Local settings can live at the checkout root, including for sessions
+    // started in a subdirectory. Also honor an explicit checkout opt-out
+    // before listing memory shared by the whole repository.
+    let checkout = cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .filter(|dir| *dir != cwd);
+    let layers = [
+        Some(config.join("settings.json")),
+        checkout.map(|dir| dir.join(".claude/settings.json")),
+        Some(cwd.join(".claude/settings.json")),
+        Some(cwd.join(".claude/settings.local.json")),
+        checkout.map(|dir| dir.join(".claude/settings.local.json")),
+    ];
+    for path in layers.into_iter().flatten() {
         let Some(config) = json_settings(&path).ok()? else {
             continue;
         };
@@ -209,4 +219,25 @@ fn claude_defaults_are_overridden_by_settings_and_unreadable_layers_fail_closed(
     ));
     std::fs::write(local, "{").unwrap();
     assert!(claude_settings(home, &cwd).is_none());
+}
+
+#[test]
+fn checkout_can_disable_memory_for_nested_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let root = home.join("repo");
+    let cwd = root.join("src");
+    let project = root.join(".claude");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    for name in ["settings.json", "settings.local.json"] {
+        let path = project.join(name);
+        std::fs::write(&path, r#"{"autoMemoryEnabled":false}"#).unwrap();
+        assert!(matches!(
+            claude_settings(home, &cwd),
+            Some(MemoryMode::Disabled)
+        ));
+        std::fs::remove_file(path).unwrap();
+    }
 }
