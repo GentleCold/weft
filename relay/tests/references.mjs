@@ -175,6 +175,125 @@ test("sidebar orders persist only for complete lists and pin changes commit with
   assert.deepEqual(records.get(machine).pin_order, []);
 });
 
+test("global pin reorders validate membership, persist atomically and survive older clients", async () => {
+  const events = [];
+  const { hub, machine, parent, vault, records } = catalog(message => events.push(message));
+  const peer = "1".repeat(32), preset = "2".repeat(32), second = "3".repeat(32), remote = "4".repeat(32);
+  const archived = "5".repeat(32);
+  hub.machines.set(peer, { id: peer, online: false, project_order: [], purged: [] });
+  hub.presets.set(preset, { id: preset, machine_id: peer });
+  hub.sessions.set(second, { ...parent, id: second });
+  hub.sessions.set(remote, { ...parent, id: remote, preset_id: preset });
+  hub.sessions.set(archived, { ...parent, id: archived, archived: "old", pinned: true });
+  const pin = (id, pinned) => hub.update({ type: "pin_session", id, run_id: parent.run_id, archive_seen: 0, pinned });
+  const reorder = (...ids) => hub.update({ type: "order_all_pins", ids });
+  for (const id of [remote, parent.id, second]) await pin(id, true);
+  assert.ok(hub.snapshot().features.includes("global_pins"));
+  assert.deepEqual(records.get(machine).pin_ranks, [3, 2]);
+  assert.deepEqual(records.get(peer).pin_ranks, [1]);
+  for (const ids of [[parent.id, second], [parent.id, second, second], [parent.id, second, archived]]) {
+    await assert.rejects(reorder(...ids));
+  }
+  const write = vault.write;
+  events.length = 0;
+  vault.write = async () => { throw Error("unavailable"); };
+  await assert.rejects(reorder(parent.id, remote, second));
+  assert.deepEqual(events, []);
+  assert.deepEqual(hub.machines.get(machine).pin_order, [second, parent.id]);
+  assert.deepEqual(hub.machines.get(peer).pin_ranks, [1]);
+  vault.write = async rows => {
+    assert.deepEqual(new Set(rows.keys()), new Set([machine, peer]));
+    await write(rows);
+  };
+  await reorder(parent.id, remote, second);
+  vault.write = write;
+  assert.deepEqual(records.get(machine).pin_order, [parent.id, second]);
+  assert.deepEqual(records.get(machine).pin_ranks, [3, 1]);
+  assert.deepEqual(records.get(peer).pin_order, [remote]);
+  assert.deepEqual(records.get(peer).pin_ranks, [2]);
+  assert.equal(events.filter(e => e.type === "machine_changed").length, 2);
+  await hub.update({ type: "order_pins", machine_id: machine, ids: [second, parent.id] });
+  await hub.register(machine, "public", { machine_id: machine, room: machine, clis: ["codex"],
+    name: "Workshop", os: "linux", version: "test" });
+  assert.deepEqual(records.get(machine).pin_ranks, [3, 1]);
+  await hub.update({ type: "archive_session", id: second, run_id: parent.run_id, archive_seen: 0, restore: null });
+  assert.deepEqual(records.get(machine).pin_order, [parent.id]);
+  assert.deepEqual(records.get(machine).pin_ranks, [1]);
+  await assert.rejects(reorder(parent.id, remote, second));
+  await pin(remote, false);
+  assert.deepEqual(records.get(peer).pin_ranks, []);
+});
+
+test("project sorting accepts only the current unpinned threads and can return to activity order", async () => {
+  const events = [];
+  const { hub, project, machine, parent, records, vault } = catalog(m => events.push(m));
+  const [other, pin, archived, foreign] = ["1", "2", "3", "4"].map(c => c.repeat(32));
+  hub.sessions.set(other, { ...parent, id: other });
+  hub.sessions.set(pin, { ...parent, id: pin, pinned: true });
+  hub.sessions.set(archived, { ...parent, id: archived, archived: "stamp" });
+  hub.sessions.set(foreign, { ...parent, id: foreign, project_id: "5".repeat(32) });
+  assert.ok(hub.snapshot().features.includes("thread_order"));
+  const order = (ids) => hub.update({ type: "order_threads", project_id: project, ids });
+  for (const ids of [[other], [parent.id, parent.id], [other, foreign], [other, pin], [other, archived]]) {
+    await assert.rejects(order(ids));
+  }
+  assert.equal(events.length, 0);
+  const manual = [other, parent.id];
+  await order(manual);
+  assert.deepEqual(events.pop().project.thread_order, manual);
+  await hub.update({ type: "save_project", project: { id: project, machine_id: machine, name: "Map" } });
+  assert.deepEqual(records.get(project).thread_order, manual);
+  const write = vault.write;
+  vault.write = async () => { throw Error("unavailable"); };
+  await assert.rejects(order(manual.toReversed()));
+  assert.deepEqual(hub.projects.get(project).thread_order, manual);
+  vault.write = write;
+  await order(null);
+  assert.equal(records.get(project).thread_order, undefined);
+});
+
+test("the project order sent to backup clients excludes moved and purged threads", async () => {
+  const { hub, parent, project, records, vault } = catalog();
+  const other = "1".repeat(32), next = "2".repeat(32);
+  hub.projects.set(next, { ...hub.projects.get(project), id: next });
+  hub.sessions.set(other, { ...parent, id: other });
+  await hub.update({ type: "order_threads", project_id: project, ids: [other, parent.id] });
+  const move = () => hub.commit([{ ...parent, project_id: next }]);
+  const write = vault.write;
+  vault.write = async () => { throw Error("offline"); };
+  await assert.rejects(move());
+  assert.deepEqual(hub.projects.get(project).thread_order, [other, parent.id]);
+  vault.write = write;
+  await move();
+  assert.deepEqual(records.get(project).thread_order, [other]);
+  await hub.update({ type: "archive_session", id: other, run_id: parent.run_id, archive_seen: 0, restore: null });
+  assert.deepEqual(hub.projects.get(project).thread_order, [other]);
+  await hub.update({ type: "delete_archived", id: other, stamp: hub.sessions.get(other).archived });
+  assert.deepEqual(records.get(project).thread_order, []);
+  assert.deepEqual(hub.projects.get(project).thread_order, []);
+});
+
+test("a rollback can shorten a machine's pin order without updating its global ranks", async () => {
+  const { hub, machine, parent, records } = catalog();
+  await hub.register(machine, "public", { machine_id: machine, room: machine, clis: ["codex"],
+    name: "Workshop", os: "linux", version: "test" });
+  await hub.update({ type: "pin_session", id: parent.id, run_id: parent.run_id, archive_seen: 0, pinned: true });
+  // The previous Worker spread the machine record and replaced only pin_order on unpin.
+  const old = { ...records.get(machine), pin_order: [] };
+  assert.deepEqual(old.pin_ranks, [1]);
+  const load = async (pin_ranks = old.pin_ranks) => {
+    const next = new Catalog({
+      async *entries() { yield { ...old, pin_ranks }; },
+      async read() {},
+      write: () => assert.fail("unexpected write"),
+    }, () => {}, () => {});
+    await next.load();
+    return next.machines.get(machine);
+  };
+  assert.deepEqual((await load()).pin_ranks, []);
+  for (const invalid of ["1", [0], [1, 2], [1, 1], [1.5]]) await assert.rejects(load(invalid));
+});
+
 test("full recovery validates and preserves ranked pins, including backups without ranks", async () => {
   const [first, second, other, archived] = ["1", "2", "3", "4"].map(c => c.repeat(32));
   const order = [second, first];
@@ -192,7 +311,13 @@ test("full recovery validates and preserves ranked pins, including backups witho
     for (const invalid of [[first], [second, second], [first, other], [first, archived], [first, preset]]) {
       await assert.rejects(restore(invalid));
     }
+    for (const thread_order of [[other, other], [preset]]) {
+      space.projects[0].thread_order = thread_order;
+      await assert.rejects(restore(pin_order));
+    }
+    space.projects[0].thread_order = [other];
     await restore(pin_order);
+    assert.deepEqual(records.get(project).thread_order, [other]);
     assert.deepEqual(records.get(machine).pin_order, pin_order ?? []);
     assert.deepEqual(hub.machines.get(machine).pin_order, pin_order ?? []);
   }

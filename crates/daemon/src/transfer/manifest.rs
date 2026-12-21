@@ -116,6 +116,23 @@ impl Backup {
                 INVALID
             );
         }
+        if space.projects.iter().any(|p| p.thread_order.is_some()) {
+            let mut owners: HashMap<_, _> = space
+                .sessions
+                .iter()
+                .map(|s| (&s.id, &s.project_id))
+                .collect();
+            for project in &space.projects {
+                if let Some(order) = &project.thread_order {
+                    ensure!(
+                        order
+                            .iter()
+                            .all(|id| owners.remove(id) == Some(&project.id)),
+                        INVALID
+                    );
+                }
+            }
+        }
         ensure!(roots.len() <= 1024, INVALID);
         Ok(Self {
             space,
@@ -286,9 +303,20 @@ fn backup_preserves_thread_bindings_and_rejects_unsupported_presets() -> Result<
     assert_eq!(space.sessions[0].provider_id.as_deref(), Some("remote"));
     index["sessions"][0]["pinned"] = true.into();
     index["pin_order"] = serde_json::json!(["s"]);
+    index["projects"][0]["thread_order"] = serde_json::json!(["s"]);
     let raw = index.to_string();
     let saved = Backup::parse(&raw, &STANDARD.encode(Sha256::digest(&raw)))?;
     assert_eq!(saved.space.pin_order.unwrap(), ["s"]);
+    assert_eq!(
+        saved.space.projects[0].thread_order.as_ref().unwrap(),
+        &["s"]
+    );
+    for order in [serde_json::json!(["s", "s"]), serde_json::json!(["other"])] {
+        let mut invalid = index.clone();
+        invalid["projects"][0]["thread_order"] = order;
+        let raw = invalid.to_string();
+        assert!(Backup::parse(&raw, &STANDARD.encode(Sha256::digest(&raw))).is_err());
+    }
     for order in [
         serde_json::json!([]),
         serde_json::json!(["s", "s"]),

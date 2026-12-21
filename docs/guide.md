@@ -190,13 +190,22 @@ the reply read, reach the bottom of the last page. In **Files**, a
 shortcut takes you back to the full reply to check links. Weft skips
 extracting files and diagrams from incomplete Markdown.
 
-Click a thread title to rename it. **Pin** moves the thread above the
-projects on that machine. A tinted tile and a heavier title distinguish
-pinned threads. Pins and projects scroll together in one list. Drag a
-handle to rearrange pins or focus a handle and press ↑ or ↓. Pins and
-their order sync across devices.
+Click a thread title to rename it. **Pin** moves the thread above the projects.
+All machines share this list, even when one is offline. With multiple
+machines, each pin shows its machine name. Open a pin to switch to that
+machine. Switching machines changes the projects below the pins.
+
+Pins and projects scroll together. Drag a handle or focus it and press
+↑ or ↓ to rearrange pins across machines. The order syncs across devices.
 New pins go first. Replies leave the order unchanged. **Unpin** takes
-the thread back to its project and opens the project if necessary.
+you to the original project and expands it if necessary.
+
+Within a project, threads start in order of recent activity. Drag a thread
+by its handle or focus the handle and press ↑ or ↓ to set a custom order.
+A parent moves with its forks. Forks of the same parent can also change
+places. New threads appear first among their siblings. The order syncs
+across devices and stays put when replies arrive. To return to automatic
+sorting, open an unpinned thread's menu and choose **Sort project by recent activity**.
 
 Hover anywhere on the collapsed sidebar or press Tab to reveal the list over the
 conversation. Layout transitions follow your system motion preference.

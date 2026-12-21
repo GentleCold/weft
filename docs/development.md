@@ -285,14 +285,29 @@ a TLS control socket at `/<prefix>/weft/v1`. The Hub owns the encrypted index.
 Device authorization comes from the live Hub connection. Cached lists
 remain readable offline. See [setup](setup.md) for private bindings.
 
-The Hub syncs sidebar order across clients and accepts a reorder only when
-it lists every machine, every project on one machine or every active pin on
-one machine exactly once. Protocol 11 adds an optional machine `pin_order`.
-Write it with changes to pin membership. Older records have no ranked pins.
-Use creation time and ID to place unranked pins consistently on every client.
-Full backups include the complete displayed order in `SpaceIndex.pin_order`.
-Validate it against all active pins on restore. An absent order uses the
-same creation-time fallback. Project copies never replace a machine's order.
+The Hub syncs sidebar order across clients. Reorders must include every ID
+in scope exactly once. Machines share one order and projects belong to a
+single machine. With the `global_pins` feature, `order_all_pins` covers all
+unarchived pins. Commit the affected machines together. Each machine keeps
+only its own IDs in `pin_order`. Optional `pin_ranks` give the leading entries
+their positions across machines, highest first. A machine-only reorder
+changes which threads occupy its positions. New pins take the highest rank.
+Unranked pins follow in machine order, then saved thread order, with creation
+time and ID as the fallback. Replies never change ranks. A Worker rollback
+can shorten the order without updating ranks. Ignore excess positions after
+validating the full rank list.
+
+The `thread_order` feature lets a client send `order_threads` for exactly the
+visible (unpinned, unarchived) threads of one project. The optional project
+`thread_order` ranks siblings only. A parent travels with its forks. Unranked
+threads precede ranked ones in creation order, newest first. A null request
+restores ordering by the latest activity in each family. A preference never
+changes project membership or the source of a fork. Full backups keep the
+project's order. Copies leave the destination order alone.
+
+Full backups include the complete order on each machine in `SpaceIndex.pin_order`.
+Validate it against that machine's active pins on restore. Cross-machine
+ranks stay in the Hub. Project copies never replace a machine's order.
 
 The optional thread `unread_mark` is a manual reminder. The Hub assigns it
 a fresh identifier. An explicit visit or menu action clears just the

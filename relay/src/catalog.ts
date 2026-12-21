@@ -2,7 +2,7 @@ import type {
   Preset, ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, Project, Session, SessionSpec, SpaceIndex,
   ThreadRevision, ThreadSelection,
 } from "../../app/src/proto";
-import { updatePins } from "../../app/src/lib/directory";
+import { pinOrders, updatePins } from "../../app/src/lib/directory";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
 import { random, type Vault } from "./vault";
 import { Remote } from "./remote";
@@ -134,14 +134,32 @@ export class Catalog {
         if ("cli" in row) {
           check(Object.hasOwn(EFFORTS, row.cli));
           check(!("native_auth" in row || "provider_id" in row), "unsupported preset layout");
-        } else check(typeof row.general === "boolean");
+        } else {
+          check(typeof row.general === "boolean");
+          const order = row.thread_order;
+          if (order !== undefined) {
+            check(Array.isArray(order) && new Set(order).size === order.length);
+            order.forEach(key);
+          }
+        }
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
         if (row.pin_order === undefined) row.pin_order = [];
         check(Array.isArray(row.pin_order));
+        const ranks = row.pin_ranks;
+        if (ranks !== undefined) {
+          check(Array.isArray(ranks) &&
+            ranks.every((rank, i) => Number.isSafeInteger(rank) && rank > 0 && (!i || rank < ranks[i - 1])));
+          // A rolled-back Worker may shorten pin_order without updating the ranks.
+          if (ranks.length > row.pin_order.length) row.pin_ranks = ranks.slice(0, row.pin_order.length);
+        }
         if (row.endpoint) check(typeof row.endpoint.isolated === "boolean");
       }
       this.add(row, false);
+    }
+    // A rolled-back Worker may have moved or purged threads without pruning their order.
+    for (const p of this.projects.values()) {
+      if (p.thread_order) p.thread_order = p.thread_order.filter((id) => this.sessions.get(id)?.project_id === p.id);
     }
     for (const id of this.machines.keys()) {
       const ids = await this.vault.read<string[]>("providers-" + id);
@@ -198,12 +216,14 @@ export class Catalog {
       writes.set("providers-" + retire, undefined);
     }
     const threads = new Set(remove);
+    const departed = new Set(remove);
     const archives = new Map<string, ThreadRevision>();
     const isolated = new Set<string>();
     const added: string[] = [];
     for (const row of rows) {
       if ("preset_id" in row) {
         const before = this.sessions.get(row.id);
+        if (before && before.project_id !== row.project_id) departed.add(row.id);
         if (before && !before.archived && row.archived && !row.needs_access && before.run_id === row.run_id &&
             row.archive_revision && row.archive_revision > (before.archive_revision ?? 0)) {
           archives.set(row.id, { id: row.id, run_id: row.run_id, archive_seen: row.archive_revision });
@@ -214,6 +234,18 @@ export class Catalog {
         if (row.endpoint?.isolated && !this.machines.get(row.id)?.endpoint?.isolated) isolated.add(row.id);
         if (!this.machines.has(row.id)) added.push(row.id);
       }
+    }
+    // Even older clients forward the complete project record to backups.
+    // Publish the shorter order before announcing a move or deletion.
+    if (departed.size) {
+      const changed: Project[] = [];
+      for (const project of this.projects.values()) {
+        if (writes.has(project.id) || !project.thread_order?.some((id) => departed.has(id))) continue;
+        const next = { ...project, thread_order: project.thread_order.filter((id) => !departed.has(id)) };
+        changed.push(next);
+        writes.set(project.id, next);
+      }
+      rows = [...changed, ...rows];
     }
     if (added.length || retire) {
       writes.set("machine_order", [...this.machines.keys(), ...added].filter((id) => id !== retire));
@@ -237,7 +269,7 @@ export class Catalog {
   }
 
   snapshot(): HubToClient {
-    return { type: "snapshot", features: ["agy_effort", "unread_marks"],
+    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins", "thread_order"],
       machines: [...this.machines.values()], presets: [...this.presets.values()],
       projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }
@@ -255,7 +287,8 @@ export class Catalog {
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
       clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
-      pin_order: old?.pin_order ?? [], purged: old?.purged ?? [], via: old?.via ?? null }, ...defaults]);
+      pin_order: old?.pin_order ?? [], pin_ranks: old?.pin_ranks, purged: old?.purged ?? [], via: old?.via ?? null },
+      ...defaults]);
   }
 
   online(id: string, online: boolean, emit = true) {
@@ -416,8 +449,8 @@ export class Catalog {
     const owner = this.owner(before);
     const machine = owner && this.machines.get(owner);
     check(machine);
-    const pin_order = updatePins(machine.pin_order ?? [], next.id, next.pinned);
-    await this.commit([{ ...machine, pin_order }, next]);
+    const order = updatePins(machine, next.id, next.pinned, this.machines.values());
+    await this.commit([{ ...machine, ...order }, next]);
   }
 
   async update(m: ClientToHub): Promise<string | undefined> {
@@ -435,7 +468,7 @@ export class Catalog {
         const reset = p.make_general === true ? existing.filter((one) => one.general && one.id !== old?.id)
           .map((one) => ({ ...one, general: false })) : [];
         await this.commit([...reset, { id: old?.id ?? random(), name, general: p.make_general === true || !!old?.general,
-          machine_id, cwd, created_at: old?.created_at ?? now() }]);
+          machine_id, cwd, created_at: old?.created_at ?? now(), thread_order: old?.thread_order }]);
         // The daemon resolves CLI project names from its current configuration.
         return machine_id;
       }
@@ -444,6 +477,33 @@ export class Catalog {
         await this.vault.put("machine_order", m.ids);
         this.orderMachines(m.ids);
         this.emit({ type: "machines_ordered", ids: [...this.machines.keys()] });
+        return;
+      }
+      case "order_threads": {
+        const project = this.projects.get(m.project_id);
+        check(project);
+        if (m.ids !== null) {
+          const ids = new Set<string>();
+          for (const s of this.sessions.values()) {
+            if (s.project_id === project.id && !s.pinned && !s.archived) ids.add(s.id);
+          }
+          checkOrder(ids, m.ids);
+        }
+        await this.commit([{ ...project, thread_order: m.ids ?? undefined }]);
+        return;
+      }
+      case "order_all_pins": {
+        const owners = new Map<string, string>();
+        for (const session of this.sessions.values()) {
+          if (!session.pinned || session.archived) continue;
+          const owner = this.owner(session);
+          check(owner && this.machines.has(owner));
+          owners.set(session.id, owner);
+        }
+        checkOrder(new Set(owners.keys()), m.ids);
+        const orders = pinOrders(m.ids, (id) => owners.get(id));
+        check(orders);
+        await this.commit(Array.from(orders, ([id, order]) => ({ ...this.machines.get(id)!, ...order })));
         return;
       }
       case "order_projects": case "order_pins": {
@@ -592,8 +652,9 @@ export class Catalog {
     };
     const stamp = (value: number) => { check(Number.isSafeInteger(value) && value >= 0); return value; };
     const machine_id = machine.id;
-    const projects = threadOnly ? [this.projects.get(space.projects[0].id)!] : space.projects.map((p) => ({
+    const projects: Project[] = threadOnly ? [this.projects.get(space.projects[0].id)!] : space.projects.map((p) => ({
       machine_id, id: id(p.id, "project"), general: !projectOnly && !!p.general, name: field(p.name), cwd: field(p.cwd, 8192), created_at: stamp(p.created_at),
+      thread_order: projectOnly ? undefined : p.thread_order,
     }));
     check(projects.filter((p) => p.general).length <= 1);
     const directories = new Set(projects.map((p) => p.id));
@@ -636,6 +697,14 @@ export class Catalog {
         created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
     });
     check(new Set(space.order).size === space.order.length && space.order.every((key) => directories.has(key)));
+    if (!projectOnly && projects.some((p) => p.thread_order !== undefined)) {
+      const owners = new Map(sessions.map((s) => [s.id, s.project_id]));
+      for (const { id, thread_order: order } of projects) {
+        if (order === undefined) continue;
+        check(Array.isArray(order) && new Set(order).size === order.length &&
+          order.every((thread) => owners.get(thread) === id));
+      }
+    }
     if (space.pin_order !== undefined) {
       checkOrder(new Set(sessions.filter((s) => s.pinned).map((s) => s.id)), space.pin_order);
     }
@@ -665,7 +734,7 @@ export class Catalog {
     if (!commit) return;
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
-    await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [],
+    await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [], pin_ranks: undefined,
       purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }

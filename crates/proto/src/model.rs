@@ -77,6 +77,10 @@ pub struct Machine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pin_order: Option<Vec<String>>,
+    /// Descending global ranks for a prefix of this machine's pin order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin_ranks: Option<Vec<u32>>,
     #[serde(default)]
     pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,
@@ -103,6 +107,10 @@ pub struct Project {
     pub machine_id: String,
     /// The directory new sessions start from.
     pub cwd: String,
+    /// User-defined sibling order. Missing entries precede the saved order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_order: Option<Vec<String>>,
     #[ts(type = "number")]
     pub created_at: u64,
 }
