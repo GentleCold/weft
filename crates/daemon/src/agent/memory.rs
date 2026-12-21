@@ -64,7 +64,7 @@ fn files(launch: &Launch, notes: bool) -> Vec<MemoryFile> {
                 found.file(MemoryScope::Index, memory.join("MEMORY.md"));
                 found.dir(agent, &memory, DEPTH);
             };
-            if let Some(dir) = settings::claude_directory(&own, &home) {
+            if let Some(dir) = settings::claude_directory(&own, &home, checkout.unwrap_or(&cwd)) {
                 list(dir);
             } else {
                 let project = checkout.map(main_checkout).filter(|dir| dir != &cwd);

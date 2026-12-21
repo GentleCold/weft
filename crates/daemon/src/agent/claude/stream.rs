@@ -148,13 +148,18 @@ impl Channel {
         let matches = |b: &Block| b.thought == thought && b.echo.as_deref() == Some(text);
         // An accumulated snapshot addresses blocks by their original indices.
         // A single-block event addresses the next unacknowledged block of its kind.
-        if index.and_then(|n| blocks.get(&n)).is_some_and(matches) {
-            return Some(Echo::Duplicate);
-        }
-        let Some(block) = blocks
+        let block = if let Some(index) = index {
+            let block = blocks.get_mut(&index).filter(|b| b.thought == thought)?;
+            if block.echo.is_some() {
+                return matches(block).then_some(Echo::Duplicate);
+            }
+            block
+        } else if let Some(next) = blocks
             .values_mut()
             .find(|b| b.thought == thought && b.echo.is_none())
-        else {
+        {
+            next
+        } else {
             return blocks.values().any(matches).then_some(Echo::Duplicate);
         };
         block.echo = Some(text.to_owned());
@@ -430,6 +435,8 @@ mod tests {
                 );
                 assert_eq!(channel.echo(Some(api), None, thought, "different"), None);
             }
+            // Identical content at another snapshot position was not streamed.
+            assert_eq!(channel.echo(None, Some(2), false, "same"), None);
             channel.message(None).insert(
                 2,
                 Block {

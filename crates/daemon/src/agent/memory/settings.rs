@@ -107,8 +107,19 @@ fn disable_flag(value: &str) -> Option<MemoryMode> {
 
 /// Only user settings may redirect the file listing. Never follow a
 /// path supplied by a checked-out repository.
-pub(super) fn claude_directory(config: &Path, home: &Path) -> Option<std::path::PathBuf> {
-    let settings = json_settings(&config.join("settings.json")).ok()??;
+pub(super) fn claude_directory(
+    config: &Path,
+    home: &Path,
+    workspace: &Path,
+) -> Option<std::path::PathBuf> {
+    // A preset can put CLAUDE_CONFIG_DIR inside the project, including
+    // through a directory symlink. Such a file is not a trusted user override.
+    let root = std::fs::canonicalize(workspace).ok()?;
+    let real = std::fs::canonicalize(config).ok()?;
+    if config.starts_with(workspace) || real.starts_with(&root) {
+        return None;
+    }
+    let settings = json_settings(&real.join("settings.json")).ok()??;
     let value = settings["autoMemoryDirectory"].as_str()?;
     let dir = value
         .strip_prefix("~/")
@@ -210,7 +221,22 @@ fn claude_defaults_are_overridden_by_settings_and_unreadable_layers_fail_closed(
         r#"{"autoMemoryDirectory":"~/memory"}"#,
     )
     .unwrap();
-    assert_eq!(claude_directory(home, home), Some(home.join("memory")));
+    assert_eq!(
+        claude_directory(home, home, &cwd),
+        Some(home.join("memory"))
+    );
+    std::fs::write(
+        project.join("settings.json"),
+        r#"{"autoMemoryDirectory":"~/other"}"#,
+    )
+    .unwrap();
+    assert!(claude_directory(&project, home, &cwd).is_none());
+    #[cfg(unix)]
+    {
+        let alias = home.join("linked");
+        std::os::unix::fs::symlink(&project, &alias).unwrap();
+        assert!(claude_directory(&alias, home, &cwd).is_none());
+    }
     let local = project.join("settings.local.json");
     std::fs::write(&local, r#"{"env":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}}"#).unwrap();
     assert!(matches!(
