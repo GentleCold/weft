@@ -236,6 +236,7 @@ export function orderThreads(project_id: string, ids: string[] | null): void {
 }
 
 export function orderPins(ids: string[], current: Session[]): void {
+  if (hub.status !== "online") return void setHubError(t.link.hubOffline);
   const orders = pinOrders(ids, (id) => {
     const session = sessionOf(id);
     return session && projectOf(session)?.machine_id;
