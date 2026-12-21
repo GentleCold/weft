@@ -390,14 +390,20 @@ function GroupGrip(props: {
   const thread = props.kind === "pin" || props.kind === "thread";
   let handle!: HTMLButtonElement;
   let pointer: number | undefined;
-  let target: { id: string; marker: HTMLElement | null } | undefined;
+  let target: { id: string; before: boolean; marker: HTMLElement | null } | undefined;
   let frame = 0;
   const indexOf = (id?: string) => props.siblings.findIndex((entry) => entry.id === id);
-  const move = (to: number) => {
+  const move = (neighbor: string | undefined, before: boolean) => {
+    if (!neighbor) return;
     const ids = props.siblings.map((entry) => entry.id);
     const from = ids.indexOf(props.id);
-    if (from === to || from < 0 || to < 0 || to >= ids.length) return;
-    ids.splice(to, 0, ...ids.splice(from, 1));
+    if (from < 0) return;
+    // Activity can move the neighbor during a drag. Honor the edge the reader saw.
+    ids.splice(from, 1);
+    const at = ids.indexOf(neighbor);
+    const to = before ? at : at + 1;
+    if (at < 0 || to === from) return;
+    ids.splice(to, 0, props.id);
     props.onOrder(ids);
   };
   const clearTarget = () => {
@@ -442,7 +448,7 @@ function GroupGrip(props: {
     const before = index < indexOf(props.id);
     const edge = before ? id : branch?.last ?? id;
     const marker = edge === over ? row : list.querySelector<HTMLElement>(`[data-thread="${CSS.escape(edge)}"]`);
-    target = { id, marker };
+    target = { id, before, marker };
     if (marker) marker.dataset.drop = before ? "before" : "after";
   };
   return (
@@ -458,12 +464,19 @@ function GroupGrip(props: {
         const selector = `[data-${props.kind}="${CSS.escape(id)}"] .project-grip`;
         // The next sibling can be many screens away across a large fork family.
         if (thread) locate(id);
-        move(indexOf(id) + (event.key === back ? -1 : 1));
+        const before = event.key === back;
+        move(props.siblings[indexOf(id) + (before ? -1 : 1)]?.id, before);
         requestAnimationFrame(() => {
           // Crossing a virtual group creates a new handle for the same thread.
           const grip = button.isConnected ? button : list?.querySelector<HTMLElement>(selector);
           if (document.activeElement === document.body) grip?.focus({ preventScroll: true });
-          if (grip && document.activeElement === grip) grip.scrollIntoView({ block: "nearest" });
+          const reveal = () => {
+            if (grip && document.activeElement === grip) grip.scrollIntoView({ block: "nearest" });
+          };
+          reveal();
+          // The first measurement includes the row's entrance translation.
+          const motion = grip?.closest(".row")?.getAnimations();
+          if (motion?.length) void Promise.allSettled(motion.map((a) => a.finished)).then(reveal);
           if (thread && locating() === id) locate(undefined);
         });
       }}
@@ -480,7 +493,7 @@ function GroupGrip(props: {
       }}
       onPointerUp={(event) => {
         if (pointer !== event.pointerId || !handle.hasPointerCapture(pointer)) return;
-        move(indexOf(target?.id));
+        if (target) move(target.id, target.before);
         clear();
       }}
       onLostPointerCapture={cancel} onPointerCancel={cancel}>
