@@ -360,10 +360,10 @@
 .directory {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(116px, 1fr) auto;
 }
 .browsing > .side-list { grid-area: 4 / 1 / 5 / -1; visibility: hidden; }
-.browsing > .side-foot { grid-row: 5; }
+.directory > .side-foot { grid-row: 5; }
 .archive-browser { grid-area: 4 / 1 / 5 / -1; }
 .directory .archive-filter { display: flex; padding-block: 0; }
 .archive-filter:focus-within { border-color: var(--indigo); background: var(--paper); }
@@ -658,7 +658,6 @@
 }
 @media (max-height: 540px) {
   .directory { overflow-y: auto; }
-  .directory > .side-list { min-height: 116px; }
 }
 /* Share a row for the brand and search on short touch screens. */
 @media (pointer: coarse) and (min-width: 560px) and (max-height: 540px) {
@@ -670,7 +669,7 @@
   .directory .side-search { margin-block: 6px; }
   .directory > :is(.machine-head, .side-foot, .side-list) { grid-column: 1 / -1; }
   .browsing > .side-list, .archive-browser { grid-area: 3 / 1 / 4 / -1; }
-  .browsing > .side-foot { grid-row: 4; }
+  .directory > .side-foot { grid-row: 4; }
 }
 .row-body small {
   display: flex;
