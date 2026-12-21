@@ -3,6 +3,13 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.29 - 2026-12-21
+
+### Features
+
+- **client**: Share pins, sort project threads and prevent reading jumps
+- **workspace**: Improve Claude support, remember harness choices and retire notes
+
 ## 0.1.28 - 2026-12-21
 
 ### Fixes
