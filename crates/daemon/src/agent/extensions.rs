@@ -112,17 +112,21 @@ async fn claude_files(config: &Path, cwd: &Path) -> (Vec<Extension>, bool) {
     let mut paths = std::collections::HashMap::<_, usize>::new();
     let mut names = std::collections::HashSet::new();
     let mut result: Vec<Extension> = Vec::new();
-    for item in skills.into_iter().chain(commands) {
+    for mut item in skills.into_iter().chain(commands) {
         let Some(real) = files.read(tokio::fs::canonicalize(&item.path).await) else {
             continue;
         };
         if let Some(&index) = paths.get(&real) {
             merge_spellings(&mut result[index], item);
-        } else if names.insert(item.name.clone())
-            || (item.user_invocable == Some(false) && item.aliases.is_some())
-        {
-            // A shadowed file can still restrict its own folder spelling.
-            // Keep it behind the active definition, never merge the two.
+        } else {
+            if !names.insert(item.name.clone()) {
+                if item.user_invocable != Some(false) || item.aliases.is_none() {
+                    continue;
+                }
+                // Retain restrictions on the folder spelling only. The winning
+                // personal definition may move when shared links are resolved.
+                item.enabled = false;
+            }
             paths.insert(real, result.len());
             result.push(item);
         }
@@ -844,6 +848,15 @@ mod tests {
         assert_eq!(items[0].user_invocable, None);
         assert_eq!(items[1].aliases.as_ref().unwrap(), &["deploy"]);
         assert_eq!(items[1].user_invocable, Some(false));
+        assert!(!items[1].enabled);
+        let mut scan = DefinitionScan::default();
+        let shared = scan.skills(&config.join("skills"), "shared", true).await;
+        let mut resolved = items;
+        crate::agent::skills::include(&mut resolved, shared).await;
+        assert_eq!(resolved.len(), 2);
+        assert!(!resolved[0].enabled);
+        assert!(resolved[1].enabled && resolved[1].switchable);
+        assert_eq!(resolved[1].id, "shared:prepare");
     }
 
     #[tokio::test]

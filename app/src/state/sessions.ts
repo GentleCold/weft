@@ -759,8 +759,12 @@ export async function setExtension(sessionId: string, id: string, enabled: boole
       const current = held.machineId === machine && extensionVersion(sessionId) === version;
       setContent((draft) => { draft.views[sessionId].switchingExtension = undefined; });
       invalidateExtensions(machine);
-      if (current && result && !result.partial) {
-        held.extensions = { until: performance.now() + EXTENSION_TTL, reply: Promise.resolve(result) };
+      if (current && result) {
+        const entry = { until: performance.now() + EXTENSION_TTL, reply: Promise.resolve(result) };
+        held.extensions = entry;
+        // The version change wakes all mounted readers in this update.
+        // Share a partial reply with them, then let the next read retry.
+        if (result.partial) window.setTimeout(() => { entry.until = 0; }, 0);
       }
     }
   }
