@@ -384,6 +384,7 @@ function GroupGrip(props: {
     ? touch ? t.side.reorderMachineTouch : t.side.reorderMachine
     : touch ? t.side.reorderTouch : t.side.reorder;
   const horizontal = props.kind === "machine";
+  const thread = props.kind === "pin" || props.kind === "thread";
   let handle!: HTMLButtonElement;
   let pointer: number | undefined;
   let target: HTMLElement | undefined;
@@ -404,12 +405,13 @@ function GroupGrip(props: {
   const clear = () => {
     clearTarget();
     handle.removeAttribute("data-moving");
+    if (pointer !== undefined && thread && locating() === props.id) locate(undefined);
     pointer = undefined;
   };
   const cancel = (event: PointerEvent) => {
     if (pointer === event.pointerId) clear();
   };
-  onCleanup(clearTarget);
+  onCleanup(clear);
   const drag = (clientX: number, clientY: number) => {
     clearTarget();
     const list = handle.closest<HTMLElement>(".side-list, .machine-strip");
@@ -419,7 +421,7 @@ function GroupGrip(props: {
       ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top, bounds.bottom];
     const speed = point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
     // Thread drags stay inside their project or the shared pin list.
-    const group = props.kind === "pin" || props.kind === "thread" ? handle.closest(".project") : null;
+    const group = thread ? handle.closest(".project") : null;
     const limit = group?.getBoundingClientRect();
     if (speed && (!limit || (speed > 0 ? limit.bottom > end : limit.top < start))) {
       const axis = horizontal ? "scrollLeft" : "scrollTop";
@@ -443,18 +445,24 @@ function GroupGrip(props: {
         event.stopPropagation();
         const button = event.currentTarget;
         const list = button.closest(".side-list, .machine-strip");
-        const selector = `[data-${props.kind}="${CSS.escape(props.id)}"] .project-grip`;
-        move(indexOf(props.id) + (event.key === back ? -1 : 1));
+        const id = props.id;
+        const selector = `[data-${props.kind}="${CSS.escape(id)}"] .project-grip`;
+        // The next sibling can be many screens away across a large fork family.
+        if (thread) locate(id);
+        move(indexOf(id) + (event.key === back ? -1 : 1));
         requestAnimationFrame(() => {
           // Crossing a virtual group creates a new handle for the same thread.
           const grip = button.isConnected ? button : list?.querySelector<HTMLElement>(selector);
           if (document.activeElement === document.body) grip?.focus({ preventScroll: true });
           if (grip && document.activeElement === grip) grip.scrollIntoView({ block: "nearest" });
+          if (thread && locating() === id) locate(undefined);
         });
       }}
       onPointerDown={(event) => {
         if (pointer === undefined && event.isPrimary && captureDrag(handle, event, clear)) {
           pointer = event.pointerId;
+          // A touch grip can hold pointer capture without receiving focus.
+          if (thread) locate(props.id);
           handle.toggleAttribute("data-moving", true);
         }
       }}
@@ -573,12 +581,13 @@ function SessionRows(props: ThreadRows): JSX.Element {
         onPin={props.onPin} onOpenPin={props.onOpenPin} sessions={props.sessions} />}
     </For>
   );
-  const chosen = createMemo(() => {
-    const id = locating() ?? selected();
+  const position = (id?: string | null) => {
     const list = props.sessions;
     return id ? untrack(() => list.findIndex((session) => session.id === id)) : -1;
-  });
-  return <WindowRows items={props.sessions} chosen={chosen()} scroller=".side-list"
+  };
+  const chosen = createMemo(() => position(selected()));
+  const moving = createMemo(() => position(locating()));
+  return <WindowRows items={props.sessions} chosen={chosen()} moving={moving()} scroller=".side-list"
     grouped={largeSidebar()} render={rows} />;
 }
 
