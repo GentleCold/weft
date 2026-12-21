@@ -180,6 +180,9 @@ test("Claude omits model-only skills from manual completions", async () => {
   const names = [{ label: "/linked" }, { label: "/alt", alias_of: "/linked" }];
   const visible = list => slashMenu("claude", names, list).map(x => x.value).filter(v => ["/linked", "/alt"].includes(v));
   assert.deepEqual(visible([linked]), []);
+  const shadowed = [{ ...skill, user_invocable: true, source: "user" }, { ...linked, source: "project" }];
+  assert.deepEqual(visible(shadowed), []);
+  assert.ok(slashMenu("claude", names, shadowed).some(x => x.value === "/prepare"));
   assert.deepEqual(visible([linked, { ...skill, name: "linked", user_invocable: true }]), ["/linked", "/alt"]);
   const disabled = { kind: "plugin", name: "audit", enabled: false };
   assert.ok(!slashMenu("claude", announced, [disabled]).some(x => x.value === "/audit:check" || x.value === "/verify"));

@@ -344,8 +344,14 @@ impl Channel {
         self.corrections.retain_mut(|c| {
             let blocks = self.messages.get_mut(&c.key).unwrap();
             c.candidates.retain(|index| blocks[index].echo_id.is_none());
+            // Equal words can occupy two separate positions in the same
+            // envelope. A distinct part can still confirm a remaining row.
             if blocks.values().any(|b| {
-                b.thought == c.thought && b.echo_id.is_some() && b.text.trim() == c.text.trim()
+                b.thought == c.thought
+                    && b.text.trim() == c.text.trim()
+                    && b.echo_id.as_ref().is_some_and(|id| {
+                        id == &c.uuid || c.uuid.is_empty() || c.candidates.is_empty()
+                    })
             }) {
                 return false;
             }
@@ -1234,6 +1240,35 @@ mod tests {
         assert!(channel.message(None)[&0].echo_id.is_none());
         drop(events);
         assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn two_distinct_fragments_can_complete_identical_prefixes() {
+        let (events, _rx) = super::super::super::events::channel();
+        let mut channel = Channel::default();
+        for index in [1, 2] {
+            channel.message(None).insert(
+                index,
+                Block {
+                    id: index.to_string(),
+                    text: "Hello".into(),
+                    thought: false,
+                    done: true,
+                    echo_id: None,
+                    deferred: None,
+                },
+            );
+        }
+        for id in ["fragment-0", "fragment-1", "fragment-1"] {
+            channel.echo(None, None, Some(id), false, "Hello world");
+        }
+        assert_eq!(channel.corrections.len(), 2);
+        channel.reconcile(&events, None, true);
+        for index in [1, 2] {
+            let block = &channel.message(None)[&index];
+            assert_eq!(block.text, "Hello world");
+            assert_eq!(block.echo_id, Some(format!("fragment-{}", index - 1)));
+        }
     }
 
     #[tokio::test]

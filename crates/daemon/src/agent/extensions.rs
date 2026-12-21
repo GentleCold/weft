@@ -118,7 +118,11 @@ async fn claude_files(config: &Path, cwd: &Path) -> (Vec<Extension>, bool) {
         };
         if let Some(&index) = paths.get(&real) {
             merge_spellings(&mut result[index], item);
-        } else if names.insert(item.name.clone()) {
+        } else if names.insert(item.name.clone())
+            || (item.user_invocable == Some(false) && item.aliases.is_some())
+        {
+            // A shadowed file can still restrict its own folder spelling.
+            // Keep it behind the active definition, never merge the two.
             paths.insert(real, result.len());
             result.push(item);
         }
@@ -817,6 +821,29 @@ mod tests {
                 ("ui:check", "user")
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn shadowed_skill_alias_keeps_its_own_invocation_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("personal");
+        let personal = config.join("skills/prepare");
+        let project = dir.path().join(".claude/skills/deploy");
+        std::fs::create_dir_all(&personal).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(personal.join("SKILL.md"), "Test").unwrap();
+        std::fs::write(
+            project.join("SKILL.md"),
+            "---\nname: prepare\nuser-invocable: false\n---\n",
+        )
+        .unwrap();
+        let (items, partial) = claude_files(&config, dir.path()).await;
+        assert!(!partial);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "prepare");
+        assert_eq!(items[0].user_invocable, None);
+        assert_eq!(items[1].aliases.as_ref().unwrap(), &["deploy"]);
+        assert_eq!(items[1].user_invocable, Some(false));
     }
 
     #[tokio::test]
