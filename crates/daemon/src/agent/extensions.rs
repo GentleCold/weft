@@ -294,7 +294,8 @@ async fn header(file: &Path) -> std::io::Result<String> {
     let input = tokio::fs::File::open(file).await?;
     let mut text = Vec::new();
     input
-        .take(HEADER_BYTES as u64)
+        // One extra byte distinguishes an incomplete header from EOF.
+        .take(HEADER_BYTES as u64 + 1)
         .read_to_end(&mut text)
         .await?;
     Ok(String::from_utf8_lossy(&text).into_owned())
@@ -406,12 +407,14 @@ fn user_invocable(header: &str) -> Option<bool> {
 /// or quoted value on the key's line, or the indented lines of a block value.
 fn front_matter(text: &str, key: &str) -> Option<String> {
     let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next()?.trim() != "---" || !lines.clone().any(|line| line.trim_end() == "---") {
+    if lines.next()?.trim() != "---"
+        || (text.len() <= HEADER_BYTES && !lines.clone().any(|line| line.trim_end() == "---"))
+    {
         return None;
     }
     let mut value = loop {
         let line = lines.next()?;
-        if line.trim() == "---" {
+        if line.trim_end() == "---" {
             return None;
         }
         if let Some(rest) = line
@@ -448,6 +451,21 @@ mod tests {
         assert_eq!(user_invocable(&format!("# Example\n{example}")), None);
         assert_eq!(user_invocable("---\nuser-invocable: false\n"), None);
         assert_eq!(user_invocable("---\nuser-invocable: true\n---"), None);
+    }
+
+    #[tokio::test]
+    async fn long_front_matter_keeps_fields_within_the_read_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("SKILL.md");
+        let content = format!(
+            "---\nname: model-only\nuser-invocable: false\ndescription: {}\n---\n",
+            "x".repeat(HEADER_BYTES)
+        );
+        std::fs::write(&file, content).unwrap();
+        let text = header(&file).await.unwrap();
+        assert_eq!(text.len(), HEADER_BYTES + 1);
+        assert_eq!(front_matter(&text, "name").as_deref(), Some("model-only"));
+        assert_eq!(user_invocable(&text), Some(false));
     }
 
     #[tokio::test]

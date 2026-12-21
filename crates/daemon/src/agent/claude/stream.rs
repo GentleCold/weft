@@ -171,7 +171,10 @@ impl Channel {
             // Echoes can arrive out of order, or extend a truncated stream
             // even after block_stop. Only use a prefix when it is unambiguous.
             let pending = |b: &Block| b.thought == thought && b.echo_id.is_none();
-            let prefix = |b: &Block| !repeated && !b.text.is_empty() && text.starts_with(&b.text);
+            let prefix = |b: &Block| {
+                let start = b.text.trim();
+                !repeated && !start.is_empty() && normalized.starts_with(start)
+            };
             let unique = blocks
                 .values()
                 .filter(|b| pending(b))
@@ -183,7 +186,7 @@ impl Channel {
                 .filter(|b| pending(b))
                 .filter(|b| {
                     same(b)
-                        || (b.text.is_empty() && (!repeated || uuid.is_some()))
+                        || (b.text.trim().is_empty() && (!repeated || uuid.is_some()))
                         || (unique && prefix(b))
                 })
                 .max_by_key(|b| (b.text == text, same(b), b.text.len(), b.done));
@@ -580,7 +583,7 @@ mod tests {
     fn a_stopped_stream_can_supply_the_prefix_of_a_later_complete_event() {
         let mut channel = Channel::default();
         channel.start(None, Some("message"));
-        for (index, text) in [(0, "Hello"), (1, "Separate")] {
+        for (index, text) in [(0, "\nHello  "), (1, "Separate")] {
             channel.message().insert(
                 index,
                 Block {
@@ -594,7 +597,7 @@ mod tests {
         }
         assert_eq!(
             channel.echo(None, None, Some("reply"), false, "Hello world"),
-            Some(Echo::Update("Hello".into()))
+            Some(Echo::Update("\nHello  ".into()))
         );
         assert_eq!(channel.message()[&0].text, "Hello world");
         assert_eq!(channel.message()[&1].text, "Separate");
