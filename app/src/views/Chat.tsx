@@ -75,7 +75,11 @@ export function Chat(props: {
   const id = untrack(() => props.session);
   const session = createMemo(() => sessionOf(id));
   const focused = createMemo(() => selected() === id);
-  const destination = () => byId(hub.machines, browsingMachine()) ?? hub.machines[0];
+  const destination = createMemo(() => {
+    const current = byId(hub.machines, browsingMachine()) ?? hub.machines[0];
+    if (current?.endpoint) return current;
+    return hub.machines.find(m => m.online && m.endpoint) ?? hub.machines.find(m => m.endpoint);
+  });
   const firstProject = () => hub.projects.find(p => p.machine_id === destination()?.id);
   let root!: HTMLElement;
   // Files dragged over a session are dropped into its next message.
@@ -136,7 +140,7 @@ export function Chat(props: {
               <Show when={hub.loaded} fallback={<p>{t.link.connecting}</p>}>
                 <p>{hub.machines.length ? t.chat.empty : t.chat.firstSteps}</p>
                 <div class="start-actions">
-                  <Show when={hub.machines.length} fallback={
+                  <Show when={destination()} fallback={
                     <Button kind="primary" onClick={() => setDialog({ kind: "settings" })}>{t.side.settings}</Button>
                   }>
                     <Button kind="primary" onClick={() => {

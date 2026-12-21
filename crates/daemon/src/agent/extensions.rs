@@ -157,6 +157,23 @@ fn claude_plugins(listed: &str) -> Option<Vec<ClaudePlugin>> {
         .then_some(plugins)
 }
 
+// Never trust live announcements as user-invocable if the manifest
+// points outside the two directories whose invocation metadata we read.
+fn custom_components(manifest: &Value) -> bool {
+    ["skills", "commands"].into_iter().any(|folder| {
+        let paths = &manifest[folder];
+        let entries = paths
+            .as_array()
+            .map_or(std::slice::from_ref(paths), Vec::as_slice);
+        !paths.is_null()
+            && entries.iter().any(|entry| {
+                entry.as_str().is_none_or(|path| {
+                    path.trim_start_matches("./").trim_end_matches('/') != folder
+                })
+            })
+    })
+}
+
 async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     super::skills::prepare_claude(launch).await;
     // Local skills and commands do not depend on the plugin registry.
@@ -206,7 +223,7 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
             plugin_commands.extend(scan.commands(&root.join("commands"), name, enabled).await);
             plugin_servers
                 .extend(mcp::of_plugin(root, name, enabled, &manifest, &mut scan.incomplete).await);
-            partial |= enabled && scan.incomplete;
+            partial |= enabled && (scan.incomplete || custom_components(&manifest));
         } else if enabled && market != "builtin" {
             // Claude Code ships @builtin commands in the executable. They
             // have no installation path and are announced by the live CLI.
@@ -651,6 +668,18 @@ mod tests {
         std::fs::create_dir_all(home.join(".agents/skills-disabled/private/SKILL.md")).unwrap();
         assert!(scan.shared(home).await.is_empty());
         assert!(scan.incomplete);
+    }
+
+    #[test]
+    fn plugin_component_paths_outside_the_inventory_require_partial_results() {
+        assert!(!custom_components(&json!({})));
+        assert!(!custom_components(
+            &json!({"commands": "./commands/", "skills": ["./skills"]})
+        ));
+        assert!(custom_components(
+            &json!({"skills": ["./skills", "./extra"]})
+        ));
+        assert!(custom_components(&json!({"commands": "./local/review.md"})));
     }
 
     #[test]
