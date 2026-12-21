@@ -89,17 +89,21 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
     if (name === "effort" && !levels.length || owns(cli, name)) continue;
     add(row("/" + name, c.local[name], local[name]));
   }
-  // A running CLI may still announce an older list after a local skill edit.
-  const hidden = new Set<string>();
-  if (cli === "claude") {
-    for (const item of extensions) {
-      if (item.user_invocable === false && item.enabled && !item.disabled_by_cli) hidden.add("/" + item.name);
+  // The daemon lists resolved harness skills before shared fallbacks.
+  // Keep the active definition even if a CLI still announces the old one.
+  const available = new Map<string, Extension>();
+  for (const item of extensions) {
+    if (!item.enabled || item.disabled_by_cli || item.kind !== "skill" && item.kind !== "command") continue;
+    const previous = available.get(item.name);
+    if (!previous || cli === "claude" && previous.source === "shared" && item.source !== "shared") {
+      available.set(item.name, item);
     }
   }
   const command = (label: string, note: string, icon: IconName) => {
     // A remote command cannot silently replace a local action. The
     // explicit spelling survives history recall, copying and offline sends.
-    if (label === "/btw" || label === "/note" || hidden.has(label)) return;
+    if (label === "/btw" || label === "/note") return;
+    if (cli === "claude" && available.get(label.slice(1))?.user_invocable === false) return;
     if (shortcut(cli, label) || label.startsWith("/cli:")) {
       if (cli === "codex") return;
       if (["/new", "/reset", "/clear"].includes(label) && cli === "claude" && icon === "shuttle") return;
@@ -107,9 +111,8 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
     } else add(row(label, note, icon));
   };
   for (const item of announced ?? []) command(item.label, item.description, "shuttle");
-  for (const item of extensions) {
-    if (!item.enabled || item.disabled_by_cli || item.kind !== "skill" && item.kind !== "command" ||
-        !/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
+  for (const item of available.values()) {
+    if (!/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
     const call = (cli === "codex" ? "$" : "/") + item.name;
     command(call, item.description, "extension");
   }

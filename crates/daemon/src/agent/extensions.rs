@@ -18,6 +18,7 @@ use super::{claude, clip, codex, mcp, Launch};
 const LIMIT: Duration = Duration::from_secs(30);
 /// A skill states its name and description at the top of `SKILL.md`.
 const HEADER_BYTES: usize = 8 * 1024;
+const MAX_FRONT_MATTER: usize = 512 * 1024;
 const DESCRIPTION_CHARS: usize = 400;
 /// Commands may be kept in folders, this many deep.
 const COMMAND_DEPTH: usize = 2;
@@ -290,14 +291,27 @@ async fn run(launch: &Launch, args: &[&str]) -> Result<String, String> {
         .to_string())
 }
 
+fn open_front_matter(text: &str) -> bool {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    lines.next().is_some_and(|line| line.trim() == "---")
+        && !lines.any(|line| line.trim_end() == "---")
+}
+
 async fn header(file: &Path) -> std::io::Result<String> {
-    let input = tokio::fs::File::open(file).await?;
+    let mut input = tokio::fs::File::open(file).await?;
     let mut text = Vec::new();
-    input
-        // One extra byte distinguishes an incomplete header from EOF.
-        .take(HEADER_BYTES as u64 + 1)
+    (&mut input)
+        .take(HEADER_BYTES as u64)
         .read_to_end(&mut text)
         .await?;
+    // Most descriptions fit in the first read. Only long YAML headers
+    // need a second bounded read to find invocation flags near the end.
+    if text.len() == HEADER_BYTES && open_front_matter(&String::from_utf8_lossy(&text)) {
+        input
+            .take((MAX_FRONT_MATTER + 1 - HEADER_BYTES) as u64)
+            .read_to_end(&mut text)
+            .await?;
+    }
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
@@ -395,6 +409,10 @@ fn opening_line(text: &str) -> String {
 }
 
 fn user_invocable(header: &str) -> Option<bool> {
+    // Do not advertise manual invocation when the flag may be beyond the cap.
+    if header.len() > MAX_FRONT_MATTER && open_front_matter(header) {
+        return Some(false);
+    }
     front_matter(header, "user-invocable")?
         .eq_ignore_ascii_case("false")
         .then_some(false)
@@ -404,8 +422,7 @@ fn user_invocable(header: &str) -> Option<bool> {
 /// or quoted value on the key's line, or the indented lines of a block value.
 fn front_matter(text: &str, key: &str) -> Option<String> {
     let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next()?.trim() != "---"
-        || (text.len() <= HEADER_BYTES && !lines.clone().any(|line| line.trim_end() == "---"))
+    if lines.next()?.trim() != "---" || (text.len() <= MAX_FRONT_MATTER && open_front_matter(text))
     {
         return None;
     }
@@ -481,9 +498,20 @@ mod tests {
         );
         std::fs::write(&file, content).unwrap();
         let text = header(&file).await.unwrap();
-        assert_eq!(text.len(), HEADER_BYTES + 1);
+        assert!(text.len() > HEADER_BYTES);
         assert_eq!(front_matter(&text, "name").as_deref(), Some("model-only"));
         assert_eq!(user_invocable(&text), Some(false));
+        for size in [HEADER_BYTES, MAX_FRONT_MATTER + 1] {
+            let content = format!(
+                "---\nname: late\ndescription: {}\nuser-invocable: false\n---\n",
+                "x".repeat(size)
+            );
+            std::fs::write(&file, content).unwrap();
+            let text = header(&file).await.unwrap();
+            assert!(text.len() <= MAX_FRONT_MATTER + 1);
+            assert_eq!(front_matter(&text, "name").as_deref(), Some("late"));
+            assert_eq!(user_invocable(&text), Some(false));
+        }
     }
 
     #[tokio::test]

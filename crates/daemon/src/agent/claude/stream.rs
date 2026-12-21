@@ -202,20 +202,20 @@ impl Channel {
         })
     }
 
-    fn select(&mut self, id: Option<&str>) {
-        if let Some(id) = id {
-            let id = self.key(id);
-            if id != self.current {
-                self.current = id.into();
-            }
-        }
+    // Late keyed events must never redirect subsequent unkeyed deltas.
+    fn request(&mut self, id: Option<&str>) -> Option<&mut Request> {
+        let id = id.unwrap_or(&self.current);
+        self.requests
+            .get_mut(self.aliases.get(id).map_or(id, String::as_str))
     }
 
-    fn message(&mut self) -> &mut BTreeMap<u64, Block> {
-        if !self.messages.contains_key(&self.current) {
-            self.messages.insert(self.current.clone(), BTreeMap::new());
+    fn message(&mut self, id: Option<&str>) -> &mut BTreeMap<u64, Block> {
+        let id = id.unwrap_or(&self.current);
+        let key = self.aliases.get(id).map_or(id, String::as_str);
+        if !self.messages.contains_key(key) {
+            self.messages.insert(key.to_owned(), BTreeMap::new());
         }
-        self.messages.get_mut(&self.current).unwrap()
+        self.messages.get_mut(key).unwrap()
     }
 }
 
@@ -324,8 +324,10 @@ impl Adapter {
             .entry(parent.unwrap_or_default().into())
             .or_default();
         let kind = event["type"].as_str().unwrap_or("");
-        if kind != "message_start" {
-            channel.select(key);
+        if kind == "content_block_start" && channel.current.is_empty() {
+            if let Some(id) = key {
+                channel.current = id.into();
+            }
         }
         match kind {
             "message_start" => {
@@ -346,18 +348,18 @@ impl Adapter {
                 let part = &event["content_block"];
                 match part["type"].as_str().unwrap_or("") {
                     kind @ ("text" | "thinking") => {
-                        if channel.message().contains_key(&index) {
+                        if channel.message(key).contains_key(&index) {
                             return;
                         }
                         let id = weft_common::new_id();
                         let thought = kind == "thinking";
                         let initial = part[kind].as_str().filter(|s| !s.is_empty());
                         if !thought && parent.is_none() {
-                            if let Some(request) = channel.requests.get_mut(&channel.current) {
+                            if let Some(request) = channel.request(key) {
                                 request.replies.push(id.clone());
                             }
                         }
-                        channel.message().insert(
+                        channel.message(key).insert(
                             index,
                             Block {
                                 id: id.clone(),
@@ -405,7 +407,7 @@ impl Adapter {
                 let Some(text) = text.filter(|t| !t.is_empty()) else {
                     return;
                 };
-                let Some(block) = channel.message().get_mut(&index) else {
+                let Some(block) = channel.message(key).get_mut(&index) else {
                     return;
                 };
                 if block.done || block.echo_id.is_some() {
@@ -424,7 +426,7 @@ impl Adapter {
                 });
             }
             "content_block_stop" => {
-                if let Some(block) = channel.message().get_mut(&index) {
+                if let Some(block) = channel.message(key).get_mut(&index) {
                     block.done = true;
                     if !block.text.is_empty() && block.echo_id.is_none() {
                         let id = block.id.clone();
@@ -433,7 +435,7 @@ impl Adapter {
                 }
             }
             "message_delta" if parent.is_none() => {
-                if let Some(request) = channel.requests.get_mut(&channel.current) {
+                if let Some(request) = channel.request(key) {
                     if request.update(&event["usage"], &mut self.usage) {
                         self.emit(AgentEvent::Usage(self.usage));
                     }
@@ -565,6 +567,25 @@ mod tests {
         );
         assert_eq!(adapter.streams[""].messages["api"][&4].text, "trimmed\n");
         assert_eq!(adapter.streams[""].requests["api"].replies.len(), 5);
+        // Usage, block stops and message stops may trail the next message.
+        adapter.stream(
+            None,
+            &json!({"api_message_id":"b","event":{"type":"message_start","message":{"id":"b"}}}),
+        );
+        adapter.stream(
+            None,
+            &json!({"event":{"type":"content_block_start","content_block":{"type":"text"}}}),
+        );
+        for event in [
+            json!({"type":"message_delta","usage":{"output_tokens":7}}),
+            json!({"type":"content_block_stop"}),
+            json!({"type":"message_stop"}),
+        ] {
+            adapter.stream(None, &json!({"api_message_id":"native","event":event}));
+        }
+        adapter.stream(None, &json!({"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"new"}}}));
+        assert_eq!(adapter.usage.output, 7);
+        assert_eq!(adapter.streams[""].messages["b"][&0].text, "new");
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -572,7 +593,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 5);
+        assert_eq!(visible, 6);
     }
 
     #[test]
@@ -580,7 +601,7 @@ mod tests {
         let mut channel = Channel::default();
         channel.start(None, Some("message"));
         for (index, text) in [(0, "\nHello  "), (1, "Separate"), (2, "Hell")] {
-            channel.message().insert(
+            channel.message(None).insert(
                 index,
                 Block {
                     id: text.into(),
@@ -595,9 +616,9 @@ mod tests {
             channel.echo(None, None, Some("reply"), false, "Hello world"),
             Some(Echo::Update("\nHello  ".into()))
         );
-        assert_eq!(channel.message()[&0].text, "Hello world");
-        assert_eq!(channel.message()[&1].text, "Separate");
-        assert_eq!(channel.message()[&2].text, "Hell");
+        assert_eq!(channel.message(None)[&0].text, "Hello world");
+        assert_eq!(channel.message(None)[&1].text, "Separate");
+        assert_eq!(channel.message(None)[&2].text, "Hell");
         assert_eq!(
             channel.echo(None, None, Some("reply"), false, "Hello world"),
             Some(Echo::Duplicate)
@@ -610,7 +631,7 @@ mod tests {
         for (api, native) in [("api-a", "a"), ("api-b", "b")] {
             channel.start(Some(api), Some(native));
             for (index, thought) in [(0, true), (1, false)] {
-                channel.message().insert(
+                channel.message(None).insert(
                     index,
                     Block {
                         id: format!("{native}-{index}"),
@@ -638,7 +659,7 @@ mod tests {
             }
             // Identical content at another snapshot position was not streamed.
             assert_eq!(channel.echo(None, Some(2), None, false, "same"), None);
-            channel.message().insert(
+            channel.message(None).insert(
                 2,
                 Block {
                     id: "next".into(),

@@ -181,6 +181,13 @@ test("Claude omits model-only skills from manual completions", async () => {
   assert.ok(!menu.some(x => x.value === "/prepare"));
   assert.ok(menu.some(x => x.value === "/check"));
   assert.ok(slashMenu("codex", [], [skill]).some(x => x.value === "$prepare"));
+  for (const user_invocable of [false, true]) {
+    const personal = { ...skill, user_invocable, source: "user" };
+    const shared = { ...skill, user_invocable: !user_invocable, source: "shared" };
+    for (const list of [[personal, shared], [shared, personal]]) {
+      assert.equal(slashMenu("claude", announced, list).some(x => x.value === "/prepare"), user_invocable);
+    }
+  }
 });
 
 test("Antigravity effort completion uses only the active model's choices", async () => {
