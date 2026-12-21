@@ -132,20 +132,12 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
         let mut open: HashMap<String, (Subscription, DraftAuthor)> = HashMap::new();
         let mut followed: HashMap<String, Screen> = HashMap::new();
         let mut command_bytes = [const { Vec::new() }; 3];
-        let mut notes = server.node.note_changes();
         let mut shells = server.node.terminals.changed.subscribe();
         shells.mark_changed();
         loop {
             let incoming = tokio::select! {
                 biased;
                 received = stream.next() => match received { Some(Ok(frame)) => frame, _ => break },
-                _ = notes.changed() => {
-                    if !permissions.borrow().allows(&token, false) ||
-                        out.send(&DaemonToClient::NotesChanged).await.is_err() {
-                        break;
-                    }
-                    continue;
-                }
                 _ = shells.changed() => {
                     let terminals = server.node.terminals.list();
                     if out.send(&DaemonToClient::Terminals { terminals }).await.is_err() {
@@ -214,7 +206,7 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                 | ClientToDaemon::CancelRequest { request_id }
                 | ClientToDaemon::Schedule { request_id, .. }
                 | ClientToDaemon::ChangeFiles { request_id, .. }
-                | ClientToDaemon::EditNote { request_id, .. }
+                | ClientToDaemon::Retired { request_id }
                 | ClientToDaemon::Respond { request_id, .. }
                 | ClientToDaemon::RecallQueued { request_id, .. },
             ) = &command_frame
@@ -497,20 +489,14 @@ async fn serve(mut socket: WebSocket, server: Arc<Server>) -> anyhow::Result<()>
                     );
                     None
                 }
-                Ok(ClientToDaemon::EditNote {
-                    request_id,
-                    session_id,
-                    change,
-                    archive_seen,
-                }) => {
-                    submission(
-                        node,
-                        &out,
+                Ok(ClientToDaemon::Retired { request_id }) => {
+                    out.reply(
                         request_id,
-                        session_id,
-                        archive_seen,
-                        |receipt| Cmd::EditNote { change, receipt },
-                    );
+                        weft_proto::Reply::Failed {
+                            text: "This operation is no longer supported.".into(),
+                        },
+                    )
+                    .await;
                     None
                 }
                 Ok(ClientToDaemon::RecallQueued {

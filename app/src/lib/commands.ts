@@ -13,7 +13,7 @@ export function goalAction(text: string): string | undefined {
 }
 
 export type TextCommand = Extract<ClientToDaemon, {
-  type: "prompt" | "draft" | "request" | "edit_note" | "change_files" | "respond" | "term_input";
+  type: "prompt" | "draft" | "request" | "change_files" | "respond" | "term_input";
 }>;
 
 interface Connection {

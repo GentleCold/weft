@@ -72,30 +72,8 @@
   font: inherit;
   text-align: left;
 }
-.chat-actions { position: relative; max-width: 100%; align-self: flex-start; }
-.chat-actions .menu-list { left: 0; right: auto; }
-.chat-head:has(.menu-list) { z-index: 6; }
-.chat-name .icon { width: 13px; height: 13px; color: var(--muted); }
-.chat-name .icon-pin { color: var(--link); }
-.chat-name .icon-pin + .icon { margin-left: -4px; }
-.chat-head > .icon-btn:has(span) {
-  display: inline-flex;
-  gap: 6px;
-  justify-content: center;
-  width: auto;
-  padding: 0 9px;
-  color: #464958;
-  font-size: 13px;
-}
-.chat-head > .icon-btn:has(span).on { color: var(--link); }
-.chat-head > .icon-btn .icon { width: 17px; height: 17px; }
-.chat-head > .icon-btn.on .icon-close { width: 14px; height: 14px; }
 @media (forced-colors: active) {
-  .chat-head > .icon-btn.on, .workspace-tools > .icon-btn.on { border-bottom: 3px solid Highlight; }
-}
-@container (max-width: 550px) {
-  .chat-head > .icon-btn:not(.on) > span { display: none; }
-  .chat-head > .icon-btn:has(span) { padding-inline: 6px; }
+  .workspace-tools > .icon-btn.on { border-bottom: 3px solid Highlight; }
 }
 @media (hover: hover) {
   .chat-name:enabled:hover { color: var(--link); }

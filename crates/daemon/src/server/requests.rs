@@ -168,7 +168,6 @@ impl Requests {
                         | Query::PromptPositions { .. }
                         | Query::ResolveUploads { .. }
                         | Query::ReadFile { .. }
-                        | Query::Note { .. }
                         | Query::ReadThread { .. }
                         | Query::GitBlob { .. }
                         | Query::Patch { .. }
@@ -184,10 +183,6 @@ impl Requests {
                         Query::SetExtension { .. }
                             | Query::Stash { .. }
                             | Query::CompleteReview { .. }
-                            | Query::Article {
-                                publish: Some(_),
-                                ..
-                            }
                     ),
                 )
             }
@@ -201,7 +196,6 @@ impl Requests {
                     MachineQuery::Titles { .. }
                         | MachineQuery::Previews { .. }
                         | MachineQuery::Usage { .. }
-                        | MachineQuery::Notes
                         | MachineQuery::ListDir { .. }
                         | MachineQuery::Search { .. }
                         | MachineQuery::CliSessions { .. }

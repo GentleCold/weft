@@ -493,10 +493,6 @@ impl Node {
         &self.shared.store
     }
 
-    pub fn note_changes(&self) -> watch::Receiver<()> {
-        self.shared.store.notes.subscribe()
-    }
-
     pub fn uploader(&self) -> crate::uploads::Receiver {
         self.shared.uploads.receiver()
     }
@@ -620,18 +616,7 @@ impl Node {
                 .scrollback(id.to_string(), cursor)
                 .await
                 .map_err(|_| "Could not read the history page.".to_string()),
-            Query::Article { .. } | Query::Note { version: Some(_) } => {
-                Err("Unsupported note operation.".into())
-            }
-            Query::Note { version: None } => {
-                let id = id.to_owned();
-                self.shared
-                    .store
-                    .read(move |db| crate::notebook::read(&db, &id))
-                    .await
-                    .map(|note| Reply::Note { note })
-                    .map_err(|e| e.to_string())
-            }
+            Query::Retired => Err("This operation is no longer supported.".into()),
             Query::ReadThread { read } => self
                 .store()
                 .passages(id.to_owned(), read)
@@ -859,7 +844,7 @@ impl Node {
                 .usage(self.config(), boundaries, project_id)
                 .await
                 .map_err(|_| "Could not read usage. Refresh and try again.".to_string()),
-            MachineQuery::Notes => Err("Open the note from its thread.".into()),
+            MachineQuery::Retired => Err("This operation is no longer supported.".into()),
             MachineQuery::Archive { index, action } => {
                 self.transfers
                     .run(

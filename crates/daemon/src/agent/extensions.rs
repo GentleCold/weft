@@ -67,11 +67,51 @@ pub async fn set(launch: &Launch, id: &str, enabled: bool) -> Result<Reply, Stri
     list(launch).await
 }
 
+/// Personal skills take priority over project skills and both take
+/// priority over legacy commands. A linked skill has only one entry.
+async fn claude_files(config: &Path, cwd: &Path) -> Vec<Extension> {
+    let mut skills = skills_in(&config.join("skills"), "user", true).await;
+    let mut commands = commands_in(&config.join("commands"), "user", true).await;
+    let mut dir = cwd;
+    loop {
+        let project = dir.join(".claude");
+        if project != config {
+            skills.extend(skills_in(&project.join("skills"), "project", true).await);
+            commands.extend(commands_in(&project.join("commands"), "project", true).await);
+        }
+        if tokio::fs::try_exists(dir.join(".git"))
+            .await
+            .unwrap_or(true)
+        {
+            break;
+        }
+        let Some(parent) = dir.parent() else { break };
+        dir = parent;
+    }
+    let mut paths = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for item in skills.into_iter().chain(commands) {
+        let Ok(real) = tokio::fs::canonicalize(&item.path).await else {
+            continue;
+        };
+        if !paths.contains(&real) && names.insert(item.name.clone()) {
+            paths.insert(real);
+            result.push(item);
+        }
+    }
+    result
+}
+
 async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
     super::skills::prepare_claude(launch).await;
-    let listed = run(launch, &["plugin", "list", "--json"]).await?;
+    // Local skills and commands do not depend on the plugin registry.
+    let mut extensions = claude_files(&claude::config_dir(launch), &launch.cwd).await;
+    let listing = run(launch, &["plugin", "list", "--json"]);
+    let Ok(Ok(listed)) = tokio::time::timeout(Duration::from_secs(5), listing).await else {
+        return Ok(extensions);
+    };
     let plugins: Vec<Value> = serde_json::from_str(&listed).unwrap_or_default();
-    let mut extensions = Vec::new();
     let mut plugin_skills = Vec::new();
     let mut plugin_commands = Vec::new();
     let mut plugin_servers = Vec::new();
@@ -79,7 +119,13 @@ async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
         let id = plugin["id"].as_str().unwrap_or("");
         let (name, market) = id.split_once('@').unwrap_or((id, ""));
         let enabled = plugin["enabled"].as_bool().unwrap_or(false);
-        let root = Path::new(plugin["installPath"].as_str().unwrap_or(""));
+        let Some(root) = plugin["installPath"]
+            .as_str()
+            .map(Path::new)
+            .filter(|p| p.is_absolute())
+        else {
+            continue;
+        };
         let manifest = tokio::fs::read_to_string(root.join(".claude-plugin/plugin.json"))
             .await
             .ok()
@@ -100,17 +146,7 @@ async fn claude(launch: &Launch) -> Result<Vec<Extension>, String> {
         plugin_commands.extend(commands_in(&root.join("commands"), name, enabled).await);
         plugin_servers.extend(mcp::of_plugin(root, name, enabled).await);
     }
-    let config = claude::config_dir(launch);
-    let project = launch.cwd.join(".claude");
-    extensions.extend(skills_in(&config.join("skills"), "user", true).await);
-    if config != project {
-        extensions.extend(skills_in(&project.join("skills"), "project", true).await);
-    }
     extensions.extend(plugin_skills);
-    extensions.extend(commands_in(&config.join("commands"), "user", true).await);
-    if config != project {
-        extensions.extend(commands_in(&project.join("commands"), "project", true).await);
-    }
     extensions.extend(plugin_commands);
     extensions.extend(plugin_servers);
     Ok(extensions)
@@ -365,4 +401,41 @@ fn front_matter(text: &str, key: &str) -> Option<String> {
 /// A description as the panel shows it: its beginning.
 fn describe(text: &str) -> String {
     clip(text, DESCRIPTION_CHARS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn claude_finds_personal_skills_commands_and_checkout_skills_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("personal");
+        let root = dir.path().join("work");
+        let project = root.join(".claude");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        for (folder, name) in [
+            (&config, "global"),
+            (&project, "global"),
+            (&project, "local"),
+        ] {
+            let skill = folder.join("skills").join(name);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "Test").unwrap();
+        }
+        std::fs::create_dir_all(config.join("commands")).unwrap();
+        std::fs::write(config.join("commands/check.md"), "Test").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(config.join("skills/global"), project.join("skills/linked"))
+            .unwrap();
+        let items = claude_files(&config, &root.join("src")).await;
+        let names: Vec<_> = items
+            .iter()
+            .map(|item| (item.name.as_str(), item.source.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [("global", "user"), ("local", "project"), ("check", "user")]
+        );
+    }
 }

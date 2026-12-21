@@ -78,7 +78,7 @@ thread's native CLI IDs in timeline order. Deduplicate model-only changes.
 Omit missing IDs and fork origins. Read from the committed timeline and
 current session. A fresh context can opt in to earlier CLI history.
 Keep the reminder in the harness briefing, outside the user's message.
-The cloud catalog never receives note bodies, native history or tool output.
+The cloud catalog never receives native history or tool output.
 
 The optional context limit follows the thread through the Hub. It never
 changes the run ID. Adapters may lower a native compaction threshold at a
@@ -203,9 +203,11 @@ override a stop, manufacture a reference or change workspaces silently.
 Only the next deadlines, never the instructions, appear in the private
 machine-wide index. Restored schedules need fresh user confirmation.
 
-The editor uses Unicode scalar offsets and checks the last saved note
-version. Retain revisions for concurrent edits and recovery. Never serve
-notes or Weft message bodies through the agent reader. Peer index lookup
+Protocol 11 clients can still send retired requests. Reject them with a
+failed reply and the original request ID. Keep historical revisions
+confined to version 3 backup recovery and permanent thread deletion.
+Leave device-only records sealed. Never serve Weft message bodies
+through the agent reader. Peer index lookup
 uses the optional Index operation on the authenticated protocol 11 route.
 Unsupported operations fail closed. Update both daemons for remote
 indexes. The client transport and version 3 backup format are unchanged.
@@ -245,7 +247,7 @@ attachment bytes. Project registration carries the destination presets as
 signed references. Verify the destination CLI and environment. A project copy
 uses the destination account and never installs providers. Full backups keep
 thread provider IDs, machine profiles, withdrawn prompt keys, saved exchanges
-and the note records needed for concurrent editing and recovery.
+and historical revisions for recovery.
 
 A snapshot records physical project roots once. Linked checkouts have their
 own files and index, with a shared Git object store where history is safe to
@@ -613,8 +615,8 @@ The layout stores a split tree separately from the ordered list of threads.
 Each divider belongs to one split. Render the visible leaves as siblings
 so a change of geometry keeps mounted readers. At smaller sizes, fit the
 largest subset containing the active thread and keep the full tree for
-when the window grows. Keep project tools and layout above the panes,
-and notes and wakes inside the owning thread.
+when the window grows. Use one toolbar for project and thread actions. Keep a title on each
+visible split and apply thread actions to the focused pane.
 
 The logo uses four distinct ribbon colours, including the desktop and
 mobile sources in `docs/design`. Keep Windows icon corners transparent.

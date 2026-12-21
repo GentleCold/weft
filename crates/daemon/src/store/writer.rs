@@ -33,11 +33,6 @@ pub(super) enum Write {
         range: weft_proto::ReviewRange,
         done: Ack,
     },
-    Note {
-        session: String,
-        change: weft_proto::NoteEdit,
-        done: Ack,
-    },
     Save {
         session: String,
         items: Vec<Item>,
@@ -71,7 +66,6 @@ impl Write {
         let payload = match self {
             Self::Reserve { session, .. } | Self::Delete { session, .. } => session.len(),
             Self::Review { range, .. } => json_bytes(range),
-            Self::Note { change, .. } => json_bytes(change),
             Self::Listed(_, ids) | Self::LinksRetired(ids) => json_bytes(ids),
             Self::Save { items, commit, .. } => {
                 let meta = commit.as_ref().and_then(|c| c.meta.as_ref());
@@ -163,12 +157,9 @@ impl Batch {
         }
     }
 
-    fn apply(&mut self, tx: &mut Transaction<'_>, write: Write, uploads: &Uploads) -> Result<()> {
+    fn apply(&mut self, tx: &Transaction<'_>, write: Write, uploads: &Uploads) -> Result<()> {
         match write {
             Write::Reserve {
-                ref session, done, ..
-            }
-            | Write::Note {
                 ref session, done, ..
             }
             | Write::Save {
@@ -194,30 +185,6 @@ impl Batch {
                 "INSERT OR REPLACE INTO review_points(directory,branch,target,head,at) VALUES(?1,?2,?3,?4,?5)",
                 params![directory, range.branch, range.target, range.head, weft_proto::now_ms() as i64],
             )?;
-                self.replies.push(done);
-            }
-            Write::Note {
-                session,
-                change,
-                done,
-            } => {
-                // A stale note version must not roll back a live turn.
-                let mut save = tx.savepoint()?;
-                if let Err(error) =
-                    crate::notebook::edit(&save, &session, &change, weft_proto::now_ms())
-                {
-                    // SQLITE_FULL can roll back the entire transaction. Never
-                    // let the rest of the batch run in autocommit mode.
-                    if save.is_autocommit() {
-                        self.replies.push(done);
-                        return Err(error);
-                    }
-                    save.rollback()?;
-                    save.commit()?; // RELEASE the rolled-back savepoint.
-                    let _ = done.send(Err(error.to_string()));
-                    return Ok(());
-                }
-                save.commit()?;
                 self.replies.push(done);
             }
             Write::Reserve { session, end, done } => {
@@ -430,7 +397,8 @@ impl Batch {
                 )?;
                 tx.execute("DELETE FROM unlisted_copies WHERE target=?1", [&session])?;
                 tx.execute("DELETE FROM rejected_threads WHERE source=?1", [&session])?;
-                crate::notebook::remove(tx, &session)?;
+                tx.execute("DELETE FROM notes WHERE session=?1", [&session])?;
+                tx.execute("DELETE FROM note_edits WHERE session=?1", [&session])?;
                 tx.execute("DELETE FROM asides WHERE session=?1", [&session])?;
                 upload_refs::release(tx, &session, i64::MIN, 0)?;
                 self.released = true;
@@ -496,9 +464,9 @@ impl Background {
                 .iter()
                 .all(|op| matches!(op, Write::Save { commit: None, .. }));
             sync_mode(db, streaming, transient)?;
-            let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for write in writes {
-                batch.apply(&mut tx, write, uploads)?;
+                batch.apply(&tx, write, uploads)?;
             }
             tx.commit()?;
             Ok(())

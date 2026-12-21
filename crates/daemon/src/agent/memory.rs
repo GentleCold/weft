@@ -60,11 +60,17 @@ fn files(launch: &Launch, notes: bool) -> Vec<MemoryFile> {
             if !notes {
                 return found.files;
             }
-            let project = checkout.map(main_checkout).filter(|dir| dir != &cwd);
-            for dir in project.iter().chain([&cwd]) {
-                let memory = claude::project_dir(launch, dir).join("memory");
+            let mut list = |memory: PathBuf| {
                 found.file(MemoryScope::Index, memory.join("MEMORY.md"));
                 found.dir(agent, &memory, DEPTH);
+            };
+            if let Some(dir) = settings::claude_directory(&own, &home) {
+                list(dir);
+            } else {
+                let project = checkout.map(main_checkout).filter(|dir| dir != &cwd);
+                for dir in project.iter().chain([&cwd]) {
+                    list(claude::project_dir(launch, dir).join("memory"));
+                }
             }
         }
         Cli::Codex => {

@@ -11,6 +11,7 @@ use super::{
 #[derive(Default)]
 pub(super) struct Channel {
     current: String,
+    aliases: HashMap<String, String>,
     messages: HashMap<String, BTreeMap<u64, Block>>,
     requests: HashMap<String, Request>,
     pub(super) compacting: Option<String>,
@@ -64,11 +65,17 @@ impl Request {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Echo {
+    Update(String),
+    Duplicate,
+}
+
 struct Block {
     id: String,
     thought: bool,
     shown: bool,
-    echoed: bool,
+    echo: Option<String>,
     done: bool,
 }
 
@@ -105,10 +112,57 @@ impl Channel {
         self.messages
             .values()
             .flat_map(|blocks| blocks.values())
-            .filter(|block| block.shown && !block.done && !block.echoed)
+            .filter(|block| block.shown && !block.done && block.echo.is_none())
             .map(|block| block.id.clone())
             .chain(self.compacting.iter().cloned())
             .chain(self.pending.iter().cloned())
+    }
+
+    // Some providers use an API envelope ID for the stream and the native
+    // message ID for its complete assistant blocks. Keep both in one channel.
+    fn start(&mut self, api: Option<&str>, native: Option<&str>) {
+        self.current = api
+            .or(native)
+            .map_or_else(weft_common::new_id, str::to_owned);
+        if let (Some(api), Some(native)) = (api, native) {
+            if api != native {
+                self.aliases.insert(native.into(), api.into());
+            }
+        }
+    }
+
+    fn key<'a>(&'a self, id: &'a str) -> &'a str {
+        self.aliases.get(id).map_or(id, String::as_str)
+    }
+
+    // One assistant event can carry just one block, or repeat earlier
+    // blocks of the same message. Never merge prose across native messages.
+    fn echo(
+        &mut self,
+        key: Option<&str>,
+        index: Option<u64>,
+        thought: bool,
+        text: &str,
+    ) -> Option<Echo> {
+        let blocks = self.messages.get_mut(key.unwrap_or(&self.current))?;
+        let matches = |b: &Block| b.thought == thought && b.echo.as_deref() == Some(text);
+        // An accumulated snapshot addresses blocks by their original indices.
+        // A single-block event addresses the next unacknowledged block of its kind.
+        if index.and_then(|n| blocks.get(&n)).is_some_and(matches) {
+            return Some(Echo::Duplicate);
+        }
+        let Some(block) = blocks
+            .values_mut()
+            .find(|b| b.thought == thought && b.echo.is_none())
+        else {
+            return blocks.values().any(matches).then_some(Echo::Duplicate);
+        };
+        block.echo = Some(text.to_owned());
+        Some(if block.shown && block.done {
+            Echo::Duplicate
+        } else {
+            Echo::Update(block.id.clone())
+        })
     }
 
     fn message(&mut self, id: Option<&str>) -> &mut BTreeMap<u64, Block> {
@@ -128,9 +182,13 @@ impl Adapter {
     pub(super) fn assistant(&mut self, parent: Option<&str>, message: &Value) {
         let native = &message["message"];
         let local = native["model"] == "<synthetic>";
+        let channel = self.streams.get(parent.unwrap_or_default());
         let key = message["api_message_id"]
             .as_str()
-            .or_else(|| native["id"].as_str());
+            .filter(|id| !id.is_empty())
+            .or_else(|| native["id"].as_str().filter(|id| !id.is_empty()))
+            .map(|id| channel.map_or(id, |c| c.key(id)).to_owned());
+        let key = key.as_deref();
         let main = if parent.is_none() && !local {
             let channel = self.streams.entry(String::new()).or_default();
             let name = key
@@ -146,8 +204,8 @@ impl Adapter {
         } else {
             None
         };
-        let blocks = native["content"].as_array().into_iter().flatten();
-        for (index, part) in blocks.enumerate() {
+        let blocks = native["content"].as_array().map_or(&[][..], Vec::as_slice);
+        for (index, part) in blocks.iter().enumerate() {
             let kind = part["type"].as_str().unwrap_or_default();
             if kind == "tool_use" {
                 if let Some(body) = tool_body(part, &self.cwd) {
@@ -175,24 +233,15 @@ impl Adapter {
                 .streams
                 .get_mut(parent.unwrap_or_default())
                 .filter(|_| !local);
-            let echo = channel
-                .and_then(|c| c.messages.get_mut(key.unwrap_or(&c.current)))
-                .and_then(|blocks| {
-                    blocks
-                        .values_mut()
-                        .find(|b| b.thought == thought && !b.echoed)
-                });
+            let position = (blocks.len() > 1).then_some(index as u64);
+            let echo = channel.and_then(|c| c.echo(key, position, thought, text));
             let streamed = echo.is_some();
-            let id = if let Some(block) = echo {
-                block.echoed = true;
-                if block.shown && block.done {
-                    continue;
-                }
-                block.id.clone()
-            } else if let Some(uuid) = message["uuid"].as_str() {
-                format!("{uuid}-{index}")
-            } else {
-                weft_common::new_id()
+            let id = match echo {
+                Some(Echo::Duplicate) => continue,
+                Some(Echo::Update(id)) => id,
+                None => message["uuid"]
+                    .as_str()
+                    .map_or_else(weft_common::new_id, |uuid| format!("{uuid}-{index}")),
             };
             if local && !thought && parent.is_none() {
                 self.local_output(id, text);
@@ -223,16 +272,19 @@ impl Adapter {
     pub(super) fn stream(&mut self, parent: Option<&str>, message: &Value) {
         let event = &message["event"];
         let index = event["index"].as_u64().unwrap_or(0);
-        let key = message["api_message_id"].as_str();
+        let key = message["api_message_id"]
+            .as_str()
+            .filter(|id| !id.is_empty());
         let channel = self
             .streams
             .entry(parent.unwrap_or_default().into())
             .or_default();
         match event["type"].as_str().unwrap_or("") {
             "message_start" => {
-                channel.current = key
-                    .or_else(|| event["message"]["id"].as_str())
-                    .map_or_else(weft_common::new_id, str::to_owned);
+                channel.start(
+                    key,
+                    event["message"]["id"].as_str().filter(|id| !id.is_empty()),
+                );
                 if parent.is_some() {
                     return;
                 }
@@ -246,6 +298,9 @@ impl Adapter {
                 let part = &event["content_block"];
                 match part["type"].as_str().unwrap_or("") {
                     kind @ ("text" | "thinking") => {
+                        if channel.message(key).contains_key(&index) {
+                            return;
+                        }
                         let id = weft_common::new_id();
                         let thought = kind == "thinking";
                         let initial = part[kind].as_str().filter(|s| !s.is_empty());
@@ -262,7 +317,7 @@ impl Adapter {
                                 id: id.clone(),
                                 thought,
                                 shown: initial.is_some(),
-                                echoed: false,
+                                echo: None,
                                 done: false,
                             },
                         );
@@ -307,7 +362,7 @@ impl Adapter {
                 let Some(block) = channel.message(key).get_mut(&index) else {
                     return;
                 };
-                if block.done || block.echoed {
+                if block.done || block.echo.is_some() {
                     return;
                 }
                 let id = block.id.clone();
@@ -324,7 +379,7 @@ impl Adapter {
             "content_block_stop" => {
                 if let Some(block) = channel.message(key).get_mut(&index) {
                     block.done = true;
-                    if block.shown && !block.echoed {
+                    if block.shown && block.echo.is_none() {
                         let id = block.id.clone();
                         self.emit(AgentEvent::finished(id));
                     }
@@ -338,6 +393,61 @@ impl Adapter {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separate_native_and_stream_ids_share_one_block_per_message() {
+        let mut channel = Channel::default();
+        for (api, native) in [("api-a", "a"), ("api-b", "b")] {
+            channel.start(Some(api), Some(native));
+            for (index, thought) in [(0, true), (1, false)] {
+                channel.message(None).insert(
+                    index,
+                    Block {
+                        id: format!("{native}-{index}"),
+                        thought,
+                        shown: true,
+                        done: false,
+                        echo: None,
+                    },
+                );
+            }
+            let key = channel.key(native).to_owned();
+            for (index, thought) in [(0, true), (1, false)] {
+                assert_eq!(
+                    channel.echo(Some(&key), None, thought, "same"),
+                    Some(Echo::Update(format!("{native}-{index}")))
+                );
+                assert_eq!(
+                    channel.echo(Some(api), None, thought, "same"),
+                    Some(Echo::Duplicate)
+                );
+                assert_eq!(channel.echo(Some(api), None, thought, "different"), None);
+            }
+            channel.message(None).insert(
+                2,
+                Block {
+                    id: "next".into(),
+                    thought: false,
+                    shown: true,
+                    done: false,
+                    echo: None,
+                },
+            );
+            assert_eq!(
+                channel.echo(None, Some(1), false, "same"),
+                Some(Echo::Duplicate)
+            );
+            assert_eq!(
+                channel.echo(None, Some(2), false, "same"),
+                Some(Echo::Update("next".into()))
+            );
         }
     }
 }

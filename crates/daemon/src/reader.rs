@@ -92,7 +92,7 @@ pub enum Action {
     Delete {
         /// Full thread ID. The current thread cannot delete itself.
         thread: String,
-        /// Permanently remove an already archived thread, its history and note.
+        /// Permanently remove an already archived thread and its history.
         #[arg(long)]
         purge: bool,
     },

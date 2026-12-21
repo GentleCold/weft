@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::io::Write;
 
 use anyhow::{ensure, Result};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use weft_proto::{HistoryLink, Item, ItemBody, SessionSpec, SideNote};
 
-use super::{write, Record};
-use crate::{notebook, store};
+use super::{revisions, write, Record};
+use crate::store;
 
 pub(super) type Copies<'a> = HashMap<&'a str, &'a HistoryLink>;
 
@@ -17,7 +17,7 @@ pub(super) type Copies<'a> = HashMap<&'a str, &'a HistoryLink>;
 pub(super) enum Entry {
     Withdrawn(String),
     Aside(SideNote),
-    Revision(notebook::Revision),
+    Revision(revisions::Revision),
 }
 
 impl Entry {
@@ -31,15 +31,14 @@ impl Entry {
                 db.execute("INSERT INTO withdrawn VALUES(?1,?2)", [id, &key])?;
             }
             Self::Aside(note) => store::save_aside(db, id, &note)?,
-            Self::Revision(row) => notebook::edit(db, id, &row.edit, row.at)?,
+            Self::Revision(row) => row.install(db, id)?,
         }
         Ok(())
     }
 }
 
-// Keep the scalar offsets of revisions unchanged. Only the fixed-width
-// thread id moves. Message ids and immutable note version numbers travel
-// with the source. Do not rewrite arbitrary hexadecimal text in code.
+// Only remap the fixed-width thread ID in references. Leave historical
+// suffixes and arbitrary hexadecimal text in code intact.
 pub(super) fn links(text: &mut String, copies: &Copies) {
     if copies.is_empty() {
         return;
@@ -152,20 +151,9 @@ pub(super) fn pack(
         side(&mut note, copies);
         send(Entry::Aside(note))?;
     }
-    let Some(version) = db
-        .query_row("SELECT version FROM notes WHERE session=?1", [id], |row| {
-            row.get::<_, u32>(0)
-        })
-        .optional()?
-    else {
-        return Ok(());
-    };
-    let mut count = 0;
-    notebook::for_each(db, id, version, |row| {
-        ensure!(row.edit.base == count, "incomplete note history");
-        count += 1;
-        send(Entry::Revision(row))
-    })?;
-    ensure!(count == version, "incomplete note history");
+    // Only full backups carry historical revisions.
+    if copies.is_empty() {
+        revisions::pack(db, id, |row| send(Entry::Revision(row)))?;
+    }
     Ok(())
 }

@@ -5,7 +5,6 @@ import { editFile, savedEdits, writeEdit } from "../lib/cache";
 import { type DeviceReader, openBytes, seal, sealBytes } from "../lib/credentials";
 import { UPLOAD_LIMIT, type Attachment } from "../proto";
 import { profileKey, reserve } from "./pairing";
-import { notesSafe, restoreNote } from "./noteDraft";
 import { restoreAnswer } from "./answers";
 
 export interface UploadRef {
@@ -56,14 +55,11 @@ export async function readEdits(restore: (edit: Edit) => void, read: DeviceReade
   const saved = await savedEdits();
   let failed = false;
   for (const { id, key, revision, sealed, kind } of saved.sort((a, b) => b.at - a.at)) {
+    // Leave retired drafts sealed and unclaimed for their original client.
+    if (kind === "note") continue;
     const release = await lock(key);
     if (!release) continue;
     try {
-      if (kind === "note") {
-        if (await writeEdit(key, revision, () => {})) await restoreNote(id, key, revision, sealed, release, read);
-        else release();
-        continue;
-      }
       if (kind === "answer") {
         if (await writeEdit(key, revision, () => {})) await restoreAnswer(id, key, sealed, release, read);
         else release();
@@ -215,7 +211,7 @@ export async function editStored(id: string, origin: string, markers: string[]) 
 
 export function editsSaved(): boolean {
   const safe = (slot: Slot) => slot.stored === slot.edit && !slot.incomplete.size;
-  return notesSafe() && copies().every(safe) && [...current.values()].every(safe);
+  return copies().every(safe) && [...current.values()].every(safe);
 }
 
 // The next keystroke gets its own storage slot. Keep the original until

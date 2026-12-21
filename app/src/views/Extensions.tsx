@@ -101,7 +101,10 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
                       <Name extension={extension()} sessionId={props.sessionId} />
                       {/* Where it comes from, unless that is its own name. */}
                       <Show when={extension().source && extension().source !== extension().name}>
-                        <span class="extension-source">{extension().source === "shared" ? t.panel.shared : extension().source}</span>
+                        <span class="extension-source">
+                          {extension().source === "shared" ? t.panel.shared : extension().source === "user"
+                            ? t.panel.userScope : extension().source === "project" ? t.panel.projectScope : extension().source}
+                        </span>
                       </Show>
                       <Show
                         when={extension().switchable}

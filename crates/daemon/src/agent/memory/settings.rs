@@ -105,8 +105,20 @@ fn disable_flag(value: &str) -> Option<MemoryMode> {
     }
 }
 
+/// Only user settings may redirect the file listing. Never follow a
+/// path supplied by a checked-out repository.
+pub(super) fn claude_directory(config: &Path, home: &Path) -> Option<std::path::PathBuf> {
+    let settings = json_settings(&config.join("settings.json")).ok()??;
+    let value = settings["autoMemoryDirectory"].as_str()?;
+    let dir = value
+        .strip_prefix("~/")
+        .map_or_else(|| Path::new(value).to_owned(), |path| home.join(path));
+    dir.is_absolute().then_some(dir)
+}
+
+const DISABLE: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+
 fn claude_mode(launch: &Launch) -> Option<MemoryMode> {
-    const DISABLE: &str = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
     if let Some(value) = launch
         .env
         .get(DISABLE)
@@ -117,24 +129,29 @@ fn claude_mode(launch: &Launch) -> Option<MemoryMode> {
             return Some(mode);
         }
     }
-    let mut enabled = None;
+    claude_settings(&claude::config_dir(launch), &launch.cwd)
+}
+
+fn claude_settings(config: &Path, cwd: &Path) -> Option<MemoryMode> {
+    // Local Claude Code sessions enable auto memory unless explicitly disabled.
+    let mut enabled = true;
     let mut env = None;
     for path in [
-        claude::config_dir(launch).join("settings.json"),
-        launch.cwd.join(".claude/settings.json"),
-        launch.cwd.join(".claude/settings.local.json"),
+        config.join("settings.json"),
+        cwd.join(".claude/settings.json"),
+        cwd.join(".claude/settings.local.json"),
     ] {
         let Some(config) = json_settings(&path).ok()? else {
             continue;
         };
         if let Some(value) = config.get("autoMemoryEnabled") {
-            enabled = Some(value.as_bool()?);
+            enabled = value.as_bool()?;
         }
         if let Some(value) = config["env"].get(DISABLE) {
             env = Some(disable_flag(value.as_str()?)?);
         }
     }
-    env.or_else(|| enabled.map(on_off))
+    Some(env.unwrap_or_else(|| on_off(enabled)))
 }
 
 fn agy_mode() -> Option<MemoryMode> {
@@ -151,4 +168,45 @@ fn agy_mode() -> Option<MemoryMode> {
         }
     }
     None
+}
+
+#[test]
+fn claude_defaults_are_overridden_by_settings_and_unreadable_layers_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let cwd = home.join("work");
+    let project = cwd.join(".claude");
+    std::fs::create_dir_all(&project).unwrap();
+    assert!(matches!(
+        claude_settings(home, &cwd),
+        Some(MemoryMode::Enabled)
+    ));
+    std::fs::write(home.join("settings.json"), r#"{"autoMemoryEnabled":false}"#).unwrap();
+    assert!(matches!(
+        claude_settings(home, &cwd),
+        Some(MemoryMode::Disabled)
+    ));
+    std::fs::write(
+        project.join("settings.json"),
+        r#"{"autoMemoryEnabled":true}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        claude_settings(home, &cwd),
+        Some(MemoryMode::Enabled)
+    ));
+    std::fs::write(
+        home.join("settings.json"),
+        r#"{"autoMemoryDirectory":"~/memory"}"#,
+    )
+    .unwrap();
+    assert_eq!(claude_directory(home, home), Some(home.join("memory")));
+    let local = project.join("settings.local.json");
+    std::fs::write(&local, r#"{"env":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}}"#).unwrap();
+    assert!(matches!(
+        claude_settings(home, &cwd),
+        Some(MemoryMode::Disabled)
+    ));
+    std::fs::write(local, "{").unwrap();
+    assert!(claude_settings(home, &cwd).is_none());
 }

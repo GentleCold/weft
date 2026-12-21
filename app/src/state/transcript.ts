@@ -184,7 +184,8 @@ export function createTranscript(id: string, reading: () => string | undefined) 
     return outside().concat(agents.map(item));
   };
   const prompts = promptPositions(id);
-  const toolActivity = () => current()?.index.steps.toolActivity(turns().at(-1) ?? start(), item);
+  const toolActivity = (from?: number) =>
+    current()?.index.steps.toolActivity(from ?? turns().at(-1) ?? start(), item);
   const children = () => {
     const view = current();
     return view?.index.steps.inside(view.data.items, view.index.ords);

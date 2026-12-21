@@ -225,16 +225,10 @@ pub enum Query {
     ResolveUploads {
         ids: Vec<String>,
     },
-    Article {
-        project: String,
-        version: u32,
-        #[ts(optional)]
-        publish: Option<crate::Article>,
-    },
-    Note {
-        #[ts(optional)]
-        version: Option<u32>,
-    },
+    // Protocol 11 callers get a failed reply instead of waiting for a timeout.
+    #[ts(skip)]
+    #[serde(rename = "note", alias = "article")]
+    Retired,
     ReadThread {
         read: crate::ReadThread,
     },
@@ -461,7 +455,9 @@ pub enum ProfileAction {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
-    Notes,
+    #[ts(skip)]
+    #[serde(rename = "notes")]
+    Retired,
     /// Successive local midnights on the viewing device, in Unix milliseconds.
     /// Each pair bounds one day, including short and long daylight-saving days.
     Usage {
@@ -800,24 +796,6 @@ pub enum Reply {
     Uploads {
         files: Vec<Attachment>,
     },
-    Notes {
-        notes: Vec<crate::NoteHead>,
-    },
-    Note {
-        note: crate::Note,
-    },
-    ArticlePreview {
-        folder: String,
-        categories: Vec<crate::Category>,
-        images: Vec<String>,
-        digest: String,
-    },
-    ArticleSaved {
-        path: String,
-    },
-    NoteSaved {
-        version: u32,
-    },
     FilesChanged {
         revision: String,
     },
@@ -1141,13 +1119,10 @@ pub enum ClientToDaemon {
         selection: FileSelection,
         restore: bool,
     },
-    EditNote {
+    #[ts(skip)]
+    #[serde(rename = "edit_note")]
+    Retired {
         request_id: String,
-        session_id: String,
-        #[serde(default)]
-        #[ts(optional, type = "number")]
-        archive_seen: ArchiveRevision,
-        change: crate::NoteEdit,
     },
     Hello {
         protocol: u32,
@@ -1406,7 +1381,6 @@ pub enum DaemonToClient {
         reset: bool,
         entries: std::collections::BTreeMap<String, Option<crate::NextWake>>,
     },
-    NotesChanged,
     Welcome {
         version: String,
     },

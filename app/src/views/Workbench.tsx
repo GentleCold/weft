@@ -123,7 +123,7 @@ export function Workbench(): JSX.Element {
           if (opener?.isConnected && !opener.closest(".chat:not(.focused)")) opener.focus({ preventScroll: true });
           if (document.activeElement === document.body) {
             const resume = root.querySelector<HTMLElement>(".resume-views");
-            const title = root.querySelector<HTMLElement>(".chat.focused .chat-name:enabled");
+            const title = root.querySelector<HTMLElement>(".chat.focused .chat-name:enabled, .workspace-bar .chat-name:enabled");
             (resume ?? title)?.focus({ preventScroll: true });
           }
         });

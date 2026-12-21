@@ -23,7 +23,6 @@ import { prioritizeInput } from "../lib/uplink";
 import type { Meeting } from "../lib/tunnel";
 import { t } from "../strings";
 import { uploadId } from "../lib/paths";
-import { hasNoteDrafts } from "./noteDraft";
 import { clearAnswers, keepAnswers, prepareAnswer } from "./answers";
 import { clearFiles } from "./files";
 import {
@@ -44,7 +43,6 @@ import type {
   Item,
   ItemBody,
   MachineQuery,
-  NoteEdit,
   NextWake,
   Schedule,
   StashEdit,
@@ -145,7 +143,6 @@ export interface Target {
 
 interface ContentState {
   wakes: Record<string, Record<string, NextWake>>;
-  notes: Record<string, number>;
   views: Record<string, SessionView>;
   terminals: Record<string, Terminal[]>;
   /** Connection status per machine id. */
@@ -156,7 +153,7 @@ interface ContentState {
 }
 
 export const [content, setContent] = createStore<ContentState>({
-  notes: {}, wakes: {}, views: {}, daemons: {}, rejections: {}, delays: {}, terminals: {},
+  wakes: {}, views: {}, daemons: {}, rejections: {}, delays: {}, terminals: {},
 });
 
 /** Follow structural changes to the live tail without tracking every row.
@@ -1722,7 +1719,6 @@ export async function writeBlock(target: Target, block: Uint8Array, start: numbe
  * it needs to wait for a link or travel in several chunks. */
 async function edit(sessionId: string, change:
   | { type: "request"; query: Extract<Query, { kind: "stash" }> }
-  | { type: "edit_note"; change: NoteEdit }
   | { type: "change_files"; selection: FileSelection; restore: boolean }) {
   const archive_seen = archiveThrough;
   // A stash already has a durable local retry log. Never wait for a new
@@ -1759,10 +1755,6 @@ export async function takeStash(id: string, run: string, key: string) {
   // The full text arrives only once, on the normal draft subscription.
   if (held.draftBase === base && held.subscribed && !held.draftSettled) await draftChange(held, base);
   return held.draftBase !== undefined && held.draftBase !== base;
-}
-
-export async function editNote(id: string, change: NoteEdit) {
-  return expected(await edit(id, { type: "edit_note", change }), "note_saved").version;
 }
 
 export async function changeFiles(id: string, selection: FileSelection, restore: boolean) {
@@ -1998,8 +1990,6 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
           }
           if (!current) draft.wakes[machineId] = index;
         });
-      } else if (message.type === "notes_changed") {
-        setContent((draft) => { draft.notes[machineId] = (draft.notes[machineId] ?? 0) + 1; });
       } else if (message.type === "terminals") {
         setContent((draft) => { draft.terminals[machineId] = message.terminals; });
       } else if (message.type === "term_output" || message.type === "term_exit" || message.type === "term_input_rejected") {
@@ -2013,7 +2003,6 @@ function connect(target: Target, daemon: Daemon): Link<ClientToDaemon> {
         draft.daemons[machineId] = status;
         if (daemon.refused) draft.rejections[machineId] = daemon.refused;
         else delete draft.rejections[machineId];
-        if (status === "online") draft.notes[machineId] = (draft.notes[machineId] ?? 0) + 1;
       });
       if (daemon.online && status !== "online") staleContext(machineId);
       daemon.online = status === "online";
@@ -2299,7 +2288,7 @@ export function readyToRestart(): boolean {
 }
 
 export function draftsSynced(): boolean {
-  return !hasNoteDrafts() && !savedCopies().length && !Array.from(tracks.values()).some((held) => held.unsentDraft !== null || held.writing);
+  return !savedCopies().length && !Array.from(tracks.values()).some((held) => held.unsentDraft !== null || held.writing);
 }
 
 export function resumeDraft(sessionId: string): void {

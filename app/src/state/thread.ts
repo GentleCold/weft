@@ -2,7 +2,7 @@
 import { createStore } from "solid-js";
 import type { Wake } from "../proto";
 
-// Local to this window. Switching tabs or threads never submits a plan
+// Local to this window. Switching threads never submits a plan
 // and never drops a partially written instruction or its retry key.
 export interface WakeForm {
   key: string;
@@ -19,12 +19,8 @@ export interface WakeForm {
 
 export const [wakeForms, changeWakeForms] = createStore<Record<string, WakeForm>>({});
 
-interface Panel {
-  tab: "note" | "wake";
-}
-
-const [panels, change] = createStore<Record<string, Panel>>({});
-export const panelOf = (id: string) => panels[id];
+const [panels, change] = createStore<Record<string, boolean>>({});
+export const panelOf = (id: string) => !!panels[id];
 
 export function hasPanelDraft(id?: string): boolean {
   const edited = (form?: WakeForm) => !!(form?.text || form?.base || form?.saving);
@@ -32,16 +28,8 @@ export function hasPanelDraft(id?: string): boolean {
   return Object.values(wakeForms).some(edited);
 }
 
-function openPanel(id: string, tab: Panel["tab"]) {
-  change((state) => { state[id] = { tab }; });
-}
-
-export function openNote(id: string) {
-  openPanel(id, "note");
-}
-
 export function openWakes(id: string) {
-  openPanel(id, "wake");
+  change((state) => { state[id] = true; });
 }
 
 export function closeThreadPanel(id: string) {

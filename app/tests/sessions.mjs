@@ -413,7 +413,7 @@ test("delayed stash writes cannot clear a new edit, a remote draft or a conflict
   assert.equal(next(), false);
 });
 
-test("a turn counts empty calls once across progress, preserves details and resets on the next prompt", async () => {
+test("steps join across blocks but progress and steering start a new group", async () => {
   const { StepIndex, stepRuns } = await vite.ssrLoadModule("/src/lib/steps.ts");
   const index = new StepIndex(), ords = new Map(), rows = [];
   const put = body => {
@@ -434,10 +434,11 @@ test("a turn counts empty calls once across progress, preserves details and rese
   put(tool);
   const { items, parts } = index.page(rows, 0, rows.length);
   const runs = stepRuns(items, parts);
-  assert.deepEqual(runs.get(1).tools, [["execute", 132]]);
-  assert.deepEqual(runs.get(1).positions, [134]);
-  assert.equal(runs.get(133), undefined);
-  assert.equal(runs.get(134), runs.get(1));
+  assert.deepEqual(runs.get(1).tools, [["execute", 130]]);
+  assert.deepEqual(runs.get(1).positions, []);
+  assert.deepEqual(runs.get(133).tools, [["execute", 2]]);
+  assert.deepEqual(runs.get(133).positions, [134]);
+  assert.equal(runs.get(134), runs.get(133));
   assert.equal(runs.get(131), undefined);
   assert.deepEqual(runs.get(136).positions, []);
   assert.deepEqual(runs.get(136).tools, [["execute", 1]]);
@@ -507,7 +508,7 @@ test("a launcher before the live window is not a question and retires independen
   assert.equal(view.attention[0].id, "ask");
 });
 
-test("fast mixed calls retain one stack through progress without claiming a finished tool is running", async () => {
+test("progress, skill and remote cards keep the next tool stack in chronological order", async () => {
   const { StepIndex, stepRuns } = await vite.ssrLoadModule("/src/lib/steps.ts");
   const index = new StepIndex(), ords = new Map(), rows = [];
   function put(body, ord = rows.length) {
@@ -518,7 +519,7 @@ test("fast mixed calls retain one stack through progress without claiming a fini
     return ord;
   }
   const call = (tool, status = "done") => ({ kind: "tool", tool, status, diffs: [], label: "" });
-  const progress = () => index.toolActivity(0, ord => rows[ord]);
+  const progress = () => index.toolActivity(current()?.start ?? 0, ord => rows[ord]);
   const current = () => {
     const { items, parts } = index.page(rows, 0, rows.length);
     return stepRuns(items, parts).current;
@@ -527,23 +528,32 @@ test("fast mixed calls retain one stack through progress without claiming a fini
   for (let i = 0; i < 9; i++) put(call("execute"));
   put(call("search"));
   put(call("read"));
-  put({ kind: "agent", text: "First result", done: true });
   assert.deepEqual(progress(), { count: 11, call: undefined });
   assert.deepEqual(current().tools, [["execute", 9], ["search", 1], ["read", 1]]);
   assert.deepEqual(current().positions, []);
   assert.equal(current().thought, false);
+  put({ kind: "agent", text: "First result", done: true });
+  assert.equal(current(), undefined);
+  put(call("read"));
+  assert.equal(progress().count, 1);
+  put(call("skill"));
+  assert.equal(current(), undefined);
+  put(call("search"));
+  assert.equal(progress().count, 1);
+  put({ kind: "permission", proposal: { action: "remote", record: { ticket: { request: { kind: "list" } } } } });
+  assert.equal(current(), undefined);
   const thought = put({ kind: "thought", text: "Reviewing", done: true });
   assert.equal(current().thought, true);
   assert.deepEqual(current().positions, [thought]);
   const command = put(call("execute", "running"));
   const read = put(call("read", "running"));
   assert.equal(progress().call.tool, "read");
-  assert.equal(progress().count, 13);
+  assert.equal(progress().count, 2);
   put(call("read"), read);
   assert.equal(progress().call.tool, "execute");
   put(call("execute", "failed"), command);
-  assert.deepEqual(progress(), { count: 13, call: undefined });
-  assert.deepEqual(current().tools, [["execute", 10], ["search", 1], ["read", 2]]);
+  assert.deepEqual(progress(), { count: 2, call: undefined });
+  assert.deepEqual(current().tools, [["execute", 1], ["read", 1]]);
   const next = put({ kind: "user" });
   assert.equal(current(), undefined);
   assert.equal(index.toolActivity(next, ord => rows[ord]), undefined);

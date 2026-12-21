@@ -101,7 +101,7 @@ pub async fn append(
             Command::Prompt { .. }
             | Command::Draft { .. }
             | Command::ChangeFiles { .. }
-            | Command::EditNote { .. }
+            | Command::Retired { .. }
             | Command::Request { query: weft_proto::Query::Stash { .. }, .. }
             | Command::TermInput { .. } => CommandLane::Bulk,
             Command::Respond { .. } => CommandLane::Interactive,
@@ -131,6 +131,23 @@ mod tests {
     use flate2::{write::ZlibEncoder, Compression};
 
     use super::*;
+
+    #[test]
+    fn retired_requests_keep_their_receipt_but_discard_the_payload() {
+        let input = br#"{"type":"edit_note","request_id":"k","change":{"insert":"old"}}"#;
+        assert!(
+            matches!(decode(input, false), Ok(Command::Retired { request_id }) if request_id=="k")
+        );
+        for kind in ["note", "article"] {
+            let query: weft_proto::Query =
+                serde_json::from_value(serde_json::json!({"kind":kind})).unwrap();
+            assert!(matches!(query, weft_proto::Query::Retired));
+        }
+        assert!(matches!(
+            serde_json::from_str::<MachineQuery>(r#"{"kind":"notes"}"#),
+            Ok(MachineQuery::Retired)
+        ));
+    }
 
     #[test]
     fn only_upload_headers_accept_binary_and_only_empty_files_can_be_empty() {

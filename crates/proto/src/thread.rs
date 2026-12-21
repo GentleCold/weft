@@ -1,51 +1,5 @@
-//! User-curated context, independent of the harness's own memory.
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-
-/// A single replacement in Unicode scalar positions. Unchanged portions of a
-/// long note never travel back to the machine with an edit.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct NoteEdit {
-    pub base: u32,
-    pub start: u32,
-    pub remove: u32,
-    pub insert: String,
-    #[ts(optional)]
-    pub source: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct NoteHead {
-    pub thread: String,
-    pub version: u32,
-    pub title: String,
-    #[ts(type = "number")]
-    pub at: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct Note {
-    pub head: NoteHead,
-    pub version: u32,
-    pub text: String,
-}
-
-/// A saved note and the destination metadata chosen by the
-/// reader. The digest binds the preview to the exact local image bytes.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct Article {
-    pub slug: String,
-    pub title: String,
-    pub summary: String,
-    pub category: String,
-    pub digest: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct Category {
-    pub id: String,
-    pub name: String,
-}
 
 /// The local reader exposes conversation text only. No tool inputs, drafts,
 /// private answers, environment, provider or machine credentials.

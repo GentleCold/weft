@@ -262,7 +262,7 @@ textarea {
 .icon { color: var(--indigo); --thread-color: var(--thread); }
 .icon-machine, .icon-client, .icon-network, .icon-usage, .icon-conversation,
 .icon-branch, .icon-tiles, .icon-download { --thread-color: #23817b; }
-.icon-context, .icon-note, .icon-wake, .icon-extension, .icon-tabs, .icon-archive { --thread-color: #8865ad; }
+.icon-context, .icon-wake, .icon-extension, .icon-tabs, .icon-archive { --thread-color: #8865ad; }
 .icon-folder, .icon-openFolder { --thread-color: #bd7431; }
 .icon-copy { color: #375591; --thread-color: #6781bd; }
 .icon-fork, .icon-network { color: #266e69; --thread-color: #409484; }
@@ -273,7 +273,7 @@ textarea {
   color: inherit;
   --thread-color: currentColor;
 }
-:is(.icon-folder, .icon-machine, .icon-wake, .icon-tabs, .icon-note, .icon-side, .icon-archive,
+:is(.icon-folder, .icon-machine, .icon-wake, .icon-tabs, .icon-side, .icon-archive,
   .icon-sidebar, .icon-stash, .icon-conversation, .icon-terminal, .icon-copy) > path:first-child:not(.strand) {
   fill: color-mix(in srgb, var(--thread-color) 11%, transparent);
 }

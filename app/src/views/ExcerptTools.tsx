@@ -10,7 +10,7 @@ interface Excerpt { raw: string; text: string; left: number; top: number }
 export function excerptBlock(range: Range) {
   const node = range.commonAncestorContainer;
   const element = node instanceof Element ? node : node.parentElement;
-  return element?.closest<HTMLElement>(".chat-list .item[data-kind=agent] .md, .chat-list .user, .note-preview");
+  return element?.closest<HTMLElement>(".chat-list .item[data-kind=agent] .md, .chat-list .user");
 }
 
 function excerpt(root: HTMLElement): Excerpt | undefined {

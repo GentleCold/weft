@@ -3,24 +3,20 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, CONTROLS};
 use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
-use weft_proto::{ItemBody, NoteEdit, SideNote};
+use weft_proto::{ItemBody, SideNote};
 
-use super::{thread, Layout, Meta};
-use crate::{notebook, transfer::snapshot};
+use super::{Layout, Meta};
+use crate::transfer::snapshot;
 
 pub(super) struct Links<'a> {
     folders: HashMap<String, &'a Path>,
     attachments: HashMap<String, String>,
-    copies: thread::Copies<'a>,
-    original: String,
-    previous: String,
 }
 
 impl<'a> Links<'a> {
-    pub fn new(layout: &Layout, paths: &'a [PathBuf], copies: thread::Copies<'a>) -> Self {
+    pub fn new(layout: &Layout, paths: &'a [PathBuf]) -> Self {
         let folders = layout
             .names
             .iter()
@@ -29,17 +25,12 @@ impl<'a> Links<'a> {
             .collect();
         Self {
             folders,
-            copies,
             attachments: HashMap::new(),
-            original: String::new(),
-            previous: String::new(),
         }
     }
 
     pub fn reset(&mut self, attachments: HashMap<String, String>) {
         self.attachments = attachments;
-        self.original.clear();
-        self.previous.clear();
     }
 
     fn path(&self, name: &str) -> Option<String> {
@@ -231,41 +222,6 @@ impl<'a> Links<'a> {
             _ => {}
         }
     }
-
-    // A path can be split across several revisions. Rebuild the original
-    // in order, then derive the small replacement for the relocated copy.
-    pub fn revision(&mut self, edit: &mut NoteEdit) -> Result<()> {
-        notebook::replace(&mut self.original, edit)?;
-        let mut next = self.original.clone();
-        thread::links(&mut next, &self.copies);
-        self.markdown(&mut next);
-        let prefix = self
-            .previous
-            .chars()
-            .zip(next.chars())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let mut a = self.previous.chars();
-        let mut b = next.chars();
-        for _ in 0..prefix {
-            a.next();
-            b.next();
-        }
-        let suffix = a
-            .clone()
-            .rev()
-            .zip(b.clone().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        edit.start = prefix.try_into()?;
-        edit.remove = (a.count() - suffix).try_into()?;
-        for _ in 0..suffix {
-            b.next_back();
-        }
-        edit.insert = b.as_str().to_owned();
-        self.previous = next;
-        Ok(())
-    }
 }
 
 #[test]
@@ -273,7 +229,7 @@ fn rewrites_only_markdown_file_destinations() {
     let mut layout = Layout::default();
     layout.names.insert("/old".into(), 0);
     let paths = [PathBuf::from("/new folder")];
-    let links = Links::new(&layout, &paths, HashMap::new());
+    let links = Links::new(&layout, &paths);
     let examples = r#"
 Plain /old/file and `<file:///old/file>` and `[code](/old/file)`.
 [web](https://example.invalid/old/file) <https://example.invalid/old/file>

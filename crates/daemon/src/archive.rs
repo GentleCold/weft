@@ -370,6 +370,7 @@ mod layout;
 mod links;
 pub(crate) use layout::Layout;
 mod receipt;
+mod revisions;
 pub(crate) use receipt::installed;
 pub use receipt::{committed, matches, proof, release, Inventory};
 mod native;
@@ -1070,7 +1071,7 @@ fn unpack(
     let mut inventory = receipt::Files::default();
     let mut sessions = HashSet::new();
     let mut current = None;
-    let mut redirect = links::Links::new(&layout, &paths, links.clone());
+    let mut redirect = links::Links::new(&layout, &paths);
     loop {
         match read(&mut input)? {
             Record::Session {
@@ -1263,13 +1264,9 @@ fn unpack(
                 )?;
             }
             Record::Thread(mut entry) => {
-                match &mut entry {
-                    thread::Entry::Aside(note) => {
-                        note.cwd = layout.relocate(&note.cwd, &paths);
-                        redirect.side(note);
-                    }
-                    thread::Entry::Revision(row) => redirect.revision(&mut row.edit)?,
-                    thread::Entry::Withdrawn(_) => {}
+                if let thread::Entry::Aside(note) = &mut entry {
+                    note.cwd = layout.relocate(&note.cwd, &paths);
+                    redirect.side(note);
                 }
                 let id = current.as_deref().context("missing thread")?;
                 entry.install(&tx, id)?;

@@ -16,7 +16,7 @@ import type { TermPhase } from "./TermPhase";
 import type { Terminal } from "./Terminal";
 import type { Usage } from "./Usage";
 
-export type DaemonToClient = { "type": "wake_index", reset: boolean, entries: { [key in string]: NextWake | null }, } | { "type": "notes_changed" } | { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "chunk", lane: Lane,
+export type DaemonToClient = { "type": "wake_index", reset: boolean, entries: { [key in string]: NextWake | null }, } | { "type": "welcome", version: string, } | { "type": "rejected", reason: string, } | { "type": "chunk", lane: Lane,
 /**
  * Total byte length on each raw file block.
  */

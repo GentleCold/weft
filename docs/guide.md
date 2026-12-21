@@ -51,7 +51,7 @@ reply and disappears from the sidebar.
 
 Choose **New session** in the thread header or send `/new` to start
 with an empty model context in the same thread. The model, working
-directory, messages and notes stay in place. The previous conversation
+directory and messages stay in place. The previous conversation
 stays in your history. On weftd 0.1.16 and later, a short hint after
 `/new` or a harness switch lets the agent decide whether to look up
 prior native sessions with `weft read`. Wait for pending turns and
@@ -156,7 +156,7 @@ Select one to enlarge it. Remote images stay links.
 
 A small stack below the conversation shows the
 current tool. Its top card changes with each call. Completed steps fold
-into one summary per turn. Each subagent has its own stack and counts.
+in place. A progress message, skill or remote card starts a new group. Each subagent has its own stack and counts.
 Running subagents stay at the end of the thread. Each card returns to
 its original step when the subagent stops. Expand it for replies and steps with details. Calls without details
 contribute only to the counts, even if a call failed.
@@ -275,14 +275,10 @@ and WIF 1.1 files. Check shaft count, floats and
 sett before weaving. Earlier work, including partial pieces, remains
 available to view.
 
-## Keep what you learn
+## Quote a selection
 
-- **Quote a selection.** Add a passage to the current composer,
-  keeping any existing draft. The fork button below a reply opens a new
-  thread to the right when space permits.
-- **Take a note.** Open the note in the thread header to edit and save it.
-  If another device saves first, compare the two versions before replacing
-  the saved one. Agents cannot read the note through Weft.
+Add a passage to the current composer, keeping any existing draft.
+The fork button below a reply opens a new thread to the right when space permits.
 
 ## Connect threads
 
@@ -334,7 +330,7 @@ An unavailable index is marked `unavailable`.
 Use `weft delete THREAD_ID` to archive an idle child or a thread the user
 mentioned from the current thread with `@`. Restore it from **Archive**.
 Only `weft delete THREAD_ID --purge` permanently removes an already
-archived thread, including its Weft history and note. Use the full ID.
+archived thread, including its Weft history. Use the full ID.
 The link must predate the archive and still be valid. Mentioning an
 already archived thread grants read access only. You cannot delete the current thread,
 a thread that only mentioned you, or an unrelated thread. Both machines
@@ -440,8 +436,8 @@ of run. Review held messages separately.
 
 ## Arrange the workspace
 
-The shared bar holds project tools and **Layout**. Each thread has its
-own new session, notes and wake controls. Split the active pane to the
+The toolbar groups **New session** and **Wakes** for the active thread
+with the project tools and **Layout**. Split the active pane to the
 right, choose another thread and split that pane below to keep one tall
 pane next to two stacked panes. Arrange up to six threads and drag them
 in the layout menu or use Alt+←/→. Drag a divider or use its arrow keys.
@@ -531,7 +527,7 @@ selection Ctrl+C can interrupt a job. Ctrl/Cmd+click opens a link.
 Check multiline pastes. Restarting the daemon ends its terminals.
 
 On a phone, Search and Files sit beside the title. Open the grid for
-notes, instructions, terminals, scheduled wakes and other open panes.
+a new session, wakes, instructions, terminals and other open panes.
 Find Git under Files.
 Choose Archive at the foot of the sidebar to replace the project list
 with archived threads on the selected machine. The current conversation
@@ -559,7 +555,10 @@ through another machine. Only the trusted client can approve invitations.
   memories. A missing index can mean the CLI has yet to consolidate them.
 - **Extensions** manages shared skills in `~/.agents/skills`. Disabling
   moves them to `~/.agents/skills-disabled`. Weft maintains links for
-  Claude Code. Built-in, project and separately installed skills keep
+  Claude Code. Its personal skills and commands come from
+  `~/.claude/skills` and `~/.claude/commands` or the active
+  `CLAUDE_CONFIG_DIR`. Local Claude sessions use auto memory by default.
+  Built-in, project and separately installed skills keep
   their own scope. Restart the CLI after changes.
 - **Usage** shows daily activity by machine, project and engine. Select a day
   in the calendar to see its totals and shares. Select it again to clear it.
@@ -590,7 +589,7 @@ on Antigravity. It cannot enlarge the model window.
 ## Moving a project between machines
 
 For one thread, choose **Copy to another machine** in its menu. Pick an
-existing project to copy the discussion, notes, attachments and available
+existing project to copy the discussion, attachments and available
 native history without changing the destination files or worktrees.
 Choose a new directory to include project files and related worktrees.
 The original thread stays in place. Verify the copy before using it.
@@ -615,7 +614,7 @@ Check [what it contains](security.md#client-archives).
 
 ## Archive and restore
 
-Archive a finished thread to keep its messages, files and notes available
+Archive a finished thread to keep its messages and files available
 for reading. An `@` reference still gives read-only access to its session
 index. It cannot
 receive instructions or run a schedule. Restore it to continue.

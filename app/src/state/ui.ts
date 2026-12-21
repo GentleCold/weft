@@ -1,4 +1,3 @@
-import { dropNote, localNote } from "./noteDraft";
 import { closeThreadPanel, forgetPanel, hasPanelDraft } from "./thread";
 // What is on screen: the sessions side by side, the part a narrow window
 // shows, what the viewer has open, and the open dialog.
@@ -535,7 +534,7 @@ export function changeMode(mode: WorkMode) {
 
 export function revealSession(id: string): void {
   // A notification opens the conversation even when a narrow pane was
-  // displaying a note, a side question or a wake editor. Keep their drafts.
+  // displaying a wake editor. Keep its draft.
   closeThreadPanel(id);
   setZoomed(null);
   select(id);
@@ -696,13 +695,12 @@ export function closeViews(): void {
 }
 
 export function hasSessionWork(id: string) {
-  return !!localNote(id) || hasPanelDraft(id) || hasUnfinishedAnswers(id) ||
+  return hasPanelDraft(id) || hasUnfinishedAnswers(id) ||
     open.some((tab) => "sessionId" in tab && tab.sessionId === id && drafts.has(tab));
 }
 
 export function closeSessionViews(sessionId: string): void {
   forgetPanel(sessionId);
-  dropNote(sessionId, true);
   for (const list of [past, future]) {
     for (let i = list.length - 1; i >= 0; i--) {
       if (list[i].from.sessionId === sessionId || list[i].to.sessionId === sessionId) list.splice(i, 1);

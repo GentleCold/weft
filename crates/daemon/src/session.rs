@@ -229,10 +229,6 @@ pub enum Cmd {
         edit: weft_proto::StashEdit,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    EditNote {
-        change: weft_proto::NoteEdit,
-        receipt: input::Receipt,
-    },
     Authorization {
         id: String,
         reply: oneshot::Sender<Reply>,
@@ -335,7 +331,6 @@ impl Cmd {
                 | Self::SnapshotReady(_)
                 | Self::Draft { .. }
                 | Self::Stash { .. }
-                | Self::EditNote { .. }
                 | Self::Unqueue { .. }
                 | Self::RecallQueued { .. }
         )
@@ -991,25 +986,6 @@ impl Session {
                 reply,
             } => {
                 let _ = reply.send(self.stash(&run_id, key, edit).await);
-            }
-            Cmd::EditNote { change, receipt } => {
-                let version = change.base.saturating_add(1);
-                let ok = self
-                    .shared
-                    .config
-                    .borrow()
-                    .available_session(&self.id, true)
-                    .is_ok();
-                let result = if ok {
-                    self.shared
-                        .store
-                        .edit_note(self.id.clone(), change)
-                        .await
-                        .map(|_| Reply::NoteSaved { version })
-                } else {
-                    Err("thread unavailable".into())
-                };
-                let _ = receipt.send(result);
             }
             Cmd::PrepareRun {
                 run_id,

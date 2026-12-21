@@ -448,7 +448,6 @@ pub(crate) fn incoming(
 pub(crate) enum Operation {
     Index,
     Read(ReadThread),
-    Note(Option<u32>),
     Send {
         id: String,
         text: String,
@@ -598,7 +597,7 @@ pub(crate) async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) ->
     let thread = grant.marker.clone();
     timeout(DEADLINE, async {
         let answer = match op {
-            Operation::Read(_) | Operation::Note(_) => anyhow::bail!("unsupported lookup"),
+            Operation::Read(_) => anyhow::bail!("unsupported lookup"),
             Operation::Index => {
                 let snapshot = config.clone();
                 node.store()

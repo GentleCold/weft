@@ -70,7 +70,7 @@ fn install(db: &mut Connection, input: &mut impl Read) -> Result<usize> {
         anyhow::bail!("missing test session");
     };
     let tx = db.transaction()?;
-    let mut redirect = links::Links::new(&Layout::default(), &[], HashMap::new());
+    let mut redirect = links::Links::new(&Layout::default(), &[]);
     let (len, _) = Restore {
         source: &id,
         id: TARGET,
@@ -340,7 +340,7 @@ fn repeated_transfer_checks_current_and_original_ids_in_either_order() -> Result
                 Batch::default(),
                 &mut meta,
                 &mut aliases,
-                &mut links::Links::new(&Layout::default(), &[], HashMap::new()),
+                &mut links::Links::new(&Layout::default(), &[]),
                 |file| {
                     let path = if file.path.starts_with(ID) {
                         "/new/a.png"
