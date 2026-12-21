@@ -162,6 +162,24 @@ impl Channel {
         self.aliases.get(id).map_or(id, String::as_str)
     }
 
+    // Decide once for the whole snapshot. A fragment may omit earlier
+    // thoughts or tools, shifting every following block. A complete array
+    // keeps its indices even when several streams have a common prefix.
+    fn snapshot(&self, key: Option<&str>, parts: &[Value]) -> bool {
+        parts.len() > 1
+            && self
+                .messages
+                .get(key.unwrap_or(&self.current))
+                .is_some_and(|blocks| {
+                    blocks.iter().all(|(&index, block)| {
+                        let kind = if block.thought { "thinking" } else { "text" };
+                        parts
+                            .get(index as usize)
+                            .is_some_and(|part| part["type"] == kind)
+                    })
+                })
+    }
+
     // One assistant event can carry just one block, or repeat earlier
     // blocks of the same message. Never merge prose across native messages.
     fn echo(
@@ -181,20 +199,6 @@ impl Channel {
             let start = b.text.trim();
             !start.is_empty() && normalized.starts_with(start)
         };
-        // A fragment can omit earlier tools or thoughts. Its array position
-        // then precedes the native block containing the same text or prefix.
-        let index = index.filter(|index| {
-            let later = || {
-                blocks.range(index.saturating_add(1)..).any(|(_, b)| {
-                    b.thought == thought
-                        && (same(b) || (b.echo_id.is_none() && (prefix(b) || b.text.is_empty())))
-                })
-            };
-            match blocks.get(index) {
-                Some(at) => at.thought == thought && (same(at) || !later()),
-                None => !later(),
-            }
-        });
         let block = if let Some(index) = index {
             let block = blocks.get_mut(&index).filter(|b| b.thought == thought)?;
             if block.echo_id.is_some() {
@@ -291,6 +295,10 @@ impl Adapter {
             None
         };
         let blocks = native["content"].as_array().map_or(&[][..], Vec::as_slice);
+        let snapshot = self
+            .streams
+            .get(parent.unwrap_or_default())
+            .is_some_and(|c| c.snapshot(key, blocks));
         for (index, part) in blocks.iter().enumerate() {
             let kind = part["type"].as_str().unwrap_or_default();
             if kind == "tool_use" {
@@ -319,7 +327,7 @@ impl Adapter {
                 .streams
                 .get_mut(parent.unwrap_or_default())
                 .filter(|_| !local);
-            let position = (blocks.len() > 1).then_some(index as u64);
+            let position = snapshot.then_some(index as u64);
             let uuid = message["uuid"].as_str().filter(|id| !id.is_empty());
             let echo = channel.and_then(|c| c.echo(key, position, uuid, thought, text));
             let streamed = echo.is_some();
@@ -720,6 +728,20 @@ mod tests {
             let channel = &adapter.streams[""];
             assert_eq!(channel.messages[&channel.current][&0].text, text);
         }
+        for (index, text) in [(0, "H"), (1, "Hello")] {
+            adapter.stream(None, &json!({"api_message_id":"overlap", "event":{
+                "type":"content_block_start","index":index, "content_block":{"type":"text","text":text}
+            }}));
+        }
+        adapter.assistant(
+            None,
+            &json!({"message":{"id":"overlap","content":[
+                {"type":"text","text":"Hello world"},{"type":"text","text":"Hello again"}
+            ]}}),
+        );
+        let snapshot = &adapter.streams[""].messages["overlap"];
+        assert_eq!(snapshot[&0].text, "Hello world");
+        assert_eq!(snapshot[&1].text, "Hello again");
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -727,7 +749,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 12);
+        assert_eq!(visible, 16);
     }
 
     #[test]
@@ -747,8 +769,15 @@ mod tests {
             );
         }
         // A [text, tool] fragment omitted the leading thought.
+        assert!(!channel.snapshot(
+            None,
+            &[
+                serde_json::json!({"type":"text"}),
+                serde_json::json!({"type":"tool_use"})
+            ]
+        ));
         assert_eq!(
-            channel.echo(None, Some(0), None, false, "reply"),
+            channel.echo(None, None, None, false, "reply"),
             Some(Echo::Duplicate)
         );
         assert!(channel.message(None)[&0].echo_id.is_none());
@@ -777,12 +806,19 @@ mod tests {
                 deferred: None,
             },
         );
+        assert!(!channel.snapshot(
+            None,
+            &[
+                serde_json::json!({"type":"text"}),
+                serde_json::json!({"type":"tool_use"})
+            ]
+        ));
         assert_eq!(
-            channel.echo(None, Some(0), Some("a"), false, "Hello world"),
+            channel.echo(None, None, Some("a"), false, "Hello world"),
             Some(Echo::Update("after-tool".into()))
         );
         assert_eq!(
-            channel.echo(None, Some(0), Some("a"), false, "Hello world"),
+            channel.echo(None, None, Some("a"), false, "Hello world"),
             Some(Echo::Duplicate)
         );
     }

@@ -309,7 +309,7 @@ function Memory(props: { sessionId: string }): JSX.Element {
             </Show>
             <Show when={enabled()}>{(list) => (
               <button class="context-link" type="button" onClick={() => showPanel("extensions")}>
-                {skills.data()?.plugins_unavailable ? t.panel.partialSkills : t.panel.skillsOn(list().length)}
+                {skills.data()?.partial ? t.panel.partialSkills : t.panel.skillsOn(list().length)}
                 <Icon name="chevron" />
               </button>
             )}</Show>

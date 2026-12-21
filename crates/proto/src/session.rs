@@ -971,10 +971,10 @@ pub enum Reply {
     },
     Extensions {
         extensions: Vec<Extension>,
-        /// Local files are available even when the CLI cannot list plugins.
+        /// Discovery was incomplete. Show available entries and allow a retry.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        plugins_unavailable: Option<bool>,
+        partial: Option<bool>,
     },
     /// The answer to `Query::Memory`, in the order the files are listed.
     Memory {

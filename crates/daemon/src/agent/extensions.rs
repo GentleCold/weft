@@ -38,7 +38,7 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
     extensions.extend(mcp::servers(launch).await);
     Ok(Reply::Extensions {
         extensions,
-        plugins_unavailable: partial.then_some(true),
+        partial: partial.then_some(true),
     })
 }
 
@@ -73,10 +73,11 @@ pub async fn set(launch: &Launch, id: &str, enabled: bool) -> Result<Reply, Stri
 
 /// Personal skills take priority over project skills and both take
 /// priority over legacy commands. A linked skill has only one entry.
-async fn claude_files(config: &Path, cwd: &Path) -> Vec<Extension> {
-    let mut skills = skills_in(&config.join("skills"), "user", true).await;
-    let mut commands = commands_in(&config.join("commands"), "user", true).await;
-    let canonical = tokio::fs::canonicalize(cwd).await.ok();
+async fn claude_files(config: &Path, cwd: &Path) -> (Vec<Extension>, bool) {
+    let mut files = DefinitionScan::default();
+    let mut skills = files.skills(&config.join("skills"), "user", true).await;
+    let mut commands = files.commands(&config.join("commands"), "user", true).await;
+    let canonical = files.read(tokio::fs::canonicalize(cwd).await);
     let cwd = canonical.as_deref().unwrap_or(cwd);
     let mut checkout = None;
     for dir in cwd.ancestors() {
@@ -86,21 +87,28 @@ async fn claude_files(config: &Path, cwd: &Path) -> Vec<Extension> {
                 break;
             }
             Ok(false) => continue,
-            Err(_) => break,
+            Err(_) => {
+                files.incomplete = true;
+                break;
+            }
         }
     }
     for dir in super::memory::within(cwd, checkout) {
         let project = dir.join(".claude");
         if project != config {
-            skills.extend(skills_in(&project.join("skills"), "project", true).await);
-            commands.extend(commands_in(&project.join("commands"), "project", true).await);
+            skills.extend(files.skills(&project.join("skills"), "project", true).await);
+            commands.extend(
+                files
+                    .commands(&project.join("commands"), "project", true)
+                    .await,
+            );
         }
     }
     let mut paths = std::collections::HashSet::new();
     let mut names = std::collections::HashSet::new();
     let mut result = Vec::new();
     for item in skills.into_iter().chain(commands) {
-        let Ok(real) = tokio::fs::canonicalize(&item.path).await else {
+        let Some(real) = files.read(tokio::fs::canonicalize(&item.path).await) else {
             continue;
         };
         if !paths.contains(&real) && names.insert(item.name.clone()) {
@@ -108,7 +116,7 @@ async fn claude_files(config: &Path, cwd: &Path) -> Vec<Extension> {
             result.push(item);
         }
     }
-    result
+    (result, files.incomplete)
 }
 
 #[derive(serde::Deserialize)]
@@ -130,7 +138,8 @@ fn claude_plugins(listed: &str) -> Option<Vec<ClaudePlugin>> {
 async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     super::skills::prepare_claude(launch).await;
     // Local skills and commands do not depend on the plugin registry.
-    let mut extensions = claude_files(&claude::config_dir(launch), &launch.cwd).await;
+    let (mut extensions, mut partial) =
+        claude_files(&claude::config_dir(launch), &launch.cwd).await;
     let listing = run(launch, &["plugin", "list", "--json"]);
     let Ok(Ok(listed)) = tokio::time::timeout(Duration::from_secs(5), listing).await else {
         return (extensions, true);
@@ -138,7 +147,6 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     let Some(plugins) = claude_plugins(&listed) else {
         return (extensions, true);
     };
-    let mut partial = false;
     let mut plugin_skills = Vec::new();
     let mut plugin_commands = Vec::new();
     let mut plugin_servers = Vec::new();
@@ -170,8 +178,10 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
                 .unwrap_or_default();
             item.description = describe(manifest["description"].as_str().unwrap_or(""));
             item.path = readme(root).await;
-            plugin_skills.extend(skills_in(&root.join("skills"), name, enabled).await);
-            plugin_commands.extend(commands_in(&root.join("commands"), name, enabled).await);
+            let mut scan = DefinitionScan::default();
+            plugin_skills.extend(scan.skills(&root.join("skills"), name, enabled).await);
+            plugin_commands.extend(scan.commands(&root.join("commands"), name, enabled).await);
+            partial |= enabled && scan.incomplete;
             plugin_servers.extend(mcp::of_plugin(root, name, enabled).await);
         } else if enabled && market != "builtin" {
             // Claude Code ships @builtin commands in the executable. They
@@ -317,6 +327,9 @@ fn open_front_matter(text: &str) -> bool {
 }
 
 async fn header(file: &Path) -> std::io::Result<String> {
+    if !tokio::fs::metadata(file).await?.is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     let mut input = tokio::fs::File::open(file).await?;
     let mut text = Vec::new();
     (&mut input)
@@ -334,71 +347,62 @@ async fn header(file: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-/// The skills in a directory of skills: every subdirectory with a `SKILL.md`.
 pub(super) async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
-    let mut skills = Vec::new();
-    let Ok(mut reader) = tokio::fs::read_dir(dir).await else {
-        return skills;
-    };
-    while let Ok(Some(entry)) = reader.next_entry().await {
-        let file = entry.path().join("SKILL.md");
-        let Ok(header) = header(&file).await else {
-            continue;
-        };
-        let folder = entry.file_name().to_string_lossy().into_owned();
-        skills.push(Extension {
-            id: format!("skill:{}", entry.path().display()),
-            kind: ExtensionKind::Skill,
-            name: front_matter(&header, "name").unwrap_or(folder),
-            description: describe(&front_matter(&header, "description").unwrap_or_default()),
-            source: source.to_string(),
-            enabled,
-            disabled_by_cli: None,
-            user_invocable: user_invocable(&header),
-            switchable: false,
-            path: file.to_string_lossy().into_owned(),
-        });
-    }
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
-    skills
+    DefinitionScan::default().skills(dir, source, enabled).await
 }
 
-/// The commands in a directory of commands: every Markdown file, named by
-/// the file. A command says what it is for at its top, or else in its first
-/// line.
-async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
-    let mut commands = Vec::new();
-    let mut folders = vec![(dir.to_path_buf(), 0)];
-    while let Some((folder, depth)) = folders.pop() {
-        let Ok(mut reader) = tokio::fs::read_dir(&folder).await else {
-            continue;
-        };
-        while let Ok(Some(entry)) = reader.next_entry().await {
-            let file = entry.path();
-            if entry.file_type().await.is_ok_and(|kind| kind.is_dir()) {
-                if depth < COMMAND_DEPTH {
-                    folders.push((file, depth + 1));
-                }
-                continue;
+#[derive(Default)]
+struct DefinitionScan {
+    incomplete: bool,
+}
+
+impl DefinitionScan {
+    fn read<T>(&mut self, result: std::io::Result<T>) -> Option<T> {
+        self.incomplete |= result.is_err();
+        result.ok()
+    }
+
+    // Plugins can omit either directory. An existing directory that cannot
+    // be enumerated is different: its invocation restrictions are unknown.
+    async fn directory(&mut self, dir: &Path) -> Option<tokio::fs::ReadDir> {
+        match tokio::fs::read_dir(dir).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.incomplete |= tokio::fs::symlink_metadata(dir).await.is_ok();
+                None
             }
-            let Some(name) = file
-                .strip_prefix(dir)
-                .ok()
-                .and_then(Path::to_str)
-                .and_then(|name| name.strip_suffix(".md"))
-            else {
-                continue;
+            result => self.read(result),
+        }
+    }
+
+    async fn skills(&mut self, dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
+        let mut skills = Vec::new();
+        let Some(mut reader) = self.directory(dir).await else {
+            return skills;
+        };
+        while let Some(Some(entry)) = self.read(reader.next_entry().await) {
+            let file = entry.path().join("SKILL.md");
+            let header = match header(&file).await {
+                Ok(value) => value,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    self.incomplete |= tokio::fs::symlink_metadata(&file).await.is_ok();
+                    continue;
+                }
+                Err(_) => {
+                    self.incomplete = true;
+                    continue;
+                }
             };
-            let Ok(header) = header(&file).await else {
-                continue;
-            };
-            let said =
-                front_matter(&header, "description").unwrap_or_else(|| opening_line(&header));
-            commands.push(Extension {
-                id: format!("command:{}", file.display()),
-                kind: ExtensionKind::Command,
-                name: name.replace(std::path::MAIN_SEPARATOR, ":"),
-                description: describe(&said),
+            let folder = entry.file_name().to_string_lossy().into_owned();
+            skills.push(Extension {
+                id: format!("skill:{}", entry.path().display()),
+                kind: ExtensionKind::Skill,
+                name: front_matter(&header, "name").unwrap_or(folder),
+                description: describe(&front_matter(&header, "description").unwrap_or_default()),
                 source: source.to_string(),
                 enabled,
                 disabled_by_cli: None,
@@ -407,9 +411,61 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
                 path: file.to_string_lossy().into_owned(),
             });
         }
+        skills.sort_by(|a, b| a.name.cmp(&b.name));
+        skills
     }
-    commands.sort_by(|a, b| a.name.cmp(&b.name));
-    commands
+
+    /// The commands in a directory of commands: every Markdown file, named by
+    /// the file. A command says what it is for at its top, or else in its first
+    /// line.
+    async fn commands(&mut self, dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
+        let mut commands = Vec::new();
+        let mut folders = vec![(dir.to_path_buf(), 0)];
+        while let Some((folder, depth)) = folders.pop() {
+            let Some(mut reader) = self.directory(&folder).await else {
+                continue;
+            };
+            while let Some(Some(entry)) = self.read(reader.next_entry().await) {
+                let file = entry.path();
+                let Some(kind) = self.read(entry.file_type().await) else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    if depth < COMMAND_DEPTH {
+                        folders.push((file, depth + 1));
+                    }
+                    continue;
+                }
+                let Some(name) = file
+                    .strip_prefix(dir)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .and_then(|name| name.strip_suffix(".md"))
+                else {
+                    continue;
+                };
+                let Some(header) = self.read(header(&file).await) else {
+                    continue;
+                };
+                let said =
+                    front_matter(&header, "description").unwrap_or_else(|| opening_line(&header));
+                commands.push(Extension {
+                    id: format!("command:{}", file.display()),
+                    kind: ExtensionKind::Command,
+                    name: name.replace(std::path::MAIN_SEPARATOR, ":"),
+                    description: describe(&said),
+                    source: source.to_string(),
+                    enabled,
+                    disabled_by_cli: None,
+                    user_invocable: user_invocable(&header),
+                    switchable: false,
+                    path: file.to_string_lossy().into_owned(),
+                });
+            }
+        }
+        commands.sort_by(|a, b| a.name.cmp(&b.name));
+        commands
+    }
 }
 
 /// The first line of a file's own text, after the block at its top and
@@ -509,6 +565,22 @@ fn describe(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn absent_plugin_folders_are_optional_but_failed_reads_need_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let commands = dir.path().join("commands");
+        let mut scan = DefinitionScan::default();
+        scan.commands(&commands, "audit", true).await;
+        assert!(!scan.incomplete);
+        std::fs::write(&commands, "unexpected file").unwrap();
+        scan.commands(&commands, "audit", true).await;
+        assert!(scan.incomplete);
+        let mut scan = DefinitionScan::default();
+        std::fs::create_dir_all(dir.path().join("check/SKILL.md")).unwrap();
+        scan.skills(dir.path(), "audit", true).await;
+        assert!(scan.incomplete);
+    }
+
     #[test]
     fn plugin_inventory_requires_identity_and_status_but_not_an_install_path() {
         assert!(claude_plugins(r#"[{"id":"check@tools","enabled":false}]"#).is_some());
@@ -607,7 +679,8 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(config.join("skills/global"), project.join("skills/linked"))
             .unwrap();
-        let items = claude_files(&config, &root.join("src")).await;
+        let (items, partial) = claude_files(&config, &root.join("src")).await;
+        assert!(!partial);
         assert_eq!(items[0].user_invocable, Some(false));
         assert_eq!(items[1].user_invocable, None);
         let names: Vec<_> = items
@@ -634,7 +707,8 @@ mod tests {
             std::fs::create_dir_all(&commands).unwrap();
             std::fs::write(commands.join(format!("{name}.md")), "Test").unwrap();
         }
-        let items = claude_files(&home.path().join("custom"), &cwd).await;
+        let (items, partial) = claude_files(&home.path().join("custom"), &cwd).await;
+        assert!(!partial);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "local");
     }

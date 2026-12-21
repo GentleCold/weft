@@ -219,8 +219,8 @@ daemon suppresses both directions until the Hub acknowledges retirement
 and replays unacknowledged revocations after a disconnect. Event watches
 retain the exact grant. A new link cannot awaken an old watch.
 
-Claude extension replies may set `plugins_unavailable` when the CLI
-cannot list plugins. Keep personal and project files visible, offer a
+Claude extension replies may set `partial` when the CLI or the filesystem
+cannot list all extensions. Keep available files visible, offer a
 retry and cache only complete replies. Search project extensions from
 the working directory up to its checkout, or only in that directory
 outside a checkout. An optional `user_invocable` flag keeps model-only

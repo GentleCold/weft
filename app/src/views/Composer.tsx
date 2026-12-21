@@ -301,10 +301,10 @@ export function Composer(props: {
   createEffect(() => [choosing() && !shut(), scope()] as const, ([open, key]) => {
     if (!open || wanted === key) return;
     wanted = key;
-    extensions(sessionId).then(({ extensions, plugins_unavailable }) => {
+    extensions(sessionId).then(({ extensions, partial }) => {
       if (wanted !== key) return;
-      setSkills({ key, items: extensions, partial: !!plugins_unavailable });
-      if (plugins_unavailable) wanted = "";
+      setSkills({ key, items: extensions, partial: !!partial });
+      if (partial) wanted = "";
     }).catch(() => { if (wanted === key) wanted = ""; });
   });
 

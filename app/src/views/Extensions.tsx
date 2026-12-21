@@ -18,7 +18,7 @@ const KINDS = ["plugin", "skill", "command", "mcp"] as const;
 export function Extensions(props: { sessionId: string }): JSX.Element {
   const listing = createLoad(() => extensions(props.sessionId), { clearOnError: true });
   const list = () => listing.data()?.extensions;
-  const partial = () => !!listing.data()?.plugins_unavailable;
+  const partial = () => !!listing.data()?.partial;
   const [failure, setFailure] = createSignal("");
   const problem = () => listing.problem() || failure();
   const switching = () => content.views[props.sessionId]?.switchingExtension;
@@ -81,7 +81,7 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
       </label>
       <Show when={partial()}>
         <p class="hint" role="status">
-          {t.panel.pluginsUnavailable}{" "}
+          {t.panel.partialExtensions}{" "}
           <Show when={extensionKind() === "plugin" && missingPlugins()}>
             <button type="button" class="link" onClick={() => setExtensionKind(undefined)}>
               {t.panel.showExtensions}

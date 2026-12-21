@@ -71,9 +71,9 @@ data: string | null, } | { "kind": "dir", path: string, digest?: string, entries
  */
 revision: string | null, root: string, patch: string, deleted: boolean, truncated: boolean, } | { "kind": "extensions", extensions: Array<Extension>,
 /**
- * Local files are available even when the CLI cannot list plugins.
+ * Discovery was incomplete. Show available entries and allow a retry.
  */
-plugins_unavailable?: boolean, } | { "kind": "memory", files: Array<MemoryFile>,
+partial?: boolean, } | { "kind": "memory", files: Array<MemoryFile>,
 /**
  * Absent when the harness setting could not be determined.
  */

@@ -891,7 +891,7 @@ export const t = {
     noMatch: "没有匹配的。",
     off: "已停用",
     showExtensions: "查看所有扩展",
-    pluginsUnavailable: "暂时无法读取插件的完整信息。",
+    partialExtensions: "部分扩展信息暂时无法读取。",
     partialSkills: "查看可用技能",
     filterExtensions: "按名字、来源或说明筛选",
     readExtension: (name: string) => `看 ${name} 的说明`,
