@@ -628,7 +628,7 @@ function forkTitle(sourceId: string): string {
 function SessionRow(props: RowActions & { session: Session; depth: number; siblings: Session[] }): JSX.Element {
   const project = createMemo(() => projectOf(props.session));
   const origin = () => props.onOpenPin && project();
-  const machineName = () => origin() && hub.machines.length > 1 && byId(hub.machines, origin()?.machine_id)?.name;
+  const machineName = () => hub.machines.length > 1 && byId(hub.machines, origin()?.machine_id)?.name;
   const title = () => {
     const project = origin();
     const name = props.session.title || t.side.untitled;
@@ -792,13 +792,16 @@ function SessionRow(props: RowActions & { session: Session; depth: number; sibli
                 </span>
               )}
             </Show>
-            <Show when={slot()} fallback={
-              <Show when={origin()} fallback={<span class="row-time">{relativeTime(props.session.updated_at)}</span>}>
-                {(project) => <span class={{ "pin-origin": true, "pin-machine": !!machineName() }} title={title()}>
-                  {machineName() || projectName(project())}
-                </span>}
-              </Show>
+            <Show when={origin()} fallback={
+              <Show when={!slot()}><span class="row-time">{relativeTime(props.session.updated_at)}</span></Show>
             }>
+              {(project) => <Show when={machineName() || !slot()}>
+                <span class={{ "pin-origin": true, "pin-machine": !!machineName() }} title={title()}>
+                  {machineName() || projectName(project())}
+                </span>
+              </Show>}
+            </Show>
+            <Show when={slot()}>
               {(number) => <span class="pane-number mono" aria-label={t.side.paneNumber(number())}>{number()}</span>}
             </Show>
           </small>
