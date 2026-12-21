@@ -239,8 +239,8 @@ impl Channel {
                 repeated = true;
             }
             // Echoes can arrive out of order, or extend a truncated stream
-            // even after block_stop. Prefer exact text, then the longest
-            // matching prefix. Break ties in stream order.
+            // even after block_stop. Only an unambiguous prefix can
+            // identify a row before the other blocks are acknowledged.
             let pending = |b: &Block| b.thought == thought && b.echo_id.is_none();
             // Only one unacknowledged block may accept a correction.
             // A replay of an earlier block is never such a correction.
@@ -252,6 +252,12 @@ impl Channel {
                     .values()
                     .filter(|b| pending(b))
                     .all(|b| b.done && b.text.trim().is_empty());
+            let ambiguous = !repeated
+                && blocks
+                    .values()
+                    .filter(|b| pending(b) && prefix(b))
+                    .nth(1)
+                    .is_some();
             let candidate = blocks
                 .values_mut()
                 .rev()
@@ -260,7 +266,7 @@ impl Channel {
                     same(b)
                         || single
                         || (empty && b.text.trim().is_empty())
-                        || (!repeated && prefix(b))
+                        || (!repeated && !ambiguous && prefix(b))
                 })
                 .max_by_key(|b| (b.text == text, same(b), b.text.trim().len()));
             let Some(next) = candidate else {
@@ -280,7 +286,9 @@ impl Channel {
                         key: key.to_owned(),
                         candidates: blocks
                             .iter()
-                            .filter_map(|(&i, b)| pending(b).then_some(i))
+                            .filter_map(|(&i, b)| {
+                                (pending(b) && (!ambiguous || prefix(b))).then_some(i)
+                            })
                             .collect(),
                         uuid: uuid.unwrap_or_default().to_owned(),
                         thought,
@@ -333,6 +341,15 @@ impl Channel {
             });
             let id = if let Some(index) = exact.or_else(|| match c.candidates.as_slice() {
                 [only] if closing || blocks[only].done => Some(only),
+                // At close, no further confirmations can distinguish common prefixes.
+                rest if closing => rest
+                    .iter()
+                    .rev()
+                    .filter(|i| {
+                        let prefix = blocks[i].text.trim();
+                        !prefix.is_empty() && c.text.trim().starts_with(prefix)
+                    })
+                    .max_by_key(|i| blocks[i].text.trim().len()),
                 _ => None,
             }) {
                 let block = blocks.get_mut(index).unwrap();
@@ -1164,34 +1181,53 @@ mod tests {
         assert!(rx.recv().await.is_none());
     }
 
-    #[test]
-    fn a_stopped_stream_can_supply_the_prefix_of_a_later_complete_event() {
-        let mut channel = Channel::default();
-        channel.start(None, Some("message"));
-        for (index, text) in [(0, "\nHello  "), (1, "Separate"), (2, "Hell")] {
-            channel.message(None).insert(
-                index,
-                Block {
-                    id: text.into(),
-                    text: text.into(),
-                    thought: false,
-                    done: true,
-                    echo_id: None,
-                    deferred: None,
-                },
+    #[tokio::test]
+    async fn shared_prefixes_wait_for_confirmation_or_channel_close() {
+        let (events, _rx) = super::super::super::events::channel();
+        for confirm in [true, false] {
+            let mut channel = Channel::default();
+            channel.start(None, Some("message"));
+            for (index, text) in [(0, "\nHello  "), (1, "Separate"), (2, "Hell")] {
+                channel.message(None).insert(
+                    index,
+                    Block {
+                        id: text.into(),
+                        text: text.into(),
+                        thought: false,
+                        done: true,
+                        echo_id: None,
+                        deferred: None,
+                    },
+                );
+            }
+            assert_eq!(
+                channel.echo(None, None, Some("reply"), false, "Hello world"),
+                Some(Echo::Duplicate)
+            );
+            channel.reconcile(&events, None, false);
+            assert_eq!(channel.corrections.len(), 1);
+            if confirm {
+                assert_eq!(
+                    channel.echo(None, None, Some("exact"), false, "Hello"),
+                    Some(Echo::Duplicate)
+                );
+            }
+            channel.reconcile(&events, None, !confirm);
+            assert!(channel.corrections.is_empty());
+            assert_eq!(channel.message(None)[&1].text, "Separate");
+            assert_eq!(
+                channel.message(None)[&0].text,
+                if confirm { "\nHello  " } else { "Hello world" }
+            );
+            assert_eq!(
+                channel.message(None)[&2].text,
+                if confirm { "Hello world" } else { "Hell" }
+            );
+            assert_eq!(
+                channel.echo(None, None, Some("reply"), false, "Hello world"),
+                Some(Echo::Duplicate)
             );
         }
-        assert_eq!(
-            channel.echo(None, None, Some("reply"), false, "Hello world"),
-            Some(Echo::Update("\nHello  ".into()))
-        );
-        assert_eq!(channel.message(None)[&0].text, "Hello world");
-        assert_eq!(channel.message(None)[&1].text, "Separate");
-        assert_eq!(channel.message(None)[&2].text, "Hell");
-        assert_eq!(
-            channel.echo(None, None, Some("reply"), false, "Hello world"),
-            Some(Echo::Duplicate)
-        );
     }
 
     #[test]

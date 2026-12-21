@@ -467,6 +467,7 @@ test("new threads restore explicit machine and harness choices even after backgr
   assert.deepEqual(menu.order, ["c", "a"]);
   assert.equal(menu.provider("c"), undefined);
   assert.equal(menu.model("c", undefined), null);
+  assert.equal(menu.model("c", "old"), undefined);
   assert.equal(menu.effort("c"), "low");
   assert.equal(menu.provider("a"), "local");
   assert.equal(menu.model("a", "local"), "chosen");

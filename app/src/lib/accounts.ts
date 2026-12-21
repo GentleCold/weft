@@ -12,11 +12,11 @@ export function threadChoices(machine: string, presets: Preset[], sessions: Sess
   const recent = new Map<string, Session>();
   const models = new Map<string, Session>();
   const time = (s?: Session) => s?.created_at ?? s?.updated_at ?? -1;
-  for (const s of sessions) {
+  // Only older Hubs lack an explicit history of choices. Agent-created threads must not seed it.
+  if (!defaults) for (const s of sessions) {
     if (!ids.has(s.preset_id) || s.archived || s.needs_access) continue;
     const key = s.preset_id + "/" + (s.provider_id ?? "");
-    // Only older Hubs lack an explicit history of choices. Agent-created threads must not seed it.
-    if (!defaults && time(recent.get(s.preset_id)) < time(s)) recent.set(s.preset_id, s);
+    if (time(recent.get(s.preset_id)) < time(s)) recent.set(s.preset_id, s);
     if (time(models.get(key)) < time(s)) models.set(key, s);
   }
   if (!defaults) available.sort((a, b) => time(recent.get(b.id)) - time(recent.get(a.id)));

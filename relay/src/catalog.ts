@@ -568,7 +568,7 @@ export class Catalog {
           const dynamic = preset.cli === "agy";
           check(m.effort === null ? dynamic : EFFORTS[preset.cli].includes(m.effort));
           next.effort = m.effort;
-          await this.commitChoice(next, true);
+          await this.commitChoice(next);
           return preset.machine_id;
         }
         await this.commitSession(session, next);
@@ -706,19 +706,27 @@ export class Catalog {
 
   // Only a committed client choice seeds later threads. A fresh context
   // keeps the original thread's settings without changing the user's default.
-  async commitChoice(session: Session, tune = false) {
+  async commitChoice(session: Session) {
     const { preset_id, provider_id, model, effort } = session;
     const preset = this.presets.get(preset_id)!;
     const machine = this.machines.get(preset.machine_id)!;
     const before = this.sessions.get(session.id);
     const rows: RecordOf[] = [session];
-    if (tune && preset.cli !== "agy") rows.unshift({ ...preset, last_effort: effort! });
-    if (!preset.env_id && (!before || before.preset_id !== preset_id || before.provider_id !== provider_id ||
-        before.model !== model || before.effort !== effort)) {
-      const prior = machine.thread_defaults?.filter((c) => c.preset_id !== preset_id) ?? [];
+    const defaults = machine.thread_defaults ?? [];
+    const changed = !before || before.preset_id !== preset_id || before.provider_id !== provider_id ||
+      before.model !== model;
+    if (changed && !preset.env_id) {
+      const prior = defaults.filter(c => c.preset_id !== preset_id);
       // Antigravity effort options are only known for the current live model.
       const choice = { preset_id, provider_id, model, effort: preset.cli === "agy" ? null : effort };
       rows.unshift({ ...machine, thread_defaults: [choice, ...prior] });
+    } else if (!changed && preset.cli !== "agy" && effort && before.effort !== effort) {
+      // Tuning an older thread does not reselect its account, model or harness.
+      rows.unshift({ ...preset, last_effort: effort });
+      if (defaults.some(c => c.preset_id === preset_id && c.effort !== effort)) {
+        const choices = defaults.map(c => c.preset_id === preset_id ? { ...c, effort } : c);
+        rows.unshift({ ...machine, thread_defaults: choices });
+      }
     }
     await this.commit(rows);
   }

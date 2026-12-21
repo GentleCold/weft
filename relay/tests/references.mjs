@@ -296,6 +296,7 @@ test("Antigravity effort overrides stay with the thread and can return to the mo
   await tune("high");
   assert.equal(hub.sessions.get(parent.id).effort, "high");
   assert.equal(hub.presets.get(preset).last_effort, undefined);
+  assert.equal(hub.machines.get(machine).thread_defaults, undefined);
   const next = hub.start({ type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0,
     preset_id: preset, project_id: project, model: "next" }, "r");
   assert.equal(next.session.effort, null);
@@ -387,9 +388,11 @@ test("client choices commit with the thread and stay scoped to one machine and h
   assert.deepEqual(defaults(), records.get(machine).thread_defaults);
   assert.equal(hub.config({ id: "1".repeat(32) }, []).thread_defaults, undefined);
   await hub.commitChoice({ ...codex, run_id: "0".repeat(32) });
-  await hub.commit([create(preset)]);
+  const child = { ...create(preset), model: "temporary" };
+  await hub.commit([child]);
+  await hub.update({ type: "tune_session", id: child.id, run_id: child.run_id, archive_seen: 0, effort: "low" });
   assert.equal(defaults()[0].preset_id, other);
-  assert.equal(defaults()[1].provider_id, provider_id);
+  assert.deepEqual(defaults()[1], { preset_id: preset, provider_id, model: "sample", effort: "low" });
   await hub.commitChoice(create(preset));
   assert.equal(defaults()[0].provider_id, undefined);
   await hub.commitChoice(create(preset, provider_id));
