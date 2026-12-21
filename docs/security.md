@@ -47,7 +47,7 @@ Public requests can consume Cloudflare quota.
 | --- | --- |
 | Hub | Device public keys, credential hashes, machine and project paths, harness IDs and opaque machine provider IDs, last account, model and effort selections per machine and harness, user-set context limits, thread index, user-set titles, status and unread state. The Worker processes this metadata over TLS. Durable Object records are sealed with AES-GCM under the deployment key. Protect the Cloudflare account and Worker secrets. |
 | Relay | Endpoint addresses, room identifiers, timing and traffic sizes. The live Hub authorizes socket upgrades. Each client and machine authenticate their peer with enrolled Noise keys. Session data crosses the relay as ciphertext. |
-| Daemon | Weft transcripts, file changes, drafts, synchronized stashes, questions, historical revisions, uploads, local files and native CLI data. Protect these with OS permissions and disk encryption. Provider keys and preset environments are encrypted separately with a key in the data directory. Someone with the complete directory can recover them. |
+| Daemon | Weft transcripts, file changes, drafts, synchronized stashes, questions, uploads, local files and native CLI data. Protect these with OS permissions and disk encryption. Provider keys and preset environments are encrypted separately with a key in the data directory. Someone with the complete directory can recover them. |
 | Client | Pairing credentials, cached index and conversation pages, file and directory data, local drafts, pending stashes including their files and pending sends use a non-exportable device encryption key. Layout preferences and bookkeeping such as IDs, sizes and timestamps may be visible locally. Software running as the device user may still use the key. |
 
 The Worker checks the public Weft release manifest on GitHub. Its request
@@ -182,7 +182,7 @@ on a backup.
 | Scope | Full backup | Project transfer |
 | --- | --- | --- |
 | Index | Per-machine projects and order, presets, threads and their archive state | Selected project and mapped thread entries |
-| Conversation | Weft history, runs, synchronized drafts, queues and paused schedules, saved exchanges, historical revisions, referenced attachments and available native records | Selected threads and related material when history is included |
+| Conversation | Weft history, runs, synchronized drafts, queues and paused schedules, saved exchanges, referenced attachments and available native records | Selected threads and related material when history is included |
 | Workspace | Eligible project files and associated worktrees, Git data where safe | Selected directories and associated worktrees within the transfer |
 | Providers | Machine provider configuration including keys, and used preset environments with known login variables removed | Destination CLI account only. No source provider ID or key |
 | Device trust | Pair again separately | Unchanged |
@@ -191,12 +191,12 @@ The Claude memory panel reads the user-level `autoMemoryDirectory`
 when it is absolute or starts with `~/`. Project settings can turn
 memory off but cannot redirect the panel to another directory.
 
-Upgrading leaves existing notes on their machine. Full backups can
-restore the historical records. New thread and project copies exclude
-them. New clients have no editor and the daemon rejects old note
-requests. Save any text you need before upgrading. Unsynced drafts
-stay encrypted in the device profile. Switching profiles keeps them.
-Confirming removal of the profile also discards these local drafts.
+Upgrading permanently deletes Weft notes and their edit history. The client
+deletes unsynced note drafts when it opens each profile. Save any needed
+text before upgrading. Older daemons that require the two retired tables
+cannot reopen the updated database. Create a fresh backup after updating
+all machines. Existing encrypted backups remain unchanged and may contain
+notes. The updated daemon skips these records during restore.
 
 The backup covers connected machine data. A revoked machine's cached index,
 unsent device-only work, active terminal processes, cloud deployment keys,

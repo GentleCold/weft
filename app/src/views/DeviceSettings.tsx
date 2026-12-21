@@ -2,7 +2,6 @@
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { pendingWork } from "../lib/cache";
 import { control } from "../lib/cloud";
 import { delayText, reasonOf } from "../lib/format";
 import { bareRelay } from "../lib/tunnel";
@@ -200,12 +199,8 @@ export function DeviceSettings(props: { active: boolean }): JSX.Element {
         if (await confirm(t.pair.switchConfirm(next.domain, next.id.slice(-6)), t.pair.switchDevice)) {
           setProblem(await restoreConnection(next.id));
         }
-      } else {
-        const { retired } = await pendingWork();
-        const action = retired ? t.settings.discardAndUnpair : t.settings.unpair;
-        if (await confirm(t.settings.unpairConfirm(retired), action) && hub.pairing) {
-          setProblem(await unpair(hub.pairing) ?? "");
-        }
+      } else if (await confirm(t.settings.unpairConfirm, t.settings.unpair) && hub.pairing) {
+        setProblem(await unpair(hub.pairing) ?? "");
       }
     } catch {
       setProblem(t.settings.clearFailed);

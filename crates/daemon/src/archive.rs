@@ -370,7 +370,6 @@ mod layout;
 mod links;
 pub(crate) use layout::Layout;
 mod receipt;
-mod revisions;
 pub(crate) use receipt::installed;
 pub use receipt::{committed, matches, proof, release, Inventory};
 mod native;
@@ -537,7 +536,7 @@ pub fn pack(
                 upload_ids: batch.upload_ids,
             },
         )?;
-        thread::pack(&tx, &mut out, spec, &copies)?;
+        thread::pack(&tx, &mut out, &spec.id, &copies)?;
     }
     ensure!(links.is_empty(), "source session disappeared");
     {
@@ -1269,10 +1268,7 @@ fn unpack(
                     redirect.side(note);
                 }
                 let id = current.as_deref().context("missing thread")?;
-                // Older protocol 11 sources also sent revisions with project copies.
-                if !project || !matches!(entry, thread::Entry::Revision(_)) {
-                    entry.install(&tx, id)?;
-                }
+                entry.install(&tx, id)?;
             }
             Record::Upload { name, bytes } => {
                 let (name, expected) = files.remove(&name).context("unexpected upload")?;
@@ -1402,8 +1398,6 @@ fn unpack(
         ("review_points", "directory,branch,target,head,at"),
         ("withdrawn", "session,id"),
         ("asides", "session,series,number,exchange"),
-        ("notes", "session,version,at,title,projects,body"),
-        ("note_edits", "session,version,at,start,removed,inserted,source"),
     ] {
         tx.execute_batch(&format!("INSERT INTO main.{table} ({columns}) SELECT {columns} FROM incoming.{table}"))?;
     }

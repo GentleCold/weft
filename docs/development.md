@@ -215,9 +215,13 @@ Only the next deadlines, never the instructions, appear in the private
 machine-wide index. Restored schedules need fresh user confirmation.
 
 Protocol 11 clients can still send retired requests. Reject them with a
-failed reply and the original request ID. Keep historical revisions
-confined to version 3 backup recovery and permanent thread deletion.
-Leave device-only records sealed. Never serve Weft message bodies
+failed reply and the original request ID. After validating the store,
+drop the two recognized note tables together. New stores and staging
+databases omit them. Discard only note drafts when recovering device
+edits. Skip the old Revision entry on v3 import. Keep the reserved
+receipt count at zero. A receipt covering deleted revisions cannot
+verify an existing installation. Use a fresh backup or a full restore.
+Never serve Weft message bodies
 through the agent reader. Peer index lookup
 uses the optional Index operation on the authenticated protocol 11 route.
 Unsupported operations fail closed. Update both daemons for remote
@@ -272,8 +276,8 @@ An installation receipt covers the original transcript prefix and the
 attachment bytes. Project registration carries the destination presets as
 signed references. Verify the destination CLI and environment. A project copy
 uses the destination account and never installs providers. Full backups keep
-thread provider IDs, machine profiles, withdrawn prompt keys, saved exchanges
-and historical revisions for recovery.
+thread provider IDs, machine profiles, withdrawn prompt keys and saved
+exchanges.
 
 A snapshot records physical project roots once. Linked checkouts have their
 own files and index, with a shared Git object store where history is safe to

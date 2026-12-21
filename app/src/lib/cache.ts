@@ -275,7 +275,7 @@ export function writeMessage(
 // Every editor has its own record, including the attachments that have not
 // finished uploading. No cache eviction can remove unsent work.
 export interface StoredEdit {
-  kind?: "answer" | "note";
+  kind?: "answer";
   id: string;
   key: string;
   revision: number;
@@ -283,17 +283,22 @@ export interface StoredEdit {
   sealed: string;
 }
 
-// Keep retired drafts sealed for the old client. They must not prevent
-// switching profiles or restoring a connection in the current client.
-async function editHeaders(store: IDBObjectStore) {
-  const headers: StoredEdit[] = await settled(store.getAll(recordKeys()));
-  const active = headers.filter((entry) => entry.kind !== "note");
-  return { active, retired: active.length < headers.length };
-}
-
+// Old notebook drafts have only a string-keyed header. Delete at the
+// cursor so a stale or malformed header cannot name a different record.
 export async function savedEdits(): Promise<StoredEdit[]> {
   const db = await database();
-  return (await editHeaders(db.transaction(EDITS).objectStore(EDITS))).active;
+  const tx = db.transaction(EDITS, "readwrite");
+  const active: StoredEdit[] = [];
+  const request = tx.objectStore(EDITS).openCursor(recordKeys());
+  request.onsuccess = () => {
+    const row = request.result;
+    if (!row) return;
+    if (row.value?.kind === "note" && row.value.key === row.key && typeof row.key === "string") row.delete();
+    else active.push(row.value);
+    row.continue();
+  };
+  await finished(tx);
+  return active;
 }
 
 // Compound keys keep completed snapshots out of draft recovery and the
@@ -332,9 +337,9 @@ export async function pendingWork() {
   const db = await database();
   const tx = db.transaction([EDITS, OUTGOING]);
   const [edits, messages] = await Promise.all([
-    editHeaders(tx.objectStore(EDITS)), settled(tx.objectStore(OUTGOING).count(recordKeys())),
+    settled(tx.objectStore(EDITS).count(recordKeys())), settled(tx.objectStore(OUTGOING).count(recordKeys())),
   ]);
-  return { edits: edits.active.length, messages, retired: edits.retired };
+  return { edits, messages };
 }
 
 const itemsFrom = (id: string, from: number) => IDBKeyRange.bound([id, from], [id, Infinity]);

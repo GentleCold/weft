@@ -172,13 +172,10 @@ export function WorkspaceBar(props: { dismiss?: () => void }): JSX.Element {
       </Show>
       <Show when={session() || hub.machines.some((m) => m.endpoint)}>
         <div class="workspace-tools" onClick={(event) => { if (event.target.closest("button")) props.dismiss?.(); }}>
-          <Show when={active()}>{(current) => <>
-            <IconButton icon="fresh" label={t.session.freshTitle} caption={t.session.fresh}
-              onClick={() => setDialog({ kind: "fresh", thread: { ...current() } })} />
+          <Show when={active()}>{(current) =>
             <IconButton icon="wake" caption={t.wake.tab} label={t.wake.title} on={showingWakes(current().id)}
-              mark={wakeMark()}
-              onClick={() => toggleWakes(current().id)} />
-          </>}</Show>
+              mark={wakeMark()} onClick={() => toggleWakes(current().id)} />
+          }</Show>
           <For each={session() ? groups.filter((group) => !narrow() || group !== "tree") : []}>{(group) => {
             const active = () => !narrow() && !!panel() && groupOf(panel()!) === group;
             return (

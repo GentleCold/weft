@@ -1,14 +1,13 @@
-//! Auxiliary thread records are streamed after their owner. A long revision
-//! history never has to fit in the in-memory record for the conversation.
+//! Auxiliary thread records are streamed after their owner.
 use std::collections::HashMap;
 use std::io::Write;
 
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use weft_proto::{HistoryLink, Item, ItemBody, SessionSpec, SideNote};
+use weft_proto::{HistoryLink, Item, ItemBody, SideNote};
 
-use super::{revisions, write, Record};
+use super::{write, Record};
 use crate::store;
 
 pub(super) type Copies<'a> = HashMap<&'a str, &'a HistoryLink>;
@@ -17,7 +16,9 @@ pub(super) type Copies<'a> = HashMap<&'a str, &'a HistoryLink>;
 pub(super) enum Entry {
     Withdrawn(String),
     Aside(SideNote),
-    Revision(revisions::Revision),
+    // Read past a retired v3 entry without retaining or re-emitting its payload.
+    #[serde(skip_serializing)]
+    Revision(serde::de::IgnoredAny),
 }
 
 impl Entry {
@@ -31,7 +32,7 @@ impl Entry {
                 db.execute("INSERT INTO withdrawn VALUES(?1,?2)", [id, &key])?;
             }
             Self::Aside(note) => store::save_aside(db, id, &note)?,
-            Self::Revision(row) => row.install(db, id)?,
+            Self::Revision(_) => {}
         }
         Ok(())
     }
@@ -132,13 +133,7 @@ pub(super) fn retarget_items(copies: &Copies, items: &mut [Item]) {
     }
 }
 
-pub(super) fn pack(
-    db: &Connection,
-    out: &mut impl Write,
-    spec: &SessionSpec,
-    copies: &Copies,
-) -> Result<()> {
-    let id = spec.id.as_str();
+pub(super) fn pack(db: &Connection, out: &mut impl Write, id: &str, copies: &Copies) -> Result<()> {
     let mut send = |entry| write(out, Record::Thread(entry));
     let mut keys = db.prepare_cached("SELECT id FROM withdrawn WHERE session=?1 ORDER BY id")?;
     for key in keys.query_map([id], |r| r.get(0))? {
@@ -151,9 +146,34 @@ pub(super) fn pack(
         side(&mut note, copies);
         send(Entry::Aside(note))?;
     }
-    // Only full backups carry historical revisions.
-    if copies.is_empty() {
-        revisions::pack(db, id, |row| send(Entry::Revision(row)))?;
+    Ok(())
+}
+
+#[test]
+fn old_revisions_are_skipped_without_losing_adjacent_thread_records() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    store::schema(&db)?;
+    let mut archive = Vec::new();
+    let receipt = |id: &str| Record::Thread(Entry::Withdrawn(id.into()));
+    write(&mut archive, receipt("a"))?;
+    let old = br#"{"Thread":{"Revision":{"at":1,"edit":{"base":0,"start":0,"remove":0,"insert":"retired"}}}}"#;
+    archive.extend_from_slice(&(old.len() as u64).to_be_bytes());
+    archive.extend_from_slice(old);
+    write(&mut archive, receipt("b"))?;
+    let mut input = archive.as_slice();
+    while !input.is_empty() {
+        let Record::Thread(entry) = super::read(&mut input)? else {
+            panic!("expected thread record")
+        };
+        entry.install(&db, "thread")?;
     }
+    assert!(!db.table_exists(None, "notes")? && !db.table_exists(None, "note_edits")?);
+    let mut actual = Vec::new();
+    pack(&db, &mut actual, "thread", &Copies::new())?;
+    let mut expected = Vec::new();
+    write(&mut expected, receipt("a"))?;
+    write(&mut expected, receipt("b"))?;
+    assert_eq!(actual, expected);
+    assert!(serde_json::from_str::<Record>(r#"{"Thread":{"Unknown":{}}}"#).is_err());
     Ok(())
 }
