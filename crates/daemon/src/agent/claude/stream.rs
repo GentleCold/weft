@@ -325,10 +325,25 @@ impl Channel {
             }) {
                 return false;
             }
-            let id = if let [index] = c.candidates.as_slice() {
+            // A later delta may identify an early fragment. Prefer that
+            // exact match before applying a correction or adding a new row.
+            let exact = c.candidates.iter().find(|&&index| {
+                let b = &blocks[&index];
+                (closing || b.done) && b.text.trim() == c.text.trim()
+            });
+            let id = if let Some(index) = exact.or_else(|| match c.candidates.as_slice() {
+                [only] if closing || blocks[only].done => Some(only),
+                _ => None,
+            }) {
                 let block = blocks.get_mut(index).unwrap();
                 block.echo_id = Some(std::mem::take(&mut c.uuid));
                 block.deferred = None;
+                if exact.is_some() {
+                    if !block.done {
+                        let _ = events.send(AgentEvent::finished(block.id.clone()));
+                    }
+                    return false;
+                }
                 block.text.clone_from(&c.text);
                 block.id.clone()
             } else if closing {
@@ -649,8 +664,9 @@ impl Adapter {
                     .get_mut(&index)
                     .and_then(|block| block.stop(parent))
                 {
-                    self.emit(event);
+                    let _ = self.events.send(event);
                 }
+                channel.reconcile(&self.events, parent, false);
             }
             "message_delta" if parent.is_none() => {
                 if let Some(request) = channel.request(key) {
@@ -1115,6 +1131,37 @@ mod tests {
             }
             assert!(rx.recv().await.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn an_early_echo_resolved_by_a_later_delta_does_not_add_another_reply() {
+        let (events, mut rx) = super::super::super::events::channel();
+        let mut channel = Channel::default();
+        for (index, text) in [(0, "first"), (1, "")] {
+            channel.message(None).insert(
+                index,
+                Block {
+                    id: index.to_string(),
+                    text: text.into(),
+                    thought: false,
+                    done: index == 0,
+                    echo_id: None,
+                    deferred: None,
+                },
+            );
+        }
+        channel.echo(None, None, Some("early"), false, "second");
+        channel.reconcile(&events, None, false);
+        assert_eq!(channel.corrections.len(), 1);
+        let live = channel.message(None).get_mut(&1).unwrap();
+        live.text.push_str("second");
+        assert!(live.stop(None).is_some());
+        channel.reconcile(&events, None, false);
+        channel.reconcile(&events, None, true);
+        assert_eq!(channel.message(None)[&1].echo_id.as_deref(), Some("early"));
+        assert!(channel.message(None)[&0].echo_id.is_none());
+        drop(events);
+        assert!(rx.recv().await.is_none());
     }
 
     #[test]
