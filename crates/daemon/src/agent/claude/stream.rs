@@ -231,13 +231,7 @@ impl Channel {
             }
             block
         } else {
-            let mut repeated = false;
-            for block in blocks.values().filter(|b| matches(b)) {
-                if uuid.is_some() && block.echo_id.as_deref() == uuid {
-                    return Some(Echo::Duplicate);
-                }
-                repeated = true;
-            }
+            let repeated = blocks.values().any(matches);
             // Echoes can arrive out of order, or extend a truncated stream
             // even after block_stop. Only an unambiguous prefix can
             // identify a row before the other blocks are acknowledged.
@@ -453,18 +447,20 @@ impl Adapter {
             .streams
             .entry(parent.unwrap_or_default().into())
             .or_default();
-        if !local {
-            if let Some(uuid) = message["uuid"].as_str().filter(|id| !id.is_empty()) {
-                // Usage can arrive late. Replaying the same content envelope,
-                // however, must not undo a later indexed revision.
-                let name = key.unwrap_or(&channel.current);
-                if !channel.seen.insert((name.to_owned(), uuid.to_owned())) {
-                    return;
-                }
+        let uuid = message["uuid"].as_str().filter(|id| !id.is_empty());
+        if let Some(uuid) = uuid.filter(|_| !local) {
+            // Accept late usage but never replay content or move a native
+            // fork checkpoint back behind an accepted revision.
+            let name = key.unwrap_or(&channel.current);
+            if !channel.seen.insert((name.to_owned(), uuid.to_owned())) {
+                return;
             }
         }
         if !blocks.is_empty() {
             channel.before_reply(&self.events, parent, key);
+        }
+        if let Some(uuid) = uuid.filter(|_| parent.is_none() && !local) {
+            let _ = self.events.send(AgentEvent::Mark(Some(uuid.to_owned())));
         }
         let snapshot = !local && channel.snapshot(key, blocks);
         if snapshot {
@@ -510,10 +506,7 @@ impl Adapter {
                 .filter(|_| !local);
             let position = snapshot.then_some(index as u64);
             // A fragment can contain several equal parts under one event UUID.
-            let event_id = message["uuid"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .map(|uuid| format!("{uuid}-{index}"));
+            let event_id = uuid.map(|uuid| format!("{uuid}-{index}"));
             let echo =
                 channel.and_then(|c| c.echo(key, position, event_id.as_deref(), thought, text));
             let streamed = echo.is_some();
@@ -947,10 +940,10 @@ mod tests {
         let revision = json!({"uuid":"revision", "message":{"id":"overlap","content":[
             {"type":"text","text":"Final"},{"type":"text","text":"Hello again"}
         ]}});
-        adapter.assistant(None, &revision);
-        adapter.assistant(None, &revision);
-        adapter.assistant(None, &first);
-        adapter.assistant(None, &ambiguous);
+        for mut envelope in [revision.clone(), revision, first, ambiguous] {
+            envelope["type"] = json!("assistant");
+            adapter.handle(envelope).await.unwrap();
+        }
         let revised = &adapter.streams[""].messages["overlap"][&0];
         assert_eq!(revised.id, original);
         assert_eq!(revised.text, "Final");
@@ -979,11 +972,15 @@ mod tests {
         assert_eq!(blocks[&2].text, "same");
         drop(adapter);
         let mut visible = 0;
+        let mut marks = Vec::new();
         while let Some(event) = rx.recv().await {
-            if matches!(event, AgentEvent::Upsert { .. }) {
-                visible += 1;
+            match event {
+                AgentEvent::Upsert { .. } => visible += 1,
+                AgentEvent::Mark(Some(uuid)) => marks.push(uuid),
+                _ => {}
             }
         }
+        assert!(marks.ends_with(&["original".into(), "revision".into(), "one-envelope".into()]));
         assert_eq!(visible, 19);
     }
 

@@ -393,12 +393,7 @@ impl Adapter {
                 self.task(&message)
             }
             "stream_event" => self.stream(parent, &message),
-            "assistant" => {
-                if let Some(uuid) = message["uuid"].as_str().filter(|_| parent.is_none()) {
-                    self.emit(AgentEvent::Mark(Some(uuid.to_string())));
-                }
-                self.assistant(parent, &message);
-            }
+            "assistant" => self.assistant(parent, &message),
             "user" => {
                 for block in message["message"]["content"]
                     .as_array()
