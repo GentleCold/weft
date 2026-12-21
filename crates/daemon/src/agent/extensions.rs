@@ -169,21 +169,29 @@ fn claude_plugins(listed: &str) -> Option<Vec<ClaudePlugin>> {
         .then_some(plugins)
 }
 
-// Never trust live announcements as user-invocable if the manifest
-// points outside the two directories whose invocation metadata we read.
-fn custom_components(manifest: &Value) -> bool {
-    ["skills", "commands"].into_iter().any(|folder| {
-        let paths = &manifest[folder];
-        let entries = paths
-            .as_array()
-            .map_or(std::slice::from_ref(paths), Vec::as_slice);
-        !paths.is_null()
-            && entries.iter().any(|entry| {
-                entry.as_str().is_none_or(|path| {
-                    path.trim_start_matches("./").trim_end_matches('/') != folder
-                })
-            })
-    })
+// Match declarations against the files already read. Never open a path
+// supplied by a plugin manifest or trust announcements for unseen files.
+fn component_paths(value: &Value) -> impl Iterator<Item = &Path> {
+    value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice)
+        .iter()
+        .map(|v| Path::new(v.as_str().unwrap_or_default()))
+}
+
+// Names are relative to each declared folder. An explicit Markdown file
+// uses only its basename, even when nested.
+fn command_name(file: &Path, base: &Path) -> Option<String> {
+    let relative = if file == base {
+        file.file_name()?.to_str()?
+    } else {
+        file.strip_prefix(base).ok()?.to_str()?
+    };
+    Some(
+        relative
+            .strip_suffix(".md")?
+            .replace(std::path::MAIN_SEPARATOR, ":"),
+    )
 }
 
 async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
@@ -231,11 +239,14 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
             .await;
             item.description = describe(manifest["description"].as_str().unwrap_or(""));
             item.path = readme(root).await;
-            plugin_skills.extend(scan.skills(&root.join("skills"), name, enabled).await);
-            plugin_commands.extend(scan.commands(&root.join("commands"), name, enabled).await);
+            let skills = scan.skills(&root.join("skills"), name, enabled).await;
+            let mut commands = scan.commands(&root.join("commands"), name, enabled).await;
+            scan.plugin_components(root, &manifest, &skills, &mut commands);
+            plugin_skills.extend(skills);
+            plugin_commands.extend(commands);
             plugin_servers
                 .extend(mcp::of_plugin(root, name, enabled, &manifest, &mut scan.incomplete).await);
-            partial |= enabled && (scan.incomplete || custom_components(&manifest));
+            partial |= enabled && scan.incomplete;
         } else if enabled && market != "builtin" {
             // Claude Code ships @builtin commands in the executable. They
             // have no installation path and are announced by the live CLI.
@@ -496,6 +507,60 @@ impl DefinitionScan {
         }
     }
 
+    fn plugin_components(
+        &mut self,
+        root: &Path,
+        manifest: &Value,
+        skills: &[Extension],
+        commands: &mut Vec<Extension>,
+    ) {
+        // Claude adds skill directories to its defaults, but an explicit
+        // commands list replaces the default command tree.
+        if !manifest["skills"].is_null() {
+            let mut declared: std::collections::HashSet<_> = component_paths(&manifest["skills"])
+                .map(|p| root.join(p))
+                .collect();
+            declared.remove(&root.join("skills"));
+            for skill in skills {
+                if let Some(dir) = Path::new(&skill.path).parent() {
+                    declared.remove(dir);
+                }
+            }
+            self.incomplete |= !declared.is_empty();
+        }
+        if manifest["commands"].is_null() {
+            return;
+        }
+        let dir = root.join("commands");
+        let mut declared: std::collections::HashMap<_, _> = component_paths(&manifest["commands"])
+            .map(|p| (root.join(p), false))
+            .collect();
+        commands.retain_mut(|command| {
+            let file = Path::new(&command.path);
+            let mut names = Vec::new();
+            for path in file.ancestors().take_while(|p| p.starts_with(&dir)) {
+                let Some(found) = declared.get_mut(path) else {
+                    continue;
+                };
+                let Some(name) = command_name(file, path) else {
+                    continue;
+                };
+                *found = true;
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            let Some(name) = names.pop() else {
+                return false;
+            };
+            command.name = name;
+            command.aliases = (!names.is_empty()).then_some(names);
+            true
+        });
+        declared.remove(&dir);
+        self.incomplete |= declared.values().any(|found| !found);
+    }
+
     async fn shared(&mut self, home: &Path) -> Vec<Extension> {
         let mut items = self
             .skills(&home.join(".agents/skills"), "shared", true)
@@ -584,12 +649,7 @@ impl DefinitionScan {
                     self.incomplete = true;
                     continue;
                 }
-                let Some(name) = file
-                    .strip_prefix(dir)
-                    .ok()
-                    .and_then(Path::to_str)
-                    .and_then(|name| name.strip_suffix(".md"))
-                else {
+                let Some(name) = command_name(&file, dir) else {
                     continue;
                 };
                 let Some(header) = self.read(header(&file).await) else {
@@ -601,7 +661,7 @@ impl DefinitionScan {
                 commands.push(Extension {
                     id: format!("command:{}", file.display()),
                     kind: ExtensionKind::Command,
-                    name: name.replace(std::path::MAIN_SEPARATOR, ":"),
+                    name,
                     description: describe(&said),
                     source: source.to_string(),
                     enabled,
@@ -699,16 +759,60 @@ mod tests {
         assert!(scan.incomplete);
     }
 
-    #[test]
-    fn plugin_component_paths_outside_the_inventory_require_partial_results() {
-        assert!(!custom_components(&json!({})));
-        assert!(!custom_components(
-            &json!({"commands": "./commands/", "skills": ["./skills"]})
-        ));
-        assert!(custom_components(
-            &json!({"skills": ["./skills", "./extra"]})
-        ));
-        assert!(custom_components(&json!({"commands": "./local/review.md"})));
+    #[tokio::test]
+    async fn plugin_declarations_match_scanned_files_and_scope_command_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("commands/nested")).unwrap();
+        std::fs::create_dir_all(root.join("skills/demo")).unwrap();
+        std::fs::write(root.join("skills/demo/SKILL.md"), "Example").unwrap();
+        std::fs::write(root.join("commands/review.md"), "Review").unwrap();
+        std::fs::write(root.join("commands/extra.md"), "Extra").unwrap();
+        std::fs::write(
+            root.join("commands/nested/scan.md"),
+            "---\nuser-invocable: false\n---\n",
+        )
+        .unwrap();
+        let mut scan = DefinitionScan::default();
+        let skills = scan.skills(&root.join("skills"), "plugin", true).await;
+        let all = scan.commands(&root.join("commands"), "plugin", true).await;
+        assert!(!scan.incomplete);
+        let mut commands = all.clone();
+        let manifest = json!({
+            "commands": ["./commands/review.md", "./commands/nested/scan.md"],
+            "skills": "./skills/demo"
+        });
+        scan.plugin_components(root, &manifest, &skills, &mut commands);
+        assert!(!scan.incomplete);
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].name, "scan");
+        assert_eq!(commands[0].user_invocable, Some(false));
+        assert_eq!(commands[1].name, "review");
+        let mut commands = all.clone();
+        let manifest = json!({"commands": ["./commands", "./commands/nested"]});
+        scan.plugin_components(root, &manifest, &skills, &mut commands);
+        assert!(!scan.incomplete);
+        assert_eq!(commands[1].name, "nested:scan");
+        assert_eq!(commands[1].aliases, Some(vec!["scan".to_owned()]));
+        for manifest in [
+            json!({}),
+            json!({"commands":"./commands/", "skills":["./skills"]}),
+        ] {
+            let mut commands = all.clone();
+            scan.plugin_components(root, &manifest, &skills, &mut commands);
+            assert_eq!(commands, all);
+            assert!(!scan.incomplete);
+        }
+        for manifest in [
+            json!({"skills":["./skills", "./extra"]}),
+            json!({"commands":"./local/review.md"}),
+            json!({"commands":["./commands/review.md","./commands/missing.md"]}),
+            json!({"commands":"./commands/../local/review.md"}),
+        ] {
+            let mut scan = DefinitionScan::default();
+            scan.plugin_components(root, &manifest, &skills, &mut all.clone());
+            assert!(scan.incomplete);
+        }
     }
 
     #[test]
