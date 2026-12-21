@@ -940,7 +940,15 @@ mod tests {
         let cwd = project.join("nested");
         std::fs::create_dir_all(project.join(".git")).unwrap();
         std::fs::create_dir_all(&shared).unwrap();
-        std::fs::write(shared.join("SKILL.md"), "Test").unwrap();
+        let personal = home.join(".gemini/skills/check");
+        std::fs::create_dir_all(&personal).unwrap();
+        for (root, description) in [(&shared, "Checkout"), (&personal, "Personal")] {
+            std::fs::write(
+                root.join("SKILL.md"),
+                format!("---\nname: check\ndescription: {description}\n---\n"),
+            )
+            .unwrap();
+        }
         for (base, alias) in [(&project, "review"), (&cwd, "inspect")] {
             let root = base.join(".agent/skills");
             std::fs::create_dir_all(&root).unwrap();
@@ -950,7 +958,10 @@ mod tests {
         assert!(!partial);
         let shared = DefinitionScan::default().shared(home).await;
         super::super::skills::include(Cli::Agy, &mut items, shared).await;
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, items[1].name);
+        assert_eq!(items[0].description, "Checkout");
+        assert_eq!(items[1].description, "Personal");
         assert!(items[0].switchable && items[0].enabled);
         assert_eq!(items[0].id, "shared:check");
         assert_eq!(items[0].aliases.as_ref().unwrap(), &["review", "inspect"]);

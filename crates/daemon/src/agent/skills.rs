@@ -99,6 +99,7 @@ pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut share
         skill.switchable = true;
     }
     let mut distinct = Vec::with_capacity(extensions.len() + shared.len());
+    let mut shared: Vec<_> = shared.into_iter().map(Some).collect();
     for skill in extensions.drain(..) {
         if skill.kind == ExtensionKind::Skill
             && (matches!(skill.source.as_str(), "user" | "admin" | "shared")
@@ -113,17 +114,27 @@ pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut share
                     .and_then(|path| paths.get(&path).copied()),
             };
             if let Some(index) = index {
-                if !skill.enabled && shared[index].enabled {
-                    shared[index].disabled_by_cli = Some(skill.id.clone());
+                let Some(mut target) = shared[index].take() else {
+                    continue;
+                };
+                if !skill.enabled && target.enabled {
+                    target.disabled_by_cli = Some(skill.id.clone());
                 }
-                super::extensions::merge_spellings(&mut shared[index], skill);
+                super::extensions::merge_spellings(&mut target, skill);
+                // Antigravity already deduplicated links in resolution order.
+                // A checkout link outranks a same-named personal definition.
+                if cli == Cli::Agy {
+                    distinct.push(target);
+                } else {
+                    shared[index] = Some(target);
+                }
                 continue;
             }
         }
         distinct.push(skill);
     }
     *extensions = distinct;
-    extensions.extend(shared);
+    extensions.extend(shared.into_iter().flatten());
 }
 
 pub async fn change(name: String, enabled: bool) -> Result<(), String> {

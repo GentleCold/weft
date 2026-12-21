@@ -50,7 +50,8 @@ pub async fn servers(launch: &Launch, partial: &mut bool) -> Vec<Extension> {
             found
         }
         Cli::Agy => {
-            let kept = json(&home.join(".gemini/config/mcp_config.json"), partial).await;
+            // A fresh agy session creates an empty file before any server is configured.
+            let kept = read_json(&home.join(".gemini/config/mcp_config.json"), partial, true).await;
             listed(&kept["mcpServers"], "user", &|_| false, true)
         }
     }
@@ -134,13 +135,20 @@ fn names(list: &Value) -> impl Iterator<Item = &str> {
 
 /// Missing optional files are normal. Never cache a failed read as an empty inventory.
 pub(super) async fn json(file: &Path, partial: &mut bool) -> Value {
+    read_json(file, partial, false).await
+}
+
+async fn read_json(file: &Path, partial: &mut bool, allow_empty: bool) -> Value {
     match tokio::fs::read_to_string(file).await {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             *partial |= tokio::fs::symlink_metadata(file).await.is_ok();
             return Value::Null;
         }
+        Ok(text) if allow_empty && text.is_empty() => return Value::Null,
         Ok(text) => {
-            if let Ok(value @ Value::Object(_)) = serde_json::from_str(&text) {
+            if let Ok(value @ Value::Object(_)) =
+                serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            {
                 return value;
             }
         }
@@ -148,6 +156,22 @@ pub(super) async fn json(file: &Path, partial: &mut bool) -> Value {
     }
     *partial = true;
     Value::Null
+}
+
+#[tokio::test]
+async fn agy_accepts_an_empty_initial_config_but_retries_malformed_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mcp_config.json");
+    let mut partial = false;
+    std::fs::write(&file, "").unwrap();
+    assert!(read_json(&file, &mut partial, true).await.is_null());
+    assert!(!partial);
+    std::fs::write(&file, "\u{feff}{}").unwrap();
+    assert!(read_json(&file, &mut partial, true).await.is_object());
+    assert!(!partial);
+    std::fs::write(&file, "{").unwrap();
+    assert!(read_json(&file, &mut partial, true).await.is_null());
+    assert!(partial);
 }
 
 #[cfg(test)]
