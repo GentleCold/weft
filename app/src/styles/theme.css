@@ -502,7 +502,8 @@ textarea {
   font-size: 14px;
 }
 .choices > ul {
-  flex: 1;
+  /* WebKit collapses a zero-basis list inside an auto-sized popover to its padding. */
+  flex: auto;
   min-height: 0;
   margin: 0;
   padding: 4px;
