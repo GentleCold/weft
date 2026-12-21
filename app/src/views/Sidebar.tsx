@@ -390,7 +390,7 @@ function GroupGrip(props: {
   const thread = props.kind === "pin" || props.kind === "thread";
   let handle!: HTMLButtonElement;
   let pointer: number | undefined;
-  let target: { id: string; before: boolean; marker: HTMLElement | null } | undefined;
+  let target: { id: string; before: boolean; marker: HTMLElement } | undefined;
   let frame = 0;
   const indexOf = (id?: string) => props.siblings.findIndex((entry) => entry.id === id);
   const move = (neighbor: string | undefined, before: boolean) => {
@@ -408,7 +408,8 @@ function GroupGrip(props: {
   };
   const clearTarget = () => {
     cancelAnimationFrame(frame);
-    target?.marker?.removeAttribute("data-drop");
+    target?.marker.removeAttribute("data-drop");
+    target?.marker.removeAttribute("data-drop-family");
     target = undefined;
   };
   const clear = () => {
@@ -447,9 +448,21 @@ function GroupGrip(props: {
     if (index < 0 || id === props.id) return;
     const before = index < indexOf(props.id);
     const edge = before ? id : branch?.last ?? id;
-    const marker = edge === over ? row : list.querySelector<HTMLElement>(`[data-thread="${CSS.escape(edge)}"]`);
+    let marker = row;
+    // A large branch can end outside the viewport or the virtual window.
+    if (edge !== over) {
+      const boundary = list.querySelector<HTMLElement>(`[data-thread="${CSS.escape(edge)}"]`);
+      const top = group?.querySelector(".project-head")?.getBoundingClientRect().bottom ?? start;
+      if (!boundary || (before
+        ? boundary.getBoundingClientRect().top < top : boundary.getBoundingClientRect().bottom > end)) {
+        target = { id, before, marker: row };
+        row.dataset.dropFamily = before ? t.side.beforeFamily : t.side.afterFamily;
+        return;
+      }
+      marker = boundary;
+    }
     target = { id, before, marker };
-    if (marker) marker.dataset.drop = before ? "before" : "after";
+    marker.dataset.drop = before ? "before" : "after";
   };
   return (
     <button ref={handle} type="button" class="project-grip" title={label} aria-label={props.name + " · " + label}

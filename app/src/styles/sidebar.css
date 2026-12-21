@@ -309,6 +309,21 @@
   height: auto;
   width: 2px;
 }
+.row[data-drop-family]::after {
+  content: attr(data-drop-family);
+  position: absolute;
+  z-index: 2;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 4px 8px;
+  border: 1px solid var(--thread);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  pointer-events: none;
+}
 @media (forced-colors: active) {
   .row[data-drop]::after, .project[data-drop] > .project-head::after { border-top: 2px solid Highlight; }
   .machine-group[data-drop]::after { border-left: 2px solid Highlight; }

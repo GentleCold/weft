@@ -483,6 +483,8 @@ export const t = {
     updatePins: "请先更新 Hub，再调整置顶顺序。",
     reorderThreadTouch: "拖动调整同级话题顺序",
     reorderThread: "拖动调整同级话题顺序，也可以按上下方向键",
+    beforeFamily: "移到整组之前",
+    afterFamily: "移到整组之后",
     resetThreadOrder: "项目恢复按最近活动排序",
     reorderPinTouch: "拖动调整置顶顺序",
     reorderPin: "拖动调整置顶顺序，也可以按上下方向键",
