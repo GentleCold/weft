@@ -194,7 +194,9 @@ memory off but cannot redirect the panel to another directory.
 Upgrading leaves existing notes on their machine. Full backups can
 restore the historical records. New thread and project copies exclude
 them. New clients have no editor and the daemon rejects old note
-requests. Save any text you need before upgrading.
+requests. Save any text you need before upgrading. Unsynced drafts
+stay encrypted in the device profile. Switching profiles keeps them.
+Confirming removal of the profile also discards these local drafts.
 
 The backup covers connected machine data. A revoked machine's cached index,
 unsent device-only work, active terminal processes, cloud deployment keys,

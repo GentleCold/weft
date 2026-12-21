@@ -361,7 +361,7 @@ export const t = {
   pair: {
     update: "更新 Weft",
     alternatives: "其他连接方式",
-    replace: "重新配对成功后，清除本 Hub 失效或无法解密的旧凭据和缓存。",
+    replace: "重新配对成功后，清除本 Hub 失效或无法解密的旧凭据和缓存，包括旧版未同步的草稿。",
     first: "将这台设备设为唯一授权设备",
     firstHint: "建议使用常用手机。以后添加设备都需在此确认。换机或卸载前请先转移授权，私钥丢失后无法恢复管理权限。",
     matchCode: "设备核对码",
@@ -1421,7 +1421,10 @@ export const t = {
     recoverDraft: "连接已被拒绝。请先复制未同步的文字，并另存附件。",
     unreadableWork: "部分草稿或待发消息无法读取。可先关闭其他窗口并重新打开 Weft。重新配对会清除本机未同步的内容。",
     discardDraft: "我同意放弃本机未同步的草稿、附件和待发消息，包括无法读取的部分。",
-    unpairConfirm: "撤销本机的设备凭据，清除本地会话缓存和本机暂存。已加密的备份仍保留在本机。",
+    discardAndUnpair: "丢弃旧草稿并解除配对",
+    unpairConfirm: (retired: boolean) =>
+      (retired ? "本机还有旧版未同步的笔记草稿，解除配对后将永久丢失。" : "") +
+      "撤销本机的设备凭据，清除本地会话缓存和本机暂存。已加密的备份仍保留在本机。",
     online: "在线",
     offline: "离线",
     via: "请求出口",

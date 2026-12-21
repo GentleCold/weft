@@ -172,9 +172,8 @@ impl Channel {
                 .filter(|b| b.thought == thought && b.echo_id.is_none())
                 .filter(|b| {
                     b.text == text
-                        || (!repeated
-                            && (!b.done || b.text.is_empty())
-                            && text.starts_with(&b.text))
+                        || (b.text.is_empty() && (!repeated || uuid.is_some()))
+                        || (!repeated && !b.done && text.starts_with(&b.text))
                 })
                 .max_by_key(|b| (b.text == text, b.done, b.text.len()));
             let Some(next) = candidate else {
@@ -521,6 +520,22 @@ mod tests {
             assert_eq!(block.echo_id.as_deref(), Some(text));
             assert_eq!(block.text, text);
         }
+        // An empty stream may only supply text in the complete event.
+        // A replay cannot claim it, but a new UUID can repeat the same words.
+        adapter.stream(
+            None,
+            &json!({"event":{
+                "index":3,"type":"content_block_start","content_block":{"type":"text"}
+            }}),
+        );
+        for uuid in ["first", "another"] {
+            echo["uuid"] = json!(uuid);
+            adapter.assistant(None, &echo);
+        }
+        assert_eq!(
+            adapter.streams[""].messages["api"][&3].echo_id.as_deref(),
+            Some("another")
+        );
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -528,7 +543,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 3);
+        assert_eq!(visible, 4);
     }
 
     #[test]

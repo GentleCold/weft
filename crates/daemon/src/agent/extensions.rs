@@ -125,35 +125,39 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     let mut plugin_commands = Vec::new();
     let mut plugin_servers = Vec::new();
     for plugin in &plugins {
-        let id = plugin["id"].as_str().unwrap_or("");
-        let (name, market) = id.split_once('@').unwrap_or((id, ""));
-        let enabled = plugin["enabled"].as_bool().unwrap_or(false);
-        let Some(root) = plugin["installPath"]
-            .as_str()
-            .map(Path::new)
-            .filter(|p| p.is_absolute())
-        else {
+        let Some(id) = plugin["id"].as_str().filter(|id| !id.is_empty()) else {
             continue;
         };
-        let manifest = tokio::fs::read_to_string(root.join(".claude-plugin/plugin.json"))
-            .await
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .unwrap_or_default();
-        extensions.push(Extension {
+        let (name, market) = id.split_once('@').unwrap_or((id, ""));
+        let enabled = plugin["enabled"].as_bool().unwrap_or(false);
+        let mut item = Extension {
             id: format!("plugin:{id}"),
             kind: ExtensionKind::Plugin,
             name: name.to_string(),
-            description: describe(manifest["description"].as_str().unwrap_or("")),
+            description: String::new(),
             source: market.to_string(),
             enabled,
             disabled_by_cli: None,
             switchable: true,
-            path: readme(root).await,
-        });
-        plugin_skills.extend(skills_in(&root.join("skills"), name, enabled).await);
-        plugin_commands.extend(commands_in(&root.join("commands"), name, enabled).await);
-        plugin_servers.extend(mcp::of_plugin(root, name, enabled).await);
+            path: String::new(),
+        };
+        if let Some(root) = plugin["installPath"]
+            .as_str()
+            .map(Path::new)
+            .filter(|p| p.is_absolute())
+        {
+            let manifest = tokio::fs::read_to_string(root.join(".claude-plugin/plugin.json"))
+                .await
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .unwrap_or_default();
+            item.description = describe(manifest["description"].as_str().unwrap_or(""));
+            item.path = readme(root).await;
+            plugin_skills.extend(skills_in(&root.join("skills"), name, enabled).await);
+            plugin_commands.extend(commands_in(&root.join("commands"), name, enabled).await);
+            plugin_servers.extend(mcp::of_plugin(root, name, enabled).await);
+        }
+        extensions.push(item);
     }
     extensions.extend(plugin_skills);
     extensions.extend(plugin_commands);
