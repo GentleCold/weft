@@ -76,7 +76,7 @@ function row(value: string, note: string, icon: IconName): Suggestion {
   return { value, label: value, note, icon };
 }
 
-export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions: Extension[],
+export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions: Extension[] | undefined,
   levels = cli === "agy" ? [] : EFFORTS[cli]) {
   const items = new Map<string, Suggestion>();
   const add = (choice: Suggestion) => {
@@ -89,10 +89,12 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
     if (name === "effort" && !levels.length || owns(cli, name)) continue;
     add(row("/" + name, c.local[name], local[name]));
   }
+  // Local and built-in choices are safe to show before checking the inventory.
+  if (cli === "claude" && !extensions) return [...items.values()];
   // The daemon lists resolved harness skills before shared fallbacks.
   // Keep the active definition even if a CLI still announces the old one.
   const available = new Map<string, Extension>();
-  for (const item of extensions) {
+  for (const item of extensions ?? []) {
     if (!item.enabled || item.disabled_by_cli || item.kind !== "skill" && item.kind !== "command") continue;
     const previous = available.get(item.name);
     if (!previous || cli === "claude" && previous.source === "shared" && item.source !== "shared") {

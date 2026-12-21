@@ -282,7 +282,7 @@ export function Composer(props: {
   };
   const levels = () => cli() === "agy" ? modelEfforts(props.session)?.levels ?? [] : EFFORTS[cli()];
   const catalog = createMemo(() => choosing()
-    ? slashMenu(cli(), announced(), skills()?.key === scope() ? skills()!.items : [], levels()) : []);
+    ? slashMenu(cli(), announced(), skills()?.key === scope() ? skills()!.items : undefined, levels()) : []);
   const matches = createMemo(() => {
     if (mention() !== undefined) return pickerRefs.options();
     const word = typed();

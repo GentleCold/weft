@@ -426,6 +426,14 @@ fn front_matter(text: &str, key: &str) -> Option<String> {
     {
         return None;
     }
+    // YAML allows indentation on the whole mapping. Keep indentation
+    // relative to its first field so nested metadata stays nested.
+    let first = lines.clone().find(|line| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with('#')
+    })?;
+    let base = &first[..first.len() - first.trim_start().len()];
+    let mut lines = lines.map(|line| line.strip_prefix(base).unwrap_or(line));
     let mut value = loop {
         let line = lines.next()?;
         if line.trim_end() == "---" {
@@ -482,6 +490,13 @@ mod tests {
         }
         assert_eq!(
             user_invocable("---\nmetadata:\n  user-invocable: false\n---"),
+            None
+        );
+        let indented = "---\n# comment\n  name: check\n  user-invocable: false\n---";
+        assert_eq!(front_matter(indented, "name").as_deref(), Some("check"));
+        assert_eq!(user_invocable(indented), Some(false));
+        assert_eq!(
+            user_invocable("---\n  metadata:\n    user-invocable: false\n---"),
             None
         );
         let quoted = "---\nuser-invocable: \"false\" # model only\nname: private # note\n---";

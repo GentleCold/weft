@@ -14,6 +14,7 @@ pub(super) struct Channel {
     aliases: HashMap<String, String>,
     messages: HashMap<String, BTreeMap<u64, Block>>,
     requests: HashMap<String, Request>,
+    tool_starts: std::collections::HashSet<String>,
     pub(super) compacting: Option<String>,
     pub(super) pending: std::collections::HashSet<String>,
 }
@@ -340,6 +341,15 @@ impl Adapter {
                     .read(&event["message"]);
             }
             "content_block_start" => {
+                let part = &event["content_block"];
+                if part["type"] == "tool_use" {
+                    let Some(id) = part["id"].as_str() else {
+                        return;
+                    };
+                    if !channel.tool_starts.insert(id.to_owned()) {
+                        return;
+                    }
+                }
                 // Some providers omit message_start. Follow each new keyed
                 // block, but do not switch back for a replayed block start.
                 if let Some(id) = key {
@@ -362,7 +372,6 @@ impl Adapter {
                     // index is the only signal that a new reply has begun.
                     channel.start(None, None);
                 }
-                let part = &event["content_block"];
                 match part["type"].as_str().unwrap_or("") {
                     kind @ ("text" | "thinking") => {
                         if channel.message(key).contains_key(&index) {
@@ -584,7 +593,12 @@ mod tests {
         );
         assert_eq!(adapter.streams[""].messages["api"][&4].text, "trimmed\n");
         assert_eq!(adapter.streams[""].requests["api"].replies.len(), 5);
-        // Usage, block stops and message stops may trail the next message.
+        let tool = json!({"api_message_id":"native","event":{
+            "type":"content_block_start","index":5,
+            "content_block":{"type":"tool_use","id":"read-1","name":"Read"}
+        }});
+        adapter.stream(None, &tool);
+        // Usage, tool replays and stops may trail the next message.
         adapter.stream(
             None,
             &json!({"api_message_id":"b","event":{"type":"message_start","message":{"id":"b"}}}),
@@ -593,6 +607,8 @@ mod tests {
             None,
             &json!({"event":{"type":"content_block_start","content_block":{"type":"text"}}}),
         );
+        adapter.stream(None, &tool);
+        assert_eq!(adapter.streams[""].current, "b");
         for event in [
             json!({"type":"message_delta","usage":{"output_tokens":7}}),
             json!({"type":"content_block_stop"}),
@@ -644,7 +660,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 10);
+        assert_eq!(visible, 11);
     }
 
     #[test]

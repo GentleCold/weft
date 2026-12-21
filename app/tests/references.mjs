@@ -174,6 +174,10 @@ test("Claude omits model-only skills from manual completions", async () => {
   const { slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
   const skill = { name: "prepare", kind: "skill", enabled: true, user_invocable: false };
   const announced = ["/prepare", "/audit:check"].map(label => ({ label, description: "stale" }));
+  const loading = slashMenu("claude", announced, undefined);
+  assert.ok(loading.some(x => x.value === "/new"));
+  assert.ok(!loading.some(x => x.value === "/prepare"));
+  assert.ok(slashMenu("claude", announced, []).some(x => x.value === "/prepare"));
   const menu = slashMenu("claude", announced, [
     skill, { ...skill, name: "check", user_invocable: true }, { ...skill, name: "audit:check", source: "audit" },
   ]);
