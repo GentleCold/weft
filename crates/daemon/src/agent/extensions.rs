@@ -119,7 +119,11 @@ async fn claude_files(config: &Path, cwd: &Path) -> (Vec<Extension>, bool) {
         if let Some(&index) = paths.get(&real) {
             merge_spellings(&mut result[index], item);
         } else {
-            if !names.insert(item.name.clone()) {
+            // Retain distinct personal files until include() identifies which
+            // ones are links to shared skills. Directory order cannot decide
+            // whether a shared definition wins over a personal one.
+            let personal = item.kind == ExtensionKind::Skill && item.source == "user";
+            if !names.insert(item.name.clone()) && !personal {
                 if item.user_invocable != Some(false) || item.aliases.is_none() {
                     continue;
                 }
@@ -547,7 +551,7 @@ impl DefinitionScan {
                 path: file.to_string_lossy().into_owned(),
             });
         }
-        skills.sort_by(|a, b| a.name.cmp(&b.name));
+        skills.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
         skills
     }
 
@@ -825,6 +829,36 @@ mod tests {
                 ("ui:check", "user")
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn personal_definitions_survive_shared_links_in_either_order() {
+        for (alias, invocable) in [("a", true), ("z", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join(".claude");
+            let shared = dir.path().join(".agents/skills").join(alias);
+            let personal = config.join("skills/local");
+            for (folder, allow) in [(&shared, !invocable), (&personal, invocable)] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::write(
+                    folder.join("SKILL.md"),
+                    format!("---\nname: prepare\nuser-invocable: {allow}\n---\n"),
+                )
+                .unwrap();
+            }
+            std::os::unix::fs::symlink(&shared, config.join("skills").join(alias)).unwrap();
+            let (mut items, partial) = claude_files(&config, dir.path()).await;
+            assert!(!partial);
+            let mut scan = DefinitionScan::default();
+            let shared = scan.shared(dir.path()).await;
+            super::super::skills::include(&mut items, shared).await;
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].source, "user");
+            assert_eq!(items[0].user_invocable.unwrap_or(true), invocable);
+            assert!(items[1].switchable && items[1].enabled);
+            assert_eq!(items[1].user_invocable.unwrap_or(true), !invocable);
+        }
     }
 
     #[tokio::test]

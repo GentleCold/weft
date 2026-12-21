@@ -51,7 +51,7 @@ export function FreshSession(props: { thread: Session; onClose: () => void }): J
     setProblem("");
     try {
       await continueSession(thread, thread.preset_id, thread.model, thread.project_id, null,
-        thread.worktree ? thread.id : null, thread.effort ?? undefined, thread.provider_id);
+        thread.worktree ? thread.id : null, sessionOf(thread.id)?.effort ?? undefined, thread.provider_id);
       props.onClose();
     } catch (error) {
       setProblem(t.session.switchFailed(reasonOf(error)));

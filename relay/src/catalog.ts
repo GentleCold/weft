@@ -568,7 +568,7 @@ export class Catalog {
           const dynamic = preset.cli === "agy";
           check(m.effort === null ? dynamic : EFFORTS[preset.cli].includes(m.effort));
           next.effort = m.effort;
-          await this.commitChoice(next);
+          await this.commitChoice(next, true);
           return preset.machine_id;
         }
         await this.commitSession(session, next);
@@ -706,7 +706,7 @@ export class Catalog {
 
   // Only a committed client choice seeds later threads. A fresh context
   // keeps the original thread's settings without changing the user's default.
-  async commitChoice(session: Session) {
+  async commitChoice(session: Session, tune = false) {
     const { preset_id, provider_id, model, effort } = session;
     const preset = this.presets.get(preset_id)!;
     const machine = this.machines.get(preset.machine_id)!;
@@ -720,7 +720,11 @@ export class Catalog {
       // Antigravity effort options are only known for the current live model.
       const choice = { preset_id, provider_id, model, effort: preset.cli === "agy" ? null : effort };
       rows.unshift({ ...machine, thread_defaults: [choice, ...prior] });
-    } else if (!changed && preset.cli !== "agy" && effort && before.effort !== effort) {
+    } else if (!changed && !tune && before.project_id === session.project_id &&
+        before.cwd === session.cwd && before.worktree === session.worktree) {
+      // A fresh context can race a tune on another device while the daemon prepares it.
+      rows[0] = { ...session, effort: before.effort };
+    } else if (tune && !changed && preset.cli !== "agy" && effort && before.effort !== effort) {
       // Tuning an older thread does not reselect its account, model or harness.
       rows.unshift({ ...preset, last_effort: effort });
       if (defaults.some(c => c.preset_id === preset_id && c.effort !== effort)) {

@@ -393,6 +393,10 @@ test("client choices commit with the thread and stay scoped to one machine and h
   await hub.update({ type: "tune_session", id: child.id, run_id: child.run_id, archive_seen: 0, effort: "low" });
   assert.equal(defaults()[0].preset_id, other);
   assert.deepEqual(defaults()[1], { preset_id: preset, provider_id, model: "sample", effort: "low" });
+  await hub.commitChoice({ ...child, run_id: "7".repeat(32) });
+  assert.equal(hub.sessions.get(child.id).effort, "low");
+  assert.equal(hub.presets.get(preset).last_effort, "low");
+  assert.equal(defaults()[1].effort, "low");
   await hub.commitChoice(create(preset));
   assert.equal(defaults()[0].provider_id, undefined);
   await hub.commitChoice(create(preset, provider_id));
