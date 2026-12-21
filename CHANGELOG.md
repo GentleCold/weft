@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.30 - 2026-12-21
+
+### Fixes
+
+- **workspace**: Simplify machine switching and remove retired notebook data
+
 ## 0.1.29 - 2026-12-21
 
 ### Features
