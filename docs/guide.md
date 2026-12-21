@@ -330,7 +330,7 @@ An unavailable index is marked `unavailable`.
 Use `weft delete THREAD_ID` to archive an idle child or a thread the user
 mentioned from the current thread with `@`. Restore it from **Archive**.
 Only `weft delete THREAD_ID --purge` permanently removes an already
-archived thread, including its Weft history. Use the full ID.
+archived thread, including its Weft history and any legacy notes. Use the full ID.
 The link must predate the archive and still be valid. Mentioning an
 already archived thread grants read access only. You cannot delete the current thread,
 a thread that only mentioned you, or an unrelated thread. Both machines
@@ -620,6 +620,6 @@ index. It cannot
 receive instructions or run a schedule. Restore it to continue.
 Review held messages and schedules explicitly.
 
-Permanent deletion is available in the archive. It leaves the native
-conversation in the CLI. Weft cleans up only unused, clean managed
+Permanent deletion in the archive removes messages and any legacy notes.
+It leaves the native conversation in the CLI. Weft cleans up only unused, clean managed
 checkouts with merged work.

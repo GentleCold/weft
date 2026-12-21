@@ -352,6 +352,15 @@ impl Adapter {
                     {
                         channel.current = id.to_owned();
                     }
+                } else if channel
+                    .messages
+                    .get(&channel.current)
+                    .and_then(|blocks| blocks.get(&index))
+                    .is_some_and(|block| block.done || block.echo_id.is_some())
+                {
+                    // Without a message start or a key, reuse of a finished
+                    // index is the only signal that a new reply has begun.
+                    channel.start(None, None);
                 }
                 let part = &event["content_block"];
                 match part["type"].as_str().unwrap_or("") {
@@ -611,6 +620,23 @@ mod tests {
             adapter.stream(None, &json!({"event":{"type":"content_block_stop"}}));
             assert_eq!(adapter.streams[""].messages[key][&0].text, key);
         }
+        for text in ["anonymous one", "anonymous two"] {
+            adapter.stream(
+                None,
+                &json!({"event":{
+                    "type":"content_block_start","content_block":{"type":"text"}
+                }}),
+            );
+            adapter.stream(
+                None,
+                &json!({"event":{
+                    "type":"content_block_delta","delta":{"type":"text_delta","text":text}
+                }}),
+            );
+            adapter.stream(None, &json!({"event":{"type":"content_block_stop"}}));
+            let channel = &adapter.streams[""];
+            assert_eq!(channel.messages[&channel.current][&0].text, text);
+        }
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -618,7 +644,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 8);
+        assert_eq!(visible, 10);
     }
 
     #[test]
