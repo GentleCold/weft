@@ -8,7 +8,7 @@ export function scrollStrip(event: WheelEvent & { currentTarget: HTMLElement }):
   strip.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
 }
 
-/** Resize also covers a compact sidebar expanding again after it lost its scroll position. */
+/** A change across the scroll axis, such as revealing machine names, must keep the reader's place. */
 export function revealSelection(
   container: () => HTMLElement, target: () => HTMLElement | null, source: () => unknown,
   axis: "horizontal" | "vertical" = "horizontal",
@@ -25,7 +25,12 @@ export function revealSelection(
     else if (end > 0) strip[scroll] += end;
   };
   onSettled(() => {
-    const watch = new ResizeObserver(reveal);
+    let size: number | undefined;
+    const watch = new ResizeObserver(([entry]) => {
+      const next = axis === "vertical" ? entry.contentRect.height : entry.contentRect.width;
+      if (size !== next) reveal();
+      size = next;
+    });
     watch.observe(container());
     return () => watch.disconnect();
   });

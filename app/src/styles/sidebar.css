@@ -159,7 +159,9 @@
   pointer-events: none;
 }
 .machine-tab .icon-lock { width: 13px; height: 13px; flex: none; color: var(--muted); }
-.machine-tab .machine-status { font-size: 0; gap: 0; }
+@media (forced-colors: none) {
+  .machine-group:not(:only-child) .machine-status:not(.detached) { font-size: 0; gap: 0; }
+}
 .machine-tab .machine-status::before { width: 7px; height: 7px; }
 .machine-status.detached::before { background: var(--red-t); }
 .machine-unread {
@@ -184,7 +186,6 @@
 }
 @media (forced-colors: active) {
   .machine-group:has([aria-current]) { outline: 2px solid Highlight; outline-offset: -2px; }
-  .machine-tab .machine-status { font-size: 12px; }
   .machine-tab .machine-status::before { display: none; }
 }
 @media (pointer: coarse) {
