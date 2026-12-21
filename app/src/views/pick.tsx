@@ -240,6 +240,8 @@ export function Select<T extends string>(props: {
     return first ? [first, ...matches.filter((option) => option !== exact)] : matches;
   });
   const show = () => {
+    // WebKit leaves clicked buttons unfocused. Keep arrows and Escape on the select.
+    field.focus({ preventScroll: true });
     props.onOpen?.();
     setSought("");
     setActive(Math.max(0, props.options.findIndex((option) => option.value === props.value)));
