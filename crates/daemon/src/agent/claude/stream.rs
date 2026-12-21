@@ -79,7 +79,31 @@ struct Block {
     text: String,
     // Some providers omit the event UUID. An empty string records that echo.
     echo_id: Option<String>,
+    deferred: Option<(String, String)>,
     done: bool,
+}
+
+impl Block {
+    fn stop(&mut self, parent: Option<&str>) -> Option<AgentEvent> {
+        if self.done || self.echo_id.is_some() {
+            self.done = true;
+            return None;
+        }
+        self.done = true;
+        if let Some((id, text)) = self.deferred.take() {
+            self.echo_id = Some(id);
+            if self.text.trim().is_empty() {
+                self.text.clone_from(&text);
+                let body = if self.thought {
+                    ItemBody::Thought { text, done: true }
+                } else {
+                    ItemBody::Agent { text, done: true }
+                };
+                return Some(AgentEvent::placed(self.id.clone(), body, parent));
+            }
+        }
+        (!self.text.is_empty()).then(|| AgentEvent::finished(self.id.clone()))
+    }
 }
 
 impl Channel {
@@ -196,8 +220,15 @@ impl Channel {
             let Some(next) = candidate else {
                 return repeated.then_some(Echo::Duplicate);
             };
+            // A reissued UUID cannot distinguish a replay from a new
+            // empty block with identical final text. Wait for its deltas.
+            if repeated && !next.done {
+                next.deferred = Some((uuid.unwrap_or_default().to_owned(), text.to_owned()));
+                return Some(Echo::Duplicate);
+            }
             next
         };
+        block.deferred = None;
         block.echo_id = Some(uuid.unwrap_or_default().to_owned());
         Some(if !same(block) {
             text.clone_into(&mut block.text);
@@ -398,6 +429,7 @@ impl Adapter {
                                 thought,
                                 text: initial.unwrap_or_default().to_owned(),
                                 echo_id: None,
+                                deferred: None,
                                 done: false,
                             },
                         );
@@ -447,6 +479,7 @@ impl Adapter {
                 }
                 let id = block.id.clone();
                 let first = block.text.is_empty();
+                block.deferred = None;
                 block.text.push_str(text);
                 if first {
                     let body = prose(block.thought);
@@ -458,12 +491,12 @@ impl Adapter {
                 });
             }
             "content_block_stop" => {
-                if let Some(block) = channel.message(key).get_mut(&index) {
-                    block.done = true;
-                    if !block.text.is_empty() && block.echo_id.is_none() {
-                        let id = block.id.clone();
-                        self.emit(AgentEvent::finished(id));
-                    }
+                if let Some(event) = channel
+                    .message(key)
+                    .get_mut(&index)
+                    .and_then(|block| block.stop(parent))
+                {
+                    self.emit(event);
                 }
             }
             "message_delta" if parent.is_none() => {
@@ -579,6 +612,11 @@ mod tests {
             echo["uuid"] = json!(uuid);
             adapter.assistant(None, &echo);
         }
+        assert!(adapter.streams[""].messages["api"][&3].text.is_empty());
+        adapter.stream(
+            None,
+            &json!({"event":{"index":3,"type":"content_block_stop"}}),
+        );
         assert_eq!(
             adapter.streams[""].messages["api"][&3].echo_id.as_deref(),
             Some("another")
@@ -599,8 +637,24 @@ mod tests {
         );
         assert_eq!(adapter.streams[""].messages["api"][&4].text, "trimmed\n");
         assert_eq!(adapter.streams[""].requests["api"].replies.len(), 5);
+        adapter.stream(
+            None,
+            &json!({"event":{
+                "index":5,"type":"content_block_start","content_block":{"type":"text"}
+            }}),
+        );
+        echo["uuid"] = json!("different-uuid");
+        adapter.assistant(None, &echo);
+        adapter.stream(None, &json!({"event":{
+            "index":5,"type":"content_block_delta","delta":{"type":"text_delta","text":"distinct"}
+        }}));
+        adapter.stream(
+            None,
+            &json!({"event":{"index":5,"type":"content_block_stop"}}),
+        );
+        assert_eq!(adapter.streams[""].messages["api"][&5].text, "distinct");
         let tool = json!({"api_message_id":"native","event":{
-            "type":"content_block_start","index":5,
+            "type":"content_block_start","index":6,
             "content_block":{"type":"tool_use","id":"read-1","name":"Read"}
         }});
         adapter.stream(None, &tool);
@@ -666,7 +720,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 11);
+        assert_eq!(visible, 12);
     }
 
     #[test]
@@ -682,6 +736,7 @@ mod tests {
                     thought: false,
                     done,
                     echo_id: None,
+                    deferred: None,
                 },
             );
             if done {
@@ -693,6 +748,7 @@ mod tests {
                         thought: false,
                         done: true,
                         echo_id: Some("first".into()),
+                        deferred: None,
                     },
                 );
                 assert_eq!(
@@ -725,6 +781,7 @@ mod tests {
                     thought: false,
                     done: true,
                     echo_id: None,
+                    deferred: None,
                 },
             );
         }
@@ -755,6 +812,7 @@ mod tests {
                         text: "same".into(),
                         done: false,
                         echo_id: None,
+                        deferred: None,
                     },
                 );
             }
@@ -783,6 +841,7 @@ mod tests {
                     text: "same".into(),
                     done: false,
                     echo_id: None,
+                    deferred: None,
                 },
             );
             assert_eq!(

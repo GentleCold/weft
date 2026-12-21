@@ -118,7 +118,16 @@ pub(super) fn claude_directory(
     let real = std::fs::canonicalize(config).ok()?;
     // A session can start in the user's home. Trust only the actual
     // default settings there, never a checkout or a link into one.
-    let inside = config.starts_with(workspace) || real.starts_with(&root);
+    // Resolve .. before checking containment, but still reject any
+    // directory link under the checkout that points out of it.
+    let inside = real.starts_with(&root)
+        || config.ancestors().any(|path| {
+            path.is_symlink()
+                && path.parent().is_some_and(|dir| {
+                    dir.canonicalize()
+                        .is_ok_and(|parent| parent.starts_with(&root))
+                })
+        });
     if inside
         && !(config == home.join(".claude")
             && root == std::fs::canonicalize(home).ok()?
@@ -245,6 +254,23 @@ fn claude_defaults_are_overridden_by_settings_and_unreadable_layers_fail_closed(
         let alias = home.join("linked");
         std::os::unix::fs::symlink(&project, &alias).unwrap();
         assert!(claude_directory(&alias, home, &cwd).is_none());
+    }
+    let personal = home.join("personal");
+    std::fs::create_dir(&personal).unwrap();
+    std::fs::write(
+        personal.join("settings.json"),
+        r#"{"autoMemoryDirectory":"~/elsewhere"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        claude_directory(&cwd.join("../personal"), home, &cwd),
+        Some(home.join("elsewhere"))
+    );
+    #[cfg(unix)]
+    {
+        let outward = cwd.join("outward");
+        std::os::unix::fs::symlink(&personal, &outward).unwrap();
+        assert!(claude_directory(&outward, home, &cwd).is_none());
     }
     let local = project.join("settings.local.json");
     std::fs::write(&local, r#"{"env":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}}"#).unwrap();
