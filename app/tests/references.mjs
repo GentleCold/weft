@@ -218,6 +218,16 @@ test("Claude omits model-only skills from manual completions", async () => {
   }
 });
 
+test("Antigravity keeps native skills but drops disabled announcements and their aliases", async () => {
+  const { slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
+  const announced = [{ label: "/weave" }, { label: "/loom", alias_of: "/weave" }];
+  const shared = { kind: "skill", name: "weave", source: "shared", enabled: false };
+  const project = { ...shared, source: "project", enabled: true, user_invocable: false };
+  assert.ok(!slashMenu("agy", announced, [shared]).some(r => ["/weave", "/loom"].includes(r.value)));
+  assert.equal(slashMenu("agy", announced, [project, shared]).filter(r => r.value === "/weave").length, 1);
+  assert.ok(slashMenu("agy", [], [project]).some(r => r.value === "/weave"));
+});
+
 test("Antigravity effort completion uses only the active model's choices", async () => {
   const { completion, slashMenu, suggestions } = await vite.ssrLoadModule("/src/lib/slash.ts");
   assert.equal(slashMenu("agy", [], []).some(x => x.value === "/effort"), false);
@@ -229,24 +239,30 @@ test("Antigravity effort completion uses only the active model's choices", async
   assert.equal(completion("claude", "/effort "), null);
 });
 
-test("a partial or missing turn prompt cannot authorize automatic guidance", async () => {
-  const { canGuide } = await vite.ssrLoadModule("/src/lib/slash.ts");
+test("only complete ordinary turns can accept guidance, including routed slash text", async () => {
+  const { canGuide, planCommand } = await vite.ssrLoadModule("/src/lib/slash.ts");
   const prompt = { body: { kind: "user", text: "Continue", active: true } };
-  for (const cli of ["codex", "claude"]) {
+  for (const cli of ["codex", "claude", "agy"]) {
     assert.equal(canGuide(cli), false);
     assert.equal(canGuide(cli, { ...prompt, source_bytes: 130000 }), false);
     assert.equal(canGuide(cli, { body: { ...prompt.body, active: false } }), false);
     assert.equal(canGuide(cli, { body: { ...prompt.body, text: "/plan draft" } }), false);
     assert.equal(canGuide(cli, prompt), true);
+    assert.equal(planCommand(cli, "/cli:plan outline"), cli === "agy");
+    assert.equal(planCommand(cli, "/planning"), false);
   }
-  assert.equal(canGuide("agy"), true);
+  for (const text of ["/plan draft", "/cli:plan draft"]) {
+    assert.equal(canGuide("agy", { body: { ...prompt.body, text } }), false);
+    for (const route of [{ source: "peer" }, { wake_at: 1 }]) {
+      assert.equal(canGuide("agy", { body: { ...prompt.body, text, route } }), true);
+    }
+  }
 });
 
 test("plan mode follows a draft without masking commands or duplicating the menu", async () => {
-  const { canPlan, planPrompt, planTask, slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
+  const { planPrompt, planTask, slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
   const announced = [{ label: "/plan", description: "Plan" }, { label: "/check", description: "Check" }];
-  for (const cli of ["codex", "claude"]) {
-    assert.equal(canPlan(cli), true);
+  for (const cli of ["codex", "claude", "agy"]) {
     assert.ok(!slashMenu(cli, announced, []).some(item => item.value === "/plan"));
     for (const text of ["topic", "  two\nlines", "/tmp", "/tmp/notes.md", "@{thread} [image]"]) {
       const draft = planPrompt(cli, text, announced);
@@ -260,8 +276,6 @@ test("plan mode follows a draft without masking commands or duplicating the menu
   assert.equal(planTask(" /plan\nfirst\nsecond"), "first\nsecond");
   assert.equal(planTask("/planner run"), undefined);
   assert.equal(planTask("text /plan task"), undefined);
-  assert.equal(canPlan("agy"), false);
-  assert.equal(slashMenu("agy", announced, []).filter(item => item.value === "/plan").length, 1);
   const skill = { name: "plan", enabled: true, kind: "skill", description: "Custom skill" };
   assert.ok(slashMenu("codex", announced, [skill]).some(item => item.value === "$plan"));
 });

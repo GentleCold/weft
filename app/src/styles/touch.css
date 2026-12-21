@@ -47,7 +47,7 @@
   .code-nav input { font-size: 16px; min-width: 40px; }
   .code-controls .icon-btn, .code-controls .code-find { width: 36px; min-height: 40px; }
   .code-hits button, .git-toggle { min-height: 44px; }
-  .wait-next, .composer-bar > .icon-btn, .composer-bar .select-field, .composer-bar .model-only,
+  .wait-next, .composer-bar > .icon-btn, .composer-bar .select-field,
   .composer-bar .send, .queue .icon-btn, .tree-nav .icon-btn { min-height: 40px; min-width: 40px; }
   .change-tree .change-rows { --row-height: 42px; }
   .row-main { -webkit-touch-callout: none; user-select: none; }
@@ -116,7 +116,7 @@
   .chat-foot:focus-within .composer-bar { background: transparent; }
   .composer-bar > .grow, .composer-bar .delivery > :not(.busy-dots) { display: none; }
   .chat-foot .composer-bar .delivery { position: static; margin-inline: 2px; }
-  .composer-bar > :is(.model-only, .select.small) { max-width: 26vw; }
+  .composer-bar > .select.small { max-width: 26vw; }
   .composer-bar .preset-effort { display: none; }
   .composer-bar > .select.small .select-field { padding-inline: 3px; }
   .composer-text .cm-placeholder { white-space: nowrap; }
@@ -128,6 +128,6 @@
   @container (max-width: 465px) {
     .chat-foot .composer-box { display: block; }
     .composer-bar > .grow { display: block; }
-    .chat-foot .composer-bar > :is(.model-only, .select.small) { max-width: none; }
+    .chat-foot .composer-bar > .select.small { max-width: none; }
   }
 }

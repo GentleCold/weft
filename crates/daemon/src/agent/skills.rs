@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context};
-use weft_proto::{Extension, ExtensionKind};
+use weft_proto::{Cli, Extension, ExtensionKind};
 
 static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -77,7 +77,14 @@ pub(crate) fn link(source: &Path, alias: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-pub(super) async fn include(extensions: &mut Vec<Extension>, mut shared: Vec<Extension>) {
+/// Merge shared switches, reporting an incomplete Antigravity inventory
+/// when a discovered file disappears before its target can be resolved.
+pub(super) async fn include(
+    cli: Cli,
+    extensions: &mut Vec<Extension>,
+    mut shared: Vec<Extension>,
+) -> bool {
+    let mut incomplete = false;
     let mut paths = HashMap::new();
     for (index, skill) in shared.iter_mut().enumerate() {
         let file = Path::new(&skill.path);
@@ -91,38 +98,76 @@ pub(super) async fn include(extensions: &mut Vec<Extension>, mut shared: Vec<Ext
         if folder.starts_with('.') {
             continue;
         }
-        paths.insert(file.to_owned(), index);
-        if let Ok(real) = tokio::fs::canonicalize(file).await {
-            paths.insert(real, index);
+        // Disabling a shared symlink moves only that link. A definition
+        // Antigravity still discovers independently must remain active.
+        if cli != Cli::Agy || skill.enabled {
+            paths.insert(file.to_owned(), index);
+            match tokio::fs::canonicalize(file).await {
+                Ok(real) => {
+                    paths.entry(real).or_insert(index);
+                }
+                Err(_) => incomplete |= cli == Cli::Agy,
+            }
         }
         skill.id = format!("shared:{folder}");
         skill.switchable = true;
     }
     let mut distinct = Vec::with_capacity(extensions.len() + shared.len());
+    let mut resolved = HashMap::<PathBuf, usize>::new();
+    let mut shared: Vec<_> = shared.into_iter().map(Some).collect();
     for skill in extensions.drain(..) {
         if skill.kind == ExtensionKind::Skill
-            && matches!(skill.source.as_str(), "user" | "admin" | "shared")
+            && (matches!(skill.source.as_str(), "user" | "admin" | "shared")
+                || cli == Cli::Agy && skill.source == "project")
         {
             let file = Path::new(&skill.path);
-            let index = match paths.get(file) {
-                Some(index) => Some(*index),
-                None => tokio::fs::canonicalize(file)
-                    .await
-                    .ok()
-                    .and_then(|path| paths.get(&path).copied()),
+            let index = if cli == Cli::Agy {
+                // Resolve each discovered skill once for both alias detection
+                // and shared switch lookup, in the CLI's precedence order.
+                let Ok(real) = tokio::fs::canonicalize(file).await else {
+                    incomplete = true;
+                    continue;
+                };
+                if let Some(&prior) = resolved.get(&real) {
+                    super::extensions::merge_spellings(&mut distinct[prior], skill);
+                    continue;
+                }
+                let index = paths.get(&real).copied();
+                resolved.insert(real, distinct.len());
+                index
+            } else if paths.is_empty() {
+                None
+            } else {
+                match paths.get(file) {
+                    Some(index) => Some(*index),
+                    None => tokio::fs::canonicalize(file)
+                        .await
+                        .ok()
+                        .and_then(|path| paths.get(&path).copied()),
+                }
             };
             if let Some(index) = index {
-                if !skill.enabled && shared[index].enabled {
-                    shared[index].disabled_by_cli = Some(skill.id.clone());
+                let Some(mut target) = shared[index].take() else {
+                    continue;
+                };
+                if !skill.enabled && target.enabled {
+                    target.disabled_by_cli = Some(skill.id.clone());
                 }
-                super::extensions::merge_spellings(&mut shared[index], skill);
+                super::extensions::merge_spellings(&mut target, skill);
+                // A checkout link outranks a same-named personal definition.
+                if cli == Cli::Agy {
+                    distinct.push(target);
+                } else {
+                    shared[index] = Some(target);
+                }
                 continue;
             }
         }
         distinct.push(skill);
     }
     *extensions = distinct;
-    extensions.extend(shared);
+    extensions.extend(shared.into_iter().flatten());
+    incomplete
 }
 
 pub async fn change(name: String, enabled: bool) -> Result<(), String> {

@@ -595,7 +595,6 @@
 @container (width < 560px) { .leave-fence span { display: none; } }
 @media (hover: hover) { .leave-fence:hover { background: var(--sky); } }
 @media (pointer: coarse) { .leave-fence { min-width: 40px; height: 42px; } }
-.composer-bar .model-only,
 .composer-bar > .select.small > .select-field {
   border: 0;
   border-radius: 8px;
@@ -610,7 +609,6 @@
   line-height: 20px;
   font-size: 13px;
 }
-.model-only > .icon { width: 14px; height: 14px; }
 .composer-bar .select-lead { min-width: 0; flex: 0 1 auto; }
 .preset-model { display: flex; min-width: 0; gap: 4px; }
 .preset-model > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -633,7 +631,7 @@
   white-space: nowrap;
 }
 @media (hover: hover) {
-  .composer-bar .model-only:hover, .chat-meta:hover { color: var(--link); }
+  .chat-meta:hover { color: var(--link); }
 }
 .composer-bar[data-plan] .select-field > .choice-label, .plan-origin {
   color: var(--green-t);

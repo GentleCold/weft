@@ -31,9 +31,6 @@ export function isNative(cli: Cli, name: string, announced?: SlashCommand[]) {
   return owns(cli, name.slice(1)) || !!announced?.some((choice) => choice.label === name);
 }
 
-/** The two adapters that start a turn in the harness's native plan mode. */
-export const canPlan = (cli: Cli) => cli === "codex" || cli === "claude";
-
 /** Keep the native spelling in drafts, history and the queue. Only the
  *  composer and the message view replace its first separator with a label. */
 export function planTask(text: string): string | undefined {
@@ -41,10 +38,17 @@ export function planTask(text: string): string | undefined {
   return prefix ? text.slice(prefix[0].length) : undefined;
 }
 
-/** A long turn can open without its prompt or with only an excerpt. */
+/** Keep the literal /cli: spelling in drafts and history. */
+export function planCommand(cli: Cli, text: string) {
+  return /^\s*\/plan(?=\s|$)/.test(text) || cli === "agy" && /^\/cli:plan(?=\s|$)/.test(text);
+}
+
+/** A long turn can open without its prompt or with only an excerpt.
+ * The daemon prefixes routed messages before they reach the harness. */
 export function canGuide(cli: Cli, row?: Item) {
-  return !canPlan(cli) || !!row && !row.source_bytes && row.body.kind === "user" &&
-    row.body.active && planTask(row.body.text) === undefined;
+  if (!row || row.source_bytes || row.body.kind !== "user" || !row.body.active) return false;
+  const { route, text } = row.body;
+  return route?.source != null || route?.wake_at !== undefined || !planCommand(cli, text);
 }
 
 /** Keep commands, including a manually typed /plan, in their own mode.
@@ -80,7 +84,7 @@ export function slashMenu(cli: Cli, announced: SlashCommand[] | undefined, exten
   levels = cli === "agy" ? [] : EFFORTS[cli]) {
   const items = new Map<string, Suggestion>();
   const add = (choice: Suggestion) => {
-    if (choice.value === "/plan" && canPlan(cli)) return;
+    if (choice.value === "/plan") return;
     if (!items.has(choice.value)) items.set(choice.value, choice);
   };
   add(row("/new", c.local.new, "fresh"));
@@ -108,6 +112,10 @@ export function slashMenu(cli: Cli, announced: SlashCommand[] | undefined, exten
     if (!previous || enabled(item) && (!enabled(previous) || local)) definitions.set(item.name, item);
   }
   const hidden = (label: string) => {
+    if (cli === "agy") {
+      const skill = definitions.get(label.slice(1));
+      return !!skill && !enabled(skill);
+    }
     if (cli !== "claude") return false;
     const name = label.slice(1);
     const item = definitions.get(name);

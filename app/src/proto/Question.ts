@@ -26,4 +26,9 @@ multi: boolean, secret: boolean, optional: boolean,
  * Only the listed choices are valid. Multi-choice submissions
  * preserve the selected labels as a JSON array, including commas.
  */
-restricted: boolean, };
+restricted: boolean,
+/**
+ * Index of an optional free-text companion. Both fields retain their
+ * answer slots, including when displayed by an older client.
+ */
+other_index?: number, };

@@ -65,6 +65,7 @@ impl Form {
                 multi: false,
                 secret: false,
                 optional: false,
+                other_index: None,
                 restricted: true,
             };
             // Even the message may contain the sign-in query string.
@@ -191,6 +192,7 @@ impl Form {
                     })
                     .collect(),
                 multi,
+                other_index: None,
                 restricted: !options.is_empty(),
                 optional: !required,
                 secret,
@@ -211,6 +213,47 @@ impl Form {
                 answers: None,
             },
         ))
+    }
+
+    /// Antigravity supplies a qN_other property for each native choice.
+    /// Pair for presentation only. Validation still uses each original field.
+    pub(super) fn pair_choices(&self, body: &mut ItemBody) {
+        let ItemBody::Question { questions, .. } = body else {
+            return;
+        };
+        for (at, field) in self.fields.iter().enumerate() {
+            if field.options.is_empty()
+                || !matches!(field.schema["type"].as_str(), Some("string" | "array"))
+                || field.required
+                || field
+                    .key
+                    .strip_prefix('q')
+                    .is_none_or(|n| n.parse::<u8>().is_err())
+            {
+                continue;
+            }
+            let key = format!("{}_other", field.key);
+            let Some(other) = self.fields.iter().position(|f| f.key == key) else {
+                continue;
+            };
+            let extra = &self.fields[other];
+            // Only fold the plain native companion. A constraint or additional
+            // instructions need a separate row with their own validation hints.
+            let plain = extra.schema.as_object().is_some_and(|props| {
+                props.iter().all(|(key, value)| match key.as_str() {
+                    "type" => value == "string",
+                    "title" => value == "Other",
+                    "description" => value
+                        .as_str()
+                        .and_then(|s| s.strip_prefix("Optional free-form answer to: "))
+                        .is_some_and(|text| text == field.schema["title"]),
+                    _ => false,
+                })
+            });
+            if plain && !extra.required && !questions[other].secret {
+                questions[at].other_index = u8::try_from(other).ok();
+            }
+        }
     }
 
     pub(super) fn reply(&self, answers: &[String]) -> Option<Value> {
@@ -331,4 +374,55 @@ fn valid_text(schema: &Value, text: &str) -> bool {
         }
         _ => true,
     }
+}
+
+#[test]
+fn native_companions_keep_their_wire_slots_and_original_values() {
+    let (events, _rx) = super::events::channel();
+    let mut params = json!({"mode":"form","requestedSchema":{"type":"object","properties":{
+        "q1":{"type":"string","title":"Pick a color","oneOf":[{"title":"Blue","const":"1"}]},
+        "q1_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Pick a color"},
+        "q2":{"type":"array","items":{"anyOf":[{"title":"Apple, red","const":"1"},{"title":"Pear","const":"2"}]}},
+        "q2_other":{"type":"string"}
+    }}});
+    let read = |params: &Value| {
+        let (form, mut body) = Form::read(params, "ask", &events).unwrap();
+        form.pair_choices(&mut body);
+        let ItemBody::Question { questions, .. } = body else {
+            panic!()
+        };
+        (
+            form,
+            questions
+                .into_iter()
+                .map(|q| q.other_index)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (form, pairs) = read(&params);
+    assert_eq!(pairs, [Some(1), None, Some(3), None]);
+    let reply = form
+        .reply(&[
+            "Blue".into(),
+            String::new(),
+            r#"["Apple, red","Pear"]"#.into(),
+            "Other".into(),
+        ])
+        .unwrap();
+    assert_eq!(
+        reply,
+        json!({"action":"accept","content":{"q1":"1","q2":["1","2"],"q2_other":"Other"}})
+    );
+    for extra in [
+        json!({"type":"string","format":"password"}),
+        json!({"type":"string","format":"email"}),
+        json!({"type":"string","minLength":10}),
+        json!({"type":"string","description":"Add a reference"}),
+    ] {
+        params["requestedSchema"]["properties"]["q1_other"] = extra;
+        assert_eq!(read(&params).1[0], None);
+    }
+    params["requestedSchema"]["properties"]["q1_other"] = json!({"type":"string"});
+    params["requestedSchema"]["required"] = json!(["q1_other", "q2"]);
+    assert_eq!(read(&params).1, [None; 4]);
 }

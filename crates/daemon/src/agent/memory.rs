@@ -94,8 +94,11 @@ fn files(launch: &Launch, notes: bool) -> Vec<MemoryFile> {
             found.summaries(&memory.join("rollout_summaries"));
         }
         Cli::Agy => {
-            found.file(user, home.join(".gemini/GEMINI.md"));
-            found.file(user, home.join(".gemini/AGENTS.md"));
+            for root in [home.join(".gemini"), home.join(".gemini/config")] {
+                found.file(user, root.join("GEMINI.md"));
+                found.file(user, root.join("AGENTS.md"));
+            }
+            found.dir(user, &home.join(".gemini/config/rules"), DEPTH);
             found.dir(user, &home.join(".gemini/antigravity-cli/rules"), DEPTH);
             for dir in within(&cwd, checkout) {
                 found.file(here, dir.join("AGENTS.md"));
@@ -158,7 +161,12 @@ impl Found<'_> {
         let Ok(meta) = std::fs::metadata(&path) else {
             return;
         };
-        if !meta.is_file() || self.files.len() >= LISTED || !self.seen.insert(path.clone()) {
+        if !meta.is_file()
+            || self.files.len() >= LISTED
+            || !self
+                .seen
+                .insert(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()))
+        {
             return;
         }
         let name = match (path.strip_prefix(self.cwd), path.strip_prefix(self.home)) {

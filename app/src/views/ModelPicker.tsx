@@ -1,12 +1,13 @@
 import { createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+import type { Cli } from "../proto";
 import { profiles, providerModels } from "../state/profiles";
 import { t } from "../strings";
 import { type Choice, Select } from "./pick";
 
 export function ModelPicker(props: {
-  preset: string; project: string;
+  cli: Cli; preset: string; project: string;
   value: string; machine: string; provider?: string; disabled: boolean; defaultModel?: string | null;
   onChange: (model: string) => void;
 }): JSX.Element {
@@ -17,7 +18,7 @@ export function ModelPicker(props: {
   onCleanup(() => revision++);
   const refreshModels = async () => {
     const id = source();
-    if (!id || loading === id) return;
+    if (!id || loading === id || props.cli === "agy" && !props.provider) return;
     loading = id;
     const token = ++revision;
     try {

@@ -12,7 +12,7 @@ pub(super) async fn mode(launch: &Launch) -> Option<MemoryMode> {
     let owned = launch.clone();
     let (configured, probe) = tokio::task::spawn_blocking(move || match owned.cli {
         Cli::Claude => (claude_mode(&owned), false),
-        Cli::Agy => (agy_mode(), false),
+        Cli::Agy => (dirs::home_dir().as_deref().and_then(agy_mode), false),
         Cli::Codex => codex_mode(&owned),
     })
     .await
@@ -84,7 +84,7 @@ fn json_settings(path: &Path) -> anyhow::Result<Option<Value>> {
     let Some(text) = read_settings(path)? else {
         return Ok(None);
     };
-    let value: Value = serde_json::from_str(&text)?;
+    let value: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text))?;
     anyhow::ensure!(value.is_object(), "expected a JSON object");
     Ok(Some(value))
 }
@@ -194,8 +194,8 @@ fn claude_settings(config: &Path, cwd: &Path) -> Option<MemoryMode> {
     Some(env.unwrap_or_else(|| on_off(enabled)))
 }
 
-fn agy_mode() -> Option<MemoryMode> {
-    let home = dirs::home_dir()?.join(".gemini");
+fn agy_mode(home: &Path) -> Option<MemoryMode> {
+    let home = home.join(".gemini");
     for path in ["config/config.json", "antigravity-cli/config.json"] {
         let Some(config) = json_settings(&home.join(path)).ok()? else {
             continue;
@@ -362,4 +362,19 @@ fn checkout_can_disable_memory_for_nested_threads() {
         claude_settings(home, &cwd),
         Some(MemoryMode::Disabled)
     ));
+}
+
+#[test]
+fn agy_memory_needs_an_explicit_readable_setting() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let path = home.join(".gemini/config/config.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert_eq!(agy_mode(home), None);
+    std::fs::write(&path, "\u{feff}{\"nativeMemoryEnabled\":true}").unwrap();
+    assert_eq!(agy_mode(home), Some(MemoryMode::Enabled));
+    std::fs::write(&path, r#"{"native_memory_enabled":false}"#).unwrap();
+    assert_eq!(agy_mode(home), Some(MemoryMode::Disabled));
+    std::fs::write(&path, "{").unwrap();
+    assert_eq!(agy_mode(home), None);
 }

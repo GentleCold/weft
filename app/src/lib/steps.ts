@@ -29,11 +29,33 @@ export function firstStep(total: number, page: StepPage): number {
   return page === "closed" ? -1 : typeof page === "number" ? Math.min(page, last) : last;
 }
 
+/** A companion is still a separate answer on the wire. Never fold a
+ * required or private field into an unrelated choice. */
+export function questionRows(questions: Question[]) {
+  const paired = new Set<number>();
+  const rows = questions.map((question, at) => {
+    const index = question.other_index;
+    const field = index === undefined ? undefined : questions[index];
+    if (index !== undefined && Number.isInteger(index) && !paired.has(index) &&
+        question.restricted && question.optional && question.options.length && !question.secret &&
+        field?.optional && !field.secret && !field.site && !field.multi && !field.restricted && !field.options.length) {
+      paired.add(index);
+      return { question, at, input: index };
+    }
+    return { question, at, input: at };
+  });
+  return rows.filter(({ at }) => !paired.has(at));
+}
+
 // A harness may serialize the same question as both prose and choices.
 // Keep any extra instructions, ordering and punctuation that differ.
 export function questionIntro(prompt: string, questions: Question[]) {
   const text = prompt.trim();
   if (!text) return "";
+  if (questions.some((q) => q.other_index !== undefined)) {
+    const count = questionRows(questions).length;
+    if (text === `The agent has ${count} question${count === 1 ? "" : "s"}.`) return "";
+  }
   const lines = text.split(/\r?\n/).map((line) => line.trim().replace(/^[-*] +/, "")).filter(Boolean);
   const fields = questions.flatMap((q) => [q.text.trim(), ...q.options.map((o) => o.label.trim())]);
   if (questions.length === 1 && text === questions[0].text.trim()) return "";

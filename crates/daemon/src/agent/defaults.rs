@@ -43,10 +43,9 @@ pub async fn model(launch: &Launch) -> Option<String> {
                 .and_then(|name| config["profiles"][name]["model"].as_str());
             profile.or(config["model"].as_str())?.to_string()
         }
-        Cli::Agy => env("AGY_LLM_GATEWAY_MODELS")?
-            .split(',')
-            .next()?
-            .to_string(),
+        // ACP supplies the active account's model. A gateway list inherited
+        // by the daemon belongs to neither this login nor a saved provider.
+        Cli::Agy => return None,
     };
     let model = configured.trim();
     (!model.is_empty()).then(|| model.to_string())
@@ -90,16 +89,7 @@ pub async fn native_models(launch: &Launch) -> Vec<String> {
                 }
             }
         }
-        Cli::Agy => {
-            if let Some(list) = launch
-                .env
-                .get("AGY_LLM_GATEWAY_MODELS")
-                .cloned()
-                .or_else(|| std::env::var("AGY_LLM_GATEWAY_MODELS").ok())
-            {
-                list.split(',').take(256).for_each(add);
-            }
-        }
+        Cli::Agy => {}
     }
     models
 }
