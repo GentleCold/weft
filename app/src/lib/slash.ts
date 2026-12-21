@@ -93,19 +93,23 @@ export function slashMenu(cli: Cli, announced: SlashCommand[] | undefined, exten
   if (cli === "claude" && !extensions) return [...items.values()];
   // The daemon lists resolved harness skills before shared fallbacks.
   // Keep the active definition even if a CLI still announces the old one.
-  const available = new Map<string, Extension>();
+  const definitions = new Map<string, Extension>();
+  const enabled = (item: Extension) => item.enabled && !item.disabled_by_cli;
   for (const item of extensions ?? []) {
-    if (!item.enabled || item.disabled_by_cli || item.kind !== "skill" && item.kind !== "command") continue;
-    const previous = available.get(item.name);
-    if (!previous || cli === "claude" && previous.source === "shared" && item.source !== "shared") {
-      available.set(item.name, item);
-    }
+    if (item.kind !== "skill" && item.kind !== "command") continue;
+    const previous = definitions.get(item.name);
+    const local = cli === "claude" && previous?.source === "shared" && item.source !== "shared";
+    if (!previous || enabled(item) && (!enabled(previous) || local)) definitions.set(item.name, item);
   }
+  const hidden = (label: string) => {
+    const item = definitions.get(label.slice(1));
+    return cli === "claude" && item && (!enabled(item) || item.user_invocable === false);
+  };
   const command = (label: string, note: string, icon: IconName) => {
     // A remote command cannot silently replace a local action. The
     // explicit spelling survives history recall, copying and offline sends.
     if (label === "/btw" || label === "/note") return;
-    if (cli === "claude" && available.get(label.slice(1))?.user_invocable === false) return;
+    if (hidden(label)) return;
     if (shortcut(cli, label) || label.startsWith("/cli:")) {
       if (cli === "codex") return;
       if (["/new", "/reset", "/clear"].includes(label) && cli === "claude" && icon === "shuttle") return;
@@ -113,11 +117,11 @@ export function slashMenu(cli: Cli, announced: SlashCommand[] | undefined, exten
     } else add(row(label, note, icon));
   };
   for (const item of announced ?? []) {
-    if (cli === "claude" && item.alias_of && available.get(item.alias_of.slice(1))?.user_invocable === false) continue;
+    if (item.alias_of && hidden(item.alias_of)) continue;
     command(item.label, item.description, "shuttle");
   }
-  for (const item of available.values()) {
-    if (!/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
+  for (const item of definitions.values()) {
+    if (!enabled(item) || !/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
     const call = (cli === "codex" ? "$" : "/") + item.name;
     command(call, item.description, "extension");
   }

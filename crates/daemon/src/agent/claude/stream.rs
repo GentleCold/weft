@@ -177,16 +177,22 @@ impl Channel {
                 let start = b.text.trim();
                 !repeated && !start.is_empty() && normalized.starts_with(start)
             };
-            // A complete event can correct the only open block of an
-            // identified message, even when the text is not a prefix.
-            let single = key.is_some() && blocks.len() == 1;
+            // The first complete event may correct a single block of its
+            // kind even after the stream stops. An explicit message ID
+            // prevents a correction from crossing message boundaries.
+            let single = key.is_some()
+                && blocks
+                    .values()
+                    .filter(|b| b.thought == thought)
+                    .nth(1)
+                    .is_none();
             let candidate = blocks
                 .values_mut()
                 .rev()
                 .filter(|b| pending(b))
                 .filter(|b| {
                     same(b)
-                        || (single && !b.done)
+                        || single
                         || (b.text.trim().is_empty() && (!repeated || uuid.is_some()))
                         || prefix(b)
                 })
@@ -668,27 +674,30 @@ mod tests {
     }
 
     #[test]
-    fn an_identified_open_block_can_be_corrected_without_inserting_new_prose() {
-        let mut channel = Channel::default();
-        channel.start(None, Some("native"));
-        channel.message(None).insert(
-            0,
-            Block {
-                id: "original".into(),
-                text: "The answer is 42".into(),
-                thought: false,
-                done: false,
-                echo_id: None,
-            },
-        );
-        for key in ["other", "native"] {
-            let result = channel.echo(Some(key), None, Some("reply"), false, "The answer is 43");
-            assert_eq!(
-                result,
-                (key == "native").then(|| Echo::Update("original".into()))
+    fn an_identified_block_can_be_corrected_before_or_after_stop() {
+        for done in [false, true] {
+            let mut channel = Channel::default();
+            channel.start(None, Some("native"));
+            channel.message(None).insert(
+                0,
+                Block {
+                    id: "original".into(),
+                    text: "The answer is 42".into(),
+                    thought: false,
+                    done,
+                    echo_id: None,
+                },
             );
+            for key in ["other", "native"] {
+                let result =
+                    channel.echo(Some(key), None, Some("reply"), false, "The answer is 43");
+                assert_eq!(
+                    result,
+                    (key == "native").then(|| Echo::Update("original".into()))
+                );
+            }
+            assert_eq!(channel.message(None)[&0].text, "The answer is 43");
         }
-        assert_eq!(channel.message(None)[&0].text, "The answer is 43");
     }
 
     #[test]

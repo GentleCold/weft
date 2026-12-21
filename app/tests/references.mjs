@@ -186,6 +186,13 @@ test("Claude omits model-only skills from manual completions", async () => {
   assert.ok(!menu.some(x => x.value === "/prepare" || x.value === "/prep"));
   assert.ok(menu.some(x => x.value === "/check"));
   assert.ok(slashMenu("codex", [], [skill]).some(x => x.value === "$prepare"));
+  for (const off of [{ ...skill, enabled: false }, { ...skill, disabled_by_cli: "disabled" }]) {
+    assert.ok(!slashMenu("claude", announced, [off]).some(x => x.value === "/prepare" || x.value === "/prep"));
+    const on = { ...skill, user_invocable: true, source: "shared" };
+    for (const list of [[off, on], [on, off]]) {
+      assert.ok(slashMenu("claude", announced, list).some(x => x.value === "/prepare"));
+    }
+  }
   for (const user_invocable of [false, true]) {
     const personal = { ...skill, user_invocable, source: "user" };
     const shared = { ...skill, user_invocable: !user_invocable, source: "shared" };
