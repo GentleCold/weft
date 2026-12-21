@@ -160,8 +160,12 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
         }
         extensions.push(item);
     }
-    extensions.extend(plugin_skills);
-    extensions.extend(plugin_commands);
+    // The command name is also the key used to filter stale CLI announcements.
+    // A plugin must never hide a personal skill with the same short name.
+    for mut command in plugin_skills.into_iter().chain(plugin_commands) {
+        command.name = format!("{}:{}", command.source, command.name);
+        extensions.push(command);
+    }
     extensions.extend(plugin_servers);
     (extensions, false)
 }
@@ -344,8 +348,9 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
                 continue;
             }
             let Some(name) = file
-                .file_name()
-                .and_then(|name| name.to_str())
+                .strip_prefix(dir)
+                .ok()
+                .and_then(Path::to_str)
                 .and_then(|name| name.strip_suffix(".md"))
             else {
                 continue;
@@ -358,7 +363,7 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
             commands.push(Extension {
                 id: format!("command:{}", file.display()),
                 kind: ExtensionKind::Command,
-                name: name.to_string(),
+                name: name.replace(std::path::MAIN_SEPARATOR, ":"),
                 description: describe(&said),
                 source: source.to_string(),
                 enabled,
@@ -467,7 +472,8 @@ mod tests {
             "---\nuser-invocable: false\n---\nTest",
         )
         .unwrap();
-        std::fs::create_dir_all(config.join("commands")).unwrap();
+        std::fs::create_dir_all(config.join("commands/ui")).unwrap();
+        std::fs::write(config.join("commands/ui/check.md"), "Test").unwrap();
         std::fs::write(config.join("commands/check.md"), "Test").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(config.join("skills/global"), project.join("skills/linked"))
@@ -481,7 +487,12 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [("global", "user"), ("local", "project"), ("check", "user")]
+            [
+                ("global", "user"),
+                ("local", "project"),
+                ("check", "user"),
+                ("ui:check", "user")
+            ]
         );
     }
 

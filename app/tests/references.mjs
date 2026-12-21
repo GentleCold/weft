@@ -173,8 +173,11 @@ test("the composer offers a fresh session first, including after full-width inpu
 test("Claude omits model-only skills from manual completions", async () => {
   const { slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
   const skill = { name: "prepare", kind: "skill", enabled: true, user_invocable: false };
-  const announced = [{ label: "/prepare", description: "stale" }];
-  const menu = slashMenu("claude", announced, [skill, { ...skill, name: "check", user_invocable: true }]);
+  const announced = ["/prepare", "/audit:check"].map(label => ({ label, description: "stale" }));
+  const menu = slashMenu("claude", announced, [
+    skill, { ...skill, name: "check", user_invocable: true }, { ...skill, name: "audit:check", source: "audit" },
+  ]);
+  assert.ok(!menu.some(x => x.value === "/audit:check"));
   assert.ok(!menu.some(x => x.value === "/prepare"));
   assert.ok(menu.some(x => x.value === "/check"));
   assert.ok(slashMenu("codex", [], [skill]).some(x => x.value === "$prepare"));
