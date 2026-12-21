@@ -100,7 +100,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   // Reveal selection changes once. Remounting the same row in another
   // virtual group during a reorder must not scroll away from the grip.
   createEffect(() => {
-    if (browsing() || dialog()?.kind === "shared") return;
+    if (browsing() || dialog()?.kind === "shared") return null;
     if (narrow() ? pane() !== "list" : sidebarHidden() && !rail()) return;
     const thread = sessionOf(focus());
     if (!thread || thread.archived) return;
@@ -108,6 +108,8 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
       return thread.id;
     }
   }, (id) => {
+    // The archive covers a mounted list. A machine change or fold removes the row.
+    if (id === undefined) revealed = undefined;
     if (!id || revealed === id) return;
     const frame = requestAnimationFrame(() => {
       const row = side.querySelector(`.side-list [data-thread="${CSS.escape(id)}"]`);
