@@ -81,6 +81,10 @@ pub struct Machine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pin_ranks: Option<Vec<u32>>,
+    /// Last client selection per harness on this machine, most recent first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_defaults: Option<Vec<crate::ThreadSelection>>,
     #[serde(default)]
     pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,
@@ -107,10 +111,6 @@ pub struct Project {
     pub machine_id: String,
     /// The directory new sessions start from.
     pub cwd: String,
-    /// User-defined sibling order. Missing entries precede the saved order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub thread_order: Option<Vec<String>>,
     #[ts(type = "number")]
     pub created_at: u64,
 }

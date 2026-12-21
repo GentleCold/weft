@@ -48,6 +48,11 @@ fn validate(request: &RemoteRequest, action: &RemoteAction) -> Result<()> {
             || (action.provider.is_none() && action.model.is_none() && action.effort.is_none()),
         "unexpected thread settings"
     );
+    ensure!(
+        action.use_defaults.is_none()
+            || (request.kind == RemoteKind::Create && action.provider.is_none()),
+        "unexpected destination defaults"
+    );
     match request.kind {
         RemoteKind::Exec => {
             ensure!(
@@ -140,7 +145,7 @@ impl Control {
         self.machines.lock().unwrap().1.clone()
     }
 
-    pub fn target(&self, name: &str) -> Result<(String, String)> {
+    pub fn target(&self, name: &str) -> Result<(String, PeerMachine)> {
         let peers = self.machines.lock().unwrap();
         let mut matches = peers.1.iter().filter(|p| p.id == name || p.name == name);
         let target = matches
@@ -151,7 +156,7 @@ impl Control {
             "Ambiguous machine name. Use its ID."
         );
         ensure!(target.online, "The selected machine is offline.");
-        Ok((peers.0.clone(), target.id.clone()))
+        Ok((peers.0.clone(), target.clone()))
     }
 
     pub fn keys(&self) -> Vec<relay::Psk> {

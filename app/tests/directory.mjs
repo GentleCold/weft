@@ -60,29 +60,19 @@ test("new pins precede unranked machine orders, including after removing an unra
   assert.deepEqual(updatePins(machines[1], "c", false, machines), { pin_order: ["d"], pin_ranks: [1] });
 });
 
-test("project order moves a whole family and its children can be sorted independently", () => {
+test("the most recent activity moves a whole family and orders sibling branches", () => {
   const rows = [thread("parent", "atlas", 1), thread("other", "atlas", 4),
     { ...thread("older", "atlas", 2), forked_from: "parent" },
     { ...thread("newer", "atlas", 3), forked_from: "parent" },
     { ...thread("child", "atlas", 5), forked_from: "older" }];
   const active = lineage(rows);
   assert.deepEqual(ids(active.order), ["parent", "older", "child", "newer", "other"]);
-  assert.deepEqual(active.branch("other", "child"), { first: "parent", last: "newer" });
-  assert.deepEqual(active.branch("newer", "older"), { first: "older", last: "child" });
-  const moved = active.reorder(active.siblings(rows[0]), ["other", "parent"]);
-  assert.deepEqual(moved, ["other", "parent", "older", "child", "newer"]);
-  const manual = lineage(rows, moved);
-  const children = manual.siblings(rows[2]);
-  assert.deepEqual(ids(children), ["older", "newer"]);
-  const next = manual.reorder(children, ["newer", "older"]);
-  assert.deepEqual(next, ["other", "parent", "newer", "older", "child"]);
-  rows[4].updated_at = 40;
-  assert.deepEqual(ids(lineage(rows.toReversed(), next).order), next);
-  assert.equal(lineage(rows, next).depths.get("child"), 2);
-  assert.deepEqual(ids(lineage(rows).order), ids(active.order));
-  const fresh = thread("fresh", "atlas", 6);
-  assert.deepEqual(ids(lineage([...rows, fresh], next).order), ["fresh", ...next]);
-  assert.deepEqual(ids(lineage(rows.slice(1), next).order), ["other", "newer", "older", "child"]);
+  assert.equal(active.depths.get("child"), 2);
+  rows[1].updated_at = 6;
+  assert.equal(lineage(rows).order[0].id, "other");
+  rows[3].updated_at = 7;
+  assert.deepEqual(ids(lineage(rows.toReversed()).order), ["parent", "newer", "older", "child", "other"]);
+  assert.deepEqual(ids(lineage(rows.slice(1)).order), ["newer", "other", "older", "child"]);
 });
 
 test("a long chain of forks can move without recursion or detaching a child", () => {
@@ -91,5 +81,5 @@ test("a long chain of forks can move without recursion or detaching a child", ()
   }));
   const tree = lineage([...rows, thread("peer", "atlas", 0)]);
   assert.equal(tree.depths.get("4999"), 4999);
-  assert.deepEqual(tree.reorder(tree.siblings(rows[0]), ["peer", "0"]), ["peer", ...ids(rows)]);
+  assert.deepEqual(ids(tree.order), [...ids(rows), "peer"]);
 });

@@ -92,10 +92,15 @@ pub async fn serve(mut socket: WebSocket, node: &Node, packet: Packet) -> Result
             return execute::run(&project.cwd, &directory, &action.argv).await;
         }
         let preset_id = ticket.preset_id.clone().context("missing preset")?;
+        let current = node.config();
+        let defaults = current
+            .thread_defaults
+            .iter()
+            .find(|s| s.preset_id == preset_id);
         let selection = crate::session::proposal::selection(
-            &node.config(),
+            &current,
             preset_id,
-            None,
+            defaults.filter(|_| action.use_defaults == Some(true)),
             action.provider.as_deref(),
             action.model.as_deref(),
             action.effort.as_deref(),

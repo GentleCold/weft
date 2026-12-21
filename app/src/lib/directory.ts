@@ -18,7 +18,7 @@ export function directory(sessions: Session[]) {
 }
 
 /** Only siblings compete for a position. A fork whose source is outside the list becomes a root. */
-export function lineage(sessions: Session[], manual?: string[]) {
+export function lineage(sessions: Session[]) {
   const newest = new Map(sessions.map((session) => [session.id, session.updated_at]));
   const forks = new Map<string, Session[]>();
   const roots: Session[] = [];
@@ -32,7 +32,7 @@ export function lineage(sessions: Session[], manual?: string[]) {
   }
   // Visit parents before their children, then pass the newest timestamp
   // back up each family without recursing through a long chain of forks.
-  if (!manual && forks.size) {
+  if (forks.size) {
     const family = roots.slice();
     for (const session of family) {
       const children = forks.get(session.id);
@@ -44,51 +44,24 @@ export function lineage(sessions: Session[], manual?: string[]) {
       newest.set(parent, Math.max(newest.get(parent)!, newest.get(child.id)!));
     }
   }
-  const rank = manual && new Map(manual.map((id, i) => [id, i]));
-  const compare = (a: Session, b: Session) => (rank
-    ? (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1) || b.created_at - a.created_at
-    : newest.get(b.id)! - newest.get(a.id)!) || a.id.localeCompare(b.id);
+  const compare = (a: Session, b: Session) => newest.get(b.id)! - newest.get(a.id)! || a.id.localeCompare(b.id);
   roots.sort(compare);
   for (const children of forks.values()) children.sort(compare);
   const depths = new Map<string, number>();
-  const siblings = (row: Session) => row.forked_from && newest.has(row.forked_from)
-    ? forks.get(row.forked_from)! : roots;
-  // Walk the same tree for display and for a move, replacing just one set of siblings.
-  const flatten = (move?: { from: Session[]; to: Session[] }) => {
-    const sorted = (rows: Session[]) => rows === move?.from ? move.to : rows;
-    const order: Session[] = [];
-    const stack = sorted(roots).slice().reverse();
-    while (stack.length) {
-      const session = stack.pop()!;
-      order.push(session);
-      const branch = forks.get(session.id);
-      if (!branch) continue;
-      const children = sorted(branch);
-      const depth = (depths.get(session.id) ?? 0) + 1;
-      for (let i = children.length - 1; i >= 0; i--) {
-        if (!move) depths.set(children[i].id, depth);
-        stack.push(children[i]);
-      }
+  const order: Session[] = [];
+  const stack = roots.reverse();
+  while (stack.length) {
+    const session = stack.pop()!;
+    order.push(session);
+    const children = forks.get(session.id);
+    if (!children) continue;
+    const depth = (depths.get(session.id) ?? 0) + 1;
+    for (let i = children.length - 1; i >= 0; i--) {
+      depths.set(children[i].id, depth);
+      stack.push(children[i]);
     }
-    return order;
-  };
-  const reorder = (rows: Session[], ids: string[]) => {
-    const lookup = new Map(rows.map((s) => [s.id, s]));
-    return flatten({ from: rows, to: ids.map((id) => lookup.get(id)!) }).map((s) => s.id);
-  };
-  const order = flatten();
-  // Hovering any descendant targets its whole branch at the dragged thread's level.
-  const branch = (dragged: string, over: string) => {
-    if (!forks.size) return;
-    const depth = depths.get(dragged) ?? 0;
-    let first = order.findIndex((row) => row.id === over);
-    while (first >= 0 && (depths.get(order[first].id) ?? 0) > depth) first--;
-    if (first < 0) return;
-    let last = order[first].id;
-    while (forks.has(last)) last = forks.get(last)!.at(-1)!.id;
-    return { first: order[first].id, last };
-  };
-  return { order, depths, siblings, reorder, branch };
+  }
+  return { order, depths };
 }
 
 type PinOrder = { pin_order: string[]; pin_ranks: number[] };

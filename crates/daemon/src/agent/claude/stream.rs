@@ -15,6 +15,7 @@ pub(super) struct Channel {
     messages: HashMap<String, BTreeMap<u64, Block>>,
     requests: HashMap<String, Request>,
     corrections: Vec<Correction>,
+    seen: std::collections::HashSet<(String, String)>,
     tool_starts: std::collections::HashSet<String>,
     pub(super) compacting: Option<String>,
     pub(super) pending: std::collections::HashSet<String>,
@@ -378,10 +379,34 @@ impl Adapter {
             None
         };
         let blocks = native["content"].as_array().map_or(&[][..], Vec::as_slice);
-        let snapshot = self
+        let channel = self
             .streams
-            .get(parent.unwrap_or_default())
-            .is_some_and(|c| c.snapshot(key, blocks));
+            .entry(parent.unwrap_or_default().into())
+            .or_default();
+        if !local {
+            if let Some(uuid) = message["uuid"].as_str().filter(|id| !id.is_empty()) {
+                // Usage can arrive late. Replaying the same content envelope,
+                // however, must not undo a later indexed revision.
+                let name = key.unwrap_or(&channel.current);
+                if !channel.seen.insert((name.to_owned(), uuid.to_owned())) {
+                    return;
+                }
+            }
+        }
+        let snapshot = !local && channel.snapshot(key, blocks);
+        if snapshot {
+            let name = key.unwrap_or(&channel.current);
+            channel.corrections.retain(|c| {
+                c.key != name
+                    || !c.candidates.iter().all(|&index| {
+                        let kind = if c.thought { "thinking" } else { "text" };
+                        blocks
+                            .get(index as usize)
+                            .and_then(|part| part[kind].as_str())
+                            .is_some_and(|text| !text.trim().is_empty())
+                    })
+            });
+        }
         for (index, part) in blocks.iter().enumerate() {
             let kind = part["type"].as_str().unwrap_or_default();
             if kind == "tool_use" {
@@ -819,12 +844,16 @@ mod tests {
                 "type":"content_block_start","index":index, "content_block":{"type":"text","text":text}
             }}));
         }
-        adapter.assistant(
-            None,
-            &json!({"message":{"id":"overlap","content":[
-                {"type":"text","text":"Hello world"},{"type":"text","text":"Hello again"}
-            ]}}),
-        );
+        let first = json!({"uuid":"original", "message":{"id":"overlap","content":[
+            {"type":"text","text":"Hello world"},{"type":"text","text":"Hello again"}
+        ]}});
+        let ambiguous = json!({"uuid":"ambiguous", "message":{"id":"overlap","content":[
+            {"type":"text","text":"Provisional"}
+        ]}});
+        adapter.assistant(None, &ambiguous);
+        assert_eq!(adapter.streams[""].corrections.len(), 1);
+        adapter.assistant(None, &first);
+        assert!(adapter.streams[""].corrections.is_empty());
         let snapshot = &adapter.streams[""].messages["overlap"];
         assert_eq!(snapshot[&0].text, "Hello world");
         assert_eq!(snapshot[&1].text, "Hello again");
@@ -834,6 +863,8 @@ mod tests {
         ]}});
         adapter.assistant(None, &revision);
         adapter.assistant(None, &revision);
+        adapter.assistant(None, &first);
+        adapter.assistant(None, &ambiguous);
         let revised = &adapter.streams[""].messages["overlap"][&0];
         assert_eq!(revised.id, original);
         assert_eq!(revised.text, "Final");

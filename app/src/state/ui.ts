@@ -18,6 +18,9 @@ import { projectOf, sessionFile, visitThread } from "./hub";
 import { profileKey } from "./pairing";
 import { present } from "./presence";
 
+// The machine being browsed can differ from the focused thread's machine.
+export const [browsingMachine, browseMachine] = createSignal<string>();
+
 /** A narrow window shows one part at a time. */
 const [destination, setPane] = createSignal<"list" | "chat" | "panel">("list");
 export { setPane };

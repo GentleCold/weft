@@ -8,6 +8,9 @@ pub struct PeerMachine {
     pub id: String,
     pub name: String,
     pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -55,6 +58,10 @@ pub struct RemoteTicket {
 pub struct RemoteAction {
     #[serde(default)]
     pub reference: bool,
+    /// Absent in older clients and for an explicit native login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub use_defaults: Option<bool>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,

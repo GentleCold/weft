@@ -77,6 +77,7 @@ impl Node {
             preparing,
             purged,
             presets,
+            thread_defaults,
             projects,
             project_registration,
             thread_deletion,
@@ -101,6 +102,7 @@ impl Node {
             thread_deletion,
             catalog_tx: Some(registration.clone()),
             project_registration,
+            thread_defaults: thread_defaults.unwrap_or_default(),
             presets: presets
                 .into_iter()
                 .map(|preset| (preset.id.clone(), preset))

@@ -261,7 +261,7 @@ export function Wakes(props: { session: Session; machine: string }) {
           <div>
             <Show when={entry().problem}><p class="problem">{entry().problem}</p></Show>
             <Show when={entry().problem || entry().run_id !== props.session.run_id}>
-              <small class="wake-paused">{w.paused}</small>
+              <small class="wake-paused">{entry().watch ? w.pausedWatch : w.paused}</small>
             </Show>
             <Show when={entry().watch} fallback={<WakeTime when={entry().when} />}>
               {(watch) => <div class="wake-time">

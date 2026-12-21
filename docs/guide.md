@@ -40,7 +40,9 @@ read. Once you read it, the check stays beside the duration under the final
 reply and disappears from the sidebar.
 
 1. In the project, choose a harness, its account or model provider, and
-   a model. Check the account when changing harnesses.
+   a model. Weft remembers the last successful selection for each
+   harness on that machine. Changing harnesses restores its own choices.
+   Choose a worktree separately each time.
 2. Leave **Branch** blank to work in the project. A branch name creates a
    separate checkout under `.weft/worktrees`. Threads sharing a checkout
    see each other's file edits. A new worktree links missing project
@@ -200,12 +202,8 @@ Pins and projects scroll together. Drag a handle or focus it and press
 New pins go first. Replies leave the order unchanged. **Unpin** takes
 you to the original project and expands it if necessary.
 
-Within a project, threads start in order of recent activity. Drag a thread
-by its handle or focus the handle and press ↑ or ↓ to set a custom order.
-A parent moves with its forks. Forks of the same parent can also change
-places. New threads appear first among their siblings. The order syncs
-across devices and stays put when replies arrive. To return to automatic
-sorting, open an unpinned thread's menu and choose **Sort project by recent activity**.
+Project threads follow recent activity. Forks stay with their parent.
+A new reply moves the whole group up.
 
 Hover anywhere on the collapsed sidebar or press Tab to reveal the list over the
 conversation. Layout transitions follow your system motion preference.
@@ -354,7 +352,9 @@ An agent starts an empty thread with `weft create`. The local defaults
 match the current harness, account, model and effort. Use `--harness`
 (`codex`, `claude` or `agy`), `--account` for native login or `--provider`
 with a name or ID, `--model` and `--effort` to change them. Switching
-harnesses defaults to native login. Add `--worktree BRANCH` for a separate
+harnesses uses the last client selection for that harness on the same
+machine. Without a saved choice it uses the native login. Agent-created
+threads leave the client's choice intact. Add `--worktree BRANCH` for a separate
 checkout. No messages or native checkpoint are copied.
 
 The command returns the thread ID and registration status. The new
@@ -391,7 +391,9 @@ To use shell syntax, explicitly invoke the destination shell.
 - Creation requires a project. Use `--harness` to select a CLI
   on the destination. The destination resolves provider names locally.
   Remote creation uses the registered directory and does not accept
-  `--worktree`. By default it prefers the same CLI and uses native login.
+  `--worktree`. By default it prefers the same CLI and uses the last
+  selection on the destination. Update the Worker and both daemons to
+  0.1.29 or later. Older versions use the destination's native login.
 - Project listings and thread creation have a progress card. Stop the
   source turn to cancel its running commands. This cannot undo changes.
   Stop an already started thread separately.
@@ -407,6 +409,8 @@ run or archiving the source thread invalidates it.
 ## Scheduled wakes
 
 Use the clock to manage time plans and see or cancel event subscriptions.
+A clock in the sidebar indicates a wake. Pause bars inside it mean that
+all plans are paused. Open the schedule to check the details.
 Agents can schedule these directly. The machine must be running and
 connected for delivery. Your client can close.
 
@@ -479,7 +483,9 @@ Click the sidebar toggle to keep it open after the pointer leaves.
   in the viewer. After verification, play the local copy or download it
   even if the device cannot decode the video. Switching tabs pauses playback.
 - **Documents.** Preview Markdown, images, PDF, HTML, DOCX,
-  XLSX and PPTX. In the app, choose Download and select a destination
+  XLSX and PPTX. With an updated daemon, PDFs of 512 KiB or larger show
+  transfer progress before the first page opens. A cached copy opens
+  while Weft checks for changes. Choose Download and select a destination
   in the system dialog. A cached copy can be saved while offline.
   Wait for confirmation. See [preview limits](limits.md).
 

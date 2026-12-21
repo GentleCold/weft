@@ -3,6 +3,7 @@ import { createSignal, getObserver, onCleanup } from "solid-js";
 import { fileKey, sessionAsset } from "./hub";
 import { FileBlocks } from "../lib/fileBlocks";
 import { videoPath } from "../lib/filetypes";
+import { extension } from "../lib/paths";
 import { t } from "../strings";
 import type { FileReply } from "../lib/fileWorker";
 import { fromBase64, hex } from "../lib/bytes";
@@ -233,10 +234,12 @@ async function load(sessionId: string, path: string, file: Entry) {
       file.changed();
     }
     const video = videoPath(path);
-    const request = { kind: "read_file", path, known, binary: video || undefined } as const;
+    // Keep PDF reads on the open tunnel. The file size is unknown until the reply.
+    const binary = video || extension(path) === "pdf";
+    const request = { kind: "read_file", path, known, binary: binary || undefined } as const;
     const read = async (separate: boolean) => {
       let percent = -1;
-      const blocks = video ? new FileBlocks((received, size) => {
+      const blocks = binary ? new FileBlocks((received, size) => {
         const next = Math.floor(100 * received / size);
         if (signal.aborted || file.state.status === "failed" || next === percent) return;
         percent = next;

@@ -309,21 +309,6 @@
   height: auto;
   width: 2px;
 }
-.row[data-drop-family]::after {
-  content: attr(data-drop-family);
-  position: absolute;
-  z-index: 2;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 4px 8px;
-  border: 1px solid var(--thread);
-  border-radius: 7px;
-  background: var(--paper);
-  color: var(--ink);
-  font-size: 12px;
-  pointer-events: none;
-}
 @media (forced-colors: active) {
   .row[data-drop]::after, .project[data-drop] > .project-head::after { border-top: 2px solid Highlight; }
   .machine-group[data-drop]::after { border-left: 2px solid Highlight; }
@@ -546,6 +531,17 @@
   font-weight: 700;
 }
 .row-source { flex: 1; }
+.project .row-source:has(.row-wake) { display: flex; flex: none; }
+.row-wake {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+.row-wake .icon { width: 16px; height: 16px; }
+.row-wake .icon-wakePaused { color: inherit; --thread-color: currentColor; }
+.project .forked .row-wake span { display: none; }
 .row-time {
   flex: none;
   font-variant-numeric: tabular-nums;
@@ -645,13 +641,6 @@
   .project .row:hover small { width: var(--action-space, 61px); max-width: none; visibility: hidden; }
   .project .row:hover .row-menu { display: grid; }
   .row-menu:hover, .project .row > .project-grip:hover { background: var(--paper); color: var(--ink); }
-  /* Keep the fork title legible. Pin remains available in the row menu. */
-  .side-list { container-type: inline-size; }
-  @container (max-width: 286px) {
-    .project .forked:has(> .project-grip) { --action-space: 61px; }
-    .project .forked:has(> .project-grip) > .row-acts { display: none; }
-    .directory .project .forked > .project-grip { right: 35px; }
-  }
 }
 @media (pointer: coarse) {
   .project .row > .row-acts { display: none; }

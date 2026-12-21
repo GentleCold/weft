@@ -62,6 +62,17 @@ saved selection on a pending registration. Reject an unsupported record
 before startup recovery. Read the encrypted catalog and backup index
 without merging harnesses or moving provider IDs. Store the provider ID
 on the thread.
+
+Commit a client's successful new thread or changed harness, account or
+model with the machine's `thread_defaults`, newest choice first. Keep one
+selection per installed harness. No branch, credential or working directory
+belongs in a default. Agent jobs, forks, imports, fresh contexts and
+background activity never become defaults. Forget a removed provider's
+choice. Send each daemon only its own defaults. A remote action may opt
+into destination defaults when both daemons and the Hub support them.
+An absent flag preserves native login for old senders and explicit
+`--account` requests. Machine restore does not transfer defaults.
+
 Changing the harness or directory starts a new native conversation at a turn
 boundary. Keep the old checkpoints and source directories on that machine.
 A continuation with the same harness, account, model and working location
@@ -231,6 +242,9 @@ folder names and symlink spellings in `aliases` for the same check,
 without adding rows to the inventory. Only merge announcements with a
 complete Claude inventory.
 
+The optional `NextWake.paused` distinguishes a paused schedule from a
+subscription waiting on an event. An absent time alone cannot tell them apart.
+
 ## Project snapshots
 
 Copying a single thread uses the same staging and receipt checks. For an
@@ -311,13 +325,8 @@ time and ID as the fallback. Replies never change ranks. A Worker rollback
 can shorten the order without updating ranks. Ignore excess positions after
 validating the full rank list.
 
-The `thread_order` feature lets a client send `order_threads` for exactly the
-visible (unpinned, unarchived) threads of one project. The optional project
-`thread_order` ranks siblings only. A parent travels with its forks. Unranked
-threads precede ranked ones in creation order, newest first. A null request
-restores ordering by the latest activity in each family. A preference never
-changes project membership or the source of a fork. Full backups keep the
-project's order. Copies leave the destination order alone.
+Project threads follow the latest activity of each family. Keep forks under
+their parents and sort siblings by the latest activity in their own branches.
 
 Full backups include the complete order on each machine in `SpaceIndex.pin_order`.
 Validate it against that machine's active pins on restore. Cross-machine
@@ -489,8 +498,9 @@ must pass the separate 16 MiB multipart check.
 Flag 4 carries a complete block. Its JSON header ends at the first line
 feed. In a daemon reply, the `chunk` header precedes up to 60 KiB of raw
 DEFLATE. A client can opt into raw file blocks with `read_file.binary`.
-For MP4 and WebM videos of at least 512 KiB, the daemon sends up to 60 KiB per block on the
-request lane with `file_size` set to the total length. The final raw block
+For PDFs, MP4 and WebM files of at least 512 KiB, the daemon sends up to
+60 KiB per block on the request lane with `file_size` set to the total length.
+PDFs use the open connection to avoid a second handshake for small files. The final raw block
 sets `last`. A normal file reply follows with metadata, SHA-256 and no
 inline data. Verify the length and digest before using or caching bytes.
 Without opt-in, or on a peer without block support, keep the inline reply.

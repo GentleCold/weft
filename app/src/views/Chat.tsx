@@ -27,7 +27,7 @@ import {
   rewind, rewindOccupied, synchronized, syncSession, unwatch, type ViewItem, watch,
 } from "../state/sessions";
 import {
-  pinnedPreview, setPinnedPreview, narrow,
+  browsingMachine, pinnedPreview, setPinnedPreview, narrow,
   opened,
   restoreViewer,
   viewerLayer,
@@ -75,6 +75,8 @@ export function Chat(props: {
   const id = untrack(() => props.session);
   const session = createMemo(() => sessionOf(id));
   const focused = createMemo(() => selected() === id);
+  const destination = () => byId(hub.machines, browsingMachine()) ?? hub.machines[0];
+  const firstProject = () => hub.projects.find(p => p.machine_id === destination()?.id);
   let root!: HTMLElement;
   // Files dragged over a session are dropped into its next message.
   const [dropping, setDropping] = createSignal(false);
@@ -138,9 +140,10 @@ export function Chat(props: {
                     <Button kind="primary" onClick={() => setDialog({ kind: "settings" })}>{t.side.settings}</Button>
                   }>
                     <Button kind="primary" onClick={() => {
-                      const project = hub.projects.find((item) => byId(hub.machines, item.machine_id)?.online) ?? hub.projects[0];
-                      setDialog(project ? { kind: "session", project } : { kind: "project", project: null });
-                    }}><Icon name="plus" />{hub.projects.length ? t.side.newSession : t.side.newProject}</Button>
+                      const project = firstProject();
+                      setDialog(project ? { kind: "session", project }
+                        : { kind: "project", project: null, machineId: destination()?.id });
+                    }}><Icon name="plus" />{firstProject() ? t.side.newSession : t.side.newProject}</Button>
                     <Button onClick={() => setDialog({ kind: "search" })}><Icon name="search" />{t.search.open}</Button>
                   </Show>
                 </div>

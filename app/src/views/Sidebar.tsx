@@ -14,13 +14,13 @@ import { revealSelection, scrollStrip } from "../lib/strip";
 import type { Machine, Project, Session } from "../proto";
 import { directoryLayer } from "../state/back";
 import {
-  archiveSession, archiving, deleteArchived, hasUnread, hub, orderGroup, orderMachines, orderPins, orderThreads,
+  archiveSession, archiving, deleteArchived, hasUnread, hub, orderGroup, orderMachines, orderPins,
   pinSession, projectOf, sessionOf, targetOf, toggleUnread,
 } from "../state/hub";
 import { connectMachine, content } from "../state/sessions";
 import {
-  allPanes, confirm, dialog, hasSessionWork, fold, isFolded, narrow, opened, pane, rail, restoreViewer, select,
-  selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
+  allPanes, browseMachine, browsingMachine, confirm, dialog, fold, hasSessionWork, isFolded, narrow, opened, pane,
+  rail, restoreViewer, select, selected, setDialog, sidebarHidden, sizeSidebar, split, toggleSidebar,
 } from "../state/ui";
 import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
@@ -51,7 +51,6 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     const sessions = hub.sessions;
     return untrack(() => directory(sessions));
   });
-  const [scope, setScope] = createSignal<string>();
   const focus = createMemo(selected);
   const activeProject = createMemo(() => {
     const thread = sessionOf(focus());
@@ -59,9 +58,9 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   });
   // Browsing another machine must not replace the conversation.
   createEffect(() => [focus(), activeProject()?.machine_id] as const, ([, id]) => {
-    if (id) setScope(id);
+    if (id) browseMachine(id);
   });
-  const machine = createMemo(() => byId(hub.machines, scope()) ?? hub.machines[0]);
+  const machine = createMemo(() => byId(hub.machines, browsingMachine()) ?? hub.machines[0]);
   const projects = createMemo(() => hub.projects.filter((entry) => entry.machine_id === machine()?.id));
   const machineId = createMemo(() => machine()?.id ?? "");
   const [archive, setArchive] = createSignal(false);
@@ -93,8 +92,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     setDialog(sharing() ? null : { kind: "shared" });
   };
   const pins = createMemo(() => orderedPins(groups().pinned, hub.projects, hub.machines));
-  const reorderable = () => projects().length > 1 || pins().length > 1 ||
-    hub.features.includes("thread_order") && projects().some((p) => (groups().projects.get(p.id)?.length ?? 0) > 1);
+  const reorderable = () => projects().length > 1 || pins().length > 1;
   const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
   let revealed: { id: string; project?: string } | undefined;
   // Reveal selection changes once. Remounting the same row in another
@@ -124,7 +122,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     const { id, pinned, project_id } = session;
     if (!pinSession(id, !pinned)) return;
     if (pinned) {
-      setScope(projectOf(session)?.machine_id);
+      browseMachine(projectOf(session)?.machine_id);
       if (isFolded(project_id)) fold(project_id);
     }
     // Keep a moved row mounted even when it lands outside the virtual window.
@@ -223,7 +221,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
           <Show when={machine()} fallback={<div class="hint"><p>{t.side.noMachines}</p><JoinCommand /></div>}>
             {(current) => <>
               <div class="machine-head">
-                <MachineStrip current={current().id} select={setScope} attention={attention} />
+                <MachineStrip current={current().id} select={browseMachine} attention={attention} />
                 <Show when={current().endpoint && !browsing()}>
                   <IconButton icon="addProject" label={t.side.newProject}
                     onClick={() => setDialog({ kind: "project", project: null, machineId: current().id })} />
@@ -235,7 +233,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
               {/* Keep the directory mounted while viewing the archive. */}
               <div class={{ "side-list": true, reorderable: reorderable() }}>
                 <Show when={pins().length}>
-                  <PinnedThreads sessions={pins()} onPin={togglePin} onOpenPin={setScope} />
+                  <PinnedThreads sessions={pins()} onPin={togglePin} onOpenPin={browseMachine} />
                 </Show>
                 <Show when={current().endpoint && !projects().length}>
                   <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
@@ -396,22 +394,19 @@ function MachineStrip(props: {
 }
 
 function GroupGrip(props: {
-  kind: "machine" | "project" | "pin" | "thread";
+  kind: "machine" | "project" | "pin";
   id: string;
   name: string;
   siblings: { id: string }[];
-  branch?: ReturnType<typeof lineage>["branch"];
   onOrder(ids: string[]): void;
 }): JSX.Element {
   const label = props.kind === "pin"
     ? touch ? t.side.reorderPinTouch : t.side.reorderPin
-    : props.kind === "thread"
-    ? touch ? t.side.reorderThreadTouch : t.side.reorderThread
     : props.kind === "machine"
     ? touch ? t.side.reorderMachineTouch : t.side.reorderMachine
     : touch ? t.side.reorderTouch : t.side.reorder;
   const horizontal = props.kind === "machine";
-  const thread = props.kind === "pin" || props.kind === "thread";
+  const pin = props.kind === "pin";
   let handle!: HTMLButtonElement;
   let pointer: number | undefined;
   let target: { id: string; before: boolean; marker: HTMLElement } | undefined;
@@ -433,13 +428,12 @@ function GroupGrip(props: {
   const clearTarget = () => {
     cancelAnimationFrame(frame);
     target?.marker.removeAttribute("data-drop");
-    target?.marker.removeAttribute("data-drop-family");
     target = undefined;
   };
   const clear = () => {
     clearTarget();
     handle.removeAttribute("data-moving");
-    if (pointer !== undefined && thread && locating() === props.id) locate(undefined);
+    if (pointer !== undefined && pin && locating() === props.id) locate(undefined);
     pointer = undefined;
   };
   const cancel = (event: PointerEvent) => {
@@ -454,9 +448,7 @@ function GroupGrip(props: {
     const [point, start, end] = horizontal
       ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top, bounds.bottom];
     const speed = point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
-    // Thread drags stay inside their project or the shared pin list.
-    const group = thread ? handle.closest(".project") : null;
-    const limit = group?.getBoundingClientRect();
+    const limit = pin ? handle.closest(".pin-list")?.getBoundingClientRect() : undefined;
     if (speed && (!limit || (speed > 0 ? limit.bottom > end : limit.top < start))) {
       const axis = horizontal ? "scrollLeft" : "scrollTop";
       const previous = list[axis];
@@ -466,27 +458,11 @@ function GroupGrip(props: {
     const row = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(`[data-${props.kind}]`);
     const over = row?.dataset[props.kind];
     if (!row || !over) return;
-    const branch = props.branch?.(props.id, over);
-    const id = branch?.first ?? over;
-    const index = indexOf(id);
-    if (index < 0 || id === props.id) return;
+    const index = indexOf(over);
+    if (index < 0 || over === props.id) return;
     const before = index < indexOf(props.id);
-    const edge = before ? id : branch?.last ?? id;
-    let marker = row;
-    // A large branch can end outside the viewport or the virtual window.
-    if (edge !== over) {
-      const boundary = list.querySelector<HTMLElement>(`[data-thread="${CSS.escape(edge)}"]`);
-      const top = group?.querySelector(".project-head")?.getBoundingClientRect().bottom ?? start;
-      if (!boundary || (before
-        ? boundary.getBoundingClientRect().top < top : boundary.getBoundingClientRect().bottom > end)) {
-        target = { id, before, marker: row };
-        row.dataset.dropFamily = before ? t.side.beforeFamily : t.side.afterFamily;
-        return;
-      }
-      marker = boundary;
-    }
-    target = { id, before, marker };
-    marker.dataset.drop = before ? "before" : "after";
+    target = { id: over, before, marker: row };
+    row.dataset.drop = before ? "before" : "after";
   };
   return (
     <button ref={handle} type="button" class="project-grip" title={label} aria-label={props.name + " · " + label}
@@ -500,7 +476,7 @@ function GroupGrip(props: {
         const id = props.id;
         const selector = `[data-${props.kind}="${CSS.escape(id)}"] .project-grip`;
         // The next sibling can be many screens away across a large fork family.
-        if (thread) locate(id);
+        if (pin) locate(id);
         const before = event.key === back;
         move(props.siblings[indexOf(id) + (before ? -1 : 1)]?.id, before);
         requestAnimationFrame(() => {
@@ -514,14 +490,14 @@ function GroupGrip(props: {
           // The first measurement includes the row's entrance translation.
           const motion = grip?.closest(".row")?.getAnimations();
           if (motion?.length) void Promise.allSettled(motion.map((a) => a.finished)).then(reveal);
-          if (thread && locating() === id) locate(undefined);
+          if (pin && locating() === id) locate(undefined);
         });
       }}
       onPointerDown={(event) => {
         if (pointer === undefined && event.isPrimary && captureDrag(handle, event, clear)) {
           pointer = event.pointerId;
           // A touch grip can hold pointer capture without receiving focus.
-          if (thread) locate(props.id);
+          if (pin) locate(props.id);
           handle.toggleAttribute("data-moving", true);
         }
       }}
@@ -543,14 +519,10 @@ function ProjectGroup(props: {
   registered: boolean; project: Project; siblings: Project[]; sessions: Session[]; hasPins: boolean;
   onPin(session: Session): void;
 }): JSX.Element {
-  // Let activity wait until the grip is released. Moving it to another
-  // virtual group would unmount the button that owns pointer capture.
-  const activity = createMemo<number>((last = 0) => locating() ? last : hub.orderRevision[props.project.id] ?? 0);
   const active = createMemo(() => {
     const list = props.sessions;
-    activity();
-    const order = props.project.thread_order?.slice();
-    return untrack(() => lineage(list, order));
+    void hub.orderRevision[props.project.id];
+    return untrack(() => lineage(list));
   });
   let group!: HTMLElement;
   const move = paneMotion(".row");
@@ -665,9 +637,15 @@ function forkTitle(sourceId: string): string {
 function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
   const project = createMemo(() => projectOf(props.session));
   const origin = () => props.onOpenPin && project();
+  const wake = () => content.wakes[project()?.machine_id ?? ""]?.[props.session.id];
+  const wakeLabel = () => {
+    const plan = wake();
+    if (!plan) return "";
+    if (plan.at !== null) return t.wake.next(clockTime(plan.at));
+    if (plan.paused === undefined) return t.wake.title;
+    return plan.paused ? t.wake.title + " · " + t.chat.paused : t.wake.waiting;
+  };
   const depth = () => props.family?.depths.get(props.session.id) ?? 0;
-  const peers = () => props.onOpenPin ? props.sessions :
-    hub.features.includes("thread_order") && props.family?.siblings(props.session);
   const machineName = () => hub.machines.length > 1 && byId(hub.machines, origin()?.machine_id)?.name;
   const title = () => {
     const project = origin();
@@ -706,10 +684,6 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
     };
     return [
       ...(archived ? [] : [pin, read]),
-      ...(!archived && !pinned && source?.thread_order && hub.features.includes("thread_order") ? [{
-        icon: "history" as const, label: t.side.resetThreadOrder,
-        onSelect: () => orderThreads(source.id, null),
-      }] : []),
       ...(!archived && source ? [{
         icon: "copy" as const, label: t.project.copyThread,
         onSelect: () => setDialog({ kind: "project", project: source, copyId: id }),
@@ -743,19 +717,14 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
       }}
       style={{ "--depth": Math.min(depth(), 5) }}
     >
-      <Show when={peers()}>
-        {(rows) => <Show when={rows().length > 1}>
-          <GroupGrip kind={props.onOpenPin ? "pin" : "thread"} id={props.session.id} name={title()} siblings={rows()}
-            branch={props.family?.branch}
-            onOrder={(ids) => props.family
-              ? orderThreads(props.session.project_id, props.family.reorder(rows(), ids))
-              : orderPins(ids, props.sessions)} />
-        </Show>}
+      <Show when={props.onOpenPin && props.sessions.length > 1}>
+        <GroupGrip kind="pin" id={props.session.id} name={title()} siblings={props.sessions}
+          onOrder={(ids) => orderPins(ids, props.sessions)} />
       </Show>
       <button
         type="button"
         class="row-main"
-        aria-label={title() + (hasUnread(props.session) ? " · " + t.side.unread : "")}
+        aria-label={[title(), hasUnread(props.session) && t.side.unread, wakeLabel()].filter(Boolean).join(" · ")}
         aria-current={current() ? "true" : undefined}
         aria-haspopup="menu"
         aria-expanded={menu() ? "true" : "false"}
@@ -806,16 +775,16 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
                 <Show when={!!props.session.archived && project()}>
                   {(project) => <>{projectName(project())} · </>}
                 </Show>
-                <Show when={byId(hub.presets, props.session.preset_id)}>
-                  {(preset) => <>
-                    <Show when={content.wakes[preset().machine_id]?.[props.session.id]}>
-                      {(wake) => <span class="row-wake"
-                        title={wake().at ? t.wake.next(clockTime(wake().at!)) : t.wake.paused}>
-                        <Icon name="wake" />{wake().at ? clockTime(wake().at!) : t.wake.paused}
-                      </span>}
+                <Show when={wake()}>
+                  {(plan) => <span class="row-wake" title={wakeLabel()}>
+                    <Icon name={plan().paused ? "wakePaused" : "wake"} />
+                    <Show when={!origin() && plan().at !== null}>
+                      <span>{clockTime(plan().at!).split(" ", 1)[0]}</span>
                     </Show>
-                    <Show when={props.session.archived}>{t.cli[preset().cli]}</Show>
-                  </>}
+                  </span>}
+                </Show>
+                <Show when={!!props.session.archived && byId(hub.presets, props.session.preset_id)}>
+                  {(preset) => t.cli[preset().cli]}
                 </Show>
               </Show>
             </span>
@@ -835,7 +804,9 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
               )}
             </Show>
             <Show when={origin()} fallback={
-              <Show when={!slot()}><span class="row-time">{relativeTime(props.session.updated_at)}</span></Show>
+              <Show when={!slot() && !wake()}>
+                <span class="row-time">{relativeTime(props.session.updated_at)}</span>
+              </Show>
             }>
               {(project) => <Show when={machineName() || !slot()}>
                 <span class={{ "pin-origin": true, "pin-machine": !!machineName() }} title={title()}>

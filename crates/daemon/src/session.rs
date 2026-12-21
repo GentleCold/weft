@@ -98,6 +98,7 @@ pub struct Config {
     pub reader: Option<Arc<crate::reader::Reader>>,
     pub preparing: std::sync::Mutex<HashSet<String>>,
     pub presets: HashMap<String, Preset>,
+    pub thread_defaults: Vec<weft_proto::ThreadSelection>,
     pub projects: Vec<weft_proto::ProjectLocation>,
     pub project_registration: bool,
     pub thread_deletion: bool,

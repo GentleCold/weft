@@ -12,7 +12,7 @@ use super::Launch;
 
 /// The servers of `launch`'s CLI for its directory, the user's first.
 /// Those a Claude Code plugin brings are added by `of_plugin`.
-pub async fn servers(launch: &Launch) -> Vec<Extension> {
+pub async fn servers(launch: &Launch, partial: &mut bool) -> Vec<Extension> {
     let home = dirs::home_dir().unwrap_or_default();
     match launch.cli {
         Cli::Claude => {
@@ -21,14 +21,14 @@ pub async fn servers(launch: &Launch) -> Vec<Extension> {
             let dir = launch
                 .env_dir("CLAUDE_CONFIG_DIR")
                 .unwrap_or_else(|| home.clone());
-            let kept = json(&dir.join(".claude.json")).await;
+            let kept = json(&dir.join(".claude.json"), partial).await;
             let here = &kept["projects"][launch.cwd.to_string_lossy().as_ref()];
             let off = |name: &str| {
                 ["disabledMcpServers", "disabledMcpjsonServers"]
                     .iter()
                     .any(|list| names(&here[*list]).any(|each| each == name))
             };
-            let shared = json(&launch.cwd.join(".mcp.json")).await;
+            let shared = json(&launch.cwd.join(".mcp.json"), partial).await;
             let mut found = listed(&kept["mcpServers"], "user", &off, false);
             found.extend(listed(&here["mcpServers"], "local", &off, false));
             found.extend(listed(&shared["mcpServers"], "project", &off, false));
@@ -50,7 +50,7 @@ pub async fn servers(launch: &Launch) -> Vec<Extension> {
             found
         }
         Cli::Agy => {
-            let kept = json(&home.join(".gemini/config/mcp_config.json")).await;
+            let kept = json(&home.join(".gemini/config/mcp_config.json"), &mut false).await;
             listed(&kept["mcpServers"], "user", &|_| false, true)
         }
     }
@@ -58,12 +58,20 @@ pub async fn servers(launch: &Launch) -> Vec<Extension> {
 
 /// The servers the Claude Code plugin in `root` brings: in a file of their
 /// own, under `mcpServers` or alone, or in the plugin's manifest.
-pub async fn of_plugin(root: &Path, plugin: &str, enabled: bool) -> Vec<Extension> {
-    let file = json(&root.join(".mcp.json")).await;
-    let manifest = json(&root.join(".claude-plugin/plugin.json")).await;
-    let servers = [&file["mcpServers"], &file, &manifest["mcpServers"]]
-        .into_iter()
-        .find(|servers| servers.as_object().is_some_and(|map| !map.is_empty()));
+pub async fn of_plugin(
+    root: &Path,
+    plugin: &str,
+    enabled: bool,
+    manifest: &Value,
+    partial: &mut bool,
+) -> Vec<Extension> {
+    let file = json(&root.join(".mcp.json"), partial).await;
+    let servers = [
+        file.get("mcpServers").unwrap_or(&file),
+        &manifest["mcpServers"],
+    ]
+    .into_iter()
+    .find(|servers| servers.as_object().is_some_and(|map| !map.is_empty()));
     servers.map_or_else(Vec::new, |servers| {
         listed(servers, plugin, &|_| !enabled, false)
     })
@@ -124,10 +132,38 @@ fn names(list: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
-/// A JSON file's content; null when there is none or it cannot be read.
-async fn json(file: &Path) -> Value {
-    let text = tokio::fs::read_to_string(file).await.unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or_default()
+/// Missing optional files are normal. Never cache a failed read as an empty inventory.
+pub(super) async fn json(file: &Path, partial: &mut bool) -> Value {
+    match tokio::fs::read_to_string(file).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            *partial |= tokio::fs::symlink_metadata(file).await.is_ok();
+            return Value::Null;
+        }
+        Ok(text) => {
+            if let Ok(value @ Value::Object(_)) = serde_json::from_str(&text) {
+                return value;
+            }
+        }
+        Err(_) => {}
+    }
+    *partial = true;
+    Value::Null
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn missing_and_unreadable_server_files_are_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".mcp.json");
+    let mut partial = false;
+    assert!(json(&file, &mut partial).await.is_null());
+    assert!(!partial);
+    std::fs::write(&file, "invalid").unwrap();
+    assert!(json(&file, &mut partial).await.is_null());
+    assert!(partial);
+    std::fs::write(&file, "{}").unwrap();
+    assert!(json(&file, &mut partial).await.is_object());
+    assert!(partial);
 }
 
 /// The `mcp_servers` table of a TOML file, as JSON; null without one.

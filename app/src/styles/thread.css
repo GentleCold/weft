@@ -125,10 +125,9 @@ span.sent-reference { display: inline-block; }
 .excerpt-tools button .icon { width: 16px; height: 16px; }
 @media (hover: hover) { .excerpt-tools button:hover { background: var(--hl-soft); } }
 
-/* The timetable shares the same panel as notes.
-   One stitched line links the time, instruction and controls. */
+/* One stitched line links the time, instruction and controls. */
 .wake-panel { padding: 16px; font-size: 14px; }
-.wake-panel > header, .wake-panel > header button, .wake-origin, .row-wake {
+.wake-panel > header, .wake-panel > header button, .wake-origin {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -142,9 +141,7 @@ span.sent-reference { display: inline-block; }
   margin: 4px 0 10px;
 }
 .wake-panel p:not(.problem, .wake-paused, .wake-entry p), .wake-editor small, .proposal span { color: var(--muted); }
-.wake-paused, .wake-origin, .row-wake { color: var(--link); }
-.row-wake { gap: 3px; margin-right: 6px; vertical-align: bottom; }
-.row-wake .icon { width: 13px; height: 13px; }
+.wake-paused, .wake-origin { color: var(--link); }
 .wake-origin { font-size: 12px; }
 .wake-empty {
   display: grid;

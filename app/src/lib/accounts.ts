@@ -1,25 +1,34 @@
-import type { Preset, Session } from "../proto";
+import type { Preset, Session, ThreadSelection } from "../proto";
 
 // Snapshot once when the dialog opens. A live update must not reorder choices
 // or replace the selection under a pointer.
-export function threadChoices(machine: string, presets: Preset[], sessions: Session[], current?: Session) {
+export function threadChoices(machine: string, presets: Preset[], sessions: Session[], current?: Session,
+  defaults?: ThreadSelection[]) {
   const active = presets.find((p) => p.machine_id === machine && p.id === current?.preset_id);
   const available = presets.filter((p) => p.machine_id === machine &&
     (active && p.cli === active.cli ? p.id === active.id : !p.env_id));
+  const ids = new Set(available.map(p => p.id));
+  const saved = new Map(defaults?.filter(s => ids.has(s.preset_id)).map(s => [s.preset_id, s]));
   const recent = new Map<string, Session>();
   const models = new Map<string, Session>();
+  const time = (s?: Session) => s?.created_at ?? s?.updated_at ?? -1;
   for (const s of sessions) {
-    if (s.archived || s.needs_access) continue;
+    if (!ids.has(s.preset_id) || s.archived || s.needs_access) continue;
     const key = s.preset_id + "/" + (s.provider_id ?? "");
-    if ((recent.get(s.preset_id)?.updated_at ?? -1) < s.updated_at) recent.set(s.preset_id, s);
-    if ((models.get(key)?.updated_at ?? -1) < s.updated_at) models.set(key, s);
+    // Only older Hubs lack an explicit history of choices. Agent-created threads must not seed it.
+    if (!defaults && time(recent.get(s.preset_id)) < time(s)) recent.set(s.preset_id, s);
+    if (time(models.get(key)) < time(s)) models.set(key, s);
   }
-  available.sort((a, b) => (recent.get(b.id)?.updated_at ?? 0) - (recent.get(a.id)?.updated_at ?? 0));
+  if (!defaults) available.sort((a, b) => time(recent.get(b.id)) - time(recent.get(a.id)));
+  const choice = (id: string) => active?.id === id ? current : saved.get(id) ?? recent.get(id);
   return {
-    order: available.map((p) => p.id),
-    provider: (id: string) => recent.get(id)?.provider_id,
-    model: (id: string, provider: string | undefined) =>
-      current?.preset_id === id && current.provider_id === provider ? current.model :
-        models.get(id + "/" + (provider ?? ""))?.model,
+    order: [...new Set([...saved.keys(), ...available.map(p => p.id)])],
+    provider: (id: string) => choice(id)?.provider_id,
+    effort: (id: string) => saved.get(id)?.effort,
+    model: (id: string, provider: string | undefined) => {
+      const selected = choice(id);
+      if (selected?.provider_id === provider) return selected?.model;
+      return models.get(id + "/" + (provider ?? ""))?.model;
+    },
   };
 }

@@ -40,7 +40,7 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
         super::skills::include(&mut extensions, shared).await;
         partial |= launch.cli == Cli::Claude && scan.incomplete;
     }
-    extensions.extend(mcp::servers(launch).await);
+    extensions.extend(mcp::servers(launch, &mut partial).await);
     Ok(Reply::Extensions {
         extensions,
         partial: partial.then_some(true),
@@ -194,18 +194,19 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
             _ => None,
         };
         if let Some(root) = root {
-            let manifest = tokio::fs::read_to_string(root.join(".claude-plugin/plugin.json"))
-                .await
-                .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .unwrap_or_default();
+            let mut scan = DefinitionScan::default();
+            let manifest = mcp::json(
+                &root.join(".claude-plugin/plugin.json"),
+                &mut scan.incomplete,
+            )
+            .await;
             item.description = describe(manifest["description"].as_str().unwrap_or(""));
             item.path = readme(root).await;
-            let mut scan = DefinitionScan::default();
             plugin_skills.extend(scan.skills(&root.join("skills"), name, enabled).await);
             plugin_commands.extend(scan.commands(&root.join("commands"), name, enabled).await);
+            plugin_servers
+                .extend(mcp::of_plugin(root, name, enabled, &manifest, &mut scan.incomplete).await);
             partial |= enabled && scan.incomplete;
-            plugin_servers.extend(mcp::of_plugin(root, name, enabled).await);
         } else if enabled && market != "builtin" {
             // Claude Code ships @builtin commands in the executable. They
             // have no installation path and are announced by the live CLI.

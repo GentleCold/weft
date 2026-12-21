@@ -9,6 +9,7 @@ import type { RemoteScope } from "./RemoteScope";
 import type { RemoteTicket } from "./RemoteTicket";
 import type { SessionSpec } from "./SessionSpec";
 import type { ThreadLink } from "./ThreadLink";
+import type { ThreadSelection } from "./ThreadSelection";
 
 export type HubToDaemon = { "type": "providers_checked", request_id: string, ok: boolean, } | { "type": "remote_claimed", job: string, challenge: string, } | { "type": "inspect_remote", job: string, challenge: string, project: ProjectLocation, } | { "type": "remote_peers", machine: string, machines: Array<PeerMachine>, } | { "type": "remote_route", ticket: RemoteTicket, scope: RemoteScope | null, peer: Endpoint, } | { "type": "remote_closed", job: string, reason: string, } | { "type": "links_retired", scopes: Array<string>, } | { "type": "thread_events", marks: { [key in string]: EventMarks }, } | { "type": "thread_routes",
 /**
@@ -27,7 +28,7 @@ peers: Array<string>, clients: Array<string>, callers: Array<string>, exit: Exit
 /**
  * Run changes durably reserved on the Hub, including across reconnects.
  */
-preparing: Array<string>, purged: Array<string>, presets: Array<Preset>,
+preparing: Array<string>, purged: Array<string>, presets: Array<Preset>, thread_defaults?: Array<ThreadSelection>,
 /**
  * Older Workers omit this and cannot accept RegisterProject.
  */

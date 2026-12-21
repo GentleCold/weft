@@ -82,7 +82,9 @@ export function SessionDialog(props: {
 }): JSX.Element {
   const { thread, machine, preferred } = untrack(() => {
     const machine = props.project.machine_id;
-    return { thread: props.thread, machine, preferred: threadChoices(machine, hub.presets, hub.sessions, props.thread) };
+    const saved = byId(hub.machines, machine)?.thread_defaults;
+    const preferred = threadChoices(machine, hub.presets, hub.sessions, props.thread, saved);
+    return { thread: props.thread, machine, preferred };
   });
   const registered = () => byId(hub.machines, machine)?.endpoint;
   const projects = createMemo(() => hub.projects.filter((p) => p.machine_id === machine));
@@ -125,7 +127,8 @@ export function SessionDialog(props: {
   const defaultEffort = (p?: Preset) => {
     if (!p || !EFFORTS[p.cli].length) return;
     if (thread && p.cli === byId(presets(), thread.preset_id)?.cli) return thread.effort ?? undefined;
-    return p.cli === "agy" ? undefined : p.last_effort ?? (p.cli === "codex" ? "xhigh" : "high");
+    if (p.cli === "agy") return;
+    return preferred.effort(p.id) ?? p.last_effort ?? (p.cli === "codex" ? "xhigh" : "high");
   };
   const [effort, setEffort] = createSignal<Effort | undefined>(untrack(() => defaultEffort(chosen())));
   const sameModel = () => thread && presetId() === thread.preset_id && provider() === thread.provider_id &&
@@ -224,7 +227,10 @@ export function SessionDialog(props: {
           <form class="form run-choice" onSubmit={submit}>
             <Show when={thread} fallback={
               <div class="session-directory">
-                <strong>{projectName(props.project)}</strong><code>{props.project.cwd}</code>
+                <strong>
+                  <Show when={hub.machines.length > 1}>{byId(hub.machines, machine)?.name} · </Show>
+                  {projectName(props.project)}
+                </strong><code>{props.project.cwd}</code>
               </div>
             }>
               <Field label={t.session.location}>
@@ -242,7 +248,7 @@ export function SessionDialog(props: {
                 options={harnesses().map((value) => ({ value, label: t.cli[value] }))}
                 onChange={(cli) => {
                   const next = presets().find((one) => one.cli === cli);
-                  if (next) choose(next.id, provider());
+                  if (next) choose(next.id, preferred.provider(next.id));
                 }} />
             </Field>
             <Show when={changed}><p role="status" class="muted">{t.session.checkAccount}</p></Show>
