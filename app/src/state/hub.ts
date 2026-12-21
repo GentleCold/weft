@@ -1129,16 +1129,22 @@ function receive(message: HubToClient): void {
     switch (message.type) {
       case "snapshot": {
         draft.features = message.features ?? [];
+        // A rolled-back Hub can echo orders it can no longer edit. Filter live
+        // records here so the offline cache keeps the last usable ordering.
+        if (!draft.features.includes("global_pins")) for (const m of message.machines) delete m.pin_ranks;
+        if (!draft.features.includes("thread_order")) for (const p of message.projects) delete p.thread_order;
         fill(draft, message);
         break;
       }
       case "machine_changed":
+        if (!draft.features.includes("global_pins")) delete message.machine.pin_ranks;
         upsertById(draft.machines, visibleMachine(message.machine));
         break;
       case "machines_ordered":
         applyMachineOrder(draft.machines, message.ids);
         break;
       case "project_changed":
+        if (!draft.features.includes("thread_order")) delete message.project.thread_order;
         upsertById(draft.projects, message.project);
         break;
       case "project_deleted":
