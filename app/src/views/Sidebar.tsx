@@ -96,7 +96,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
   const reorderable = () => projects().length > 1 || pins().length > 1 ||
     hub.features.includes("thread_order") && projects().some((p) => (groups().projects.get(p.id)?.length ?? 0) > 1);
   const pinnedProjects = createMemo(() => new Set(pins().map((session) => session.project_id)));
-  let revealed: string | undefined;
+  let revealed: { id: string; project?: string } | undefined;
   // Reveal selection changes once. Remounting the same row in another
   // virtual group during a reorder must not scroll away from the grip.
   createEffect(() => {
@@ -105,16 +105,17 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     const thread = sessionOf(focus());
     if (!thread || thread.archived) return;
     if (thread.pinned || (activeProject()?.machine_id === machineId() && !isFolded(thread.project_id))) {
-      return thread.id;
+      return { id: thread.id, project: thread.pinned ? undefined : thread.project_id };
     }
-  }, (id) => {
+  }, (target) => {
     // The archive covers a mounted list. A machine change or fold removes the row.
-    if (id === undefined) revealed = undefined;
-    if (!id || revealed === id) return;
+    if (target === undefined) revealed = undefined;
+    if (!target || revealed?.id === target.id && revealed.project === target.project) return;
+    const { id } = target;
     const frame = requestAnimationFrame(() => {
       const row = side.querySelector(`.side-list [data-thread="${CSS.escape(id)}"]`);
       if (!row) return;
-      revealed = id;
+      revealed = target;
       row.scrollIntoView({ block: "nearest" });
     });
     return () => cancelAnimationFrame(frame);
