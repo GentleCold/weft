@@ -164,7 +164,7 @@ class LiveTools {
     if (!count) return;
     const latest = active !== undefined && active >= first ? item(active) : undefined;
     const call = latest?.body.kind === "tool"
-      ? { id: latest.id, tool: latest.body.tool, label: latest.body.label } : undefined;
+      ? { id: latest.id, tool: latest.body.tool, label: latest.body.label, earlier } : undefined;
     return { count, call };
   }
 }

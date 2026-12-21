@@ -19,6 +19,10 @@ source: string, enabled: boolean,
  */
 disabled_by_cli?: string,
 /**
+ * False for extensions that only the model can invoke in Claude Code.
+ */
+user_invocable?: boolean,
+/**
  * Whether `SetExtension` works for it.
  */
 switchable: boolean,

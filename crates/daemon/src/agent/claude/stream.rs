@@ -147,7 +147,9 @@ impl Channel {
         text: &str,
     ) -> Option<Echo> {
         let blocks = self.messages.get_mut(key.unwrap_or(&self.current))?;
-        let matches = |b: &Block| b.thought == thought && b.echo_id.is_some() && b.text == text;
+        // A completed stream may retain a newline trimmed by the complete event.
+        let same = |b: &Block| b.text == text || (b.done && b.text.trim() == text.trim());
+        let matches = |b: &Block| b.thought == thought && b.echo_id.is_some() && same(b);
         // A snapshot addresses blocks by position. A single-block event has no
         // position, so a replay must not consume the next block of its kind.
         let block = if let Some(index) = index {
@@ -171,19 +173,19 @@ impl Channel {
                 .values_mut()
                 .filter(|b| b.thought == thought && b.echo_id.is_none())
                 .filter(|b| {
-                    b.text == text
+                    same(b)
                         || (b.text.is_empty() && (!repeated || uuid.is_some()))
                         || (!repeated && !b.done && text.starts_with(&b.text))
                 })
-                .max_by_key(|b| (b.text == text, b.done, b.text.len()));
+                .max_by_key(|b| (b.text == text, same(b), b.text.len(), b.done));
             let Some(next) = candidate else {
                 return repeated.then_some(Echo::Duplicate);
             };
             next
         };
         block.echo_id = Some(uuid.unwrap_or_default().to_owned());
-        let finished = block.done && block.text == text;
-        if block.text != text {
+        let finished = block.done && same(block);
+        if !finished && block.text != text {
             text.clone_into(&mut block.text);
         }
         Some(if finished {
@@ -500,7 +502,7 @@ mod tests {
         adapter.stream(
             None,
             &json!({"event":{
-                "index":2,"type":"content_block_start","content_block":{"type":"text","text":"last"}
+                "index":2,"type":"content_block_start","content_block":{"type":"text","text":"last\n"}
             }}),
         );
         adapter.stream(
@@ -518,7 +520,7 @@ mod tests {
             );
             let block = &adapter.streams[""].messages["api"][&index];
             assert_eq!(block.echo_id.as_deref(), Some(text));
-            assert_eq!(block.text, text);
+            assert_eq!(block.text, if index == 2 { "last\n" } else { text });
         }
         // An empty stream may only supply text in the complete event.
         // A replay cannot claim it, but a new UUID can repeat the same words.

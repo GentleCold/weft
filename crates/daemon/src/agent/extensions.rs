@@ -138,6 +138,7 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
             source: market.to_string(),
             enabled,
             disabled_by_cli: None,
+            user_invocable: None,
             switchable: true,
             path: String::new(),
         };
@@ -190,6 +191,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 source: text(&market["name"]),
                 enabled: plugin["enabled"] == true,
                 disabled_by_cli: None,
+                user_invocable: None,
                 switchable: false,
                 path: String::new(),
             });
@@ -209,6 +211,7 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
                 source,
                 enabled: skill["enabled"] == true,
                 disabled_by_cli: None,
+                user_invocable: None,
                 switchable: true,
                 path: text(&skill["path"]),
             });
@@ -233,6 +236,7 @@ async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
                 source: plugin["marketplace"].as_str().unwrap_or("").to_string(),
                 enabled: plugin["enabled"].as_bool().unwrap_or(true),
                 disabled_by_cli: None,
+                user_invocable: None,
                 switchable: true,
                 path: String::new(),
             }
@@ -312,6 +316,7 @@ pub(super) async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Ex
             source: source.to_string(),
             enabled,
             disabled_by_cli: None,
+            user_invocable: user_invocable(&header),
             switchable: false,
             path: file.to_string_lossy().into_owned(),
         });
@@ -358,6 +363,7 @@ async fn commands_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> 
                 source: source.to_string(),
                 enabled,
                 disabled_by_cli: None,
+                user_invocable: user_invocable(&header),
                 switchable: false,
                 path: file.to_string_lossy().into_owned(),
             });
@@ -380,6 +386,15 @@ fn opening_line(text: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("")
         .to_string()
+}
+
+fn user_invocable(header: &str) -> Option<bool> {
+    let value = front_matter(header, "user-invocable")?;
+    value
+        .split_once(" #")
+        .map_or(value.as_str(), |(raw, _)| raw.trim())
+        .eq_ignore_ascii_case("false")
+        .then_some(false)
 }
 
 /// The value of `key` in the YAML block at the top of a skill file: a plain
@@ -435,12 +450,19 @@ mod tests {
             std::fs::create_dir_all(&skill).unwrap();
             std::fs::write(skill.join("SKILL.md"), "Test").unwrap();
         }
+        std::fs::write(
+            config.join("skills/global/SKILL.md"),
+            "---\nuser-invocable: false\n---\nTest",
+        )
+        .unwrap();
         std::fs::create_dir_all(config.join("commands")).unwrap();
         std::fs::write(config.join("commands/check.md"), "Test").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(config.join("skills/global"), project.join("skills/linked"))
             .unwrap();
         let items = claude_files(&config, &root.join("src")).await;
+        assert_eq!(items[0].user_invocable, Some(false));
+        assert_eq!(items[1].user_invocable, None);
         let names: Vec<_> = items
             .iter()
             .map(|item| (item.name.as_str(), item.source.as_str()))

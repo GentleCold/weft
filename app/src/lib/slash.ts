@@ -101,6 +101,7 @@ export function slashMenu(cli: Cli, announced: Choice[] | undefined, extensions:
   };
   for (const item of announced ?? []) command(item.label, item.description, "shuttle");
   for (const item of extensions) {
+    if (cli === "claude" && item.user_invocable === false) continue;
     if (!item.enabled || item.disabled_by_cli || item.kind !== "skill" && item.kind !== "command" ||
         !/^[\p{L}\p{N}_:.~-]{1,96}$/u.test(item.name) || item.name.startsWith("__")) continue;
     const call = (cli === "codex" ? "$" : "/") + item.name;

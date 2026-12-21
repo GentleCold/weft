@@ -701,6 +701,10 @@ pub struct Extension {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub disabled_by_cli: Option<String>,
+    /// False for extensions that only the model can invoke in Claude Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_invocable: Option<bool>,
     /// Whether `SetExtension` works for it.
     pub switchable: bool,
     /// The file that says what it is, for `ReadFile`: a skill's `SKILL.md`,

@@ -159,8 +159,8 @@ fn claude_settings(config: &Path, cwd: &Path) -> Option<MemoryMode> {
         Some(config.join("settings.json")),
         checkout.map(|dir| dir.join(".claude/settings.json")),
         Some(cwd.join(".claude/settings.json")),
-        Some(cwd.join(".claude/settings.local.json")),
         checkout.map(|dir| dir.join(".claude/settings.local.json")),
+        Some(cwd.join(".claude/settings.local.json")),
     ];
     for path in layers.into_iter().flatten() {
         let Some(config) = json_settings(&path).ok()? else {
@@ -276,4 +276,20 @@ fn checkout_can_disable_memory_for_nested_threads() {
         ));
         std::fs::remove_file(path).unwrap();
     }
+    let nested = cwd.join(".claude");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        project.join("settings.local.json"),
+        r#"{"autoMemoryEnabled":true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("settings.local.json"),
+        r#"{"autoMemoryEnabled":false}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        claude_settings(home, &cwd),
+        Some(MemoryMode::Disabled)
+    ));
 }

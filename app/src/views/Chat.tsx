@@ -515,7 +515,9 @@ function SessionPane(props: { session: Session; focused: boolean }): JSX.Element
   });
   const runFrom = (ord: number) => {
     const run = runs().get(ord);
-    if (run?.start === ord && grouped(run) && run !== liveRun()) return run;
+    // An older concurrent call can occupy the status line. In that case
+    // the newest compact group needs its own header in the transcript.
+    if (run?.start === ord && grouped(run) && (run !== liveRun() || activity()?.call?.earlier)) return run;
   };
   const folded = (ord: number) => {
     const run = runs().get(ord);

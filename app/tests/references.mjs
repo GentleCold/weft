@@ -170,6 +170,15 @@ test("the composer offers a fresh session first, including after full-width inpu
   }
 });
 
+test("Claude omits model-only skills from manual completions", async () => {
+  const { slashMenu } = await vite.ssrLoadModule("/src/lib/slash.ts");
+  const skill = { name: "prepare", kind: "skill", enabled: true, user_invocable: false };
+  const menu = slashMenu("claude", [], [skill, { ...skill, name: "check", user_invocable: true }]);
+  assert.ok(!menu.some(x => x.value === "/prepare"));
+  assert.ok(menu.some(x => x.value === "/check"));
+  assert.ok(slashMenu("codex", [], [skill]).some(x => x.value === "$prepare"));
+});
+
 test("Antigravity effort completion uses only the active model's choices", async () => {
   const { completion, slashMenu, suggestions } = await vite.ssrLoadModule("/src/lib/slash.ts");
   assert.equal(slashMenu("agy", [], []).some(x => x.value === "/effort"), false);

@@ -580,8 +580,10 @@ test("the live tool follows progress, completion out of order and turn boundarie
   const latestGroup = () => index.toolActivity(0, ord => rows[ord], 129);
   assert.equal(latestGroup().count, 1);
   assert.equal(latestGroup().call.id, "129");
+  assert.equal(latestGroup().call.earlier, false);
   put(129, { ...call, tool: "search", status: "done" });
   assert.equal(latestGroup().call.id, "0");
+  assert.equal(latestGroup().call.earlier, true);
   assert.equal(latestGroup().count, 1);
   for (let i = 131; i < 170; i++) put(i, { kind: "agent", text: "Progress" });
   const start = index.boundary(0, 169);

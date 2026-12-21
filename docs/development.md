@@ -223,7 +223,8 @@ Claude extension replies may set `plugins_unavailable` when the CLI
 cannot list plugins. Keep personal and project files visible, offer a
 retry and cache only complete replies. Search project extensions from
 the working directory up to its checkout, or only in that directory
-outside a checkout.
+outside a checkout. An optional `user_invocable` flag keeps model-only
+Claude skills in the inventory and out of slash completions.
 
 ## Project snapshots
 
