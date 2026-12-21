@@ -309,6 +309,24 @@ async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {
 
 async fn agy_files(home: Option<&Path>, cwd: &Path) -> (Vec<Extension>, bool) {
     let mut scan = DefinitionScan::default();
+    let shared = if let Some(home) = home {
+        let shared = scan.shared(home).await;
+        // Only a successfully scanned, deliberately disabled installation
+        // explains a missing target in a project or managed worktree.
+        let mut root = home.join(".agents/skills");
+        for item in shared.iter().filter(|s| !s.enabled) {
+            if scan.disabled.is_empty() {
+                root = tokio::fs::canonicalize(&root).await.unwrap_or(root);
+            }
+            if let Some(folder) = Path::new(&item.path).parent().and_then(Path::file_name) {
+                scan.disabled.insert(root.join(folder));
+            }
+        }
+        shared
+    } else {
+        scan.incomplete = true;
+        Vec::new()
+    };
     let mut skills = Vec::new();
     // ACP announces the checkout definitions before nested and user skills.
     for dir in scan.project_dirs(cwd).await.into_iter().rev() {
@@ -324,13 +342,7 @@ async fn agy_files(home: Option<&Path>, cwd: &Path) -> (Vec<Extension>, bool) {
         ] {
             skills.extend(scan.skills(&home.join(path), "user", true).await);
         }
-    } else {
-        scan.incomplete = true;
     }
-    let shared = match home {
-        Some(home) => scan.shared(home).await,
-        None => Vec::new(),
-    };
     scan.incomplete |= super::skills::include(Cli::Agy, &mut skills, shared).await;
     (skills, scan.incomplete)
 }
@@ -476,6 +488,7 @@ async fn header(file: &Path) -> std::io::Result<String> {
 #[derive(Default)]
 struct DefinitionScan {
     incomplete: bool,
+    disabled: std::collections::HashSet<std::path::PathBuf>,
 }
 
 impl DefinitionScan {
@@ -610,6 +623,35 @@ impl DefinitionScan {
         items
     }
 
+    async fn disabled_link(&self, path: &Path) -> bool {
+        if self.disabled.is_empty() {
+            return false;
+        }
+        // Follow a checkout link and any intermediate worktree links.
+        // Only the final folder may be absent. Resolve its parent for
+        // relative links and platforms with aliased home directories.
+        let mut current = path.to_owned();
+        for _ in 0..8 {
+            let Ok(target) = tokio::fs::read_link(&current).await else {
+                return false;
+            };
+            let Some(base) = current.parent() else {
+                return false;
+            };
+            current = base.join(target);
+            let (Some(dir), Some(name)) = (current.parent(), current.file_name()) else {
+                return false;
+            };
+            let resolved = tokio::fs::canonicalize(dir)
+                .await
+                .unwrap_or_else(|_| dir.to_owned());
+            if self.disabled.contains(&resolved.join(name)) {
+                return true;
+            }
+        }
+        false
+    }
+
     async fn skills(&mut self, dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
         let mut skills = Vec::new();
         let Some(mut reader) = self.directory(dir).await else {
@@ -626,8 +668,14 @@ impl DefinitionScan {
                     ) =>
                 {
                     // Either the entry or its SKILL.md may be a broken link.
-                    self.incomplete |= tokio::fs::metadata(entry.path()).await.is_err()
-                        || tokio::fs::symlink_metadata(&file).await.is_ok();
+                    let missing = tokio::fs::metadata(entry.path()).await.is_err();
+                    if missing
+                        && e.kind() == std::io::ErrorKind::NotFound
+                        && self.disabled_link(&entry.path()).await
+                    {
+                        continue;
+                    }
+                    self.incomplete |= missing || tokio::fs::symlink_metadata(&file).await.is_ok();
                     continue;
                 }
                 Err(_) => {
@@ -957,6 +1005,20 @@ mod tests {
         assert!(items[0].switchable && items[0].enabled);
         assert_eq!(items[0].id, "shared:check");
         assert_eq!(items[0].aliases.as_ref().unwrap(), &["review", "inspect"]);
+
+        let off = home.join(".agents/skills-disabled/check");
+        std::fs::create_dir_all(off.parent().unwrap()).unwrap();
+        std::fs::rename(&shared, &off).unwrap();
+        let (items, partial) = agy_files(Some(home), &cwd).await;
+        assert!(!partial);
+        assert_eq!(items.len(), 2);
+        assert!(items[0].enabled && !items[1].enabled && items[1].switchable);
+        std::os::unix::fs::symlink(
+            home.join(".agents/skills/missing"),
+            project.join(".agent/skills/broken"),
+        )
+        .unwrap();
+        assert!(agy_files(Some(home), &cwd).await.1);
     }
 
     #[cfg(unix)]

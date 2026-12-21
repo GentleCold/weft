@@ -212,7 +212,7 @@ export function Composer(props: {
   const queueing = () => props.busy && !waitForIdle() && !goalControl() && !action();
   // Steering shares the current turn's permissions. A change of mode
   // needs a new turn even when the queue is empty.
-  const canInsert = () => queueing() && !planCommand(cli(), draft()) && regularTurn();
+  const canInsert = () => queueing() && !planning() && !planCommand(cli(), draft()) && regularTurn();
   const automatic = () => canInsert() && !props.queue.length;
   const sendLabel = () => action() ? t.command.local[action()!.name] : goalControl() ? t.chat.goalNow :
     automatic() ? t.chat.insert : queueing() ? t.chat.queue : t.chat.send;
