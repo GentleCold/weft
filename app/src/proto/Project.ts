@@ -11,4 +11,8 @@ general: boolean, id: string, name: string, machine_id: string,
 /**
  * The directory new sessions start from.
  */
-cwd: string, created_at: number, };
+cwd: string,
+/**
+ * User-defined sibling order. Missing entries precede the saved order.
+ */
+thread_order?: Array<string>, created_at: number, };

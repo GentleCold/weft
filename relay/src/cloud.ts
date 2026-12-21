@@ -719,6 +719,9 @@ export class CloudHub extends DurableObject<Env> {
       // Undo an optimistic move if membership changed or the write failed.
       if (m.type === "order_machines") {
         send(socket, { type: "machines_ordered", ids: [...this.catalog.machines.keys()] });
+      } else if (m.type === "order_threads") {
+        const project = this.catalog.projects.get(m.project_id);
+        if (project) send(socket, { type: "project_changed", project });
       } else if (m.type === "order_all_pins") {
         for (const machine of this.catalog.machines.values()) send(socket, { type: "machine_changed", machine });
       } else if (m.type === "order_projects" || m.type === "order_pins" || m.type === "pin_session") {

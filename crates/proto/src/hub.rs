@@ -153,6 +153,10 @@ pub enum ClientToHub {
         machine_id: String,
         ids: Vec<String>,
     },
+    OrderThreads {
+        project_id: String,
+        ids: Option<Vec<String>>,
+    },
     OrderPins {
         machine_id: String,
         ids: Vec<String>,

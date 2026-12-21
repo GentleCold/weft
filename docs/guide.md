@@ -200,6 +200,13 @@ Pins and projects scroll together. Drag a handle or focus it and press
 New pins go first. Replies leave the order unchanged. **Unpin** takes
 you to the original project and expands it if necessary.
 
+Within a project, threads start in order of recent activity. Drag a thread
+by its handle or focus the handle and press ↑ or ↓ to set a custom order.
+A parent moves with its forks. Forks of the same parent can also change
+places. New threads appear first among their siblings. The order syncs
+across devices and stays put when replies arrive. To return to automatic
+sorting, open an unpinned thread's menu and choose **Sort project by recent activity**.
+
 Hover anywhere on the collapsed sidebar or press Tab to reveal the list over the
 conversation. Layout transitions follow your system motion preference.
 

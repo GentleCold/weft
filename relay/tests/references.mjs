@@ -224,6 +224,34 @@ test("global pin reorders validate membership, persist atomically and survive ol
   assert.deepEqual(records.get(peer).pin_ranks, []);
 });
 
+test("project sorting accepts only the current unpinned threads and can return to activity order", async () => {
+  const events = [];
+  const { hub, project, machine, parent, records, vault } = catalog(m => events.push(m));
+  const [other, pin, archived, foreign] = ["1", "2", "3", "4"].map(c => c.repeat(32));
+  hub.sessions.set(other, { ...parent, id: other });
+  hub.sessions.set(pin, { ...parent, id: pin, pinned: true });
+  hub.sessions.set(archived, { ...parent, id: archived, archived: "stamp" });
+  hub.sessions.set(foreign, { ...parent, id: foreign, project_id: "5".repeat(32) });
+  assert.ok(hub.snapshot().features.includes("thread_order"));
+  const order = (ids) => hub.update({ type: "order_threads", project_id: project, ids });
+  for (const ids of [[other], [parent.id, parent.id], [other, foreign], [other, pin], [other, archived]]) {
+    await assert.rejects(order(ids));
+  }
+  assert.equal(events.length, 0);
+  const manual = [other, parent.id];
+  await order(manual);
+  assert.deepEqual(events.pop().project.thread_order, manual);
+  await hub.update({ type: "save_project", project: { id: project, machine_id: machine, name: "Map" } });
+  assert.deepEqual(records.get(project).thread_order, manual);
+  const write = vault.write;
+  vault.write = async () => { throw Error("unavailable"); };
+  await assert.rejects(order(manual.toReversed()));
+  assert.deepEqual(hub.projects.get(project).thread_order, manual);
+  vault.write = write;
+  await order(null);
+  assert.equal(records.get(project).thread_order, undefined);
+});
+
 test("a rollback can shorten a machine's pin order without updating its global ranks", async () => {
   const { hub, machine, parent, records } = catalog();
   await hub.register(machine, "public", { machine_id: machine, room: machine, clis: ["codex"],
@@ -262,7 +290,13 @@ test("full recovery validates and preserves ranked pins, including backups witho
     for (const invalid of [[first], [second, second], [first, other], [first, archived], [first, preset]]) {
       await assert.rejects(restore(invalid));
     }
+    for (const thread_order of [[other, other], [preset]]) {
+      space.projects[0].thread_order = thread_order;
+      await assert.rejects(restore(pin_order));
+    }
+    space.projects[0].thread_order = [other];
     await restore(pin_order);
+    assert.deepEqual(records.get(project).thread_order, [other]);
     assert.deepEqual(records.get(machine).pin_order, pin_order ?? []);
     assert.deepEqual(hub.machines.get(machine).pin_order, pin_order ?? []);
   }

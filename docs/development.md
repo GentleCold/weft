@@ -293,7 +293,17 @@ only its own IDs in `pin_order`. Optional `pin_ranks` give the leading entries
 their positions across machines, highest first. A machine-only reorder
 changes which threads occupy its positions. New pins take the highest rank.
 Unranked pins follow in machine order, then saved thread order, with creation
-time and ID as the fallback. Replies never change ranks.
+time and ID as the fallback. Replies never change ranks. A Worker rollback
+can shorten the order without updating ranks. Ignore excess positions after
+validating the full rank list.
+
+The `thread_order` feature lets a client send `order_threads` for exactly the
+visible (unpinned, unarchived) threads of one project. The optional project
+`thread_order` ranks siblings only. A parent travels with its forks. Unranked
+threads precede ranked ones in creation order, newest first. A null request
+restores ordering by the latest activity in each family. A preference never
+changes project membership or the source of a fork. Full backups keep the
+project's order. Copies leave the destination order alone.
 
 Full backups include the complete order on each machine in `SpaceIndex.pin_order`.
 Validate it against that machine's active pins on restore. Cross-machine

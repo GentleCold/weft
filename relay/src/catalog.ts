@@ -134,7 +134,14 @@ export class Catalog {
         if ("cli" in row) {
           check(Object.hasOwn(EFFORTS, row.cli));
           check(!("native_auth" in row || "provider_id" in row), "unsupported preset layout");
-        } else check(typeof row.general === "boolean");
+        } else {
+          check(typeof row.general === "boolean");
+          const order = row.thread_order;
+          if (order !== undefined) {
+            check(Array.isArray(order) && new Set(order).size === order.length);
+            order.forEach(key);
+          }
+        }
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
         if (row.pin_order === undefined) row.pin_order = [];
@@ -244,7 +251,7 @@ export class Catalog {
   }
 
   snapshot(): HubToClient {
-    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins"],
+    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins", "thread_order"],
       machines: [...this.machines.values()], presets: [...this.presets.values()],
       projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }
@@ -443,7 +450,7 @@ export class Catalog {
         const reset = p.make_general === true ? existing.filter((one) => one.general && one.id !== old?.id)
           .map((one) => ({ ...one, general: false })) : [];
         await this.commit([...reset, { id: old?.id ?? random(), name, general: p.make_general === true || !!old?.general,
-          machine_id, cwd, created_at: old?.created_at ?? now() }]);
+          machine_id, cwd, created_at: old?.created_at ?? now(), thread_order: old?.thread_order }]);
         // The daemon resolves CLI project names from its current configuration.
         return machine_id;
       }
@@ -452,6 +459,19 @@ export class Catalog {
         await this.vault.put("machine_order", m.ids);
         this.orderMachines(m.ids);
         this.emit({ type: "machines_ordered", ids: [...this.machines.keys()] });
+        return;
+      }
+      case "order_threads": {
+        const project = this.projects.get(m.project_id);
+        check(project);
+        if (m.ids !== null) {
+          const ids = new Set<string>();
+          for (const s of this.sessions.values()) {
+            if (s.project_id === project.id && !s.pinned && !s.archived) ids.add(s.id);
+          }
+          checkOrder(ids, m.ids);
+        }
+        await this.commit([{ ...project, thread_order: m.ids ?? undefined }]);
         return;
       }
       case "order_all_pins": {
@@ -614,8 +634,9 @@ export class Catalog {
     };
     const stamp = (value: number) => { check(Number.isSafeInteger(value) && value >= 0); return value; };
     const machine_id = machine.id;
-    const projects = threadOnly ? [this.projects.get(space.projects[0].id)!] : space.projects.map((p) => ({
+    const projects: Project[] = threadOnly ? [this.projects.get(space.projects[0].id)!] : space.projects.map((p) => ({
       machine_id, id: id(p.id, "project"), general: !projectOnly && !!p.general, name: field(p.name), cwd: field(p.cwd, 8192), created_at: stamp(p.created_at),
+      thread_order: projectOnly ? undefined : p.thread_order,
     }));
     check(projects.filter((p) => p.general).length <= 1);
     const directories = new Set(projects.map((p) => p.id));
@@ -658,6 +679,14 @@ export class Catalog {
         created_at: stamp(s.created_at), updated_at: stamp(s.updated_at) };
     });
     check(new Set(space.order).size === space.order.length && space.order.every((key) => directories.has(key)));
+    if (!projectOnly && projects.some((p) => p.thread_order !== undefined)) {
+      const owners = new Map(sessions.map((s) => [s.id, s.project_id]));
+      for (const { id, thread_order: order } of projects) {
+        if (order === undefined) continue;
+        check(Array.isArray(order) && new Set(order).size === order.length &&
+          order.every((thread) => owners.get(thread) === id));
+      }
+    }
     if (space.pin_order !== undefined) {
       checkOrder(new Set(sessions.filter((s) => s.pinned).map((s) => s.id)), space.pin_order);
     }

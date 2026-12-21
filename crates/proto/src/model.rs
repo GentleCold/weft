@@ -107,6 +107,10 @@ pub struct Project {
     pub machine_id: String,
     /// The directory new sessions start from.
     pub cwd: String,
+    /// User-defined sibling order. Missing entries precede the saved order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_order: Option<Vec<String>>,
     #[ts(type = "number")]
     pub created_at: u64,
 }
