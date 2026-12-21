@@ -11,20 +11,22 @@ export function scrollStrip(event: WheelEvent & { currentTarget: HTMLElement }):
 /** Resize also covers a compact sidebar expanding again after it lost its scroll position. */
 export function revealSelection(
   container: () => HTMLElement, target: () => HTMLElement | null, source: () => unknown,
-  resizeTarget = container,
+  axis: "horizontal" | "vertical" = "horizontal",
 ): void {
   const reveal = () => {
     const strip = container();
     const tab = target();
     if (!tab) return;
-    const left = tab.offsetLeft - strip.scrollLeft;
-    const right = left + tab.offsetWidth - strip.clientWidth;
-    if (left < 0) strip.scrollLeft += left;
-    else if (right > 0) strip.scrollLeft += right;
+    const vertical = axis === "vertical";
+    const scroll = vertical ? "scrollTop" : "scrollLeft";
+    const start = (vertical ? tab.offsetTop : tab.offsetLeft) - strip[scroll];
+    const end = start + (vertical ? tab.offsetHeight - strip.clientHeight : tab.offsetWidth - strip.clientWidth);
+    if (start < 0) strip[scroll] += start;
+    else if (end > 0) strip[scroll] += end;
   };
   onSettled(() => {
     const watch = new ResizeObserver(reveal);
-    watch.observe(resizeTarget());
+    watch.observe(container());
     return () => watch.disconnect();
   });
   createEffect(source, () => {

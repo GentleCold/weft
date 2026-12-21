@@ -26,13 +26,13 @@ Remove an older item if it fills up. Update the Worker and clients to
 
 ## Choose where to work
 
-Choose a machine above the project list. Scroll horizontally to see more
-machines, or focus a machine name and press ← or →. Browsing another machine
-keeps your conversation open. Add a project to get started. Weft can create
-the directory for you.
+Choose a machine above the project list or focus its name and press ↑ or ↓.
+Scroll down for more machines. Switching machines leaves the conversation open.
+A number beside another machine counts unread threads outside the shared
+pin list. Add a project to get started. Weft can create the directory for you.
 
 Drag a handle to reorder machines or projects. With the handle focused,
-use ← and → for machines or ↑ and ↓ for projects. The order syncs across
+press ↑ or ↓ to move the row. The order syncs across
 devices. A woven mark identifies each project. Each thread keeps
 its own message colour across devices, even after you rename, pin or
 archive it. A green woven check marks a completed turn you haven't
@@ -51,7 +51,7 @@ reply and disappears from the sidebar.
 3. Choose an effort level if the harness supports it. Each message keeps
    the level it had when you sent it.
 
-Choose **New session** in the thread header or send `/new` to start
+Send `/new` to start
 with an empty model context in the same thread. The model, working
 directory and messages stay in place. The previous conversation
 stays in your history. On weftd 0.1.16 and later, a short hint after
@@ -440,7 +440,7 @@ of run. Review held messages separately.
 
 ## Arrange the workspace
 
-The toolbar groups **New session** and **Wakes** for the active thread
+The toolbar groups **Wakes** for the active thread
 with the project tools and **Layout**. Split the active pane to the
 right, choose another thread and split that pane below to keep one tall
 pane next to two stacked panes. Arrange up to six threads and drag them
@@ -533,7 +533,7 @@ selection Ctrl+C can interrupt a job. Ctrl/Cmd+click opens a link.
 Check multiline pastes. Restarting the daemon ends its terminals.
 
 On a phone, Search and Files sit beside the title. Open the grid for
-a new session, wakes, instructions, terminals and other open panes.
+wakes, instructions, terminals and other open panes.
 Find Git under Files.
 Choose Archive at the foot of the sidebar to replace the project list
 with archived threads on the selected machine. The current conversation

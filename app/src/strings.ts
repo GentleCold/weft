@@ -433,6 +433,7 @@ export const t = {
   side: {
     projects: "项目",
     switchMachine: "切换机器",
+    unreadThreads: (n: number) => `${n} 个未读话题`,
     presets: "引擎配置",
     detached: "已撤销",
     connected: "在线",
@@ -463,7 +464,7 @@ export const t = {
     reorderTouch: "拖动调整目录顺序",
     reorder: "拖动调整目录顺序，也可以按上下方向键",
     reorderMachineTouch: "拖动调整机器顺序",
-    reorderMachine: "拖动调整机器顺序，也可以按左右方向键",
+    reorderMachine: "拖动调整机器顺序，也可以按上下方向键",
     updatePins: "请先更新 Hub，再调整置顶顺序。",
     reorderPinTouch: "拖动调整置顶顺序",
     reorderPin: "拖动调整置顶顺序，也可以按上下方向键",

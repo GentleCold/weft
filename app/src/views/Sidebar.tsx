@@ -10,8 +10,8 @@ import { clockTime, relativeTime } from "../lib/format";
 import { byId } from "../lib/list";
 import { paneMotion } from "../lib/motion";
 import { threadColor } from "../lib/patterns";
-import { revealSelection, scrollStrip } from "../lib/strip";
-import type { Machine, Project, Session } from "../proto";
+import { revealSelection } from "../lib/strip";
+import type { Project, Session } from "../proto";
 import { directoryLayer } from "../state/back";
 import {
   archiveSession, archiving, deleteArchived, hasUnread, hub, orderGroup, orderMachines, orderPins,
@@ -29,7 +29,6 @@ import { WindowRows } from "./WindowRows";
 import { ProjectMark } from "./ProjectMark";
 import { JoinCommand } from "./JoinCommand";
 import {
-  activityLabel,
   DragLine,
   Disclosure,
   Icon,
@@ -139,27 +138,16 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
       locate(undefined);
     });
   };
-  const unread = (project: Project) => {
-    void hub.readRevision[project.id];
-    return firstUnread(groups().projects.get(project.id) ?? []);
-  };
-  const unreadPins = createMemo(() => {
-    const first = new Map<string, Session>();
-    for (const item of groups().pinned) {
-      if (!hasUnread(item)) continue;
-      const id = projectOf(item)?.machine_id;
-      if (id && !first.has(id)) first.set(id, item);
+  // Pins already appear above every project list, regardless of machine.
+  const unread = (id: string) => {
+    let count = 0;
+    for (const project of hub.projects) {
+      if (project.machine_id !== id) continue;
+      void hub.readRevision[project.id];
+      const rows = groups().projects.get(project.id);
+      if (rows) count += untrack(() => rows.reduce((n, row) => n + Number(hasUnread(row)), 0));
     }
-    return first;
-  });
-  const attention = (machine: Machine) => {
-    const pin = unreadPins().get(machine.id);
-    if (pin) return pin;
-    for (const entry of hub.projects) {
-      if (entry.machine_id !== machine.id) continue;
-      const item = unread(entry);
-      if (item) return item;
-    }
+    return count;
   };
   return (
     <aside ref={side} class={{ side: true, rail: rail(), parked: parked() }} inert={props.covered}
@@ -220,13 +208,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
         <Show when={hub.loaded} fallback={<p class="hint">{t.link.connecting}</p>}>
           <Show when={machine()} fallback={<div class="hint"><p>{t.side.noMachines}</p><JoinCommand /></div>}>
             {(current) => <>
-              <div class="machine-head">
-                <MachineStrip current={current().id} select={browseMachine} attention={attention} />
-                <Show when={current().endpoint && !browsing()}>
-                  <IconButton icon="addProject" label={t.side.newProject}
-                    onClick={() => setDialog({ kind: "project", project: null, machineId: current().id })} />
-                </Show>
-              </div>
+              <MachineList current={current().id} unread={unread} archive={browsing()} />
               <Show when={browsing() && machineId()} keyed>
                 {(id) => <ArchiveList machineId={id} filter={filter()} />}
               </Show>
@@ -295,72 +277,37 @@ function SessionMark(props: { session: Session }): JSX.Element {
   return <StateMark {...activity(props.session)} />;
 }
 
-function MachineStrip(props: {
-  current: string;
-  select(id: string): void;
-  attention(machine: Machine): Session | undefined;
-}): JSX.Element {
-  let strip!: HTMLDivElement;
-  const target = () => strip.querySelector<HTMLElement>(".machine-group:has(.project-grip:focus-visible)") ??
-    strip.querySelector<HTMLElement>(".machine-group:has([aria-current])");
-  // Revealing a clipped activity mark resizes the strip while the reader is scrolling.
-  // Only a resize of the whole machine row should bring the selection back.
-  const order = createMemo(() => hub.machines.map((machine) => machine.id));
-  revealSelection(() => strip, target, () => [props.current, order()], () => strip.parentElement!);
-  // Activity on a clipped tab must remain reachable without scrolling to discover it.
-  const [clipped, setClipped] = createSignal(new Set<string>());
-  createEffect(order, () => {
-    const observer = new IntersectionObserver((changes) => {
-      setClipped((previous) => {
-        const ids = new Set(previous);
-        for (const change of changes) {
-          const id = (change.target as HTMLElement).dataset.machine!;
-          if (change.intersectionRatio < .99) ids.add(id);
-          else ids.delete(id);
-        }
-        return ids;
-      });
-    }, { root: strip, threshold: .99 });
-    for (const group of strip.querySelectorAll("[data-machine]")) observer.observe(group);
-    return () => observer.disconnect();
-  });
-  const outside = createMemo(() => {
-    for (const machine of hub.machines) {
-      if (machine.id === props.current || !clipped().has(machine.id)) continue;
-      const session = props.attention(machine);
-      if (session) return { machine, session };
-    }
-  });
+function MachineList(props: { current: string; unread(id: string): number; archive: boolean }): JSX.Element {
+  let list!: HTMLDivElement;
+  const target = () => list.querySelector<HTMLElement>(".machine-group:has(.project-grip:focus-visible)") ??
+    list.querySelector<HTMLElement>(".machine-group:has([aria-current])");
+  revealSelection(() => list, target, () => [props.current, hub.machines.map((machine) => machine.id)], "vertical");
   const reorder = (ids: string[]) => {
     // The initial scope can be implicit. Keep it when a different machine moves to the front.
-    props.select(props.current);
+    browseMachine(props.current);
     orderMachines(ids);
-  };
-  const selectAndFocus = (id: string) => {
-    props.select(id);
-    strip.querySelector<HTMLButtonElement>(`[data-machine="${CSS.escape(id)}"] .machine-tab`)?.focus();
   };
   const navigate = (event: KeyboardEvent, index: number) => {
     if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
     const last = hub.machines.length - 1;
-    const next = event.key === "ArrowLeft" ? index - 1 : event.key === "ArrowRight" ? index + 1 :
+    const next = event.key === "ArrowUp" || event.key === "ArrowLeft" ? index - 1 :
+      event.key === "ArrowDown" || event.key === "ArrowRight" ? index + 1 :
       event.key === "Home" ? 0 : event.key === "End" ? last : undefined;
     if (next === undefined) return;
     event.preventDefault();
-    const target = next < 0 ? last : next > last ? 0 : next;
-    selectAndFocus(hub.machines[target].id);
+    const at = next < 0 ? last : next > last ? 0 : next;
+    browseMachine(hub.machines[at].id);
+    list.querySelectorAll<HTMLButtonElement>(".machine-tab")[at]?.focus({ preventScroll: true });
   };
-  return <>
-    <div class="machine-strip" ref={strip} role="group" aria-label={t.side.switchMachine} onWheel={scrollStrip}>
+  return (
+    <div class="machine-head" role="group" aria-label={t.side.switchMachine} ref={list}>
       <For each={hub.machines} keyed={(entry) => entry.id}>
         {(entry, index) => {
+          const current = () => entry().id === props.current;
           const status = () => !entry().endpoint ? t.side.detached : entry().online ? t.side.connected : t.side.offline;
-          const unread = createMemo(() => entry().id === props.current ? undefined : props.attention(entry()));
-          const title = () => {
-            const item = unread();
-            return [entry().name, status(), entry().endpoint?.isolated && t.settings.isolatedState,
-              item && activityLabel(activity(item))].filter(Boolean).join(" · ");
-          };
+          const unread = createMemo(() => current() ? 0 : props.unread(entry().id));
+          const title = () => [entry().name, status(), entry().endpoint?.isolated && t.settings.isolatedState,
+            unread() && t.side.unreadThreads(unread())].filter(Boolean).join(" · ");
           return (
             <div class="machine-group" data-machine={entry().id}>
               <Show when={hub.machines.length > 1}>
@@ -368,29 +315,26 @@ function MachineStrip(props: {
                   siblings={hub.machines} onOrder={reorder} />
               </Show>
               <button type="button" class="machine-tab" title={title()} aria-label={title()}
-                aria-current={entry().id === props.current ? "true" : undefined} disabled={hub.machines.length === 1}
-                onClick={() => props.select(entry().id)} onKeyDown={(event) => navigate(event, index())}>
+                aria-current={current() ? "true" : undefined} disabled={hub.machines.length === 1}
+                onClick={() => browseMachine(entry().id)} onKeyDown={(event) => navigate(event, index())}>
                 <Icon name="machine" />
                 <strong class="machine-name">{entry().name}</strong>
                 <span class={{ "machine-status": true, online: entry().online, detached: !entry().endpoint }}>
                   {status()}
                 </span>
                 <Show when={entry().endpoint?.isolated}><Icon name="lock" /></Show>
-                <Show when={unread()}>{(item) => <SessionMark session={item()} />}</Show>
+                <Show when={unread()}><small class="machine-unread">{unread()}</small></Show>
               </button>
+              <Show when={current() && entry().endpoint && !props.archive}>
+                <IconButton icon="addProject" label={t.side.newProject}
+                  onClick={() => setDialog({ kind: "project", project: null, machineId: entry().id })} />
+              </Show>
             </div>
           );
         }}
       </For>
     </div>
-    <Show when={outside()}>
-      {(item) => <button type="button" class="icon-btn" title={item().machine.name}
-        aria-label={[t.side.switchMachine, item().machine.name, activityLabel(activity(item().session))].join(" · ")}
-        onClick={() => selectAndFocus(item().machine.id)}>
-        <SessionMark session={item().session} />
-      </button>}
-    </Show>
-  </>;
+  );
 }
 
 function GroupGrip(props: {
@@ -405,7 +349,6 @@ function GroupGrip(props: {
     : props.kind === "machine"
     ? touch ? t.side.reorderMachineTouch : t.side.reorderMachine
     : touch ? t.side.reorderTouch : t.side.reorder;
-  const horizontal = props.kind === "machine";
   const pin = props.kind === "pin";
   let handle!: HTMLButtonElement;
   let pointer: number | undefined;
@@ -442,18 +385,16 @@ function GroupGrip(props: {
   onCleanup(clear);
   const drag = (clientX: number, clientY: number) => {
     clearTarget();
-    const list = handle.closest<HTMLElement>(".side-list, .machine-strip");
+    const list = handle.closest<HTMLElement>(".side-list, .machine-head");
     if (!list) return;
-    const bounds = list.getBoundingClientRect();
-    const [point, start, end] = horizontal
-      ? [clientX, bounds.left, bounds.right] : [clientY, bounds.top, bounds.bottom];
-    const speed = point < start + 32 ? -8 : point > end - 32 ? 8 : 0;
+    const { top: start, bottom: end } = list.getBoundingClientRect();
+    const edge = Math.min(32, (end - start) / 4);
+    const speed = clientY < start + edge ? -8 : clientY > end - edge ? 8 : 0;
     const limit = pin ? handle.closest(".pin-list")?.getBoundingClientRect() : undefined;
     if (speed && (!limit || (speed > 0 ? limit.bottom > end : limit.top < start))) {
-      const axis = horizontal ? "scrollLeft" : "scrollTop";
-      const previous = list[axis];
-      list[axis] += speed;
-      if (list[axis] !== previous) frame = requestAnimationFrame(() => drag(clientX, clientY));
+      const previous = list.scrollTop;
+      list.scrollTop += speed;
+      if (list.scrollTop !== previous) frame = requestAnimationFrame(() => drag(clientX, clientY));
     }
     const row = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(`[data-${props.kind}]`);
     const over = row?.dataset[props.kind];
@@ -467,17 +408,16 @@ function GroupGrip(props: {
   return (
     <button ref={handle} type="button" class="project-grip" title={label} aria-label={props.name + " · " + label}
       onKeyDown={(event) => {
-        const back = horizontal ? "ArrowLeft" : "ArrowUp";
-        if (event.key !== back && event.key !== (horizontal ? "ArrowRight" : "ArrowDown")) return;
+        const before = event.key === "ArrowUp" || (props.kind === "machine" && event.key === "ArrowLeft");
+        if (!before && event.key !== "ArrowDown" && !(props.kind === "machine" && event.key === "ArrowRight")) return;
         event.preventDefault();
         event.stopPropagation();
         const button = event.currentTarget;
-        const list = button.closest(".side-list, .machine-strip");
+        const list = button.closest(".side-list, .machine-head");
         const id = props.id;
         const selector = `[data-${props.kind}="${CSS.escape(id)}"] .project-grip`;
         // The next sibling can be many screens away across a large fork family.
         if (pin) locate(id);
-        const before = event.key === back;
         move(props.siblings[indexOf(id) + (before ? -1 : 1)]?.id, before);
         requestAnimationFrame(() => {
           // Crossing a virtual group creates a new handle for the same thread.
