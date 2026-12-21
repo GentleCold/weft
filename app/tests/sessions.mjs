@@ -785,7 +785,7 @@ test("resuming a long edit list stays bounded and does not include older turns",
   assert(!edits.stale());
 });
 
-test("a small upward scroll holds its row while history prepends and the live end changes", async (t) => {
+test("scrolling holds the visible row and returning to the end never rewinds a long reply", async (t) => {
   const { receive } = await fixture(t);
   receive({ type: "attention", state: "running", usage: {}, turn: "turn", run_id: "run" });
   const rows = Array.from({ length: 29 }, (_, i) => ({
@@ -848,6 +848,29 @@ test("a small upward scroll holds its row while history prepends and the live en
     assert(page.away());
     assert(page.shown()[0].ord < first);
     assert.equal(list.querySelector('[data-id="' + row.dataset.id + '"]').getBoundingClientRect().top, before);
+
+    // A long answer arrives while reading older turns. Reaching the end
+    // by scrolling, then reflowing the page, must not restart that answer.
+    growth += 1800;
+    resize();
+    list.scrollTop = list.scrollHeight;
+    page.onScroll();
+    flush();
+    growth += 74;
+    resize();
+    flush();
+    assert.equal(top, list.scrollHeight - list.clientHeight);
+    assert(!page.away());
+
+    // A different long answer should still open at its beginning.
+    receive({ type: "upsert", items: [
+      { id: "question", ord: 30, seq: 31, body: { kind: "user", text: "next", attachments: [] } },
+      { id: "next", ord: 31, seq: 32, body: { kind: "agent", text: "new reply", done: true } },
+    ] });
+    resize();
+    flush();
+    assert(page.away());
+    assert.equal(elements().at(-1).getBoundingClientRect().top, 10);
     page.toEnd();
     growth += 74;
     resize();

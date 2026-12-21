@@ -377,7 +377,13 @@ export function createPage(sessionId: string, reveal: Reveal, editTurn: () => st
     // A small upward gesture must win even if a stream update changed
     // the height in the same frame. Only approach the tail from above.
     if (direction < 0 && fromBottom() > 1) pinned = false;
-    else if (moved && direction > 0) pinned = attached() && fromBottom() < AT_BOTTOM;
+    else if (moved && direction > 0) {
+      const atEnd = attached() && fromBottom() < AT_BOTTOM;
+      // The reader reached this reply themselves. A resize after trimming
+      // history or loading an image must not take them back to its start.
+      if (atEnd && !pinned) readFromStart = lastReply();
+      pinned = atEnd;
+    }
     setAway(!pinned);
     if (!content.views[sessionId]?.loaded) {
       // A preview has no positions in the full list. Follow a visible
