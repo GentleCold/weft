@@ -261,8 +261,9 @@ export function SessionDialog(props: {
                 disabled={saving()} onClick={loadProviders}>{t.settings.retry}</button></p>}
             </Show>
             <Field label={t.chat.model}>
-              <ModelPicker machine={machine} value={model()} provider={provider()} preset={presetId()} project={projectId()}
-                defaultModel={preferred.model(presetId(), provider())} disabled={saving()} onChange={setModel} />
+              <ModelPicker machine={machine} value={model()} cli={preset().cli} provider={provider()}
+                preset={presetId()} project={projectId()} defaultModel={preferred.model(presetId(), provider())}
+                disabled={saving()} onChange={setModel} />
             </Field>
             <Show when={levels().length || preset().cli === "agy" && sameModel() && (thread?.effort || effort())} fallback={
               <Show when={preset().cli === "agy"}>

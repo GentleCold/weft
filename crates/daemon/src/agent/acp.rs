@@ -1333,19 +1333,35 @@ fn tool(update: &Value) -> ItemBody {
     }
     let name = update["name"].as_str().or(kind).unwrap_or_default();
     let mut body = super::step(tool_kind(kind), name, skill(update, None), status, diffs);
-    if name == "invoke_subagent" {
-        if let ItemBody::Tool { agent, label, .. } = &mut body {
-            let field = |key: &str| update["rawInput"][key].as_str().unwrap_or_default();
-            let role = super::clip(field("TypeName"), 80);
-            label.clone_from(&role);
-            *agent = Some(Box::new(weft_proto::AgentActivity {
-                path: role,
-                model: super::clip(field("Model"), 80),
-                ..Default::default()
-            }));
-        }
-    }
+    subagent(&mut body, update);
     body
+}
+
+// The name, role and model may arrive separately. Never copy the prompt
+// or free-form role instructions into the public tool label.
+fn subagent(body: &mut ItemBody, update: &Value) {
+    let ItemBody::Tool { agent, label, .. } = body else {
+        return;
+    };
+    if agent.is_none() && update["name"] != "invoke_subagent" {
+        return;
+    }
+    let info = agent.get_or_insert_default();
+    let field = |key: &str| {
+        update["rawInput"][key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(role) = field("TypeName") {
+        info.path = super::clip(role, 80);
+        label.clone_from(&info.path);
+    } else if info.path.is_empty() {
+        "invoke_subagent".clone_into(label);
+    }
+    if let Some(model) = field("Model") {
+        info.model = super::clip(model, 80);
+    }
 }
 
 fn update_tool(body: &mut ItemBody, update: &Value) {
@@ -1369,6 +1385,7 @@ fn update_tool(body: &mut ItemBody, update: &Value) {
         }
         return;
     }
+    subagent(body, update);
     let ItemBody::Tool {
         tool,
         label,
@@ -1463,6 +1480,28 @@ mod tests {
         assert!(!serde_json::to_string(&item).unwrap().contains("hidden"));
         assert!(matches!(item, ItemBody::Tool { agent:Some(a), label, .. }
             if label=="Explorer" && a.path==label && a.model=="small"));
+    }
+
+    #[test]
+    fn subagent_labels_survive_partial_updates() {
+        let mut item = tool(&json!({"name":"invoke_subagent","kind":"other"}));
+        assert!(
+            matches!(&item, ItemBody::Tool { label, agent:Some(_), .. } if label == "invoke_subagent")
+        );
+        update_tool(
+            &mut item,
+            &json!({"rawInput":{"TypeName":"Explorer","Prompt":"hidden"}}),
+        );
+        update_tool(
+            &mut item,
+            &json!({"rawInput":{"Model":"small","Role":"hidden"}}),
+        );
+        update_tool(&mut item, &json!({"status":"completed"}));
+        assert!(!serde_json::to_string(&item).unwrap().contains("hidden"));
+        assert!(
+            matches!(item, ItemBody::Tool { label, status: ToolStatus::Done, agent:Some(a), .. }
+            if label == "Explorer" && a.path == label && a.model == "small")
+        );
     }
 
     #[test]

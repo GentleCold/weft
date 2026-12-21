@@ -126,7 +126,8 @@ function Tune(props: {
   const [configured, setConfigured] = createSignal<string | null>(null);
   const machine = () => targetOf(props.session.id)?.machineId;
   createEffect(
-    () => !props.session.model && content.daemons[machine() ?? ""] === "online" && props.session.run_id,
+    () => props.cli !== "agy" && !props.session.model &&
+      content.daemons[machine() ?? ""] === "online" && props.session.run_id,
     (run) => {
       setConfigured(null);
       if (!run) return;

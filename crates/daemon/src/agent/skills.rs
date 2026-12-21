@@ -91,9 +91,13 @@ pub(super) async fn include(cli: Cli, extensions: &mut Vec<Extension>, mut share
         if folder.starts_with('.') {
             continue;
         }
-        paths.insert(file.to_owned(), index);
-        if let Ok(real) = tokio::fs::canonicalize(file).await {
-            paths.insert(real, index);
+        // Disabling a shared symlink moves only that link. A definition
+        // Antigravity still discovers independently must remain active.
+        if cli != Cli::Agy || skill.enabled {
+            paths.insert(file.to_owned(), index);
+            if let Ok(real) = tokio::fs::canonicalize(file).await {
+                paths.insert(real, index);
+            }
         }
         skill.id = format!("shared:{folder}");
         skill.switchable = true;

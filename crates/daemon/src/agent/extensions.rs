@@ -967,6 +967,29 @@ mod tests {
         assert_eq!(items[0].aliases.as_ref().unwrap(), &["review", "inspect"]);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_disabling_a_shared_alias_keeps_the_original_project_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let project = home.join("project");
+        let local = project.join(".agent/skills/check");
+        let disabled = home.join(".agents/skills-disabled");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&disabled).unwrap();
+        std::fs::write(local.join("SKILL.md"), "Test").unwrap();
+        std::os::unix::fs::symlink(&local, disabled.join("check")).unwrap();
+        let (mut items, partial) = agy_files(Some(home), &project).await;
+        assert!(!partial);
+        let shared = DefinitionScan::default().shared(home).await;
+        super::super::skills::include(Cli::Agy, &mut items, shared).await;
+        assert_eq!(items.len(), 2);
+        assert!(items[0].enabled && !items[0].switchable);
+        assert_eq!(items[0].source, "project");
+        assert!(items[1].switchable && !items[1].enabled);
+        assert_eq!(items[1].id, "shared:check");
+    }
+
     #[tokio::test]
     async fn agy_scans_project_and_user_roots_in_native_priority_order() {
         let temp = tempfile::tempdir().unwrap();
