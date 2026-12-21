@@ -3,6 +3,13 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.27 - 2026-12-21
+
+### Fixes
+
+- **sidebar**: Scroll pinned threads with projects
+- **client**: Size WebKit dropdowns from their options and focus the trigger
+
 ## 0.1.26 - 2026-12-20
 
 ### Fixes
