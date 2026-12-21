@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.28 - 2026-12-21
+
+### Fixes
+
+- **sidebar**: Align pinned threads with projects and put machine grips first
+
 ## 0.1.27 - 2026-12-21
 
 ### Fixes
