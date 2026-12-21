@@ -120,13 +120,14 @@ pub(super) fn claude_directory(
     // default settings there, never a checkout or a link into one.
     // Resolve .. before checking containment, but still reject any
     // directory link under the checkout that points out of it.
-    let inside = real.starts_with(&root)
+    let main = super::main_checkout(&root);
+    let project_owns = |p: &Path| p.starts_with(&root) || p.starts_with(&main);
+    let inside = project_owns(&real)
         || config.ancestors().any(|path| {
             path.is_symlink()
-                && path.parent().is_some_and(|dir| {
-                    dir.canonicalize()
-                        .is_ok_and(|parent| parent.starts_with(&root))
-                })
+                && path
+                    .parent()
+                    .is_some_and(|dir| dir.canonicalize().is_ok_and(|parent| project_owns(&parent)))
         });
     if inside
         && !(config == home.join(".claude")
@@ -280,6 +281,25 @@ fn claude_defaults_are_overridden_by_settings_and_unreadable_layers_fail_closed(
     ));
     std::fs::write(local, "{").unwrap();
     assert!(claude_settings(home, &cwd).is_none());
+}
+
+#[test]
+fn linked_worktrees_cannot_use_a_main_checkout_memory_redirect() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let main = home.join("repo");
+    let linked = home.join("linked");
+    let config = main.join(".claude");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(main.join(".git/worktrees/linked")).unwrap();
+    std::fs::create_dir(&linked).unwrap();
+    std::fs::write(linked.join(".git"), "gitdir: ../repo/.git/worktrees/linked").unwrap();
+    std::fs::write(
+        config.join("settings.json"),
+        r#"{"autoMemoryDirectory":"~/elsewhere"}"#,
+    )
+    .unwrap();
+    assert!(claude_directory(&config, home, &linked).is_none());
 }
 
 #[test]

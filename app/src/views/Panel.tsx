@@ -252,7 +252,9 @@ function Memory(props: { sessionId: string }): JSX.Element {
     skills.reload();
   });
   const reload = () => refreshContext(props.sessionId);
-  const enabled = createMemo(() => skills.data()?.extensions.filter((item) => item.kind === "skill" && item.enabled && !item.disabled_by_cli));
+  const enabled = createMemo(() =>
+    skills.data()?.extensions.filter((item) => item.kind === "skill" && item.enabled && !item.disabled_by_cli),
+  );
   const usage = () => content.views[props.sessionId]?.usage;
   const windowOnly = () => byId(hub.presets, sessionOf(props.sessionId)?.preset_id)?.cli === "agy";
   const cached = () => Math.min(100, Math.round(100 * (usage()?.cached ?? 0) / Math.max(1, usage()?.input ?? 0)));

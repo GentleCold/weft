@@ -138,6 +138,7 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
     let Some(plugins) = claude_plugins(&listed) else {
         return (extensions, true);
     };
+    let mut partial = false;
     let mut plugin_skills = Vec::new();
     let mut plugin_commands = Vec::new();
     let mut plugin_servers = Vec::new();
@@ -155,7 +156,13 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
             switchable: true,
             path: String::new(),
         };
-        if let Some(root) = path.as_deref().filter(|p| p.is_absolute()) {
+        let root = match path.as_deref() {
+            Some(root) if root.is_absolute() && tokio::fs::read_dir(root).await.is_ok() => {
+                Some(root)
+            }
+            _ => None,
+        };
+        if let Some(root) = root {
             let manifest = tokio::fs::read_to_string(root.join(".claude-plugin/plugin.json"))
                 .await
                 .ok()
@@ -166,6 +173,10 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
             plugin_skills.extend(skills_in(&root.join("skills"), name, enabled).await);
             plugin_commands.extend(commands_in(&root.join("commands"), name, enabled).await);
             plugin_servers.extend(mcp::of_plugin(root, name, enabled).await);
+        } else if enabled && market != "builtin" {
+            // Claude Code ships @builtin commands in the executable. They
+            // have no installation path and are announced by the live CLI.
+            partial = true;
         }
         extensions.push(item);
     }
@@ -176,7 +187,7 @@ async fn claude(launch: &Launch) -> (Vec<Extension>, bool) {
         extensions.push(command);
     }
     extensions.extend(plugin_servers);
-    (extensions, false)
+    (extensions, partial)
 }
 
 async fn from_codex(launch: &Launch) -> Result<Vec<Extension>, String> {

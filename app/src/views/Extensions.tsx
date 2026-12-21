@@ -48,11 +48,12 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
   /** The kinds with a heading: while something is looked for, those that
    *  hold it; otherwise plugins and skills, and commands and MCP servers
    *  where the CLI has any. */
+  const missingPlugins = () => partial() && !groups().plugin.length;
   const shown = () => {
     const selected = extensionKind();
-    if (selected) return selected === "plugin" && partial() ? [] : [selected];
+    if (selected) return selected === "plugin" && missingPlugins() ? [] : [selected];
     return KINDS.filter((kind) => {
-      if (kind === "plugin" && partial()) return false;
+      if (kind === "plugin" && missingPlugins()) return false;
       if (sought().trim() || kind === "command" || kind === "mcp") return groups()[kind].length > 0;
       return true;
     });
@@ -81,7 +82,7 @@ export function Extensions(props: { sessionId: string }): JSX.Element {
       <Show when={partial()}>
         <p class="hint" role="status">
           {t.panel.pluginsUnavailable}{" "}
-          <Show when={extensionKind() === "plugin"}>
+          <Show when={extensionKind() === "plugin" && missingPlugins()}>
             <button type="button" class="link" onClick={() => setExtensionKind(undefined)}>
               {t.panel.showExtensions}
             </button>{" "}

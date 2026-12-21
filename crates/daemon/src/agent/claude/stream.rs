@@ -177,16 +177,23 @@ impl Channel {
         let normalized = text.trim();
         let same = |b: &Block| b.text == text || b.text.trim() == normalized;
         let matches = |b: &Block| b.thought == thought && b.echo_id.is_some() && same(b);
-        // Complete snapshots address blocks by position. A fragment may
-        // omit earlier thinking or tools and start at a different index.
+        let prefix = |b: &Block| {
+            let start = b.text.trim();
+            !start.is_empty() && normalized.starts_with(start)
+        };
+        // A fragment can omit earlier tools or thoughts. Its array position
+        // then precedes the native block containing the same text or prefix.
         let index = index.filter(|index| {
-            let Some(at) = blocks.get(index) else {
-                return !blocks
-                    .values()
-                    .any(|b| b.echo_id.is_none() && b.thought == thought && same(b));
+            let later = || {
+                blocks.range(index.saturating_add(1)..).any(|(_, b)| {
+                    b.thought == thought
+                        && (same(b) || (b.echo_id.is_none() && (prefix(b) || b.text.is_empty())))
+                })
             };
-            at.thought == thought
-                && (same(at) || !blocks.values().any(|b| b.thought == thought && same(b)))
+            match blocks.get(index) {
+                Some(at) => at.thought == thought && (same(at) || !later()),
+                None => !later(),
+            }
         });
         let block = if let Some(index) = index {
             let block = blocks.get_mut(&index).filter(|b| b.thought == thought)?;
@@ -206,10 +213,6 @@ impl Channel {
             // even after block_stop. Prefer exact text, then the longest
             // matching prefix. Break ties in stream order.
             let pending = |b: &Block| b.thought == thought && b.echo_id.is_none();
-            let prefix = |b: &Block| {
-                let start = b.text.trim();
-                !repeated && !start.is_empty() && normalized.starts_with(start)
-            };
             // Only one unacknowledged block may accept a correction.
             // A replay of an earlier block is never such a correction.
             let single = !repeated && blocks.values().filter(|b| pending(b)).nth(1).is_none();
@@ -217,7 +220,9 @@ impl Channel {
                 .values_mut()
                 .rev()
                 .filter(|b| pending(b))
-                .filter(|b| same(b) || single || b.text.trim().is_empty() || prefix(b))
+                .filter(|b| {
+                    same(b) || single || b.text.trim().is_empty() || (!repeated && prefix(b))
+                })
                 .max_by_key(|b| (b.text == text, same(b), b.text.trim().len()));
             let Some(next) = candidate else {
                 return repeated.then_some(Echo::Duplicate);
@@ -756,6 +761,30 @@ mod tests {
         let second = channel.message(None).get_mut(&2).unwrap();
         assert!(second.stop(None).is_some());
         assert_eq!(second.text, "reply");
+    }
+
+    #[test]
+    fn an_omitted_tool_shifts_the_truncated_reply_in_a_fragment() {
+        let mut channel = Channel::default();
+        channel.message(None).insert(
+            1,
+            Block {
+                id: "after-tool".into(),
+                thought: false,
+                text: "Hello".into(),
+                done: true,
+                echo_id: None,
+                deferred: None,
+            },
+        );
+        assert_eq!(
+            channel.echo(None, Some(0), Some("a"), false, "Hello world"),
+            Some(Echo::Update("after-tool".into()))
+        );
+        assert_eq!(
+            channel.echo(None, Some(0), Some("a"), false, "Hello world"),
+            Some(Echo::Duplicate)
+        );
     }
 
     #[test]
