@@ -21,7 +21,7 @@ const HEADER_BYTES: usize = 8 * 1024;
 const MAX_FRONT_MATTER: usize = 512 * 1024;
 const DESCRIPTION_CHARS: usize = 400;
 /// Commands may be kept in folders, this many deep.
-const COMMAND_DEPTH: usize = 2;
+const COMMAND_DEPTH: usize = 8;
 
 pub async fn list(launch: &Launch) -> Result<Reply, String> {
     let listing = async {
@@ -31,10 +31,15 @@ pub async fn list(launch: &Launch) -> Result<Reply, String> {
             Cli::Agy => agy(launch).await.map(|list| (list, false)),
         }
     };
-    let (mut extensions, partial) = tokio::time::timeout(LIMIT, listing)
+    let (mut extensions, mut partial) = tokio::time::timeout(LIMIT, listing)
         .await
         .map_err(|_| "the CLI took too long to answer".to_string())??;
-    super::skills::include(&mut extensions).await;
+    if let Some(home) = dirs::home_dir() {
+        let mut scan = DefinitionScan::default();
+        let shared = scan.shared(&home).await;
+        super::skills::include(&mut extensions, shared).await;
+        partial |= launch.cli == Cli::Claude && scan.incomplete;
+    }
     extensions.extend(mcp::servers(launch).await);
     Ok(Reply::Extensions {
         extensions,
@@ -301,10 +306,17 @@ async fn agy(launch: &Launch) -> Result<Vec<Extension>, String> {
         .collect();
     // Its own directory, then the one agents share. The skills that ship
     // with the CLI are left out: it loads only some of them.
+    let mut scan = DefinitionScan::default();
     if let Some(home) = dirs::home_dir() {
-        extensions.extend(skills_in(&home.join(".gemini/config/skills"), "user", true).await);
+        extensions.extend(
+            scan.skills(&home.join(".gemini/config/skills"), "user", true)
+                .await,
+        );
     }
-    extensions.extend(skills_in(&launch.cwd.join(".agents/skills"), "project", true).await);
+    extensions.extend(
+        scan.skills(&launch.cwd.join(".agents/skills"), "project", true)
+            .await,
+    );
     Ok(extensions)
 }
 
@@ -404,10 +416,6 @@ async fn header(file: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-pub(super) async fn skills_in(dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
-    DefinitionScan::default().skills(dir, source, enabled).await
-}
-
 #[derive(Default)]
 struct DefinitionScan {
     incomplete: bool,
@@ -456,6 +464,17 @@ impl DefinitionScan {
             }
             result => self.read(result),
         }
+    }
+
+    async fn shared(&mut self, home: &Path) -> Vec<Extension> {
+        let mut items = self
+            .skills(&home.join(".agents/skills"), "shared", true)
+            .await;
+        items.extend(
+            self.skills(&home.join(".agents/skills-disabled"), "shared", false)
+                .await,
+        );
+        items
     }
 
     async fn skills(&mut self, dir: &Path, source: &str, enabled: bool) -> Vec<Extension> {
@@ -522,7 +541,14 @@ impl DefinitionScan {
                 if kind.is_dir() {
                     if depth < COMMAND_DEPTH {
                         folders.push((file, depth + 1));
+                    } else {
+                        self.incomplete = true;
                     }
+                    continue;
+                }
+                if kind.is_symlink() && tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_dir()) {
+                    // Do not descend through a link into another command tree.
+                    self.incomplete = true;
                     continue;
                 }
                 let Some(name) = file
@@ -596,6 +622,33 @@ mod tests {
         let mut scan = DefinitionScan::default();
         std::fs::create_dir_all(dir.path().join("check/SKILL.md")).unwrap();
         scan.skills(dir.path(), "audit", true).await;
+        assert!(scan.incomplete);
+    }
+
+    #[tokio::test]
+    async fn shared_and_nested_definitions_report_incomplete_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mut scan = DefinitionScan::default();
+        let nested = home.join("commands/a/b/c");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            nested.join("private.md"),
+            "---\nuser-invocable: false\n---\n",
+        )
+        .unwrap();
+        let items = scan.commands(&home.join("commands"), "user", true).await;
+        assert_eq!(items[0].name, "a:b:c:private");
+        assert_eq!(items[0].user_invocable, Some(false));
+        assert!(!scan.incomplete);
+        std::fs::create_dir_all(home.join("commands").join("d/".repeat(COMMAND_DEPTH + 1)))
+            .unwrap();
+        scan.commands(&home.join("commands"), "user", true).await;
+        assert!(scan.incomplete);
+
+        let mut scan = DefinitionScan::default();
+        std::fs::create_dir_all(home.join(".agents/skills-disabled/private/SKILL.md")).unwrap();
+        assert!(scan.shared(home).await.is_empty());
         assert!(scan.incomplete);
     }
 

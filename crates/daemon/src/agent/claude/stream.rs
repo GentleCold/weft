@@ -217,8 +217,10 @@ impl Channel {
         };
         let block = if let Some(index) = index {
             let block = blocks.get_mut(&index).filter(|b| b.thought == thought)?;
-            if block.echo_id.is_some() {
-                return matches(block).then_some(Echo::Duplicate);
+            // A complete array can revise a previously acknowledged part.
+            // The index still identifies the original transcript row.
+            if matches(block) {
+                return Some(Echo::Duplicate);
             }
             block
         } else {
@@ -300,10 +302,7 @@ impl Channel {
     ) {
         self.corrections.retain_mut(|c| {
             let blocks = self.messages.get_mut(&c.key).unwrap();
-            c.candidates.retain(|index| {
-                let block = &blocks[index];
-                block.echo_id.is_none()
-            });
+            c.candidates.retain(|index| blocks[index].echo_id.is_none());
             if blocks.values().any(|b| {
                 b.thought == c.thought && b.echo_id.is_some() && b.text.trim() == c.text.trim()
             }) {
@@ -829,6 +828,16 @@ mod tests {
         let snapshot = &adapter.streams[""].messages["overlap"];
         assert_eq!(snapshot[&0].text, "Hello world");
         assert_eq!(snapshot[&1].text, "Hello again");
+        let original = snapshot[&0].id.clone();
+        let revision = json!({"uuid":"revision", "message":{"id":"overlap","content":[
+            {"type":"text","text":"Final"},{"type":"text","text":"Hello again"}
+        ]}});
+        adapter.assistant(None, &revision);
+        adapter.assistant(None, &revision);
+        let revised = &adapter.streams[""].messages["overlap"][&0];
+        assert_eq!(revised.id, original);
+        assert_eq!(revised.text, "Final");
+        assert!(adapter.streams[""].requests["overlap"].replies.is_empty());
         for index in [1, 2] {
             adapter.stream(
                 None,
@@ -858,7 +867,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 18);
+        assert_eq!(visible, 19);
     }
 
     #[test]

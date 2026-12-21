@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context};
 use weft_proto::{Extension, ExtensionKind};
 
-use super::extensions::skills_in;
-
 static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn roots(home: &Path) -> [PathBuf; 3] {
@@ -79,10 +77,7 @@ pub(crate) fn link(source: &Path, alias: &Path) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-pub async fn include(extensions: &mut Vec<Extension>) {
-    let Some(home) = dirs::home_dir() else { return };
-    let mut shared = skills_in(&home.join(".agents/skills"), "shared", true).await;
-    shared.extend(skills_in(&home.join(".agents/skills-disabled"), "shared", false).await);
+pub(super) async fn include(extensions: &mut Vec<Extension>, mut shared: Vec<Extension>) {
     let mut paths = HashMap::new();
     for (index, skill) in shared.iter_mut().enumerate() {
         let file = Path::new(&skill.path);
