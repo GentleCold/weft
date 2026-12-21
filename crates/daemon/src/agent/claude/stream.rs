@@ -324,11 +324,6 @@ impl Adapter {
             .entry(parent.unwrap_or_default().into())
             .or_default();
         let kind = event["type"].as_str().unwrap_or("");
-        if kind == "content_block_start" && channel.current.is_empty() {
-            if let Some(id) = key {
-                channel.current = id.into();
-            }
-        }
         match kind {
             "message_start" => {
                 channel.start(
@@ -345,6 +340,19 @@ impl Adapter {
                     .read(&event["message"]);
             }
             "content_block_start" => {
+                // Some providers omit message_start. Follow each new keyed
+                // block, but do not switch back for a replayed block start.
+                if let Some(id) = key {
+                    let id = channel.key(id);
+                    if id != channel.current
+                        && !channel
+                            .messages
+                            .get(id)
+                            .is_some_and(|m| m.contains_key(&index))
+                    {
+                        channel.current = id.to_owned();
+                    }
+                }
                 let part = &event["content_block"];
                 match part["type"].as_str().unwrap_or("") {
                     kind @ ("text" | "thinking") => {
@@ -586,6 +594,23 @@ mod tests {
         adapter.stream(None, &json!({"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"new"}}}));
         assert_eq!(adapter.usage.output, 7);
         assert_eq!(adapter.streams[""].messages["b"][&0].text, "new");
+        // A provider can also omit message_start on successive messages.
+        for key in ["c", "d"] {
+            adapter.stream(
+                None,
+                &json!({"api_message_id":key,"event":{
+                    "type":"content_block_start","content_block":{"type":"text"}
+                }}),
+            );
+            adapter.stream(
+                None,
+                &json!({"event":{
+                    "type":"content_block_delta","delta":{"type":"text_delta","text":key}
+                }}),
+            );
+            adapter.stream(None, &json!({"event":{"type":"content_block_stop"}}));
+            assert_eq!(adapter.streams[""].messages[key][&0].text, key);
+        }
         drop(adapter);
         let mut visible = 0;
         while let Some(event) = rx.recv().await {
@@ -593,7 +618,7 @@ mod tests {
                 visible += 1;
             }
         }
-        assert_eq!(visible, 6);
+        assert_eq!(visible, 8);
     }
 
     #[test]

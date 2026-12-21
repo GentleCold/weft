@@ -431,9 +431,9 @@ fn front_matter(text: &str, key: &str) -> Option<String> {
         if line.trim_end() == "---" {
             return None;
         }
-        if let Some(rest) = line
-            .strip_prefix(key)
-            .and_then(|rest| rest.strip_prefix(':'))
+        if let Some((_, rest)) = line
+            .split_once(':')
+            .filter(|(field, _)| field.trim_end().trim_matches(['"', '\'']) == key)
         {
             let raw = rest.trim();
             // A comment may follow a quoted scalar, but a # inside it is text.
@@ -476,6 +476,14 @@ mod tests {
     fn only_leading_skill_metadata_can_hide_a_command() {
         let example = "---\nuser-invocable: false\n---\n";
         assert_eq!(user_invocable(example), Some(false));
+        for key in ["user-invocable ", "\"user-invocable\"", "'user-invocable' "] {
+            let text = format!("---\n{key}: false\n---");
+            assert_eq!(user_invocable(&text), Some(false));
+        }
+        assert_eq!(
+            user_invocable("---\nmetadata:\n  user-invocable: false\n---"),
+            None
+        );
         let quoted = "---\nuser-invocable: \"false\" # model only\nname: private # note\n---";
         assert_eq!(user_invocable(quoted), Some(false));
         assert_eq!(front_matter(quoted, "name").as_deref(), Some("private"));
