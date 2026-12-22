@@ -411,8 +411,10 @@ export class Catalog {
     const machine = owner && this.machines.get(owner);
     check(session && machine);
     check(!active(session), "stop running sessions");
-    if (m.type === "delete_archived") check(canPurge(machine) && session.archived === key(m.stamp));
-    else check(m.restore === session.archived);
+    if (m.type === "delete_archived") {
+      check(session.archived === key(m.stamp));
+      check(canPurge(machine), "update daemon");
+    } else check(m.restore === session.archived);
     return { session, machine };
   }
 

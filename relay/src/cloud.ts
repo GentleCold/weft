@@ -698,6 +698,7 @@ export class CloudHub extends DurableObject<Env> {
         return send(socket, { type: "config_saved", request_id: m.request_id, error: null });
       } catch (error) {
         const reason = error instanceof Error && error.message === "stop running sessions" ? "busy" :
+          error instanceof Error && error.message === "update daemon" ? "update_daemon" :
           error instanceof Error && error.message === "in use" ? "in_use" : "changed";
         return send(socket, { type: "config_saved", request_id: m.request_id, error: reason });
       }

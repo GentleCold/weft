@@ -583,7 +583,7 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
     // One blocking job, no per-file Git process or background download
     // of patches. The viewer still verifies the full patch when opened.
     let files = tokio::task::spawn_blocking(move || {
-        let root = Path::new(root.strip_suffix('\n').unwrap_or(&root));
+        let root = Path::new(git_line(&root));
         let mut budget = 8 * 1024 * 1024;
         let mut buffer = Vec::new();
         files
@@ -852,7 +852,7 @@ pub async fn git_diff(
     // `git status` names files from the top of the checkout, which `cwd`
     // may be below.
     let top = git(cwd, &["rev-parse", "--show-toplevel"], GIT_LIMIT).await?;
-    let top = Path::new(top.strip_suffix('\n').unwrap_or(&top));
+    let top = Path::new(git_line(&top));
     check_path(path)?;
     if let Some(base) = base {
         let patch = review::diff(top, base, commit.ok_or("missing commit")?, Some(path)).await?;
@@ -1092,6 +1092,15 @@ pub fn mime_of(path: &Path) -> Option<&'static str> {
         "webm" => "video/webm",
         _ => return None,
     })
+}
+
+/// Git paths can end in spaces or tabs. Only remove the output terminator.
+pub(crate) fn git_line(value: &str) -> &str {
+    #[cfg(windows)]
+    if let Some(line) = value.strip_suffix("\r\n") {
+        return line;
+    }
+    value.strip_suffix('\n').unwrap_or(value)
 }
 
 /// Runs git in `cwd` for at most `limit` and returns what it printed. A diff

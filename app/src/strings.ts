@@ -469,6 +469,7 @@ export const t = {
     reorderPinTouch: "拖动调整置顶顺序",
     reorderPin: "拖动调整置顶顺序，也可以按上下方向键",
     busy: "请先停止相关话题和后台任务，或等它们运行结束。",
+    updatePurge: "请先将话题所在机器的 weftd 更新到 0.1.33 或更高版本，再永久删除话题。",
     inUse: "还有话题使用这项配置。请先切换到其他目录或引擎配置。",
     changed: "列表已在其他设备更改，请重新确认。",
     archiveSearch: "搜索已归档的话题或项目",

@@ -43,19 +43,24 @@ pub(super) struct Source {
 
 // Weft may be opened on a subdirectory of the original repository.
 // The same suffix follows the worktree name on disk.
-fn owner(path: &Path) -> Option<PathBuf> {
-    for top in path.ancestors() {
-        let container = top.parent()?;
-        if container.ends_with(".weft/worktrees") {
-            return Some(
-                container
-                    .parent()?
-                    .parent()?
-                    .join(path.strip_prefix(top).ok()?),
-            );
-        }
-    }
-    None
+fn owner(recorded: &Path, resolved: &Path) -> Result<Option<PathBuf>> {
+    let Some(home) = recorded
+        .ancestors()
+        .find(|p| p.ends_with(".weft/worktrees"))
+    else {
+        return Ok(None);
+    };
+    // A repository can have a local alias. Below it the checkout must
+    // still occupy its recorded location, including the project suffix.
+    let repo = home.parent().and_then(Path::parent).context(INVALID)?;
+    let root = repo.canonicalize()?;
+    ensure!(root.join(recorded.strip_prefix(repo)?) == resolved, INVALID);
+    let mut parts = recorded.strip_prefix(home)?.components();
+    ensure!(
+        matches!(parts.next(), Some(std::path::Component::Normal(_))),
+        INVALID
+    );
+    Ok(Some(root.join(parts.as_path())))
 }
 
 impl Source {
@@ -147,10 +152,12 @@ impl Source {
         let mut branches: Vec<_> = branches.into_iter().collect();
         branches.sort_by_key(|(cwd, _)| !current.contains(cwd));
         for (cwd, branch) in branches {
-            let Ok(path) = expand_home(&cwd).canonicalize() else {
+            let recorded = expand_home(&cwd);
+            let Ok(path) = recorded.canonicalize() else {
                 continue;
             };
-            let Some(parent) = owner(&path).and_then(|base| known.get(&base).copied()) else {
+            let Some(parent) = owner(&recorded, &path)?.and_then(|base| known.get(&base).copied())
+            else {
                 // Earlier runs can belong to a different project. Copying a
                 // single project never grants access to that other checkout.
                 continue;
@@ -351,6 +358,20 @@ impl Layout {
         ensure!(!project || !paths.is_empty(), INVALID);
         Ok(paths)
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_redirected_checkout_paths_even_within_one_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join(".weft/worktrees");
+    let real = home.join("custom/project");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(home.join("custom"), home.join("topic")).unwrap();
+    let redirected = home.join("topic/project");
+    assert_eq!(owner(&real, &real).unwrap(), Some(root.join("project")));
+    assert!(owner(&redirected, &redirected.canonicalize().unwrap()).is_err());
 }
 
 #[test]

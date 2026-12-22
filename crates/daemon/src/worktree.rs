@@ -493,11 +493,7 @@ async fn hide(cwd: &Path) {
 /// What a git command printed, without the line end.
 async fn line(cwd: &Path, args: &[&str]) -> Result<String, String> {
     let value = git(cwd, args, QUICK).await?;
-    Ok(value
-        .strip_suffix("\r\n")
-        .or_else(|| value.strip_suffix('\n'))
-        .unwrap_or(&value)
-        .to_owned())
+    Ok(crate::workspace::git_line(&value).to_owned())
 }
 
 #[cfg(test)]

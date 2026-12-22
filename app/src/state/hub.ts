@@ -205,7 +205,8 @@ async function editIndex(action: (request_id: string) => ClientToHub) {
   try {
     const { error } = await request(action, "config_saved");
     if (!error) return true;
-    setHubError(error === "busy" ? t.side.busy : error === "in_use" ? t.side.inUse : t.side.changed);
+    setHubError(error === "busy" ? t.side.busy : error === "in_use" ? t.side.inUse :
+      error === "update_daemon" ? t.side.updatePurge : t.side.changed);
   } catch {
     setHubError(t.link.hubOffline);
   }

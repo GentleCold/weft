@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use super::MAX_BYTES;
-use crate::workspace::linked;
+use crate::workspace::{git_line, linked};
 
 mod index;
 
@@ -221,7 +221,7 @@ fn repository(root: &Path) -> Result<Option<&Path>> {
             let line = fs::read_to_string(&marker)?;
             let dir = ancestor
                 .join(
-                    line.trim_end()
+                    git_line(&line)
                         .strip_prefix("gitdir: ")
                         .context("invalid Git marker")?,
                 )
@@ -232,7 +232,7 @@ fn repository(root: &Path) -> Result<Option<&Path>> {
                 "external Git directories cannot be migrated"
             );
             ensure!(
-                dir.join(fs::read_to_string(back)?.trim_end())
+                dir.join(git_line(&fs::read_to_string(back)?))
                     .canonicalize()?
                     == marker.canonicalize()?,
                 "Git worktree belongs to a different directory"
@@ -241,12 +241,26 @@ fn repository(root: &Path) -> Result<Option<&Path>> {
         let top = git(root, &["rev-parse", "--show-toplevel"])?;
         let top = String::from_utf8(top.stdout)?;
         ensure!(
-            Path::new(top.trim_end()).canonicalize()? == ancestor,
+            Path::new(git_line(&top)).canonicalize()? == ancestor,
             "Git root does not match the project"
         );
         return Ok(Some(ancestor));
     }
     Ok(None)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn detects_repository_with_a_trailing_space() {
+    tokio::task::spawn_blocking(|| {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().canonicalize().unwrap().join("checkout ");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "--template="]).unwrap();
+        assert_eq!(repository(&repo).unwrap(), Some(repo.as_path()));
+    })
+    .await
+    .unwrap();
 }
 
 fn current_branch(root: &Path) -> Result<Option<String>> {
@@ -688,8 +702,7 @@ fn relocate(parent: &Path, root: &Path, destination: &Path) -> Result<()> {
     let marker = root.join(".git");
     let contents = fs::read_to_string(&marker)?;
     let pointer = Path::new(
-        contents
-            .trim_end()
+        git_line(&contents)
             .strip_prefix("gitdir: ")
             .context("invalid Git link")?,
     );

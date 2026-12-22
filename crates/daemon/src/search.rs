@@ -191,7 +191,7 @@ pub async fn symbols(cwd: &Path, name: &str, commit: Option<&str>) -> Result<Rep
     if commit.is_none() {
         let dir = root
             .as_deref()
-            .map(|dir| Path::new(dir.trim_end()))
+            .map(|dir| Path::new(workspace::git_line(dir)))
             .unwrap_or(cwd);
         if let Some((files, mut lines, more)) =
             ripgrep(dir, name, &needle, root.is_ok(), true).await
@@ -204,7 +204,7 @@ pub async fn symbols(cwd: &Path, name: &str, commit: Option<&str>) -> Result<Rep
     }
     let (lines, more) = match root {
         Ok(root) => {
-            let root = Path::new(root.trim_end());
+            let root = Path::new(workspace::git_line(&root));
             let (mut lines, more) = git_grep(root, name, &needle, true, commit).await?;
             if commit.is_none() {
                 for hit in &mut lines {

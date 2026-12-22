@@ -828,7 +828,7 @@ test("a downgraded daemon cannot purge manually created checkouts", async () => 
   host.version = "0.1.32";
   host.purged = ["9".repeat(32)];
   assert.deepEqual(hub.config(host, []).purged, []);
-  assert.throws(() => hub.archiveTarget(remove));
+  assert.throws(() => hub.archiveTarget(remove), /update daemon/);
   host.version = "0.1.33";
   assert.deepEqual(hub.config(host, []).purged, host.purged);
   assert.equal(hub.archiveTarget(remove).session.id, parent.id);
