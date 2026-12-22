@@ -32,23 +32,26 @@ export async function checkClient() {
   setOwn(installed);
   // Retry every unconfirmed hint, including temporary network failures.
   const hints = [...new Set([hub.version, checked(), ...announcements()])].filter((v) => newer(v, installed));
-  const [latest, unavailable, invalid] = await checkVersion(hints);
+  const [latest, unavailable, invalid] = await checkVersion(hints).catch((error) => {
+    const prior = checkedVersion();
+    if (newer(prior, installed)) setMissing((old) => hints.filter((v) => old.includes(v) || newer(v, prior)));
+    throw error;
+  });
   const prior = checkedVersion();
   // A malformed response cannot establish a new offer. It also cannot
   // disprove a version confirmed by a previous successful check.
   const retain = unavailable.includes(prior) || invalid.includes(prior);
-  if (!latest) {
-    setMissing((previous) => hints.filter((v) => !unavailable.includes(v) || previous.includes(v)));
-    if (!retain) setChecked("");
-    throw new Error("Incomplete release check");
-  }
-  const version = retain && newer(prior, latest) ? prior : latest;
+  const version = retain && (!latest || newer(prior, latest)) ? prior : latest ?? "";
   // A transient check cannot revoke the only existing offer or revive a
   // missing tag. Prefer a verified upgrade when one is available.
   setMissing((previous) => hints.filter((v) => v !== latest && (
-    previous.includes(v) || newer(v, latest) && !unavailable.includes(v) ||
+    previous.includes(v) || (!latest || newer(v, latest)) && !unavailable.includes(v) ||
     newer(v, version) && newer(eligible(version), installed)
   )));
+  if (!latest) {
+    setChecked(version);
+    throw new Error("Incomplete release check");
+  }
   if (!eligible(version) || newer(installed, version)) {
     setChecked("");
     throw new Error("Stale release manifest");

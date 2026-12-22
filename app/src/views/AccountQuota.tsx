@@ -50,12 +50,13 @@ export function AccountQuota(props: {
     return <div class="account-quota">
       <div class="quota-head">
         <button type="button" class="link" aria-expanded={open() ? "true" : "false"}
+          aria-label={t.cli[props.cli] + " " + (open() ? labels.hide : labels.check)}
           onClick={() => open() ? setOpen(false) : load()}>
           {open() ? labels.hide : labels.check}
         </button>
         <Show when={open()}>
           <span role="status">{busy() ? labels.checking : snapshot() ? labels.updated(clockTime(snapshot()!.at)) : ""}</span>
-          <IconButton icon="refresh" label={labels.refresh} disabled={busy()} onClick={load} />
+          <IconButton icon="refresh" label={t.cli[props.cli] + " " + labels.refresh} disabled={busy()} onClick={load} />
         </Show>
       </div>
       <Show when={open() && !busy()}>

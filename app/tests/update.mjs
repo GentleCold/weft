@@ -171,6 +171,10 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   flush();
   assert.equal(appUpdate(), "0.2.7");
   latest = null;
+  unavailable = [hub.version, "0.2.7"];
+  await assert.rejects(checkClient(), /Incomplete/);
+  flush();
+  assert.equal(appUpdate(), hub.version);
   unavailable = [hub.version];
   await assert.rejects(checkClient(), /Incomplete/);
   flush();
