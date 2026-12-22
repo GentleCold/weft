@@ -744,7 +744,8 @@ export class CloudHub extends DurableObject<Env> {
       throw new Error("already switching");
     }
     const existing = "existing" in command && !!command.existing || undefined;
-    const locationOnly = command.type === "prepare_run" && command.ticket ? true : undefined;
+    // A tune can land while either a UI or CLI checkout is being verified.
+    const locationOnly = previous && this.catalog.sessions.get(session.id)?.effort === session.effort || undefined;
     this.track(id, { machine, session, previous, existing, locationOnly, expires: Date.now() + 15 * 60_000, reply });
     try {
       await this.persistJobs();

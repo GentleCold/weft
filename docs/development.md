@@ -63,9 +63,9 @@ distinct restore paths. The receiver records its naming choice in the
 installation receipt. Project copies requiring alternate names need a
 Hub that advertises thread switching. If a checkout was renamed, the project layout can
 bind multiple source threads to one folder regardless of their recorded
-branch names. Copied directories without Git metadata use a live thread
-revision after the daemon verifies the folder against a local installation
-receipt. New receipts identify plain checkouts by path and filesystem identity.
+branch names. Copied directories without Git metadata require a live binding
+and a local installation receipt. The daemon verifies the folder again
+when a client submits the choice. New receipts identify plain checkouts by path and filesystem identity.
 The Hub preserves reservations for a project's
 branch across reconnects.
 Cleanup checks them under the same per-repository lock as checkout validation. A move

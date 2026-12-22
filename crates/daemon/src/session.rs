@@ -261,7 +261,7 @@ pub enum Cmd {
         run_id: String,
         next: Box<SessionSpec>,
         checkout: bool,
-        selected: Option<crate::worktree::Identity>,
+        selected: Option<crate::worktree::Selection>,
         ticket: Option<String>,
         reply: oneshot::Sender<Result<String, String>>,
     },

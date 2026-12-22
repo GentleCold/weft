@@ -215,7 +215,7 @@ impl Session {
         current: &str,
         next: SessionSpec,
         checkout: bool,
-        selected: Option<crate::worktree::Identity>,
+        selected: Option<crate::worktree::Selection>,
         ticket: Option<String>,
     ) -> Result<String, String> {
         self.meta.timeline.ready()?;
@@ -259,14 +259,18 @@ impl Session {
             {
                 return Err("The requested location changed.".into());
             }
-            Some(location.directory)
+            Some(crate::worktree::Selection {
+                directory: location.directory,
+                restored: false,
+            })
         } else {
             selected
         };
-        if let Some(directory) = destination {
+        if let Some(selection) = destination {
             // HEAD can change while the request waits for the writer
             // without changing the directory identity.
-            crate::worktree::verify(&next.root, &next.cwd, next.worktree.as_deref(), &directory)
+            selection
+                .verify(&next.root, &next.cwd, next.worktree.as_deref())
                 .await?;
             self.writable()?;
         }

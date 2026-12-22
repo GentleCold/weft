@@ -176,7 +176,7 @@ export function SessionDialog(props: {
     const project_id = discover();
     if (!target || !project_id) throw new Error(t.link.machineOffline);
     const { entries, restored } = await ask(target, { kind: "worktrees", project_id }, "worktrees", signal);
-    return { project_id, entries, restored: new Set(restored.map(checkoutKey)), at: Date.now() };
+    return { project_id, entries: [...entries, ...restored], at: Date.now() };
   }, { clearOnError: true });
   createEffect(discover, (id) => {
     if (id) scan.reload();
@@ -192,10 +192,9 @@ export function SessionDialog(props: {
     cwd !== undefined && checkoutKey(cwd) === checkoutKey(bound);
   const choices = createMemo(() => {
     const entries = discovered();
-    // Only the current binding and plain restored directories use thread
-    // revisions. Wait for Git before exposing any other selectable checkout.
-    const options = trees().filter((s) => s.id === thread?.id || !supportsDiscovery() ||
-      entries && scan.data()?.restored.has(checkoutKey(s.cwd))).map((s) => ({
+    // Settings can retain the current revision without moving it. Every
+    // other choice needs a fresh identity on discovery-capable machines.
+    const options = trees().filter((s) => s.id === thread?.id || !supportsDiscovery()).map((s) => ({
       value: s.id, label: s.worktree!, note: s.id === thread?.id ? t.session.current : s.cwd,
     }));
     for (const { branch, cwd, stamp } of entries ?? []) {

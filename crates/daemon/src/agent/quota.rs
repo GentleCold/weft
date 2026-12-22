@@ -54,10 +54,11 @@ pub(crate) async fn read(
                             .find(|p| p.id == id)
                             .context("unknown project")?;
                         if let Some(stamp) = stamp {
-                            (resolved, _) =
-                                crate::worktree::existing(&project.cwd, |t| t.stamp == stamp)
-                                    .await
-                                    .map_err(anyhow::Error::msg)?;
+                            resolved = crate::worktree::selected(project, config, stamp)
+                                .await
+                                .map_err(anyhow::Error::msg)?
+                                .0
+                                .cwd;
                             &resolved
                         } else {
                             &project.cwd

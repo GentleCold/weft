@@ -811,7 +811,7 @@ pub enum Reply {
     Worktrees {
         entries: Vec<GitWorktree>,
         /// Existing bound directories restored without Git metadata.
-        restored: Vec<String>,
+        restored: Vec<GitWorktree>,
     },
     Stashes {
         entries: Vec<StashPreview>,

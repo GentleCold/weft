@@ -772,7 +772,7 @@ export class Catalog {
       machine = { ...machine, thread_defaults: [choice, ...prior] };
     } else if (!changed && !tune && (locationOnly || before.project_id === session.project_id &&
         before.cwd === session.cwd && before.worktree === session.worktree)) {
-      // A fresh context or CLI move can race a tune while the daemon prepares it.
+      // A fresh context or directory move can race a tune while the daemon prepares it.
       rows[0] = { ...session, effort: before.effort };
     } else if (tune && !changed && preset.cli !== "agy" && effort && before.effort !== effort) {
       // Tuning an older thread does not reselect its account, model or harness.

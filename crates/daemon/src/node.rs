@@ -378,25 +378,31 @@ impl Node {
         cwd: &str,
         branch: &str,
         stamp: &str,
-    ) -> Result<(String, worktree::Identity), String> {
-        let registered = || {
-            let current = self.config();
-            current
-                .projects
-                .iter()
-                .any(|p| p.cwd == cwd)
-                .then_some(current)
-                .ok_or("Unknown project.")
+    ) -> Result<(String, worktree::Selection), String> {
+        if !self.config().projects.iter().any(|p| p.cwd == cwd) {
+            return Err("Unknown project.".into());
+        }
+        // A plain installation can have neither Git nor a repository.
+        let guard = match worktree::repository(&workspace::expand_home(cwd)).await {
+            Ok(repo) => Some(self.checkout_lock(repo).read_owned().await),
+            Err(_) => None,
         };
-        registered()?;
-        let lock = self.checkout_lock(worktree::repository(&workspace::expand_home(cwd)).await?);
-        let _guard = lock.read().await;
-        registered()?
+        let current = self.config();
+        let project = current
+            .projects
+            .iter()
+            .find(|p| p.cwd == cwd)
+            .ok_or("Unknown project.")?;
+        current
             .reserved_worktrees
             .lock()
             .unwrap()
             .insert((cwd.to_owned(), branch.to_owned()));
-        worktree::existing(cwd, |t| t.branch == branch && t.stamp == stamp).await
+        let (tree, selected) = worktree::selected(project, &current, stamp).await?;
+        if tree.branch != branch || guard.is_none() && !selected.restored {
+            return Err("Invalid worktree destination.".into());
+        }
+        Ok((tree.cwd, selected))
     }
 
     /// What the hub last told this machine.
@@ -952,7 +958,9 @@ impl Node {
             MachineQuery::Worktrees { project_id } => {
                 let config = self.config();
                 match config.projects.iter().find(|p| p.id == project_id) {
-                    Some(project) => worktree::choices(project, &config).await,
+                    Some(project) => worktree::choices(project, &config)
+                        .await
+                        .map(|(entries, restored)| Reply::Worktrees { entries, restored }),
                     None => Err("Unknown project.".into()),
                 }
             }

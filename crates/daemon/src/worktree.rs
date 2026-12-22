@@ -128,21 +128,71 @@ async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
-pub async fn existing(
-    directory: &str,
-    matches: impl Fn(&GitWorktree) -> bool,
-) -> Result<(String, Identity), String> {
+pub async fn existing(directory: &str, branch: &str) -> Result<(String, Identity), String> {
     let tree = list(directory)
         .await?
         .into_iter()
-        .find(matches)
+        .find(|t| t.branch == branch)
         .ok_or("No matching worktree. Check the project and branch with weft switch --list.")?;
-    let dir = identity(&tree.cwd).await?;
-    if dir.stamp(&tree.branch)? != tree.stamp {
-        return Err("The checkout changed. Review the destination first.".into());
+    let selected = Selection::check(directory, &tree, false).await?;
+    Ok((tree.cwd, selected.directory))
+}
+
+#[derive(Clone)]
+pub struct Selection {
+    pub directory: Identity,
+    pub restored: bool,
+}
+
+impl Selection {
+    async fn check(root: &str, tree: &GitWorktree, restored: bool) -> Result<Self, String> {
+        let directory = identity(&tree.cwd).await?;
+        if directory.choice_stamp(&tree.branch, restored)? != tree.stamp {
+            return Err("The checkout changed. Review the destination first.".into());
+        }
+        let selected = Self {
+            directory,
+            restored,
+        };
+        selected.verify(root, &tree.cwd, Some(&tree.branch)).await?;
+        Ok(selected)
     }
-    verify(directory, &tree.cwd, Some(&tree.branch), &dir).await?;
-    Ok((tree.cwd, dir))
+
+    pub async fn verify(
+        &self,
+        project: &str,
+        cwd: &str,
+        branch: Option<&str>,
+    ) -> Result<(), String> {
+        if self.restored {
+            let root = identity(project).await?;
+            if !restored_folder(&root.path, cwd).await {
+                return Err("The restored directory changed.".into());
+            }
+        }
+        verify(
+            project,
+            cwd,
+            branch.filter(|_| !self.restored),
+            &self.directory,
+        )
+        .await
+    }
+}
+
+pub async fn selected(
+    project: &weft_proto::ProjectLocation,
+    config: &crate::session::Config,
+    stamp: &str,
+) -> Result<(GitWorktree, Selection), String> {
+    let (entries, restored) = choices(project, config).await?;
+    for (trees, plain) in [(entries, false), (restored, true)] {
+        if let Some(tree) = trees.into_iter().find(|tree| tree.stamp == stamp) {
+            let selected = Selection::check(&project.cwd, &tree, plain).await?;
+            return Ok((tree, selected));
+        }
+    }
+    Err("The checkout changed. Review the destination first.".into())
 }
 
 pub async fn reserved(cwd: &Path, projects: &[String]) -> bool {
@@ -172,7 +222,7 @@ pub async fn reserved(cwd: &Path, projects: &[String]) -> bool {
 pub async fn choices(
     project: &weft_proto::ProjectLocation,
     config: &crate::session::Config,
-) -> Result<weft_proto::Reply, String> {
+) -> Result<(Vec<GitWorktree>, Vec<GitWorktree>), String> {
     let entries = list(&project.cwd).await;
     let root = tokio::fs::canonicalize(crate::workspace::expand_home(&project.cwd))
         .await
@@ -182,21 +232,27 @@ pub async fn choices(
     // stale thread reference with the same name or path.
     let trees = entries.as_deref().unwrap_or_default();
     let branches: std::collections::HashSet<_> = trees.iter().map(|s| s.branch.as_str()).collect();
-    let seen: std::collections::HashSet<_> = trees.iter().map(|s| &s.cwd).collect();
     let mut candidates = Vec::new();
+    let mut bindings = std::collections::BTreeMap::new();
     for s in config.sessions.values() {
         if s.project_id == project.id
             && !s.archived
             && !s.needs_access
             && s.worktree.as_deref().is_some_and(|b| !branches.contains(b))
-            && !seen.contains(&s.cwd)
             && !trees.iter().any(|t| Path::new(&t.cwd).starts_with(&s.cwd))
             && restored_folder(&root, &s.cwd).await
         {
+            let Some(branch) = s.worktree.as_deref() else {
+                continue;
+            };
             candidates.push((s.id.clone(), s.cwd.clone()));
+            bindings
+                .entry(&s.cwd)
+                .and_modify(|name: &mut &str| *name = branch.min(*name))
+                .or_insert(branch);
         }
     }
-    let restored = if candidates.is_empty() {
+    let confirmed = if candidates.is_empty() {
         Vec::new()
     } else {
         let data = config.data_dir.clone();
@@ -207,12 +263,23 @@ pub async fn choices(
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?
     };
+    let mut restored = Vec::new();
+    for cwd in confirmed {
+        let branch = bindings[&cwd];
+        let stamp = identity(&cwd).await?.choice_stamp(branch, true)?;
+        restored.push(GitWorktree {
+            branch: branch.to_owned(),
+            cwd,
+            stamp,
+        });
+    }
+    restored.sort_by(|a, b| a.cwd.cmp(&b.cwd));
     // Plain snapshots also work without Git installed.
     let entries = match entries {
         Err(_) if !restored.is_empty() => Vec::new(),
         result => result?,
     };
-    Ok(weft_proto::Reply::Worktrees { entries, restored })
+    Ok((entries, restored))
 }
 
 async fn restored_folder(root: &Path, cwd: &str) -> bool {
@@ -303,6 +370,13 @@ pub(crate) struct Identity {
 impl Identity {
     // The client can bind a selection without sending filesystem metadata
     // or a user-provided path to the Hub.
+    fn choice_stamp(&self, branch: &str, restored: bool) -> Result<String, String> {
+        if restored {
+            return self.stamp(&format!("restored\0{branch}"));
+        }
+        self.stamp(branch)
+    }
+
     pub fn stamp(&self, branch: &str) -> Result<String, String> {
         use sha2::{Digest, Sha256};
         let data = serde_json::to_vec(&(self, branch)).map_err(|e| e.to_string())?;
@@ -523,9 +597,7 @@ mod tests {
     use super::*;
 
     async fn resolve(cwd: &str, branch: &str) -> Result<String, String> {
-        existing(cwd, |tree| tree.branch == branch)
-            .await
-            .map(|(path, _)| path)
+        existing(cwd, branch).await.map(|(path, _)| path)
     }
 
     #[tokio::test]
@@ -602,7 +674,11 @@ mod tests {
             ".weft/worktrees/my-tree",
             ".weft/worktrees/moved",
         ]);
-        assert!(existing(cwd, |t| t.stamp == choice.stamp).await.is_err());
+        assert!(list(cwd)
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.stamp != choice.stamp));
         run(&[
             "worktree",
             "move",

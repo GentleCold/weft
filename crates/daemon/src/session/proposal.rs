@@ -499,7 +499,7 @@ impl Session {
         let (cwd, directory) = self
             .check_while_running(async {
                 match &worktree {
-                    Some(branch) => worktree::existing(&project.cwd, |t| t.branch == *branch).await,
+                    Some(branch) => worktree::existing(&project.cwd, branch).await,
                     None => Ok((project.cwd.clone(), worktree::identity(&project.cwd).await?)),
                 }
             })
