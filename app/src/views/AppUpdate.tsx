@@ -74,10 +74,10 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
   const latest = () => openExternal(releases + "/latest");
   const selected = (version: string) => openExternal(releases + "/tag/v" + version);
   return <Show when={props.mismatch || (inTauri && (offer() || problem() || checking() || checkedVersion()))}>
-    <div class="app-update" aria-live="polite">
+    <div class="app-update">
       <Show when={offer()}>{(version) => <>
         <div class="settings-heading">
-          <strong>{t.update.available(version())}</strong>
+          <strong role="status">{t.update.available(version())}</strong>
           <Button kind="primary" disabled={busy()}
             onClick={() => ios ? selected(version()) : update(version())}>
             {download() ? t.update.fetching(download()!.percent)
@@ -85,7 +85,7 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
           </Button>
         </div>
         <Show when={phone}>
-          <p class="muted">
+          <p class="muted" role="status">
             {ios ? t.update.signHint : hint()?.version === version() ? hint()?.text : t.update.downloadHint}
             <Show when={android}>{" "}
               <button type="button" class="link" onClick={() => selected(version())}>{t.update.packagePage}</button>
@@ -94,14 +94,14 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
         </Show>
       </>}</Show>
       <Show when={checking() || (checkedVersion() && !offer() && !problem())}>
-        <p class="muted">{checking() ? t.update.checking : t.settings.current}</p>
+        <p class="muted" role="status">{checking() ? t.update.checking : t.settings.current}</p>
       </Show>
       <Show when={props.mismatch && !offer() && !problem()}>
         <Button kind="primary" onClick={latest}>{t.update.latest}</Button>
       </Show>
       <Show when={problem()}>
         <div class="form-foot">
-          <p class="problem">{problem()}</p>
+          <p class="problem" role="alert">{problem()}</p>
           <Button onClick={latest}>{t.update.latest}</Button>
           <Show when={installError()}>
             <IconButton icon="close" label={t.common.close} onClick={() => setInstallError("")} />

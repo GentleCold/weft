@@ -16,31 +16,34 @@ const [missing, setMissing] = createSignal("");
 
 // Both pre-pair checks and retained announcements can predate a reconnect.
 export const eligible = (version: string) => newer(hub.version, version) ? "" : version;
-export const checkedVersion = () => eligible(checked());
+const available = (version: string) => version === missing() ? "" : eligible(version);
+const highest = (a: string, b: string) => newer(a, b || "0.0.0") ? a : b;
+export const checkedVersion = () => available(checked());
 
 export async function checkClient() {
   const installed = own() || await clientVersion || await appVersion();
   if (!installed) throw new Error("Missing client version");
   setOwn(installed);
-  const suggested = announcement();
+  // Ask again even for a suppressed announcement. Native code returns a
+  // lower version only when the pinned manifest itself returned 404.
+  const suggested = highest(announcement(), checked());
   const version = await checkVersion(suggested);
-  if (newer(suggested, version)) setMissing(suggested);
+  const absent = newer(suggested, version);
+  setMissing(absent ? suggested : "");
+  if (absent && suggested === checked()) setChecked("");
   if (!eligible(version) || newer(installed, version)) throw new Error("Stale release manifest");
-  setChecked((old) => !old || newer(version, old) ? version : old);
+  setChecked((old) => old === suggested ? version : highest(version, old));
 }
 
 // Keep the highest observed client offer across reconnects. Server upgrades
 // still use the release announced by the currently connected Hub.
 const announcement = createMemo((prior = ""): string => {
   const version = hub.release?.version ?? "";
-  const known = prior === missing() ? "" : prior;
-  return version !== missing() && newer(version, known || "0.0.0") ? version : known;
+  return highest(version, prior === missing() ? "" : prior);
 });
 
 export function appUpdate(): string {
-  const announced = eligible(announcement());
-  const direct = checkedVersion();
-  const latest = !direct || newer(announced, direct) ? announced : direct;
+  const latest = highest(available(announcement()), checkedVersion());
   return newer(latest, own()) ? latest : "";
 }
 

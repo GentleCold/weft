@@ -34,10 +34,12 @@ const { hub } = await vite.ssrLoadModule("/src/state/hub.ts");
 test("a direct check works before pairing, skips versions and leaves server upgrades alone", async () => {
   assert.equal(await clientVersion, "0.1.9");
   let latest = "0.1.8";
-  bridge.invoke = async (cmd) => {
+  let pinned = "", requested = "";
+  bridge.invoke = async (cmd, { announced }) => {
     assert.equal(cmd, "check_app_update");
+    requested = announced;
     if (!latest) throw Error("offline");
-    return latest;
+    return pinned && pinned === announced ? pinned : latest;
   };
   await assert.rejects(checkClient(), /Stale/);
   latest = "0.1.9";
@@ -55,13 +57,12 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   flush();
   hub.machines.push({ endpoint: true, version: "0.1.20" });
   assert.deepEqual(behind(), []);
-  latest = "0.1.18";
-  await assert.rejects(checkClient(), /Stale/);
-  assert.equal(appUpdate(), "0.1.32");
   latest = "0.1.19";
+  pinned = "0.1.32";
   await checkClient();
   flush();
-  assert.equal(appUpdate(), "0.1.32");
+  assert.equal(requested, pinned);
+  assert.equal(appUpdate(), pinned);
   latest = "";
   await assert.rejects(checkClient(), /offline/);
   assert.equal(appUpdate(), "0.1.32");
@@ -82,6 +83,16 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   hub.release = { version: "99.0.0" };
   flush();
   assert.equal(appUpdate(), "99.0.0");
+  await checkClient();
+  flush();
+  assert.equal(appUpdate(), latest);
+  assert.equal(requested, "99.0.0");
+  pinned = "99.0.0";
+  await checkClient();
+  flush();
+  assert.equal(requested, pinned);
+  assert.equal(appUpdate(), pinned);
+  pinned = "";
   await checkClient();
   flush();
   assert.equal(appUpdate(), latest);
