@@ -68,13 +68,14 @@ async function update(version: string) {
 export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
   const offer = () => download()?.version ?? appUpdate();
   const latest = () => openExternal(releases + "/latest");
+  const selected = (version: string) => openExternal(releases + "/tag/v" + version);
   return <Show when={props.mismatch || (inTauri && (offer() || problem() || checking() || checkedVersion()))}>
     <div class="app-update" aria-live="polite">
       <Show when={offer()}>{(version) => <>
         <div class="settings-heading">
           <strong>{t.update.available(version())}</strong>
           <Button kind="primary" disabled={busy()}
-            onClick={() => ios ? openExternal(releases + "/tag/v" + version()) : update(version())}>
+            onClick={() => ios ? selected(version()) : update(version())}>
             {download() ? t.update.fetching(download()!.percent)
               : ios ? t.update.page : android ? t.update.installAndroid : t.update.install}
           </Button>
@@ -82,6 +83,9 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
         <Show when={phone}>
           <p class="muted">
             {ios ? t.update.signHint : hint()?.version === version() ? hint()?.text : t.update.downloadHint}
+            <Show when={android}>{" "}
+              <button type="button" class="link" onClick={() => selected(version())}>{t.update.packagePage}</button>
+            </Show>
           </p>
         </Show>
       </>}</Show>

@@ -1,6 +1,6 @@
 // A direct client check must not change the target of a server upgrade.
 
-import { createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 
 import { appVersion, checkVersion, clientVersion, newer } from "../lib/update";
 import { hub } from "./hub";
@@ -18,19 +18,23 @@ const eligible = (version: string) => newer(hub.version, version) ? "" : version
 export const checkedVersion = () => eligible(checked());
 
 export async function checkClient() {
-  if (!own()) {
-    const current = await clientVersion || await appVersion();
-    if (!current) throw new Error("Missing client version");
-    setOwn(current);
-  }
+  const installed = own() || await clientVersion || await appVersion();
+  if (!installed) throw new Error("Missing client version");
+  setOwn(installed);
   const version = await checkVersion();
-  if (!eligible(version)) throw new Error("Stale release manifest");
+  if (!eligible(version) || newer(installed, version)) throw new Error("Stale release manifest");
   setChecked((old) => !old || newer(version, old) ? version : old);
 }
 
-/** A delayed Hub announcement or cached manifest must not roll back an offer. */
+// Keep the highest observed client offer across reconnects. Server upgrades
+// still use the release announced by the currently connected Hub.
+const announcement = createMemo((prior = ""): string => {
+  const version = hub.release?.version ?? "";
+  return newer(version, prior || "0.0.0") ? version : prior;
+});
+
 export function appUpdate(): string {
-  const announced = eligible(hub.release?.version ?? "");
+  const announced = eligible(announcement());
   const direct = checkedVersion();
   const latest = !direct || newer(announced, direct) ? announced : direct;
   return newer(latest, own()) ? latest : "";

@@ -14,7 +14,11 @@ const vite = await createServer({
     name: "offline-client",
     load(id) {
       if (id.endsWith("/lib/device.ts")) return "export const inTauri = true";
-      if (id.endsWith("/state/hub.ts")) return "export const hub = { machines: [], release: null }";
+      if (id.endsWith("/state/hub.ts")) return `
+        import { createSignal } from "solid-js";
+        const [read, write] = createSignal(null);
+        export const hub = { machines: [], get release() { return read() }, set release(value) { write(value) } };
+      `;
     },
   }],
 });
@@ -29,12 +33,14 @@ const { hub } = await vite.ssrLoadModule("/src/state/hub.ts");
 
 test("a direct check works before pairing, skips versions and leaves server upgrades alone", async () => {
   assert.equal(await clientVersion, "0.1.9");
-  let latest = "0.1.9";
+  let latest = "0.1.8";
   bridge.invoke = async (cmd) => {
     assert.equal(cmd, "check_app_update");
     if (!latest) throw Error("offline");
     return latest;
   };
+  await assert.rejects(checkClient(), /Stale/);
+  latest = "0.1.9";
   await checkClient();
   flush();
   assert.equal(appUpdate(), "");
@@ -46,6 +52,7 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   flush();
   assert.equal(appUpdate(), latest);
   hub.release = { version: "0.1.20" };
+  flush();
   hub.machines.push({ endpoint: true, version: "0.1.20" });
   assert.deepEqual(behind(), []);
   latest = "0.1.18";
@@ -59,8 +66,13 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   await assert.rejects(checkClient(), /offline/);
   assert.equal(appUpdate(), "0.1.32");
   hub.release = { version: "0.2.0" };
+  flush();
   assert.equal(appUpdate(), "0.2.0");
   assert.equal(behind().length, 1);
+  hub.release = { version: "0.1.20" };
+  flush();
+  assert.equal(appUpdate(), "0.2.0");
+  assert.equal(behind().length, 0);
   hub.version = "0.2.1";
   assert.equal(appUpdate(), "");
   latest = "0.2.1";

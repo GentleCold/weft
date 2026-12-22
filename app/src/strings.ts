@@ -1454,6 +1454,7 @@ export const t = {
     failed: (reason: string) => `没有更新成功：${reason}`,
     page: "打开发布页",
     latest: "查看最新发布",
+    packagePage: "手动下载安装包",
   },
   common: {
     taskDone: "已完成",

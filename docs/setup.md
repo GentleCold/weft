@@ -205,9 +205,11 @@ You can also check before pairing. On Windows and macOS, save your work
 and choose **Update and restart**. The installer can skip intervening
 client releases. Run the Mac app from Applications, outside its disk image.
 On Android, choose **Update**, allow installs from Weft if prompted, then
-return to Weft and tap again to confirm with Android. On iOS, sign the IPA
-yourself. If an older client cannot update, verify and install the current
-package in place once. Server storage upgrades have separate requirements.
+return to Weft and tap again to confirm with Android. If you prefer, open
+the selected release in a browser and verify the download manually.
+On iOS, sign the IPA yourself. If an older client cannot update, verify
+and install the current package in place once. Server storage upgrades
+have separate requirements.
 
 Protocol 11 binds isolation to invitations and gives each cross-machine
 command a single-use ticket. A running agent can use the OS permissions

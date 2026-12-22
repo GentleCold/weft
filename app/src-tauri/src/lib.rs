@@ -3,7 +3,7 @@
 //! browser, a session that wants a look raises a system notification, and
 //! the desktop app replaces itself with a new release and starts again.
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", all(desktop, test)))]
 mod apk;
 mod archives;
 mod chunk;
