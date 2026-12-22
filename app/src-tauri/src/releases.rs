@@ -74,11 +74,12 @@ fn manifest_version(bytes: &[u8]) -> Result<Version, String> {
 }
 
 /// Return the highest confirmed version and any newer hints that could
-/// not be checked. A transport error does not revoke a previous check.
+/// not be checked. Separate invalid responses from network failures so
+/// an unverified hint cannot promote a malformed manifest.
 #[tauri::command]
 pub async fn check_app_update(
     announced: Vec<String>,
-) -> Result<(Option<String>, Vec<String>), String> {
+) -> Result<(Option<String>, Vec<String>, Vec<String>), String> {
     let client = client()?;
     let request = |url: String| {
         client
@@ -102,23 +103,25 @@ pub async fn check_app_update(
         let url = asset(&candidate.to_string(), "latest.json");
         let response = request(url).send().await.ok()?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Some(false);
+            return Some(Ok(false));
         }
         let bytes = bounded(response, 64 << 10, |_, _| {}).await.ok()?;
-        Some(manifest_version(&bytes).is_ok_and(|version| &version == candidate))
+        Some(manifest_version(&bytes).map(|version| &version == candidate))
     });
     let results = futures_util::future::join_all(checks).await;
     let mut unavailable = Vec::new();
+    let mut invalid = Vec::new();
     for (candidate, result) in candidates.into_iter().rev().zip(results) {
         match result {
-            Some(true) => return Ok((Some(candidate.to_string()), unavailable)),
-            Some(false) => {}
+            Some(Ok(true)) => return Ok((Some(candidate.to_string()), unavailable, invalid)),
+            Some(Ok(false)) => {}
+            Some(Err(_)) => invalid.push(candidate.to_string()),
             None => unavailable.push(candidate.to_string()),
         }
     }
     // Even when the latest redirect fails, keep confirmed 404s distinct
     // from hints that could not be checked.
-    Ok((latest.ok().map(|v| v.to_string()), unavailable))
+    Ok((latest.ok().map(|v| v.to_string()), unavailable, invalid))
 }
 
 #[cfg(not(target_os = "ios"))]

@@ -76,7 +76,7 @@ async fn claude(command: &mut Command) -> anyhow::Result<Value> {
             "--settings",
             r#"{"disableAllHooks":true}"#,
         ])
-        .env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")
+        .envs(super::claude::MANAGED_ENV)
         .spawn()?;
     let (mut stdin, stdout) = pipes(&mut child)?;
     let mut lines = BufReader::new(stdout.take(4 << 20)).lines();

@@ -34,12 +34,12 @@ const { hub } = await vite.ssrLoadModule("/src/state/hub.ts");
 test("a direct check works before pairing, skips versions and leaves server upgrades alone", async () => {
   assert.equal(await clientVersion, "0.1.9");
   let latest = "0.1.8";
-  let pinned = "", requested = [], unavailable = [];
+  let pinned = "", requested = [], unavailable = [], invalid = [];
   bridge.invoke = async (cmd, { announced }) => {
     assert.equal(cmd, "check_app_update");
     requested = announced;
     if (latest === "") throw Error("offline");
-    return [pinned && announced.includes(pinned) ? pinned : latest, unavailable];
+    return [pinned && announced.includes(pinned) ? pinned : latest, unavailable, invalid];
   };
   await assert.rejects(checkClient(), /Stale/);
   latest = "0.1.9";
@@ -156,6 +156,15 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   await assert.rejects(checkClient(), /Incomplete/);
   flush();
   assert.equal(appUpdate(), hub.version);
+
+  hub.release = { version: "0.2.5" };
+  flush();
+  unavailable = [];
+  invalid = ["0.2.5", hub.version];
+  await assert.rejects(checkClient(), /Incomplete/);
+  flush();
+  assert.equal(appUpdate(), hub.version);
+  invalid = [];
 
   // The latest endpoint can fail independently of each tagged manifest.
   hub.release = { version: "0.2.7" };

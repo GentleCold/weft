@@ -300,6 +300,13 @@ impl ClaudeLog {
         let Some(&expected) = self.ids.get(mark) else {
             return false;
         };
+        // Late metadata can point back across a newer conversation row.
+        if self.lines[expected + 1..]
+            .iter()
+            .any(|line| line.user || line.assistant)
+        {
+            return false;
+        }
         let mut next = self.lines.len().checked_sub(1);
         while let Some(i) = next {
             let line = &self.lines[i];
@@ -394,4 +401,12 @@ fn interrupted_resume_requires_the_complete_active_branch() {
     assert!(fork.has("a") && !fork.resumes_at("a") && fork.resumes_at("b"));
     let pending = log("{\"uuid\":\"p\",\"type\":\"user\",\"parentUuid\":\"a\"}\n").unwrap();
     assert!(!pending.resumes_at("a"));
+    let late = log(concat!(
+        r#"{"uuid":"b","type":"assistant","parentUuid":"q"}"#,
+        "\n",
+        r#"{"uuid":"late","type":"system","parentUuid":"a"}"#,
+        "\n",
+    ))
+    .unwrap();
+    assert!(!late.resumes_at("a") && !late.resumes_at("b"));
 }

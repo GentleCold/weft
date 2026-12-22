@@ -32,14 +32,17 @@ export async function checkClient() {
   setOwn(installed);
   // Retry every unconfirmed hint, including temporary network failures.
   const hints = [...new Set([hub.version, checked(), ...announcements()])].filter((v) => newer(v, installed));
-  const [latest, unavailable] = await checkVersion(hints);
+  const [latest, unavailable, invalid] = await checkVersion(hints);
   const prior = checkedVersion();
+  // A malformed response cannot establish a new offer. It also cannot
+  // disprove a version confirmed by a previous successful check.
+  const retain = unavailable.includes(prior) || invalid.includes(prior);
   if (!latest) {
     setMissing((previous) => hints.filter((v) => !unavailable.includes(v) || previous.includes(v)));
-    if (!unavailable.includes(prior)) setChecked("");
+    if (!retain) setChecked("");
     throw new Error("Incomplete release check");
   }
-  const version = unavailable.includes(prior) && newer(prior, latest) ? prior : latest;
+  const version = retain && newer(prior, latest) ? prior : latest;
   // A transient check cannot revoke the only existing offer or revive a
   // missing tag. Prefer a verified upgrade when one is available.
   setMissing((previous) => hints.filter((v) => v !== latest && (
@@ -51,7 +54,7 @@ export async function checkClient() {
     throw new Error("Stale release manifest");
   }
   setChecked(version);
-  if (unavailable.length) throw new Error("Incomplete release check");
+  if (unavailable.length || invalid.length) throw new Error("Incomplete release check");
   return version;
 }
 

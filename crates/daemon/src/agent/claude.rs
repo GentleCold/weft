@@ -54,19 +54,19 @@ struct Adapter {
     local_outputs: HashSet<[u8; 32]>,
 }
 
+pub(super) const MANAGED_ENV: [(&str, &str); 4] = [
+    ("CLAUDE_CODE_USE_BEDROCK", "0"),
+    ("CLAUDE_CODE_USE_VERTEX", "0"),
+    ("CLAUDE_CODE_USE_FOUNDRY", "0"),
+    ("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1"),
+];
+
 pub(super) fn spawn(launch: &Launch, args: Vec<String>) -> anyhow::Result<Child> {
     // Host-managed providers take precedence over Claude's user and
     // project settings. Keep credentials out of argv and temporary files.
     let mut env = Vec::new();
     if launch.native_auth || launch.provider.is_some() {
-        for key in [
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX",
-            "CLAUDE_CODE_USE_FOUNDRY",
-        ] {
-            env.push((key.to_string(), "0".to_string()));
-        }
-        env.push(("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST".into(), "1".into()));
+        env.extend(MANAGED_ENV.map(|(k, v)| (k.to_owned(), v.to_owned())));
     }
     if let Some(provider) = &launch.provider {
         env.extend([

@@ -846,6 +846,9 @@ impl Session {
                 Some(event) = next_event(&mut self.agent) => {
                     if self.writable().is_ok() { self.agent_event(event).await; }
                 }
+                closed = async { self.claude_writer.as_mut().unwrap().await }, if self.claude_writer.is_some() => {
+                    self.writer_closed(matches!(closed, Ok(true)));
+                }
                 changed = config.changed() => {
                     if changed.is_err() || !self.exists() {
                         break;
@@ -861,8 +864,7 @@ impl Session {
                     }
                     let unwatched = self.live.idle() && self.drafts.as_ref().is_none_or(|tx| tx.receiver_count() == 0);
                     if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK
-                        && self.claude_writer.as_ref().is_none_or(|writer| writer.is_finished())
-                        && self.finish_claude_writer().await.is_ok() {
+                        && self.claude_writer.is_none() {
                         break;
                     }
                 }
@@ -1807,7 +1809,7 @@ impl Session {
             return false;
         }
         // An idle CLI can be detached by a configuration change before
-        // the next prompt arrives. Keep its writer until the next launch.
+        // the next prompt arrives. Reap its writer even while the thread is watched.
         self.claude_writer = self
             .agent
             .take()
@@ -1829,13 +1831,17 @@ impl Session {
             let closed = tokio::time::timeout(Duration::from_secs(4), writer)
                 .await
                 .map_err(|_| "Claude is still closing the previous session. Try again shortly.")?;
-            self.claude_writer = None;
-            if matches!(closed, Ok(true)) && self.meta.timeline.verify_claude {
-                self.meta.timeline.verify_claude = false;
-                self.save_meta();
-            }
+            self.writer_closed(matches!(closed, Ok(true)));
         }
         Ok(())
+    }
+
+    fn writer_closed(&mut self, clean: bool) {
+        self.claude_writer = None;
+        if clean && self.meta.timeline.verify_claude {
+            self.meta.timeline.verify_claude = false;
+            self.save_meta();
+        }
     }
 
     fn in_turn(&self) -> bool {
