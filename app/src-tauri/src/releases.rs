@@ -39,14 +39,22 @@ pub fn client() -> Result<reqwest::Client, String> {
 pub async fn fetch(
     request: reqwest::RequestBuilder,
     limit: usize,
+    report: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    bounded(response, limit, report).await
+}
+
+async fn bounded(
+    response: reqwest::Response,
+    limit: usize,
     mut report: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, String> {
     let error = |e: reqwest::Error| e.without_url().to_string();
-    let mut response = request
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(error)?;
+    let mut response = response.error_for_status().map_err(error)?;
     let size = response.content_length();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(error)? {
@@ -59,6 +67,12 @@ pub async fn fetch(
     Ok(bytes)
 }
 
+fn manifest_version(bytes: &[u8]) -> Result<Version, String> {
+    let json: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let version = json["version"].as_str().ok_or(INVALID)?;
+    stable(version.strip_prefix('v').unwrap_or(version))
+}
+
 #[tauri::command]
 pub async fn check_app_update(announced: Vec<String>) -> Result<String, String> {
     let client = client()?;
@@ -66,11 +80,9 @@ pub async fn check_app_update(announced: Vec<String>) -> Result<String, String> 
         .get(format!("{REPO}/releases/latest/download/latest.json"))
         .header(reqwest::header::CACHE_CONTROL, "no-cache");
     let bytes = fetch(request, 64 << 10, |_, _| {}).await?;
-    let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-    let version = json["version"].as_str().ok_or(INVALID)?;
-    let latest = stable(version.strip_prefix('v').unwrap_or(version))?;
+    let latest = manifest_version(&bytes)?;
     // A cached latest redirect can trail a real release. Only retain a newer
-    // Hub suggestion if the corresponding public manifest actually exists.
+    // Hub suggestion if the pinned manifest names that exact version.
     let candidates = announced
         .iter()
         .take(4)
@@ -80,15 +92,17 @@ pub async fn check_app_update(announced: Vec<String>) -> Result<String, String> 
     for candidate in candidates.into_iter().rev() {
         let url = asset(&candidate.to_string(), "latest.json");
         let response = client
-            .head(url)
+            .get(url)
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
             .send()
             .await
             .map_err(|e| e.without_url().to_string())?;
-        if response.status().is_success() {
-            return Ok(candidate.to_string());
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            continue;
         }
-        if response.status() != reqwest::StatusCode::NOT_FOUND {
-            return Err("Cannot confirm the announced release.".into());
+        let bytes = bounded(response, 64 << 10, |_, _| {}).await?;
+        if manifest_version(&bytes).is_ok_and(|version| version == candidate) {
+            return Ok(candidate.to_string());
         }
     }
     Ok(latest.to_string())
@@ -142,6 +156,22 @@ pub fn signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_manifests_must_name_a_stable_version() {
+        let expected = stable("0.1.32").unwrap();
+        assert_eq!(
+            manifest_version(br#"{"version":"v0.1.32"}"#).unwrap(),
+            expected
+        );
+        assert_ne!(
+            manifest_version(br#"{"version":"0.1.31"}"#).unwrap(),
+            expected
+        );
+        for text in ["", "{}", r#"{"version":32}"#, r#"{"version":"0.1.32-rc"}"#] {
+            assert!(manifest_version(text.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn versions_are_stable_and_ordered_across_skipped_releases() {

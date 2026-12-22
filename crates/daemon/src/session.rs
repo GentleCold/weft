@@ -572,6 +572,7 @@ struct Session {
     effort_levels: Option<Vec<Effort>>,
     attention: watch::Sender<Arc<Attention>>,
     agent: Option<Agent>,
+    claude_writer: Option<tokio::task::JoinHandle<()>>,
     /// Items with streamed text that is not on disk yet.
     dirty: HashSet<usize>,
     /// A published append is still ahead of the SQLite snapshot.
@@ -714,6 +715,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             drafts: None,
             queue: None,
             agent: None,
+            claude_writer: None,
             dirty: HashSet::new(),
             pending_text,
             streams: Default::default(),
@@ -1781,33 +1783,31 @@ impl Session {
     fn config_changed(&mut self) {
         self.apply_run();
         if !self.in_turn() && self.agent.is_some() {
-            let _ = self.match_agent(self.launch().ok().as_ref());
+            self.match_agent(self.launch().ok().as_ref());
         }
     }
 
-    /// Return the idle Claude writer when a replacement may need its transcript.
-    fn match_agent(
-        &mut self,
-        launch: Option<&Launch>,
-    ) -> Result<Option<tokio::task::JoinHandle<()>>, &'static str> {
+    fn match_agent(&mut self, launch: Option<&Launch>) -> bool {
         if self
             .agent
             .as_ref()
             .is_none_or(|agent| launch == Some(&agent.launch))
         {
-            return Ok(None);
+            return true;
         }
         if !self.open.is_empty() || !self.submitting.is_empty() {
-            return Err("Finish or stop the background work before starting a new agent process.");
+            return false;
         }
-        let writer = self
+        // An idle CLI can be detached by a configuration change before
+        // the next prompt arrives. Keep its writer until the next launch.
+        self.claude_writer = self
             .agent
             .take()
             .filter(|agent| agent.launch.cli == Cli::Claude)
             .map(|agent| agent.task);
         self.settle();
         self.notify_attention();
-        Ok(writer)
+        true
     }
 
     fn in_turn(&self) -> bool {

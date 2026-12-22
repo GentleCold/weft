@@ -31,7 +31,7 @@ export async function checkClient() {
   if (!installed) throw new Error("Missing client version");
   setOwn(installed);
   // Retry suppressed versions as well. The native check only passes over
-  // a newer candidate if its pinned release manifest returns 404.
+  // a newer candidate if its pinned release manifest is missing or invalid.
   const hints = [...new Set([hub.version, checked(), ...announcements()])].filter((v) => newer(v, installed));
   const version = await checkVersion(hints);
   setMissing(hints.filter((v) => newer(v, version)));

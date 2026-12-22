@@ -19,7 +19,8 @@ import { Button, CopyMessage, Icon, IconButton } from "./ui";
 const [checking, setChecking] = createSignal(false);
 const [download, setDownload] = createSignal<{ version: string; percent: number }>();
 const [checkFailed, setCheckFailed] = createSignal(false);
-const [installError, setInstallError] = createSignal("");
+const [failure, setFailure] = createSignal<{ version: string; text: string }>();
+const installError = () => failure()?.version === appUpdate() ? failure()?.text : undefined;
 const problem = () => installError() || (checkFailed() ? t.update.checkFailed : "");
 const [hint, setHint] = createSignal<{ version: string; text: string }>();
 const busy = () => checking() || !!download();
@@ -49,7 +50,7 @@ function ready(version: string) {
 async function update(version: string) {
   if (pending) return;
   pending = true;
-  setInstallError("");
+  setFailure(undefined);
   setCheckFailed(false);
   setHint(undefined);
   try {
@@ -57,12 +58,12 @@ async function update(version: string) {
     const progress = (share: number) => setDownload({ version, percent: Math.round(share * 100) });
     progress(0);
     const result = await install(version, progress, () => ready(version));
-    if (result === "missing") setInstallError(t.update.nothing);
+    if (result === "missing") setFailure({ version, text: t.update.nothing });
     else if (android) {
       setHint({ version, text: result === "permission" ? t.update.permission : t.update.confirmAndroid });
     }
   } catch (error) {
-    setInstallError(t.update.failed(reasonOf(error)));
+    setFailure({ version, text: t.update.failed(reasonOf(error)) });
   } finally {
     setDownload(undefined);
     pending = false;
@@ -105,7 +106,7 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
           <p class="problem" role="alert">{problem()}</p>
           <Button onClick={latest}>{t.update.latest}</Button>
           <Show when={installError()}>
-            <IconButton icon="close" label={t.common.close} onClick={() => setInstallError("")} />
+            <IconButton icon="close" label={t.common.close} onClick={() => setFailure(undefined)} />
           </Show>
         </div>
       </Show>

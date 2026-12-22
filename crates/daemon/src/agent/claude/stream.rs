@@ -747,13 +747,22 @@ mod tests {
             })
         };
         adapter.command = true;
-        adapter
-            .handle(result("Unknown skill: example"))
-            .await
-            .unwrap();
-        assert!(matches!(rx.recv().await, Some(AgentEvent::TurnEnd {
-            outcome: Turn::Failed(reason), ..
-        }) if reason == "claude_unknown_skill"));
+        let missing = "Unknown skill: example";
+        for echo in [
+            None,
+            Some(json!({"type":"system","subtype":"local_command_output","content":missing})),
+            Some(json!({"type":"assistant","message":{"model":"<synthetic>",
+                "content":[{"type":"text","text":missing}]}})),
+        ] {
+            if let Some(echo) = echo {
+                adapter.handle(echo).await.unwrap();
+            }
+            adapter.handle(result(missing)).await.unwrap();
+            assert!(matches!(rx.recv().await, Some(AgentEvent::TurnEnd {
+                outcome: Turn::Failed(reason), ..
+            }) if reason == "claude_unknown_skill"));
+            adapter.local_output = None;
+        }
         adapter.handle(result("line one\nline two")).await.unwrap();
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {
             body: ItemBody::Agent { text, done: true }, ..

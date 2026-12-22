@@ -334,7 +334,7 @@ impl Session {
                 .timeline
                 .remember((change.part.location.cwd, branch));
         }
-        let _ = self.match_agent(None);
+        self.match_agent(None);
         self.meta.default_model = None;
         self.effort_levels = None;
         if change.restart {

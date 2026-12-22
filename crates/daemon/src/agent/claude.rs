@@ -105,6 +105,11 @@ fn printed(text: &str) -> String {
         .join("\n")
 }
 
+fn unknown_command(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with("Unknown skill:") || text.starts_with("Unknown command:")
+}
+
 /// A separate branch keeps every other reader's checkpoint usable.
 pub fn copy_args(origin: &Origin) -> Vec<String> {
     let mut args = vec!["--resume".to_string(), origin.session.clone()];
@@ -488,17 +493,20 @@ impl Adapter {
                     )
                 } else if interrupted {
                     Turn::Interrupted
-                } else if self.command
-                    && self.local_output.is_none()
-                    && !self.streams.contains_key("")
-                {
-                    // Older CLIs can report success without emitting a single
-                    // assistant event, even when the skill was never invoked.
+                } else if self.command {
+                    // A rejection can be echoed locally or carried only in
+                    // a success receipt. Never interpret model prose as one.
                     let text = message["result"].as_str().unwrap_or_default().trim();
-                    if text.starts_with("Unknown skill:") || text.starts_with("Unknown command:") {
+                    let receipt_only =
+                        self.local_output.is_none() && !self.streams.contains_key("");
+                    if self.local_output.as_deref().is_some_and(unknown_command)
+                        || receipt_only && unknown_command(text)
+                    {
                         Turn::Failed("claude_unknown_skill".into())
                     } else {
-                        self.local_output(weft_common::new_id(), text);
+                        if receipt_only {
+                            self.local_output(weft_common::new_id(), text);
+                        }
                         Turn::Completed
                     }
                 } else {
@@ -550,6 +558,9 @@ impl Adapter {
             return;
         }
         self.local_output = Some(text.to_owned());
+        if self.command && unknown_command(text) {
+            return; // The turn notice explains how to recover.
+        }
         self.emit(AgentEvent::Upsert {
             id,
             body: ItemBody::Agent {
