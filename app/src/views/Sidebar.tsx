@@ -331,7 +331,7 @@ function MachineList(props: { current: string; unread(id: string): number; archi
                   if (event.detail && rail() && short.offsetWidth) toggleSidebar();
                   else browseMachine(entry().id);
                 }} onKeyDown={(event) => navigate(event, index())}>
-                <Icon name="machine" />
+                <Show when={hub.machines.length === 1}><Icon name="machine" /></Show>
                 <span ref={short} class="machine-short" aria-hidden="true">
                   {Array.from(entry().name).slice(0, 2).join("")}
                 </span>
@@ -467,6 +467,7 @@ function GroupGrip(props: {
         clear();
       }}
       onLostPointerCapture={cancel} onPointerCancel={cancel}>
+      <Show when={props.kind === "machine"}><Icon name="machine" /></Show>
       <Icon name="grip" />
     </button>
   );
