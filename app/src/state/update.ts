@@ -12,16 +12,19 @@ void clientVersion.then(setOwn);
 export const ownVersion = own;
 
 const [checked, setChecked] = createSignal("");
+const [missing, setMissing] = createSignal("");
 
 // Both pre-pair checks and retained announcements can predate a reconnect.
-const eligible = (version: string) => newer(hub.version, version) ? "" : version;
+export const eligible = (version: string) => newer(hub.version, version) ? "" : version;
 export const checkedVersion = () => eligible(checked());
 
 export async function checkClient() {
   const installed = own() || await clientVersion || await appVersion();
   if (!installed) throw new Error("Missing client version");
   setOwn(installed);
-  const version = await checkVersion();
+  const suggested = announcement();
+  const version = await checkVersion(suggested);
+  if (newer(suggested, version)) setMissing(suggested);
   if (!eligible(version) || newer(installed, version)) throw new Error("Stale release manifest");
   setChecked((old) => !old || newer(version, old) ? version : old);
 }
@@ -30,7 +33,8 @@ export async function checkClient() {
 // still use the release announced by the currently connected Hub.
 const announcement = createMemo((prior = ""): string => {
   const version = hub.release?.version ?? "";
-  return newer(version, prior || "0.0.0") ? version : prior;
+  const known = prior === missing() ? "" : prior;
+  return version !== missing() && newer(version, known || "0.0.0") ? version : known;
 });
 
 export function appUpdate(): string {

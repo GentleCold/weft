@@ -10,7 +10,7 @@ import { openExternal } from "../lib/web";
 import { install, releases } from "../lib/update";
 import { readyToRestart } from "../state/sessions";
 import { hasUnfinishedWork } from "../state/ui";
-import { appUpdate, checkClient, checkedVersion, ownVersion } from "../state/update";
+import { appUpdate, checkClient, checkedVersion, eligible, ownVersion } from "../state/update";
 import { t } from "../strings";
 import { Select } from "./pick";
 import { Button, CopyMessage, Icon, IconButton } from "./ui";
@@ -18,7 +18,9 @@ import { Button, CopyMessage, Icon, IconButton } from "./ui";
 // Checks and downloads outlive the settings panel that started them.
 const [checking, setChecking] = createSignal(false);
 const [download, setDownload] = createSignal<{ version: string; percent: number }>();
-const [problem, setProblem] = createSignal("");
+const [checkFailed, setCheckFailed] = createSignal(false);
+const [installError, setInstallError] = createSignal("");
+const problem = () => installError() || (checkFailed() ? t.update.checkFailed : "");
 const [hint, setHint] = createSignal<{ version: string; text: string }>();
 const busy = () => checking() || !!download();
 let pending = false;
@@ -27,18 +29,19 @@ async function refresh() {
   if (pending || !inTauri) return;
   pending = true;
   setChecking(true);
-  setProblem("");
+  setCheckFailed(false);
   try {
     await checkClient();
   } catch {
-    setProblem(t.update.checkFailed);
+    setCheckFailed(true);
   } finally {
     setChecking(false);
     pending = false;
   }
 }
 
-function ready() {
+function ready(version: string) {
+  if (!eligible(version)) throw new Error(t.update.stale);
   if (hasUnfinishedWork(true)) throw new Error(t.update.unfinished);
   if (!readyToRestart()) throw new Error(t.update.writing);
 }
@@ -46,19 +49,20 @@ function ready() {
 async function update(version: string) {
   if (pending) return;
   pending = true;
-  setProblem("");
+  setInstallError("");
+  setCheckFailed(false);
   setHint(undefined);
   try {
-    ready();
+    ready(version);
     const progress = (share: number) => setDownload({ version, percent: Math.round(share * 100) });
     progress(0);
-    const result = await install(version, progress, ready);
-    if (result === "missing") setProblem(t.update.nothing);
+    const result = await install(version, progress, () => ready(version));
+    if (result === "missing") setInstallError(t.update.nothing);
     else if (android) {
       setHint({ version, text: result === "permission" ? t.update.permission : t.update.confirmAndroid });
     }
   } catch (error) {
-    setProblem(t.update.failed(reasonOf(error)));
+    setInstallError(t.update.failed(reasonOf(error)));
   } finally {
     setDownload(undefined);
     pending = false;
@@ -99,6 +103,9 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
         <div class="form-foot">
           <p class="problem">{problem()}</p>
           <Button onClick={latest}>{t.update.latest}</Button>
+          <Show when={installError()}>
+            <IconButton icon="close" label={t.common.close} onClick={() => setInstallError("")} />
+          </Show>
         </div>
       </Show>
     </div>

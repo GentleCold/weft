@@ -60,14 +60,35 @@ pub async fn fetch(
 }
 
 #[tauri::command]
-pub async fn check_app_update() -> Result<String, String> {
-    let request = client()?
+pub async fn check_app_update(announced: Option<String>) -> Result<String, String> {
+    let client = client()?;
+    let request = client
         .get(format!("{REPO}/releases/latest/download/latest.json"))
         .header(reqwest::header::CACHE_CONTROL, "no-cache");
     let bytes = fetch(request, 64 << 10, |_, _| {}).await?;
     let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     let version = json["version"].as_str().ok_or(INVALID)?;
-    Ok(stable(version.strip_prefix('v').unwrap_or(version))?.to_string())
+    let latest = stable(version.strip_prefix('v').unwrap_or(version))?;
+    // A cached latest redirect can trail a real release. Only retain a newer
+    // Hub suggestion if the corresponding public manifest actually exists.
+    if let Some(candidate) = announced
+        .and_then(|v| stable(&v).ok())
+        .filter(|v| v > &latest)
+    {
+        let url = asset(&candidate.to_string(), "latest.json");
+        let response = client
+            .head(url)
+            .send()
+            .await
+            .map_err(|e| e.without_url().to_string())?;
+        if response.status().is_success() {
+            return Ok(candidate.to_string());
+        }
+        if response.status() != reqwest::StatusCode::NOT_FOUND {
+            return Err("Cannot confirm the announced release.".into());
+        }
+    }
+    Ok(latest.to_string())
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -78,7 +99,6 @@ pub fn require_upgrade(app: &tauri::AppHandle, version: &str) -> Result<(), Stri
     Ok(())
 }
 
-#[cfg(not(target_os = "ios"))]
 pub fn asset(version: &str, name: &str) -> String {
     format!("{REPO}/releases/download/v{version}/{name}")
 }

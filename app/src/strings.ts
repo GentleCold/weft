@@ -1445,6 +1445,7 @@ export const t = {
     fetching: (percent: number) => `正在下载 ${percent}%`,
     checking: "正在检查更新…",
     checkFailed: "暂时无法检查更新。请重试或查看发布页。",
+    stale: "Hub 已升级。请重新检查更新，再安装匹配的版本。",
     installAndroid: "更新",
     permission: "允许从 Weft 安装应用后，返回这里再点一次「更新」。",
     confirmAndroid: "请在系统安装界面确认。如已取消，可以再次点「更新」。",
