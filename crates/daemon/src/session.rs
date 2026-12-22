@@ -1806,20 +1806,25 @@ impl Session {
             .take()
             .filter(|agent| agent.launch.cli == Cli::Claude)
             .map(|agent| agent.task);
+        // A restart can discard the handle while this thread is still open.
+        if self.claude_writer.is_some() && self.meta.cli_session.is_some() {
+            self.meta.timeline.verify_claude = true;
+            self.save_meta();
+        }
         self.settle();
         self.notify_attention();
         true
     }
 
-    /// Record a failed handoff even if the next prompt arrives after eviction.
+    /// Only a clean exit can clear the pending check without reading the transcript.
     async fn finish_claude_writer(&mut self) -> Result<(), String> {
         if let Some(writer) = &mut self.claude_writer {
             let closed = tokio::time::timeout(Duration::from_secs(4), writer)
                 .await
                 .map_err(|_| "Claude is still closing the previous session. Try again shortly.")?;
             self.claude_writer = None;
-            if !matches!(closed, Ok(true)) && self.meta.cli_session.is_some() {
-                self.meta.timeline.verify_claude = true;
+            if matches!(closed, Ok(true)) && self.meta.timeline.verify_claude {
+                self.meta.timeline.verify_claude = false;
                 self.save_meta();
             }
         }

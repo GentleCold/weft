@@ -124,8 +124,8 @@ impl Block {
 }
 
 impl Channel {
-    pub(super) fn has_request(&self) -> bool {
-        !self.requests.is_empty()
+    pub(super) fn has_model_output(&self) -> bool {
+        !self.requests.is_empty() || !self.messages.is_empty() || !self.tool_starts.is_empty()
     }
 
     // modelUsage is cumulative and may include helpers or earlier models.
@@ -837,6 +837,41 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn command_receipt_does_not_repeat_streamed_content_without_a_message_start() {
+        let (mut adapter, mut rx) = adapter().await;
+        adapter.command = true;
+        let text = "Unknown skill: example";
+        adapter.stream(
+            None,
+            &json!({"event":{
+                "type":"content_block_start", "content_block":{"type":"text","text":text}
+            }}),
+        );
+        adapter
+            .handle(json!({"type":"result","subtype":"success","result":text}))
+            .await
+            .unwrap();
+        drop(adapter);
+        let mut replies = 0;
+        let mut completed = false;
+        while let Some(event) = rx.recv().await {
+            match event {
+                AgentEvent::Upsert {
+                    body: ItemBody::Agent { .. },
+                    ..
+                } => replies += 1,
+                AgentEvent::TurnEnd {
+                    outcome: Turn::Completed,
+                    ..
+                } => completed = true,
+                _ => {}
+            }
+        }
+        assert!(completed);
+        assert_eq!(replies, 1);
     }
 
     #[tokio::test]

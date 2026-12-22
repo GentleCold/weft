@@ -83,7 +83,7 @@ impl FirstDelivery {
 #[serde(default)]
 pub(crate) struct Timeline {
     pub parts: Vec<Part>,
-    /// An idle Claude writer failed to confirm its final transcript.
+    /// An idle Claude writer has not confirmed its final transcript.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) verify_claude: bool,
     /// Attribution only. The live Hub route is the sole collaboration grant.

@@ -77,6 +77,9 @@ impl Session {
                 "Finish or stop the background work before starting a new agent process.".into(),
             );
         }
+        if self.claude_writer.is_some() && self.meta_changed && !self.persist().await {
+            return Err("Could not save this session.".into());
+        }
         self.finish_claude_writer().await?;
         if self.meta.timeline.verify_claude {
             if launch.cli == Cli::Claude && self.meta.cli_session.is_some() {

@@ -220,25 +220,27 @@ pub async fn run(
                 None => {
                     // A result can precede the transcript write. On an idle
                     // handoff, let Claude flush it on EOF before --resume.
-                    if !adapter.active && adapter.background.is_empty() {
-                        drop(adapter.stdin);
-                        // Drain late output so a full pipe cannot block exit.
-                        // The session limits how long it waits for this task.
-                        let mut sink = tokio::io::sink();
-                        let mut tail = lines.into_inner();
-                        let exit = async {
-                            tokio::select! {
-                                status = child.wait() => status,
-                                _ = tokio::io::copy(&mut tail, &mut sink) => child.wait().await,
-                            }
-                        };
-                        match tokio::time::timeout(std::time::Duration::from_secs(3), exit).await {
-                            Ok(Ok(status)) if status.success() => {}
-                            Ok(Ok(_)) => anyhow::bail!("Claude shutdown failed"),
-                            _ => {
-                                child.kill().await?;
-                                anyhow::bail!("Claude did not confirm the transcript write");
-                            }
+                    if adapter.active || !adapter.background.is_empty() {
+                        child.kill().await?;
+                        anyhow::bail!("Claude stopped before confirming the transcript write");
+                    }
+                    drop(adapter.stdin);
+                    // Drain late output so a full pipe cannot block exit.
+                    // The session limits how long it waits for this task.
+                    let mut sink = tokio::io::sink();
+                    let mut tail = lines.into_inner();
+                    let exit = async {
+                        tokio::select! {
+                            status = child.wait() => status,
+                            _ = tokio::io::copy(&mut tail, &mut sink) => child.wait().await,
+                        }
+                    };
+                    match tokio::time::timeout(std::time::Duration::from_secs(3), exit).await {
+                        Ok(Ok(status)) if status.success() => {}
+                        Ok(Ok(_)) => anyhow::bail!("Claude shutdown failed"),
+                        _ => {
+                            child.kill().await?;
+                            anyhow::bail!("Claude did not confirm the transcript write");
                         }
                     }
                     return Ok(());
@@ -520,7 +522,7 @@ impl Adapter {
                     let local = !self
                         .streams
                         .get("")
-                        .is_some_and(stream::Channel::has_request);
+                        .is_some_and(stream::Channel::has_model_output);
                     if self.rejected_command || local && unknown_command(text) {
                         Turn::Failed("claude_unknown_skill".into())
                     } else {
