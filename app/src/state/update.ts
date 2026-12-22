@@ -38,7 +38,7 @@ export async function checkClient() {
   // A transient check cannot revoke the only existing offer or revive a
   // missing tag. Prefer a verified upgrade when one is available.
   setMissing((previous) => hints.filter((v) => newer(v, version) &&
-    (!unavailable.includes(v) || previous.includes(v) || newer(version, installed))));
+    (!unavailable.includes(v) || previous.includes(v) || newer(eligible(version), installed))));
   if (!eligible(version) || newer(installed, version)) {
     setChecked("");
     throw new Error("Stale release manifest");

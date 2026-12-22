@@ -83,6 +83,9 @@ impl FirstDelivery {
 #[serde(default)]
 pub(crate) struct Timeline {
     pub parts: Vec<Part>,
+    /// An idle Claude writer failed to confirm its final transcript.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) verify_claude: bool,
     /// Attribution only. The live Hub route is the sole collaboration grant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) creator: Option<String>,
@@ -338,6 +341,7 @@ impl Session {
         self.meta.default_model = None;
         self.effort_levels = None;
         if change.restart {
+            self.meta.timeline.verify_claude = false;
             self.meta.cli_session = None;
             self.meta.origin = None;
             self.meta.mark = None;

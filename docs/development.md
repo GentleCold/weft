@@ -84,6 +84,9 @@ A fork copies a prefix. A completed segment inside a live turn, or before
 another reply in that turn, ends the copy at that segment. A visible
 copy never reveals its parent's native ID.
 Only a verified turn boundary can supply a native checkpoint.
+When Claude exits unsuccessfully during an idle handoff, the local timeline
+records that the next resume must verify its native checkpoint. This check
+survives eviction of the idle session. A fresh context clears it.
 `weft read` returns the current and explicitly linked threads, with each
 thread's native CLI IDs in timeline order. Deduplicate model-only changes.
 Omit missing IDs and fork origins. Read from the committed timeline and

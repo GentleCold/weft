@@ -573,7 +573,6 @@ struct Session {
     attention: watch::Sender<Arc<Attention>>,
     agent: Option<Agent>,
     claude_writer: Option<tokio::task::JoinHandle<bool>>,
-    verify_claude: bool,
     /// Items with streamed text that is not on disk yet.
     dirty: HashSet<usize>,
     /// A published append is still ahead of the SQLite snapshot.
@@ -717,7 +716,6 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             queue: None,
             agent: None,
             claude_writer: None,
-            verify_claude: false,
             dirty: HashSet::new(),
             pending_text,
             streams: Default::default(),
@@ -863,7 +861,8 @@ impl Session {
                     }
                     let unwatched = self.live.idle() && self.drafts.as_ref().is_none_or(|tx| tx.receiver_count() == 0);
                     if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK
-                        && self.claude_writer.as_ref().is_none_or(|writer| writer.is_finished()) {
+                        && self.claude_writer.as_ref().is_none_or(|writer| writer.is_finished())
+                        && self.finish_claude_writer().await.is_ok() {
                         break;
                     }
                 }
@@ -1810,6 +1809,21 @@ impl Session {
         self.settle();
         self.notify_attention();
         true
+    }
+
+    /// Record a failed handoff even if the next prompt arrives after eviction.
+    async fn finish_claude_writer(&mut self) -> Result<(), String> {
+        if let Some(writer) = &mut self.claude_writer {
+            let closed = tokio::time::timeout(Duration::from_secs(4), writer)
+                .await
+                .map_err(|_| "Claude is still closing the previous session. Try again shortly.")?;
+            self.claude_writer = None;
+            if !matches!(closed, Ok(true)) && self.meta.cli_session.is_some() {
+                self.meta.timeline.verify_claude = true;
+                self.save_meta();
+            }
+        }
+        Ok(())
     }
 
     fn in_turn(&self) -> bool {

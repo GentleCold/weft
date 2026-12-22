@@ -77,15 +77,8 @@ impl Session {
                 "Finish or stop the background work before starting a new agent process.".into(),
             );
         }
-        if let Some(writer) = &mut self.claude_writer {
-            // Even a stuck pipe must not block the session's command loop.
-            let closed = tokio::time::timeout(Duration::from_secs(4), writer)
-                .await
-                .map_err(|_| "Claude is still closing the previous session. Try again shortly.")?;
-            self.claude_writer = None;
-            self.verify_claude = !matches!(closed, Ok(true));
-        }
-        if self.verify_claude {
+        self.finish_claude_writer().await?;
+        if self.meta.timeline.verify_claude {
             if launch.cli == Cli::Claude && self.meta.cli_session.is_some() {
                 let point = self.point().flatten().ok_or(
                     "Claude did not confirm its checkpoint. Use /new to start a fresh context.",
@@ -97,7 +90,8 @@ impl Session {
                 .await
                 .map_err(|_| "Could not confirm the Claude checkpoint. Try again.")??;
             }
-            self.verify_claude = false;
+            self.meta.timeline.verify_claude = false;
+            self.save_meta();
         }
         self.writable()?;
         let start = if self.agent.is_none() {

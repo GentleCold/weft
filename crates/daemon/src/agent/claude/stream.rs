@@ -810,6 +810,21 @@ mod tests {
             })
         ));
         adapter.local_output = None;
+        adapter.local_output("context".into(), "context");
+        adapter.handle(result("answer")).await.unwrap();
+        for expected in ["context", "answer"] {
+            assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {
+                body: ItemBody::Agent { text, .. }, ..
+            }) if text.trim() == expected));
+        }
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::Completed,
+                ..
+            })
+        ));
+        adapter.local_output = None;
         adapter.command = false;
         adapter
             .handle(result("Unknown skill: example"))

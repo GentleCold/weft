@@ -524,7 +524,7 @@ impl Adapter {
                     if self.rejected_command || local && unknown_command(text) {
                         Turn::Failed("claude_unknown_skill".into())
                     } else {
-                        if local && self.local_output.is_none() {
+                        if local {
                             self.local_output(weft_common::new_id(), text);
                         }
                         Turn::Completed
