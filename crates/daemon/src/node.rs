@@ -81,6 +81,7 @@ impl Node {
             projects,
             project_registration,
             thread_deletion,
+            thread_switch,
             sessions,
             via,
         } = message
@@ -100,6 +101,7 @@ impl Node {
             reader: Some(self.reader.clone()),
             projects,
             thread_deletion,
+            thread_switch,
             catalog_tx: Some(registration.clone()),
             project_registration,
             thread_defaults: thread_defaults.unwrap_or_default(),
@@ -359,13 +361,26 @@ impl Node {
         run_id: &str,
         mut next: SessionSpec,
         checkout: bool,
+        existing: bool,
+        ticket: Option<String>,
     ) -> Result<String, String> {
         let config = self.config();
         let current = config.available_session(id, true)?;
         if next.archived || next.id != id || current.run_id != run_id {
             return Err("The thread changed. Review its current workspace first.".into());
         }
-        if checkout {
+        if existing {
+            if checkout
+                || !config
+                    .projects
+                    .iter()
+                    .any(|p| p.id == next.project_id && p.cwd == next.root)
+            {
+                return Err("Invalid worktree destination.".into());
+            }
+            let branch = next.worktree.as_deref().ok_or("missing branch")?;
+            next.cwd = worktree::existing(&next.root, branch).await?;
+        } else if checkout {
             if !self.ask(id, Cmd::SnapshotReady).await? {
                 return Err("finish the turn first".into());
             }
@@ -386,6 +401,7 @@ impl Node {
                 run_id: run_id.to_owned(),
                 next: Box::new(next.clone()),
                 checkout,
+                ticket: ticket.clone(),
                 reply,
             })
             .await
@@ -846,6 +862,15 @@ impl Node {
                 .usage(self.config(), boundaries, project_id)
                 .await
                 .map_err(|_| "Could not read usage. Refresh and try again.".to_string()),
+            MachineQuery::Worktrees { project_id } => {
+                let config = self.config();
+                match config.projects.iter().find(|p| p.id == project_id) {
+                    Some(project) => worktree::list(&project.cwd)
+                        .await
+                        .map(|branches| Reply::Worktrees { branches }),
+                    None => Err("Unknown project.".into()),
+                }
+            }
             MachineQuery::Retired => Err("This operation is no longer supported.".into()),
             MachineQuery::Archive { index, action } => {
                 self.transfers

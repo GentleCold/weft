@@ -4,7 +4,7 @@ import type { ProjectInput } from "./ProjectInput";
 import type { SharedMessage } from "./SharedMessage";
 import type { SpaceIndex } from "./SpaceIndex";
 import type { ThreadLink } from "./ThreadLink";
-import type { ThreadRevision } from "./ThreadRevision";
+import type { WorktreeSource } from "./WorktreeSource";
 
 export type ClientToHub = { "type": "list_shared", request_id: string, } | { "type": "post_shared", request_id: string, message: SharedMessage, } | { "type": "upload_shared", request_id: string, id: string, part: number, data: string, } | { "type": "read_shared", request_id: string, id: string, part: number, } | { "type": "delete_shared", request_id: string, id: string, } | { "type": "stop_remote", request_id: string, job: string, challenge: string, } | { "type": "link_threads", request_id: string, links: Array<ThreadLink>, } | { "type": "import_project", request_id: string, source: string, space: SpaceIndex,
 /**
@@ -22,7 +22,7 @@ receipt: string | null,
 /**
  * A revoked machine whose complete index the user chose to move.
  */
-replaces?: string, } | { "type": "hello", version?: string, protocol: number, token: string, } | { "type": "new_pairing", request_id: string, } | { "type": "save_project", request_id: string, project: ProjectInput, } | { "type": "order_machines", ids: Array<string>, } | { "type": "order_projects", machine_id: string, ids: Array<string>, } | { "type": "order_pins", machine_id: string, ids: Array<string>, } | { "type": "order_all_pins", ids: Array<string>, } | { "type": "remove_config", id: string, request_id: string, } | { "type": "delete_archived", id: string, stamp: string, request_id: string, } | { "type": "create_session", project_id: string, request_id: string, preset_id: string, provider_id?: string, model: string | null, effort?: Effort, worktree: string | null, reuse: ThreadRevision | null, } | { "type": "continue_session", request_id: string, project_id: string, preset_id: string, provider_id?: string, model: string | null, effort?: Effort, worktree: string | null, reuse: ThreadRevision | null, id: string, run_id: string, archive_seen: number, } | { "type": "fork_session",
+replaces?: string, } | { "type": "hello", version?: string, protocol: number, token: string, } | { "type": "new_pairing", request_id: string, } | { "type": "save_project", request_id: string, project: ProjectInput, } | { "type": "order_machines", ids: Array<string>, } | { "type": "order_projects", machine_id: string, ids: Array<string>, } | { "type": "order_pins", machine_id: string, ids: Array<string>, } | { "type": "order_all_pins", ids: Array<string>, } | { "type": "remove_config", id: string, request_id: string, } | { "type": "delete_archived", id: string, stamp: string, request_id: string, } | { "type": "create_session", project_id: string, request_id: string, preset_id: string, provider_id?: string, model: string | null, effort?: Effort, worktree: string | null, reuse: WorktreeSource | null, } | { "type": "continue_session", request_id: string, project_id: string, preset_id: string, provider_id?: string, model: string | null, effort?: Effort, worktree: string | null, reuse: WorktreeSource | null, id: string, run_id: string, archive_seen: number, } | { "type": "fork_session",
 /**
  * Index and sequence of a completed response. Fork at the end of its turn.
  */

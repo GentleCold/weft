@@ -82,12 +82,12 @@ pub(super) async fn install(project: &Path, top: &Path, prefix: &Path) -> anyhow
             }
         }
     }
-    if !added.links.is_empty() || !added.folders.is_empty() {
-        use tokio::io::AsyncWriteExt;
-        let path = inventory(top).await.map_err(anyhow::Error::msg)?;
-        let mut file = fs::File::create_new(path).await?;
-        file.write_all(&serde_json::to_vec(&added)?).await?;
-    }
+    // Even an empty inventory distinguishes a checkout created here from
+    // one made by hand and later discovered through Git.
+    use tokio::io::AsyncWriteExt;
+    let path = inventory(top).await.map_err(anyhow::Error::msg)?;
+    let mut file = fs::File::create_new(path).await?;
+    file.write_all(&serde_json::to_vec(&added)?).await?;
     Ok(())
 }
 
@@ -96,7 +96,6 @@ pub(super) async fn install(project: &Path, top: &Path, prefix: &Path) -> anyhow
 pub(super) async fn detach(top: &Path, tracked: &str) -> anyhow::Result<Vec<PathBuf>> {
     let path = inventory(top).await.map_err(anyhow::Error::msg)?;
     match fs::symlink_metadata(&path).await {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Ok(meta) if meta.is_file() && !crate::workspace::linked(&meta) => {}
         _ => anyhow::bail!("invalid skill inventory"),
     }

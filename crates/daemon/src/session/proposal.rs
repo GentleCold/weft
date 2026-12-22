@@ -317,18 +317,11 @@ pub(crate) fn selection(
     })
 }
 
-fn thread(
-    config: &Config,
-    spec: &SessionSpec,
-    target: Option<String>,
-    options: Options,
-    start: Start,
-) -> anyhow::Result<Plan> {
-    let name = target.as_ref().unwrap_or(&spec.project_id);
+fn local_project(config: &Config, name: &str) -> anyhow::Result<ProjectLocation> {
     let mut candidates = config
         .projects
         .iter()
-        .filter(|p| &p.id == name || &p.name == name);
+        .filter(|p| p.id == name || p.name == name);
     let project = candidates
         .next()
         .context("choose a registered project on this machine")?
@@ -337,6 +330,22 @@ fn thread(
         candidates.next().is_none(),
         "ambiguous project name, use its id"
     );
+    Ok(project)
+}
+
+pub(super) struct Location {
+    pub request: weft_proto::LocationRequest,
+    pub directory: crate::worktree::Identity,
+}
+
+fn thread(
+    config: &Config,
+    spec: &SessionSpec,
+    target: Option<String>,
+    options: Options,
+    start: Start,
+) -> anyhow::Result<Plan> {
+    let project = local_project(config, target.as_deref().unwrap_or(&spec.project_id))?;
     let Options {
         harness,
         account,
@@ -452,6 +461,71 @@ impl Session {
         }
     }
 
+    async fn switch_location(
+        &mut self,
+        project: Option<String>,
+        list: bool,
+        root: bool,
+        worktree: Option<String>,
+    ) -> anyhow::Result<Value> {
+        use crate::worktree;
+        ensure!(
+            list as u8 + root as u8 + worktree.is_some() as u8 <= 1
+                && (list || root || project.is_some() || worktree.is_some()),
+            "choose one destination"
+        );
+        let config = self.shared.config.borrow().clone();
+        let current = config
+            .available_at(&self.id, self.issued, true)
+            .map_err(anyhow::Error::msg)?;
+        let project = local_project(&config, project.as_deref().unwrap_or(&current.project_id))?;
+        if list {
+            let branches = self
+                .check_while_running(worktree::list(&project.cwd))
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok(json!({ "project": project.id, "branches": branches,
+                "current_project": current.project_id, "current": current.worktree, "cwd": current.cwd }));
+        }
+        ensure!(
+            config.thread_switch,
+            "Update the Hub to support weft switch."
+        );
+        ensure!(
+            self.meta.queue.is_empty(),
+            "Finish queued messages before switching."
+        );
+        let (cwd, directory) = self
+            .check_while_running(async {
+                let cwd = match &worktree {
+                    Some(branch) => worktree::existing(&project.cwd, branch).await?,
+                    None => project.cwd.clone(),
+                };
+                let directory = worktree::identity(&cwd).await?;
+                Ok((cwd, directory))
+            })
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let unchanged = current.project_id == project.id
+            && current.worktree == worktree
+            && workspace::expand_home(&current.cwd) == workspace::expand_home(&cwd);
+        let result = json!({ "pending": !unchanged, "project": project.id, "cwd": cwd, "worktree": worktree,
+            "status": if unchanged { "Current location, no switch pending." } else {
+                "Pending until this turn succeeds with no queue or background tasks. Check the location next turn."
+            } });
+        self.location = (!unchanged).then(|| Location {
+            request: weft_proto::LocationRequest {
+                run_id: current.run_id.clone(),
+                archive_seen: current.archive_revision,
+                project_id: project.id,
+                worktree,
+                ticket: weft_common::new_id(),
+            },
+            directory,
+        });
+        Ok(result)
+    }
+
     pub(super) async fn propose(&mut self, request: Request) {
         let Request {
             action,
@@ -479,6 +553,17 @@ impl Session {
             return;
         }
         if reply.is_closed() {
+            return;
+        }
+        if let Action::Switch {
+            project,
+            list,
+            root,
+            worktree,
+        } = action
+        {
+            let result = self.switch_location(project, list, root, worktree).await;
+            let _ = reply.send(result.map_err(|error| error.to_string()));
             return;
         }
         if matches!(action, Action::CreateProject { .. } | Action::Delete { .. }) {

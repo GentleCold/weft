@@ -23,6 +23,83 @@ pub(crate) fn leaf(branch: &str) -> String {
     branch.replace('/', "-")
 }
 
+/// Git owns the list of linked checkouts. A directory name alone is
+/// ambiguous (e.g. topic-a and topic/a) and may point outside the project.
+async fn registered(directory: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    let project = crate::workspace::expand_home(directory);
+    let top = match line(&project, &["rev-parse", "--show-toplevel"]).await {
+        Ok(top) => PathBuf::from(top),
+        Err(e) if e.contains("not a git repository") => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut home = top;
+    for part in HOME {
+        home.push(part);
+        if !plain_directory(&home).await {
+            return Ok(Vec::new());
+        }
+    }
+    let prefix = line(&project, &["rev-parse", "--show-prefix"]).await?;
+    let entries = git(&project, &["worktree", "list", "--porcelain", "-z"], QUICK).await?;
+    let mut trees = Vec::new();
+    for record in entries.split("\0\0") {
+        let mut fields = record.split('\0');
+        let Some(path) = fields.next().and_then(|s| s.strip_prefix("worktree ")) else {
+            continue;
+        };
+        let root = Path::new(path);
+        if root.parent() != Some(&home) || fields.clone().any(|s| s.starts_with("prunable")) {
+            continue;
+        }
+        let Some(branch) = fields.find_map(|s| s.strip_prefix("branch refs/heads/")) else {
+            continue;
+        };
+        if branch.contains('\u{fffd}') || root.file_name() != Some(leaf(branch).as_ref()) {
+            continue;
+        }
+        if let Some(inside) = inside(root, Path::new(&prefix)).await {
+            trees.push((branch.to_owned(), inside));
+        }
+    }
+    Ok(trees)
+}
+
+async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
+    let mut dir = root.to_path_buf();
+    if !plain_directory(&dir).await {
+        return None;
+    }
+    for part in prefix.components() {
+        if !matches!(part, std::path::Component::Normal(_)) {
+            return None;
+        }
+        dir.push(part);
+        if !plain_directory(&dir).await {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+pub async fn list(directory: &str) -> Result<Vec<String>, String> {
+    Ok(registered(directory)
+        .await?
+        .into_iter()
+        .map(|(branch, _)| branch)
+        .collect())
+}
+
+pub async fn existing(directory: &str, branch: &str) -> Result<String, String> {
+    let (_, dir) = registered(directory)
+        .await?
+        .into_iter()
+        .find(|(name, _)| name == branch)
+        .ok_or("No matching worktree. Check the project and branch with weft switch --list.")?;
+    let cwd = dir.to_str().ok_or("Invalid worktree path.")?;
+    verify(directory, cwd, Some(branch), &identity(cwd).await?).await?;
+    Ok(cwd.to_owned())
+}
+
 /// Checks out `branch` in a new worktree of the repository `cwd` is in,
 /// creating the branch from the commit `cwd` is on when it does not exist.
 /// Returns the directory in the worktree that corresponds to `cwd`.
@@ -76,23 +153,13 @@ pub async fn prepare(directory: &str, branch: &str) -> Result<String, String> {
     };
     git(cwd, add, CHECKOUT).await?;
     // `cwd` may be a directory below the top of its checkout.
-    let mut inside = root.clone();
-    let mut safe = plain_directory(&inside).await;
-    for part in Path::new(&prefix).components() {
-        if !safe || !matches!(part, std::path::Component::Normal(_)) {
-            safe = false;
-            break;
-        }
-        inside.push(part);
-        safe = plain_directory(&inside).await;
-    }
-    if !safe {
+    let Some(inside) = inside(&root, Path::new(&prefix)).await else {
         let _ = git(cwd, &["worktree", "remove", &at], QUICK).await;
         if !exists {
             let _ = git(cwd, &["branch", "-d", branch], QUICK).await;
         }
         return Err("the selected directory is not in this commit".to_string());
-    }
+    };
     if let Err(error) = skills::install(&top, &root, Path::new(&prefix)).await {
         tracing::warn!(%error, "could not finish linking worktree skills");
     }
@@ -306,4 +373,73 @@ async fn hide(cwd: &Path) {
 /// What a git command printed, without the line end.
 async fn line(cwd: &Path, args: &[&str]) -> Result<String, String> {
     Ok(git(cwd, args, QUICK).await?.trim_end().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn discovers_only_registered_branches_and_keeps_manual_trees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgSign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        };
+        run(&["init", "--template="]);
+        let project = root.join("nested project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("file"), "base").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "base"]);
+        let cwd = project.to_str().unwrap();
+        assert!(list(cwd).await.unwrap().is_empty());
+        run(&[
+            "worktree",
+            "add",
+            "-b",
+            "feat/test",
+            ".weft/worktrees/feat-test",
+        ]);
+        run(&["worktree", "add", "--detach", ".weft/worktrees/detached"]);
+        run(&["worktree", "add", "-b", "outside", "outside"]);
+        std::fs::create_dir(root.join(".weft/worktrees/unregistered")).unwrap();
+        assert_eq!(list(cwd).await.unwrap(), ["feat/test"]);
+        for invalid in [
+            "feat-test",
+            "outside",
+            "unregistered",
+            "detached",
+            "../outside",
+        ] {
+            assert!(existing(cwd, invalid).await.is_err());
+        }
+        let tree = root.join(".weft/worktrees/feat-test/nested project");
+        let path = existing(cwd, "feat/test").await.unwrap();
+        assert_eq!(std::fs::canonicalize(path).unwrap(), tree);
+        assert!(prepare(cwd, "feat/test").await.is_err());
+        remove(tree.clone(), "feat/test".into(), vec![]).await;
+        assert!(tree.join("file").exists());
+        std::fs::write(tree.join("file"), "dirty").unwrap();
+        existing(cwd, "feat/test").await.unwrap();
+        assert_eq!(std::fs::read_to_string(tree.join("file")).unwrap(), "dirty");
+        std::fs::rename(&tree, tree.with_file_name("old")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&project, &tree).unwrap();
+        assert!(list(cwd).await.unwrap().is_empty());
+        assert!(existing(cwd, "feat/test").await.is_err());
+    }
 }

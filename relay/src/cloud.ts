@@ -6,7 +6,7 @@ import type {
 } from "../../app/src/proto";
 import { PROTOCOL_VERSION } from "../../app/src/proto/constants";
 import { Access, verifyProof, verifySignature } from "./access";
-import { Catalog, type Hello } from "./catalog";
+import { Catalog, type Hello, type Preparation } from "./catalog";
 import { Inbox } from "./inbox";
 import { relayRequest, Room } from "./index";
 import type { RouteChanges } from "./references";
@@ -638,23 +638,7 @@ export class CloudHub extends DurableObject<Env> {
           this.configure(machine);
           return send(socket, { type: "session_created", request_id: m.request_id, session_id: session.id, error: null });
         }
-        const daemon = this.machine(machine);
-        if (!daemon || this.waiting.size >= 32) throw new Error("machine offline or busy");
-        // Git checkout alone can take three minutes, plus several
-        // metadata calls. Retain the destination across Worker restarts.
-        const previous = command.type === "prepare_run" ? command.run_id : undefined;
-        if (previous && [...this.waiting.values()].some((job) => job.session.id === session.id)) {
-          throw new Error("already switching");
-        }
-        this.track(id, { machine, session, previous, expires: Date.now() + 15 * 60_000,
-          reply: { client: socket, request: m.request_id } });
-        try {
-          await this.persistJobs();
-        } catch (error) {
-          this.untrack(id);
-          throw error;
-        }
-        return send(daemon, command);
+        return await this.prepare(machine, session, command, { client: socket, request: m.request_id });
       } catch {
         return send(socket, { type: "session_created", request_id: m.request_id, session_id: null,
           error: "check machine, preset and directory" });
@@ -741,6 +725,26 @@ export class CloudHub extends DurableObject<Env> {
       .map(([id, { machine, session, previous, expires }]) => [id, { machine, session, previous, expires }]);
   }
 
+  private async prepare(machine: string, session: Session, command: Preparation, reply?: Waiting["reply"]) {
+    const id = command.request_id;
+    const daemon = this.machine(machine);
+    if (!daemon || this.waiting.size >= 32) throw new Error("machine offline or busy");
+    // Git checkout alone can take three minutes, plus several
+    // metadata calls. Retain the destination across Worker restarts.
+    const previous = command.type === "prepare_run" ? command.run_id : undefined;
+    if (previous && [...this.waiting.values()].some((job) => job.session.id === session.id)) {
+      throw new Error("already switching");
+    }
+    this.track(id, { machine, session, previous, expires: Date.now() + 15 * 60_000, reply });
+    try {
+      await this.persistJobs();
+    } catch (error) {
+      this.untrack(id);
+      throw error;
+    }
+    return send(daemon, command);
+  }
+
   private persistJobs() {
     return this.vault.put("operations", this.operations());
   }
@@ -804,6 +808,14 @@ export class CloudHub extends DurableObject<Env> {
     }
     if (m.type === "session_status") {
       const next = await this.catalog.status(machine, m);
+      if (m.location && m.state === "idle" && !m.background && m.through !== null) {
+        try {
+          const { session, command } = this.catalog.relocate(machine, m.id, m.location, random());
+          await this.prepare(machine, session, command);
+        } catch {
+          // A newer turn, archive or concurrent switch wins. Never retry a move.
+        }
+      }
       if (next) {
         for (const id of this.catalog.references.listeners(m.id, this.catalog.machines)) {
           const socket = this.machine(id);

@@ -215,6 +215,7 @@ impl Session {
         current: &str,
         next: SessionSpec,
         checkout: bool,
+        ticket: Option<String>,
     ) -> Result<String, String> {
         self.meta.timeline.ready()?;
         if self.in_turn()
@@ -245,6 +246,19 @@ impl Session {
         }
         if self.meta.creation.is_some() {
             return Err("Thread registration is still pending.".into());
+        }
+        if let Some(ticket) = ticket {
+            let location = self.location.take().ok_or("The requesting turn expired.")?;
+            let request = location.request;
+            if request.ticket != ticket
+                || request.run_id != current
+                || request.archive_seen != old.archive_revision
+                || request.project_id != next.project_id
+                || request.worktree != next.worktree
+                || crate::worktree::identity(&next.cwd).await? != location.directory
+            {
+                return Err("The requested location changed.".into());
+            }
         }
         let preset = config
             .presets

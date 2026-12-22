@@ -47,6 +47,15 @@ prompt. Each edits page identifies its prompt. Ignore unscoped pages
 from older daemons to keep unrelated patches out of the summary.
 
 Clients send the on-demand account quota query to daemons from 0.1.32.
+From 0.1.33, clients query the daemon for local Git worktrees by registered
+project ID. Reuse accepts a thread revision or a discovered branch. Older
+Hubs reject a branch in place of a revision. The daemon resolves and verifies
+the checkout again before use. A live main turn can request a location change
+on its own thread. Only a successful, idle turn reports that request to the
+Hub. The Hub checks owner and revision and uses the usual two-phase run
+switch. The writer checks the turn and directory identity before saving the
+previous checkpoint. The request expires when another turn starts.
+
 The thread form selects the registered project or existing worktree.
 The daemon resolves its native CLI home, including restored locations.
 Machine settings use the machine login. The adapter runs outside the project with provider

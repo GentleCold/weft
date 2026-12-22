@@ -102,6 +102,7 @@ pub struct Config {
     pub projects: Vec<weft_proto::ProjectLocation>,
     pub project_registration: bool,
     pub thread_deletion: bool,
+    pub thread_switch: bool,
     pub catalog_tx: Option<mpsc::Sender<proposal::CatalogRequest>>,
     pub sessions: HashMap<String, SessionSpec>,
     /// Last archive revision observed in this machine's configuration.
@@ -169,6 +170,7 @@ pub const ARCHIVED: &str = "This thread is archived. Restore it before making ch
 
 /// A status report for the hub.
 pub struct Status {
+    pub location: Option<weft_proto::LocationRequest>,
     pub events: Option<weft_proto::EventMarks>,
     pub id: String,
     pub state: SessionState,
@@ -258,6 +260,7 @@ pub enum Cmd {
         run_id: String,
         next: Box<SessionSpec>,
         checkout: bool,
+        ticket: Option<String>,
         reply: oneshot::Sender<Result<String, String>>,
     },
     RunHistory(oneshot::Sender<Reply>),
@@ -552,6 +555,7 @@ struct Session {
     blocking: HashSet<usize>,
     submitting: HashMap<String, input::Submission>,
     catalog_turn: Option<watch::Sender<()>>,
+    location: Option<proposal::Location>,
     remote_jobs: HashMap<String, oneshot::Sender<()>>,
     remote_turn: Option<String>,
     authorizations: HashMap<String, String>,
@@ -701,6 +705,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             blocking: HashSet::new(),
             submitting: HashMap::new(),
             catalog_turn: None,
+            location: None,
             remote_jobs: HashMap::new(),
             remote_turn: None,
             authorizations: HashMap::new(),
@@ -997,9 +1002,10 @@ impl Session {
                 run_id,
                 next,
                 checkout,
+                ticket,
                 reply,
             } => {
-                let _ = reply.send(self.prepare_run(&run_id, *next, checkout).await);
+                let _ = reply.send(self.prepare_run(&run_id, *next, checkout, ticket).await);
             }
             Cmd::RunDirectory(end, reply) => {
                 let parts = &self.meta.timeline.parts;
@@ -1684,7 +1690,15 @@ impl Session {
         }
         self.state = state;
         self.notify_attention();
-        self.report();
+        if !completed
+            || stopped
+            || !self.meta.queue.is_empty()
+            || !self.open.is_empty()
+            || self.writable().is_err()
+        {
+            self.location = None;
+        }
+        self.report_with_location(self.location.as_ref().map(|l| l.request.clone()));
         if self.meta.timeline.ready_wake.is_some() {
             // The clock releases this exact entry only on a live Hub.
             let _ = self.shared.store.agenda.send(Some(self.id.clone()));
@@ -2273,6 +2287,10 @@ impl Session {
     }
 
     fn report(&mut self) {
+        self.report_with_location(None);
+    }
+
+    fn report_with_location(&mut self, location: Option<weft_proto::LocationRequest>) {
         // Blocking background requests need a sidebar mark and a
         // notification. They do not make the foreground turn interruptible.
         let state = if !self.in_turn() && !self.blocking.is_empty() {
@@ -2284,11 +2302,12 @@ impl Session {
         let background = self.background();
         let question_seq = self.request_for_notice().map(|item| item.seq);
         let latest = (state, through, background, question_seq);
-        if self.reported == Some(latest) {
+        if self.reported == Some(latest) && location.is_none() {
             return;
         }
         self.reported = Some(latest);
         let _ = self.shared.status.send(Status {
+            location,
             events: (!self.storage_failed)
                 .then(|| self.meta.timeline.events.clone())
                 .flatten(),

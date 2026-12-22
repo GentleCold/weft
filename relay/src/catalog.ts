@@ -1,6 +1,6 @@
 import type {
   Preset, ClientToHub, DaemonToHub, HubToClient, HubToDaemon, Machine, Project, Session, SessionSpec, SpaceIndex,
-  ThreadRevision, ThreadSelection,
+  LocationRequest, ThreadRevision, ThreadSelection,
 } from "../../app/src/proto";
 import { pinOrders, updatePins } from "../../app/src/lib/directory";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
@@ -10,6 +10,7 @@ import { References, type Grant, type RouteChanges } from "./references";
 
 type RecordOf = Machine | Project | Preset | Session;
 type Start = Extract<ClientToHub, { type: "create_session" | "fork_session" | "import_session" | "continue_session" }>;
+export type Preparation = Extract<HubToDaemon, { type: "prepare_run" | "make_worktree" | "copy_session" | "import_session" }>;
 export type Hello = Extract<DaemonToHub, { type: "hello" }> & { room: string };
 const now = () => Math.floor(Date.now() / 1000);
 const active = (s: Session) => s.background || s.state === "running" || s.state === "needs_input";
@@ -302,7 +303,7 @@ export class Catalog {
       .map(({ id, name, cwd }) => ({ id, name, cwd }));
     return { type: "config", preparing, purged: machine.purged, presets, sessions, projects,
       thread_defaults: machine.thread_defaults,
-      project_registration: true, thread_deletion: true, via: !!machine.via };
+      project_registration: true, thread_deletion: true, thread_switch: true, via: !!machine.via };
   }
 
   async isolate(id: string, isolated: boolean) {
@@ -806,7 +807,21 @@ export class Catalog {
     return avatar;
   }
 
-  start(m: Start, request_id: string): { machine: string; session: Session; command: HubToDaemon | null } {
+  relocate(machine: string, id: string, move: LocationRequest, request_id: string) {
+    const old = this.observed({ id, run_id: move.run_id, archive_seen: move.archive_seen });
+    check(this.owner(old) === machine && !old.archived && !old.needs_access && !active(old));
+    const project = this.projects.get(key(move.project_id));
+    check(project && project.machine_id === machine);
+    const worktree = move.worktree === null ? null : field(move.worktree);
+    check(worktree === null || worktree.length > 0);
+    check(project.id !== old.project_id || worktree !== old.worktree || (!worktree && project.cwd !== old.cwd));
+    const session = { ...old, run_id: random(), project_id: project.id, cwd: project.cwd, worktree };
+    const command: Preparation = { type: "prepare_run", request_id, id, run_id: old.run_id,
+      next: this.spec(session), checkout: false, existing: !!worktree, ticket: key(move.ticket) };
+    return { session, command };
+  }
+
+  start(m: Start, request_id: string): { machine: string; session: Session; command: Preparation | null } {
     const source = m.type === "fork_session" ? this.observed(m) : undefined;
     const p = this.projects.get(m.type === "fork_session" ? source?.project_id ?? "" : m.project_id);
     const b = this.presets.get(m.type === "fork_session" ? source?.preset_id ?? "" : m.preset_id);
@@ -816,12 +831,21 @@ export class Catalog {
     check(!source?.archived);
     const target = random();
     const choice = m.type === "create_session" || m.type === "continue_session" ? m : null;
-    const branch = choice?.worktree ? field(choice.worktree).trim() || null : null;
+    const reuse = choice?.reuse;
+    const discovered = reuse && "branch" in reuse ? reuse : undefined;
+    const existing = discovered ? true : undefined;
+    if (discovered) {
+      // Older daemons ignore extra fields and could mistake reuse for creation.
+      check(/^\d+\.\d+\.\d+$/.test(machine.version) &&
+        machine.version.localeCompare("0.1.33", "en", { numeric: true }) >= 0);
+      check(!choice?.worktree && !("id" in discovered) && field(discovered.branch).length);
+    }
+    const branch = discovered?.branch ?? (choice?.worktree ? field(choice.worktree).trim() || null : null);
     const selection = m.type === "fork_session" ? this.selection(machine.id, source!) :
       this.selection(machine.id, { preset_id: b.id, provider_id: m.provider_id, model: m.model, effort: m.effort ?? null });
     const { provider_id, model } = selection;
     const effort = b.cli === "agy" ? null : b.last_effort ?? (b.cli === "codex" ? "xhigh" : "high");
-    const checkout = choice?.reuse ? this.observed(choice.reuse) : undefined;
+    const checkout = reuse && !("branch" in reuse) ? this.observed(reuse) : undefined;
     check(!checkout || !branch && checkout.project_id === p.id && checkout.worktree &&
       !checkout.archived && !checkout.needs_access);
     if (m.type === "continue_session") {
@@ -833,7 +857,7 @@ export class Catalog {
           m.effort ?? (this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort),
         cwd: checkout?.cwd ?? p.cwd, worktree: checkout?.worktree ?? branch };
       return { machine: machine.id, session, command: { type: "prepare_run", request_id, id: old.id,
-        run_id: old.run_id, next: this.spec(session), checkout: !!branch } };
+        run_id: old.run_id, next: this.spec(session), checkout: !!branch && !existing, existing } };
     }
     // A native conversation can resolve to a different CLI default model.
     const importingDefault = m.type === "import_session" && b.cli === "agy" && !model;
@@ -851,10 +875,10 @@ export class Catalog {
       check(Array.isArray(through) && through.length === 2 &&
         through[0] <= 0xffffffff && through.every((n) => Number.isSafeInteger(n) && n >= 0));
     }
-    const command: HubToDaemon | null = source ? { type: "copy_session", request_id, source: source.id, target, through }
+    const command: Preparation | null = source ? { type: "copy_session", request_id, source: source.id, target, through }
       : m.type === "import_session" ? { type: "import_session", request_id, target, cwd: p.cwd,
           preset_id: b.id, cli_session: field(m.cli_session, 8192), title: session.title }
-      : branch ? { type: "make_worktree", request_id, cwd: p.cwd, branch } : null;
+      : branch ? { type: "make_worktree", request_id, cwd: p.cwd, branch, existing } : null;
     return { machine: machine.id, session, command };
   }
 }

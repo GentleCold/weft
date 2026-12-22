@@ -198,6 +198,7 @@ impl Requests {
                         | MachineQuery::Usage { .. }
                         | MachineQuery::ListDir { .. }
                         | MachineQuery::Search { .. }
+                        | MachineQuery::Worktrees { .. }
                         | MachineQuery::CliSessions { .. }
                         | MachineQuery::Excerpt { .. }
                         | MachineQuery::Archive {

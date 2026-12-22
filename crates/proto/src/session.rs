@@ -468,6 +468,9 @@ pub struct QuotaWindow {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MachineQuery {
+    Worktrees {
+        project_id: String,
+    },
     #[ts(skip)]
     #[serde(rename = "notes")]
     Retired,
@@ -795,6 +798,9 @@ pub struct MemoryFile {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
+    Worktrees {
+        branches: Vec<String>,
+    },
     Stashes {
         entries: Vec<StashPreview>,
     },

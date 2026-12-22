@@ -750,3 +750,51 @@ test("only a committed outgoing mention counts and restoring invalidates deletio
   assert.throws(() => change({ target: archived, purge: true }));
   assert.throws(() => change({ target: archived, scope: fresh.scope, purge: true }));
 });
+
+test("Git discovery opens a branch without requesting a new checkout or needing a donor thread", () => {
+  const { hub, machine, project, preset, parent } = catalog();
+  const host = hub.machines.get(machine);
+  const create = { type: "create_session", preset_id: preset, project_id: project, model: "sample",
+    worktree: null, reuse: { branch: "feat/test" } };
+  host.version = "0.1.32";
+  assert.throws(() => hub.start(create, "request"));
+  host.version = "0.1.33";
+  assert.throws(() => hub.start({ ...create, worktree: "new" }, "request"));
+  assert.throws(() => hub.start({ ...create, reuse: { branch: "" } }, "request"));
+  assert.deepEqual(hub.start(create, "request").command, {
+    type: "make_worktree", request_id: "request", branch: "feat/test", cwd: parent.cwd, existing: true,
+  });
+  const edit = { ...create, type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  const change = hub.start(edit, "request");
+  assert.equal(change.command.existing, true);
+  assert.equal(change.command.checkout, false);
+  assert.equal(change.command.next.worktree, "feat/test");
+  assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
+});
+
+test("turn-end location changes preserve the current selection and require the owning idle revision", () => {
+  const { hub, machine, project, parent } = catalog();
+  const move = { project_id: project, worktree: "topic/a", ticket: "e".repeat(32),
+    run_id: parent.run_id, archive_seen: 0 };
+  const change = (patch = {}) => hub.relocate(machine, parent.id, { ...move, ...patch }, "request");
+  const { session, command } = change();
+  assert.deepEqual(session, { ...parent, run_id: session.run_id, worktree: move.worktree });
+  assert.notEqual(session.run_id, parent.run_id);
+  assert.equal(command.ticket, move.ticket);
+  assert.equal(command.checkout, false);
+  assert.equal(command.existing, true);
+  assert.throws(() => hub.relocate("f".repeat(32), parent.id, move, "request"));
+  assert.throws(() => change({ archive_seen: 1 }));
+  assert.throws(() => change({ run_id: "f".repeat(32) }));
+  assert.throws(() => change({ worktree: null }));
+  const other = "1".repeat(32);
+  hub.projects.set(other, { id: other, machine_id: "2".repeat(32), cwd: "/other" });
+  assert.throws(() => change({ project_id: other }));
+  hub.projects.get(other).machine_id = machine;
+  assert.equal(change({ project_id: other, worktree: null }).session.cwd, "/other");
+  for (const patch of [{ state: "running" }, { state: "needs_input" }, { background: true },
+    { archived: "old" }, { needs_access: true }]) {
+    hub.sessions.set(parent.id, { ...parent, ...patch });
+    assert.throws(() => change());
+  }
+});

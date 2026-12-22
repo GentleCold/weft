@@ -356,6 +356,20 @@ cannot pause, the message waits. Use `--mode queue` to wait for the turn
 to finish naturally. Stop is independent. Check an uncertain delivery
 before retrying.
 
+Use `weft switch --list` to see existing branches under `.weft/worktrees`,
+including checkouts with no active Weft thread. Use
+`weft switch --worktree feat/search` to move the current thread there, or `weft switch --root` to
+return to the project directory. Add `--project NAME_OR_ID` to choose another
+registered local project. By itself, `--project NAME_OR_ID` selects that
+project's directory. The client offers these branches when starting or
+moving a thread. Update the Hub and daemon to 0.1.33 or later.
+
+A pending switch leaves the running process in place. It takes effect only
+after this turn succeeds and the thread is idle. A stop, failure, queued
+message or background task cancels the request. Check the location before
+continuing. History stays in this thread. The next turn in a different
+directory starts a fresh native session with the same account and engine.
+
 An agent starts an empty thread with `weft create`. The local defaults
 match the current harness, account, model and effort. Use `--harness`
 (`codex`, `claude` or `agy`), `--account` for native login or `--provider`

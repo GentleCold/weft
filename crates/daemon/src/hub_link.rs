@@ -325,9 +325,10 @@ async fn connection(
                             last.retain(|id, _| config.sessions.contains_key(id));
                             for id in ids {
                                 // A session that has not reported is not running.
-                                let report = match last.get(&id) {
+                                let report = match last.get_mut(&id) {
                                     Some(report) => status_frame(report)?,
                                     None => frame(&DaemonToHub::SessionStatus {
+                                        location: None,
                                         events: outcomes.get(&id).cloned(),
                                         id,
                                         state: SessionState::Idle,
@@ -371,17 +372,25 @@ async fn connection(
                                 let _ = control.outgoing.send(DaemonToHub::RemoteDirectory { job, challenge, directory });
                             });
                         }
-                        HubToDaemon::PrepareRun { request_id, id, run_id, next, checkout } => {
+                        HubToDaemon::PrepareRun { request_id, id, run_id, next, checkout, existing, ticket } => {
                             node.config().preparing.lock().unwrap().insert(next.run_id.clone());
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
-                                let cwd = node.prepare_run(&id, &run_id, next, checkout).await.ok();
+                                let cwd = node.prepare_run(&id, &run_id, *next, checkout,
+                                    existing.unwrap_or(false), ticket).await.ok();
                                 DaemonToHub::RunPrepared { request_id, cwd }
                             });
                         }
-                        HubToDaemon::MakeWorktree { request_id, cwd, branch } => {
+                        HubToDaemon::MakeWorktree { request_id, cwd, branch, existing } => {
+                            let config = node.config();
                             prepare(answer, request_id, move |request_id| async move {
-                                let cwd = worktree::prepare(&cwd, &branch).await.ok();
+                                let cwd = if existing == Some(true) {
+                                    if config.projects.iter().any(|p| p.cwd == cwd) {
+                                        worktree::existing(&cwd, &branch).await.ok()
+                                    } else { None }
+                                } else {
+                                    worktree::prepare(&cwd, &branch).await.ok()
+                                };
                                 DaemonToHub::WorktreeMade { request_id, cwd }
                             });
                         }
@@ -446,9 +455,9 @@ async fn connection(
                     answers.pending = None;
                 }
                 Some(report) = status.recv() => {
-                    let latest = last.entry(report.id.clone()).insert_entry(report);
+                    let mut latest = last.entry(report.id.clone()).insert_entry(report);
                     if synced {
-                        wire.tx.send(&status_frame(latest.get())?).await?;
+                        wire.tx.send(&status_frame(latest.get_mut())?).await?;
                     }
                 }
                 _ = ping.tick() => {
@@ -466,8 +475,9 @@ async fn connection(
     }
 }
 
-fn status_frame(report: &Status) -> anyhow::Result<String> {
+fn status_frame(report: &mut Status) -> anyhow::Result<String> {
     frame(&DaemonToHub::SessionStatus {
+        location: report.location.take(),
         id: report.id.clone(),
         events: report.events.clone(),
         state: report.state,

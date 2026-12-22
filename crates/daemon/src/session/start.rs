@@ -270,6 +270,7 @@ impl Session {
             self.return_receipt(sender, &item.id, status);
         }
         self.committed = item.seq;
+        self.location = None;
         self.last_prompt = Some(self.items.len());
         self.items.push(item.clone());
         if !accepted {

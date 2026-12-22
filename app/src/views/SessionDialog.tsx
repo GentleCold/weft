@@ -1,17 +1,20 @@
-import { createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import { threadChoices } from "../lib/accounts";
+import { createLoad } from "../lib/load";
 import { newer } from "../lib/update";
 import { projectName } from "../lib/names";
 import { reasonOf } from "../lib/format";
 import { byId } from "../lib/list";
 import { EFFORTS, type Effort, type Preset, type Project, type ProviderInfo, type Session } from "../proto";
 import { hasUnfinishedAnswers } from "../state/answers";
-import { continueSession, createSession, executing, hub, machineOf, sessionOf, tuneSession } from "../state/hub";
+import {
+  continueSession, createSession, executing, hub, machineOf, sessionOf, targetOfMachine, tuneSession,
+} from "../state/hub";
 import { profiles } from "../state/profiles";
 import { outbox } from "../state/outbox";
-import { content, modelEfforts } from "../state/sessions";
+import { ask, content, modelEfforts } from "../state/sessions";
 import { fold, fromPane, isFolded, select, setDialog } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
@@ -161,8 +164,30 @@ export function SessionDialog(props: {
       return [...choices.values()];
     });
   });
+  const discover = () => {
+    const host = byId(hub.machines, machine);
+    return host?.online && newer(host.version, "0.1.32") && newer(hub.version, "0.1.32") ? project()?.id : undefined;
+  };
+  const scan = createLoad(async (_, signal) => {
+    const target = targetOfMachine(machine);
+    const project_id = discover();
+    if (!target || !project_id) throw new Error(t.link.machineOffline);
+    const { branches } = await ask(target, { kind: "worktrees", project_id }, "worktrees", signal);
+    return { project_id, branches, at: Date.now() };
+  }, { clearOnError: true });
+  createEffect(discover, (id) => {
+    if (id) scan.reload();
+    return scan.cancel;
+  });
   const [tree, setTree] = createSignal(thread?.worktree ? thread.id : "");
   const [branch, setBranch] = createSignal("");
+  const discovered = createMemo(() => {
+    const result = scan.data();
+    if (!result || result.project_id !== discover()) return [];
+    const known = new Set(trees().map((s) => s.worktree));
+    return result.branches.filter((name) => !known.has(name) || tree() === "branch:" + name);
+  });
+  const existing = createMemo(() => discovered().find((name) => tree() === "branch:" + name));
   const reuse = () => byId(trees(), tree());
   const [saving, setSaving] = createSignal(false);
   const [problem, setProblem] = createSignal("");
@@ -177,9 +202,9 @@ export function SessionDialog(props: {
   };
   const unchanged = () => !!thread && thread.project_id === projectId() &&
     sameModel() && (reuse()?.cwd ?? project()?.cwd) === thread.cwd &&
-    tree() !== "new";
+    tree() !== "new" && !existing();
   const disabled = () => saving() || missing() || !!warning() || (unchanged() && effort() === (thread?.effort ?? undefined)) ||
-    (tree() === "new" ? !branch().trim() : !!tree() && !reuse());
+    (tree() === "new" ? !branch().trim() : !!tree() && !reuse() && (!existing() || scan.busy()));
 
   let closed = false;
   onCleanup(() => { closed = true; });
@@ -198,7 +223,8 @@ export function SessionDialog(props: {
     const level = selectedEffort();
     const checkout = tree() === "new" ? branch().trim() : null;
     const selection = model().trim() || null;
-    const shared = reuse()?.id ?? null;
+    const found = existing();
+    const shared = found ? { branch: found } : reuse()?.id ?? null;
     setSaving(true);
     setProblem("");
     try {
@@ -285,15 +311,26 @@ export function SessionDialog(props: {
                   onChange={(value) => setEffort(value ? value as Effort : undefined)} />
               </Field>
             </Show>
-            <Field label={t.session.checkout} hint={reuse() && reuse()!.id !== thread?.id ? t.session.reuse : undefined}>
-              <Select value={tree()} disabled={saving()} find={trees().length > 6 ? t.session.pickTree : undefined}
+            <Field label={t.session.checkout} hint={scan.busy() ? t.session.scanning :
+              reuse() && reuse()!.id !== thread?.id ? t.session.reuse : undefined}>
+              <Select value={tree()} disabled={saving()}
+                onOpen={() => {
+                  if (discover() && !scan.busy() && Date.now() - (scan.data()?.at ?? 0) > 3000) scan.reload();
+                }}
+                find={trees().length + discovered().length > 6 ? t.session.pickTree : undefined}
                 options={[
                   { value: "", label: t.session.direct, note: project()?.cwd },
                   { value: "new", label: t.session.newCheckout },
-                  ...trees().map((one) => ({ value: one.id, label: one.worktree!,
-                    note: one.id === thread?.id ? t.session.current : one.cwd })),
+                  ...trees().filter((one) => one.worktree !== existing()).map((one) => ({
+                    value: one.id, label: one.worktree!, note: one.id === thread?.id ? t.session.current : one.cwd,
+                  })),
+                  ...discovered().map((name) => ({ value: "branch:" + name, label: name, note: t.session.fromGit })),
                 ]} onChange={setTree} />
             </Field>
+            <Show when={discover() && scan.problem()}>
+              <p role="alert" class="problem">{t.session.scanFailed} <button type="button" class="link"
+                disabled={saving()} onClick={scan.reload}>{t.settings.retry}</button></p>
+            </Show>
             <Show when={tree() === "new"}>
               <Field label={t.session.branch}>
                 <input class="mono" required disabled={saving()} value={branch()} autocapitalize="off" spellcheck={false}

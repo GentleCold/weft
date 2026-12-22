@@ -520,23 +520,29 @@ export function executing(s: Session): boolean {
   return !!s.background || s.state === "running" || s.state === "needs_input";
 }
 
+type Reuse = string | { branch: string } | null;
+
+function worktreeSource(reuse: Reuse) {
+  return typeof reuse === "string" ? currentRevision(reuse) : reuse;
+}
+
 export function createSession(
   presetId: string, projectId: string, worktree: string | null = null, model: string | null = null,
-  reuse: string | null = null, effort?: Preset["last_effort"], provider_id?: string,
+  reuse: Reuse = null, effort?: Preset["last_effort"], provider_id?: string,
 ): Promise<string> {
   return sessionFrom((request_id) => ({
     type: "create_session", request_id, preset_id: presetId, project_id: projectId,
-    worktree: worktree?.trim() || null, model, effort, provider_id, reuse: reuse ? currentRevision(reuse) : null,
+    worktree: worktree?.trim() || null, model, effort, provider_id, reuse: worktreeSource(reuse),
   }));
 }
 
 export function continueSession(
-  session: Session, preset: string, model: string | null, project: string, branch: string | null, reuse: string | null,
+  session: Session, preset: string, model: string | null, project: string, branch: string | null, reuse: Reuse,
   effort?: Preset["last_effort"], provider_id?: string,
 ) {
   return sessionFrom((request_id) => ({
     type: "continue_session", request_id, ...threadRevision(session), project_id: project,
-    preset_id: preset, provider_id, model, effort, worktree: branch, reuse: reuse ? currentRevision(reuse) : null,
+    preset_id: preset, provider_id, model, effort, worktree: branch, reuse: worktreeSource(reuse),
   }));
 }
 
