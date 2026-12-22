@@ -761,8 +761,17 @@ mod tests {
             assert!(matches!(rx.recv().await, Some(AgentEvent::TurnEnd {
                 outcome: Turn::Failed(reason), ..
             }) if reason == "claude_unknown_skill"));
-            adapter.local_output = None;
+            adapter.rejected_command = false;
         }
+        adapter.local_output("first".into(), missing);
+        adapter.local_output("second".into(), "additional diagnostic");
+        adapter.handle(result("")).await.unwrap();
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
+        assert!(matches!(rx.recv().await, Some(AgentEvent::TurnEnd {
+            outcome: Turn::Failed(reason), ..
+        }) if reason == "claude_unknown_skill"));
+        adapter.rejected_command = false;
+        adapter.local_output = None;
         adapter.handle(result("line one\nline two")).await.unwrap();
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {
             body: ItemBody::Agent { text, done: true }, ..

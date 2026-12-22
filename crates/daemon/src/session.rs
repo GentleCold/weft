@@ -856,12 +856,12 @@ impl Session {
                 }
                 _ = tokio::time::sleep_until(wake) => {
                     self.flush();
-                    if !self.in_turn() && self.open.is_empty() && self.last_active.elapsed() > AGENT_IDLE
-                        && self.agent.take().is_some() {
-                        self.notify_attention();
+                    if !self.in_turn() && self.last_active.elapsed() > AGENT_IDLE {
+                        self.match_agent(None);
                     }
                     let unwatched = self.live.idle() && self.drafts.as_ref().is_none_or(|tx| tx.receiver_count() == 0);
-                    if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK {
+                    if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK
+                        && self.claude_writer.as_ref().is_none_or(|writer| writer.is_finished()) {
                         break;
                     }
                 }

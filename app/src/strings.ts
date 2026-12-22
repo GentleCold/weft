@@ -1453,7 +1453,7 @@ export const t = {
     downloadHint: "点「更新」由 Weft 验签，再由系统确认安装。",
     signHint: "先用发布页的签名校验清单核对原始 IPA，再用自己的 Apple 证书签名安装。",
     nothing: "这个版本里没有这个平台的安装包。",
-    failed: (reason: string) => `没有更新成功：${reason}`,
+    failed: (version: string, reason: string) => `未能更新到 ${version}，${reason}`,
     page: "打开发布页",
     latest: "查看最新发布",
     packagePage: "手动下载安装包",

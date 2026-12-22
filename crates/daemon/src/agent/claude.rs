@@ -49,6 +49,7 @@ struct Adapter {
     requests: u64,
     menu: super::slash::Menu,
     command: bool,
+    rejected_command: bool,
     local_output: Option<String>,
 }
 
@@ -221,7 +222,10 @@ pub async fn run(
                     // handoff, let Claude flush it on EOF before --resume.
                     if !adapter.active && adapter.background.is_empty() {
                         drop(adapter.stdin);
-                        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()).await;
+                        let wait = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait());
+                        if !matches!(wait.await, Ok(Ok(_))) {
+                            child.kill().await?;
+                        }
                     }
                     return Ok(());
                 }
@@ -233,6 +237,7 @@ pub async fn run(
                     adapter.interrupting = None;
                     adapter.usage = Usage::default();
                     adapter.local_output = None;
+                    adapter.rejected_command = false;
                     // A stream-json /plan is a terminal-only command.
                     // We launched with the CLI's plan permission mode.
                     let text = if launch.plan {
@@ -315,6 +320,7 @@ impl Adapter {
             requests: 0,
             menu: Default::default(),
             command: false,
+            rejected_command: false,
             local_output: None,
         }
     }
@@ -499,9 +505,7 @@ impl Adapter {
                     let text = message["result"].as_str().unwrap_or_default().trim();
                     let receipt_only =
                         self.local_output.is_none() && !self.streams.contains_key("");
-                    if self.local_output.as_deref().is_some_and(unknown_command)
-                        || receipt_only && unknown_command(text)
-                    {
+                    if self.rejected_command || receipt_only && unknown_command(text) {
                         Turn::Failed("claude_unknown_skill".into())
                     } else {
                         if receipt_only {
@@ -557,10 +561,11 @@ impl Adapter {
         if text.is_empty() || self.local_output.as_deref() == Some(text) {
             return;
         }
-        self.local_output = Some(text.to_owned());
         if self.command && unknown_command(text) {
+            self.rejected_command = true;
             return; // The turn notice explains how to recover.
         }
+        self.local_output = Some(text.to_owned());
         self.emit(AgentEvent::Upsert {
             id,
             body: ItemBody::Agent {

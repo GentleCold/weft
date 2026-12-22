@@ -20,8 +20,7 @@ const [checking, setChecking] = createSignal(false);
 const [download, setDownload] = createSignal<{ version: string; percent: number }>();
 const [checkFailed, setCheckFailed] = createSignal(false);
 const [failure, setFailure] = createSignal<{ version: string; text: string }>();
-const installError = () => failure()?.version === appUpdate() ? failure()?.text : undefined;
-const problem = () => installError() || (checkFailed() ? t.update.checkFailed : "");
+const problem = () => failure()?.text || (checkFailed() ? t.update.checkFailed : "");
 const [hint, setHint] = createSignal<{ version: string; text: string }>();
 const busy = () => checking() || !!download();
 let pending = false;
@@ -32,7 +31,8 @@ async function refresh() {
   setChecking(true);
   setCheckFailed(false);
   try {
-    await checkClient();
+    const confirmed = await checkClient();
+    setFailure((previous) => previous?.version === confirmed ? previous : undefined);
   } catch {
     setCheckFailed(true);
   } finally {
@@ -63,7 +63,7 @@ async function update(version: string) {
       setHint({ version, text: result === "permission" ? t.update.permission : t.update.confirmAndroid });
     }
   } catch (error) {
-    setFailure({ version, text: t.update.failed(reasonOf(error)) });
+    setFailure({ version, text: t.update.failed(version, reasonOf(error)) });
   } finally {
     setDownload(undefined);
     pending = false;
@@ -105,7 +105,7 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
         <div class="form-foot">
           <p class="problem" role="alert">{problem()}</p>
           <Button onClick={latest}>{t.update.latest}</Button>
-          <Show when={installError()}>
+          <Show when={failure()}>
             <IconButton icon="close" label={t.common.close} onClick={() => setFailure(undefined)} />
           </Show>
         </div>

@@ -77,14 +77,17 @@ impl Session {
                 "Finish or stop the background work before starting a new agent process.".into(),
             );
         }
-        if let Some(mut writer) = self.claude_writer.take() {
+        if let Some(writer) = &mut self.claude_writer {
             // Even a stuck pipe must not block the session's command loop.
-            if tokio::time::timeout(Duration::from_secs(2), &mut writer)
+            if tokio::time::timeout(Duration::from_secs(2), writer)
                 .await
                 .is_err()
             {
-                writer.abort();
+                return Err(
+                    "Claude is still closing the previous session. Try again shortly.".into(),
+                );
             }
+            self.claude_writer = None;
             self.writable()?;
         }
         let start = if self.agent.is_none() {
