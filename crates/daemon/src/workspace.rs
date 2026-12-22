@@ -458,17 +458,31 @@ async fn diff_from_head(
     git_with_index(cwd, args, GIT_LIMIT, Some(&index)).await
 }
 
-fn numstat(stats: &str) -> impl Iterator<Item = NetChange> + '_ {
+struct Stat<'a> {
+    path: &'a str,
+    added: Option<u32>,
+    removed: Option<u32>,
+}
+
+impl Stat<'_> {
+    fn change(self) -> NetChange {
+        NetChange {
+            path: self.path.into(),
+            added: self.added,
+            removed: self.removed,
+            revision: None,
+            untracked: false,
+        }
+    }
+}
+
+fn numstat(stats: &str) -> impl Iterator<Item = Stat<'_>> {
     stats.split_terminator('\0').filter_map(|record| {
         let mut values = record.splitn(3, '\t');
-        let added = values.next()?.parse().ok();
-        let removed = values.next()?.parse().ok();
-        Some(NetChange {
-            revision: None,
-            path: values.next()?.into(),
-            untracked: false,
-            added,
-            removed,
+        Some(Stat {
+            added: values.next()?.parse().ok(),
+            removed: values.next()?.parse().ok(),
+            path: values.next()?,
         })
     })
 }
@@ -507,7 +521,7 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
     )?;
     let mut files: BTreeMap<_, _> = numstat(&stats)
         .take(DIR_LIMIT + 1)
-        .map(|file| (file.path.clone(), file))
+        .map(|file| (file.path.to_owned(), file.change()))
         .collect();
     let more_tracked = files.len() > DIR_LIMIT;
     let mut truncated = more_tracked;
@@ -541,8 +555,8 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
             selected.extend(paths.iter().map(String::as_str));
         }
         let actual = diff_from_head(cwd, data, &base, &selected).await?;
-        for file in numstat(&actual).filter(|file| replaced.contains(file.path.as_str())) {
-            files.insert(file.path.clone(), file);
+        for file in numstat(&actual).filter(|file| replaced.contains(file.path)) {
+            files.insert(file.path.to_owned(), file.change());
         }
     }
     truncated |= files.len() > DIR_LIMIT;
@@ -984,7 +998,7 @@ fn commit_files(message: Option<&str>, stats: &str) -> Reply {
             sum.removed += u64::from(file.removed.unwrap_or_default());
         }
         if files.len() < DIR_LIMIT {
-            files.push(file);
+            files.push(file.change());
         } else {
             truncated = true;
             if totals.is_none() {
