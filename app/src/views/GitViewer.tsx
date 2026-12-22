@@ -60,20 +60,8 @@ export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => vo
     (shown) => shown ? viewerDrawer(dismiss) : undefined);
   const directoryTree = createMemo(() => changeTree(list.data()?.files ?? []));
   const files = () => directoryTree().files;
-  const totals = createMemo(() => {
-    const data = list.data();
-    if (!range || !data || list.problem()) return;
-    if (data.totals) return data.totals;
-    // Older daemons only sent per-file counts.
-    if (!data.truncated && data.files) {
-      const sum = { added: 0, removed: 0 };
-      for (const file of data.files) {
-        sum.added += file.added ?? 0;
-        sum.removed += file.removed ?? 0;
-      }
-      return sum;
-    }
-  });
+  // Older daemons may have listed only the thread's subdirectory.
+  const totals = () => range && !list.problem() ? list.data()?.totals : undefined;
   const path = createMemo(() => {
     const pick = selected();
     if (pick && (!list.data() || list.data()?.truncated || files().some((file) => file.path === pick))) return pick;

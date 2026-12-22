@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
@@ -50,7 +51,7 @@ struct Adapter {
     menu: super::slash::Menu,
     command: bool,
     rejected_command: bool,
-    local_output: Option<String>,
+    local_outputs: HashSet<[u8; 32]>,
 }
 
 pub(super) fn spawn(launch: &Launch, args: Vec<String>) -> anyhow::Result<Child> {
@@ -252,7 +253,7 @@ pub async fn run(
                     adapter.active = true;
                     adapter.interrupting = None;
                     adapter.usage = Usage::default();
-                    adapter.local_output = None;
+                    adapter.local_outputs.clear();
                     adapter.rejected_command = false;
                     // A stream-json /plan is a terminal-only command.
                     // We launched with the CLI's plan permission mode.
@@ -337,7 +338,7 @@ impl Adapter {
             menu: Default::default(),
             command: false,
             rejected_command: false,
-            local_output: None,
+            local_outputs: HashSet::new(),
         }
     }
 
@@ -576,14 +577,13 @@ impl Adapter {
     // The SDK can echo a local result as a synthetic assistant message.
     fn local_output(&mut self, id: String, text: &str) {
         let text = text.trim_end();
-        if text.is_empty() || self.local_output.as_deref() == Some(text) {
-            return;
-        }
         if self.command && unknown_command(text) {
             self.rejected_command = true;
             return; // The turn notice explains how to recover.
         }
-        self.local_output = Some(text.to_owned());
+        if text.is_empty() || !self.local_outputs.insert(Sha256::digest(text).into()) {
+            return;
+        }
         self.emit(AgentEvent::Upsert {
             id,
             body: ItemBody::Agent {

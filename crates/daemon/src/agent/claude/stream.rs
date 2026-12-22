@@ -793,7 +793,7 @@ mod tests {
                 ..
             })
         ));
-        adapter.local_output = None;
+        adapter.local_outputs.clear();
         adapter.handle(result("line one\nline two")).await.unwrap();
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {
             body: ItemBody::Agent { text, done: true }, ..
@@ -805,14 +805,16 @@ mod tests {
                 ..
             })
         ));
-        adapter.local_output = None;
+        adapter.local_outputs.clear();
         adapter
             .handle(json!({
                 "type":"system","subtype":"local_command_output","content":"  once\n"
             }))
             .await
             .unwrap();
+        adapter.local_output("second".into(), "diagnostic");
         adapter.handle(result("  once\n")).await.unwrap();
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
         assert!(matches!(
             rx.recv().await,
@@ -821,7 +823,7 @@ mod tests {
                 ..
             })
         ));
-        adapter.local_output = None;
+        adapter.local_outputs.clear();
         adapter.local_output("context".into(), "context");
         adapter.handle(result("answer")).await.unwrap();
         for expected in ["context", "answer"] {
@@ -836,7 +838,7 @@ mod tests {
                 ..
             })
         ));
-        adapter.local_output = None;
+        adapter.local_outputs.clear();
         adapter.command = false;
         adapter
             .handle(result("Unknown skill: example"))
