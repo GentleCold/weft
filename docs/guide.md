@@ -560,6 +560,12 @@ an address and key under **Model providers**. Every harness can use a
 provider. Choose the source inside the thread. The model menu shows the
 provider's list or local suggestions. You can also enter a model ID.
 
+Select **Check quota** for an engine in machine settings or beside the
+native login in the thread form. Refresh to get a new snapshot, including
+reset times in your local time zone when available. These are plan limits,
+separate from token usage. An older CLI or an account without reported
+limits may have no reading. Saved providers do not use the native quota.
+
 Check updates manually or use one switch for all harnesses on this
 machine. A partial selection keeps its old behavior until you change
 the switch. Inspect raw settings on each harness row. Review

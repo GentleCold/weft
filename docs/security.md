@@ -81,6 +81,12 @@ opaque IDs of previously posted messages against the current owner's
 receipts. This check sends no text or attachments. A retry on the new
 machine requires your confirmation.
 
+When you request account limits, the selected machine runs the CLI with
+its native login. The CLI may contact its account service. Weft returns
+only quota labels, remaining values, window lengths and reset times
+through the encrypted client tunnel. It does not copy login credentials,
+account identifiers, raw output or quota history into the Hub.
+
 ## Shared inbox
 
 Only items you send from **Shared** enter the inbox. The Hub sees the

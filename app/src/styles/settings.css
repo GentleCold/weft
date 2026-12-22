@@ -179,6 +179,16 @@
   .harness-row .harness-tools { grid-area: 1 / 2; }
   .harness-row .profile-row { min-height: 32px; }
 }
+/* Keep account limits separate from the CLI install and login controls. */
+.account-quota { flex: 1 1 100%; min-width: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.harness .account-quota { padding-inline: 7px; }
+.quota-head, .quota-window { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; min-height: 28px; }
+.quota-head .link, .quota-window > :first-child { margin-right: auto; }
+.quota-head .link { padding-block: 5px; }
+.quota-window { padding-block: 4px; overflow-wrap: anywhere; }
+.quota-window strong { font-weight: 600; color: var(--ink); }
+.account-quota p { margin-block: 4px; }
+
 .backups .settings-heading small { font-size: 13px; }
 .backup-import { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .backup-import code { flex: 1 1 190px; overflow-wrap: anywhere; }

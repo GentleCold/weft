@@ -449,6 +449,19 @@ pub enum ProfileAction {
     },
 }
 
+/// One native account limit. Missing values never imply a full allowance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct QuotaWindow {
+    pub label: String,
+    pub minutes: Option<u32>,
+    pub remaining_percent: Option<f64>,
+    #[ts(type = "number | null")]
+    pub remaining_amount: Option<u64>,
+    /// Unix milliseconds.
+    #[ts(type = "number | null")]
+    pub resets_at: Option<i64>,
+}
+
 /// Something a client asks of a machine that is about no session. A path
 /// may begin with `~`, the home directory, which is also what a relative
 /// path is taken from.
@@ -501,6 +514,9 @@ pub enum MachineQuery {
         action: Transfer,
         /// The selected mapping at preparation, installation and verification.
         sessions: Vec<HistoryLink>,
+    },
+    AccountQuota {
+        cli: Cli,
     },
     Harness {
         cli: Cli,
@@ -902,6 +918,9 @@ pub enum Reply {
         receipt: String,
     },
 
+    AccountQuota {
+        windows: Vec<QuotaWindow>,
+    },
     Harness {
         /// A preference change never waits for version detection.
         installed: Option<String>,

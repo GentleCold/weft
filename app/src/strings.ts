@@ -1195,6 +1195,19 @@ export const t = {
     kept: "原项目和会话仍可用。请在新机器上重新配置远端和登录信息。",
     duplicate: "目标项目已存在，请换一个新目录。",
   },
+  quota: {
+    check: "查看额度",
+    hide: "收起额度",
+    refresh: "刷新账号额度",
+    checking: "正在查询…",
+    updated: (time: string) => time + " 更新",
+    reset: (time: string) => time + " 重置",
+    left: (value: string) => "剩余 " + value,
+    period: (minutes: number) => minutes % 1440 === 0 ? minutes / 1440 + " 天"
+      : minutes % 60 === 0 ? minutes / 60 + " 小时" : minutes + " 分钟",
+    empty: "当前登录账号未提供额度数据。",
+    failed: "暂时无法读取额度，请检查引擎版本和登录状态后刷新。",
+  },
   preset: {
     failed: "此机器暂时无法使用所选引擎。",
     cli: "引擎",

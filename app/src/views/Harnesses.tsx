@@ -9,6 +9,7 @@ import { ask } from "../state/sessions";
 import { newTerminal } from "../state/terminals";
 import { configKeys } from "../state/ui";
 import { t } from "../strings";
+import { AccountQuota } from "./AccountQuota";
 import { HarnessSettings } from "./HarnessSettings";
 import { Button, Icon } from "./ui";
 
@@ -129,6 +130,7 @@ export function Harnesses(props: {
             </Button>}
           </Show>
         </div>
+        <AccountQuota machine={props.machine} cli={cli} />
         <Show when={preview()}>
           <HarnessSettings machine={props.machine.id} cli={cli} />
         </Show>

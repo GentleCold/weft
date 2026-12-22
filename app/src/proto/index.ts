@@ -75,6 +75,7 @@ export type * from "./Question";
 export type * from "./QueueSlot";
 export type * from "./Queued";
 export type * from "./QueuedReply";
+export type * from "./QuotaWindow";
 export type * from "./ReadThread";
 export type * from "./Recurrence";
 export type * from "./Registration";

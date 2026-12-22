@@ -46,6 +46,13 @@ uses the turn index and the related-items index to page backward to that
 prompt. Each edits page identifies its prompt. Ignore unscoped pages
 from older daemons to keep unrelated patches out of the summary.
 
+Clients send the on-demand account quota query to daemons from 0.1.32.
+The adapter runs a short-lived CLI outside the project with provider
+variables removed. Codex reads account rate limits, Claude Code uses
+the usage control request without behavioral attribution and Antigravity
+reads JSON from its usage command. Unknown windows stay unknown.
+No prompt, provider fallback or thread is involved.
+
 Registration advertises harnesses without creating directories or projects.
 An explicitly chosen general project still supplies the default for remote execution.
 A thread has a stable ID. Each installed harness has a machine-local identity.

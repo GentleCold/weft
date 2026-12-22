@@ -159,7 +159,11 @@ pub async fn connect(
         all.extend(["-c".to_string(), r#"model_provider="openai""#.to_string()]);
     }
     all.extend_from_slice(args);
-    let mut rpc = Rpc::new(start(launch, &all, env)?, false)?;
+    initialize(start(launch, &all, env)?).await
+}
+
+pub(super) async fn initialize(child: tokio::process::Child) -> anyhow::Result<Rpc> {
+    let mut rpc = Rpc::new(child, false)?;
     rpc.call(
         "initialize",
         json!({ "clientInfo": { "name": "weft", "title": "Weft", "version": VERSION },

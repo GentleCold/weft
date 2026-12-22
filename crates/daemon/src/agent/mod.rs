@@ -14,6 +14,7 @@ pub(crate) mod input;
 mod local;
 mod mcp;
 mod memory;
+pub(crate) mod quota;
 mod rpc;
 pub(crate) mod skills;
 mod slash;

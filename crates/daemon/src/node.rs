@@ -874,6 +874,10 @@ impl Node {
                     )
                     .await
             }
+            MachineQuery::AccountQuota { cli } => crate::agent::quota::read(cli)
+                .await
+                .map(|windows| Reply::AccountQuota { windows })
+                .map_err(|_| "Could not read account limits.".to_string()),
             MachineQuery::Profiles { change } => self
                 .profiles
                 .apply(self.config(), change)

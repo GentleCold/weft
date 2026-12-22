@@ -13,6 +13,7 @@ import type { MessageHit } from "./MessageHit";
 import type { NetChange } from "./NetChange";
 import type { Passage } from "./Passage";
 import type { ProviderInfo } from "./ProviderInfo";
+import type { QuotaWindow } from "./QuotaWindow";
 import type { ReviewPoint } from "./ReviewPoint";
 import type { ReviewRange } from "./ReviewRange";
 import type { RunLocation } from "./RunLocation";
@@ -50,7 +51,7 @@ space: SpaceIndex | null, } | { "kind": "project_chunk", data: string, } | { "ki
 /**
  * The exact index signed when a destination preset was replaced.
  */
-space?: SpaceIndex, } | { "kind": "archive_status", space: SpaceIndex, receipt: string, } | { "kind": "harness",
+space?: SpaceIndex, } | { "kind": "archive_status", space: SpaceIndex, receipt: string, } | { "kind": "account_quota", windows: Array<QuotaWindow>, } | { "kind": "harness",
 /**
  * A preference change never waits for version detection.
  */
