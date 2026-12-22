@@ -10,7 +10,12 @@ use weft_proto::{Cli, QuotaWindow};
 
 use super::{codex, pipes, write_line, PROVIDER_KEYS};
 
-pub(crate) async fn read(cli: Cli) -> anyhow::Result<Vec<QuotaWindow>> {
+pub(crate) async fn read(
+    cli: Cli,
+    config: &crate::session::Config,
+    project: Option<&str>,
+    worktree: Option<&str>,
+) -> anyhow::Result<Vec<QuotaWindow>> {
     let _active = weft_common::release::ACTIVITY.try_read()?;
     tokio::time::timeout(Duration::from_secs(15), async {
         let dir = tempfile::tempdir()?;
@@ -23,6 +28,42 @@ pub(crate) async fn read(cli: Cli) -> anyhow::Result<Vec<QuotaWindow>> {
             .kill_on_drop(true);
         for key in PROVIDER_KEYS {
             command.env_remove(key);
+        }
+        // Match the selected native login without loading the project's hooks,
+        // executable overrides, or any provider configuration.
+        if let Some(key) = super::home_key(cli) {
+            let (cwd, env) = match (project, worktree) {
+                (None, None) => (
+                    dirs::home_dir().context("missing home")?,
+                    Default::default(),
+                ),
+                (Some(id), tree) => {
+                    let path = if let Some(thread) = tree {
+                        let spec = config
+                            .available_session(thread, true)
+                            .map_err(anyhow::Error::msg)?;
+                        ensure!(spec.project_id == id && spec.worktree.is_some());
+                        &spec.cwd
+                    } else {
+                        &config
+                            .projects
+                            .iter()
+                            .find(|p| p.id == id)
+                            .context("unknown project")?
+                            .cwd
+                    };
+                    let cwd = crate::workspace::expand_home(path);
+                    let env = config
+                        .profiles
+                        .env_at(None, &cwd)
+                        .map_err(anyhow::Error::msg)?;
+                    (cwd, env)
+                }
+                _ => anyhow::bail!("missing project"),
+            };
+            if let Some(home) = super::env_dir(&cwd, &env, key) {
+                command.env(key, home);
+            }
         }
         let data = match cli {
             Cli::Codex => {

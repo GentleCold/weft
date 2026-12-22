@@ -517,6 +517,8 @@ pub enum MachineQuery {
     },
     AccountQuota {
         cli: Cli,
+        project_id: Option<String>,
+        worktree_session: Option<String>,
     },
     Harness {
         cli: Cli,

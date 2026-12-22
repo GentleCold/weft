@@ -257,8 +257,8 @@ export function SessionDialog(props: {
               <Select value={provider() ?? ""} disabled={saving()} options={accounts()}
                 onChange={(value) => choose(presetId(), value || undefined)} />
             </Field>
-            <Show when={!provider() && !preset().env_id && machineOf(preset())}>{(host) =>
-              <AccountQuota machine={host()} cli={preset().cli} />}
+            <Show when={!provider() && !preset().env_id && project() && (!tree() || reuse()) && machineOf(preset())}>
+              {(host) => <AccountQuota machine={host()} cli={preset().cli} project={projectId()} worktree={reuse()?.id} />}
             </Show>
             <Show when={loadError()}>{(message) =>
               <p role="alert" class="problem">{message()} <button type="button" class="link"

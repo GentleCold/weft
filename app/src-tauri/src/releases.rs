@@ -106,7 +106,10 @@ pub async fn check_app_update(
             return Some(Ok(false));
         }
         let bytes = bounded(response, 64 << 10, |_, _| {}).await.ok()?;
-        Some(manifest_version(&bytes).map(|version| &version == candidate))
+        Some(match manifest_version(&bytes) {
+            Ok(version) if &version == candidate => Ok(true),
+            _ => Err(INVALID),
+        })
     });
     let results = futures_util::future::join_all(checks).await;
     let mut unavailable = Vec::new();

@@ -18,23 +18,28 @@ function remaining(row: QuotaWindow) {
   return Math.round(value * 10) / 10 + "%";
 }
 
-export function AccountQuota(props: { machine: Machine; cli: Cli }) {
+export function AccountQuota(props: {
+  machine: Machine; cli: Cli; project?: string; worktree?: string;
+}) {
   // Discard the snapshot (including pending replies) on a machine or harness switch.
   const key = () => props.machine.online && newer(props.machine.version, "0.1.31") &&
-    props.machine.id + "/" + props.cli;
+    [props.machine.id, props.cli, props.project, props.worktree].join("/");
   return <Show when={key()} keyed>{(_key) => {
     const [open, setOpen] = createSignal(false);
     const [busy, setBusy] = createSignal(false);
     const [snapshot, setSnapshot] = createSignal<{ rows: QuotaWindow[]; at: number }>();
     const load = async () => {
-      if (busy()) return;
       setOpen(true);
+      if (busy()) return;
       setBusy(true);
       setSnapshot(undefined);
       try {
         const target = targetOfMachine(props.machine.id);
         if (!target) return;
-        const result = await ask(target, { kind: "account_quota", cli: props.cli }, "account_quota");
+        const result = await ask(target, {
+          kind: "account_quota", cli: props.cli, project_id: props.project ?? null,
+          worktree_session: props.worktree ?? null,
+        }, "account_quota");
         setSnapshot({ rows: result.windows, at: Date.now() });
       } catch {
         // Raw CLI errors may contain account information.
