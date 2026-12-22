@@ -150,41 +150,33 @@ pub async fn choices<'a>(
     sessions: impl Iterator<Item = &'a weft_proto::SessionSpec>,
 ) -> Result<weft_proto::Reply, String> {
     let entries = list(&project.cwd).await;
+    let root = tokio::fs::canonicalize(crate::workspace::expand_home(&project.cwd))
+        .await
+        .map_err(|e| e.to_string())?;
+    // A snapshot can omit Git history. Initializing Git later does not
+    // register its plain directories. Prefer a discovered branch to any
+    // stale thread reference with the same name or path.
+    let trees = entries.as_deref().unwrap_or_default();
+    let branches: std::collections::HashSet<_> = trees.iter().map(|s| s.branch.as_str()).collect();
+    let mut seen: std::collections::HashSet<_> = trees.iter().map(|s| &s.cwd).collect();
     let mut restored = Vec::new();
-    let root = crate::workspace::expand_home(&project.cwd);
-    if !matches!(&entries, Ok(rows) if !rows.is_empty()) && no_git(&root).await {
-        let root = tokio::fs::canonicalize(root)
-            .await
-            .map_err(|e| e.to_string())?;
-        // A snapshot can omit Git history. Retain the revision-based
-        // choice only for a live thread with an intact local directory.
-        let mut seen = std::collections::HashSet::new();
-        for s in sessions {
-            if s.project_id == project.id
-                && s.worktree.is_some()
-                && !s.archived
-                && !s.needs_access
-                && seen.insert(&s.cwd)
-                && restored_folder(&root, &s.cwd).await
-            {
-                restored.push(s.cwd.clone());
-            }
+    for s in sessions {
+        if s.project_id == project.id
+            && !s.archived
+            && !s.needs_access
+            && s.worktree.as_deref().is_some_and(|b| !branches.contains(b))
+            && seen.insert(&s.cwd)
+            && restored_folder(&root, &s.cwd).await
+        {
+            restored.push(s.cwd.clone());
         }
     }
-    // A plain snapshot does not need a Git installation. Otherwise report
-    // discovery failures so the user can retry an unverified checkout.
-    let entries = if restored.is_empty() {
-        entries?
-    } else {
-        Vec::new()
+    // Plain snapshots also work without Git installed.
+    let entries = match entries {
+        Err(_) if !restored.is_empty() => Vec::new(),
+        result => result?,
     };
     Ok(weft_proto::Reply::Worktrees { entries, restored })
-}
-
-async fn no_git(path: &Path) -> bool {
-    tokio::fs::symlink_metadata(path.join(".git"))
-        .await
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 async fn restored_folder(root: &Path, cwd: &str) -> bool {
@@ -194,7 +186,9 @@ async fn restored_folder(root: &Path, cwd: &str) -> bool {
     };
     prefix.parent() == Some(Path::new(".weft/worktrees"))
         && inside(root, prefix).await.is_some()
-        && no_git(&path).await
+        && tokio::fs::symlink_metadata(path.join(".git"))
+            .await
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Checks out `branch` in a new worktree of the repository `cwd` is in,
@@ -354,7 +348,7 @@ async fn plain_directory(path: &Path) -> bool {
 /// Remove only the checkout. The user named its branch and may still need
 /// it. A worktree with uncommitted changes stays,
 /// and so does one that a session in `others` still works in.
-pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
+pub async fn remove(cwd: PathBuf, branch: String, others: &std::collections::HashSet<PathBuf>) {
     let Ok(top) = line(&cwd, &["rev-parse", "--show-toplevel"]).await else {
         return;
     };
@@ -370,7 +364,7 @@ pub async fn remove(cwd: PathBuf, branch: String, others: Vec<PathBuf>) {
     let Ok(root) = tokio::fs::canonicalize(&top).await else {
         return;
     };
-    for other in others.into_iter().collect::<std::collections::HashSet<_>>() {
+    for other in others {
         // A deleted project elsewhere must not pin every checkout on this
         // machine. For a missing leaf check its nearest existing ancestor,
         // which can still be a symlink into the worktree.
@@ -573,7 +567,7 @@ mod tests {
         let path = existing(cwd, "feat/test").await.unwrap();
         assert_eq!(std::fs::canonicalize(path).unwrap(), tree);
         assert!(prepare(cwd, "feat/test").await.is_err());
-        remove(tree.clone(), "feat/test".into(), vec![]).await;
+        remove(tree.clone(), "feat/test".into(), &Default::default()).await;
         assert!(tree.join("file").exists());
         std::fs::write(tree.join("file"), "dirty").unwrap();
         existing(cwd, "feat/test").await.unwrap();

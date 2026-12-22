@@ -262,18 +262,11 @@ impl Node {
             }
         }
         if !removed.is_empty() {
-            let active: HashSet<_> = remembered
+            let active = remembered
                 .values()
                 .map(|s| workspace::expand_home(&s.cwd))
                 .collect();
-            // A bulk purge must not fork a git process for every thread at once.
-            for (cwd, branch) in removed {
-                let cwd = workspace::expand_home(&cwd);
-                if !active.contains(&cwd) {
-                    self.remove_checkout(cwd, branch, active.iter().cloned().collect())
-                        .await;
-                }
-            }
+            self.remove_checkouts(removed, active).await;
         }
         if !changed {
             return;
@@ -292,62 +285,74 @@ impl Node {
     }
 
     pub(crate) async fn retire_checkout(&self, cwd: &str, branch: String) {
-        self.remove_checkout(workspace::expand_home(cwd), branch, Vec::new())
+        self.remove_checkouts([(cwd.to_owned(), branch)], HashSet::new())
             .await;
     }
 
-    async fn remove_checkout(&self, cwd: PathBuf, branch: String, mut paths: Vec<PathBuf>) {
+    // A bulk purge needs one journal scan per configuration. Release the
+    // checkout lock between removals so interactive reuse can proceed.
+    async fn remove_checkouts(
+        &self,
+        removed: impl IntoIterator<Item = (String, String)>,
+        active: HashSet<PathBuf>,
+    ) {
         let mut changes = self.config.subscribe();
-        let (_guard, current) = loop {
-            let guard = self.checkouts.write().await;
-            let current = changes.borrow_and_update().clone();
-            let projects: Vec<_> = current
-                .reserved_worktrees
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(_, name)| name == &branch)
-                .map(|(project, _)| project.clone())
-                .collect();
-            if !worktree::reserved(&cwd, &projects).await {
-                break (guard, current);
+        let mut checked = None;
+        let mut paths = HashSet::new();
+        for (cwd, branch) in removed {
+            let cwd = workspace::expand_home(&cwd);
+            loop {
+                let guard = self.checkouts.write().await;
+                let current = changes.borrow_and_update().clone();
+                let projects: Vec<_> = current
+                    .reserved_worktrees
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, name)| name == &branch)
+                    .map(|(project, _)| project.clone())
+                    .collect();
+                if worktree::reserved(&cwd, &projects).await {
+                    // A rejected move releases this checkout. A committed
+                    // move publishes a new configuration with the location.
+                    drop(guard);
+                    if changes.changed().await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                // A complete run can fit inside a wait or an earlier removal.
+                if checked
+                    .as_ref()
+                    .is_none_or(|old| !Arc::ptr_eq(old, &current))
+                {
+                    let Ok(history) = self.shared.store.locations().await else {
+                        return;
+                    };
+                    let Ok(preparing) = self.shared.store.registrations().await else {
+                        return;
+                    };
+                    paths.clone_from(&active);
+                    paths.extend(
+                        history
+                            .values()
+                            .flat_map(|t| t.locations().map(|(path, _)| path))
+                            .chain(preparing.values().map(|p| p.cwd.as_str()))
+                            .chain(current.sessions.values().map(|s| s.cwd.as_str()))
+                            .chain(current.projects.iter().map(|p| p.cwd.as_str()))
+                            .map(workspace::expand_home),
+                    );
+                    checked = Some(current);
+                }
+                if changes.has_changed().unwrap_or(false) {
+                    continue;
+                }
+                if !paths.contains(&cwd) {
+                    worktree::remove(cwd, branch, &paths).await;
+                }
+                break;
             }
-            // Wait outside the lock. A rejected move releases this checkout,
-            // a committed one adds it to the active paths below.
-            drop(guard);
-            if changes.changed().await.is_err() {
-                return;
-            }
-        };
-        // A reservation wait or an earlier purge can span a complete run.
-        // Recheck the journal after acquiring the lock, even if the thread
-        // has already moved away from the checkout.
-        let Ok(history) = self.shared.store.locations().await else {
-            return;
-        };
-        let Ok(preparing) = self.shared.store.registrations().await else {
-            return;
-        };
-        paths.extend(
-            history
-                .values()
-                .flat_map(|t| t.locations().map(|(path, _)| path))
-                .chain(preparing.values().map(|p| p.cwd.as_str()))
-                .map(workspace::expand_home),
-        );
-        paths.extend(
-            current
-                .sessions
-                .values()
-                .map(|s| workspace::expand_home(&s.cwd)),
-        );
-        paths.extend(
-            current
-                .projects
-                .iter()
-                .map(|p| workspace::expand_home(&p.cwd)),
-        );
-        worktree::remove(cwd, branch, paths).await;
+        }
     }
 
     // If cleanup won, recheck Git only after removal. Otherwise the

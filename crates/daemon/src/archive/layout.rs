@@ -294,6 +294,7 @@ impl Layout {
                 INVALID
             );
             if name.len() > 255
+                || name.contains(['|', '<', '>', '"', '*', '?'])
                 || !super::safe_name(&name)
                 || !names.insert((tree.parent, name.to_lowercase()))
             {
@@ -412,6 +413,9 @@ fn distinct_checkout_names_survive_restore_and_project_copy() {
     assert!(layout.paths(Path::new("local"), true).unwrap()[1].ends_with("topic-a"));
     for branch in [
         "CON".into(),
+        "topic|demo".into(),
+        "topic<demo>".into(),
+        "topic\"demo".into(),
         format!("{}/{}", "a".repeat(128), "b".repeat(128)),
     ] {
         layout.folders[1].as_mut().unwrap().branch = branch;

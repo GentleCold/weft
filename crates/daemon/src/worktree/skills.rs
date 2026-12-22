@@ -227,20 +227,20 @@ mod tests {
             "updated"
         );
         fs::write(dir.join("keep"), "dirty").await.unwrap();
-        remove(dir.clone(), "topic/test".into(), vec![]).await;
+        remove(dir.clone(), "topic/test".into(), &Default::default()).await;
         assert!(top.join(extra).is_symlink() && dir.join("keep").exists());
         assert!(top.join(shared).is_symlink());
         fs::remove_file(dir.join("keep")).await.unwrap();
         let replacement = top.join(shared);
         crate::agent::skills::unlink(&replacement).unwrap();
         fs::write(&replacement, "local changes").await.unwrap();
-        remove(dir.clone(), "topic/test".into(), vec![]).await;
+        remove(dir.clone(), "topic/test".into(), &Default::default()).await;
         assert_eq!(
             fs::read_to_string(&replacement).await.unwrap(),
             "local changes"
         );
         fs::remove_file(replacement).await.unwrap();
-        remove(dir.clone(), "topic/test".into(), vec![]).await;
+        remove(dir.clone(), "topic/test".into(), &Default::default()).await;
         assert!(!top.exists());
         assert!(root.join(extra).exists());
     }
