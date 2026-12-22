@@ -79,17 +79,27 @@ impl Session {
         }
         if let Some(writer) = &mut self.claude_writer {
             // Even a stuck pipe must not block the session's command loop.
-            if tokio::time::timeout(Duration::from_secs(2), writer)
+            let closed = tokio::time::timeout(Duration::from_secs(4), writer)
                 .await
-                .is_err()
-            {
-                return Err(
-                    "Claude is still closing the previous session. Try again shortly.".into(),
-                );
-            }
+                .map_err(|_| "Claude is still closing the previous session. Try again shortly.")?;
             self.claude_writer = None;
-            self.writable()?;
+            self.verify_claude = !matches!(closed, Ok(true));
         }
+        if self.verify_claude {
+            if launch.cli == Cli::Claude && self.meta.cli_session.is_some() {
+                let point = self.point().flatten().ok_or(
+                    "Claude did not confirm its checkpoint. Use /new to start a fresh context.",
+                )?;
+                tokio::time::timeout(
+                    Duration::from_secs(20),
+                    agent::verify_point(&launch, &point),
+                )
+                .await
+                .map_err(|_| "Could not confirm the Claude checkpoint. Try again.")??;
+            }
+            self.verify_claude = false;
+        }
+        self.writable()?;
         let start = if self.agent.is_none() {
             let history = match (&self.meta.cli_session, &self.meta.origin) {
                 (_, Some(origin)) => History::Copy(origin.clone()),

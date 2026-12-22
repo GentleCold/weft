@@ -515,7 +515,7 @@ struct Agent {
     model: Option<String>,
     default_effort: Option<Effort>,
     tx: mpsc::UnboundedSender<AgentCmd>,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<bool>,
     /// A control is confirmed by its durable notice. Dropping the agent
     /// drops any outstanding receipts, rejecting them at the originating socket.
     controls: HashMap<String, PendingControl>,
@@ -572,7 +572,8 @@ struct Session {
     effort_levels: Option<Vec<Effort>>,
     attention: watch::Sender<Arc<Attention>>,
     agent: Option<Agent>,
-    claude_writer: Option<tokio::task::JoinHandle<()>>,
+    claude_writer: Option<tokio::task::JoinHandle<bool>>,
+    verify_claude: bool,
     /// Items with streamed text that is not on disk yet.
     dirty: HashSet<usize>,
     /// A published append is still ahead of the SQLite snapshot.
@@ -716,6 +717,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             queue: None,
             agent: None,
             claude_writer: None,
+            verify_claude: false,
             dirty: HashSet::new(),
             pending_text,
             streams: Default::default(),

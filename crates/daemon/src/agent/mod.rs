@@ -408,7 +408,7 @@ pub fn spawn(
     locations: &mut crate::uploads::Locations,
 ) -> (
     mpsc::UnboundedSender<AgentCmd>,
-    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<bool>,
     AgentEvents,
 ) {
     // Codex accepts context at thread creation. This also covers goals
@@ -426,9 +426,13 @@ pub fn spawn(
             Cli::Codex => codex::run(launch, history, note.as_deref(), rx, events.clone()).await,
             Cli::Agy => acp::run(launch, history, rx, events.clone()).await,
         };
+        // A detached session can no longer receive Exited. Let its next
+        // launch distinguish a clean shutdown from a forced exit.
+        let clean = result.is_ok();
         let _ = events.send(AgentEvent::Exited {
             error: result.err().map(|err| format!("{err:#}")),
         });
+        clean
     });
     (tx, task, receiver)
 }

@@ -226,10 +226,20 @@ pub async fn run(
                         // The session limits how long it waits for this task.
                         let mut sink = tokio::io::sink();
                         let mut tail = lines.into_inner();
-                        tokio::select! {
-                            status = child.wait() => status?,
-                            _ = tokio::io::copy(&mut tail, &mut sink) => child.wait().await?,
+                        let exit = async {
+                            tokio::select! {
+                                status = child.wait() => status,
+                                _ = tokio::io::copy(&mut tail, &mut sink) => child.wait().await,
+                            }
                         };
+                        match tokio::time::timeout(std::time::Duration::from_secs(3), exit).await {
+                            Ok(Ok(status)) if status.success() => {}
+                            Ok(Ok(_)) => anyhow::bail!("Claude shutdown failed"),
+                            _ => {
+                                child.kill().await?;
+                                anyhow::bail!("Claude did not confirm the transcript write");
+                            }
+                        }
                     }
                     return Ok(());
                 }
