@@ -58,7 +58,9 @@ previous checkpoint. The request expires on rewind or when another turn starts.
 Git discovery supplies the branch and checkout path over the device channel.
 On transfer, index current checkouts before earlier run directories so a
 reused branch still resolves to the current folder. Earlier copies receive
-distinct restore paths. If a checkout was renamed, the project layout can
+distinct restore paths. The receiver records its naming choice in the
+installation receipt. Project copies requiring alternate names need a
+Hub that advertises thread switching. If a checkout was renamed, the project layout can
 bind multiple source threads to one folder regardless of their recorded
 branch names. Copied directories without Git metadata use a live thread
 revision after the daemon checks that the folder is present.

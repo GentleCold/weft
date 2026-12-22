@@ -212,6 +212,9 @@ export function SessionDialog(props: {
   });
   const existing = createMemo(() => discovered()?.find((entry) => tree() === "branch:" + entry.branch));
   const reuse = () => byId(trees(), tree());
+  // Changing settings retains the exact live revision, even while Git is
+  // offline or the checkout is detached. Only a location change needs Git.
+  const retaining = () => !!thread?.worktree && tree() === thread.id && projectId() === thread.project_id;
   const sharedTree = () => existing() ? trees().some((s) => matches(existing()!.cwd, s.cwd)) :
     !!reuse() && reuse()!.id !== thread?.id;
   const [saving, setSaving] = createSignal(false);
@@ -220,11 +223,8 @@ export function SessionDialog(props: {
     if (!project()) return t.project.unavailable;
     if (!chosen()) return t.preset.failed;
     if (missing() && providersLoaded()) return t.settings.unavailableProvider;
-    if (tree() && tree() !== "new" && !scan.busy()) {
-      if (!choices().some((c) => c.value === tree())) return t.session.treeGone;
-      const donor = reuse();
-      if (donor && discovered() && !unchanged() && !scan.data()?.restored.has(checkoutKey(donor.cwd)) &&
-        !boundTree(donor)) return t.session.treeGone;
+    if (tree() && tree() !== "new" && !scan.busy() && !choices().some((c) => c.value === tree())) {
+      return t.session.treeGone;
     }
     if (!thread) return "";
     const level = selectedEffort();
@@ -236,7 +236,7 @@ export function SessionDialog(props: {
     tree() !== "new" && !existing();
   const disabled = () => saving() || missing() || !!warning() || (unchanged() && effort() === (thread?.effort ?? undefined)) ||
     (tree() === "new" ? !branch().trim() :
-      !!tree() && !unchanged() && !!discover() && (scan.busy() || !discovered()));
+      !!tree() && !retaining() && !!discover() && (scan.busy() || !discovered()));
 
   let closed = false;
   onCleanup(() => { closed = true; });
@@ -256,7 +256,7 @@ export function SessionDialog(props: {
     const checkout = tree() === "new" ? branch().trim() : null;
     const selection = model().trim() || null;
     const donor = reuse();
-    const found = existing() ?? (donor && boundTree(donor));
+    const found = existing() ?? (!retaining() && donor && boundTree(donor));
     const shared = found ? { branch: found.branch } : donor?.id ?? null;
     setSaving(true);
     setProblem("");

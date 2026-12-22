@@ -994,7 +994,7 @@ fn unpack(
     let Record::Start {
         space,
         copy,
-        layout,
+        mut layout,
         mut profiles,
     } = read(&mut input)?
     else {
@@ -1008,6 +1008,7 @@ fn unpack(
             "destination project changed"
         );
     }
+    layout.plan_names(!project || config.thread_switch)?;
     let paths = layout.paths(&journal.root, project)?;
     ensure!(!existing || paths.len() == 1, "unexpected worktree");
     let stage = if existing {

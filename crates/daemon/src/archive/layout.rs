@@ -1,6 +1,6 @@
 //! Logical roots, filesystem aliases and linked working directories. Only
 //! this machine chooses the final paths; source strings are lookup keys.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
@@ -30,6 +30,10 @@ pub(crate) struct Layout {
     // Only ambiguous project copies need an explicit source-to-folder binding.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     bindings: BTreeMap<String, (String, usize)>,
+    // Saved in the local installation receipt. Old receipts always used
+    // the branch leaf, including on hosts that accept Windows punctuation.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    portable: BTreeSet<usize>,
 }
 
 pub(super) struct Source {
@@ -278,15 +282,12 @@ impl Layout {
             .context(INVALID)
     }
 
-    pub fn paths(&self, base: &Path, project: bool) -> Result<Vec<PathBuf>> {
-        ensure!(
-            self.folders.len() <= MAX && self.names.values().all(|i| *i < self.folders.len()),
-            INVALID
-        );
-        // Keep established paths whenever they are portable. If any two
-        // branches collide, use bounded names for that whole repository.
+    // Only the receiver chooses local names. A previous Hub only accepts
+    // branch leaves. Reject incompatible copies before installing any files.
+    pub(super) fn plan_names(&mut self, supported: bool) -> Result<()> {
+        ensure!(self.folders.len() <= MAX, INVALID);
+        self.portable.clear();
         let mut names = HashSet::new();
-        let mut portable = HashSet::new();
         for tree in self.folders.iter().flatten() {
             let name = crate::worktree::leaf(&tree.branch);
             ensure!(
@@ -298,9 +299,21 @@ impl Layout {
                 || !super::safe_name(&name)
                 || !names.insert((tree.parent, name.to_lowercase()))
             {
-                portable.insert(tree.parent);
+                self.portable.insert(tree.parent);
             }
         }
+        ensure!(
+            supported || self.portable.is_empty() && self.bindings.is_empty(),
+            "Update the Hub before copying projects with alternate checkout names."
+        );
+        Ok(())
+    }
+
+    pub fn paths(&self, base: &Path, project: bool) -> Result<Vec<PathBuf>> {
+        ensure!(
+            self.folders.len() <= MAX && self.names.values().all(|i| *i < self.folders.len()),
+            INVALID
+        );
         let mut paths: Vec<PathBuf> = Vec::new();
         let mut unique = HashSet::new();
         for (pos, tree) in self.folders.iter().enumerate() {
@@ -309,7 +322,7 @@ impl Layout {
                     tree.parent < pos && self.folders[tree.parent].is_none(),
                     INVALID
                 );
-                let name = if portable.contains(&tree.parent) {
+                let name = if self.portable.contains(&tree.parent) {
                     use sha2::{Digest, Sha256};
                     let hash = weft_common::relay::hex(&Sha256::digest(tree.branch.as_bytes()));
                     let name = format!("weft-{hash}");
@@ -393,6 +406,8 @@ fn distinct_checkout_names_survive_restore_and_project_copy() {
             branch: branch.into(),
         }));
     }
+    assert!(layout.plan_names(false).is_err());
+    layout.plan_names(true).unwrap();
     for project in [false, true] {
         let paths = layout.paths(Path::new("local"), project).unwrap();
         assert_eq!(paths.len(), 4);
@@ -410,6 +425,7 @@ fn distinct_checkout_names_survive_restore_and_project_copy() {
     let paths = layout.paths(Path::new("local"), true).unwrap();
     assert_ne!(paths[1], paths[4]);
     layout.folders.truncate(2);
+    layout.plan_names(false).unwrap();
     assert!(layout.paths(Path::new("local"), true).unwrap()[1].ends_with("topic-a"));
     for branch in [
         "CON".into(),
@@ -419,9 +435,26 @@ fn distinct_checkout_names_survive_restore_and_project_copy() {
         format!("{}/{}", "a".repeat(128), "b".repeat(128)),
     ] {
         layout.folders[1].as_mut().unwrap().branch = branch;
+        layout.plan_names(true).unwrap();
         let paths = layout.paths(Path::new("local"), true).unwrap();
         assert_eq!(paths[1].file_name().unwrap().len(), 69);
     }
+}
+
+#[test]
+fn receipt_keeps_the_names_chosen_at_installation() {
+    let mut layout: Layout = serde_json::from_value(serde_json::json!({
+        "folders": [null, {"parent":0,"branch":"topic|demo"}], "names":{}
+    }))
+    .unwrap();
+    let base = Path::new("copy");
+    assert!(layout.paths(base, true).unwrap()[1].ends_with("topic|demo"));
+    assert!(layout.plan_names(false).is_err());
+    layout.plan_names(true).unwrap();
+    let paths = layout.paths(base, true).unwrap();
+    assert!(!paths[1].ends_with("topic|demo"));
+    let saved: Layout = serde_json::from_slice(&serde_json::to_vec(&layout).unwrap()).unwrap();
+    assert_eq!(paths, saved.paths(base, true).unwrap());
 }
 
 #[test]
