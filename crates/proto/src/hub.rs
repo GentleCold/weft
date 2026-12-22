@@ -39,7 +39,7 @@ pub struct ThreadRevision {
 #[serde(untagged)]
 pub enum WorktreeSource {
     Thread(ThreadRevision),
-    Existing { branch: String },
+    Existing { branch: String, stamp: String },
 }
 
 /// One successful main turn can ask to move its own thread locally.
@@ -50,6 +50,7 @@ pub struct LocationRequest {
     pub archive_seen: u64,
     pub project_id: String,
     pub worktree: Option<String>,
+    pub stamp: Option<String>,
     pub ticket: String,
 }
 
@@ -717,7 +718,7 @@ pub enum HubToDaemon {
         checkout: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        existing: Option<bool>,
+        existing: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         ticket: Option<String>,
@@ -727,7 +728,7 @@ pub enum HubToDaemon {
     MakeWorktree {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        existing: Option<bool>,
+        existing: Option<String>,
         request_id: String,
         cwd: String,
         branch: String,

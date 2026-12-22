@@ -756,18 +756,19 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   const { hub, machine, project, preset, parent } = catalog();
   const host = hub.machines.get(machine);
   const create = { type: "create_session", preset_id: preset, project_id: project, model: "sample",
-    worktree: null, reuse: { branch: "feat/test" } };
+    worktree: null, reuse: { branch: "feat/test", stamp: "a".repeat(32) } };
   host.version = "0.1.32";
   assert.throws(() => hub.start(create, "request"));
   host.version = "0.1.33";
   assert.throws(() => hub.start({ ...create, worktree: "new" }, "request"));
-  assert.throws(() => hub.start({ ...create, reuse: { branch: "" } }, "request"));
+  assert.throws(() => hub.start({ ...create, reuse: { ...create.reuse, branch: "" } }, "request"));
+  assert.throws(() => hub.start({ ...create, reuse: { branch: "feat/test" } }, "request"));
   assert.deepEqual(hub.start(create, "request").command, {
-    type: "make_worktree", request_id: "request", branch: "feat/test", cwd: parent.cwd, existing: true,
+    type: "make_worktree", request_id: "request", branch: "feat/test", cwd: parent.cwd, existing: create.reuse.stamp,
   });
   const edit = { ...create, type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0 };
   const change = hub.start(edit, "request");
-  assert.equal(change.command.existing, true);
+  assert.equal(change.command.existing, create.reuse.stamp);
   assert.equal(change.command.checkout, false);
   assert.equal(change.command.next.worktree, "feat/test");
   assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
@@ -816,7 +817,7 @@ test("index recovery keeps cleanup protection on the replacement machine", async
 
 test("a downgraded daemon cannot purge manually created checkouts", async () => {
   const { hub, machine, project, parent } = catalog();
-  const move = { project_id: project, worktree: "manual", ticket: "e".repeat(32),
+  const move = { project_id: project, worktree: "manual", ticket: "e".repeat(32), stamp: "b".repeat(32),
     run_id: parent.run_id, archive_seen: 0 };
   const { session } = hub.relocate(machine, parent.id, move, "request");
   await hub.commitChoice(session, { locationOnly: true, existing: true });
@@ -837,7 +838,7 @@ test("a location-only request preserves a tune made while the daemon checks Git"
   const { hub, machine, project, parent } = catalog();
   const revision = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
   const { session } = hub.relocate(machine, parent.id, {
-    ...revision, project_id: project, worktree: "topic/a", ticket: "e".repeat(32),
+    ...revision, project_id: project, worktree: "topic/a", ticket: "e".repeat(32), stamp: "b".repeat(32),
   }, "request");
   await hub.update({ type: "tune_session", ...revision, effort: "high" });
   await hub.commitChoice(session, { locationOnly: true });
@@ -847,7 +848,7 @@ test("a location-only request preserves a tune made while the daemon checks Git"
 
 test("turn-end location changes preserve the current selection and require the owning idle revision", () => {
   const { hub, machine, project, parent } = catalog();
-  const move = { project_id: project, worktree: "topic/a", ticket: "e".repeat(32),
+  const move = { project_id: project, worktree: "topic/a", ticket: "e".repeat(32), stamp: "b".repeat(32),
     run_id: parent.run_id, archive_seen: 0 };
   const change = (patch = {}) => hub.relocate(machine, parent.id, { ...move, ...patch }, "request");
   const { session, command } = change();
@@ -855,7 +856,8 @@ test("turn-end location changes preserve the current selection and require the o
   assert.notEqual(session.run_id, parent.run_id);
   assert.equal(command.ticket, move.ticket);
   assert.equal(command.checkout, false);
-  assert.equal(command.existing, true);
+  assert.equal(command.existing, move.stamp);
+  assert.throws(() => change({ stamp: null }));
   assert.throws(() => hub.relocate("f".repeat(32), parent.id, move, "request"));
   assert.throws(() => change({ archive_seen: 1 }));
   assert.throws(() => change({ run_id: "f".repeat(32) }));

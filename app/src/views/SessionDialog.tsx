@@ -193,11 +193,11 @@ export function SessionDialog(props: {
     entry.branch === s.worktree && matches(entry.cwd, s.cwd));
   const choices = createMemo(() => {
     const entries = discovered();
-    const branches = new Map(entries?.map((entry) => [entry.branch, entry.cwd]));
+    const branches = new Map(entries?.map((entry) => [entry.branch, entry]));
     // A moved checkout can leave its former directory in the thread index.
     const options = trees().filter((s) => {
       const name = s.worktree!;
-      if ((s.id === thread?.id || s.id === tree()) && matches(branches.get(name), s.cwd)) {
+      if ((s.id === thread?.id || s.id === tree()) && matches(branches.get(name)?.cwd, s.cwd)) {
         branches.delete(name);
         return true;
       }
@@ -205,12 +205,12 @@ export function SessionDialog(props: {
     }).map((s) => ({
       value: s.id, label: s.worktree!, note: s.id === thread?.id ? t.session.current : s.cwd,
     }));
-    for (const [name, cwd] of branches) {
-      options.push({ value: "branch:" + name, label: name, note: cwd });
+    for (const [name, { cwd, stamp }] of branches) {
+      options.push({ value: "branch:" + stamp, label: name, note: cwd });
     }
     return options;
   });
-  const existing = createMemo(() => discovered()?.find((entry) => tree() === "branch:" + entry.branch));
+  const existing = createMemo(() => discovered()?.find((entry) => tree() === "branch:" + entry.stamp));
   const reuse = () => byId(trees(), tree());
   // Changing settings retains the exact live revision, even while Git is
   // offline or the checkout is detached. Only a location change needs Git.
@@ -257,7 +257,7 @@ export function SessionDialog(props: {
     const selection = model().trim() || null;
     const donor = reuse();
     const found = existing() ?? (!retaining() && donor && boundTree(donor));
-    const shared = found ? { branch: found.branch } : donor?.id ?? null;
+    const shared = found ? { branch: found.branch, stamp: found.stamp } : donor?.id ?? null;
     setSaving(true);
     setProblem("");
     try {
@@ -319,7 +319,7 @@ export function SessionDialog(props: {
             <Show when={!provider() && !preset().env_id && project() && (!tree() || reuse() || existing()) &&
               machineOf(preset())}>
               {(host) => <AccountQuota machine={host()} cli={preset().cli} project={projectId()}
-                worktree={reuse()?.id} branch={existing()?.branch} />}
+                worktree={reuse()?.id} stamp={existing()?.stamp} />}
             </Show>
             <Show when={loadError()}>{(message) =>
               <p role="alert" class="problem">{message()} <button type="button" class="link"

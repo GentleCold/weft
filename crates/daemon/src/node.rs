@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, RwLock};
 use weft_proto::{Item, MachineQuery, Query, Reply, SessionSpec, Transfer};
 
 use crate::agent;
@@ -35,7 +35,7 @@ pub struct Node {
     /// Running session tasks. A task ends on its own when idle, so an entry
     /// may be closed; it is replaced on next use.
     live: Mutex<HashMap<String, session::Task>>,
-    checkouts: tokio::sync::RwLock<()>,
+    checkouts: Mutex<HashMap<PathBuf, Weak<RwLock<()>>>>,
 }
 
 impl Node {
@@ -289,6 +289,18 @@ impl Node {
             .await;
     }
 
+    // Every linked checkout shares its repository's Git common directory.
+    fn checkout_lock(&self, repo: PathBuf) -> Arc<RwLock<()>> {
+        let mut locks = self.checkouts.lock().unwrap();
+        if let Some(lock) = locks.get(&repo).and_then(Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(RwLock::new(()));
+        locks.insert(repo, Arc::downgrade(&lock));
+        lock
+    }
+
     // A bulk purge needs one journal scan per configuration. Release the
     // checkout lock between removals so interactive reuse can proceed.
     async fn remove_checkouts(
@@ -301,8 +313,12 @@ impl Node {
         let mut paths = HashSet::new();
         for (cwd, branch) in removed {
             let cwd = workspace::expand_home(&cwd);
+            let Ok(repo) = worktree::repository(&cwd).await else {
+                continue;
+            };
+            let lock = self.checkout_lock(repo);
             loop {
-                let guard = self.checkouts.write().await;
+                let guard = lock.write().await;
                 let current = changes.borrow_and_update().clone();
                 let projects: Vec<_> = current
                     .reserved_worktrees
@@ -357,18 +373,30 @@ impl Node {
 
     // If cleanup won, recheck Git only after removal. Otherwise the
     // reservation protects the checkout until the Hub publishes a decision.
-    pub async fn existing_worktree(&self, cwd: &str, branch: &str) -> Result<String, String> {
-        let _guard = self.checkouts.read().await;
-        let current = self.config();
-        if !current.projects.iter().any(|p| p.cwd == cwd) {
-            return Err("Unknown project.".into());
-        }
-        current
+    pub async fn existing_worktree(
+        &self,
+        cwd: &str,
+        branch: &str,
+        stamp: &str,
+    ) -> Result<(String, worktree::Identity), String> {
+        let registered = || {
+            let current = self.config();
+            current
+                .projects
+                .iter()
+                .any(|p| p.cwd == cwd)
+                .then_some(current)
+                .ok_or("Unknown project.")
+        };
+        registered()?;
+        let lock = self.checkout_lock(worktree::repository(&workspace::expand_home(cwd)).await?);
+        let _guard = lock.read().await;
+        registered()?
             .reserved_worktrees
             .lock()
             .unwrap()
             .insert((cwd.to_owned(), branch.to_owned()));
-        worktree::existing(cwd, branch).await
+        worktree::existing(cwd, |t| t.branch == branch && t.stamp == stamp).await
     }
 
     /// What the hub last told this machine.
@@ -416,7 +444,7 @@ impl Node {
         run_id: &str,
         mut next: SessionSpec,
         checkout: bool,
-        existing: bool,
+        existing: Option<String>,
         ticket: Option<String>,
     ) -> Result<String, String> {
         let config = self.config();
@@ -424,7 +452,8 @@ impl Node {
         if next.archived || next.id != id || current.run_id != run_id {
             return Err("The thread changed. Review its current workspace first.".into());
         }
-        if existing {
+        let mut selected = None;
+        if let Some(stamp) = existing {
             if checkout
                 || !config
                     .projects
@@ -434,7 +463,9 @@ impl Node {
                 return Err("Invalid worktree destination.".into());
             }
             let branch = next.worktree.as_deref().ok_or("missing branch")?;
-            next.cwd = self.existing_worktree(&next.root, branch).await?;
+            let (cwd, directory) = self.existing_worktree(&next.root, branch, &stamp).await?;
+            next.cwd = cwd;
+            selected = Some(directory);
         } else if checkout {
             if !self.ask(id, Cmd::SnapshotReady).await? {
                 return Err("finish the turn first".into());
@@ -456,6 +487,7 @@ impl Node {
                 run_id: run_id.to_owned(),
                 next: Box::new(next.clone()),
                 checkout,
+                selected: selected.clone(),
                 ticket: ticket.clone(),
                 reply,
             })
@@ -956,13 +988,13 @@ impl Node {
                 cli,
                 project_id,
                 worktree_session,
-                branch,
+                stamp,
             } => agent::quota::read(
                 cli,
                 &self.config(),
                 project_id.as_deref(),
                 worktree_session.as_deref(),
-                branch.as_deref(),
+                stamp.as_deref(),
             )
             .await
             .map(|windows| Reply::AccountQuota { windows })

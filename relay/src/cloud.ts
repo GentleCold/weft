@@ -742,7 +742,7 @@ export class CloudHub extends DurableObject<Env> {
     if (previous && [...this.waiting.values()].some((job) => job.session.id === session.id)) {
       throw new Error("already switching");
     }
-    const existing = "existing" in command && command.existing || undefined;
+    const existing = "existing" in command && !!command.existing || undefined;
     const locationOnly = command.type === "prepare_run" && command.ticket ? true : undefined;
     this.track(id, { machine, session, previous, existing, locationOnly, expires: Date.now() + 15 * 60_000, reply });
     try {

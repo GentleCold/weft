@@ -524,7 +524,7 @@ pub enum MachineQuery {
         worktree_session: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        branch: Option<String>,
+        stamp: Option<String>,
     },
     Harness {
         cli: Cli,
@@ -800,6 +800,7 @@ pub struct MemoryFile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct GitWorktree {
+    pub stamp: String,
     pub branch: String,
     pub cwd: String,
 }

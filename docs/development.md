@@ -48,7 +48,8 @@ from older daemons to keep unrelated patches out of the summary.
 
 Clients send the on-demand account quota query to daemons from 0.1.32.
 From 0.1.33, clients query the daemon for local Git worktrees by registered
-project ID. Reuse accepts a thread revision or a discovered branch. Older
+project ID. Reuse accepts a thread revision or a discovered branch
+with a stamp identifying the selected directory and branch. Older
 Hubs reject a branch in place of a revision. The daemon resolves and verifies
 the checkout again before use. A live main turn can request a location change
 on its own thread. Only a successful, idle turn reports that request to the
@@ -66,7 +67,7 @@ branch names. Copied directories without Git metadata use a live thread
 revision after the daemon checks that the folder is present.
 The Hub preserves reservations for a project's
 branch across reconnects.
-Cleanup checks them under the same lock as checkout validation. A move
+Cleanup checks them under the same per-repository lock as checkout validation. A move
 keeps the latest effort even when another client tunes it during preparation.
 
 The thread form selects the registered project or existing worktree.

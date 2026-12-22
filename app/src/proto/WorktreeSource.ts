@@ -5,4 +5,4 @@ import type { ThreadRevision } from "./ThreadRevision";
  * Reusing a discovered branch must fail closed on a Hub that only
  * recognizes the thread revision form.
  */
-export type WorktreeSource = ThreadRevision | { branch: string, };
+export type WorktreeSource = ThreadRevision | { branch: string, stamp: string, };

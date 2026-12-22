@@ -261,6 +261,7 @@ pub enum Cmd {
         run_id: String,
         next: Box<SessionSpec>,
         checkout: bool,
+        selected: Option<crate::worktree::Identity>,
         ticket: Option<String>,
         reply: oneshot::Sender<Result<String, String>>,
     },
@@ -1003,10 +1004,14 @@ impl Session {
                 run_id,
                 next,
                 checkout,
+                selected,
                 ticket,
                 reply,
             } => {
-                let _ = reply.send(self.prepare_run(&run_id, *next, checkout, ticket).await);
+                let _ = reply.send(
+                    self.prepare_run(&run_id, *next, checkout, selected, ticket)
+                        .await,
+                );
             }
             Cmd::RunDirectory(end, reply) => {
                 let parts = &self.meta.timeline.parts;

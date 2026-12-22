@@ -377,15 +377,15 @@ async fn connection(
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
                                 let cwd = node.prepare_run(&id, &run_id, *next, checkout,
-                                    existing.unwrap_or(false), ticket).await.ok();
+                                    existing, ticket).await.ok();
                                 DaemonToHub::RunPrepared { request_id, cwd }
                             });
                         }
                         HubToDaemon::MakeWorktree { request_id, cwd, branch, existing } => {
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
-                                let cwd = if existing == Some(true) {
-                                    node.existing_worktree(&cwd, &branch).await.ok()
+                                let cwd = if let Some(stamp) = existing {
+                                    node.existing_worktree(&cwd, &branch, &stamp).await.ok().map(|(cwd, _)| cwd)
                                 } else {
                                     worktree::prepare(&cwd, &branch).await.ok()
                                 };

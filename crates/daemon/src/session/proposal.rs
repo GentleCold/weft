@@ -498,12 +498,10 @@ impl Session {
         );
         let (cwd, directory) = self
             .check_while_running(async {
-                let cwd = match &worktree {
-                    Some(branch) => worktree::existing(&project.cwd, branch).await?,
-                    None => project.cwd.clone(),
-                };
-                let directory = worktree::identity(&cwd).await?;
-                Ok((cwd, directory))
+                match &worktree {
+                    Some(branch) => worktree::existing(&project.cwd, |t| t.branch == *branch).await,
+                    None => Ok((project.cwd.clone(), worktree::identity(&project.cwd).await?)),
+                }
             })
             .await
             .map_err(anyhow::Error::msg)?;
@@ -514,12 +512,18 @@ impl Session {
             "status": if unchanged { "Current location, no switch pending." } else {
                 "Pending until this turn succeeds with no queue or background tasks. Check the location next turn."
             } });
+        let stamp = worktree
+            .as_deref()
+            .map(|branch| directory.stamp(branch))
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
         self.location = (!unchanged).then(|| Location {
             request: weft_proto::LocationRequest {
                 run_id: current.run_id.clone(),
                 archive_seen: current.archive_revision,
                 project_id: project.id,
                 worktree,
+                stamp,
                 ticket: weft_common::new_id(),
             },
             directory,

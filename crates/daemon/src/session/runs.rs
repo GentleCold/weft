@@ -215,6 +215,7 @@ impl Session {
         current: &str,
         next: SessionSpec,
         checkout: bool,
+        selected: Option<crate::worktree::Identity>,
         ticket: Option<String>,
     ) -> Result<String, String> {
         self.meta.timeline.ready()?;
@@ -247,7 +248,7 @@ impl Session {
         if self.meta.creation.is_some() {
             return Err("Thread registration is still pending.".into());
         }
-        if let Some(ticket) = ticket {
+        let destination = if let Some(ticket) = ticket {
             let location = self.location.take().ok_or("The requesting turn expired.")?;
             let request = location.request;
             if request.ticket != ticket
@@ -258,15 +259,15 @@ impl Session {
             {
                 return Err("The requested location changed.".into());
             }
+            Some(location.directory)
+        } else {
+            selected
+        };
+        if let Some(directory) = destination {
             // HEAD can change while the request waits for the writer
             // without changing the directory identity.
-            crate::worktree::verify(
-                &next.root,
-                &next.cwd,
-                next.worktree.as_deref(),
-                &location.directory,
-            )
-            .await?;
+            crate::worktree::verify(&next.root, &next.cwd, next.worktree.as_deref(), &directory)
+                .await?;
             self.writable()?;
         }
         let preset = config

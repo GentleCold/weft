@@ -860,7 +860,7 @@ export class Catalog {
     check(project.id !== old.project_id || worktree || old.worktree || project.cwd !== old.cwd);
     const session = { ...old, run_id: random(), project_id: project.id, cwd: project.cwd, worktree };
     const command: Preparation = { type: "prepare_run", request_id, id, run_id: old.run_id,
-      next: this.spec(session), checkout: false, existing: !!worktree, ticket: key(move.ticket) };
+      next: this.spec(session), checkout: false, existing: worktree ? key(move.stamp!) : undefined, ticket: key(move.ticket) };
     return { session, command };
   }
 
@@ -876,7 +876,7 @@ export class Catalog {
     const choice = m.type === "create_session" || m.type === "continue_session" ? m : null;
     const reuse = choice?.reuse;
     const discovered = reuse && "branch" in reuse ? reuse : undefined;
-    const existing = discovered ? true : undefined;
+    const existing = discovered ? key(discovered.stamp) : undefined;
     if (discovered) {
       // Older daemons ignore extra fields and could mistake reuse for creation.
       check(supportsDiscovery(machine));

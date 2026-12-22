@@ -520,7 +520,7 @@ export function executing(s: Session): boolean {
   return !!s.background || s.state === "running" || s.state === "needs_input";
 }
 
-type Reuse = string | { branch: string } | null;
+type Reuse = string | { branch: string; stamp: string } | null;
 
 function worktreeSource(reuse: Reuse) {
   return typeof reuse === "string" ? currentRevision(reuse) : reuse;

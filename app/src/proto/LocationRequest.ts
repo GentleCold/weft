@@ -3,4 +3,4 @@
 /**
  * One successful main turn can ask to move its own thread locally.
  */
-export type LocationRequest = { run_id: string, archive_seen: number, project_id: string, worktree: string | null, ticket: string, };
+export type LocationRequest = { run_id: string, archive_seen: number, project_id: string, worktree: string | null, stamp: string | null, ticket: string, };
