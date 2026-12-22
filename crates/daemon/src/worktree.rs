@@ -566,6 +566,16 @@ mod tests {
         assert!(!reserved(&tree, &[root.join("outside").to_str().unwrap().into()]).await);
         let path = existing(cwd, "feat/test").await.unwrap();
         assert_eq!(std::fs::canonicalize(path).unwrap(), tree);
+        let target = tree.to_str().unwrap();
+        let original = identity(target).await.unwrap();
+        run(&["-C", target, "checkout", "-b", "different"]);
+        assert!(verify(cwd, target, Some("feat/test"), &original)
+            .await
+            .is_err());
+        run(&["-C", target, "checkout", "feat/test"]);
+        verify(cwd, target, Some("feat/test"), &original)
+            .await
+            .unwrap();
         assert!(prepare(cwd, "feat/test").await.is_err());
         remove(tree.clone(), "feat/test".into(), &Default::default()).await;
         assert!(tree.join("file").exists());

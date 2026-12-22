@@ -255,10 +255,19 @@ impl Session {
                 || request.archive_seen != old.archive_revision
                 || request.project_id != next.project_id
                 || request.worktree != next.worktree
-                || crate::worktree::identity(&next.cwd).await? != location.directory
             {
                 return Err("The requested location changed.".into());
             }
+            // HEAD can change while the request waits for the writer
+            // without changing the directory identity.
+            crate::worktree::verify(
+                &next.root,
+                &next.cwd,
+                next.worktree.as_deref(),
+                &location.directory,
+            )
+            .await?;
+            self.writable()?;
         }
         let preset = config
             .presets

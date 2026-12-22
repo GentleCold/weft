@@ -69,6 +69,14 @@ export function joinPath(dir: string, name: string): string {
   return dir.endsWith(slash) ? dir + name : dir + slash + name;
 }
 
+/** Compare Windows checkout paths from Git and restored thread records.
+ * Keep the original spelling for display and for the daemon. */
+export function checkoutKey(path: string): string {
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)) return path;
+  const full = path.replaceAll("\\", "/").replace(/^\/\/\?\/UNC\//i, "//").replace(/^\/\/\?\/(?=[a-z]:\/)/i, "");
+  return full.replace(/^[a-z]:/, (drive) => drive.toUpperCase());
+}
+
 /** Identity only. Resolving ".." lexically would change paths through symlinks. */
 export function filePath(cwd: string | undefined, path: string): string {
   if (!cwd || !path || /^~([\\/]|$)/.test(path)) return path;
