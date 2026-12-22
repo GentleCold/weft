@@ -281,6 +281,9 @@ test("only visible readers keep a cached file transfer alive", async (t) => {
   });
   t.after(thumbnail);
   await tick();
+  assert.equal(calls[7].request.binary, true);
+  assert.equal(calls[7].separate, false);
+  assert.ok(calls[7].blocks);
   calls[7].reject(Error("request timed out"));
   await tick();
   assert.equal(calls.length, 8);

@@ -658,29 +658,39 @@ export class Catalog {
         created_at: stamp(b.created_at) };
     });
     const agents = new Map(presets.map((b) => [b.id, b]));
-    // Only a receiving daemon may choose an alternate portable directory.
-    // Verify the exact branch-derived name, including for historical collisions.
-    const portable = new Map<string, string>();
+    // The receiver signs each final location. A shared checkout needs only
+    // one folder, even when a branch rename left two names in the index.
+    const checkouts = new Set<string>();
     if (projectOnly && commit) {
       const root = projects[0].cwd.replaceAll("\\", "/") + "/.weft/worktrees/";
+      const portable = new Map<string, string>();
+      const numbered: [string, string][] = [];
       for (const s of space.sessions) {
         if (!s.worktree) continue;
         const branch = field(s.worktree);
+        const leaf = branch.replaceAll("/", "-");
+        check(!leaf.startsWith(".") && !/[\\:]/.test(leaf));
         const path = field(s.cwd, 8192).replaceAll("\\", "/");
-        if (path === root + branch.replaceAll("/", "-") || portable.has(branch)) continue;
-        portable.set(branch, root + "weft-" + await digest(branch));
+        if (path === root + leaf) {
+          checkouts.add(path);
+          continue;
+        }
+        if (!portable.has(branch)) portable.set(branch, root + "weft-" + await digest(branch));
+        const base = portable.get(branch)!;
+        if (path === base) checkouts.add(path);
+        else if (path.startsWith(base + "-") && /^[1-9]\d{0,3}$/.test(path.slice(base.length + 1)) &&
+            Number(path.slice(base.length + 1)) < 1024) numbered.push([path, base]);
       }
+      // A second folder for the same branch follows the first in the layout.
+      for (const [path, base] of numbered) if (checkouts.has(base)) checkouts.add(path);
     }
     const sessions = space.sessions.map((s): Session => {
       const preset = (projectOnly ? (commit ? bound : this.presets) : agents).get(s.preset_id);
       if (projectOnly) {
         check(preset?.machine_id === machine_id && s.provider_id === undefined);
         const root = projects[0].cwd.replaceAll("\\", "/");
-        const leaf = commit && s.worktree ? field(s.worktree).replaceAll("/", "-") : "";
-        check(!leaf || (!leaf.startsWith(".") && !/[\\:]/.test(leaf)));
-        const folder = root + "/.weft/worktrees/";
         const path = field(s.cwd, 8192).replaceAll("\\", "/");
-        check(leaf ? path === folder + leaf || path === portable.get(s.worktree!) : path === root);
+        check(commit && s.worktree ? checkouts.has(path) : path === root);
       }
       check(preset && directories.has(s.project_id) && (s.effort === null || EFFORTS[preset.cli].includes(s.effort)));
       return { id: id(s.id, "session"), avatar: stamp(s.avatar) % AVATARS, preset_id: preset.id, project_id: s.project_id, cwd: field(s.cwd, 8192),
@@ -703,7 +713,9 @@ export class Catalog {
       check(!machine.purged.some((id) => ids.has(id)));
       if (!commit) return;
       if (threadOnly) return this.commit(sessions);
-      return this.commit([{ ...machine, project_order: [...machine.project_order, projects[0].id] }, ...projects, ...sessions]);
+      // The index cannot see checkouts belonging only to historical runs.
+      return this.commit([{ ...machine, guarded_cleanup: true, project_order: [...machine.project_order, projects[0].id] },
+        ...projects, ...sessions]);
     }
     if (previous) {
       check(owned.size === ids.size);
@@ -726,7 +738,7 @@ export class Catalog {
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
     await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [], pin_ranks: undefined,
-      guarded_cleanup: machine.guarded_cleanup || previous?.guarded_cleanup || request.index_only || undefined,
+      guarded_cleanup: true,
       thread_defaults: [], purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }

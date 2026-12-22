@@ -263,6 +263,7 @@ test("full recovery validates and preserves ranked pins, including backups witho
       await assert.rejects(restore(invalid));
     }
     await restore(pin_order);
+    assert.equal(hub.machines.get(machine).guarded_cleanup, true);
     assert.deepEqual(records.get(machine).pin_order, pin_order ?? []);
     assert.deepEqual(hub.machines.get(machine).pin_order, pin_order ?? []);
   }
@@ -772,7 +773,7 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
 });
 
-test("project imports accept portable checkout names only for their own branch", async () => {
+test("project imports bind shared checkouts to one validated location", async () => {
   const { hub, machine, parent, project, preset } = catalog();
   hub.machines.get(machine).project_order = [];
   hub.sessions.clear();
@@ -786,8 +787,16 @@ test("project imports accept portable checkout names only for their own branch",
   await assert.rejects(install());
   const { createHash } = await import("node:crypto");
   space.sessions[0].cwd = "/example/.weft/worktrees/weft-" + createHash("sha256").update("topic/a").digest("hex");
+  const shared = { ...space.sessions[0], id: "e".repeat(32), worktree: "old" };
+  const moved = { ...space.sessions[0], id: "f".repeat(32), cwd: shared.cwd + "-2" };
+  space.sessions.push(shared, moved);
+  await assert.rejects(hub.restore({ type: "import_project", source: "1".repeat(32),
+    space: { ...space, sessions: [{ ...space.sessions[0], cwd: shared.cwd + "-3" }] } }, true));
   await install();
+  assert.equal(hub.machines.get(machine).guarded_cleanup, true);
   assert.equal(hub.sessions.get(parent.id).cwd, space.sessions[0].cwd);
+  assert.equal(hub.sessions.get(shared.id).cwd, space.sessions[0].cwd);
+  assert.equal(hub.sessions.get(moved.id).cwd, moved.cwd);
 });
 
 test("index recovery keeps cleanup protection on the replacement machine", async () => {

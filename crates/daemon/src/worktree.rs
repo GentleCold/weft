@@ -125,20 +125,66 @@ pub async fn reserved(cwd: &Path, projects: &[String]) -> bool {
     if projects.is_empty() {
         return false;
     }
+    // A reservation can outlive a project subdirectory or a Git timeout.
+    // Do not remove the checkout until the Hub resolves that reservation.
     let Ok(path) = tokio::fs::canonicalize(cwd).await else {
-        return false;
+        return true;
     };
     for project in projects {
         let project = crate::workspace::expand_home(project);
-        if let Ok(root) = line(&project, &["rev-parse", "--show-toplevel"]).await {
-            if let Ok(root) = tokio::fs::canonicalize(root).await {
-                if path.starts_with(root.join(".weft/worktrees")) {
-                    return true;
-                }
-            }
+        let Ok(root) = line(&project, &["rev-parse", "--show-toplevel"]).await else {
+            return true;
+        };
+        let Ok(root) = tokio::fs::canonicalize(root).await else {
+            return true;
+        };
+        if path.starts_with(root.join(".weft/worktrees")) {
+            return true;
         }
     }
     false
+}
+
+pub async fn choices<'a>(
+    project: &weft_proto::ProjectLocation,
+    sessions: impl Iterator<Item = &'a weft_proto::SessionSpec>,
+) -> Result<weft_proto::Reply, String> {
+    let entries = list(&project.cwd).await?;
+    let mut restored = Vec::new();
+    let root = crate::workspace::expand_home(&project.cwd);
+    if entries.is_empty() && no_git(&root).await {
+        // A snapshot can omit Git history. Retain the revision-based
+        // choice only for a live thread with an intact local directory.
+        let mut seen = std::collections::HashSet::new();
+        for s in sessions {
+            if s.project_id == project.id
+                && s.worktree.is_some()
+                && !s.archived
+                && !s.needs_access
+                && seen.insert(&s.cwd)
+                && restored_folder(&root, &s.cwd).await
+            {
+                restored.push(s.cwd.clone());
+            }
+        }
+    }
+    Ok(weft_proto::Reply::Worktrees { entries, restored })
+}
+
+async fn no_git(path: &Path) -> bool {
+    tokio::fs::symlink_metadata(path.join(".git"))
+        .await
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+async fn restored_folder(root: &Path, cwd: &str) -> bool {
+    let path = crate::workspace::expand_home(cwd);
+    let Ok(prefix) = path.strip_prefix(root) else {
+        return false;
+    };
+    prefix.parent() == Some(Path::new(".weft/worktrees"))
+        && inside(root, prefix).await.is_some()
+        && no_git(&path).await
 }
 
 /// Checks out `branch` in a new worktree of the repository `cwd` is in,
@@ -504,6 +550,15 @@ mod tests {
         }
         let tree = root.join(".weft/worktrees/feat-test/nested project");
         assert!(reserved(&tree, &[cwd.into()]).await);
+        assert!(reserved(&tree, &[root.join("missing").to_str().unwrap().into()]).await);
+        assert!(!restored_folder(&project, tree.to_str().unwrap()).await);
+        let copied = project.join(".weft/worktrees/copied");
+        let target = copied.to_str().unwrap();
+        assert!(!restored_folder(&project, target).await);
+        std::fs::create_dir_all(&copied).unwrap();
+        assert!(restored_folder(&project, target).await);
+        std::fs::write(copied.join(".git"), "invalid").unwrap();
+        assert!(!restored_folder(&project, target).await);
         assert!(!reserved(&tree, &[root.join("outside").to_str().unwrap().into()]).await);
         let path = existing(cwd, "feat/test").await.unwrap();
         assert_eq!(std::fs::canonicalize(path).unwrap(), tree);

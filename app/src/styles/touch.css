@@ -2,6 +2,8 @@
    hit, and a small mark takes taps around itself. */
 
 @media (pointer: coarse) {
+  /* Leave pinch handling to document and image viewers. */
+  html { touch-action: pan-x pan-y; }
   .workbench, .scrim, #root > .pair {
     position: fixed;
     inset: var(--visible-top, 0px) 0 auto;

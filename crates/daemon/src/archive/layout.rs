@@ -27,6 +27,9 @@ pub(crate) struct Checkout {
 pub(crate) struct Layout {
     pub folders: Vec<Option<Checkout>>,
     pub(super) names: BTreeMap<String, usize>,
+    // Only ambiguous project copies need an explicit source-to-folder binding.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bindings: BTreeMap<String, (String, usize)>,
 }
 
 pub(super) struct Source {
@@ -90,7 +93,9 @@ impl Source {
                 continue;
             }
             if let Some(branch) = &spec.worktree {
-                branches.insert(spec.cwd.clone(), branch.clone());
+                if branches.get(&spec.cwd).is_none_or(|old| branch < old) {
+                    branches.insert(spec.cwd.clone(), branch.clone());
+                }
             }
         }
         let current: HashSet<_> = branches.keys().cloned().collect();
@@ -178,7 +183,21 @@ impl Source {
         if let Some(links) = selection {
             for link in links {
                 let spec = config.sessions.get(&link.source).context(INVALID)?;
-                ensure!(layout.at(&spec.cwd)? == layout.for_project(link)?, INVALID);
+                let folder = layout.at(&spec.cwd)?;
+                if layout.for_project(link).ok() != Some(folder) {
+                    // The same directory can have two recorded branches after
+                    // a rename, or a branch can have moved to another directory.
+                    let branch = link.worktree.as_ref().context(INVALID)?;
+                    ensure!(
+                        layout.folders[folder]
+                            .as_ref()
+                            .is_some_and(|t| t.parent == 0),
+                        INVALID
+                    );
+                    layout
+                        .bindings
+                        .insert(link.source.clone(), (branch.clone(), folder));
+                }
             }
         }
         Ok(Self { layout, paths })
@@ -242,6 +261,14 @@ impl Layout {
         let Some(branch) = &link.worktree else {
             return Ok(0);
         };
+        if let Some((name, folder)) = self.bindings.get(&link.source) {
+            ensure!(
+                name == branch
+                    && matches!(self.folders.get(*folder), Some(Some(t)) if t.parent == 0),
+                INVALID
+            );
+            return Ok(*folder);
+        }
         self.folders
             .iter()
             .position(|tree| {
@@ -309,6 +336,49 @@ impl Layout {
         }
         ensure!(!project || !paths.is_empty(), INVALID);
         Ok(paths)
+    }
+}
+
+#[test]
+fn project_copy_maps_both_names_of_a_shared_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let shared = root.join(".weft/worktrees/shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    let mut config = Config::default();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute("CREATE TABLE sessions(id,timeline)", [])
+        .unwrap();
+    let mut links = Vec::new();
+    for branch in ["old", "new"] {
+        config.sessions.insert(
+            branch.into(),
+            serde_json::from_value(serde_json::json!({
+                "id":branch, "run_id":"run", "project_id":"project", "preset_id":"preset",
+                "root":root, "cwd":shared, "worktree":branch, "archived":false
+            }))
+            .unwrap(),
+        );
+        links.push(
+            serde_json::from_value(serde_json::json!({
+                "source":branch, "target":branch, "run_id":"run", "project_id":"project",
+                "preset_id":"preset", "worktree":branch, "cli":"codex"
+            }))
+            .unwrap(),
+        );
+    }
+    let source = Source::scan(
+        &db,
+        &config,
+        &[root.to_string_lossy().into_owned()],
+        Some(&links),
+    )
+    .unwrap();
+    assert_eq!(source.paths, [root, shared]);
+    let layout: Layout =
+        serde_json::from_slice(&serde_json::to_vec(&source.layout).unwrap()).unwrap();
+    for link in links {
+        assert_eq!(layout.for_project(&link).unwrap(), 1);
     }
 }
 

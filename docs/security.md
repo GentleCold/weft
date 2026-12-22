@@ -170,8 +170,9 @@ the provider's usage before manually repeating an uncertain request.
   Automatic checkout removal requires Weft's private creation inventory.
   A restore assigns distinct local checkout names if two branches produce
   the same directory name. The receiver still chooses the destination.
-  After Git reuse, the Hub withholds purge commands from daemons older
-  than 0.1.33 because they cannot distinguish manual checkouts.
+  After Git reuse, project import or machine recovery, the Hub withholds
+  purge commands from daemons older than 0.1.33 because they cannot
+  distinguish manual checkouts, including those in a previous run.
 - New managed Git worktrees may link individual missing project skills
   under `.agents/skills` and `.claude/skills`. Edits through those links
   change files in the project. Existing checkout entries take priority.

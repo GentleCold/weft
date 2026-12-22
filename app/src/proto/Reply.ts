@@ -23,7 +23,11 @@ import type { StashPreview } from "./StashPreview";
 import type { UsageDay } from "./UsageDay";
 import type { Wake } from "./Wake";
 
-export type Reply = { "kind": "worktrees", entries: Array<GitWorktree>, } | { "kind": "stashes", entries: Array<StashPreview>, } | { "kind": "stash_changed" } | { "kind": "usage", project_id?: string, days: Array<UsageDay>,
+export type Reply = { "kind": "worktrees", entries: Array<GitWorktree>,
+/**
+ * Existing bound directories restored without Git metadata.
+ */
+restored: Array<string>, } | { "kind": "stashes", entries: Array<StashPreview>, } | { "kind": "stash_changed" } | { "kind": "usage", project_id?: string, days: Array<UsageDay>,
 /**
  * First retained turn in this scope, even outside the requested range.
  */

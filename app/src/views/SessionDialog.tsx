@@ -172,8 +172,8 @@ export function SessionDialog(props: {
     const target = targetOfMachine(machine);
     const project_id = discover();
     if (!target || !project_id) throw new Error(t.link.machineOffline);
-    const { entries } = await ask(target, { kind: "worktrees", project_id }, "worktrees", signal);
-    return { project_id, entries, at: Date.now() };
+    const { entries, restored } = await ask(target, { kind: "worktrees", project_id }, "worktrees", signal);
+    return { project_id, entries, restored: new Set(restored), at: Date.now() };
   }, { clearOnError: true });
   createEffect(discover, (id) => {
     if (id) scan.reload();
@@ -195,7 +195,7 @@ export function SessionDialog(props: {
         branches.delete(name);
         return true;
       }
-      return s.id === thread?.id || !entries;
+      return s.id === thread?.id || !entries || scan.data()?.restored.has(s.cwd);
     }).map((s) => ({
       value: s.id, label: s.worktree!, note: s.id === thread?.id ? t.session.current : s.cwd,
     }));
@@ -217,7 +217,7 @@ export function SessionDialog(props: {
     if (tree() && tree() !== "new" && !scan.busy()) {
       if (!choices().some((c) => c.value === tree())) return t.session.treeGone;
       const donor = reuse();
-      if (donor && discovered() && !unchanged() &&
+      if (donor && discovered() && !unchanged() && !scan.data()?.restored.has(donor.cwd) &&
         !discovered()?.some((entry) => entry.cwd === donor.cwd && entry.branch === donor.worktree)) return t.session.treeGone;
     }
     if (!thread) return "";

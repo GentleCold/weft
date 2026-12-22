@@ -58,7 +58,11 @@ previous checkpoint. The request expires on rewind or when another turn starts.
 Git discovery supplies the branch and checkout path over the device channel.
 On transfer, index current checkouts before earlier run directories so a
 reused branch still resolves to the current folder. Earlier copies receive
-distinct restore paths. The Hub preserves reservations for a project's
+distinct restore paths. If a checkout was renamed, the project layout can
+bind multiple source threads to one folder regardless of their recorded
+branch names. Copied directories without Git metadata use a live thread
+revision after the daemon checks that the folder is present.
+The Hub preserves reservations for a project's
 branch across reconnects.
 Cleanup checks them under the same lock as checkout validation. A move
 keeps the latest effort even when another client tunes it during preparation.
@@ -541,7 +545,9 @@ must pass the separate 16 MiB multipart check.
 Flag 4 carries a complete block. Its JSON header ends at the first line
 feed. In a daemon reply, the `chunk` header precedes up to 60 KiB of raw
 DEFLATE. A client can opt into raw file blocks with `read_file.binary`.
-For PDFs, MP4 and WebM files of at least 512 KiB, the daemon sends up to
+For files of at least 512 KiB, send PDFs, compressed images, MP4 and WebM
+directly. Sample other binary formats on the blocking reader and keep
+DEFLATE for compressible content, including text. The daemon sends up to
 60 KiB per block on the request lane with `file_size` set to the total length.
 PDFs use the open connection to avoid a second handshake for small files. The final raw block
 sets `last`. A normal file reply follows with metadata, SHA-256 and no
