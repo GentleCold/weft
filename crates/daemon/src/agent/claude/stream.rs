@@ -762,25 +762,37 @@ mod tests {
                 adapter.handle(echo).await.unwrap();
             }
             adapter.handle(result(missing)).await.unwrap();
-            assert!(matches!(rx.recv().await, Some(AgentEvent::TurnEnd {
-                outcome: Turn::Failed(reason), ..
-            }) if reason == "claude_unknown_skill"));
+            assert!(matches!(
+                rx.recv().await,
+                Some(AgentEvent::TurnEnd {
+                    outcome: Turn::UnknownSkill,
+                    ..
+                })
+            ));
             adapter.rejected_command = false;
         }
         adapter.local_output("first".into(), missing);
         adapter.local_output("second".into(), "additional diagnostic");
         adapter.handle(result("")).await.unwrap();
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
-        assert!(matches!(rx.recv().await, Some(AgentEvent::TurnEnd {
-            outcome: Turn::Failed(reason), ..
-        }) if reason == "claude_unknown_skill"));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::UnknownSkill,
+                ..
+            })
+        ));
         adapter.rejected_command = false;
         adapter.local_output("before".into(), "earlier diagnostic");
         adapter.handle(result(missing)).await.unwrap();
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
-        assert!(matches!(rx.recv().await, Some(AgentEvent::TurnEnd {
-            outcome: Turn::Failed(reason), ..
-        }) if reason == "claude_unknown_skill"));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::UnknownSkill,
+                ..
+            })
+        ));
         adapter.local_output = None;
         adapter.handle(result("line one\nline two")).await.unwrap();
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {
@@ -796,11 +808,11 @@ mod tests {
         adapter.local_output = None;
         adapter
             .handle(json!({
-                "type":"system","subtype":"local_command_output","content":"once"
+                "type":"system","subtype":"local_command_output","content":"  once\n"
             }))
             .await
             .unwrap();
-        adapter.handle(result("once")).await.unwrap();
+        adapter.handle(result("  once\n")).await.unwrap();
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
         assert!(matches!(
             rx.recv().await,

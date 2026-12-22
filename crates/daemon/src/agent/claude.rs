@@ -518,13 +518,13 @@ impl Adapter {
                 } else if self.command {
                     // A rejection can be echoed locally or carried only in
                     // a success receipt. Never interpret model prose as one.
-                    let text = message["result"].as_str().unwrap_or_default().trim();
+                    let text = message["result"].as_str().unwrap_or_default();
                     let local = !self
                         .streams
                         .get("")
                         .is_some_and(stream::Channel::has_model_output);
-                    if self.rejected_command || local && unknown_command(text) {
-                        Turn::Failed("claude_unknown_skill".into())
+                    if local && (self.rejected_command || unknown_command(text)) {
+                        Turn::UnknownSkill
                     } else {
                         if local {
                             self.local_output(weft_common::new_id(), text);

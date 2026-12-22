@@ -1570,7 +1570,9 @@ impl Session {
             outcome = Outcome::Failed("codex_empty_turn".into());
         }
         let completed = matches!(outcome, Outcome::Completed);
+        let rejected_skill = matches!(outcome, Outcome::UnknownSkill);
         let error = match outcome {
+            Outcome::UnknownSkill => Some("claude_unknown_skill".to_string()),
             Outcome::Failed(message) | Outcome::Blocked(message) | Outcome::Limited(message) => {
                 Some(message)
             }
@@ -1588,6 +1590,9 @@ impl Session {
                 .points
                 .get(&(index as u64))
                 .and_then(Option::as_ref)
+                .filter(|point| {
+                    !rejected_skill || self.meta.cli_session.as_ref() == Some(&point.session)
+                })
                 .and_then(|point| point.at.clone());
             let item = &mut self.items[index];
             if let ItemBody::User {
@@ -1599,18 +1604,20 @@ impl Session {
             } = &mut item.body
             {
                 *active = false;
-                // Restore the pre-command checkpoint only after a successful
-                // command that finished without advancing native history.
-                if error.is_none()
+                // A local Claude rejection and supported Codex controls
+                // leave the previous model checkpoint in place.
+                let local = rejected_skill
+                    || error.is_none()
+                        && self
+                            .agent
+                            .as_ref()
+                            .is_some_and(|agent| agent.launch.can_finish_without_turn(text));
+                if local
                     && route
                         .as_ref()
                         .is_none_or(|route| route.source.is_none() && route.wake_at.is_none())
                     && self.stop_at.is_none()
                     && self.meta.mark.is_none()
-                    && self
-                        .agent
-                        .as_ref()
-                        .is_some_and(|agent| agent.launch.can_finish_without_turn(text))
                 {
                     self.meta.mark = prior;
                 }

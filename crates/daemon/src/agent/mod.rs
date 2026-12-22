@@ -186,6 +186,8 @@ pub enum AgentEvent {
 #[derive(Debug)]
 pub enum Outcome {
     Completed,
+    /// Claude rejected a local command before starting a model turn.
+    UnknownSkill,
     Paused,
     Interrupted,
     Blocked(String),
