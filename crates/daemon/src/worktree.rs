@@ -149,10 +149,13 @@ pub async fn choices<'a>(
     project: &weft_proto::ProjectLocation,
     sessions: impl Iterator<Item = &'a weft_proto::SessionSpec>,
 ) -> Result<weft_proto::Reply, String> {
-    let entries = list(&project.cwd).await?;
+    let entries = list(&project.cwd).await;
     let mut restored = Vec::new();
     let root = crate::workspace::expand_home(&project.cwd);
-    if entries.is_empty() && no_git(&root).await {
+    if !matches!(&entries, Ok(rows) if !rows.is_empty()) && no_git(&root).await {
+        let root = tokio::fs::canonicalize(root)
+            .await
+            .map_err(|e| e.to_string())?;
         // A snapshot can omit Git history. Retain the revision-based
         // choice only for a live thread with an intact local directory.
         let mut seen = std::collections::HashSet::new();
@@ -168,6 +171,13 @@ pub async fn choices<'a>(
             }
         }
     }
+    // A plain snapshot does not need a Git installation. Otherwise report
+    // discovery failures so the user can retry an unverified checkout.
+    let entries = if restored.is_empty() {
+        entries?
+    } else {
+        Vec::new()
+    };
     Ok(weft_proto::Reply::Worktrees { entries, restored })
 }
 

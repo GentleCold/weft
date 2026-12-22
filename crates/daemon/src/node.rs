@@ -262,14 +262,10 @@ impl Node {
             }
         }
         if !removed.is_empty() {
-            let mut active = HashSet::new();
-            for timeline in history.values() {
-                for (path, _) in timeline.locations() {
-                    active.insert(workspace::expand_home(path));
-                }
-            }
-            active.extend(preparing.values().map(|r| workspace::expand_home(&r.cwd)));
-            active.extend(remembered.values().map(|s| workspace::expand_home(&s.cwd)));
+            let active: HashSet<_> = remembered
+                .values()
+                .map(|s| workspace::expand_home(&s.cwd))
+                .collect();
             // A bulk purge must not fork a git process for every thread at once.
             for (cwd, branch) in removed {
                 let cwd = workspace::expand_home(&cwd);
@@ -296,19 +292,7 @@ impl Node {
     }
 
     pub(crate) async fn retire_checkout(&self, cwd: &str, branch: String) {
-        let Ok(history) = self.shared.store.locations().await else {
-            return;
-        };
-        let Ok(preparing) = self.shared.store.registrations().await else {
-            return;
-        };
-        let paths = history
-            .values()
-            .flat_map(|t| t.locations().map(|(path, _)| path))
-            .chain(preparing.values().map(|p| p.cwd.as_str()))
-            .map(workspace::expand_home)
-            .collect();
-        self.remove_checkout(workspace::expand_home(cwd), branch, paths)
+        self.remove_checkout(workspace::expand_home(cwd), branch, Vec::new())
             .await;
     }
 
@@ -335,6 +319,22 @@ impl Node {
                 return;
             }
         };
+        // A reservation wait or an earlier purge can span a complete run.
+        // Recheck the journal after acquiring the lock, even if the thread
+        // has already moved away from the checkout.
+        let Ok(history) = self.shared.store.locations().await else {
+            return;
+        };
+        let Ok(preparing) = self.shared.store.registrations().await else {
+            return;
+        };
+        paths.extend(
+            history
+                .values()
+                .flat_map(|t| t.locations().map(|(path, _)| path))
+                .chain(preparing.values().map(|p| p.cwd.as_str()))
+                .map(workspace::expand_home),
+        );
         paths.extend(
             current
                 .sessions
