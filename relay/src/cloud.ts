@@ -934,7 +934,7 @@ export class CloudHub extends DurableObject<Env> {
     if (!error) {
       try {
         if (copied) await this.catalog.commit([session]);
-        else await this.catalog.commitChoice(session, false, job.locationOnly);
+        else await this.catalog.commitChoice(session, { locationOnly: job.locationOnly, existing: job.existing });
       } catch (failure) {
         // A committed local copy can be replayed after reconnect.
         if (copied) this.machine(machine)?.close(1011, "copy registration unavailable");

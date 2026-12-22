@@ -362,7 +362,9 @@ including checkouts with no active Weft thread. Use
 return to the project directory. Add `--project NAME_OR_ID` to choose another
 registered local project. By itself, `--project NAME_OR_ID` selects that
 project's directory. The client offers these branches when starting or
-moving a thread. Update the Hub and daemon to 0.1.33 or later.
+moving a thread. Update the Hub and daemon to 0.1.33 or later. If you
+downgrade that daemon after reuse, permanent deletion stays disabled
+until the daemon supports safe checkout cleanup again.
 
 A pending switch leaves the running process in place. It takes effect only
 after this turn succeeds and the thread is idle. A stop, failure, queued

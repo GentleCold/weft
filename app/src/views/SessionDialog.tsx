@@ -189,12 +189,17 @@ export function SessionDialog(props: {
     const branches = new Map(discovered().map((entry) => [entry.branch, entry.cwd]));
     const paths = new Set(branches.values());
     // A moved checkout can leave its former directory in the thread index.
-    const options = trees().filter((s) => s.id === thread?.id ||
-      !branches.has(s.worktree!) && !paths.has(s.cwd)).map((s) => ({
+    const options = trees().filter((s) => {
+      const name = s.worktree!;
+      if ((s.id === thread?.id || s.id === tree()) && branches.get(name) === s.cwd) {
+        branches.delete(name);
+        return true;
+      }
+      return s.id === thread?.id || !branches.has(name) && !paths.has(s.cwd);
+    }).map((s) => ({
       value: s.id, label: s.worktree!, note: s.id === thread?.id ? t.session.current : s.cwd,
     }));
     for (const [name, cwd] of branches) {
-      if (thread?.project_id === projectId() && thread.worktree === name && thread.cwd === cwd) continue;
       options.push({ value: "branch:" + name, label: name, note: cwd });
     }
     return options;
@@ -238,8 +243,10 @@ export function SessionDialog(props: {
     const level = selectedEffort();
     const checkout = tree() === "new" ? branch().trim() : null;
     const selection = model().trim() || null;
-    const found = existing();
-    const shared = found ? { branch: found.branch } : reuse()?.id ?? null;
+    const donor = reuse();
+    const found = existing() ?? (donor && donor.id !== thread?.id ?
+      discovered().find((entry) => entry.branch === donor.worktree && entry.cwd === donor.cwd) : undefined);
+    const shared = found ? { branch: found.branch } : donor?.id ?? null;
     setSaving(true);
     setProblem("");
     try {

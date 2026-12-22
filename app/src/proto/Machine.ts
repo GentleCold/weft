@@ -14,7 +14,11 @@ pin_ranks?: Array<number>,
 /**
  * Last client selection per harness on this machine, most recent first.
  */
-thread_defaults?: Array<ThreadSelection>, purged: Array<string>,
+thread_defaults?: Array<ThreadSelection>,
+/**
+ * A discovered checkout requires inventory-aware cleanup, even after a downgrade.
+ */
+guarded_cleanup?: boolean, purged: Array<string>,
 /**
  * The machine the model requests of this one's agents leave through,
  * for a machine that cannot reach the provider itself. `None` when

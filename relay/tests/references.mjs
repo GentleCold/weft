@@ -772,7 +772,7 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
 });
 
-test("project imports accept escaped checkout names only for their own branch", async () => {
+test("project imports accept portable checkout names only for their own branch", async () => {
   const { hub, machine, parent, project, preset } = catalog();
   hub.machines.get(machine).project_order = [];
   hub.sessions.clear();
@@ -784,9 +784,29 @@ test("project imports accept escaped checkout names only for their own branch", 
       forked_from: null, created_at: 1, updated_at: 1 }] };
   const install = () => hub.restore({ type: "import_project", source: "1".repeat(32), space }, true);
   await assert.rejects(install());
-  space.sessions[0].cwd = "/example/.weft/worktrees/topic%2Fa";
+  const { createHash } = await import("node:crypto");
+  space.sessions[0].cwd = "/example/.weft/worktrees/weft-" + createHash("sha256").update("topic/a").digest("hex");
   await install();
   assert.equal(hub.sessions.get(parent.id).cwd, space.sessions[0].cwd);
+});
+
+test("a downgraded daemon cannot purge manually created checkouts", async () => {
+  const { hub, machine, project, parent } = catalog();
+  const move = { project_id: project, worktree: "manual", ticket: "e".repeat(32),
+    run_id: parent.run_id, archive_seen: 0 };
+  const { session } = hub.relocate(machine, parent.id, move, "request");
+  await hub.commitChoice(session, { locationOnly: true, existing: true });
+  const host = hub.machines.get(machine);
+  const stamp = "f".repeat(32);
+  const remove = { type: "delete_archived", id: parent.id, stamp };
+  hub.sessions.get(parent.id).archived = stamp;
+  host.version = "0.1.32";
+  host.purged = ["9".repeat(32)];
+  assert.deepEqual(hub.config(host, []).purged, []);
+  assert.throws(() => hub.archiveTarget(remove));
+  host.version = "0.1.33";
+  assert.deepEqual(hub.config(host, []).purged, host.purged);
+  assert.equal(hub.archiveTarget(remove).session.id, parent.id);
 });
 
 test("a location-only request preserves a tune made while the daemon checks Git", async () => {
@@ -796,7 +816,7 @@ test("a location-only request preserves a tune made while the daemon checks Git"
     ...revision, project_id: project, worktree: "topic/a", ticket: "e".repeat(32),
   }, "request");
   await hub.update({ type: "tune_session", ...revision, effort: "high" });
-  await hub.commitChoice(session, false, true);
+  await hub.commitChoice(session, { locationOnly: true });
   assert.equal(hub.sessions.get(parent.id).effort, "high");
   assert.equal(hub.sessions.get(parent.id).worktree, "topic/a");
 });

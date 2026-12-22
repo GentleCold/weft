@@ -246,21 +246,33 @@ impl Layout {
             self.folders.len() <= MAX && self.names.values().all(|i| *i < self.folders.len()),
             INVALID
         );
-        // Keep established paths unless two Git branches would flatten
-        // to the same name. Escape the whole group, including literal %.
+        // Keep established paths whenever they are portable. If any two
+        // branches collide, use bounded names for that whole repository.
         let mut names = HashSet::new();
-        let mut escape = HashSet::new();
+        let mut portable = HashSet::new();
         for tree in self.folders.iter().flatten() {
-            if !names.insert((tree.parent, crate::worktree::leaf(&tree.branch))) {
-                escape.insert(tree.parent);
+            let name = crate::worktree::leaf(&tree.branch);
+            ensure!(
+                !name.is_empty() && !name.starts_with('.') && !name.contains(['\\', ':', '\0']),
+                INVALID
+            );
+            if name.len() > 255
+                || !super::safe_name(&name)
+                || !names.insert((tree.parent, name.to_lowercase()))
+            {
+                portable.insert(tree.parent);
             }
         }
         let mut paths: Vec<PathBuf> = Vec::new();
         let mut unique = HashSet::new();
         for (pos, tree) in self.folders.iter().enumerate() {
             let path = if let Some(tree) = tree {
-                let name = if escape.contains(&tree.parent) {
-                    tree.branch.replace('%', "%25").replace('/', "%2F")
+                let name = if portable.contains(&tree.parent) {
+                    use sha2::{Digest, Sha256};
+                    format!(
+                        "weft-{}",
+                        weft_common::relay::hex(&Sha256::digest(tree.branch.as_bytes()))
+                    )
                 } else {
                     crate::worktree::leaf(&tree.branch)
                 };
@@ -301,13 +313,25 @@ fn distinct_checkout_names_survive_restore_and_project_copy() {
     }
     for project in [false, true] {
         let paths = layout.paths(Path::new("local"), project).unwrap();
-        for (index, leaf) in ["topic%2Fa", "topic-a", "topic%252Fa"].iter().enumerate() {
-            assert_eq!(
-                paths[index + 1],
-                paths[0].join(".weft/worktrees").join(leaf)
-            );
+        assert_eq!(paths.len(), 4);
+        for path in &paths[1..] {
+            assert_eq!(path.parent().unwrap(), paths[0].join(".weft/worktrees"));
+            assert!(path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("weft-"));
         }
     }
     layout.folders.truncate(2);
     assert!(layout.paths(Path::new("local"), true).unwrap()[1].ends_with("topic-a"));
+    for branch in [
+        "CON".into(),
+        format!("{}/{}", "a".repeat(128), "b".repeat(128)),
+    ] {
+        layout.folders[1].as_mut().unwrap().branch = branch;
+        let paths = layout.paths(Path::new("local"), true).unwrap();
+        assert_eq!(paths[1].file_name().unwrap().len(), 69);
+    }
 }

@@ -4,7 +4,7 @@ import type {
 } from "../../app/src/proto";
 import { pinOrders, updatePins } from "../../app/src/lib/directory";
 import { AVATARS, EFFORTS } from "../../app/src/proto/constants";
-import { random, type Vault } from "./vault";
+import { digest, random, type Vault } from "./vault";
 import { Remote } from "./remote";
 import { References, type Grant, type RouteChanges } from "./references";
 
@@ -14,6 +14,15 @@ export type Preparation = Extract<HubToDaemon, { type: "prepare_run" | "make_wor
 export type Hello = Extract<DaemonToHub, { type: "hello" }> & { room: string };
 const now = () => Math.floor(Date.now() / 1000);
 const active = (s: Session) => s.background || s.state === "running" || s.state === "needs_input";
+function supportsDiscovery(machine: Machine) {
+  return /^\d+\.\d+\.\d+$/.test(machine.version) &&
+    machine.version.localeCompare("0.1.33", "en", { numeric: true }) >= 0;
+}
+
+function canPurge(machine: Machine) {
+  return !machine.guarded_cleanup || supportsDiscovery(machine);
+}
+
 function check(ok: unknown, reason = "invalid settings"): asserts ok {
   if (!ok) throw new Error(reason);
 }
@@ -274,7 +283,7 @@ export class Catalog {
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
       clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
-      thread_defaults: old?.thread_defaults ?? [],
+      thread_defaults: old?.thread_defaults ?? [], guarded_cleanup: old?.guarded_cleanup,
       pin_order: old?.pin_order ?? [], pin_ranks: old?.pin_ranks, purged: old?.purged ?? [], via: old?.via ?? null },
       ...defaults]);
   }
@@ -301,7 +310,8 @@ export class Catalog {
       .map((s) => this.spec(s));
     const projects = [...this.projects.values()].filter((p) => p.machine_id === machine.id)
       .map(({ id, name, cwd }) => ({ id, name, cwd }));
-    return { type: "config", preparing, reserved_worktrees, purged: machine.purged, presets, sessions, projects,
+    return { type: "config", preparing, reserved_worktrees, purged: canPurge(machine) ? machine.purged : [],
+      presets, sessions, projects,
       thread_defaults: machine.thread_defaults,
       project_registration: true, thread_deletion: true, thread_switch: true, via: !!machine.via };
   }
@@ -401,7 +411,7 @@ export class Catalog {
     const machine = owner && this.machines.get(owner);
     check(session && machine);
     check(!active(session), "stop running sessions");
-    if (m.type === "delete_archived") check(session.archived === key(m.stamp));
+    if (m.type === "delete_archived") check(canPurge(machine) && session.archived === key(m.stamp));
     else check(m.restore === session.archived);
     return { session, machine };
   }
@@ -569,7 +579,7 @@ export class Catalog {
           const dynamic = preset.cli === "agy";
           check(m.effort === null ? dynamic : EFFORTS[preset.cli].includes(m.effort));
           next.effort = m.effort;
-          await this.commitChoice(next, true);
+          await this.commitChoice(next, { tune: true });
           return preset.machine_id;
         }
         await this.commitSession(session, next);
@@ -648,6 +658,19 @@ export class Catalog {
         created_at: stamp(b.created_at) };
     });
     const agents = new Map(presets.map((b) => [b.id, b]));
+    // Only a receiving daemon may choose an alternate portable directory.
+    // Verify the exact branch-derived name, including for historical collisions.
+    const portable = new Map<string, string>();
+    if (projectOnly && commit) {
+      const root = projects[0].cwd.replaceAll("\\", "/") + "/.weft/worktrees/";
+      for (const s of space.sessions) {
+        if (!s.worktree) continue;
+        const branch = field(s.worktree);
+        const path = field(s.cwd, 8192).replaceAll("\\", "/");
+        if (path === root + branch.replaceAll("/", "-") || portable.has(branch)) continue;
+        portable.set(branch, root + "weft-" + await digest(branch));
+      }
+    }
     const sessions = space.sessions.map((s): Session => {
       const preset = (projectOnly ? (commit ? bound : this.presets) : agents).get(s.preset_id);
       if (projectOnly) {
@@ -657,8 +680,7 @@ export class Catalog {
         check(!leaf || (!leaf.startsWith(".") && !/[\\:]/.test(leaf)));
         const folder = root + "/.weft/worktrees/";
         const path = field(s.cwd, 8192).replaceAll("\\", "/");
-        const escaped = s.worktree?.replaceAll("%", "%25").replaceAll("/", "%2F");
-        check(leaf ? path === folder + leaf || path === folder + escaped : path === root);
+        check(leaf ? path === folder + leaf || path === portable.get(s.worktree!) : path === root);
       }
       check(preset && directories.has(s.project_id) && (s.effort === null || EFFORTS[preset.cli].includes(s.effort)));
       return { id: id(s.id, "session"), avatar: stamp(s.avatar) % AVATARS, preset_id: preset.id, project_id: s.project_id, cwd: field(s.cwd, 8192),
@@ -710,10 +732,13 @@ export class Catalog {
 
   // Only a committed client choice seeds later threads. A fresh context
   // keeps the original thread's settings without changing the user's default.
-  async commitChoice(session: Session, tune = false, locationOnly = false) {
+  async commitChoice(session: Session, { tune, locationOnly, existing }: {
+    tune?: boolean; locationOnly?: boolean; existing?: boolean;
+  } = {}) {
     const { preset_id, provider_id, model, effort } = session;
     const preset = this.presets.get(preset_id)!;
-    const machine = this.machines.get(preset.machine_id)!;
+    const owner = this.machines.get(preset.machine_id)!;
+    let machine = existing && !owner.guarded_cleanup ? { ...owner, guarded_cleanup: true } : owner;
     const before = this.sessions.get(session.id);
     const rows: RecordOf[] = [session];
     const defaults = machine.thread_defaults ?? [];
@@ -723,7 +748,7 @@ export class Catalog {
       const prior = defaults.filter(c => c.preset_id !== preset_id);
       // Antigravity effort options are only known for the current live model.
       const choice = { preset_id, provider_id, model, effort: preset.cli === "agy" ? null : effort };
-      rows.unshift({ ...machine, thread_defaults: [choice, ...prior] });
+      machine = { ...machine, thread_defaults: [choice, ...prior] };
     } else if (!changed && !tune && (locationOnly || before.project_id === session.project_id &&
         before.cwd === session.cwd && before.worktree === session.worktree)) {
       // A fresh context or CLI move can race a tune while the daemon prepares it.
@@ -733,9 +758,10 @@ export class Catalog {
       rows.unshift({ ...preset, last_effort: effort });
       if (defaults.some(c => c.preset_id === preset_id && c.effort !== effort)) {
         const choices = defaults.map(c => c.preset_id === preset_id ? { ...c, effort } : c);
-        rows.unshift({ ...machine, thread_defaults: choices });
+        machine = { ...machine, thread_defaults: choices };
       }
     }
+    if (machine !== owner) rows.unshift(machine);
     await this.commit(rows);
   }
 
@@ -840,8 +866,7 @@ export class Catalog {
     const existing = discovered ? true : undefined;
     if (discovered) {
       // Older daemons ignore extra fields and could mistake reuse for creation.
-      check(/^\d+\.\d+\.\d+$/.test(machine.version) &&
-        machine.version.localeCompare("0.1.33", "en", { numeric: true }) >= 0);
+      check(supportsDiscovery(machine));
       check(!choice?.worktree && !("id" in discovered) && field(discovered.branch).length);
     }
     const branch = discovered?.branch ?? (choice?.worktree ? field(choice.worktree).trim() || null : null);

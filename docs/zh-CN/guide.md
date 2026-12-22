@@ -149,7 +149,7 @@ weft create --harness agy --account --title 'Review'
 
 `weft send` 默认「插入消息」，优先尝试原生引导。明确不支持或被拒绝时尝试中断插入，无法中断时转为排队。「排队消息」使用 `--mode queue`，等待当前轮次自然结束。「停止」独立保留。投递结果不明时，先核查再重试。
 
-用 `weft switch --list` 查看 `.weft/worktrees` 下已有的分支，包括没有活跃话题的工作树。用 `weft switch --worktree feat/search` 将当前话题切到该工作树，用 `weft switch --root` 回到项目目录。可以加 `--project 名称或ID` 指定本机其他已登记项目，单独使用时切到该项目目录。客户端新建或切换话题时也能选择这些分支。Hub 与 daemon 均需升级到 0.1.33 或以上。
+用 `weft switch --list` 查看 `.weft/worktrees` 下已有的分支，包括没有活跃话题的工作树。用 `weft switch --worktree feat/search` 将当前话题切到该工作树，用 `weft switch --root` 回到项目目录。可以加 `--project 名称或ID` 指定本机其他已登记项目，单独使用时切到该项目目录。客户端新建或切换话题时也能选择这些分支。Hub 与 daemon 均需升级到 0.1.33 或以上。复用后若降级该机器的 daemon，永久删除会暂停，重新升级后恢复。
 
 命令返回待切换时，当前进程的工作目录保持不变。本轮成功结束且话题空闲后才切换。中断、失败、有排队消息或后台任务时取消切换，继续前请核对工作位置。历史保留在原话题里。换目录后下一轮使用原账号和引擎开启新的原生会话。
 

@@ -85,6 +85,10 @@ pub struct Machine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub thread_defaults: Option<Vec<crate::ThreadSelection>>,
+    /// A discovered checkout requires inventory-aware cleanup, even after a downgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guarded_cleanup: Option<bool>,
     #[serde(default)]
     pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,
