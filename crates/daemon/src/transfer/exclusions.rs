@@ -21,7 +21,15 @@ pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) ->
     let before = saved.len();
     for path in paths {
         let path = std::path::absolute(path)?;
-        saved.insert(resolve_home(&path)?);
+        let resolved = resolve_home(&path)?;
+        // A later export may see neither the checkout nor its Git marker.
+        // Retain the repository-relative path for both sides of a link.
+        for home in [&path, &resolved] {
+            if let Some((repo, relative)) = crate::worktree::checkout_location(home) {
+                saved.insert(resolve_home(repo)?.join(relative));
+            }
+        }
+        saved.insert(resolved);
         saved.insert(path);
     }
     if saved.len() != before {

@@ -24,6 +24,23 @@ pub(crate) fn leaf(branch: &str) -> String {
     branch.replace('/', "-")
 }
 
+// Map a recorded path back to its repository before the checkout goes
+// away. A Git marker distinguishes grouping directories from the checkout.
+pub(crate) fn checkout_location(path: &Path) -> Option<(&Path, &Path)> {
+    let home = path
+        .ancestors()
+        .find(|dir| dir.ends_with(".weft/worktrees"))?;
+    let repo = home.parent()?.parent()?;
+    let mut dir = home.to_owned();
+    for part in path.strip_prefix(home).ok()?.components() {
+        dir.push(part);
+        if dir.join(".git").is_file() {
+            return Some((repo, path.strip_prefix(dir).ok()?));
+        }
+    }
+    None
+}
+
 /// Git owns the list of linked checkouts. A directory name alone is
 /// ambiguous (e.g. topic-a and topic/a) and may point outside the project.
 pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {

@@ -263,6 +263,54 @@ async fn detects_repository_with_a_trailing_space() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
+    tokio::task::spawn_blocking(|| -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().canonicalize()?;
+        let root = dir.join("repo");
+        let dir = dir.join("data");
+        fs::create_dir(&dir)?;
+        fs::create_dir(&root)?;
+        git(&root, &["init", "--template="])?;
+        let commit = |cwd: &Path| {
+            git(
+                cwd,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "test",
+                ],
+            )
+        };
+        commit(&root)?;
+        let group = ".weft/worktrees/features/search";
+        git(&root, &["worktree", "add", "-b", "example", group])?;
+        let tree = root.join(group);
+        let home = tree.join("private-home");
+        fs::create_dir(&home)?;
+        fs::write(home.join("sample"), b"private fixture")?;
+        git(&tree, &["add", "private-home/sample"])?;
+        commit(&tree)?;
+        let before = super::exclusions::remember(&dir, [])?;
+        super::exclusions::remember(&dir, [home])?;
+        git(&root, &["worktree", "remove", group])?;
+        assert!(pack(&root, &dir, &mut tempfile::tempfile()?, &before, None)?.git);
+        let paths = super::exclusions::remember(&dir, [])?;
+        assert!(paths.project(&root)?.contains(Path::new("private-home")));
+        assert!(!pack(&root, &dir, &mut tempfile::tempfile()?, &paths, None)?.git);
+        Ok(())
+    })
+    .await?
+}
+
 fn current_branch(root: &Path) -> Result<Option<String>> {
     let reference = git(root, &["symbolic-ref", "-q", "HEAD"])?;
     Ok(reference

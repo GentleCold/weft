@@ -168,6 +168,9 @@ the provider's usage before manually repeating an uncertain request.
   or an existing branch under that repository's `.weft/worktrees`.
   Discovery and reuse never create a checkout or install links.
   Automatic checkout removal requires Weft's private creation inventory.
+  The machine remembers private CLI paths relative to the repository
+  while a grouped checkout still exists, so removing it does not expose
+  those paths in a later Git export.
   A restore assigns distinct local checkout names if two branches produce
   the same directory name. The receiver still chooses the destination.
   After Git reuse, project import or machine recovery, the Hub withholds

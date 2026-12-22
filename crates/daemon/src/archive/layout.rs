@@ -43,30 +43,35 @@ pub(super) struct Source {
 
 // Weft may be opened on a subdirectory of the original repository.
 // The same suffix follows the worktree name on disk.
-fn owner(recorded: &Path, resolved: &Path) -> Result<Option<PathBuf>> {
+fn owner(
+    recorded: &Path,
+    resolved: &Path,
+    projects: &HashMap<PathBuf, usize>,
+) -> Result<Option<usize>> {
     let Some(home) = recorded
         .ancestors()
         .find(|p| p.ends_with(".weft/worktrees"))
     else {
         return Ok(None);
     };
-    // A repository can have a local alias. Below it the checkout must
-    // still occupy its recorded location, including the project suffix.
     let repo = home.parent().and_then(Path::parent).context(INVALID)?;
     let root = repo.canonicalize()?;
-    ensure!(root.join(recorded.strip_prefix(repo)?) == resolved, INVALID);
-    // Git marks the checkout below any grouping directories. A restored
-    // plain snapshot always has a single folder directly under the home.
-    let mut folder = None;
-    for dir in recorded.ancestors().take_while(|dir| *dir != home) {
-        folder = Some(dir);
-        if dir.join(".git").is_file() {
-            break;
+    // A restored plain snapshot uses one directory below the home.
+    let suffix = match crate::worktree::checkout_location(recorded) {
+        Some((_, suffix)) => suffix,
+        None => {
+            let mut parts = recorded.strip_prefix(home)?.components();
+            ensure!(parts.next().is_some(), INVALID);
+            parts.as_path()
         }
-    }
-    Ok(Some(
-        root.join(recorded.strip_prefix(folder.context(INVALID)?)?),
-    ))
+    };
+    let Some(&parent) = projects.get(&root.join(suffix)) else {
+        return Ok(None);
+    };
+    // An alias of the selected repository is allowed. Reject redirection
+    // below that repository before including any checkout files.
+    ensure!(root.join(recorded.strip_prefix(repo)?) == resolved, INVALID);
+    Ok(Some(parent))
 }
 
 impl Source {
@@ -162,8 +167,7 @@ impl Source {
             let Ok(path) = recorded.canonicalize() else {
                 continue;
             };
-            let Some(parent) = owner(&recorded, &path)?.and_then(|base| known.get(&base).copied())
-            else {
+            let Some(parent) = owner(&recorded, &path, &known)? else {
                 // Earlier runs can belong to a different project. Copying a
                 // single project never grants access to that other checkout.
                 continue;
@@ -379,10 +383,14 @@ fn rejects_redirected_checkout_paths_even_within_one_repository() {
     std::fs::create_dir_all(grouped.join("project")).unwrap();
     std::fs::write(grouped.join(".git"), "gitdir: example").unwrap();
     let nested = grouped.join("project");
-    assert_eq!(owner(&nested, &nested).unwrap(), Some(root.join("project")));
+    let projects = HashMap::from([(root.join("project"), 0)]);
+    assert_eq!(owner(&nested, &nested, &projects).unwrap(), Some(0));
     let redirected = home.join("topic/project");
-    assert_eq!(owner(&real, &real).unwrap(), Some(root.join("project")));
-    assert!(owner(&redirected, &redirected.canonicalize().unwrap()).is_err());
+    assert_eq!(owner(&real, &real, &projects).unwrap(), Some(0));
+    let destination = redirected.canonicalize().unwrap();
+    assert!(owner(&redirected, &destination, &projects).is_err());
+    let unrelated = HashMap::from([(root.join("other"), 0)]);
+    assert_eq!(owner(&redirected, &destination, &unrelated).unwrap(), None);
 }
 
 #[test]
