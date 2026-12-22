@@ -201,8 +201,9 @@ extracting files and diagrams from incomplete Markdown.
 
 Click a thread title to rename it. **Pin** moves the thread above the projects.
 All machines share this list, even when one is offline. With multiple
-machines, each pin shows its machine name. Open a pin to switch to that
-machine. Switching machines changes the projects below the pins.
+machines, each pin shows its machine name. Opening a pin keeps the
+current machine and its projects in view. Select a machine name to
+change the projects below the pins without switching conversations.
 
 Pins and projects scroll together. Drag a handle or focus it and press
 ↑ or ↓ to rearrange pins across machines. The order syncs across devices.
