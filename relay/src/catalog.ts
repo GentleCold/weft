@@ -23,6 +23,10 @@ function canPurge(machine: Machine) {
   return !machine.guarded_cleanup || supportsDiscovery(machine);
 }
 
+export function retired(machine: Machine, id: string) {
+  return machine.purged.includes(id) || !!machine.rejected?.includes(id);
+}
+
 function check(ok: unknown, reason = "invalid settings"): asserts ok {
   if (!ok) throw new Error(reason);
 }
@@ -155,6 +159,7 @@ export class Catalog {
         }
       } else {
         check(row.online === false && Array.isArray(row.purged) && Array.isArray(row.project_order));
+        if (row.rejected !== undefined) check(Array.isArray(row.rejected) && row.rejected.every(key));
         if (row.pin_order === undefined) row.pin_order = [];
         check(Array.isArray(row.pin_order));
         const ranks = row.pin_ranks;
@@ -283,7 +288,7 @@ export class Catalog {
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
       clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
-      thread_defaults: old?.thread_defaults ?? [], guarded_cleanup: old?.guarded_cleanup,
+      thread_defaults: old?.thread_defaults ?? [], guarded_cleanup: old?.guarded_cleanup, rejected: old?.rejected,
       pin_order: old?.pin_order ?? [], pin_ranks: old?.pin_ranks, purged: old?.purged ?? [], via: old?.via ?? null },
       ...defaults]);
   }
@@ -310,7 +315,8 @@ export class Catalog {
       .map((s) => this.spec(s));
     const projects = [...this.projects.values()].filter((p) => p.machine_id === machine.id)
       .map(({ id, name, cwd }) => ({ id, name, cwd }));
-    return { type: "config", preparing, reserved_worktrees, purged: canPurge(machine) ? machine.purged : [],
+    const purged = canPurge(machine) ? machine.purged : [];
+    return { type: "config", preparing, reserved_worktrees, purged: purged.concat(machine.rejected ?? []),
       presets, sessions, projects,
       thread_defaults: machine.thread_defaults,
       project_registration: true, thread_deletion: true, thread_switch: true, via: !!machine.via };
@@ -712,7 +718,7 @@ export class Catalog {
       checkOrder(new Set(sessions.filter((s) => s.pinned).map((s) => s.id)), space.pin_order);
     }
     if (projectOnly) {
-      check(!machine.purged.some((id) => ids.has(id)));
+      check(!machine.purged.some((id) => ids.has(id)) && !machine.rejected?.some((id) => ids.has(id)));
       if (!commit) return;
       if (threadOnly) return this.commit(sessions);
       // The index cannot see checkouts belonging only to historical runs.
@@ -740,7 +746,7 @@ export class Catalog {
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
     await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [], pin_ranks: undefined,
-      guarded_cleanup: true,
+      guarded_cleanup: true, rejected: machine.rejected?.filter((key) => !ids.has(key)),
       thread_defaults: [], purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }
@@ -827,7 +833,7 @@ export class Catalog {
     } else {
       check(worktree === null && cwd === project.cwd);
     }
-    check(!this.sessions.has(id) && !space.purged.includes(id));
+    check(!this.sessions.has(id) && !retired(space, id));
     return { id, avatar: this.avatar(project.id, id), project_id: project.id, run_id: id, cwd, worktree,
       ...selected, title: "", named: false, pinned: false, archived: null,
       forked_from: null, needs_access: false, state: "idle", unread: true,

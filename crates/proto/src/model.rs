@@ -89,6 +89,11 @@ pub struct Machine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub guarded_cleanup: Option<bool>,
+    /// Rejected proposals were never live sessions. An older daemon
+    /// still needs this acknowledgment when historical purges are paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rejected: Option<Vec<String>>,
     #[serde(default)]
     pub purged: Vec<String>,
     /// The machine the model requests of this one's agents leave through,

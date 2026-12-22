@@ -18,7 +18,12 @@ thread_defaults?: Array<ThreadSelection>,
 /**
  * A discovered checkout requires inventory-aware cleanup, even after a downgrade.
  */
-guarded_cleanup?: boolean, purged: Array<string>,
+guarded_cleanup?: boolean,
+/**
+ * Rejected proposals were never live sessions. An older daemon
+ * still needs this acknowledgment when historical purges are paused.
+ */
+rejected?: Array<string>, purged: Array<string>,
 /**
  * The machine the model requests of this one's agents leave through,
  * for a machine that cannot reach the provider itself. `None` when

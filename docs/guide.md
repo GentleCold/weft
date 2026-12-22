@@ -357,7 +357,8 @@ to finish naturally. Stop is independent. Check an uncertain delivery
 before retrying.
 
 Use `weft switch --list` to see existing branches under `.weft/worktrees`,
-including checkouts with no active Weft thread. Discovery requires a
+including nested paths such as `.weft/worktrees/feat/search` and
+checkouts with no active Weft thread. Discovery requires a
 unique branch within this project and a name of at most 512 UTF-16 units.
 Use
 `weft switch --worktree feat/search` to move the current thread there, or `weft switch --root` to

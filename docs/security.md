@@ -173,6 +173,8 @@ the provider's usage before manually repeating an uncertain request.
   After Git reuse, project import or machine recovery, the Hub withholds
   purge commands from daemons older than 0.1.33 because they cannot
   distinguish manual checkouts, including those in a previous run.
+  Rejections of pending registrations remain separate so older daemons
+  can finish a failed creation without receiving historical deletions.
 - New managed Git worktrees may link individual missing project skills
   under `.agents/skills` and `.claude/skills`. Edits through those links
   change files in the project. Existing checkout entries take priority.

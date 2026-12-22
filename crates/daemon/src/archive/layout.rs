@@ -55,12 +55,18 @@ fn owner(recorded: &Path, resolved: &Path) -> Result<Option<PathBuf>> {
     let repo = home.parent().and_then(Path::parent).context(INVALID)?;
     let root = repo.canonicalize()?;
     ensure!(root.join(recorded.strip_prefix(repo)?) == resolved, INVALID);
-    let mut parts = recorded.strip_prefix(home)?.components();
-    ensure!(
-        matches!(parts.next(), Some(std::path::Component::Normal(_))),
-        INVALID
-    );
-    Ok(Some(root.join(parts.as_path())))
+    // Git marks the checkout below any grouping directories. A restored
+    // plain snapshot always has a single folder directly under the home.
+    let mut folder = None;
+    for dir in recorded.ancestors().take_while(|dir| *dir != home) {
+        folder = Some(dir);
+        if dir.join(".git").is_file() {
+            break;
+        }
+    }
+    Ok(Some(
+        root.join(recorded.strip_prefix(folder.context(INVALID)?)?),
+    ))
 }
 
 impl Source {
@@ -369,6 +375,11 @@ fn rejects_redirected_checkout_paths_even_within_one_repository() {
     let real = home.join("custom/project");
     std::fs::create_dir_all(&real).unwrap();
     std::os::unix::fs::symlink(home.join("custom"), home.join("topic")).unwrap();
+    let grouped = home.join("features/search");
+    std::fs::create_dir_all(grouped.join("project")).unwrap();
+    std::fs::write(grouped.join(".git"), "gitdir: example").unwrap();
+    let nested = grouped.join("project");
+    assert_eq!(owner(&nested, &nested).unwrap(), Some(root.join("project")));
     let redirected = home.join("topic/project");
     assert_eq!(owner(&real, &real).unwrap(), Some(root.join("project")));
     assert!(owner(&redirected, &redirected.canonicalize().unwrap()).is_err());

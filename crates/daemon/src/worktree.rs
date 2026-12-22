@@ -49,7 +49,7 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
             continue;
         };
         let root = Path::new(path);
-        if root.parent() != Some(&home) || fields.clone().any(|s| s.starts_with("prunable")) {
+        if fields.clone().any(|s| s.starts_with("prunable")) || !checkout(&home, root).await {
             continue;
         }
         let Some(branch) = fields.find_map(|s| s.strip_prefix("branch refs/heads/")) else {
@@ -59,7 +59,6 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
         if branch.encode_utf16().count() > 512
             || branch.contains('\u{fffd}')
             || path.contains('\u{fffd}')
-            || root.file_name().is_none()
         {
             continue;
         }
@@ -92,6 +91,19 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
         }
     }
     Ok(entries)
+}
+
+// Grouping directories are allowed, but no part of a registered checkout
+// may be reached through a link or through another checkout.
+async fn checkout(home: &Path, root: &Path) -> bool {
+    let Some(group) = root.strip_prefix(home).ok().and_then(Path::parent) else {
+        return false;
+    };
+    (group.as_os_str().is_empty() || inside(home, group).await.is_some())
+        && plain_directory(root).await
+        && tokio::fs::symlink_metadata(root.join(".git"))
+            .await
+            .is_ok_and(|m| m.is_file() && !crate::workspace::linked(&m))
 }
 
 async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
@@ -344,10 +356,8 @@ pub(crate) async fn verify(
             return Err(changed.into());
         }
     }
-    // Existing worktrees can have a user-chosen directory name. Git
-    // must still identify an immediate child of this repository's home.
     let root = PathBuf::from(line(cwd, &["rev-parse", "--show-toplevel"]).await?);
-    if root.parent() != Some(&home) || !plain_directory(&root).await {
+    if !checkout(&home, &root).await {
         return Err(changed.into());
     }
     let root = tokio::fs::canonicalize(root)
@@ -565,6 +575,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["custom/path", "feat/test"]
         );
+        let grouped = ".weft/worktrees/features/search";
+        run(&["worktree", "add", "-b", "feature/search", grouped]);
+        let actual = resolve(cwd, "feature/search").await.unwrap();
+        assert_eq!(
+            std::fs::canonicalize(actual).unwrap(),
+            root.join(grouped).join("nested project")
+        );
+        run(&["worktree", "remove", grouped]);
         let choice = list(cwd).await.unwrap().remove(0);
         run(&[
             "worktree",

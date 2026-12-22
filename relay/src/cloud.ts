@@ -6,7 +6,7 @@ import type {
 } from "../../app/src/proto";
 import { PROTOCOL_VERSION } from "../../app/src/proto/constants";
 import { Access, verifyProof, verifySignature } from "./access";
-import { Catalog, type Hello, type Preparation } from "./catalog";
+import { Catalog, retired, type Hello, type Preparation } from "./catalog";
 import { Inbox } from "./inbox";
 import { relayRequest, Room } from "./index";
 import type { RouteChanges } from "./references";
@@ -854,13 +854,13 @@ export class CloudHub extends DurableObject<Env> {
       // collision with another registration into a purge instruction.
       const existing = this.catalog.sessions.get(id);
       if (existing && this.catalog.owner(existing) !== machine) return;
-      if (existing || owner.purged.includes(id)) return this.configure(machine);
+      if (existing || retired(owner, id)) return this.configure(machine);
       if (this.catalog.projects.has(id) || this.catalog.presets.has(id) || this.catalog.machines.has(id) ||
           [...this.waiting.values()].some((job) => job.session.id === id)) return;
       const source = this.catalog.sessions.get(m.registration.source);
       const remote = m.registration.remote !== undefined;
       if (!remote && (source ? this.catalog.owner(source) !== machine :
-          !owner.purged.includes(m.registration.source))) return;
+          !retired(owner, m.registration.source))) return;
       const now = Date.now();
       let burst = this.registrations.get(machine);
       if (!burst || now - burst.since >= 60000) {
@@ -881,7 +881,7 @@ export class CloudHub extends DurableObject<Env> {
       }
       try {
         if (thread && source) await this.catalog.registerChild(machine, source, thread);
-        else await this.catalog.commit([{ ...owner, purged: [...owner.purged, id] }]);
+        else await this.catalog.commit([{ ...owner, rejected: [...(owner.rejected ?? []), id] }]);
       } catch {
         // If storage is unavailable, retry after reconnect. A transient
         // failure must never be treated as a definitive refusal.

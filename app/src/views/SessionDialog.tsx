@@ -189,24 +189,17 @@ export function SessionDialog(props: {
   });
   const matches = (cwd: string | undefined, bound: string) =>
     cwd !== undefined && checkoutKey(cwd) === checkoutKey(bound);
-  const boundTree = (s: Session) => discovered()?.find((entry) =>
-    entry.branch === s.worktree && matches(entry.cwd, s.cwd));
   const choices = createMemo(() => {
     const entries = discovered();
-    const branches = new Map(entries?.map((entry) => [entry.branch, entry]));
-    // A moved checkout can leave its former directory in the thread index.
-    const options = trees().filter((s) => {
-      const name = s.worktree!;
-      if ((s.id === thread?.id || s.id === tree()) && matches(branches.get(name)?.cwd, s.cwd)) {
-        branches.delete(name);
-        return true;
-      }
-      return s.id === thread?.id || !entries || scan.data()?.restored.has(checkoutKey(s.cwd));
-    }).map((s) => ({
+    // Only the current binding and plain restored directories use thread
+    // revisions. Wait for Git before exposing any other selectable checkout.
+    const options = trees().filter((s) => s.id === thread?.id || !discover() ||
+      entries && scan.data()?.restored.has(checkoutKey(s.cwd))).map((s) => ({
       value: s.id, label: s.worktree!, note: s.id === thread?.id ? t.session.current : s.cwd,
     }));
-    for (const [name, { cwd, stamp }] of branches) {
-      options.push({ value: "branch:" + stamp, label: name, note: cwd });
+    for (const { branch, cwd, stamp } of entries ?? []) {
+      if (thread && thread.project_id === projectId() && thread.worktree === branch && matches(cwd, thread.cwd)) continue;
+      options.push({ value: "branch:" + stamp, label: branch, note: cwd });
     }
     return options;
   });
@@ -215,8 +208,11 @@ export function SessionDialog(props: {
   // Changing settings retains the exact live revision, even while Git is
   // offline or the checkout is detached. Only a location change needs Git.
   const retaining = () => !!thread?.worktree && tree() === thread.id && projectId() === thread.project_id;
-  const sharedTree = () => existing() ? trees().some((s) => matches(existing()!.cwd, s.cwd)) :
-    !!reuse() && reuse()!.id !== thread?.id;
+  const sharedTree = () => {
+    const cwd = existing()?.cwd ?? reuse()?.cwd;
+    return !!cwd && hub.sessions.some((s) => s.id !== thread?.id && s.project_id === projectId() &&
+      !s.archived && !s.needs_access && matches(cwd, s.cwd));
+  };
   const [saving, setSaving] = createSignal(false);
   const [problem, setProblem] = createSignal("");
   const warning = () => {
@@ -255,9 +251,8 @@ export function SessionDialog(props: {
     const level = selectedEffort();
     const checkout = tree() === "new" ? branch().trim() : null;
     const selection = model().trim() || null;
-    const donor = reuse();
-    const found = existing() ?? (!retaining() && donor && boundTree(donor));
-    const shared = found ? { branch: found.branch, stamp: found.stamp } : donor?.id ?? null;
+    const found = existing();
+    const shared = found ? { branch: found.branch, stamp: found.stamp } : reuse()?.id ?? null;
     setSaving(true);
     setProblem("");
     try {

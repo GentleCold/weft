@@ -387,7 +387,7 @@ test("client choices commit with the thread and stay scoped to one machine and h
   await hub.commitChoice(claude);
   assert.deepEqual(defaults().map(c => [c.preset_id, c.provider_id]), [[other, undefined], [preset, provider_id]]);
   assert.deepEqual(defaults(), records.get(machine).thread_defaults);
-  assert.equal(hub.config({ id: "1".repeat(32) }, []).thread_defaults, undefined);
+  assert.equal(hub.config({ id: "1".repeat(32), purged: [] }, []).thread_defaults, undefined);
   await hub.commitChoice({ ...codex, run_id: "0".repeat(32) });
   const child = { ...create(preset), model: "temporary" };
   await hub.commit([child]);
@@ -827,10 +827,11 @@ test("a downgraded daemon cannot purge manually created checkouts", async () => 
   hub.sessions.get(parent.id).archived = stamp;
   host.version = "0.1.32";
   host.purged = ["9".repeat(32)];
-  assert.deepEqual(hub.config(host, []).purged, []);
+  host.rejected = ["8".repeat(32)];
+  assert.deepEqual(hub.config(host, []).purged, host.rejected);
   assert.throws(() => hub.archiveTarget(remove), /update daemon/);
   host.version = "0.1.33";
-  assert.deepEqual(hub.config(host, []).purged, host.purged);
+  assert.deepEqual(hub.config(host, []).purged, [...host.purged, ...host.rejected]);
   assert.equal(hub.archiveTarget(remove).session.id, parent.id);
 });
 
