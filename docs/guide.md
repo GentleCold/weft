@@ -135,6 +135,11 @@ or `/goal`. In Codex, `/goal` checks progress, `/goal resume` resumes and
 Where a shortcut overlaps a native command, choose the engine entry
 marked `/cli:`. Availability varies by version, model and account.
 
+If Claude Code reports an unknown skill, Weft pauses the queue. Check
+**Extensions** on the thread's machine. Recall the message and select
+an available skill, or remove the command to send just the question.
+Weft never resends the text automatically.
+
 ## Follow a running turn
 
 | Action | Effect |
@@ -196,8 +201,9 @@ extracting files and diagrams from incomplete Markdown.
 
 Click a thread title to rename it. **Pin** moves the thread above the projects.
 All machines share this list, even when one is offline. With multiple
-machines, each pin shows its machine name. Open a pin to switch to that
-machine. Switching machines changes the projects below the pins.
+machines, each pin shows its machine name. Opening a pin keeps the
+current machine and its projects in view. Select a machine name to
+change the projects below the pins without switching conversations.
 
 Pins and projects scroll together. Drag a handle or focus it and press
 ↑ or ↓ to rearrange pins across machines. The order syncs across devices.
@@ -496,7 +502,9 @@ Click the sidebar toggle to keep it open after the pointer leaves.
 Open **Files → Git** for the working tree, branches and commit history.
 The log separates commits unique to the selected branch from those already
 in the review target. Choose a commit to see its message, patch or files. Compare against a branch
-for the net change. The patch tree groups files by directory.
+for the net change. The review header counts added and removed lines
+across the entire comparison, excluding binary files. The patch tree
+groups files by directory.
 
 1. Choose unified or side-by-side diff. Markdown wraps in both views
    without changing source line numbers. Expand up to 20 lines above or
@@ -551,6 +559,12 @@ In **Settings**, select a machine. Sign in on the harness row or save
 an address and key under **Model providers**. Every harness can use a
 provider. Choose the source inside the thread. The model menu shows the
 provider's list or local suggestions. You can also enter a model ID.
+
+Select **Check quota** for an engine in machine settings or beside the
+native login in the thread form. Refresh to get a new snapshot, including
+reset times in your local time zone when available. These are plan limits,
+separate from token usage. An older CLI or an account without reported
+limits may have no reading. Saved providers do not use the native quota.
 
 Check updates manually or use one switch for all harnesses on this
 machine. A partial selection keeps its old behavior until you change

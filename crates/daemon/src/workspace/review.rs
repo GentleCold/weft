@@ -130,6 +130,7 @@ pub(super) async fn diff(
     if file.is_none() {
         args.extend(["--numstat", "-z"]);
     }
-    args.extend([base, head, "--", file.unwrap_or(".")]);
+    args.extend([base, head, "--"]);
+    args.extend(file);
     git(cwd, &args, GIT_LIMIT).await
 }

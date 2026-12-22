@@ -124,6 +124,10 @@ impl Block {
 }
 
 impl Channel {
+    pub(super) fn has_model_output(&self) -> bool {
+        !self.requests.is_empty() || !self.messages.is_empty() || !self.tool_starts.is_empty()
+    }
+
     // modelUsage is cumulative and may include helpers or earlier models.
     // Read only the capacity for the model that produced this message.
     pub(super) fn contexts(&self, events: &super::Events, models: &Value) {
@@ -718,11 +722,11 @@ impl Adapter {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Turn;
     use super::*;
+    use serde_json::json;
 
-    #[tokio::test]
-    async fn mixed_stream_ids_share_reply_context_and_usage() {
-        use serde_json::json;
+    async fn adapter() -> (Adapter, super::super::super::events::Receiver) {
         use std::process::Stdio;
 
         // Obtain a portable child pipe without requiring a Claude installation.
@@ -732,9 +736,161 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let (events, mut rx) = super::super::super::events::channel();
-        let mut adapter = Adapter::new(child.stdin.take().unwrap(), events, Default::default());
+        let (events, rx) = super::super::super::events::channel();
+        let adapter = Adapter::new(child.stdin.take().unwrap(), events, Default::default());
         child.wait().await.unwrap();
+        (adapter, rx)
+    }
+
+    #[tokio::test]
+    async fn command_receipts_surface_missing_skills_and_print_results_once() {
+        let (mut adapter, mut rx) = adapter().await;
+        let result = |text: &str| {
+            json!({
+                "type":"result", "subtype":"success", "is_error":false, "num_turns":2, "result":text
+            })
+        };
+        adapter.command = true;
+        let missing = "Unknown skill: example";
+        for echo in [
+            None,
+            Some(json!({"type":"system","subtype":"local_command_output","content":missing})),
+            Some(json!({"type":"assistant","message":{"model":"<synthetic>",
+                "content":[{"type":"text","text":missing}]}})),
+        ] {
+            if let Some(echo) = echo {
+                adapter.handle(echo).await.unwrap();
+            }
+            adapter.handle(result(missing)).await.unwrap();
+            assert!(matches!(
+                rx.recv().await,
+                Some(AgentEvent::TurnEnd {
+                    outcome: Turn::UnknownSkill,
+                    ..
+                })
+            ));
+            adapter.rejected_command = false;
+        }
+        adapter.local_output("first".into(), missing);
+        adapter.local_output("second".into(), "additional diagnostic");
+        adapter.handle(result("")).await.unwrap();
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::UnknownSkill,
+                ..
+            })
+        ));
+        adapter.rejected_command = false;
+        adapter.local_output("before".into(), "earlier diagnostic");
+        adapter.handle(result(missing)).await.unwrap();
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::UnknownSkill,
+                ..
+            })
+        ));
+        adapter.local_outputs.clear();
+        adapter.handle(result("line one\nline two")).await.unwrap();
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {
+            body: ItemBody::Agent { text, done: true }, ..
+        }) if text == "line one  \nline two  "));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::Completed,
+                ..
+            })
+        ));
+        adapter.local_outputs.clear();
+        adapter
+            .handle(json!({
+                "type":"system","subtype":"local_command_output","content":"  once\n"
+            }))
+            .await
+            .unwrap();
+        adapter.local_output("second".into(), "diagnostic");
+        adapter.handle(result("  once\n")).await.unwrap();
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::Completed,
+                ..
+            })
+        ));
+        adapter.local_outputs.clear();
+        adapter.local_output("context".into(), "context");
+        adapter.handle(result("answer")).await.unwrap();
+        for expected in ["context", "answer"] {
+            assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {
+                body: ItemBody::Agent { text, .. }, ..
+            }) if text.trim() == expected));
+        }
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::Completed,
+                ..
+            })
+        ));
+        adapter.local_outputs.clear();
+        adapter.command = false;
+        adapter
+            .handle(result("Unknown skill: example"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            rx.recv().await,
+            Some(AgentEvent::TurnEnd {
+                outcome: Turn::Completed,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn command_receipt_does_not_repeat_streamed_content_without_a_message_start() {
+        let (mut adapter, mut rx) = adapter().await;
+        adapter.command = true;
+        let text = "Unknown skill: example";
+        adapter.stream(
+            None,
+            &json!({"event":{
+                "type":"content_block_start", "content_block":{"type":"text","text":text}
+            }}),
+        );
+        adapter
+            .handle(json!({"type":"result","subtype":"success","result":text}))
+            .await
+            .unwrap();
+        drop(adapter);
+        let mut replies = 0;
+        let mut completed = false;
+        while let Some(event) = rx.recv().await {
+            match event {
+                AgentEvent::Upsert {
+                    body: ItemBody::Agent { .. },
+                    ..
+                } => replies += 1,
+                AgentEvent::TurnEnd {
+                    outcome: Turn::Completed,
+                    ..
+                } => completed = true,
+                _ => {}
+            }
+        }
+        assert!(completed);
+        assert_eq!(replies, 1);
+    }
+
+    #[tokio::test]
+    async fn mixed_stream_ids_share_reply_context_and_usage() {
+        let (mut adapter, mut rx) = adapter().await;
         for (key, event) in [
             (
                 "api",

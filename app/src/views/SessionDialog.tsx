@@ -15,6 +15,7 @@ import { content, modelEfforts } from "../state/sessions";
 import { fold, fromPane, isFolded, select, setDialog } from "../state/ui";
 import { t } from "../strings";
 import { Select } from "./pick";
+import { AccountQuota } from "./AccountQuota";
 import { ModelPicker } from "./ModelPicker";
 import { Button, Dialog, Field, Segmented } from "./ui";
 
@@ -256,6 +257,9 @@ export function SessionDialog(props: {
               <Select value={provider() ?? ""} disabled={saving()} options={accounts()}
                 onChange={(value) => choose(presetId(), value || undefined)} />
             </Field>
+            <Show when={!provider() && !preset().env_id && project() && (!tree() || reuse()) && machineOf(preset())}>
+              {(host) => <AccountQuota machine={host()} cli={preset().cli} project={projectId()} worktree={reuse()?.id} />}
+            </Show>
             <Show when={loadError()}>{(message) =>
               <p role="alert" class="problem">{message()} <button type="button" class="link"
                 disabled={saving()} onClick={loadProviders}>{t.settings.retry}</button></p>}

@@ -515,7 +515,7 @@ struct Agent {
     model: Option<String>,
     default_effort: Option<Effort>,
     tx: mpsc::UnboundedSender<AgentCmd>,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<bool>,
     /// A control is confirmed by its durable notice. Dropping the agent
     /// drops any outstanding receipts, rejecting them at the originating socket.
     controls: HashMap<String, PendingControl>,
@@ -572,6 +572,7 @@ struct Session {
     effort_levels: Option<Vec<Effort>>,
     attention: watch::Sender<Arc<Attention>>,
     agent: Option<Agent>,
+    claude_writer: Option<tokio::task::JoinHandle<bool>>,
     /// Items with streamed text that is not on disk yet.
     dirty: HashSet<usize>,
     /// A published append is still ahead of the SQLite snapshot.
@@ -714,6 +715,7 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             drafts: None,
             queue: None,
             agent: None,
+            claude_writer: None,
             dirty: HashSet::new(),
             pending_text,
             streams: Default::default(),
@@ -844,6 +846,9 @@ impl Session {
                 Some(event) = next_event(&mut self.agent) => {
                     if self.writable().is_ok() { self.agent_event(event).await; }
                 }
+                closed = async { self.claude_writer.as_mut().unwrap().await }, if self.claude_writer.is_some() => {
+                    self.writer_closed(matches!(closed, Ok(true)));
+                }
                 changed = config.changed() => {
                     if changed.is_err() || !self.exists() {
                         break;
@@ -854,12 +859,12 @@ impl Session {
                 }
                 _ = tokio::time::sleep_until(wake) => {
                     self.flush();
-                    if !self.in_turn() && self.open.is_empty() && self.last_active.elapsed() > AGENT_IDLE
-                        && self.agent.take().is_some() {
-                        self.notify_attention();
+                    if !self.in_turn() && self.last_active.elapsed() > AGENT_IDLE {
+                        self.match_agent(None);
                     }
                     let unwatched = self.live.idle() && self.drafts.as_ref().is_none_or(|tx| tx.receiver_count() == 0);
-                    if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK {
+                    if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK
+                        && self.claude_writer.is_none() {
                         break;
                     }
                 }
@@ -1567,7 +1572,9 @@ impl Session {
             outcome = Outcome::Failed("codex_empty_turn".into());
         }
         let completed = matches!(outcome, Outcome::Completed);
+        let rejected_skill = matches!(outcome, Outcome::UnknownSkill);
         let error = match outcome {
+            Outcome::UnknownSkill => Some("claude_unknown_skill".to_string()),
             Outcome::Failed(message) | Outcome::Blocked(message) | Outcome::Limited(message) => {
                 Some(message)
             }
@@ -1585,6 +1592,9 @@ impl Session {
                 .points
                 .get(&(index as u64))
                 .and_then(Option::as_ref)
+                .filter(|point| {
+                    !rejected_skill || self.meta.cli_session.as_ref() == Some(&point.session)
+                })
                 .and_then(|point| point.at.clone());
             let item = &mut self.items[index];
             if let ItemBody::User {
@@ -1596,18 +1606,20 @@ impl Session {
             } = &mut item.body
             {
                 *active = false;
-                // Restore the pre-command checkpoint only after a successful
-                // command that finished without advancing native history.
-                if error.is_none()
+                // A local Claude rejection and supported Codex controls
+                // leave the previous model checkpoint in place.
+                let local = rejected_skill
+                    || error.is_none()
+                        && self
+                            .agent
+                            .as_ref()
+                            .is_some_and(|agent| agent.launch.can_finish_without_turn(text));
+                if local
                     && route
                         .as_ref()
                         .is_none_or(|route| route.source.is_none() && route.wake_at.is_none())
                     && self.stop_at.is_none()
                     && self.meta.mark.is_none()
-                    && self
-                        .agent
-                        .as_ref()
-                        .is_some_and(|agent| agent.launch.can_finish_without_turn(text))
                 {
                     self.meta.mark = prior;
                 }
@@ -1796,10 +1808,40 @@ impl Session {
         if !self.open.is_empty() || !self.submitting.is_empty() {
             return false;
         }
-        self.agent = None;
+        // An idle CLI can be detached by a configuration change before
+        // the next prompt arrives. Reap its writer even while the thread is watched.
+        self.claude_writer = self
+            .agent
+            .take()
+            .filter(|agent| agent.launch.cli == Cli::Claude)
+            .map(|agent| agent.task);
+        // A restart can discard the handle while this thread is still open.
+        if self.claude_writer.is_some() && self.meta.cli_session.is_some() {
+            self.meta.timeline.verify_claude = true;
+            self.save_meta();
+        }
         self.settle();
         self.notify_attention();
         true
+    }
+
+    /// Only a clean exit can clear the pending check without reading the transcript.
+    async fn finish_claude_writer(&mut self) -> Result<(), String> {
+        if let Some(writer) = &mut self.claude_writer {
+            let closed = tokio::time::timeout(Duration::from_secs(4), writer)
+                .await
+                .map_err(|_| "Claude is still closing the previous session. Try again shortly.")?;
+            self.writer_closed(matches!(closed, Ok(true)));
+        }
+        Ok(())
+    }
+
+    fn writer_closed(&mut self, clean: bool) {
+        self.claude_writer = None;
+        if clean && self.meta.timeline.verify_claude {
+            self.meta.timeline.verify_claude = false;
+            self.save_meta();
+        }
     }
 
     fn in_turn(&self) -> bool {

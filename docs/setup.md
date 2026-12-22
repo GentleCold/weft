@@ -199,6 +199,18 @@ It starts on demand. A cold index or missing toolchain can limit results.
 
 ## Updating
 
+In **Settings → General → Version and updates**, use the refresh button next
+to the client version to check GitHub even if the Hub has an older result.
+You can also check before pairing. On Windows and macOS, save your work
+and choose **Update and restart**. The installer can skip intervening
+client releases. Run the Mac app from Applications, outside its disk image.
+On Android, choose **Update**, allow installs from Weft if prompted, then
+return to Weft and tap again to confirm with Android. If you prefer, open
+the selected release in a browser and verify the download manually.
+On iOS, sign the IPA yourself. If an older client cannot update, verify
+and install the current package in place once. Server storage upgrades
+have separate requirements.
+
 Protocol 11 binds isolation to invitations and gives each cross-machine
 command a single-use ticket. A running agent can use the OS permissions
 of other paired machines without a client prompt. Isolate any machine

@@ -3,15 +3,19 @@
 //! browser, a session that wants a look raises a system notification, and
 //! the desktop app replaces itself with a new release and starts again.
 
+#[cfg(any(target_os = "android", all(desktop, test)))]
+mod apk;
 mod archives;
 mod chunk;
 mod document;
 #[cfg(any(windows, target_os = "macos"))]
 mod input;
+mod releases;
 mod socket;
 #[cfg(desktop)]
 mod tray;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
+#[cfg_attr(target_os = "android", path = "android.rs")]
 mod update;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -36,9 +40,10 @@ pub fn run() {
             archives::archive_size,
             archives::archive_reveal,
             archives::archive_read,
-            #[cfg(desktop)]
+            releases::check_app_update,
+            #[cfg(any(desktop, target_os = "android"))]
             update::download_update,
-            #[cfg(desktop)]
+            #[cfg(any(desktop, target_os = "android"))]
             update::install_update
         ])
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -46,7 +51,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             #[cfg(target_os = "android")]
-            app.handle().plugin(document::android())?;
+            {
+                app.handle().plugin(document::android())?;
+                app.handle().plugin(update::plugin())?;
+            }
             #[cfg(desktop)]
             {
                 app.handle()
@@ -60,6 +68,8 @@ pub fn run() {
             tauri::async_runtime::spawn_blocking(move || {
                 #[cfg(mobile)]
                 document::cleanup(&handle);
+                #[cfg(target_os = "android")]
+                update::cleanup(&handle);
                 archives::cleanup(&handle);
             });
             Ok(())

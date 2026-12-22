@@ -22,6 +22,7 @@ struct Line {
     hash: [u8; 32],
     replies: Vec<usize>,
     assistant: bool,
+    user: bool,
     complete: bool,
 }
 
@@ -148,6 +149,7 @@ impl ClaudeLog {
                 hash: Sha256::digest(&buffer).into(),
                 replies: Vec::new(),
                 assistant,
+                user: row["type"] == "user",
                 complete: false,
             });
             tree.push(node);
@@ -292,6 +294,33 @@ impl ClaudeLog {
             .is_some_and(|&i| self.lines[i].complete && self.lines[i].assistant)
     }
 
+    /// A plain --resume follows the latest branch. Only metadata may
+    /// follow the checkpoint when recovering an interrupted writer.
+    pub fn resumes_at(&self, mark: &str) -> bool {
+        let Some(&expected) = self.ids.get(mark) else {
+            return false;
+        };
+        // Late metadata can point back across a newer conversation row.
+        if self.lines[expected + 1..]
+            .iter()
+            .any(|line| line.user || line.assistant)
+        {
+            return false;
+        }
+        let mut next = self.lines.len().checked_sub(1);
+        while let Some(i) = next {
+            let line = &self.lines[i];
+            if !line.complete || line.user {
+                return false;
+            }
+            if line.assistant {
+                return i == expected;
+            }
+            next = line.parent;
+        }
+        false
+    }
+
     /// An existing log may contain metadata and unrelated siblings that
     /// an export deliberately omits. Verify the actual parent chain and all
     /// parallel tool replies in one pass, independently for each branch.
@@ -355,4 +384,29 @@ impl ClaudeLog {
         output.rewind()?;
         Ok(())
     }
+}
+
+#[test]
+fn interrupted_resume_requires_the_complete_active_branch() {
+    let base = concat!(
+        "{\"uuid\":\"q\",\"type\":\"user\",\"parentUuid\":null}\n",
+        "{\"uuid\":\"a\",\"type\":\"assistant\",\"parentUuid\":\"q\"}\n",
+        "{\"uuid\":\"m\",\"type\":\"system\",\"parentUuid\":\"a\"}\n",
+    );
+    let log =
+        |suffix: &str| ClaudeLog::scan(format!("{base}{suffix}").as_bytes(), false, true, |_| {});
+    assert!(log("").unwrap().resumes_at("a"));
+    assert!(log("{").is_err());
+    let fork = log("{\"uuid\":\"b\",\"type\":\"assistant\",\"parentUuid\":\"q\"}\n").unwrap();
+    assert!(fork.has("a") && !fork.resumes_at("a") && fork.resumes_at("b"));
+    let pending = log("{\"uuid\":\"p\",\"type\":\"user\",\"parentUuid\":\"a\"}\n").unwrap();
+    assert!(!pending.resumes_at("a"));
+    let late = log(concat!(
+        r#"{"uuid":"b","type":"assistant","parentUuid":"q"}"#,
+        "\n",
+        r#"{"uuid":"late","type":"system","parentUuid":"a"}"#,
+        "\n",
+    ))
+    .unwrap();
+    assert!(!late.resumes_at("a") && !late.resumes_at("b"));
 }

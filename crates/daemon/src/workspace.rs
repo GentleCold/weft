@@ -14,7 +14,7 @@ use std::time::Duration;
 use base64::Engine;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use weft_proto::{DirEntry, GitCommit, NetChange, Reply, UPLOAD_LIMIT};
+use weft_proto::{ChangeTotals, DirEntry, GitCommit, NetChange, Reply, UPLOAD_LIMIT};
 
 /// Larger files are described but not sent: a file travels as one message.
 /// What a client may send along with a message, it can also fetch back.
@@ -458,17 +458,31 @@ async fn diff_from_head(
     git_with_index(cwd, args, GIT_LIMIT, Some(&index)).await
 }
 
-fn numstat(stats: &str) -> impl Iterator<Item = NetChange> + '_ {
+struct Stat<'a> {
+    path: &'a str,
+    added: Option<u32>,
+    removed: Option<u32>,
+}
+
+impl Stat<'_> {
+    fn change(self) -> NetChange {
+        NetChange {
+            path: self.path.into(),
+            added: self.added,
+            removed: self.removed,
+            revision: None,
+            untracked: false,
+        }
+    }
+}
+
+fn numstat(stats: &str) -> impl Iterator<Item = Stat<'_>> {
     stats.split_terminator('\0').filter_map(|record| {
         let mut values = record.splitn(3, '\t');
-        let added = values.next()?.parse().ok();
-        let removed = values.next()?.parse().ok();
-        Some(NetChange {
-            revision: None,
-            path: values.next()?.into(),
-            untracked: false,
-            added,
-            removed,
+        Some(Stat {
+            added: values.next()?.parse().ok(),
+            removed: values.next()?.parse().ok(),
+            path: values.next()?,
         })
     })
 }
@@ -507,7 +521,7 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
     )?;
     let mut files: BTreeMap<_, _> = numstat(&stats)
         .take(DIR_LIMIT + 1)
-        .map(|file| (file.path.clone(), file))
+        .map(|file| (file.path.to_owned(), file.change()))
         .collect();
     let more_tracked = files.len() > DIR_LIMIT;
     let mut truncated = more_tracked;
@@ -541,8 +555,8 @@ pub async fn net_changes(cwd: &Path, data: &Path) -> Result<Reply, String> {
             selected.extend(paths.iter().map(String::as_str));
         }
         let actual = diff_from_head(cwd, data, &base, &selected).await?;
-        for file in numstat(&actual).filter(|file| replaced.contains(file.path.as_str())) {
-            files.insert(file.path.clone(), file);
+        for file in numstat(&actual).filter(|file| replaced.contains(file.path)) {
+            files.insert(file.path.to_owned(), file.change());
         }
     }
     truncated |= files.len() > DIR_LIMIT;
@@ -947,7 +961,7 @@ fn single_patch(
 pub async fn git_show(cwd: &Path, commit: &str, base: Option<&str>) -> Result<Reply, String> {
     if let Some(base) = base {
         let changes = review::diff(cwd, base, commit, None).await?;
-        return Ok(commit_files("", &changes));
+        return Ok(commit_files(None, &changes));
     }
     check_revision(commit)?;
     let output = git(
@@ -970,20 +984,67 @@ pub async fn git_show(cwd: &Path, commit: &str, base: Option<&str>) -> Result<Re
     )
     .await?;
     let (message, stats) = output.split_once('\0').ok_or("missing commit")?;
-    Ok(commit_files(message, stats))
+    Ok(commit_files(Some(message), stats))
 }
 
-fn commit_files(message: &str, stats: &str) -> Reply {
-    let mut files: Vec<_> = numstat(stats.trim_start_matches(['\0', '\n']))
-        .take(DIR_LIMIT + 1)
-        .collect();
-    let truncated = files.len() > DIR_LIMIT;
-    files.truncate(DIR_LIMIT);
+fn commit_files(message: Option<&str>, stats: &str) -> Reply {
+    let mut files = Vec::new();
+    // Only branch comparisons need counts past the file listing.
+    let mut totals = message.is_none().then(ChangeTotals::default);
+    let mut truncated = false;
+    for file in numstat(stats.trim_start_matches(['\0', '\n'])) {
+        if let Some(sum) = &mut totals {
+            sum.added += u64::from(file.added.unwrap_or_default());
+            sum.removed += u64::from(file.removed.unwrap_or_default());
+        }
+        if files.len() < DIR_LIMIT {
+            files.push(file.change());
+        } else {
+            truncated = true;
+            if totals.is_none() {
+                break;
+            }
+        }
+    }
     Reply::Commit {
-        message: message.trim().to_owned(),
+        message: message.unwrap_or_default().trim().to_owned(),
         files,
+        totals,
         truncated,
     }
+}
+
+#[test]
+fn comparison_counts_text_past_the_file_limit() {
+    let mut stats = "-\t-\timage.png\0".repeat(DIR_LIMIT);
+    stats.push_str("4\t0\ta\0");
+    stats.push_str("0\t7\tb\0");
+    assert!(matches!(
+        commit_files(Some("summary"), &stats),
+        Reply::Commit {
+            totals: None,
+            truncated: true,
+            ..
+        }
+    ));
+    let Reply::Commit {
+        files,
+        totals,
+        truncated,
+        ..
+    } = commit_files(None, &stats)
+    else {
+        unreachable!()
+    };
+    assert!(truncated);
+    assert_eq!(files.len(), DIR_LIMIT);
+    assert_eq!(
+        totals,
+        Some(ChangeTotals {
+            added: 4,
+            removed: 7
+        })
+    );
 }
 
 fn resolve(cwd: &Path, path: &str) -> PathBuf {
@@ -1237,6 +1298,24 @@ async fn history_uses_the_review_target_across_merges() {
             );
         }
     }
+
+    // A thread may start below the root. Its branch still spans the whole repository.
+    let nested = cwd.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("one"), "a\n").unwrap();
+    std::fs::write(cwd.join("two"), "b\nc\n").unwrap();
+    let base = git(cwd, &["rev-parse", "HEAD"], GIT_LIMIT).await.unwrap();
+    git(cwd, &["add", "nested/one", "two"], GIT_LIMIT)
+        .await
+        .unwrap();
+    git(cwd, &["commit", "-m", "both"], GIT_LIMIT)
+        .await
+        .unwrap();
+    let head = git(cwd, &["rev-parse", "HEAD"], GIT_LIMIT).await.unwrap();
+    assert!(matches!(
+        git_show(&nested, head.trim(), Some(base.trim())).await.unwrap(),
+        Reply::Commit { files, totals: Some(ChangeTotals { added: 3, removed: 0 }), .. } if files.len() == 2
+    ));
 }
 
 #[tokio::test]

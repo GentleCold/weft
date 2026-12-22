@@ -55,6 +55,17 @@ uses a fixed URL and includes no device, project or thread data. For a
 given Worker version, clients share the result for 24 hours. A failed
 check can retry after an hour.
 
+Opening General settings or checking for updates on the pairing screen
+also asks GitHub directly for the public version, without Hub credentials
+or workspace data. The Hub cannot choose a download host. Only an explicit
+update action downloads a package. Windows and macOS verify the signed
+filename and version for the selected platform. Android verifies the signed
+checksum manifest, its version and the exact APK digest before granting
+the system installer read access to that package. Each digest has its
+own URI. A later download cannot replace a different package behind
+an existing grant. Android still requires
+permission to install from Weft and confirms the installation.
+
 Video reads, large attachments and archives can open a second tunnel to the same
 machine. The Hub authorizes it separately. It uses the same device
 identity, a fresh Noise handshake and independent request IDs. Losing the
@@ -69,6 +80,12 @@ When a thread is restored on another machine, the client can check the
 opaque IDs of previously posted messages against the current owner's
 receipts. This check sends no text or attachments. A retry on the new
 machine requires your confirmation.
+
+When you request account limits, the selected machine runs the CLI with
+its native login. The CLI may contact its account service. Weft returns
+only quota labels, remaining values, window lengths and reset times
+through the encrypted client tunnel. It does not copy login credentials,
+account identifiers, raw output or quota history into the Hub.
 
 ## Shared inbox
 

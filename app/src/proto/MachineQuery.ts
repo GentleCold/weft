@@ -22,4 +22,4 @@ peer: string, index: string, action: Transfer,
 /**
  * The selected mapping at preparation, installation and verification.
  */
-sessions: Array<HistoryLink>, } | { "kind": "harness", cli: Cli, check: boolean, install: boolean, automatic: boolean | null, } | { "kind": "update_server", version: string, } | { "kind": "list_dir", path: string, } | { "kind": "search", text: string, } | { "kind": "cli_sessions", preset_id: string, cwd: string, text: string, } | { "kind": "excerpt", session_id: string, needs_input: boolean, };
+sessions: Array<HistoryLink>, } | { "kind": "account_quota", cli: Cli, project_id: string | null, worktree_session: string | null, } | { "kind": "harness", cli: Cli, check: boolean, install: boolean, automatic: boolean | null, } | { "kind": "update_server", version: string, } | { "kind": "list_dir", path: string, } | { "kind": "search", text: string, } | { "kind": "cli_sessions", preset_id: string, cwd: string, text: string, } | { "kind": "excerpt", session_id: string, needs_input: boolean, };

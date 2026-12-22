@@ -38,6 +38,7 @@ code=$((major * 1000000 + minor * 1000 + patch))
 "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk.txt"
 grep -F "name='app.weft.client' versionCode='$code' versionName='$RELEASE_VERSION'" "$RUNNER_TEMP/apk.txt"
 grep -Fq android.permission.CAMERA "$RUNNER_TEMP/apk.txt"
+grep -Fq android.permission.REQUEST_INSTALL_PACKAGES "$RUNNER_TEMP/apk.txt"
 "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
 grep -Eq 'android:allowBackup.*0x0$' "$RUNNER_TEMP/manifest.txt"
 grep -Eq 'android:fullBackupContent.*0x0$' "$RUNNER_TEMP/manifest.txt"

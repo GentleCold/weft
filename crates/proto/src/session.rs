@@ -449,6 +449,19 @@ pub enum ProfileAction {
     },
 }
 
+/// One native account limit. Missing values never imply a full allowance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct QuotaWindow {
+    pub label: String,
+    pub minutes: Option<u32>,
+    pub remaining_percent: Option<f64>,
+    #[ts(type = "number | null")]
+    pub remaining_amount: Option<u64>,
+    /// Unix milliseconds.
+    #[ts(type = "number | null")]
+    pub resets_at: Option<i64>,
+}
+
 /// Something a client asks of a machine that is about no session. A path
 /// may begin with `~`, the home directory, which is also what a relative
 /// path is taken from.
@@ -501,6 +514,11 @@ pub enum MachineQuery {
         action: Transfer,
         /// The selected mapping at preparation, installation and verification.
         sessions: Vec<HistoryLink>,
+    },
+    AccountQuota {
+        cli: Cli,
+        project_id: Option<String>,
+        worktree_session: Option<String>,
     },
     Harness {
         cli: Cli,
@@ -636,6 +654,14 @@ pub struct NetChange {
     pub untracked: bool,
     pub added: Option<u32>,
     pub removed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ChangeTotals {
+    #[ts(type = "number")]
+    pub added: u64,
+    #[ts(type = "number")]
+    pub removed: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -894,6 +920,9 @@ pub enum Reply {
         receipt: String,
     },
 
+    AccountQuota {
+        windows: Vec<QuotaWindow>,
+    },
     Harness {
         /// A preference change never waits for version detection.
         installed: Option<String>,
@@ -962,6 +991,10 @@ pub enum Reply {
     Commit {
         message: String,
         files: Vec<NetChange>,
+        /// Includes files beyond the directory display limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        totals: Option<ChangeTotals>,
         truncated: bool,
     },
     Diff {

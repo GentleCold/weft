@@ -104,17 +104,31 @@ fn claude_path(root: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(path.strip_prefix(root).unwrap().to_owned())
 }
 
-pub(super) async fn verify_claude(launch: &Launch, session: &str, at: &str) -> Result<(), String> {
+pub(crate) async fn verify_claude_resume(launch: &Launch, point: &Origin) -> Result<(), String> {
+    let at = point.at.as_deref().ok_or("No checkpoint is available.")?;
+    verify_claude(launch, &point.session, at, true).await
+}
+
+pub(super) async fn verify_claude(
+    launch: &Launch,
+    session: &str,
+    at: &str,
+    resume: bool,
+) -> Result<(), String> {
     let root = claude::config_dir(launch).join("projects");
     let (session, at) = (session.to_owned(), at.to_owned());
     tokio::task::spawn_blocking(move || {
         let file =
             open_regular(&root, &claude_path(&root, &session)?).map_err(|e| e.to_string())?;
-        if super::history::ClaudeLog::read(file, false)
-            .map_err(|e| e.to_string())?
-            .has(&at)
-        {
+        let matches = if resume {
+            super::history::ClaudeLog::import(file, |_| {}).map(|log| log.resumes_at(&at))
+        } else {
+            super::history::ClaudeLog::read(file, false).map(|log| log.has(&at))
+        };
+        if matches.map_err(|e| e.to_string())? {
             Ok(())
+        } else if resume {
+            Err("Claude history no longer ends at this checkpoint. Use /new to start a fresh context.".into())
         } else {
             Err("Claude Code no longer has this checkpoint.".into())
         }

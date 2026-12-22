@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
@@ -48,22 +49,24 @@ struct Adapter {
     interrupting: Option<(String, Interrupt)>,
     requests: u64,
     menu: super::slash::Menu,
-    local_output: Option<String>,
+    command: bool,
+    rejected_command: bool,
+    local_outputs: HashSet<[u8; 32]>,
 }
+
+pub(super) const MANAGED_ENV: [(&str, &str); 4] = [
+    ("CLAUDE_CODE_USE_BEDROCK", "0"),
+    ("CLAUDE_CODE_USE_VERTEX", "0"),
+    ("CLAUDE_CODE_USE_FOUNDRY", "0"),
+    ("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1"),
+];
 
 pub(super) fn spawn(launch: &Launch, args: Vec<String>) -> anyhow::Result<Child> {
     // Host-managed providers take precedence over Claude's user and
     // project settings. Keep credentials out of argv and temporary files.
     let mut env = Vec::new();
     if launch.native_auth || launch.provider.is_some() {
-        for key in [
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_USE_VERTEX",
-            "CLAUDE_CODE_USE_FOUNDRY",
-        ] {
-            env.push((key.to_string(), "0".to_string()));
-        }
-        env.push(("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST".into(), "1".into()));
+        env.extend(MANAGED_ENV.map(|(k, v)| (k.to_owned(), v.to_owned())));
     }
     if let Some(provider) = &launch.provider {
         env.extend([
@@ -102,6 +105,11 @@ fn printed(text: &str) -> String {
         .map(|line| format!("{}  ", line.trim_end()))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn unknown_command(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with("Unknown skill:") || text.starts_with("Unknown command:")
 }
 
 /// A separate branch keeps every other reader's checkpoint usable.
@@ -210,8 +218,34 @@ pub async fn run(
                 }
             }
             cmd = cmds.recv() => match cmd {
-                // The session is gone; dropping the child kills the process.
-                None => return Ok(()),
+                None => {
+                    // A result can precede the transcript write. On an idle
+                    // handoff, let Claude flush it on EOF before --resume.
+                    if adapter.active || !adapter.background.is_empty() {
+                        child.kill().await?;
+                        anyhow::bail!("Claude stopped before confirming the transcript write");
+                    }
+                    drop(adapter.stdin);
+                    // Drain late output so a full pipe cannot block exit.
+                    // The session limits how long it waits for this task.
+                    let mut sink = tokio::io::sink();
+                    let mut tail = lines.into_inner();
+                    let exit = async {
+                        tokio::select! {
+                            status = child.wait() => status,
+                            _ = tokio::io::copy(&mut tail, &mut sink) => child.wait().await,
+                        }
+                    };
+                    match tokio::time::timeout(std::time::Duration::from_secs(3), exit).await {
+                        Ok(Ok(status)) if status.success() => {}
+                        Ok(Ok(_)) => anyhow::bail!("Claude shutdown failed"),
+                        _ => {
+                            child.kill().await?;
+                            anyhow::bail!("Claude did not confirm the transcript write");
+                        }
+                    }
+                    return Ok(());
+                }
                 Some(AgentCmd::Steer { id, .. }) => adapter.emit(AgentEvent::Steered {
                     id, result: super::SteerResult::Refused,
                 }),
@@ -219,16 +253,23 @@ pub async fn run(
                     adapter.active = true;
                     adapter.interrupting = None;
                     adapter.usage = Usage::default();
-                    adapter.local_output = None;
+                    adapter.local_outputs.clear();
+                    adapter.rejected_command = false;
                     // A stream-json /plan is a terminal-only command.
                     // We launched with the CLI's plan permission mode.
                     let text = if launch.plan {
                         let (_, task) = super::slash::parse(&text).ok_or_else(|| anyhow::anyhow!("Missing plan task."))?;
                         format!("Plan this task:\n{task}")
                     } else { text };
+                    adapter.command = super::slash::parse(&text).is_some();
+                    let message = if adapter.command && attachments.is_empty() {
+                        json!(text.trim())
+                    } else {
+                        content(&text, &attachments, proposal).await
+                    };
                     adapter.write(json!({
                         "type": "user",
-                        "message": { "role": "user", "content": content(&text, &attachments, proposal).await },
+                        "message": { "role": "user", "content": message },
                         "parent_tool_use_id": null,
                         "session_id": "",
                     })).await?;
@@ -295,7 +336,9 @@ impl Adapter {
             interrupting: None,
             requests: 0,
             menu: Default::default(),
-            local_output: None,
+            command: false,
+            rejected_command: false,
+            local_outputs: HashSet::new(),
         }
     }
 
@@ -473,6 +516,22 @@ impl Adapter {
                     )
                 } else if interrupted {
                     Turn::Interrupted
+                } else if self.command {
+                    // A rejection can be echoed locally or carried only in
+                    // a success receipt. Never interpret model prose as one.
+                    let text = message["result"].as_str().unwrap_or_default();
+                    let local = !self
+                        .streams
+                        .get("")
+                        .is_some_and(stream::Channel::has_model_output);
+                    if local && (self.rejected_command || unknown_command(text)) {
+                        Turn::UnknownSkill
+                    } else {
+                        if local {
+                            self.local_output(weft_common::new_id(), text);
+                        }
+                        Turn::Completed
+                    }
                 } else {
                     Turn::Completed
                 };
@@ -518,10 +577,13 @@ impl Adapter {
     // The SDK can echo a local result as a synthetic assistant message.
     fn local_output(&mut self, id: String, text: &str) {
         let text = text.trim_end();
-        if text.is_empty() || self.local_output.as_deref() == Some(text) {
+        if self.command && unknown_command(text) {
+            self.rejected_command = true;
+            return; // The turn notice explains how to recover.
+        }
+        if text.is_empty() || !self.local_outputs.insert(Sha256::digest(text).into()) {
             return;
         }
-        self.local_output = Some(text.to_owned());
         self.emit(AgentEvent::Upsert {
             id,
             body: ItemBody::Agent {
@@ -910,13 +972,8 @@ impl Adapter {
 /// What a prompt's message holds: its text, or, with attachments, the
 /// pictures and then a text that says where every file lies.
 async fn content(text: &str, attachments: &[Attachment], proposal: Option<String>) -> Value {
-    if attachments.is_empty() {
-        if super::slash::parse(text).is_some() {
-            return json!(text.trim());
-        }
-        if proposal.is_none() {
-            return json!(text);
-        }
+    if attachments.is_empty() && proposal.is_none() {
+        return json!(text);
     }
     let shown = pictures(attachments).await;
     let is_shown = |file: &Attachment| shown.iter().any(|picture| picture.path == file.path);

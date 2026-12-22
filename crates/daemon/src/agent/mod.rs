@@ -14,6 +14,7 @@ pub(crate) mod input;
 mod local;
 mod mcp;
 mod memory;
+pub(crate) mod quota;
 mod rpc;
 pub(crate) mod skills;
 mod slash;
@@ -24,6 +25,7 @@ pub static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 pub(crate) use codex::{expects_output, live_control, Control};
 pub use defaults::{model as default_model, native_models};
 pub use extensions::{list as extensions, set as set_extension};
+pub(crate) use local::verify_claude_resume;
 pub use local::{list as cli_sessions, read as cli_session, Continuation};
 pub use memory::list as memory;
 
@@ -186,6 +188,8 @@ pub enum AgentEvent {
 #[derive(Debug)]
 pub enum Outcome {
     Completed,
+    /// Claude rejected a local command before starting a model turn.
+    UnknownSkill,
     Paused,
     Interrupted,
     Blocked(String),
@@ -386,7 +390,7 @@ pub async fn verify_point(launch: &Launch, point: &Origin) -> Result<(), String>
         Cli::Codex => codex::verify_point(launch, &point.session, at)
             .await
             .map_err(|err| format!("Cannot verify the Codex checkpoint: {err:#}")),
-        Cli::Claude => local::verify_claude(launch, &point.session, at).await,
+        Cli::Claude => local::verify_claude(launch, &point.session, at, false).await,
         Cli::Agy => Err("Antigravity cannot go back in a conversation".into()),
     }
 }
@@ -408,7 +412,7 @@ pub fn spawn(
     locations: &mut crate::uploads::Locations,
 ) -> (
     mpsc::UnboundedSender<AgentCmd>,
-    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<bool>,
     AgentEvents,
 ) {
     // Codex accepts context at thread creation. This also covers goals
@@ -426,9 +430,13 @@ pub fn spawn(
             Cli::Codex => codex::run(launch, history, note.as_deref(), rx, events.clone()).await,
             Cli::Agy => acp::run(launch, history, rx, events.clone()).await,
         };
+        // A detached session can no longer receive Exited. Let its next
+        // launch distinguish a clean shutdown from a forced exit.
+        let clean = result.is_ok();
         let _ = events.send(AgentEvent::Exited {
             error: result.err().map(|err| format!("{err:#}")),
         });
+        clean
     });
     (tx, task, receiver)
 }

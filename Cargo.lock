@@ -6402,9 +6402,12 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
+ "reqwest",
  "rfd",
  "rustls",
+ "semver",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -6414,6 +6417,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "webpki-roots 1.0.12",
  "windows-sys 0.61.2",
 ]
 

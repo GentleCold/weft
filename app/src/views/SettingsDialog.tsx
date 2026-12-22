@@ -11,7 +11,7 @@ import { approvals, hub, renameMachine, routeMachine, targetOf, targetOfMachine 
 import { ask, content } from "../state/sessions";
 import { detail } from "../state/back";
 import { configDrafts, configKeys, confirm, selected } from "../state/ui";
-import { behind } from "../state/update";
+import { appUpdate, behind } from "../state/update";
 import { t } from "../strings";
 import { Backups, PendingTransfers } from "./Backups";
 import { AppUpdate, VersionInfo } from "./AppUpdate";
@@ -25,7 +25,7 @@ import { Button, CopyMessage, Dialog, Icon, IconButton, type IconName } from "./
 export function SettingsDialog(props: { machineId?: string; onClose: () => void }): JSX.Element {
   type Tab = keyof typeof t.settings.tabs;
   const icons: Record<Tab, IconName> = { machines: "machine", devices: "network", backup: "archive", general: "sliders" };
-  const initial = untrack(() => !props.machineId && behind().length ? "general" : "machines");
+  const initial = untrack(() => !props.machineId && (appUpdate() || behind().length) ? "general" : "machines");
   const [tab, setTab] = createSignal<Tab>(initial);
   const [visited, setVisited] = createSignal(new Set<Tab>([initial]));
   const opened = (name: Tab) => visited().has(name);

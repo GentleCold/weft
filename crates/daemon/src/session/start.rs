@@ -77,6 +77,26 @@ impl Session {
                 "Finish or stop the background work before starting a new agent process.".into(),
             );
         }
+        if self.claude_writer.is_some() && self.meta_changed && !self.persist().await {
+            return Err("Could not save this session.".into());
+        }
+        self.finish_claude_writer().await?;
+        if self.meta.timeline.verify_claude {
+            if launch.cli == Cli::Claude && self.meta.cli_session.is_some() {
+                let point = self.point().flatten().ok_or(
+                    "Claude did not confirm its checkpoint. Use /new to start a fresh context.",
+                )?;
+                tokio::time::timeout(
+                    Duration::from_secs(20),
+                    agent::verify_claude_resume(&launch, &point),
+                )
+                .await
+                .map_err(|_| "Could not confirm the Claude checkpoint. Try again.")??;
+            }
+            self.meta.timeline.verify_claude = false;
+            self.save_meta();
+        }
+        self.writable()?;
         let start = if self.agent.is_none() {
             let history = match (&self.meta.cli_session, &self.meta.origin) {
                 (_, Some(origin)) => History::Copy(origin.clone()),

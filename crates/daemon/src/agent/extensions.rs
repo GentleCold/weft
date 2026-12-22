@@ -1082,6 +1082,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unlinked_shared_skill_stays_switchable_but_is_not_a_claude_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join(".agents/skills/example");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("SKILL.md"), "Example").unwrap();
+        let shared = DefinitionScan::default().shared(dir.path()).await;
+        let mut items = Vec::new();
+        super::super::skills::include(Cli::Claude, &mut items, shared).await;
+        assert_eq!(items.len(), 1);
+        assert!(items[0].switchable && items[0].enabled);
+        assert_eq!(items[0].user_invocable, Some(false));
+    }
+
+    #[tokio::test]
     async fn claude_finds_personal_skills_commands_and_checkout_skills_once() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("personal");

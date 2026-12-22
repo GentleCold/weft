@@ -179,10 +179,8 @@
 .machine-group .icon-btn, .project-head .icon-btn { width: 30px; height: 32px; }
 .machine-group .icon-btn { margin-right: 2px; outline-offset: -3px; }
 .machine-group .icon-addProject { width: 17px; height: 17px; }
-.project-grip + .machine-tab .icon-machine { display: none; }
 @media (hover: hover) and (pointer: fine) {
   .machine-group:not(:only-child, :has([aria-current])):hover { background: var(--tint); }
-  .machine-group:not(:hover, :has(> .project-grip:is(:focus-visible, [data-moving]))) .icon-machine { display: block; }
 }
 @media (forced-colors: active) {
   .machine-group:has([aria-current]) { outline: 2px solid Highlight; outline-offset: -2px; }
@@ -309,11 +307,16 @@
   place-items: center;
   width: 18px;
 }
-.project-grip .icon { width: 16px; height: 16px; opacity: .64; }
+.project-grip .icon-grip { width: 16px; height: 16px; opacity: .64; }
+.project-grip .icon-machine { display: none; width: 17px; height: 17px; }
 @media (hover: hover) and (pointer: fine) {
-  .project-grip:not(:focus-visible, [data-moving]) .icon { opacity: 0; }
+  /* Both marks live in the same button. Swap them in flow so WebKit never
+     paints a drag handle over an absolutely positioned machine icon. */
+  .machine-group:not(:hover) > .project-grip:not(:focus-visible, [data-moving]) .icon-machine { display: block; }
+  .machine-group:not(:hover) > .project-grip:not(:focus-visible, [data-moving]) .icon-grip { display: none; }
+  .project-grip:not(:focus-visible, [data-moving]) .icon-grip { opacity: 0; }
   .project-head:not(:hover, :focus-within) .icon-btn:has(.icon-edit) { opacity: 0; }
-  :is(.project-head, .machine-group, .row):hover .project-grip .icon { opacity: .9; }
+  :is(.project-head, .machine-group, .row):hover .project-grip .icon-grip { opacity: .9; }
 }
 .project-grip:focus-visible { outline-offset: -2px; }
 .project-grip[data-moving] { cursor: var(--cursor-hold, grabbing); }

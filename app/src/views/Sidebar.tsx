@@ -51,9 +51,10 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
     return untrack(() => directory(sessions));
   });
   const focus = createMemo(selected);
+  // Pins are visible from every machine. Only follow project-local selections.
   const activeProject = createMemo(() => {
     const thread = sessionOf(focus());
-    return thread && projectOf(thread);
+    return thread && !thread.pinned ? projectOf(thread) : undefined;
   });
   // Browsing another machine must not replace the conversation.
   createEffect(() => [focus(), activeProject()?.machine_id] as const, ([, id]) => {
@@ -215,7 +216,7 @@ export function Sidebar(props: { covered: boolean }): JSX.Element {
               {/* Keep the directory mounted while viewing the archive. */}
               <div class={{ "side-list": true, reorderable: reorderable() }}>
                 <Show when={pins().length}>
-                  <PinnedThreads sessions={pins()} onPin={togglePin} onOpenPin={browseMachine} />
+                  <PinnedThreads sessions={pins()} onPin={togglePin} />
                 </Show>
                 <Show when={current().endpoint && !projects().length}>
                   <div class="empty-directory"><Icon name="folder" />{t.side.noProjects}</div>
@@ -331,7 +332,7 @@ function MachineList(props: { current: string; unread(id: string): number; archi
                   if (event.detail && rail() && short.offsetWidth) toggleSidebar();
                   else browseMachine(entry().id);
                 }} onKeyDown={(event) => navigate(event, index())}>
-                <Icon name="machine" />
+                <Show when={hub.machines.length === 1}><Icon name="machine" /></Show>
                 <span ref={short} class="machine-short" aria-hidden="true">
                   {Array.from(entry().name).slice(0, 2).join("")}
                 </span>
@@ -467,6 +468,7 @@ function GroupGrip(props: {
         clear();
       }}
       onLostPointerCapture={cancel} onPointerCancel={cancel}>
+      <Show when={props.kind === "machine"}><Icon name="machine" /></Show>
       <Icon name="grip" />
     </button>
   );
@@ -546,20 +548,19 @@ const paneSlots = createProjection(() => {
 // Count the whole sidebar. Many short lists can cost more than one long list.
 const largeSidebar = createMemo(() => hub.sessions.length > 160);
 
-type RowActions = {
+type ThreadRows = {
+  sessions: Session[];
+  family?: ReturnType<typeof lineage>;
   onPin?: (session: Session) => void;
-  onOpenPin?: (machine: string) => void;
 };
 
-type ThreadRows = RowActions & { sessions: Session[]; family?: ReturnType<typeof lineage> };
-
-function PinnedThreads(props: Required<RowActions> & { sessions: Session[] }): JSX.Element {
+function PinnedThreads(props: { sessions: Session[]; onPin(session: Session): void }): JSX.Element {
   let group!: HTMLElement;
   const move = paneMotion(".row");
   createEffect(() => props.sessions, () => move(group));
   return (
     <section class="project pin-list" ref={group} aria-label={t.side.pinned}>
-      <SessionRows sessions={props.sessions} onPin={props.onPin} onOpenPin={props.onOpenPin} />
+      <SessionRows sessions={props.sessions} onPin={props.onPin} />
     </section>
   );
 }
@@ -568,7 +569,7 @@ function SessionRows(props: ThreadRows): JSX.Element {
   const rows = (sessions: () => Session[]) => (
     <For each={sessions()} keyed={(s) => s.id}>
       {(session) => <SessionRow session={session()} family={props.family}
-        onPin={props.onPin} onOpenPin={props.onOpenPin} sessions={props.sessions} />}
+        onPin={props.onPin} sessions={props.sessions} />}
     </For>
   );
   const position = (id?: string | null) => {
@@ -593,7 +594,8 @@ function forkTitle(sourceId: string): string {
  *  that far in, hung from the row it was copied from. */
 function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
   const project = createMemo(() => projectOf(props.session));
-  const origin = () => props.onOpenPin && project();
+  const pinned = () => props.session.pinned && !props.session.archived;
+  const origin = () => pinned() ? project() : undefined;
   const wake = () => content.wakes[project()?.machine_id ?? ""]?.[props.session.id];
   const wakeLabel = () => {
     const plan = wake();
@@ -658,7 +660,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
     <div
       ref={row}
       data-thread={props.session.id}
-      data-pin={props.onOpenPin ? props.session.id : undefined}
+      data-pin={pinned() ? props.session.id : undefined}
       onContextMenu={(event) => {
         event.preventDefault();
         setMenu(true);
@@ -674,7 +676,7 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
       }}
       style={{ "--depth": Math.min(depth(), 5) }}
     >
-      <Show when={props.onOpenPin && props.sessions.length > 1}>
+      <Show when={pinned() && props.sessions.length > 1}>
         <GroupGrip kind="pin" id={props.session.id} name={title()} siblings={props.sessions}
           onOrder={(ids) => orderPins(ids, props.sessions)} />
       </Show>
@@ -707,9 +709,6 @@ function SessionRow(props: ThreadRows & { session: Session }): JSX.Element {
           if (heldOpen && event.detail) return;
           if (menu()) return setMenu(false);
           if (dialog()?.kind === "shared") setDialog(null);
-          // Reopening the already selected pin must also return to its machine.
-          const source = origin();
-          if (source) props.onOpenPin?.(source.machine_id);
           if (event.ctrlKey || event.metaKey) split(selected(), props.session.id);
           else select(props.session.id);
         }}

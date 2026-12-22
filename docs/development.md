@@ -46,6 +46,15 @@ uses the turn index and the related-items index to page backward to that
 prompt. Each edits page identifies its prompt. Ignore unscoped pages
 from older daemons to keep unrelated patches out of the summary.
 
+Clients send the on-demand account quota query to daemons from 0.1.32.
+The thread form selects the registered project or existing worktree.
+The daemon resolves its native CLI home, including restored locations.
+Machine settings use the machine login. The adapter runs outside the project with provider
+variables removed. Codex reads account rate limits, Claude Code uses
+the usage control request without behavioral attribution and Antigravity
+reads JSON from its usage command. Unknown windows stay unknown.
+No prompt, provider fallback or thread is involved.
+
 Registration advertises harnesses without creating directories or projects.
 An explicitly chosen general project still supplies the default for remote execution.
 A thread has a stable ID. Each installed harness has a machine-local identity.
@@ -84,6 +93,9 @@ A fork copies a prefix. A completed segment inside a live turn, or before
 another reply in that turn, ends the copy at that segment. A visible
 copy never reveals its parent's native ID.
 Only a verified turn boundary can supply a native checkpoint.
+When Claude exits unsuccessfully during an idle handoff, the local timeline
+records that the next resume must verify its native checkpoint. This check
+survives eviction of the idle session. A fresh context clears it.
 `weft read` returns the current and explicitly linked threads, with each
 thread's native CLI IDs in timeline order. Deduplicate model-only changes.
 Omit missing IDs and fork origins. Read from the committed timeline and
@@ -617,6 +629,12 @@ only a complete draft. If publication stops, rerun the failed publish job
 with the original artifacts. Never mix builds or move an existing tag.
 
 Verify the public manifest and package signatures before updating any machine.
+
+Client version checks read the public manifest independently of the
+Worker cache. Pin the selected version throughout download and installation.
+Keep Android's private update cache separate from document exports. Test
+stale Hub suggestions, skipped releases, an edit during a download and a
+denied installation permission. Check that server updates remain separate.
 
 ## Interactive HTML
 
