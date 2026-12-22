@@ -19,7 +19,7 @@ import { Button, CopyMessage, Icon, IconButton } from "./ui";
 const [checking, setChecking] = createSignal(false);
 const [download, setDownload] = createSignal<{ version: string; percent: number }>();
 const [problem, setProblem] = createSignal("");
-const [hint, setHint] = createSignal("");
+const [hint, setHint] = createSignal<{ version: string; text: string }>();
 const busy = () => checking() || !!download();
 let pending = false;
 
@@ -28,7 +28,6 @@ async function refresh() {
   pending = true;
   setChecking(true);
   setProblem("");
-  setHint("");
   try {
     await checkClient();
   } catch {
@@ -48,14 +47,16 @@ async function update(version: string) {
   if (pending) return;
   pending = true;
   setProblem("");
-  setHint("");
+  setHint(undefined);
   try {
     ready();
     const progress = (share: number) => setDownload({ version, percent: Math.round(share * 100) });
     progress(0);
     const result = await install(version, progress, ready);
     if (result === "missing") setProblem(t.update.nothing);
-    else if (android) setHint(result === "permission" ? t.update.permission : t.update.confirmAndroid);
+    else if (android) {
+      setHint({ version, text: result === "permission" ? t.update.permission : t.update.confirmAndroid });
+    }
   } catch (error) {
     setProblem(t.update.failed(reasonOf(error)));
   } finally {
@@ -66,7 +67,7 @@ async function update(version: string) {
 
 export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
   const offer = () => download()?.version ?? appUpdate();
-  const open = () => openExternal(releases + (offer() ? "/tag/v" + offer() : "/latest"));
+  const open = () => openExternal(releases + (offer() && !problem() ? "/tag/v" + offer() : "/latest"));
   return <Show when={props.mismatch || (inTauri && (offer() || problem() || checking() || checkedVersion()))}>
     <div class="app-update" aria-live="polite">
       <Show when={offer()}>{(version) => <>
@@ -78,7 +79,9 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
           </Button>
         </div>
         <Show when={phone}>
-          <p class="muted">{ios ? t.update.signHint : hint() || t.update.downloadHint}</p>
+          <p class="muted">
+            {ios ? t.update.signHint : hint()?.version === version() ? hint()?.text : t.update.downloadHint}
+          </p>
         </Show>
       </>}</Show>
       <Show when={checking() || (checkedVersion() && !offer() && !problem())}>
@@ -90,7 +93,7 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
       <Show when={problem()}>
         <div class="form-foot">
           <p class="problem">{problem()}</p>
-          <Button onClick={open}>{t.update.page}</Button>
+          <Show when={!ios || !offer()}><Button onClick={open}>{t.update.page}</Button></Show>
         </div>
       </Show>
     </div>

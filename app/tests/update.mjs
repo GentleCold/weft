@@ -38,6 +38,9 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   await checkClient();
   flush();
   assert.equal(appUpdate(), "");
+  hub.version = "0.1.19";
+  await assert.rejects(checkClient(), /Stale/);
+  assert.equal(appUpdate(), "");
   latest = "0.1.32";
   await checkClient();
   flush();
@@ -45,6 +48,9 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   hub.release = { version: "0.1.20" };
   hub.machines.push({ endpoint: true, version: "0.1.20" });
   assert.deepEqual(behind(), []);
+  latest = "0.1.18";
+  await assert.rejects(checkClient(), /Stale/);
+  assert.equal(appUpdate(), "0.1.32");
   latest = "0.1.19";
   await checkClient();
   flush();

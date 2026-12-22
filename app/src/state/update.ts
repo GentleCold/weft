@@ -13,7 +13,8 @@ export const ownVersion = own;
 
 const [checked, setChecked] = createSignal("");
 
-export const checkedVersion = checked;
+// A check made before pairing can predate the connected deployment.
+export const checkedVersion = () => newer(hub.version, checked()) ? "" : checked();
 
 export async function checkClient() {
   if (!own()) {
@@ -22,13 +23,15 @@ export async function checkClient() {
     setOwn(current);
   }
   const version = await checkVersion();
+  if (newer(hub.version, version)) throw new Error("Stale release manifest");
   setChecked((old) => !old || newer(version, old) ? version : old);
 }
 
 /** A delayed Hub announcement or cached manifest must not roll back an offer. */
 export function appUpdate(): string {
   const announced = hub.release?.version ?? "";
-  const latest = !checked() || newer(announced, checked()) ? announced : checked();
+  const direct = checkedVersion();
+  const latest = !direct || newer(announced, direct) ? announced : direct;
   return newer(latest, own()) ? latest : "";
 }
 
