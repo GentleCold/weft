@@ -143,6 +143,20 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   flush();
   assert.equal(appUpdate(), latest);
 
+  hub.release = { version: "0.2.3" };
+  latest = "0.2.4";
+  await checkClient();
+  flush();
+  latest = hub.version;
+  unavailable = ["0.2.4"];
+  await assert.rejects(checkClient(), /Incomplete/);
+  flush();
+  assert.equal(appUpdate(), "0.2.4");
+  unavailable = ["0.2.3"];
+  await assert.rejects(checkClient(), /Incomplete/);
+  flush();
+  assert.equal(appUpdate(), hub.version);
+
   // The latest endpoint can fail independently of each tagged manifest.
   hub.release = { version: "0.2.7" };
   flush();

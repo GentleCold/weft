@@ -42,8 +42,10 @@ export async function checkClient() {
   const version = unavailable.includes(prior) && newer(prior, latest) ? prior : latest;
   // A transient check cannot revoke the only existing offer or revive a
   // missing tag. Prefer a verified upgrade when one is available.
-  setMissing((previous) => hints.filter((v) => newer(v, version) &&
-    (!unavailable.includes(v) || previous.includes(v) || newer(eligible(version), installed))));
+  setMissing((previous) => hints.filter((v) => v !== latest && (
+    previous.includes(v) || newer(v, latest) && !unavailable.includes(v) ||
+    newer(v, version) && newer(eligible(version), installed)
+  )));
   if (!eligible(version) || newer(installed, version)) {
     setChecked("");
     throw new Error("Stale release manifest");

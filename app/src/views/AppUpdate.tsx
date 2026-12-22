@@ -34,6 +34,7 @@ async function refresh() {
     const confirmed = await checkClient();
     setFailure((previous) => previous?.version === confirmed ? previous : undefined);
   } catch {
+    setFailure(undefined);
     setCheckFailed(true);
   } finally {
     setChecking(false);
