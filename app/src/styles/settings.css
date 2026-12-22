@@ -237,7 +237,8 @@
 }
 .app-update .btn-primary { background: var(--indigo); }
 .app-update .muted { line-height: 1.65; text-wrap: balance; }
-.app-update .muted .link { padding: 0 2px; font-weight: 550; }
+.app-update .form-foot { flex-wrap: wrap; }
+.app-update .problem { flex: 1 1 180px; overflow-wrap: anywhere; }
 .manual-update { color: var(--muted); font-size: 13px; }
 .manual-update summary {
   list-style: none;

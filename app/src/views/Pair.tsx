@@ -5,7 +5,6 @@ import type { JSX } from "@solidjs/web";
 
 import { checkDigits, clearEnrollment, control, enroll, invitation } from "../lib/cloud";
 import { workerAddress } from "../lib/pairing";
-import { openExternal } from "../lib/web";
 import { canScan, watchQr } from "../lib/scan";
 import { bareRelay } from "../lib/tunnel";
 import { PROTOCOL_VERSION } from "../proto";
@@ -16,7 +15,6 @@ import { messageCopy, outbox } from "../state/outbox";
 import { leavePending, pair, recoverable } from "../state/pairing";
 import { draftsSynced, readyToRestart, unsyncedText } from "../state/sessions";
 import { hasUnfinishedWork } from "../state/ui";
-import { appUpdate } from "../state/update";
 import { t } from "../strings";
 import { AppUpdate, VersionInfo } from "./AppUpdate";
 import { Button, Field, Weave } from "./ui";
@@ -254,12 +252,7 @@ export function Pair(): JSX.Element {
         <Show when={mismatch()} fallback={<p class="pair-slogan">{t.slogan}</p>}>
           <strong class="pair-slogan">{t.pair.update}</strong>
           <p role="status">{t.pair.version}</p>
-          <AppUpdate />
-          <Show when={!appUpdate()}>
-            <Button kind="primary" onClick={() => openExternal("https://github.com/GentleCold/weft/releases/latest")}>
-              {t.update.page}
-            </Button>
-          </Show>
+          <AppUpdate mismatch />
           <button class="link" type="button" aria-expanded={alternatives() ? "true" : "false"}
             disabled={joining() || !!pending()} onClick={() => showAlternatives(!alternatives())}>
             {t.pair.alternatives}

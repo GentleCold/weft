@@ -2,8 +2,7 @@
 //! Tauri's signature and version checks, bind the signed filename to this
 //! app and platform. The WebView cannot invoke the raw installer.
 
-use base64::{engine::general_purpose::STANDARD, Engine};
-use minisign_verify::Signature;
+use crate::releases;
 use tauri::{ipc::Channel, AppHandle};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -18,23 +17,11 @@ fn matches_package(update: &tauri_plugin_updater::Update) -> bool {
         ("windows", "x86_64") => format!("Weft_{version}_x64-setup.exe"),
         _ => return false,
     };
-    let url = format!("https://github.com/GentleCold/weft/releases/download/v{version}/{name}");
+    let url = releases::asset(version, &name);
     if update.download_url.as_str() != url {
         return false;
     }
-    let Some(signature) = STANDARD
-        .decode(update.signature.trim())
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| Signature::decode(&text).ok())
-    else {
-        return false;
-    };
-    signature
-        .trusted_comment()
-        .split('\t')
-        .find_map(|v| v.strip_prefix("file:"))
-        == Some(&name)
+    releases::signature(&update.signature, &name, version).is_ok()
 }
 
 #[tauri::command]
@@ -43,12 +30,20 @@ pub async fn download_update(
     version: String,
     progress: Channel<f64>,
 ) -> Result<bool, String> {
+    releases::require_upgrade(&app, &version)?;
+    // Fetch the manifest for the selected release, even when the Hub cached
+    // an older announcement or a new release appeared after the click.
+    let endpoint = releases::asset(&version, "latest.json")
+        .parse()
+        .map_err(|_| "Invalid release URL.")?;
     let updater = app
         .updater_builder()
-        .timeout(std::time::Duration::from_secs(180))
+        .endpoints(vec![endpoint])
+        .map_err(|e| e.to_string())?
+        .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
-    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+    let Some(mut update) = updater.check().await.map_err(|e| e.to_string())? else {
         return Ok(false);
     };
     if update.version != version {
@@ -62,18 +57,13 @@ pub async fn download_update(
     // The plugin verifies both signatures (including the trusted comment)
     // and the signed version before it may replace any part of the app.
     let mut received = 0u64;
-    let mut percent = 0;
+    update.timeout = Some(std::time::Duration::from_secs(600));
+    let mut report = releases::progress(progress);
     let bytes = update
         .download(
             |count, size| {
                 received += count as u64;
-                if let Some(total) = size.filter(|n| *n > 0) {
-                    let next = (100 * received / total).min(100);
-                    if next > percent {
-                        percent = next;
-                        let _ = progress.send(next as f64 / 100.0);
-                    }
-                }
+                report(received, size);
             },
             || {},
         )

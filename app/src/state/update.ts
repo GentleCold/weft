@@ -1,10 +1,8 @@
-// What is older than the newest release the hub knows of: this app, the
-// hub, the machines.
+// A direct client check must not change the target of a server upgrade.
 
 import { createSignal } from "solid-js";
 
-import { clientVersion, newer } from "../lib/update";
-import type { Release } from "../proto";
+import { appVersion, checkVersion, clientVersion, newer } from "../lib/update";
 import { hub } from "./hub";
 
 const [own, setOwn] = createSignal("");
@@ -13,9 +11,25 @@ void clientVersion.then(setOwn);
 /** This app's version; "" in a browser. */
 export const ownVersion = own;
 
-/** The newest release, when this app is older than it. */
-export function appUpdate(): Release | null {
-  return hub.release && newer(hub.release.version, own()) ? hub.release : null;
+const [checked, setChecked] = createSignal("");
+
+export const checkedVersion = checked;
+
+export async function checkClient() {
+  if (!own()) {
+    const current = await clientVersion || await appVersion();
+    if (!current) throw new Error("Missing client version");
+    setOwn(current);
+  }
+  const version = await checkVersion();
+  setChecked((old) => !old || newer(version, old) ? version : old);
+}
+
+/** A delayed Hub announcement or cached manifest must not roll back an offer. */
+export function appUpdate(): string {
+  const announced = hub.release?.version ?? "";
+  const latest = !checked() || newer(announced, checked()) ? announced : checked();
+  return newer(latest, own()) ? latest : "";
 }
 
 /** The Worker is deployed separately with cf. */

@@ -618,6 +618,12 @@ with the original artifacts. Never mix builds or move an existing tag.
 
 Verify the public manifest and package signatures before updating any machine.
 
+Client version checks read the public manifest independently of the
+Worker cache. Pin the selected version throughout download and installation.
+Keep Android's private update cache separate from document exports. Test
+stale Hub suggestions, skipped releases, an edit during a download and a
+denied installation permission. Check that server updates remain separate.
+
 ## Interactive HTML
 
 Keep user code out of the WebView's JavaScript context. The file viewer

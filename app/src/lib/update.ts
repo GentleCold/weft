@@ -1,12 +1,6 @@
-// Taking a new release: the desktop app replaces itself and starts again;
-// on a phone the system installs the package the user downloads.
+import { inTauri } from "./device";
 
-import { inTauri, phone } from "./device";
-
-/** How this app takes a new release: it replaces itself ("self"), or the
- *  user downloads a package for the system to install ("package"). Null in
- *  a browser, where there is no app to replace. */
-export const updates: "self" | "package" | null = !inTauri ? null : phone ? "package" : "self";
+export const releases = "https://github.com/GentleCold/weft/releases";
 
 /** This app's version; "" in a browser, during development: only the shell
  *  carries one. */
@@ -32,22 +26,31 @@ export function newer(version: string, than: string): boolean {
   return at >= 0 && a[at] > b[at];
 }
 
-/** Downloads the displayed release of the desktop app, installs it and starts
- *  the app again. `onShare` hears how much has been downloaded, from 0 to
- *  1. Resolves with false when the release has nothing for this platform;
- *  rejects with what went wrong. */
-export async function install(version: string, onShare: (share: number) => void, beforeRestart: () => void): Promise<boolean> {
+/** A direct check is usable before pairing and after a protocol mismatch. */
+export async function checkVersion(): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("check_app_update");
+}
+
+export async function install(version: string, onShare: (share: number) => void, beforeRestart: () => void) {
   const { invoke, Channel } = await import("@tauri-apps/api/core");
   const progress = new Channel<number>();
   progress.onmessage = onShare;
-  if (!await invoke<boolean>("download_update", { version, progress })) return false;
+  try {
+    if (!await invoke<boolean>("download_update", { version, progress })) return "missing";
+  } finally {
+    // A queued IPC message must not revive a completed or failed download.
+    progress.onmessage = () => {};
+  }
   beforeRestart();
   // No new edits between the last check and the native installer taking over.
+  const inert = document.body.inert;
   document.body.inert = true;
   try {
-    await invoke("install_update", { version });
-    return true;
+    // Desktop restarts. Android may first open the per-app permission screen.
+    const opened = await invoke<boolean | void>("install_update", { version });
+    return opened === false ? "permission" : "installing";
   } finally {
-    document.body.inert = false;
+    document.body.inert = inert;
   }
 }

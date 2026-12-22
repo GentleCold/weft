@@ -4,6 +4,7 @@ description = "Weft app shell: a window around the web client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [lib]
 name = "weft_app_lib"
@@ -27,6 +28,17 @@ tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
 
 base64 = "0.22.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+semver = "1"
+minisign-verify = "0.3.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+tokio = { version = "1", features = ["fs"] }
+webpki-roots = "1"
+sha2 = "0.11"
+
+[dev-dependencies]
+sha2 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
@@ -41,6 +53,5 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = ["block2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-minisign-verify = "0.3.2"
 tauri-plugin-updater = "2"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }

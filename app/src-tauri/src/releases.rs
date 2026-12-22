@@ -1,0 +1,137 @@
+//! The WebView can request a version, never a URL. Discovery is independent
+//! of the Hub connection and does not authorize installation.
+use std::time::Duration;
+
+use semver::Version;
+
+const REPO: &str = env!("CARGO_PKG_REPOSITORY");
+const INVALID: &str = "Invalid release metadata.";
+
+fn stable(text: &str) -> Result<Version, String> {
+    Version::parse(text)
+        .ok()
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
+        .ok_or_else(|| INVALID.into())
+}
+
+pub fn client() -> Result<reqwest::Client, String> {
+    let builder = reqwest::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20));
+    // Use the same roots as the socket transport. Android's platform
+    // verifier would require a separate JVM integration.
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_backend_preconfigured(
+        rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(rustls::RootCertStore::from_iter(
+            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+        ))
+        .with_no_client_auth(),
+    );
+    builder.build().map_err(|e| e.to_string())
+}
+
+pub async fn fetch(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+    mut report: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
+    let error = |e: reqwest::Error| e.without_url().to_string();
+    let mut response = request
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(error)?;
+    let size = response.content_length();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(error)? {
+        if chunk.len() > limit - bytes.len() {
+            return Err("Release download too large.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+        report(bytes.len() as u64, size);
+    }
+    Ok(bytes)
+}
+
+#[tauri::command]
+pub async fn check_app_update() -> Result<String, String> {
+    let request = client()?
+        .get(format!("{REPO}/releases/latest/download/latest.json"))
+        .header(reqwest::header::CACHE_CONTROL, "no-cache");
+    let bytes = fetch(request, 64 << 10, |_, _| {}).await?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    let version = json["version"].as_str().ok_or(INVALID)?;
+    Ok(stable(version.strip_prefix('v').unwrap_or(version))?.to_string())
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn require_upgrade(app: &tauri::AppHandle, version: &str) -> Result<(), String> {
+    if stable(version)? <= app.package_info().version {
+        return Err("Select a newer release.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn asset(version: &str, name: &str) -> String {
+    format!("{REPO}/releases/download/v{version}/{name}")
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn progress(channel: tauri::ipc::Channel<f64>) -> impl FnMut(u64, Option<u64>) {
+    let mut percent = 0;
+    move |received, size| {
+        if let Some(total) = size.filter(|n| *n > 0) {
+            let next = (100 * received / total).min(100);
+            if next > percent {
+                percent = next;
+                let _ = channel.send(next as f64 / 100.0);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn signature(
+    encoded: &str,
+    name: &str,
+    version: &str,
+) -> Result<minisign_verify::Signature, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let decoded = STANDARD.decode(encoded.trim()).map_err(|_| INVALID)?;
+    let signature =
+        minisign_verify::Signature::decode(std::str::from_utf8(&decoded).map_err(|_| INVALID)?)
+            .map_err(|_| INVALID)?;
+    let comment = signature.trusted_comment();
+    let field = |key: &str| comment.split('\t').find_map(|v| v.strip_prefix(key));
+    if field("file:") != Some(name) || field("version:") != Some(version) {
+        return Err(INVALID.into());
+    }
+    Ok(signature)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_stable_and_ordered_across_skipped_releases() {
+        assert!(stable("0.1.32").unwrap() > stable("0.1.9").unwrap());
+        for bad in [
+            "0.1",
+            "0.01.2",
+            "1.0.0-rc",
+            "1.0.0+1",
+            "1.0.0/other",
+            "../1.0.0",
+        ] {
+            assert!(stable(bad).is_err());
+        }
+    }
+}

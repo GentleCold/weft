@@ -1,96 +1,118 @@
 // Installed versions, bundled licenses and updates.
 
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { ios, phone } from "../lib/device";
+import { android, inTauri, ios, phone } from "../lib/device";
 import { reasonOf } from "../lib/format";
 import { createLoad } from "../lib/load";
 import { openExternal } from "../lib/web";
-import { install, updates } from "../lib/update";
+import { install, releases } from "../lib/update";
 import { readyToRestart } from "../state/sessions";
 import { hasUnfinishedWork } from "../state/ui";
-import { appUpdate, ownVersion } from "../state/update";
+import { appUpdate, checkClient, checkedVersion, ownVersion } from "../state/update";
 import { t } from "../strings";
 import { Select } from "./pick";
-import { Button, CopyMessage, Icon } from "./ui";
+import { Button, CopyMessage, Icon, IconButton } from "./ui";
 
-// Downloads outlive the settings panel that started them.
-const [fetched, setFetched] = createSignal<number | null>(null);
+// Checks and downloads outlive the settings panel that started them.
+const [checking, setChecking] = createSignal(false);
+const [download, setDownload] = createSignal<{ version: string; percent: number }>();
 const [problem, setProblem] = createSignal("");
+const [hint, setHint] = createSignal("");
+const busy = () => checking() || !!download();
+let pending = false;
 
-/** Shows while this app is older than the newest release it knows of. The
- *  desktop app replaces itself and starts again; a phone downloads the
- *  package for the system to install. When that fails, the release's page
- *  is one step away. */
-export function AppUpdate(): JSX.Element {
-  const update = async (version: string) => {
-    if (fetched() !== null) return;
-    if (hasUnfinishedWork(true)) return setProblem(t.update.unfinished);
-    if (!readyToRestart()) return setProblem(t.update.writing);
-    setProblem("");
-    setFetched(0);
-    try {
-      const installed = await install(version, setFetched, () => {
-        if (hasUnfinishedWork(true)) throw new Error(t.update.unfinished);
-        if (!readyToRestart()) throw new Error(t.update.writing);
-      });
-      if (!installed) setProblem(t.update.nothing);
-    } catch (error) {
-      setProblem(t.update.failed(reasonOf(error)));
-    }
-    setFetched(null);
-  };
-  return (
-    <Show when={appUpdate()}>
-      {(release) => (
-        <div class="app-update">
-          <div class="settings-heading">
-            <strong>{t.update.available(release().version)}</strong>
-            <Show
-              when={updates === "self"}
-              fallback={
-                <Button kind="primary" onClick={() => openExternal(ios ? release().page : release().apk)}>
-                  {ios ? t.update.page : t.update.download}
-                </Button>
-              }
-            >
-              <Button kind="primary" onClick={() => update(release().version)} disabled={fetched() !== null}>
-                {fetched() === null ? t.update.install : t.update.fetching(Math.round((fetched() ?? 0) * 100))}
-              </Button>
-            </Show>
-          </div>
-          <Show when={updates === "package"}>
-            <p class="muted">{ios ? t.update.signHint : t.update.downloadHint}{" "}
-              <Show when={!ios}>
-                <button class="link" type="button" onClick={() => openExternal(release().page)}>{t.update.page}</button>
-              </Show>
-            </p>
-          </Show>
-          <Show when={problem()}>
-            {(text) => (
-              <div class="form-foot">
-                <p class="problem">{text()}</p>
-                <span class="grow" />
-                <Button onClick={() => openExternal(release().page)}>{t.update.page}</Button>
-              </div>
-            )}
-          </Show>
+async function refresh() {
+  if (pending || !inTauri) return;
+  pending = true;
+  setChecking(true);
+  setProblem("");
+  setHint("");
+  try {
+    await checkClient();
+  } catch {
+    setProblem(t.update.checkFailed);
+  } finally {
+    setChecking(false);
+    pending = false;
+  }
+}
+
+function ready() {
+  if (hasUnfinishedWork(true)) throw new Error(t.update.unfinished);
+  if (!readyToRestart()) throw new Error(t.update.writing);
+}
+
+async function update(version: string) {
+  if (pending) return;
+  pending = true;
+  setProblem("");
+  setHint("");
+  try {
+    ready();
+    const progress = (share: number) => setDownload({ version, percent: Math.round(share * 100) });
+    progress(0);
+    const result = await install(version, progress, ready);
+    if (result === "missing") setProblem(t.update.nothing);
+    else if (android) setHint(result === "permission" ? t.update.permission : t.update.confirmAndroid);
+  } catch (error) {
+    setProblem(t.update.failed(reasonOf(error)));
+  } finally {
+    setDownload(undefined);
+    pending = false;
+  }
+}
+
+export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
+  const offer = () => download()?.version ?? appUpdate();
+  const open = () => openExternal(releases + (offer() ? "/tag/v" + offer() : "/latest"));
+  return <Show when={props.mismatch || (inTauri && (offer() || problem() || checking() || checkedVersion()))}>
+    <div class="app-update" aria-live="polite">
+      <Show when={offer()}>{(version) => <>
+        <div class="settings-heading">
+          <strong>{t.update.available(version())}</strong>
+          <Button kind="primary" onClick={() => ios ? open() : update(version())} disabled={busy()}>
+            {download() ? t.update.fetching(download()!.percent)
+              : ios ? t.update.page : android ? t.update.installAndroid : t.update.install}
+          </Button>
         </div>
-      )}
-    </Show>
-  );
+        <Show when={phone}>
+          <p class="muted">{ios ? t.update.signHint : hint() || t.update.downloadHint}</p>
+        </Show>
+      </>}</Show>
+      <Show when={checking() || (checkedVersion() && !offer() && !problem())}>
+        <p class="muted">{checking() ? t.update.checking : t.settings.current}</p>
+      </Show>
+      <Show when={props.mismatch && !offer() && !problem()}>
+        <Button kind="primary" onClick={open}>{t.update.page}</Button>
+      </Show>
+      <Show when={problem()}>
+        <div class="form-foot">
+          <p class="problem">{problem()}</p>
+          <Button onClick={open}>{t.update.page}</Button>
+        </div>
+      </Show>
+    </div>
+  </Show>;
 }
 
 /** Available offline, including before a client has a Hub. */
 export function VersionInfo(props: { hubVersion?: string }): JSX.Element {
   const [licenses, setLicenses] = createSignal(false);
+  onSettled(() => {
+    if (props.hubVersion !== undefined) void refresh();
+  });
   return <>
     <div class="settings-versions">
       <Show when={props.hubVersion !== undefined}><h3>{t.settings.updates}</h3></Show>
-      <Show when={ownVersion()}>{(version) =>
-        <span><Icon name={phone ? "phone" : "client"} />{t.settings.client} <code>{version()}</code></span>
-      }</Show>
+      <Show when={inTauri}>
+        <span>
+          <Icon name={phone ? "phone" : "client"} />{t.settings.client}
+          <IconButton icon="refresh" label={t.settings.check} disabled={busy()} onClick={refresh} />
+          <code>{ownVersion() || "—"}</code>
+        </span>
+      </Show>
       <Show when={props.hubVersion}>{(version) =>
         <span><Icon name="shuttle" />{t.settings.cloudHub} <code>{version()}</code></span>
       }</Show>
