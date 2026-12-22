@@ -60,7 +60,7 @@ pub async fn fetch(
 }
 
 #[tauri::command]
-pub async fn check_app_update(announced: Option<String>) -> Result<String, String> {
+pub async fn check_app_update(announced: Vec<String>) -> Result<String, String> {
     let client = client()?;
     let request = client
         .get(format!("{REPO}/releases/latest/download/latest.json"))
@@ -71,10 +71,13 @@ pub async fn check_app_update(announced: Option<String>) -> Result<String, Strin
     let latest = stable(version.strip_prefix('v').unwrap_or(version))?;
     // A cached latest redirect can trail a real release. Only retain a newer
     // Hub suggestion if the corresponding public manifest actually exists.
-    if let Some(candidate) = announced
-        .and_then(|v| stable(&v).ok())
+    let candidates = announced
+        .iter()
+        .take(4)
+        .filter_map(|v| stable(v).ok())
         .filter(|v| v > &latest)
-    {
+        .collect::<std::collections::BTreeSet<_>>();
+    for candidate in candidates.into_iter().rev() {
         let url = asset(&candidate.to_string(), "latest.json");
         let response = client
             .head(url)

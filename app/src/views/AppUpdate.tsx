@@ -89,6 +89,7 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
             {ios ? t.update.signHint : hint()?.version === version() ? hint()?.text : t.update.downloadHint}
             <Show when={android}>{" "}
               <button type="button" class="link" onClick={() => selected(version())}>{t.update.packagePage}</button>
+              {t.update.verifyPackage}
             </Show>
           </p>
         </Show>

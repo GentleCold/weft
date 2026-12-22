@@ -12,38 +12,41 @@ void clientVersion.then(setOwn);
 export const ownVersion = own;
 
 const [checked, setChecked] = createSignal("");
-const [missing, setMissing] = createSignal("");
+const [missing, setMissing] = createSignal<string[]>([]);
 
-// Both pre-pair checks and retained announcements can predate a reconnect.
+// Retain the preceding offer until the next announcement can be confirmed.
+// Server upgrades still use the release announced by the current Hub.
+const announcements = createMemo((prior: string[] = []): string[] => {
+  const version = hub.release?.version ?? "";
+  if (!newer(version, "0.0.0")) return prior;
+  return [version, ...prior.filter((item) => item !== version)].slice(0, 2);
+});
+
+// A reconnect can overtake either a cached check or a download in flight.
 export const eligible = (version: string) => newer(hub.version, version) ? "" : version;
-const available = (version: string) => version === missing() ? "" : eligible(version);
-const highest = (a: string, b: string) => newer(a, b || "0.0.0") ? a : b;
-export const checkedVersion = () => available(checked());
+export const checkedVersion = () => eligible(checked());
 
 export async function checkClient() {
   const installed = own() || await clientVersion || await appVersion();
   if (!installed) throw new Error("Missing client version");
   setOwn(installed);
-  // Ask again even for a suppressed announcement. Native code returns a
-  // lower version only when the pinned manifest itself returned 404.
-  const suggested = highest(announcement(), checked());
-  const version = await checkVersion(suggested);
-  const absent = newer(suggested, version);
-  setMissing(absent ? suggested : "");
-  if (absent && suggested === checked()) setChecked("");
-  if (!eligible(version) || newer(installed, version)) throw new Error("Stale release manifest");
-  setChecked((old) => old === suggested ? version : highest(version, old));
+  // Retry suppressed versions as well. The native check only passes over
+  // a newer candidate if its pinned release manifest returns 404.
+  const hints = [...new Set([hub.version, checked(), ...announcements()])].filter((v) => newer(v, installed));
+  const version = await checkVersion(hints);
+  setMissing(hints.filter((v) => newer(v, version)));
+  if (!eligible(version) || newer(installed, version)) {
+    setChecked("");
+    throw new Error("Stale release manifest");
+  }
+  setChecked(version);
 }
 
-// Keep the highest observed client offer across reconnects. Server upgrades
-// still use the release announced by the currently connected Hub.
-const announcement = createMemo((prior = ""): string => {
-  const version = hub.release?.version ?? "";
-  return highest(version, prior === missing() ? "" : prior);
-});
-
 export function appUpdate(): string {
-  const latest = highest(available(announcement()), checkedVersion());
+  let latest = checkedVersion();
+  for (const version of announcements()) {
+    if (eligible(version) && !missing().includes(version) && newer(version, latest || own())) latest = version;
+  }
   return newer(latest, own()) ? latest : "";
 }
 
