@@ -11,10 +11,10 @@ use super::clip;
 fn valid(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with("__")
-        && name.len() <= 96
+        && name.chars().take(97).count() <= 96
         && name
             .chars()
-            .all(|c| c.is_alphanumeric() || "-_.:".contains(c))
+            .all(|c| c.is_alphanumeric() || "-_.:~".contains(c))
 }
 
 pub(super) fn parse(text: &str) -> Option<(&str, &str)> {
@@ -23,6 +23,16 @@ pub(super) fn parse(text: &str) -> Option<(&str, &str)> {
         .split_once(char::is_whitespace)
         .unwrap_or((command, ""));
     valid(name).then(|| (name, args.trim()))
+}
+
+#[test]
+fn command_names_match_composer_character_limits() {
+    let name = format!("~{}", "编".repeat(95));
+    assert_eq!(
+        parse(&format!("/{name} task")),
+        Some((name.as_str(), "task"))
+    );
+    assert_eq!(parse(&format!("/{name}多")), None);
 }
 
 /// Claude can return descriptions and aliases before the system message

@@ -38,7 +38,7 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   bridge.invoke = async (cmd, { announced }) => {
     assert.equal(cmd, "check_app_update");
     requested = announced;
-    if (!latest) throw Error("offline");
+    if (latest === "") throw Error("offline");
     return [pinned && announced.includes(pinned) ? pinned : latest, unavailable];
   };
   await assert.rejects(checkClient(), /Stale/);
@@ -142,6 +142,20 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   await checkClient();
   flush();
   assert.equal(appUpdate(), latest);
+
+  // The latest endpoint can fail independently of each tagged manifest.
+  hub.release = { version: "0.2.7" };
+  flush();
+  assert.equal(appUpdate(), "0.2.7");
+  latest = null;
+  unavailable = [hub.version];
+  await assert.rejects(checkClient(), /Incomplete/);
+  flush();
+  assert.equal(appUpdate(), hub.version);
+  unavailable = [];
+  await assert.rejects(checkClient(), /Incomplete/);
+  flush();
+  assert.equal(appUpdate(), "");
 });
 
 test("installation pins the displayed version, rechecks edits and releases input after failures", async () => {

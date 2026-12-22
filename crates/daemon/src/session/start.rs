@@ -88,7 +88,7 @@ impl Session {
                 )?;
                 tokio::time::timeout(
                     Duration::from_secs(20),
-                    agent::verify_point(&launch, &point),
+                    agent::verify_claude_resume(&launch, &point),
                 )
                 .await
                 .map_err(|_| "Could not confirm the Claude checkpoint. Try again.")??;

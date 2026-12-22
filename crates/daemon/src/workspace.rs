@@ -1298,6 +1298,24 @@ async fn history_uses_the_review_target_across_merges() {
             );
         }
     }
+
+    // A thread may start below the root. Its branch still spans the whole repository.
+    let nested = cwd.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("one"), "a\n").unwrap();
+    std::fs::write(cwd.join("two"), "b\nc\n").unwrap();
+    let base = git(cwd, &["rev-parse", "HEAD"], GIT_LIMIT).await.unwrap();
+    git(cwd, &["add", "nested/one", "two"], GIT_LIMIT)
+        .await
+        .unwrap();
+    git(cwd, &["commit", "-m", "both"], GIT_LIMIT)
+        .await
+        .unwrap();
+    let head = git(cwd, &["rev-parse", "HEAD"], GIT_LIMIT).await.unwrap();
+    assert!(matches!(
+        git_show(&nested, head.trim(), Some(base.trim())).await.unwrap(),
+        Reply::Commit { files, totals: Some(ChangeTotals { added: 3, removed: 0 }), .. } if files.len() == 2
+    ));
 }
 
 #[tokio::test]

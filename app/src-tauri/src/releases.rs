@@ -76,7 +76,9 @@ fn manifest_version(bytes: &[u8]) -> Result<Version, String> {
 /// Return the highest confirmed version and any newer hints that could
 /// not be checked. A transport error does not revoke a previous check.
 #[tauri::command]
-pub async fn check_app_update(announced: Vec<String>) -> Result<(String, Vec<String>), String> {
+pub async fn check_app_update(
+    announced: Vec<String>,
+) -> Result<(Option<String>, Vec<String>), String> {
     let client = client()?;
     let request = |url: String| {
         client
@@ -109,12 +111,14 @@ pub async fn check_app_update(announced: Vec<String>) -> Result<(String, Vec<Str
     let mut unavailable = Vec::new();
     for (candidate, result) in candidates.into_iter().rev().zip(results) {
         match result {
-            Some(true) => return Ok((candidate.to_string(), unavailable)),
+            Some(true) => return Ok((Some(candidate.to_string()), unavailable)),
             Some(false) => {}
             None => unavailable.push(candidate.to_string()),
         }
     }
-    Ok((latest?.to_string(), unavailable))
+    // Even when the latest redirect fails, keep confirmed 404s distinct
+    // from hints that could not be checked.
+    Ok((latest.ok().map(|v| v.to_string()), unavailable))
 }
 
 #[cfg(not(target_os = "ios"))]

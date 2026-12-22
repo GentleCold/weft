@@ -34,6 +34,11 @@ export async function checkClient() {
   const hints = [...new Set([hub.version, checked(), ...announcements()])].filter((v) => newer(v, installed));
   const [latest, unavailable] = await checkVersion(hints);
   const prior = checkedVersion();
+  if (!latest) {
+    setMissing((previous) => hints.filter((v) => !unavailable.includes(v) || previous.includes(v)));
+    if (!unavailable.includes(prior)) setChecked("");
+    throw new Error("Incomplete release check");
+  }
   const version = unavailable.includes(prior) && newer(prior, latest) ? prior : latest;
   // A transient check cannot revoke the only existing offer or revive a
   // missing tag. Prefer a verified upgrade when one is available.

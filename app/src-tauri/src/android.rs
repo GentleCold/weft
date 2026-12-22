@@ -27,6 +27,7 @@ fn staging(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .map_err(|e| e.to_string())?
         .join("weft-update");
     CLEAN.call_once(|| {
+        let _ = std::fs::remove_file(dir.join("pending"));
         // The system installer may still be reading an earlier grant.
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
@@ -91,12 +92,15 @@ pub async fn download_update(
         .map_err(|e| e.to_string())?;
     // Publish the complete bytes atomically, even on a same-version retry.
     let pending = dir.join("pending");
-    tokio::fs::write(&pending, bytes)
-        .await
-        .map_err(|e| e.to_string())?;
-    tokio::fs::rename(pending, dir.join(format!("{hash}.apk")))
-        .await
-        .map_err(|e| e.to_string())?;
+    let staged = async {
+        tokio::fs::write(&pending, bytes).await?;
+        tokio::fs::rename(&pending, dir.join(format!("{hash}.apk"))).await
+    }
+    .await;
+    if let Err(error) = staged {
+        let _ = tokio::fs::remove_file(pending).await;
+        return Err(error.to_string());
+    }
     *ready = Some((version, hash));
     Ok(true)
 }

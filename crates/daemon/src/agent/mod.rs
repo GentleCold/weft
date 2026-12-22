@@ -24,6 +24,7 @@ pub static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 pub(crate) use codex::{expects_output, live_control, Control};
 pub use defaults::{model as default_model, native_models};
 pub use extensions::{list as extensions, set as set_extension};
+pub(crate) use local::verify_claude_resume;
 pub use local::{list as cli_sessions, read as cli_session, Continuation};
 pub use memory::list as memory;
 
@@ -388,7 +389,7 @@ pub async fn verify_point(launch: &Launch, point: &Origin) -> Result<(), String>
         Cli::Codex => codex::verify_point(launch, &point.session, at)
             .await
             .map_err(|err| format!("Cannot verify the Codex checkpoint: {err:#}")),
-        Cli::Claude => local::verify_claude(launch, &point.session, at).await,
+        Cli::Claude => local::verify_claude(launch, &point.session, at, false).await,
         Cli::Agy => Err("Antigravity cannot go back in a conversation".into()),
     }
 }
