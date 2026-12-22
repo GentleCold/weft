@@ -61,7 +61,9 @@ or workspace data. The Hub cannot choose a download host. Only an explicit
 update action downloads a package. Windows and macOS verify the signed
 filename and version for the selected platform. Android verifies the signed
 checksum manifest, its version and the exact APK digest before granting
-the system installer read access to that package. Android still requires
+the system installer read access to that package. Each digest has its
+own URI. A later download cannot replace a different package behind
+an existing grant. Android still requires
 permission to install from Weft and confirms the installation.
 
 Video reads, large attachments and archives can open a second tunnel to the same

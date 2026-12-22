@@ -84,14 +84,17 @@ pub async fn check_app_update(announced: Vec<String>) -> Result<(String, Vec<Str
             .header(reqwest::header::CACHE_CONTROL, "no-cache")
     };
     let url = format!("{REPO}/releases/latest/download/latest.json");
-    let latest = manifest_version(&fetch(request(url), 64 << 10, |_, _| {}).await?)?;
+    let latest = fetch(request(url), 64 << 10, |_, _| {})
+        .await
+        .and_then(|bytes| manifest_version(&bytes));
+
     // A cached latest redirect can trail a real release. Check the small,
     // bounded set of pinned manifests in parallel, newest first.
     let candidates = announced
         .iter()
         .take(4)
         .filter_map(|v| stable(v).ok())
-        .filter(|v| v > &latest)
+        .filter(|v| latest.as_ref().ok().is_none_or(|release| v > release))
         .collect::<std::collections::BTreeSet<_>>();
     let checks = candidates.iter().rev().map(|candidate| async move {
         let url = asset(&candidate.to_string(), "latest.json");
@@ -111,7 +114,7 @@ pub async fn check_app_update(announced: Vec<String>) -> Result<(String, Vec<Str
             None => unavailable.push(candidate.to_string()),
         }
     }
-    Ok((latest.to_string(), unavailable))
+    Ok((latest?.to_string(), unavailable))
 }
 
 #[cfg(not(target_os = "ios"))]

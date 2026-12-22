@@ -24,7 +24,9 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.resolveObject(false)
                 return
             }
-            val apk = File(activity.cacheDir, "weft-update/update.apk")
+            val digest = requireNotNull(invoke.getArgs().getString("digest"))
+            require(digest.matches(Regex("[a-fA-F0-9]{64}")))
+            val apk = File(activity.cacheDir, "weft-update/$digest.apk")
             val candidate = requireNotNull(manager.getPackageArchiveInfo(apk.path, 0))
             require(candidate.packageName == id && candidate.versionCode > manager.getPackageInfo(id, 0).versionCode)
             val uri = FileProvider.getUriForFile(activity, "$id.fileprovider", apk)

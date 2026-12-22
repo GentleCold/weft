@@ -27,7 +27,22 @@ fn staging(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .map_err(|e| e.to_string())?
         .join("weft-update");
     CLEAN.call_once(|| {
-        let _ = std::fs::remove_file(dir.join("update.apk"));
+        // The system installer may still be reading an earlier grant.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "apk")
+                    && entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age.as_secs() > 86400)
+                {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
     });
     Ok(dir)
 }
@@ -47,9 +62,11 @@ pub async fn download_update(
         .try_lock()
         .map_err(|_| "An update is already running.")?;
     let dir = staging(&app)?;
-    let path = dir.join("update.apk");
     // A return from Settings should not require a second download.
-    if ready.as_ref().is_some_and(|(v, _)| v == &version) && path.is_file() {
+    if ready
+        .as_ref()
+        .is_some_and(|(v, hash)| v == &version && dir.join(format!("{hash}.apk")).is_file())
+    {
         return Ok(true);
     }
     *ready = None;
@@ -72,7 +89,12 @@ pub async fn download_update(
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
-    tokio::fs::write(path, bytes)
+    // Publish the complete bytes atomically, even on a same-version retry.
+    let pending = dir.join("pending");
+    tokio::fs::write(&pending, bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::fs::rename(pending, dir.join(format!("{hash}.apk")))
         .await
         .map_err(|e| e.to_string())?;
     *ready = Some((version, hash));
@@ -88,7 +110,7 @@ pub async fn install_update(window: WebviewWindow, version: String) -> Result<bo
         .as_ref()
         .filter(|(v, _)| v == &version)
         .ok_or("Download this version before installing it.")?;
-    let path = staging(window.app_handle())?.join("update.apk");
+    let path = staging(window.app_handle())?.join(format!("{hash}.apk"));
     if !tokio::fs::read(path)
         .await
         .is_ok_and(|bytes| apk::verify(&bytes, hash).is_ok())
@@ -99,7 +121,11 @@ pub async fn install_update(window: WebviewWindow, version: String) -> Result<bo
     window
         .state::<Installer>()
         .0
-        .run_mobile_plugin_with_webview_async(window.as_ref(), "install", serde_json::json!({}))
+        .run_mobile_plugin_with_webview_async(
+            window.as_ref(),
+            "install",
+            serde_json::json!({"digest":hash}),
+        )
         .await
         .map_err(|e| e.to_string())
 }
