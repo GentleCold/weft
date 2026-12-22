@@ -790,6 +790,21 @@ test("project imports accept portable checkout names only for their own branch",
   assert.equal(hub.sessions.get(parent.id).cwd, space.sessions[0].cwd);
 });
 
+test("index recovery keeps cleanup protection on the replacement machine", async () => {
+  const { hub, machine, project, parent, preset } = catalog();
+  const replacement = "1".repeat(32);
+  const old = hub.machines.get(machine);
+  old.guarded_cleanup = true;
+  hub.detach(machine).apply();
+  hub.machines.set(replacement, { id: replacement, online: true, endpoint: {}, clis: ["codex"], purged: [] });
+  const space = { machine_id: replacement, order: [],
+    projects: [{ id: project, name: "Example", cwd: parent.cwd, created_at: 1 }],
+    presets: [{ ...hub.presets.get(preset), created_at: 1 }],
+    sessions: [{ ...parent, forked_from: null, created_at: 1, updated_at: 1 }] };
+  await hub.restore({ type: "restore_space", replaces: machine, index_only: true, space }, true);
+  assert.equal(hub.machines.get(replacement).guarded_cleanup, true);
+});
+
 test("a downgraded daemon cannot purge manually created checkouts", async () => {
   const { hub, machine, project, parent } = catalog();
   const move = { project_id: project, worktree: "manual", ticket: "e".repeat(32),

@@ -726,6 +726,7 @@ export class Catalog {
     const defaults = [...this.projects.values(), ...this.presets.values()].filter((row) =>
       row.machine_id === machine.id).map((row) => row.id);
     await this.commit([{ ...machine, project_order: space.order, pin_order: space.pin_order ?? [], pin_ranks: undefined,
+      guarded_cleanup: machine.guarded_cleanup || previous?.guarded_cleanup || request.index_only || undefined,
       thread_defaults: [], purged: machine.purged.filter((key) => !ids.has(key)) },
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }

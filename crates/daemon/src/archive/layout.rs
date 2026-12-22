@@ -218,14 +218,21 @@ impl Layout {
                 || loc.cwd.clone(),
                 |t| paths[t.parent].to_string_lossy().into_owned(),
             );
-            loc.worktree = tree.map(|t| t.branch.clone());
+            // A checkout may have been renamed or switched to a different
+            // branch since this run. Only the directory is being relocated.
+            if tree.is_none() {
+                loc.worktree = None;
+            }
         }
-        meta.timeline.empty.retain_mut(|(cwd, branch)| {
-            let Some(tree) = self.names.get(cwd).and_then(|i| self.folders[*i].as_ref()) else {
+        meta.timeline.empty.retain_mut(|(cwd, _)| {
+            if self
+                .names
+                .get(cwd)
+                .is_none_or(|i| self.folders[*i].is_none())
+            {
                 return false;
-            };
+            }
             *cwd = self.relocate(cwd, paths);
-            branch.clone_from(&tree.branch);
             true
         });
         Ok(())
@@ -341,4 +348,30 @@ fn distinct_checkout_names_survive_restore_and_project_copy() {
         let paths = layout.paths(Path::new("local"), true).unwrap();
         assert_eq!(paths[1].file_name().unwrap().len(), 69);
     }
+}
+
+#[test]
+fn relocation_keeps_the_original_run_branch_after_a_rename() {
+    let mut layout = Layout::default();
+    layout.folders.extend([
+        None,
+        Some(Checkout {
+            parent: 0,
+            branch: "new".into(),
+        }),
+    ]);
+    layout.names.insert("shared".into(), 1);
+    let mut meta = store::Meta::default();
+    meta.timeline.parts.push(
+        serde_json::from_value(serde_json::json!({
+            "location": {"end": 1, "cli": "codex", "model": null, "root": "project",
+                "cwd":"shared", "worktree": "old"}
+        }))
+        .unwrap(),
+    );
+    let paths = layout.paths(Path::new("copy"), true).unwrap();
+    layout.relocate_thread(&mut meta, &paths).unwrap();
+    let location = &meta.timeline.parts[0].location;
+    assert_eq!(location.worktree.as_deref(), Some("old"));
+    assert_eq!(Path::new(&location.cwd), paths[1]);
 }

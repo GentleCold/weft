@@ -183,11 +183,11 @@ export function SessionDialog(props: {
   const [branch, setBranch] = createSignal("");
   const discovered = createMemo(() => {
     const result = scan.data();
-    return result && result.project_id === discover() ? result.entries : [];
+    return result && result.project_id === discover() ? result.entries : undefined;
   });
   const choices = createMemo(() => {
-    const branches = new Map(discovered().map((entry) => [entry.branch, entry.cwd]));
-    const paths = new Set(branches.values());
+    const entries = discovered();
+    const branches = new Map(entries?.map((entry) => [entry.branch, entry.cwd]));
     // A moved checkout can leave its former directory in the thread index.
     const options = trees().filter((s) => {
       const name = s.worktree!;
@@ -195,7 +195,7 @@ export function SessionDialog(props: {
         branches.delete(name);
         return true;
       }
-      return s.id === thread?.id || !branches.has(name) && !paths.has(s.cwd);
+      return s.id === thread?.id || !entries;
     }).map((s) => ({
       value: s.id, label: s.worktree!, note: s.id === thread?.id ? t.session.current : s.cwd,
     }));
@@ -204,7 +204,7 @@ export function SessionDialog(props: {
     }
     return options;
   });
-  const existing = createMemo(() => discovered().find((entry) => tree() === "branch:" + entry.branch));
+  const existing = createMemo(() => discovered()?.find((entry) => tree() === "branch:" + entry.branch));
   const reuse = () => byId(trees(), tree());
   const sharedTree = () => existing() ? trees().some((s) => s.cwd === existing()!.cwd) :
     !!reuse() && reuse()!.id !== thread?.id;
@@ -214,7 +214,12 @@ export function SessionDialog(props: {
     if (!project()) return t.project.unavailable;
     if (!chosen()) return t.preset.failed;
     if (missing() && providersLoaded()) return t.settings.unavailableProvider;
-    if (tree() && tree() !== "new" && !choices().some((c) => c.value === tree()) && !scan.busy()) return t.session.treeGone;
+    if (tree() && tree() !== "new" && !scan.busy()) {
+      if (!choices().some((c) => c.value === tree())) return t.session.treeGone;
+      const donor = reuse();
+      if (donor && discovered() && !unchanged() &&
+        !discovered()?.some((entry) => entry.cwd === donor.cwd && entry.branch === donor.worktree)) return t.session.treeGone;
+    }
     if (!thread) return "";
     const level = selectedEffort();
     if (chosen()?.cli === "agy" && level && !levels().includes(level)) return t.chat.unavailableEffort;
@@ -224,7 +229,8 @@ export function SessionDialog(props: {
     sameModel() && (reuse()?.cwd ?? project()?.cwd) === thread.cwd &&
     tree() !== "new" && !existing();
   const disabled = () => saving() || missing() || !!warning() || (unchanged() && effort() === (thread?.effort ?? undefined)) ||
-    (tree() === "new" ? !branch().trim() : !!tree() && tree() !== thread?.id && scan.busy());
+    (tree() === "new" ? !branch().trim() :
+      !!tree() && !unchanged() && !!discover() && (scan.busy() || !discovered()));
 
   let closed = false;
   onCleanup(() => { closed = true; });
@@ -244,8 +250,8 @@ export function SessionDialog(props: {
     const checkout = tree() === "new" ? branch().trim() : null;
     const selection = model().trim() || null;
     const donor = reuse();
-    const found = existing() ?? (donor && donor.id !== thread?.id ?
-      discovered().find((entry) => entry.branch === donor.worktree && entry.cwd === donor.cwd) : undefined);
+    const found = existing() ?? (donor ?
+      discovered()?.find((entry) => entry.branch === donor.worktree && entry.cwd === donor.cwd) : undefined);
     const shared = found ? { branch: found.branch } : donor?.id ?? null;
     setSaving(true);
     setProblem("");
