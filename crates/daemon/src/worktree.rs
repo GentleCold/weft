@@ -58,6 +58,7 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
         }
     }
     let prefix = line(&project, &["rev-parse", "--show-prefix"]).await?;
+    let common = repository(&project).await?;
     let entries = git(&project, &["worktree", "list", "--porcelain", "-z"], QUICK).await?;
     let mut trees = std::collections::BTreeMap::new();
     for record in entries.split("\0\0") {
@@ -86,21 +87,52 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
             {
                 continue;
             }
+            // An obsolete registration can still point at a directory
+            // occupied by a different checkout. Ask that checkout directly.
+            let Ok(info) = line(
+                root,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                    "--symbolic-full-name",
+                    "HEAD",
+                ],
+            )
+            .await
+            else {
+                continue;
+            };
+            let Some(dir) = info.strip_suffix(&format!("refs/heads/{branch}")) else {
+                continue;
+            };
+            if tokio::fs::canonicalize(crate::workspace::git_line(dir))
+                .await
+                .as_ref()
+                .ok()
+                != Some(&common)
+            {
+                continue;
+            }
             // Git can force the same branch into two directories. A
             // branch-only request cannot safely select either of them.
             trees
                 .entry(branch)
                 .and_modify(|dir| *dir = None)
-                .or_insert(Some(inside));
+                .or_insert(Some((path, inside)));
         }
     }
     let mut entries = Vec::new();
     for (branch, path) in trees {
-        let Some(cwd) = path.as_ref().and_then(|p| p.to_str()) else {
+        let Some((root, path)) = path else {
+            continue;
+        };
+        let Some(cwd) = path.to_str() else {
             continue;
         };
         if let Ok(dir) = identity(cwd).await {
             entries.push(GitWorktree {
+                root: root.to_owned(),
                 branch: branch.to_owned(),
                 cwd: cwd.to_owned(),
                 stamp: dir.stamp(branch)?,
@@ -252,16 +284,16 @@ pub async fn choices(
     let mut candidates = Vec::new();
     let mut bindings = std::collections::BTreeMap::new();
     for s in config.sessions.values() {
+        let Some(branch) = s.worktree.as_deref() else {
+            continue;
+        };
         if s.project_id == project.id
             && !s.archived
             && !s.needs_access
-            && s.worktree.as_deref().is_some_and(|b| !branches.contains(b))
+            && !branches.contains(branch)
             && !trees.iter().any(|t| Path::new(&t.cwd).starts_with(&s.cwd))
             && restored_folder(&root, &s.cwd).await
         {
-            let Some(branch) = s.worktree.as_deref() else {
-                continue;
-            };
             candidates.push((s.id.clone(), s.cwd.clone()));
             bindings
                 .entry(&s.cwd)
@@ -285,6 +317,7 @@ pub async fn choices(
         let branch = bindings[&cwd];
         let stamp = identity(&cwd).await?.choice_stamp(branch, true)?;
         restored.push(GitWorktree {
+            root: cwd.clone(),
             branch: branch.to_owned(),
             cwd,
             stamp,
@@ -676,6 +709,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["custom/path", "feat/test"]
         );
+        let marker = root.join(".weft/worktrees/my-tree/.git");
+        let original = std::fs::read(&marker).unwrap();
+        std::fs::copy(root.join(".weft/worktrees/feat-test/.git"), &marker).unwrap();
+        assert_eq!(list(cwd).await.unwrap().len(), 1);
+        std::fs::write(marker, original).unwrap();
         let grouped = ".weft/worktrees/features/search";
         run(&["worktree", "add", "-b", "feature/search", grouped]);
         let actual = resolve(cwd, "feature/search").await.unwrap();

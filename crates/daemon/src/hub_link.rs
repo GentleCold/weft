@@ -148,6 +148,7 @@ async fn connection(
         clis: identity.clis.clone(),
         workspace: identity.workspace.clone(),
         version: VERSION.to_string(),
+        worktree_discovery: Some(true),
     };
     identity.access.identify(&mut wire, frame(&hello)?).await?;
 

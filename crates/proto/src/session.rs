@@ -800,6 +800,7 @@ pub struct MemoryFile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct GitWorktree {
+    pub root: String,
     pub stamp: String,
     pub branch: String,
     pub cwd: String,

@@ -757,9 +757,10 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   const host = hub.machines.get(machine);
   const create = { type: "create_session", preset_id: preset, project_id: project, model: "sample",
     worktree: null, reuse: { branch: "feat/test", stamp: "a".repeat(32) } };
+  assert.ok(hub.snapshot().features.includes("worktree_discovery"));
   host.version = "0.1.32";
   assert.throws(() => hub.start(create, "request"));
-  host.version = "0.1.33";
+  host.worktree_discovery = true;
   assert.throws(() => hub.start({ ...create, worktree: "new" }, "request"));
   assert.throws(() => hub.start({ ...create, reuse: { ...create.reuse, branch: "" } }, "request"));
   assert.throws(() => hub.start({ ...create, reuse: { branch: "feat/test" } }, "request"));
@@ -830,7 +831,7 @@ test("a downgraded daemon cannot purge manually created checkouts", async () => 
   host.rejected = ["8".repeat(32)];
   assert.deepEqual(hub.config(host, []).purged, host.rejected);
   assert.throws(() => hub.archiveTarget(remove), /update daemon/);
-  host.version = "0.1.33";
+  host.worktree_discovery = true;
   assert.deepEqual(hub.config(host, []).purged, [...host.purged, ...host.rejected]);
   assert.equal(hub.archiveTarget(remove).session.id, parent.id);
 });

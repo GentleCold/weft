@@ -14,13 +14,8 @@ export type Preparation = Extract<HubToDaemon, { type: "prepare_run" | "make_wor
 export type Hello = Extract<DaemonToHub, { type: "hello" }> & { room: string };
 const now = () => Math.floor(Date.now() / 1000);
 const active = (s: Session) => s.background || s.state === "running" || s.state === "needs_input";
-function supportsDiscovery(machine: Machine) {
-  return /^\d+\.\d+\.\d+$/.test(machine.version) &&
-    machine.version.localeCompare("0.1.33", "en", { numeric: true }) >= 0;
-}
-
 function canPurge(machine: Machine) {
-  return !machine.guarded_cleanup || supportsDiscovery(machine);
+  return !machine.guarded_cleanup || machine.worktree_discovery === true;
 }
 
 export function retired(machine: Machine, id: string) {
@@ -270,7 +265,7 @@ export class Catalog {
   }
 
   snapshot(): HubToClient {
-    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins"],
+    return { type: "snapshot", features: ["agy_effort", "unread_marks", "global_pins", "worktree_discovery"],
       machines: [...this.machines.values()], presets: [...this.presets.values()],
       projects: [...this.projects.values()], sessions: [...this.sessions.values()] };
   }
@@ -287,6 +282,7 @@ export class Catalog {
     }
     await this.commit([{ id, endpoint: { room: hello.room, public_key, isolated: old?.endpoint?.isolated ?? initiallyIsolated },
       name: old?.named ? old.name : field(hello.name), named: !!old?.named, os: field(hello.os, 80),
+      worktree_discovery: hello.worktree_discovery === true || undefined,
       clis, version: field(hello.version, 80), online: false, project_order: old?.project_order ?? [],
       thread_defaults: old?.thread_defaults ?? [], guarded_cleanup: old?.guarded_cleanup, rejected: old?.rejected,
       pin_order: old?.pin_order ?? [], pin_ranks: old?.pin_ranks, purged: old?.purged ?? [], via: old?.via ?? null },
@@ -887,7 +883,7 @@ export class Catalog {
     const existing = discovered ? key(discovered.stamp) : undefined;
     if (discovered) {
       // Older daemons ignore extra fields and could mistake reuse for creation.
-      check(supportsDiscovery(machine));
+      check(machine.worktree_discovery === true);
       check(!choice?.worktree && !("id" in discovered) && field(discovered.branch).length);
     }
     const branch = discovered?.branch ?? (choice?.worktree ? field(choice.worktree).trim() || null : null);

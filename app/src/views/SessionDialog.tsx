@@ -168,7 +168,7 @@ export function SessionDialog(props: {
   });
   const supportsDiscovery = () => {
     const host = byId(hub.machines, machine);
-    return !!host && newer(host.version, "0.1.32") && newer(hub.version, "0.1.32");
+    return host?.worktree_discovery && hub.features.includes("worktree_discovery");
   };
   const discover = () => supportsDiscovery() && byId(hub.machines, machine)?.online ? project()?.id : undefined;
   const scan = createLoad(async (_, signal) => {
@@ -209,9 +209,16 @@ export function SessionDialog(props: {
   // offline or the checkout is detached. Only a location change needs Git.
   const retaining = () => !!thread?.worktree && tree() === thread.id && projectId() === thread.project_id;
   const sharedTree = () => {
-    const cwd = existing()?.cwd ?? reuse()?.cwd;
-    return !!cwd && hub.sessions.some((s) => s.id !== thread?.id && s.project_id === projectId() &&
-      !s.archived && !s.needs_access && matches(cwd, s.cwd));
+    const choice = existing() ?? discovered()?.find((entry) => matches(entry.cwd, reuse()?.cwd ?? ""));
+    const cwd = choice?.root ?? reuse()?.cwd;
+    if (!cwd) return false;
+    const root = checkoutKey(cwd);
+    return hub.sessions.some((s) => {
+      if (s.id === thread?.id || s.archived || s.needs_access) return false;
+      if (byId(hub.presets, s.preset_id)?.machine_id !== machine) return false;
+      const path = checkoutKey(s.cwd);
+      return path === root || !!choice && path.startsWith(root + "/");
+    });
   };
   const [saving, setSaving] = createSignal(false);
   const [problem, setProblem] = createSignal("");

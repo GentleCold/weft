@@ -508,6 +508,9 @@ pub enum DaemonToHub {
         clis: Vec<Cli>,
         workspace: String,
         version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        worktree_discovery: Option<bool>,
     },
     /// Published only after the relay accepts the listening socket.
     RelayReady {

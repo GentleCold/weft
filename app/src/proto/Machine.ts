@@ -6,7 +6,7 @@ import type { ThreadSelection } from "./ThreadSelection";
 /**
  * A machine that runs a daemon.
  */
-export type Machine = { id: string, name: string, named: boolean, os: string, clis: Array<Cli>, version: string, online: boolean, endpoint?: Endpoint, project_order: Array<string>, pin_order?: Array<string>,
+export type Machine = { id: string, name: string, named: boolean, os: string, clis: Array<Cli>, version: string, online: boolean, worktree_discovery?: boolean, endpoint?: Endpoint, project_order: Array<string>, pin_order?: Array<string>,
 /**
  * Descending global ranks for a prefix of this machine's pin order.
  */

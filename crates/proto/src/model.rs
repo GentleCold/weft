@@ -71,6 +71,9 @@ pub struct Machine {
     pub online: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub worktree_discovery: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub endpoint: Option<Endpoint>,
     #[serde(default)]
     pub project_order: Vec<String>,

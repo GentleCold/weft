@@ -48,7 +48,8 @@ from older daemons to keep unrelated patches out of the summary.
 
 Clients send the on-demand account quota query to daemons from 0.1.32.
 From 0.1.33, clients query the daemon for local Git worktrees by registered
-project ID. Reuse accepts a thread revision or a discovered branch
+project ID. The daemon advertises `worktree_discovery` at registration and
+the Hub advertises the matching feature to clients. Reuse accepts a thread revision or a discovered branch
 with a stamp identifying the selected directory and branch. Older
 Hubs reject a branch in place of a revision. The daemon resolves and verifies
 the checkout again before use. A live main turn can request a location change
