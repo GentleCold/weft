@@ -370,8 +370,8 @@ mod layout;
 mod links;
 pub(crate) use layout::Layout;
 mod receipt;
-pub(crate) use receipt::installed;
 pub use receipt::{committed, matches, proof, release, Inventory};
+pub(crate) use receipt::{installed, restored_checkouts};
 mod native;
 mod runs;
 mod thread;
@@ -1407,7 +1407,7 @@ fn unpack(
         rusqlite::params![
             installed,
             serde_json::to_string(&inventory.finish(history))?,
-            journal.id, origin, serde_json::to_string(&layout)?
+            journal.id, origin, receipt::local_layout(&layout, &paths, &stages)?
         ],
     )?;
     if !project {

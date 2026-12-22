@@ -169,9 +169,9 @@ pub async fn reserved(cwd: &Path, projects: &[String]) -> bool {
     false
 }
 
-pub async fn choices<'a>(
+pub async fn choices(
     project: &weft_proto::ProjectLocation,
-    sessions: impl Iterator<Item = &'a weft_proto::SessionSpec>,
+    config: &crate::session::Config,
 ) -> Result<weft_proto::Reply, String> {
     let entries = list(&project.cwd).await;
     let root = tokio::fs::canonicalize(crate::workspace::expand_home(&project.cwd))
@@ -182,19 +182,31 @@ pub async fn choices<'a>(
     // stale thread reference with the same name or path.
     let trees = entries.as_deref().unwrap_or_default();
     let branches: std::collections::HashSet<_> = trees.iter().map(|s| s.branch.as_str()).collect();
-    let mut seen: std::collections::HashSet<_> = trees.iter().map(|s| &s.cwd).collect();
-    let mut restored = Vec::new();
-    for s in sessions {
+    let seen: std::collections::HashSet<_> = trees.iter().map(|s| &s.cwd).collect();
+    let mut candidates = Vec::new();
+    for s in config.sessions.values() {
         if s.project_id == project.id
             && !s.archived
             && !s.needs_access
             && s.worktree.as_deref().is_some_and(|b| !branches.contains(b))
-            && seen.insert(&s.cwd)
+            && !seen.contains(&s.cwd)
+            && !trees.iter().any(|t| Path::new(&t.cwd).starts_with(&s.cwd))
             && restored_folder(&root, &s.cwd).await
         {
-            restored.push(s.cwd.clone());
+            candidates.push((s.id.clone(), s.cwd.clone()));
         }
     }
+    let restored = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        let data = config.data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::archive::restored_checkouts(&data, &root, candidates)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
+    };
     // Plain snapshots also work without Git installed.
     let entries = match entries {
         Err(_) if !restored.is_empty() => Vec::new(),

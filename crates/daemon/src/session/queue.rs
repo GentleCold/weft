@@ -363,6 +363,10 @@ impl Session {
         };
         self.written(self.shared.store.commit(&self.id, &next, change))
             .await?;
+        if enqueued {
+            // Recalling or steering this prompt must not revive a switch.
+            self.location = None;
+        }
         if enqueued || removed.is_some() {
             let _ = self.shared.store.agenda.send(Some(self.id.clone()));
         }

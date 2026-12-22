@@ -166,10 +166,11 @@ export function SessionDialog(props: {
       return [...choices.values()];
     });
   });
-  const discover = () => {
+  const supportsDiscovery = () => {
     const host = byId(hub.machines, machine);
-    return host?.online && newer(host.version, "0.1.32") && newer(hub.version, "0.1.32") ? project()?.id : undefined;
+    return !!host && newer(host.version, "0.1.32") && newer(hub.version, "0.1.32");
   };
+  const discover = () => supportsDiscovery() && byId(hub.machines, machine)?.online ? project()?.id : undefined;
   const scan = createLoad(async (_, signal) => {
     const target = targetOfMachine(machine);
     const project_id = discover();
@@ -193,7 +194,7 @@ export function SessionDialog(props: {
     const entries = discovered();
     // Only the current binding and plain restored directories use thread
     // revisions. Wait for Git before exposing any other selectable checkout.
-    const options = trees().filter((s) => s.id === thread?.id || !discover() ||
+    const options = trees().filter((s) => s.id === thread?.id || !supportsDiscovery() ||
       entries && scan.data()?.restored.has(checkoutKey(s.cwd))).map((s) => ({
       value: s.id, label: s.worktree!, note: s.id === thread?.id ? t.session.current : s.cwd,
     }));
@@ -232,7 +233,7 @@ export function SessionDialog(props: {
     tree() !== "new" && !existing();
   const disabled = () => saving() || missing() || !!warning() || (unchanged() && effort() === (thread?.effort ?? undefined)) ||
     (tree() === "new" ? !branch().trim() :
-      !!tree() && !retaining() && !!discover() && (scan.busy() || !discovered()));
+      !!tree() && !retaining() && supportsDiscovery() && (scan.busy() || !discovered()));
 
   let closed = false;
   onCleanup(() => { closed = true; });
@@ -341,7 +342,8 @@ export function SessionDialog(props: {
                   onChange={(value) => setEffort(value ? value as Effort : undefined)} />
               </Field>
             </Show>
-            <Field label={t.session.checkout} hint={scan.busy() ? t.session.scanning :
+            <Field label={t.session.checkout} hint={supportsDiscovery() && !discover() ? t.link.machineOffline :
+              scan.busy() ? t.session.scanning :
               sharedTree() ? t.session.reuse : undefined}>
               <Select value={tree()} disabled={saving()} placeholder={t.session.pickTree}
                 onOpen={() => {

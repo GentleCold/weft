@@ -2,7 +2,7 @@
 //! uploaded bytes in the archive stream, never a second read of the source.
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Result};
 use rusqlite::{types::ValueRef, Connection, OpenFlags, OptionalExtension};
@@ -206,6 +206,102 @@ pub fn matches(data: &Path, digest: &str, proof: Option<&str>) -> Result<bool> {
     };
     let inventory: Inventory = serde_json::from_str(&required)?;
     inventory.verify(&db, data)
+}
+
+// Only the receiver records plain directories. Keep their identities out
+// of the portable layout and never infer a restore from a missing .git.
+pub(super) fn local_layout(
+    layout: &super::Layout,
+    paths: &[PathBuf],
+    stages: &[PathBuf],
+) -> Result<String> {
+    let mut plain = BTreeMap::new();
+    for ((tree, path), stage) in layout.folders.iter().zip(paths).zip(stages) {
+        if tree.is_some() && !stage.join(".git").try_exists()? {
+            plain.insert(path, super::FileId::read(&stage.symlink_metadata()?)?);
+        }
+    }
+    let mut local = serde_json::to_value(layout)?;
+    local["plain"] = serde_json::to_value(plain)?;
+    Ok(serde_json::to_string(&local)?)
+}
+
+pub(crate) fn restored_checkouts(
+    data: &Path,
+    root: &Path,
+    candidates: Vec<(String, String)>,
+) -> Result<Vec<String>> {
+    let db = Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut receipts = db.prepare(
+        "SELECT json_extract(layout, '$.plain'),
+         CASE WHEN json_type(layout, '$.plain') IS NULL THEN layout END,
+         CASE WHEN json_type(layout, '$.plain') IS NULL THEN json_extract(required, '$.history.lengths') END
+         FROM archive_receipts WHERE layout IS NOT NULL"
+    )?;
+    let mut rows = receipts.query([])?;
+    let mut found = HashSet::new();
+    while let Some(row) = rows.next()? {
+        if let Some(plain) = row.get::<_, Option<String>>(0)? {
+            let dirs: BTreeMap<String, super::FileId> = serde_json::from_str(&plain)?;
+            for (_, cwd) in &candidates {
+                if let Some(expected) = dirs.get(cwd) {
+                    if super::directory(cwd).is_ok_and(|(_, id)| id == *expected) {
+                        found.insert(cwd.clone());
+                    }
+                }
+            }
+            continue;
+        }
+        // Earlier installations recorded the incoming thread IDs and
+        // the exact folder layout, but no per-checkout file identity.
+        let layout: super::Layout = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        let ids: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let paths = layout.paths(root, true).unwrap_or_default();
+        let restored = layout.paths(root.parent().unwrap_or(root), false)?;
+        for (id, cwd) in &candidates {
+            if ids.get(id).is_some() && paths.iter().chain(&restored).any(|p| p == Path::new(cwd)) {
+                found.insert(cwd.clone());
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+#[test]
+fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let db = Connection::open(root.join("daemon.db"))?;
+    db.execute_batch("CREATE TABLE archive_receipts(layout,required)")?;
+    let mut layout = super::Layout::default();
+    layout.folders.extend([
+        None,
+        Some(super::layout::Checkout {
+            parent: 0,
+            branch: "test".into(),
+        }),
+    ]);
+    let paths = layout.paths(&root, true)?;
+    let tree = &paths[1];
+    std::fs::create_dir_all(tree)?;
+    let cwd = tree.to_string_lossy().to_string();
+    let scan = || restored_checkouts(&root, &root, vec![("example".into(), cwd.clone())]);
+    assert!(scan()?.is_empty());
+    let receipt = local_layout(&layout, &paths, &paths)?;
+    db.execute("INSERT INTO archive_receipts VALUES (?1, '{}')", [receipt])?;
+    assert_eq!(scan()?.as_slice(), std::slice::from_ref(&cwd));
+    std::fs::rename(tree, root.join("moved"))?;
+    std::fs::create_dir(tree)?;
+    assert!(scan()?.is_empty());
+    db.execute(
+        "INSERT INTO archive_receipts VALUES (?1, ?2)",
+        [
+            serde_json::to_string(&layout)?,
+            r#"{"history":{"lengths":{"example":[1,0,true]}}}"#.to_owned(),
+        ],
+    )?;
+    assert_eq!(scan()?, [cwd]);
+    Ok(())
 }
 
 /// The first directory is always the newly published root. Its file

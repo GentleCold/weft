@@ -952,7 +952,7 @@ impl Node {
             MachineQuery::Worktrees { project_id } => {
                 let config = self.config();
                 match config.projects.iter().find(|p| p.id == project_id) {
-                    Some(project) => worktree::choices(project, config.sessions.values()).await,
+                    Some(project) => worktree::choices(project, &config).await,
                     None => Err("Unknown project.".into()),
                 }
             }
