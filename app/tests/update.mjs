@@ -61,6 +61,12 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   hub.release = { version: "0.2.0" };
   assert.equal(appUpdate(), "0.2.0");
   assert.equal(behind().length, 1);
+  hub.version = "0.2.1";
+  assert.equal(appUpdate(), "");
+  latest = "0.2.1";
+  await checkClient();
+  flush();
+  assert.equal(appUpdate(), latest);
 });
 
 test("installation pins the displayed version, rechecks edits and releases input after failures", async () => {

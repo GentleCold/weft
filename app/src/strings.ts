@@ -1453,6 +1453,7 @@ export const t = {
     nothing: "这个版本里没有这个平台的安装包。",
     failed: (reason: string) => `没有更新成功：${reason}`,
     page: "打开发布页",
+    latest: "查看最新发布",
   },
   common: {
     taskDone: "已完成",

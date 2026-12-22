@@ -947,7 +947,7 @@ fn single_patch(
 pub async fn git_show(cwd: &Path, commit: &str, base: Option<&str>) -> Result<Reply, String> {
     if let Some(base) = base {
         let changes = review::diff(cwd, base, commit, None).await?;
-        return Ok(commit_files("", &changes));
+        return Ok(commit_files(None, &changes));
     }
     check_revision(commit)?;
     let output = git(
@@ -970,26 +970,32 @@ pub async fn git_show(cwd: &Path, commit: &str, base: Option<&str>) -> Result<Re
     )
     .await?;
     let (message, stats) = output.split_once('\0').ok_or("missing commit")?;
-    Ok(commit_files(message, stats))
+    Ok(commit_files(Some(message), stats))
 }
 
-fn commit_files(message: &str, stats: &str) -> Reply {
+fn commit_files(message: Option<&str>, stats: &str) -> Reply {
     let mut files = Vec::new();
-    let mut totals = ChangeTotals::default();
+    // Only branch comparisons need counts past the file listing.
+    let mut totals = message.is_none().then(ChangeTotals::default);
     let mut truncated = false;
     for file in numstat(stats.trim_start_matches(['\0', '\n'])) {
-        totals.added += u64::from(file.added.unwrap_or_default());
-        totals.removed += u64::from(file.removed.unwrap_or_default());
+        if let Some(sum) = &mut totals {
+            sum.added += u64::from(file.added.unwrap_or_default());
+            sum.removed += u64::from(file.removed.unwrap_or_default());
+        }
         if files.len() < DIR_LIMIT {
             files.push(file);
         } else {
             truncated = true;
+            if totals.is_none() {
+                break;
+            }
         }
     }
     Reply::Commit {
-        message: message.trim().to_owned(),
+        message: message.unwrap_or_default().trim().to_owned(),
         files,
-        totals: Some(totals),
+        totals,
         truncated,
     }
 }
@@ -999,12 +1005,20 @@ fn comparison_counts_text_past_the_file_limit() {
     let mut stats = "-\t-\timage.png\0".repeat(DIR_LIMIT);
     stats.push_str("4\t0\ta\0");
     stats.push_str("0\t7\tb\0");
+    assert!(matches!(
+        commit_files(Some("summary"), &stats),
+        Reply::Commit {
+            totals: None,
+            truncated: true,
+            ..
+        }
+    ));
     let Reply::Commit {
         files,
         totals,
         truncated,
         ..
-    } = commit_files("", &stats)
+    } = commit_files(None, &stats)
     else {
         unreachable!()
     };

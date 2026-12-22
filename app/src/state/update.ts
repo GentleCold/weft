@@ -13,8 +13,9 @@ export const ownVersion = own;
 
 const [checked, setChecked] = createSignal("");
 
-// A check made before pairing can predate the connected deployment.
-export const checkedVersion = () => newer(hub.version, checked()) ? "" : checked();
+// Both pre-pair checks and retained announcements can predate a reconnect.
+const eligible = (version: string) => newer(hub.version, version) ? "" : version;
+export const checkedVersion = () => eligible(checked());
 
 export async function checkClient() {
   if (!own()) {
@@ -23,13 +24,13 @@ export async function checkClient() {
     setOwn(current);
   }
   const version = await checkVersion();
-  if (newer(hub.version, version)) throw new Error("Stale release manifest");
+  if (!eligible(version)) throw new Error("Stale release manifest");
   setChecked((old) => !old || newer(version, old) ? version : old);
 }
 
 /** A delayed Hub announcement or cached manifest must not roll back an offer. */
 export function appUpdate(): string {
-  const announced = hub.release?.version ?? "";
+  const announced = eligible(hub.release?.version ?? "");
   const direct = checkedVersion();
   const latest = !direct || newer(announced, direct) ? announced : direct;
   return newer(latest, own()) ? latest : "";

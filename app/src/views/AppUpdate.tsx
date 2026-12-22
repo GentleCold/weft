@@ -67,13 +67,14 @@ async function update(version: string) {
 
 export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
   const offer = () => download()?.version ?? appUpdate();
-  const open = () => openExternal(releases + (offer() && !problem() ? "/tag/v" + offer() : "/latest"));
+  const latest = () => openExternal(releases + "/latest");
   return <Show when={props.mismatch || (inTauri && (offer() || problem() || checking() || checkedVersion()))}>
     <div class="app-update" aria-live="polite">
       <Show when={offer()}>{(version) => <>
         <div class="settings-heading">
           <strong>{t.update.available(version())}</strong>
-          <Button kind="primary" onClick={() => ios ? open() : update(version())} disabled={busy()}>
+          <Button kind="primary" disabled={busy()}
+            onClick={() => ios ? openExternal(releases + "/tag/v" + version()) : update(version())}>
             {download() ? t.update.fetching(download()!.percent)
               : ios ? t.update.page : android ? t.update.installAndroid : t.update.install}
           </Button>
@@ -88,12 +89,12 @@ export function AppUpdate(props: { mismatch?: boolean }): JSX.Element {
         <p class="muted">{checking() ? t.update.checking : t.settings.current}</p>
       </Show>
       <Show when={props.mismatch && !offer() && !problem()}>
-        <Button kind="primary" onClick={open}>{t.update.page}</Button>
+        <Button kind="primary" onClick={latest}>{t.update.latest}</Button>
       </Show>
       <Show when={problem()}>
         <div class="form-foot">
           <p class="problem">{problem()}</p>
-          <Show when={!ios || !offer()}><Button onClick={open}>{t.update.page}</Button></Show>
+          <Button onClick={latest}>{t.update.latest}</Button>
         </div>
       </Show>
     </div>
