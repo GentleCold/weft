@@ -34,6 +34,7 @@ export type * from "./FileSelection";
 export type * from "./ForkPrefix";
 export type * from "./Formation";
 export type * from "./GitCommit";
+export type * from "./GitWorktree";
 export type * from "./HistoryCursor";
 export type * from "./HistoryLink";
 export type * from "./HistorySection";

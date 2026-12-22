@@ -25,7 +25,7 @@ pub(crate) fn leaf(branch: &str) -> String {
 
 /// Git owns the list of linked checkouts. A directory name alone is
 /// ambiguous (e.g. topic-a and topic/a) and may point outside the project.
-async fn registered(directory: &str) -> Result<Vec<(String, PathBuf)>, String> {
+pub async fn list(directory: &str) -> Result<Vec<weft_proto::GitWorktree>, String> {
     let project = crate::workspace::expand_home(directory);
     let top = match line(&project, &["rev-parse", "--show-toplevel"]).await {
         Ok(top) => PathBuf::from(top),
@@ -68,7 +68,12 @@ async fn registered(directory: &str) -> Result<Vec<(String, PathBuf)>, String> {
     }
     Ok(trees
         .into_iter()
-        .filter_map(|(branch, dir)| dir.map(|path| (branch.to_owned(), path)))
+        .filter_map(|(branch, path)| {
+            Some(weft_proto::GitWorktree {
+                branch: branch.to_owned(),
+                cwd: path?.to_str()?.to_owned(),
+            })
+        })
         .collect())
 }
 
@@ -89,23 +94,40 @@ async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
     Some(dir)
 }
 
-pub async fn list(directory: &str) -> Result<Vec<String>, String> {
-    Ok(registered(directory)
+pub async fn existing(directory: &str, branch: &str) -> Result<String, String> {
+    let tree = list(directory)
         .await?
         .into_iter()
-        .map(|(branch, _)| branch)
-        .collect())
+        .find(|tree| tree.branch == branch)
+        .ok_or("No matching worktree. Check the project and branch with weft switch --list.")?;
+    verify(
+        directory,
+        &tree.cwd,
+        Some(branch),
+        &identity(&tree.cwd).await?,
+    )
+    .await?;
+    Ok(tree.cwd)
 }
 
-pub async fn existing(directory: &str, branch: &str) -> Result<String, String> {
-    let (_, dir) = registered(directory)
-        .await?
-        .into_iter()
-        .find(|(name, _)| name == branch)
-        .ok_or("No matching worktree. Check the project and branch with weft switch --list.")?;
-    let cwd = dir.to_str().ok_or("Invalid worktree path.")?;
-    verify(directory, cwd, Some(branch), &identity(cwd).await?).await?;
-    Ok(cwd.to_owned())
+pub async fn reserved(cwd: &Path, projects: &[String]) -> bool {
+    if projects.is_empty() {
+        return false;
+    }
+    let Ok(path) = tokio::fs::canonicalize(cwd).await else {
+        return false;
+    };
+    for project in projects {
+        let project = crate::workspace::expand_home(project);
+        if let Ok(root) = line(&project, &["rev-parse", "--show-toplevel"]).await {
+            if let Ok(root) = tokio::fs::canonicalize(root).await {
+                if path.starts_with(root.join(".weft/worktrees")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Checks out `branch` in a new worktree of the repository `cwd` is in,
@@ -435,7 +457,15 @@ mod tests {
             ".weft/worktrees/my-tree",
         ]);
         std::fs::create_dir(root.join(".weft/worktrees/unregistered")).unwrap();
-        assert_eq!(list(cwd).await.unwrap(), ["custom/path", "feat/test"]);
+        assert_eq!(
+            list(cwd)
+                .await
+                .unwrap()
+                .iter()
+                .map(|t| t.branch.as_str())
+                .collect::<Vec<_>>(),
+            ["custom/path", "feat/test"]
+        );
         let custom = existing(cwd, "custom/path").await.unwrap();
         assert!(Path::new(&custom).ends_with("my-tree/nested project"));
         run(&[
@@ -445,7 +475,7 @@ mod tests {
             ".weft/worktrees/other",
             "custom/path",
         ]);
-        assert_eq!(list(cwd).await.unwrap(), ["feat/test"]);
+        assert_eq!(list(cwd).await.unwrap().len(), 1);
         assert!(existing(cwd, "custom/path").await.is_err());
         for invalid in [
             "feat-test",
@@ -457,6 +487,8 @@ mod tests {
             assert!(existing(cwd, invalid).await.is_err());
         }
         let tree = root.join(".weft/worktrees/feat-test/nested project");
+        assert!(reserved(&tree, &[cwd.into()]).await);
+        assert!(!reserved(&tree, &[root.join("outside").to_str().unwrap().into()]).await);
         let path = existing(cwd, "feat/test").await.unwrap();
         assert_eq!(std::fs::canonicalize(path).unwrap(), tree);
         assert!(prepare(cwd, "feat/test").await.is_err());

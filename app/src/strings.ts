@@ -1237,7 +1237,6 @@ export const t = {
     selectProject: "查找项目",
     scanning: "正在查找 Git 工作树…",
     scanFailed: "无法读取 Git 工作树。",
-    fromGit: "已有 Git 工作树",
     pickTree: "查找工作树",
     treeGone: "所选工作树已不可用，请重新选择工作位置。",
     moved: "另一台设备已切换工作位置，请重新打开。",

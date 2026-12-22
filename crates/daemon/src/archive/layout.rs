@@ -145,10 +145,7 @@ impl Source {
             let pos = if let Some(&at) = known.get(&path) {
                 at
             } else {
-                ensure!(
-                    owners.insert((parent, crate::worktree::leaf(&branch))),
-                    INVALID
-                );
+                ensure!(owners.insert((parent, branch.clone())), INVALID);
                 let at = paths.len();
                 layout.folders.push(Some(Checkout { parent, branch }));
                 known.insert(path.clone(), at);
@@ -249,11 +246,24 @@ impl Layout {
             self.folders.len() <= MAX && self.names.values().all(|i| *i < self.folders.len()),
             INVALID
         );
+        // Keep established paths unless two Git branches would flatten
+        // to the same name. Escape the whole group, including literal %.
+        let mut names = HashSet::new();
+        let mut escape = HashSet::new();
+        for tree in self.folders.iter().flatten() {
+            if !names.insert((tree.parent, crate::worktree::leaf(&tree.branch))) {
+                escape.insert(tree.parent);
+            }
+        }
         let mut paths: Vec<PathBuf> = Vec::new();
         let mut unique = HashSet::new();
         for (pos, tree) in self.folders.iter().enumerate() {
             let path = if let Some(tree) = tree {
-                let name = crate::worktree::leaf(&tree.branch);
+                let name = if escape.contains(&tree.parent) {
+                    tree.branch.replace('%', "%25").replace('/', "%2F")
+                } else {
+                    crate::worktree::leaf(&tree.branch)
+                };
                 ensure!(
                     tree.parent < pos
                         && self.folders[tree.parent].is_none()
@@ -277,4 +287,27 @@ impl Layout {
         ensure!(!project || !paths.is_empty(), INVALID);
         Ok(paths)
     }
+}
+
+#[test]
+fn distinct_checkout_names_survive_restore_and_project_copy() {
+    let mut layout = Layout::default();
+    layout.folders.push(None);
+    for branch in ["topic/a", "topic-a", "topic%2Fa"] {
+        layout.folders.push(Some(Checkout {
+            parent: 0,
+            branch: branch.into(),
+        }));
+    }
+    for project in [false, true] {
+        let paths = layout.paths(Path::new("local"), project).unwrap();
+        for (index, leaf) in ["topic%2Fa", "topic-a", "topic%252Fa"].iter().enumerate() {
+            assert_eq!(
+                paths[index + 1],
+                paths[0].join(".weft/worktrees").join(leaf)
+            );
+        }
+    }
+    layout.folders.truncate(2);
+    assert!(layout.paths(Path::new("local"), true).unwrap()[1].ends_with("topic-a"));
 }

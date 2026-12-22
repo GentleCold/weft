@@ -55,7 +55,8 @@ on its own thread. Only a successful, idle turn reports that request to the
 Hub. The Hub checks owner and revision and uses the usual two-phase run
 switch. The writer checks the turn and directory identity before saving the
 previous checkpoint. The request expires on rewind or when another turn starts.
-The Hub preserves destination branch reservations across reconnects.
+Git discovery supplies the branch and checkout path over the device channel.
+The Hub preserves reservations for a project's branch across reconnects.
 Cleanup checks them under the same lock as checkout validation. A move
 keeps the latest effort even when another client tunes it during preparation.
 

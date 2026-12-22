@@ -772,6 +772,23 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
 });
 
+test("project imports accept escaped checkout names only for their own branch", async () => {
+  const { hub, machine, parent, project, preset } = catalog();
+  hub.machines.get(machine).project_order = [];
+  hub.sessions.clear();
+  hub.projects.clear();
+  const space = { machine_id: machine, order: [],
+    projects: [{ id: project, name: "Example", cwd: "/example", created_at: 1 }],
+    presets: [{ ...hub.presets.get(preset), created_at: 1 }],
+    sessions: [{ ...parent, worktree: "topic/a", cwd: "/example/.weft/worktrees/elsewhere",
+      forked_from: null, created_at: 1, updated_at: 1 }] };
+  const install = () => hub.restore({ type: "import_project", source: "1".repeat(32), space }, true);
+  await assert.rejects(install());
+  space.sessions[0].cwd = "/example/.weft/worktrees/topic%2Fa";
+  await install();
+  assert.equal(hub.sessions.get(parent.id).cwd, space.sessions[0].cwd);
+});
+
 test("a location-only request preserves a tune made while the daemon checks Git", async () => {
   const { hub, machine, project, parent } = catalog();
   const revision = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };

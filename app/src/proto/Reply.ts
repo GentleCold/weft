@@ -5,6 +5,7 @@ import type { CliSession } from "./CliSession";
 import type { DirEntry } from "./DirEntry";
 import type { Extension } from "./Extension";
 import type { GitCommit } from "./GitCommit";
+import type { GitWorktree } from "./GitWorktree";
 import type { Item } from "./Item";
 import type { LineHit } from "./LineHit";
 import type { MemoryFile } from "./MemoryFile";
@@ -22,7 +23,7 @@ import type { StashPreview } from "./StashPreview";
 import type { UsageDay } from "./UsageDay";
 import type { Wake } from "./Wake";
 
-export type Reply = { "kind": "worktrees", branches: Array<string>, } | { "kind": "stashes", entries: Array<StashPreview>, } | { "kind": "stash_changed" } | { "kind": "usage", project_id?: string, days: Array<UsageDay>,
+export type Reply = { "kind": "worktrees", entries: Array<GitWorktree>, } | { "kind": "stashes", entries: Array<StashPreview>, } | { "kind": "stash_changed" } | { "kind": "usage", project_id?: string, days: Array<UsageDay>,
 /**
  * First retained turn in this scope, even outside the requested range.
  */

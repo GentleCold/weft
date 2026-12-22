@@ -295,7 +295,7 @@ export class Catalog {
       needs_access, cwd, effort, model, worktree, archived: !!session.archived, archive_revision: session.archive_revision ?? 0 };
   }
 
-  config(machine: Machine, preparing: string[], reserved_worktrees: string[] = []): HubToDaemon {
+  config(machine: Machine, preparing: string[], reserved_worktrees: [string, string][] = []): HubToDaemon {
     const presets = [...this.presets.values()].filter((preset) => preset.machine_id === machine.id);
     const sessions = [...this.sessions.values()].filter((one) => this.owner(one) === machine.id)
       .map((s) => this.spec(s));
@@ -655,7 +655,10 @@ export class Catalog {
         const root = projects[0].cwd.replaceAll("\\", "/");
         const leaf = commit && s.worktree ? field(s.worktree).replaceAll("/", "-") : "";
         check(!leaf || (!leaf.startsWith(".") && !/[\\:]/.test(leaf)));
-        check(field(s.cwd, 8192).replaceAll("\\", "/") === (leaf ? root + "/.weft/worktrees/" + leaf : root));
+        const folder = root + "/.weft/worktrees/";
+        const path = field(s.cwd, 8192).replaceAll("\\", "/");
+        const escaped = s.worktree?.replaceAll("%", "%25").replaceAll("/", "%2F");
+        check(leaf ? path === folder + leaf || path === folder + escaped : path === root);
       }
       check(preset && directories.has(s.project_id) && (s.effort === null || EFFORTS[preset.cli].includes(s.effort)));
       return { id: id(s.id, "session"), avatar: stamp(s.avatar) % AVATARS, preset_id: preset.id, project_id: s.project_id, cwd: field(s.cwd, 8192),
@@ -814,7 +817,8 @@ export class Catalog {
     check(project && project.machine_id === machine);
     const worktree = move.worktree === null ? null : field(move.worktree);
     check(worktree === null || worktree.length > 0);
-    check(project.id !== old.project_id || worktree !== old.worktree || (!worktree && project.cwd !== old.cwd));
+    // A branch can move between directories without changing its name.
+    check(project.id !== old.project_id || worktree || old.worktree || project.cwd !== old.cwd);
     const session = { ...old, run_id: random(), project_id: project.id, cwd: project.cwd, worktree };
     const command: Preparation = { type: "prepare_run", request_id, id, run_id: old.run_id,
       next: this.spec(session), checkout: false, existing: !!worktree, ticket: key(move.ticket) };

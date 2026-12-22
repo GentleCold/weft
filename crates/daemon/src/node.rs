@@ -313,11 +313,28 @@ impl Node {
     }
 
     async fn remove_checkout(&self, cwd: PathBuf, branch: String, mut paths: Vec<PathBuf>) {
-        let _guard = self.checkouts.write().await;
-        let current = self.config();
-        if current.reserved_worktrees.lock().unwrap().contains(&branch) {
-            return;
-        }
+        let mut changes = self.config.subscribe();
+        let (_guard, current) = loop {
+            let guard = self.checkouts.write().await;
+            let current = changes.borrow_and_update().clone();
+            let projects: Vec<_> = current
+                .reserved_worktrees
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, name)| name == &branch)
+                .map(|(project, _)| project.clone())
+                .collect();
+            if !worktree::reserved(&cwd, &projects).await {
+                break (guard, current);
+            }
+            // Wait outside the lock. A rejected move releases this checkout,
+            // a committed one adds it to the active paths below.
+            drop(guard);
+            if changes.changed().await.is_err() {
+                return;
+            }
+        };
         paths.extend(
             current
                 .sessions
@@ -345,7 +362,7 @@ impl Node {
             .reserved_worktrees
             .lock()
             .unwrap()
-            .insert(branch.to_owned());
+            .insert((cwd.to_owned(), branch.to_owned()));
         worktree::existing(cwd, branch).await
     }
 
@@ -900,7 +917,7 @@ impl Node {
                 match config.projects.iter().find(|p| p.id == project_id) {
                     Some(project) => worktree::list(&project.cwd)
                         .await
-                        .map(|branches| Reply::Worktrees { branches }),
+                        .map(|entries| Reply::Worktrees { entries }),
                     None => Err("Unknown project.".into()),
                 }
             }
@@ -936,11 +953,13 @@ impl Node {
                 cli,
                 project_id,
                 worktree_session,
+                branch,
             } => agent::quota::read(
                 cli,
                 &self.config(),
                 project_id.as_deref(),
                 worktree_session.as_deref(),
+                branch.as_deref(),
             )
             .await
             .map(|windows| Reply::AccountQuota { windows })

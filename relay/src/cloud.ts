@@ -287,7 +287,10 @@ export class CloudHub extends DurableObject<Env> {
     if (!grantsOnly) {
       const jobs = [...this.waiting.values()].filter((job) => job.machine === id);
       const preparing = jobs.filter((job) => job.previous).map((job) => job.session.run_id);
-      const reserved = jobs.flatMap((job) => job.existing && job.session.worktree ? [job.session.worktree] : []);
+      const reserved: [string, string][] = [];
+      for (const { existing, session } of jobs) {
+        if (existing && session.worktree) reserved.push([session.cwd, session.worktree]);
+      }
       send(socket, this.catalog.config(machine, preparing, reserved));
     }
   }

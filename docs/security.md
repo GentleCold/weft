@@ -168,6 +168,8 @@ the provider's usage before manually repeating an uncertain request.
   or an existing branch under that repository's `.weft/worktrees`.
   Discovery and reuse never create a checkout or install links.
   Automatic checkout removal requires Weft's private creation inventory.
+  A restore assigns distinct local checkout names if two branches produce
+  the same directory name. The receiver still chooses the destination.
 - New managed Git worktrees may link individual missing project skills
   under `.agents/skills` and `.claude/skills`. Edits through those links
   change files in the project. Existing checkout entries take priority.

@@ -36,7 +36,7 @@ project_registration: boolean, thread_deletion: boolean, thread_switch: boolean,
 /**
  * Branches reserved by pending checkout reuse, including after reconnect.
  */
-reserved_worktrees?: Array<string>,
+reserved_worktrees?: Array<[string, string]>,
 /**
  * Include roots with independent CLI history and no Weft session.
  */

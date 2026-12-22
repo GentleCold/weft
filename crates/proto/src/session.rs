@@ -522,6 +522,9 @@ pub enum MachineQuery {
         cli: Cli,
         project_id: Option<String>,
         worktree_session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        branch: Option<String>,
     },
     Harness {
         cli: Cli,
@@ -796,10 +799,16 @@ pub struct MemoryFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct GitWorktree {
+    pub branch: String,
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
     Worktrees {
-        branches: Vec<String>,
+        entries: Vec<GitWorktree>,
     },
     Stashes {
         entries: Vec<StashPreview>,

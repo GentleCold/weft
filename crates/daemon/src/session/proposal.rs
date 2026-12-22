@@ -484,6 +484,7 @@ impl Session {
                 .check_while_running(worktree::list(&project.cwd))
                 .await
                 .map_err(anyhow::Error::msg)?;
+            let branches: Vec<_> = branches.into_iter().map(|tree| tree.branch).collect();
             return Ok(json!({ "project": project.id, "branches": branches,
                 "current_project": current.project_id, "current": current.worktree, "cwd": current.cwd }));
         }
