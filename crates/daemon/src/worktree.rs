@@ -54,10 +54,21 @@ pub async fn list(directory: &str) -> Result<Vec<weft_proto::GitWorktree>, Strin
         let Some(branch) = fields.find_map(|s| s.strip_prefix("branch refs/heads/")) else {
             continue;
         };
-        if branch.contains('\u{fffd}') || path.contains('\u{fffd}') || root.file_name().is_none() {
+        // The Hub limits fields using JavaScript string lengths.
+        if branch.encode_utf16().count() > 512
+            || branch.contains('\u{fffd}')
+            || path.contains('\u{fffd}')
+            || root.file_name().is_none()
+        {
             continue;
         }
         if let Some(inside) = inside(root, Path::new(&prefix)).await {
+            if inside
+                .to_str()
+                .is_none_or(|p| p.encode_utf16().count() > 8192)
+            {
+                continue;
+            }
             // Git can force the same branch into two directories. A
             // branch-only request cannot safely select either of them.
             trees
@@ -448,6 +459,11 @@ mod tests {
             ".weft/worktrees/feat-test",
         ]);
         run(&["worktree", "add", "--detach", ".weft/worktrees/detached"]);
+        #[cfg(unix)]
+        {
+            let oversized = vec!["x".repeat(128); 4].join("/");
+            run(&["worktree", "add", "-b", &oversized, ".weft/worktrees/long"]);
+        }
         run(&["worktree", "add", "-b", "outside", "outside"]);
         run(&[
             "worktree",

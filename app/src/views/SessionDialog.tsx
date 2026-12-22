@@ -341,7 +341,7 @@ export function SessionDialog(props: {
                 onOpen={() => {
                   if (discover() && !scan.busy() && Date.now() - (scan.data()?.at ?? 0) > 3000) scan.reload();
                 }}
-                find={choices().length > 6 ? t.session.pickTree : undefined}
+                find={discover() || choices().length > 6 ? t.session.pickTree : undefined}
                 options={[
                   { value: "", label: t.session.direct, note: project()?.cwd },
                   { value: "new", label: t.session.newCheckout },

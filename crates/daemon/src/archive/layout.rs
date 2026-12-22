@@ -93,6 +93,7 @@ impl Source {
                 branches.insert(spec.cwd.clone(), branch.clone());
             }
         }
+        let current: HashSet<_> = branches.keys().cloned().collect();
         let mut stmt = db.prepare("SELECT id,timeline FROM sessions WHERE timeline != '{}'")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -132,7 +133,10 @@ impl Source {
             });
             layout.names.insert(root.clone(), pos);
         }
-        let mut owners = HashSet::new();
+        // History can contain a different directory for a branch in use
+        // today. for_project resolves the first matching checkout.
+        let mut branches: Vec<_> = branches.into_iter().collect();
+        branches.sort_by_key(|(cwd, _)| !current.contains(cwd));
         for (cwd, branch) in branches {
             let Ok(path) = expand_home(&cwd).canonicalize() else {
                 continue;
@@ -145,7 +149,6 @@ impl Source {
             let pos = if let Some(&at) = known.get(&path) {
                 at
             } else {
-                ensure!(owners.insert((parent, branch.clone())), INVALID);
                 let at = paths.len();
                 layout.folders.push(Some(Checkout { parent, branch }));
                 known.insert(path.clone(), at);
@@ -267,22 +270,23 @@ impl Layout {
         let mut unique = HashSet::new();
         for (pos, tree) in self.folders.iter().enumerate() {
             let path = if let Some(tree) = tree {
+                ensure!(
+                    tree.parent < pos && self.folders[tree.parent].is_none(),
+                    INVALID
+                );
                 let name = if portable.contains(&tree.parent) {
                     use sha2::{Digest, Sha256};
-                    format!(
-                        "weft-{}",
-                        weft_common::relay::hex(&Sha256::digest(tree.branch.as_bytes()))
-                    )
+                    let hash = weft_common::relay::hex(&Sha256::digest(tree.branch.as_bytes()));
+                    let name = format!("weft-{hash}");
+                    if unique.contains(&paths[tree.parent].join(".weft/worktrees").join(&name)) {
+                        format!("{name}-{pos}")
+                    } else {
+                        name
+                    }
                 } else {
                     crate::worktree::leaf(&tree.branch)
                 };
-                ensure!(
-                    tree.parent < pos
-                        && self.folders[tree.parent].is_none()
-                        && super::safe_name(&name)
-                        && name.len() <= 255,
-                    INVALID
-                );
+                ensure!(super::safe_name(&name) && name.len() <= 255, INVALID);
                 paths[tree.parent]
                     .join(".weft")
                     .join("worktrees")
@@ -324,6 +328,9 @@ fn distinct_checkout_names_survive_restore_and_project_copy() {
                 .starts_with("weft-"));
         }
     }
+    layout.folders.push(layout.folders[1].clone());
+    let paths = layout.paths(Path::new("local"), true).unwrap();
+    assert_ne!(paths[1], paths[4]);
     layout.folders.truncate(2);
     assert!(layout.paths(Path::new("local"), true).unwrap()[1].ends_with("topic-a"));
     for branch in [
