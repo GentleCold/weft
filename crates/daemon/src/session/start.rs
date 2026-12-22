@@ -70,12 +70,17 @@ impl Session {
             .as_ref()
             .is_some_and(|agent| agent.resume_when_idle && agent.controls.is_empty())
         {
-            self.match_agent(None);
+            let _ = self.match_agent(None);
         }
-        if !self.match_agent((!fresh).then_some(&launch)) {
-            return Err(
-                "Finish or stop the background work before starting a new agent process.".into(),
-            );
+        if let Some(mut writer) = self.match_agent((!fresh).then_some(&launch))? {
+            // Even a stuck pipe must not block the session's command loop.
+            if tokio::time::timeout(Duration::from_secs(2), &mut writer)
+                .await
+                .is_err()
+            {
+                writer.abort();
+            }
+            self.writable()?;
         }
         let start = if self.agent.is_none() {
             let history = match (&self.meta.cli_session, &self.meta.origin) {

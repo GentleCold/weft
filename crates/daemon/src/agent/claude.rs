@@ -48,6 +48,7 @@ struct Adapter {
     interrupting: Option<(String, Interrupt)>,
     requests: u64,
     menu: super::slash::Menu,
+    command: bool,
     local_output: Option<String>,
 }
 
@@ -210,8 +211,15 @@ pub async fn run(
                 }
             }
             cmd = cmds.recv() => match cmd {
-                // The session is gone; dropping the child kills the process.
-                None => return Ok(()),
+                None => {
+                    // A result can precede the transcript write. On an idle
+                    // handoff, let Claude flush it on EOF before --resume.
+                    if !adapter.active && adapter.background.is_empty() {
+                        drop(adapter.stdin);
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait()).await;
+                    }
+                    return Ok(());
+                }
                 Some(AgentCmd::Steer { id, .. }) => adapter.emit(AgentEvent::Steered {
                     id, result: super::SteerResult::Refused,
                 }),
@@ -226,9 +234,15 @@ pub async fn run(
                         let (_, task) = super::slash::parse(&text).ok_or_else(|| anyhow::anyhow!("Missing plan task."))?;
                         format!("Plan this task:\n{task}")
                     } else { text };
+                    adapter.command = super::slash::parse(&text).is_some();
+                    let message = if adapter.command && attachments.is_empty() {
+                        json!(text.trim())
+                    } else {
+                        content(&text, &attachments, proposal).await
+                    };
                     adapter.write(json!({
                         "type": "user",
-                        "message": { "role": "user", "content": content(&text, &attachments, proposal).await },
+                        "message": { "role": "user", "content": message },
                         "parent_tool_use_id": null,
                         "session_id": "",
                     })).await?;
@@ -295,6 +309,7 @@ impl Adapter {
             interrupting: None,
             requests: 0,
             menu: Default::default(),
+            command: false,
             local_output: None,
         }
     }
@@ -473,6 +488,19 @@ impl Adapter {
                     )
                 } else if interrupted {
                     Turn::Interrupted
+                } else if self.command
+                    && self.local_output.is_none()
+                    && !self.streams.contains_key("")
+                {
+                    // Older CLIs can report success without emitting a single
+                    // assistant event, even when the skill was never invoked.
+                    let text = message["result"].as_str().unwrap_or_default().trim();
+                    if text.starts_with("Unknown skill:") || text.starts_with("Unknown command:") {
+                        Turn::Failed("claude_unknown_skill".into())
+                    } else {
+                        self.local_output(weft_common::new_id(), text);
+                        Turn::Completed
+                    }
                 } else {
                     Turn::Completed
                 };
@@ -910,13 +938,8 @@ impl Adapter {
 /// What a prompt's message holds: its text, or, with attachments, the
 /// pictures and then a text that says where every file lies.
 async fn content(text: &str, attachments: &[Attachment], proposal: Option<String>) -> Value {
-    if attachments.is_empty() {
-        if super::slash::parse(text).is_some() {
-            return json!(text.trim());
-        }
-        if proposal.is_none() {
-            return json!(text);
-        }
+    if attachments.is_empty() && proposal.is_none() {
+        return json!(text);
     }
     let shown = pictures(attachments).await;
     let is_shown = |file: &Attachment| shown.iter().any(|picture| picture.path == file.path);

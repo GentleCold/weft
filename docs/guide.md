@@ -135,6 +135,11 @@ or `/goal`. In Codex, `/goal` checks progress, `/goal resume` resumes and
 Where a shortcut overlaps a native command, choose the engine entry
 marked `/cli:`. Availability varies by version, model and account.
 
+If Claude Code reports an unknown skill, Weft pauses the queue. Check
+**Extensions** on the thread's machine. Recall the message and select
+an available skill, or remove the command to send just the question.
+Weft never resends the text automatically.
+
 ## Follow a running turn
 
 | Action | Effect |

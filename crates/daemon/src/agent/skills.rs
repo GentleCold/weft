@@ -46,7 +46,10 @@ fn reconcile(dir: &Path) -> anyhow::Result<()> {
         let entry = entry?;
         let name = entry.file_name();
         if !name.to_string_lossy().starts_with('.') && entry.path().join("SKILL.md").is_file() {
-            link(&entry.path(), &dir.join(name))?;
+            // One unusable alias must not prevent discovery of later skills.
+            if let Err(error) = link(&entry.path(), &dir.join(name)) {
+                tracing::warn!(%error, "could not link a shared Claude skill");
+            }
         }
     }
     // Remove only our own direct links after a switch from another profile.
@@ -114,6 +117,7 @@ pub(super) async fn include(
     }
     let mut distinct = Vec::with_capacity(extensions.len() + shared.len());
     let mut resolved = HashMap::<PathBuf, usize>::new();
+    let mut linked = vec![false; shared.len()];
     let mut shared: Vec<_> = shared.into_iter().map(Some).collect();
     for skill in extensions.drain(..) {
         if skill.kind == ExtensionKind::Skill
@@ -153,6 +157,7 @@ pub(super) async fn include(
                 if !skill.enabled && target.enabled {
                     target.disabled_by_cli = Some(skill.id.clone());
                 }
+                linked[index] = true;
                 super::extensions::merge_spellings(&mut target, skill);
                 // A checkout link outranks a same-named personal definition.
                 if cli == Cli::Agy {
@@ -166,6 +171,15 @@ pub(super) async fn include(
         distinct.push(skill);
     }
     *extensions = distinct;
+    // A shared switch is still useful when the link was blocked or its
+    // name is occupied. Only advertise files Claude can actually discover.
+    if cli == Cli::Claude {
+        for (item, linked) in shared.iter_mut().zip(linked) {
+            if let Some(item) = item.as_mut().filter(|_| !linked) {
+                item.user_invocable = Some(false);
+            }
+        }
+    }
     extensions.extend(shared.into_iter().flatten());
     incomplete
 }

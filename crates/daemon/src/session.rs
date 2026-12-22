@@ -1781,25 +1781,33 @@ impl Session {
     fn config_changed(&mut self) {
         self.apply_run();
         if !self.in_turn() && self.agent.is_some() {
-            self.match_agent(self.launch().ok().as_ref());
+            let _ = self.match_agent(self.launch().ok().as_ref());
         }
     }
 
-    fn match_agent(&mut self, launch: Option<&Launch>) -> bool {
+    /// Return the idle Claude writer when a replacement may need its transcript.
+    fn match_agent(
+        &mut self,
+        launch: Option<&Launch>,
+    ) -> Result<Option<tokio::task::JoinHandle<()>>, &'static str> {
         if self
             .agent
             .as_ref()
             .is_none_or(|agent| launch == Some(&agent.launch))
         {
-            return true;
+            return Ok(None);
         }
         if !self.open.is_empty() || !self.submitting.is_empty() {
-            return false;
+            return Err("Finish or stop the background work before starting a new agent process.");
         }
-        self.agent = None;
+        let writer = self
+            .agent
+            .take()
+            .filter(|agent| agent.launch.cli == Cli::Claude)
+            .map(|agent| agent.task);
         self.settle();
         self.notify_attention();
-        true
+        Ok(writer)
     }
 
     fn in_turn(&self) -> bool {
