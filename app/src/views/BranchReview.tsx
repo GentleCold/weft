@@ -3,12 +3,13 @@
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { branchLabel, clockTime } from "../lib/format";
 import { revisionLabel } from "../lib/source";
-import type { Reply, ReviewRange } from "../proto";
+import type { ChangeTotals, Reply, ReviewRange } from "../proto";
 import { explorer } from "../state/explorer";
 import { query, readTail } from "../state/sessions";
 import { related } from "../state/related";
 import { confirm, hideViewer, seek, view } from "../state/ui";
 import { t } from "../strings";
+import { Delta } from "./Diff";
 import { Select } from "./pick";
 import { BusyDots, Icon } from "./ui";
 
@@ -67,7 +68,9 @@ export function BranchReview(props: { id: string; git: Log; compare: (ref: strin
   </Show>;
 }
 
-export function RangeBar(props: { id: string; range: ReviewRange; count: number; seen: number; disabled: boolean }) {
+export function RangeBar(props: {
+  id: string; range: ReviewRange; count: number; seen: number; totals?: ChangeTotals; disabled: boolean;
+}) {
   const [saving, setSaving] = createSignal(false);
   const [saved, setSaved] = createSignal(false);
   const [problem, report] = createSignal("");
@@ -111,6 +114,9 @@ export function RangeBar(props: { id: string; range: ReviewRange; count: number;
         <strong>{range.incremental ? t.git.since : label(range.target)}</strong>
         <code>{range.base.slice(0, 7)} → {range.head.slice(0, 7)}</code>
         <small>{t.git.progress(range.commits, props.seen, props.count)}</small>
+        <Show when={props.totals}>{(sum) =>
+          <Delta added={sum().added} removed={sum().removed} total />
+        }</Show>
       </span>
       <button aria-expanded={show() ? "true" : "false"} onClick={() => setShow(!show())}>{t.git.comments}</button>
       <button disabled={done() || saving() || props.disabled} onClick={finish}>

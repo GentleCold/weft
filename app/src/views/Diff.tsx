@@ -50,11 +50,12 @@ function lineKey(figure: HTMLElement, event: KeyboardEvent): boolean {
 }
 
 /** `+3 −1` for a set of diffs. */
-export function Delta(props: { added: number; removed: number }): JSX.Element {
+export function Delta(props: { added: number; removed: number; total?: boolean }): JSX.Element {
   return (
-    <span class="delta">
-      <Show when={props.added}><b class="plus">+{props.added}</b></Show>
-      <Show when={props.removed}><b class="minus">−{props.removed}</b></Show>
+    <span class="delta" role={props.total ? "img" : undefined}
+      aria-label={props.total ? t.git.lineTotals(props.added, props.removed) : undefined}>
+      <Show when={props.total || props.added}><b class="plus">+{props.added}</b></Show>
+      <Show when={props.total || props.removed}><b class="minus">−{props.removed}</b></Show>
     </span>
   );
 }

@@ -496,7 +496,9 @@ Click the sidebar toggle to keep it open after the pointer leaves.
 Open **Files → Git** for the working tree, branches and commit history.
 The log separates commits unique to the selected branch from those already
 in the review target. Choose a commit to see its message, patch or files. Compare against a branch
-for the net change. The patch tree groups files by directory.
+for the net change. The review header counts added and removed lines
+across the entire comparison, excluding binary files. The patch tree
+groups files by directory.
 
 1. Choose unified or side-by-side diff. Markdown wraps in both views
    without changing source line numbers. Expand up to 20 lines above or

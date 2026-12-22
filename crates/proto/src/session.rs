@@ -638,6 +638,14 @@ pub struct NetChange {
     pub removed: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ChangeTotals {
+    #[ts(type = "number")]
+    pub added: u64,
+    #[ts(type = "number")]
+    pub removed: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ReviewPoint {
     pub target: String,
@@ -962,6 +970,10 @@ pub enum Reply {
     Commit {
         message: String,
         files: Vec<NetChange>,
+        /// Includes files beyond the directory display limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        totals: Option<ChangeTotals>,
         truncated: bool,
     },
     Diff {

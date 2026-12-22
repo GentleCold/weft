@@ -14,7 +14,7 @@ use std::time::Duration;
 use base64::Engine;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
-use weft_proto::{DirEntry, GitCommit, NetChange, Reply, UPLOAD_LIMIT};
+use weft_proto::{ChangeTotals, DirEntry, GitCommit, NetChange, Reply, UPLOAD_LIMIT};
 
 /// Larger files are described but not sent: a file travels as one message.
 /// What a client may send along with a message, it can also fetch back.
@@ -974,16 +974,49 @@ pub async fn git_show(cwd: &Path, commit: &str, base: Option<&str>) -> Result<Re
 }
 
 fn commit_files(message: &str, stats: &str) -> Reply {
-    let mut files: Vec<_> = numstat(stats.trim_start_matches(['\0', '\n']))
-        .take(DIR_LIMIT + 1)
-        .collect();
-    let truncated = files.len() > DIR_LIMIT;
-    files.truncate(DIR_LIMIT);
+    let mut files = Vec::new();
+    let mut totals = ChangeTotals::default();
+    let mut truncated = false;
+    for file in numstat(stats.trim_start_matches(['\0', '\n'])) {
+        totals.added += u64::from(file.added.unwrap_or_default());
+        totals.removed += u64::from(file.removed.unwrap_or_default());
+        if files.len() < DIR_LIMIT {
+            files.push(file);
+        } else {
+            truncated = true;
+        }
+    }
     Reply::Commit {
         message: message.trim().to_owned(),
         files,
+        totals: Some(totals),
         truncated,
     }
+}
+
+#[test]
+fn comparison_counts_text_past_the_file_limit() {
+    let mut stats = "-\t-\timage.png\0".repeat(DIR_LIMIT);
+    stats.push_str("4\t0\ta\0");
+    stats.push_str("0\t7\tb\0");
+    let Reply::Commit {
+        files,
+        totals,
+        truncated,
+        ..
+    } = commit_files("", &stats)
+    else {
+        unreachable!()
+    };
+    assert!(truncated);
+    assert_eq!(files.len(), DIR_LIMIT);
+    assert_eq!(
+        totals,
+        Some(ChangeTotals {
+            added: 4,
+            removed: 7
+        })
+    );
 }
 
 fn resolve(cwd: &Path, path: &str) -> PathBuf {

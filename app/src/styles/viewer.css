@@ -592,6 +592,7 @@ button.diff-no { color: var(--link); padding-block: 0; }
 .range-bar > span { display: flex; align-items: baseline; gap: 2px 10px; flex-wrap: wrap; min-width: 0; flex: 1; }
 .range-bar strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .range-bar code, .range-bar small { color: var(--muted); font-size: 12px; }
+.range-bar .delta { flex-wrap: wrap; max-width: 100%; gap: 2px 6px; }
 .review-comments { overflow-y: auto; max-height: 30%; padding: 6px 10px; }
 .review-comments button { display: flex; padding: 6px; border: 0; background: none; width: 100%; gap: 10px; }
 .review-comments button > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

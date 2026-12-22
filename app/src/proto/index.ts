@@ -2,6 +2,7 @@
 export type * from "./AgentActivity";
 export type * from "./Attachment";
 export type * from "./Background";
+export type * from "./ChangeTotals";
 export type * from "./Choice";
 export type * from "./Cli";
 export type * from "./CliLogin";

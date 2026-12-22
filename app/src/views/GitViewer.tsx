@@ -6,7 +6,7 @@ import { hex, utf8 } from "../lib/bytes";
 import { createLoad } from "../lib/load";
 import { changeTree } from "../lib/changeTree";
 import { joinPath } from "../lib/paths";
-import type { NetChange, Reply } from "../proto";
+import type { ChangeTotals, NetChange, Reply } from "../proto";
 import { viewerDrawer } from "../state/back";
 import { explorer, Read } from "../state/explorer";
 import { fileOf, reloadFile } from "../state/files";
@@ -25,7 +25,13 @@ import { useWorkingCopy } from "./workingCopy";
 
 type Git = Extract<Viewing, { kind: "git" }>;
 type Patch = Extract<Reply, { kind: "diff" }>;
-type List = { message?: string; head?: string | null; files: NetChange[] | null; truncated: boolean };
+type List = {
+  message?: string;
+  head?: string | null;
+  files: NetChange[] | null;
+  truncated: boolean;
+  totals?: ChangeTotals;
+};
 
 export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => void; active: boolean }): JSX.Element {
   const source = untrack(() => props.source);
@@ -54,6 +60,20 @@ export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => vo
     (shown) => shown ? viewerDrawer(dismiss) : undefined);
   const directoryTree = createMemo(() => changeTree(list.data()?.files ?? []));
   const files = () => directoryTree().files;
+  const totals = createMemo(() => {
+    const data = list.data();
+    if (!range || !data || list.problem()) return;
+    if (data.totals) return data.totals;
+    // Older daemons only sent per-file counts.
+    if (!data.truncated && data.files) {
+      const sum = { added: 0, removed: 0 };
+      for (const file of data.files) {
+        sum.added += file.added ?? 0;
+        sum.removed += file.removed ?? 0;
+      }
+      return sum;
+    }
+  });
   const path = createMemo(() => {
     const pick = selected();
     if (pick && (!list.data() || list.data()?.truncated || files().some((file) => file.path === pick))) return pick;
@@ -175,7 +195,7 @@ export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => vo
         </Show>
       </header>
       <Show when={range && !tree()}>
-        <RangeBar id={sessionId} range={range!} count={files().length} seen={checked().size}
+        <RangeBar id={sessionId} range={range!} totals={totals()} count={files().length} seen={checked().size}
           disabled={list.busy() || !list.data() || !!list.problem() || !!list.data()?.truncated} />
       </Show>
       <Show when={tree() && commit}>{(hash) => <Snapshot active={props.active} sessionId={sessionId} commit={hash()} open={open} />}</Show>

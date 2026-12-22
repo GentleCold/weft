@@ -972,6 +972,7 @@ export const t = {
   },
   git: {
     target: "目标分支", net: "分支净变化", since: "上次以来", lastReview: "审阅至",
+    lineTotals: (added: number, removed: number) => `共新增 ${added} 行，删除 ${removed} 行`,
     progress: (commits: number, n: number, total: number) => commits + " 次提交 · " + n + "/" + total + " 个文件",
     finish: "完成审阅", finished: "已审阅", comments: "评论",
     noComments: "选中差异并发送评论后，可以在这里回到本次提交对应的消息。",
