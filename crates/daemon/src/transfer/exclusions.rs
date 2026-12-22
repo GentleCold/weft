@@ -10,7 +10,14 @@ use crate::{profiles::LOGIN_FILES, session::Config, workspace::expand_home};
 
 const FILE: &str = "private-paths.enc";
 
-pub(crate) struct Paths(HashSet<PathBuf>);
+// Older installations only have FILE. Keep their conservative flat
+// checkout fallback until we know the actual checkout boundary.
+const GROUPED: &str = "private-grouped-paths.enc";
+
+pub(crate) struct Paths {
+    saved: HashSet<PathBuf>,
+    grouped: HashSet<PathBuf>,
+}
 
 pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) -> Result<Paths> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -18,7 +25,9 @@ pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) ->
         .lock()
         .map_err(|_| anyhow::anyhow!("private paths unavailable"))?;
     let mut saved: HashSet<PathBuf> = crate::sealed::read(data, FILE)?.unwrap_or_default();
+    let mut grouped: HashSet<PathBuf> = crate::sealed::read(data, GROUPED)?.unwrap_or_default();
     let before = saved.len();
+    let classified = grouped.len();
     for path in paths {
         let path = std::path::absolute(path)?;
         let resolved = resolve_home(&path)?;
@@ -27,6 +36,10 @@ pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) ->
         for home in [&path, &resolved] {
             if let Some((repo, relative)) = crate::worktree::checkout_location(home) {
                 saved.insert(resolve_home(repo)?.join(relative));
+                let rest = home.strip_prefix(repo.join(".weft/worktrees"))?;
+                if rest.components().count() > relative.components().count() + 1 {
+                    grouped.insert(folded(home));
+                }
             }
         }
         saved.insert(resolved);
@@ -35,7 +48,14 @@ pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) ->
     if saved.len() != before {
         crate::sealed::write(data, FILE, &saved)?;
     }
-    Ok(Paths(saved.iter().map(|p| folded(p)).collect()))
+    // Persist the actual exclusion before suppressing the fallback.
+    if grouped.len() != classified {
+        crate::sealed::write(data, GROUPED, &grouped)?;
+    }
+    Ok(Paths {
+        saved: saved.iter().map(|p| folded(p)).collect(),
+        grouped,
+    })
 }
 
 fn overrides() -> impl Iterator<Item = &'static str> {
@@ -102,13 +122,16 @@ impl Paths {
     pub(crate) fn project(&self, root: &Path) -> Result<HashSet<PathBuf>> {
         let base = folded(&resolve_home(root)?);
         let mut paths = HashSet::new();
-        for path in &self.0 {
+        for path in &self.saved {
             ensure!(
                 !base.starts_with(path),
                 "choose a project outside the CLI home"
             );
             if let Ok(relative) = path.strip_prefix(&base) {
                 paths.insert(relative.to_owned());
+                if self.grouped.contains(path) {
+                    continue;
+                }
                 // Managed worktrees can already be gone from Git's list.
                 if let Ok(rest) = relative.strip_prefix(".weft/worktrees") {
                     let inside = rest.components().skip(1).collect::<PathBuf>();

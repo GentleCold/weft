@@ -304,6 +304,9 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
         git(&root, &["worktree", "remove", group])?;
         assert!(pack(&root, &dir, &mut tempfile::tempfile()?, &before, None)?.git);
         let paths = super::exclusions::remember(&dir, [])?;
+        assert!(!paths
+            .project(&root)?
+            .contains(Path::new("search/private-home")));
         assert!(paths.project(&root)?.contains(Path::new("private-home")));
         assert!(!pack(&root, &dir, &mut tempfile::tempfile()?, &paths, None)?.git);
         Ok(())
