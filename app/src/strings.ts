@@ -1239,6 +1239,7 @@ export const t = {
     scanFailed: "无法读取 Git 工作树。",
     fromGit: "已有 Git 工作树",
     pickTree: "查找工作树",
+    treeGone: "所选工作树已不可用，请重新选择工作位置。",
     moved: "另一台设备已切换工作位置，请重新打开。",
     stale: "工作位置或引擎已切换。请核对当前设置后重新发送。",
     explain: "切换引擎、账号或目录后，保留讨论并开始新的原生会话。",

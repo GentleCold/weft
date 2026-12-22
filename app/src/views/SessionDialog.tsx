@@ -195,6 +195,7 @@ export function SessionDialog(props: {
     if (!project()) return t.project.unavailable;
     if (!chosen()) return t.preset.failed;
     if (missing() && providersLoaded()) return t.settings.unavailableProvider;
+    if (tree() && tree() !== "new" && !reuse() && !existing() && !scan.busy()) return t.session.treeGone;
     if (!thread) return "";
     const level = selectedEffort();
     if (chosen()?.cli === "agy" && level && !levels().includes(level)) return t.chat.unavailableEffort;
@@ -313,7 +314,7 @@ export function SessionDialog(props: {
             </Show>
             <Field label={t.session.checkout} hint={scan.busy() ? t.session.scanning :
               reuse() && reuse()!.id !== thread?.id ? t.session.reuse : undefined}>
-              <Select value={tree()} disabled={saving()}
+              <Select value={tree()} disabled={saving()} placeholder={t.session.pickTree}
                 onOpen={() => {
                   if (discover() && !scan.busy() && Date.now() - (scan.data()?.at ?? 0) > 3000) scan.reload();
                 }}

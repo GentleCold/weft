@@ -36,12 +36,8 @@ pub(super) struct Source {
 
 // Weft may be opened on a subdirectory of the original repository.
 // The same suffix follows the worktree name on disk.
-fn owner(path: &Path, branch: &str) -> Option<PathBuf> {
-    let name = crate::worktree::leaf(branch);
+fn owner(path: &Path) -> Option<PathBuf> {
     for top in path.ancestors() {
-        if top.file_name()? != name.as_str() {
-            continue;
-        }
         let container = top.parent()?;
         if container.ends_with(".weft/worktrees") {
             return Some(
@@ -141,8 +137,7 @@ impl Source {
             let Ok(path) = expand_home(&cwd).canonicalize() else {
                 continue;
             };
-            let Some(parent) = owner(&path, &branch).and_then(|base| known.get(&base).copied())
-            else {
+            let Some(parent) = owner(&path).and_then(|base| known.get(&base).copied()) else {
                 // Earlier runs can belong to a different project. Copying a
                 // single project never grants access to that other checkout.
                 continue;

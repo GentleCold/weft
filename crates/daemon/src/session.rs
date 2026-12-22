@@ -103,6 +103,7 @@ pub struct Config {
     pub project_registration: bool,
     pub thread_deletion: bool,
     pub thread_switch: bool,
+    pub reserved_worktrees: std::sync::Mutex<HashSet<String>>,
     pub catalog_tx: Option<mpsc::Sender<proposal::CatalogRequest>>,
     pub sessions: HashMap<String, SessionSpec>,
     /// Last archive revision observed in this machine's configuration.

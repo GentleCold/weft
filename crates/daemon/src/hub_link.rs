@@ -382,12 +382,10 @@ async fn connection(
                             });
                         }
                         HubToDaemon::MakeWorktree { request_id, cwd, branch, existing } => {
-                            let config = node.config();
+                            let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
                                 let cwd = if existing == Some(true) {
-                                    if config.projects.iter().any(|p| p.cwd == cwd) {
-                                        worktree::existing(&cwd, &branch).await.ok()
-                                    } else { None }
+                                    node.existing_worktree(&cwd, &branch).await.ok()
                                 } else {
                                     worktree::prepare(&cwd, &branch).await.ok()
                                 };

@@ -35,6 +35,7 @@ pub struct Node {
     /// Running session tasks. A task ends on its own when idle, so an entry
     /// may be closed; it is replaced on next use.
     live: Mutex<HashMap<String, session::Task>>,
+    checkouts: tokio::sync::RwLock<()>,
 }
 
 impl Node {
@@ -65,6 +66,7 @@ impl Node {
             terminals: Arc::default(),
             config,
             live: Mutex::new(HashMap::new()),
+            checkouts: Default::default(),
         })
     }
 
@@ -82,6 +84,7 @@ impl Node {
             project_registration,
             thread_deletion,
             thread_switch,
+            reserved_worktrees,
             sessions,
             via,
         } = message
@@ -102,6 +105,9 @@ impl Node {
             projects,
             thread_deletion,
             thread_switch,
+            reserved_worktrees: Mutex::new(
+                reserved_worktrees.unwrap_or_default().into_iter().collect(),
+            ),
             catalog_tx: Some(registration.clone()),
             project_registration,
             thread_defaults: thread_defaults.unwrap_or_default(),
@@ -263,21 +269,13 @@ impl Node {
                 }
             }
             active.extend(preparing.values().map(|r| workspace::expand_home(&r.cwd)));
-            let fresh = self.config.borrow().clone();
-            for s in remembered.values().chain(fresh.sessions.values()) {
-                active.insert(workspace::expand_home(&s.cwd));
-            }
-            active.extend(
-                fresh
-                    .projects
-                    .iter()
-                    .map(|project| workspace::expand_home(&project.cwd)),
-            );
+            active.extend(remembered.values().map(|s| workspace::expand_home(&s.cwd)));
             // A bulk purge must not fork a git process for every thread at once.
             for (cwd, branch) in removed {
                 let cwd = workspace::expand_home(&cwd);
                 if !active.contains(&cwd) {
-                    worktree::remove(cwd, branch, active.iter().cloned().collect()).await;
+                    self.remove_checkout(cwd, branch, active.iter().cloned().collect())
+                        .await;
                 }
             }
         }
@@ -304,16 +302,51 @@ impl Node {
         let Ok(preparing) = self.shared.store.registrations().await else {
             return;
         };
-        let current = self.config();
         let paths = history
             .values()
             .flat_map(|t| t.locations().map(|(path, _)| path))
             .chain(preparing.values().map(|p| p.cwd.as_str()))
-            .chain(current.sessions.values().map(|s| s.cwd.as_str()))
-            .chain(current.projects.iter().map(|p| p.cwd.as_str()))
             .map(workspace::expand_home)
             .collect();
-        worktree::remove(workspace::expand_home(cwd), branch, paths).await;
+        self.remove_checkout(workspace::expand_home(cwd), branch, paths)
+            .await;
+    }
+
+    async fn remove_checkout(&self, cwd: PathBuf, branch: String, mut paths: Vec<PathBuf>) {
+        let _guard = self.checkouts.write().await;
+        let current = self.config();
+        if current.reserved_worktrees.lock().unwrap().contains(&branch) {
+            return;
+        }
+        paths.extend(
+            current
+                .sessions
+                .values()
+                .map(|s| workspace::expand_home(&s.cwd)),
+        );
+        paths.extend(
+            current
+                .projects
+                .iter()
+                .map(|p| workspace::expand_home(&p.cwd)),
+        );
+        worktree::remove(cwd, branch, paths).await;
+    }
+
+    // If cleanup won, recheck Git only after removal. Otherwise the
+    // reservation protects the checkout until the Hub publishes a decision.
+    pub async fn existing_worktree(&self, cwd: &str, branch: &str) -> Result<String, String> {
+        let _guard = self.checkouts.read().await;
+        let current = self.config();
+        if !current.projects.iter().any(|p| p.cwd == cwd) {
+            return Err("Unknown project.".into());
+        }
+        current
+            .reserved_worktrees
+            .lock()
+            .unwrap()
+            .insert(branch.to_owned());
+        worktree::existing(cwd, branch).await
     }
 
     /// What the hub last told this machine.
@@ -379,7 +412,7 @@ impl Node {
                 return Err("Invalid worktree destination.".into());
             }
             let branch = next.worktree.as_deref().ok_or("missing branch")?;
-            next.cwd = worktree::existing(&next.root, branch).await?;
+            next.cwd = self.existing_worktree(&next.root, branch).await?;
         } else if checkout {
             if !self.ask(id, Cmd::SnapshotReady).await? {
                 return Err("finish the turn first".into());

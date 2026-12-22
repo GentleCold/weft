@@ -295,13 +295,13 @@ export class Catalog {
       needs_access, cwd, effort, model, worktree, archived: !!session.archived, archive_revision: session.archive_revision ?? 0 };
   }
 
-  config(machine: Machine, preparing: string[]): HubToDaemon {
+  config(machine: Machine, preparing: string[], reserved_worktrees: string[] = []): HubToDaemon {
     const presets = [...this.presets.values()].filter((preset) => preset.machine_id === machine.id);
     const sessions = [...this.sessions.values()].filter((one) => this.owner(one) === machine.id)
       .map((s) => this.spec(s));
     const projects = [...this.projects.values()].filter((p) => p.machine_id === machine.id)
       .map(({ id, name, cwd }) => ({ id, name, cwd }));
-    return { type: "config", preparing, purged: machine.purged, presets, sessions, projects,
+    return { type: "config", preparing, reserved_worktrees, purged: machine.purged, presets, sessions, projects,
       thread_defaults: machine.thread_defaults,
       project_registration: true, thread_deletion: true, thread_switch: true, via: !!machine.via };
   }
@@ -707,7 +707,7 @@ export class Catalog {
 
   // Only a committed client choice seeds later threads. A fresh context
   // keeps the original thread's settings without changing the user's default.
-  async commitChoice(session: Session, tune = false) {
+  async commitChoice(session: Session, tune = false, locationOnly = false) {
     const { preset_id, provider_id, model, effort } = session;
     const preset = this.presets.get(preset_id)!;
     const machine = this.machines.get(preset.machine_id)!;
@@ -721,9 +721,9 @@ export class Catalog {
       // Antigravity effort options are only known for the current live model.
       const choice = { preset_id, provider_id, model, effort: preset.cli === "agy" ? null : effort };
       rows.unshift({ ...machine, thread_defaults: [choice, ...prior] });
-    } else if (!changed && !tune && before.project_id === session.project_id &&
-        before.cwd === session.cwd && before.worktree === session.worktree) {
-      // A fresh context can race a tune on another device while the daemon prepares it.
+    } else if (!changed && !tune && (locationOnly || before.project_id === session.project_id &&
+        before.cwd === session.cwd && before.worktree === session.worktree)) {
+      // A fresh context or CLI move can race a tune while the daemon prepares it.
       rows[0] = { ...session, effort: before.effort };
     } else if (tune && !changed && preset.cli !== "agy" && effort && before.effort !== effort) {
       // Tuning an older thread does not reselect its account, model or harness.

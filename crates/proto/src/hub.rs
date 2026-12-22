@@ -676,6 +676,10 @@ pub enum HubToDaemon {
         thread_deletion: bool,
         #[serde(default)]
         thread_switch: bool,
+        /// Branches reserved by pending checkout reuse, including after reconnect.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reserved_worktrees: Option<Vec<String>>,
         /// Include roots with independent CLI history and no Weft session.
         projects: Vec<crate::ProjectLocation>,
         sessions: Vec<SessionSpec>,

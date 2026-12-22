@@ -34,6 +34,10 @@ preparing: Array<string>, purged: Array<string>, presets: Array<Preset>, thread_
  */
 project_registration: boolean, thread_deletion: boolean, thread_switch: boolean,
 /**
+ * Branches reserved by pending checkout reuse, including after reconnect.
+ */
+reserved_worktrees?: Array<string>,
+/**
  * Include roots with independent CLI history and no Weft session.
  */
 projects: Array<ProjectLocation>, sessions: Array<SessionSpec>,

@@ -41,7 +41,7 @@ async fn registered(directory: &str) -> Result<Vec<(String, PathBuf)>, String> {
     }
     let prefix = line(&project, &["rev-parse", "--show-prefix"]).await?;
     let entries = git(&project, &["worktree", "list", "--porcelain", "-z"], QUICK).await?;
-    let mut trees = Vec::new();
+    let mut trees = std::collections::BTreeMap::new();
     for record in entries.split("\0\0") {
         let mut fields = record.split('\0');
         let Some(path) = fields.next().and_then(|s| s.strip_prefix("worktree ")) else {
@@ -54,14 +54,22 @@ async fn registered(directory: &str) -> Result<Vec<(String, PathBuf)>, String> {
         let Some(branch) = fields.find_map(|s| s.strip_prefix("branch refs/heads/")) else {
             continue;
         };
-        if branch.contains('\u{fffd}') || root.file_name() != Some(leaf(branch).as_ref()) {
+        if branch.contains('\u{fffd}') || path.contains('\u{fffd}') || root.file_name().is_none() {
             continue;
         }
         if let Some(inside) = inside(root, Path::new(&prefix)).await {
-            trees.push((branch.to_owned(), inside));
+            // Git can force the same branch into two directories. A
+            // branch-only request cannot safely select either of them.
+            trees
+                .entry(branch)
+                .and_modify(|dir| *dir = None)
+                .or_insert(Some(inside));
         }
     }
-    Ok(trees)
+    Ok(trees
+        .into_iter()
+        .filter_map(|(branch, dir)| dir.map(|path| (branch.to_owned(), path)))
+        .collect())
 }
 
 async fn inside(root: &Path, prefix: &Path) -> Option<PathBuf> {
@@ -217,15 +225,18 @@ pub(crate) async fn verify(
     let cwd = &expected.path;
     let top = PathBuf::from(line(&project, &["rev-parse", "--show-toplevel"]).await?);
     let prefix = line(&project, &["rev-parse", "--show-prefix"]).await?;
-    let mut root = top;
-    for part in HOME
-        .into_iter()
-        .chain(std::iter::once(leaf(branch).as_str()))
-    {
-        root.push(part);
-        if !plain_directory(&root).await {
+    let mut home = top;
+    for part in HOME {
+        home.push(part);
+        if !plain_directory(&home).await {
             return Err(changed.into());
         }
+    }
+    // Existing worktrees can have a user-chosen directory name. Git
+    // must still identify an immediate child of this repository's home.
+    let root = PathBuf::from(line(cwd, &["rev-parse", "--show-toplevel"]).await?);
+    if root.parent() != Some(&home) || !plain_directory(&root).await {
+        return Err(changed.into());
     }
     let root = tokio::fs::canonicalize(root)
         .await
@@ -416,8 +427,26 @@ mod tests {
         ]);
         run(&["worktree", "add", "--detach", ".weft/worktrees/detached"]);
         run(&["worktree", "add", "-b", "outside", "outside"]);
+        run(&[
+            "worktree",
+            "add",
+            "-b",
+            "custom/path",
+            ".weft/worktrees/my-tree",
+        ]);
         std::fs::create_dir(root.join(".weft/worktrees/unregistered")).unwrap();
+        assert_eq!(list(cwd).await.unwrap(), ["custom/path", "feat/test"]);
+        let custom = existing(cwd, "custom/path").await.unwrap();
+        assert!(Path::new(&custom).ends_with("my-tree/nested project"));
+        run(&[
+            "worktree",
+            "add",
+            "--force",
+            ".weft/worktrees/other",
+            "custom/path",
+        ]);
         assert_eq!(list(cwd).await.unwrap(), ["feat/test"]);
+        assert!(existing(cwd, "custom/path").await.is_err());
         for invalid in [
             "feat-test",
             "outside",

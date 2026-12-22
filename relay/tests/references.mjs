@@ -772,6 +772,18 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
 });
 
+test("a location-only request preserves a tune made while the daemon checks Git", async () => {
+  const { hub, machine, project, parent } = catalog();
+  const revision = { id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  const { session } = hub.relocate(machine, parent.id, {
+    ...revision, project_id: project, worktree: "topic/a", ticket: "e".repeat(32),
+  }, "request");
+  await hub.update({ type: "tune_session", ...revision, effort: "high" });
+  await hub.commitChoice(session, false, true);
+  assert.equal(hub.sessions.get(parent.id).effort, "high");
+  assert.equal(hub.sessions.get(parent.id).worktree, "topic/a");
+});
+
 test("turn-end location changes preserve the current selection and require the owning idle revision", () => {
   const { hub, machine, project, parent } = catalog();
   const move = { project_id: project, worktree: "topic/a", ticket: "e".repeat(32),
