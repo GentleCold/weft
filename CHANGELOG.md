@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.32 - 2026-12-22
+
+### Features
+
+- **client**: Show account limits and branch totals, fix updates, pins and skills
+
 ## 0.1.31 - 2026-12-21
 
 ### Fixes
