@@ -32,13 +32,16 @@ export async function checkClient() {
   setOwn(installed);
   // Retry every unconfirmed hint, including temporary network failures.
   const hints = [...new Set([hub.version, checked(), ...announcements()])].filter((v) => newer(v, installed));
-  const version = await checkVersion(hints);
+  const [latest, unavailable] = await checkVersion(hints);
+  const prior = checkedVersion();
+  const version = unavailable.includes(prior) && newer(prior, latest) ? prior : latest;
   setMissing(hints.filter((v) => newer(v, version)));
   if (!eligible(version) || newer(installed, version)) {
     setChecked("");
     throw new Error("Stale release manifest");
   }
   setChecked(version);
+  if (unavailable.length) throw new Error("Incomplete release check");
   return version;
 }
 

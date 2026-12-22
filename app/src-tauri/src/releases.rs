@@ -39,14 +39,22 @@ pub fn client() -> Result<reqwest::Client, String> {
 pub async fn fetch(
     request: reqwest::RequestBuilder,
     limit: usize,
+    report: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    bounded(response, limit, report).await
+}
+
+async fn bounded(
+    response: reqwest::Response,
+    limit: usize,
     mut report: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, String> {
     let error = |e: reqwest::Error| e.without_url().to_string();
-    let mut response = request
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(error)?;
+    let mut response = response.error_for_status().map_err(error)?;
     let size = response.content_length();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(error)? {
@@ -65,38 +73,45 @@ fn manifest_version(bytes: &[u8]) -> Result<Version, String> {
     stable(version.strip_prefix('v').unwrap_or(version))
 }
 
+/// Return the highest confirmed version and any newer hints that could
+/// not be checked. A transport error does not revoke a previous check.
 #[tauri::command]
-pub async fn check_app_update(announced: Vec<String>) -> Result<String, String> {
+pub async fn check_app_update(announced: Vec<String>) -> Result<(String, Vec<String>), String> {
     let client = client()?;
-    let manifest = |url: String| {
-        let request = client
+    let request = |url: String| {
+        client
             .get(url)
-            .header(reqwest::header::CACHE_CONTROL, "no-cache");
-        async move {
-            let bytes = fetch(request, 64 << 10, |_, _| {}).await?;
-            manifest_version(&bytes)
-        }
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
     };
-    let latest = manifest(format!("{REPO}/releases/latest/download/latest.json")).await?;
-    // A cached latest redirect can trail a real release. Only retain a newer
-    // Hub suggestion if the pinned manifest names that exact version.
+    let url = format!("{REPO}/releases/latest/download/latest.json");
+    let latest = manifest_version(&fetch(request(url), 64 << 10, |_, _| {}).await?)?;
+    // A cached latest redirect can trail a real release. Check the small,
+    // bounded set of pinned manifests in parallel, newest first.
     let candidates = announced
         .iter()
         .take(4)
         .filter_map(|v| stable(v).ok())
         .filter(|v| v > &latest)
         .collect::<std::collections::BTreeSet<_>>();
-    for candidate in candidates.into_iter().rev() {
+    let checks = candidates.iter().rev().map(|candidate| async move {
         let url = asset(&candidate.to_string(), "latest.json");
-        // An optional hint cannot invalidate a confirmed public release.
-        if manifest(url)
-            .await
-            .is_ok_and(|version| version == candidate)
-        {
-            return Ok(candidate.to_string());
+        let response = request(url).send().await.ok()?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Some(false);
+        }
+        let bytes = bounded(response, 64 << 10, |_, _| {}).await.ok()?;
+        Some(manifest_version(&bytes).is_ok_and(|version| &version == candidate))
+    });
+    let results = futures_util::future::join_all(checks).await;
+    let mut unavailable = Vec::new();
+    for (candidate, result) in candidates.into_iter().rev().zip(results) {
+        match result {
+            Some(true) => return Ok((candidate.to_string(), unavailable)),
+            Some(false) => {}
+            None => unavailable.push(candidate.to_string()),
         }
     }
-    Ok(latest.to_string())
+    Ok((latest.to_string(), unavailable))
 }
 
 #[cfg(not(target_os = "ios"))]

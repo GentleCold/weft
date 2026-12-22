@@ -222,10 +222,14 @@ pub async fn run(
                     // handoff, let Claude flush it on EOF before --resume.
                     if !adapter.active && adapter.background.is_empty() {
                         drop(adapter.stdin);
-                        let wait = tokio::time::timeout(std::time::Duration::from_secs(1), child.wait());
-                        if !matches!(wait.await, Ok(Ok(_))) {
-                            child.kill().await?;
-                        }
+                        // Drain late output so a full pipe cannot block exit.
+                        // The session limits how long it waits for this task.
+                        let mut sink = tokio::io::sink();
+                        let mut tail = lines.into_inner();
+                        tokio::select! {
+                            status = child.wait() => status?,
+                            _ = tokio::io::copy(&mut tail, &mut sink) => child.wait().await?,
+                        };
                     }
                     return Ok(());
                 }
@@ -503,12 +507,14 @@ impl Adapter {
                     // A rejection can be echoed locally or carried only in
                     // a success receipt. Never interpret model prose as one.
                     let text = message["result"].as_str().unwrap_or_default().trim();
-                    let receipt_only =
-                        self.local_output.is_none() && !self.streams.contains_key("");
-                    if self.rejected_command || receipt_only && unknown_command(text) {
+                    let local = !self
+                        .streams
+                        .get("")
+                        .is_some_and(stream::Channel::has_request);
+                    if self.rejected_command || local && unknown_command(text) {
                         Turn::Failed("claude_unknown_skill".into())
                     } else {
-                        if receipt_only {
+                        if local && self.local_output.is_none() {
                             self.local_output(weft_common::new_id(), text);
                         }
                         Turn::Completed

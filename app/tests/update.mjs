@@ -34,12 +34,12 @@ const { hub } = await vite.ssrLoadModule("/src/state/hub.ts");
 test("a direct check works before pairing, skips versions and leaves server upgrades alone", async () => {
   assert.equal(await clientVersion, "0.1.9");
   let latest = "0.1.8";
-  let pinned = "", requested = [];
+  let pinned = "", requested = [], unavailable = [];
   bridge.invoke = async (cmd, { announced }) => {
     assert.equal(cmd, "check_app_update");
     requested = announced;
     if (!latest) throw Error("offline");
-    return pinned && announced.includes(pinned) ? pinned : latest;
+    return [pinned && announced.includes(pinned) ? pinned : latest, unavailable];
   };
   await assert.rejects(checkClient(), /Stale/);
   latest = "0.1.9";
@@ -64,6 +64,12 @@ test("a direct check works before pairing, skips versions and leaves server upgr
   flush();
   assert(requested.includes(pinned));
   assert.equal(appUpdate(), pinned);
+  unavailable = [pinned];
+  pinned = "";
+  await assert.rejects(checkClient(), /Incomplete/);
+  flush();
+  assert.equal(appUpdate(), "0.1.32");
+  unavailable = [];
   latest = "";
   await assert.rejects(checkClient(), /offline/);
   assert.equal(appUpdate(), "0.1.32");

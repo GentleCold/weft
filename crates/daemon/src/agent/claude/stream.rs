@@ -124,6 +124,10 @@ impl Block {
 }
 
 impl Channel {
+    pub(super) fn has_request(&self) -> bool {
+        !self.requests.is_empty()
+    }
+
     // modelUsage is cumulative and may include helpers or earlier models.
     // Read only the capacity for the model that produced this message.
     pub(super) fn contexts(&self, events: &super::Events, models: &Value) {
@@ -771,6 +775,12 @@ mod tests {
             outcome: Turn::Failed(reason), ..
         }) if reason == "claude_unknown_skill"));
         adapter.rejected_command = false;
+        adapter.local_output("before".into(), "earlier diagnostic");
+        adapter.handle(result(missing)).await.unwrap();
+        assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert { .. })));
+        assert!(matches!(rx.recv().await, Some(AgentEvent::TurnEnd {
+            outcome: Turn::Failed(reason), ..
+        }) if reason == "claude_unknown_skill"));
         adapter.local_output = None;
         adapter.handle(result("line one\nline two")).await.unwrap();
         assert!(matches!(rx.recv().await, Some(AgentEvent::Upsert {

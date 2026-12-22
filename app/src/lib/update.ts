@@ -27,9 +27,9 @@ export function newer(version: string, than: string): boolean {
 }
 
 /** A direct check is usable before pairing and after a protocol mismatch. */
-export async function checkVersion(announced: string[]): Promise<string> {
+export async function checkVersion(announced: string[]) {
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<string>("check_app_update", { announced });
+  return invoke<[version: string, unavailable: string[]]>("check_app_update", { announced });
 }
 
 export async function install(version: string, onShare: (share: number) => void, beforeRestart: () => void) {
