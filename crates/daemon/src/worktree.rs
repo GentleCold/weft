@@ -70,19 +70,18 @@ async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, S
             return Ok(Vec::new());
         }
     }
-    let prefix = line(&project, &["rev-parse", "--show-prefix"]).await?;
-    let common = repository(&project).await?;
-    let entries = git(&project, &["worktree", "list", "--porcelain", "-z"], QUICK).await?;
+    let (prefix, common, entries) = tokio::try_join!(
+        line(&project, &["rev-parse", "--show-prefix"]),
+        repository(&project),
+        git(&project, &["worktree", "list", "--porcelain", "-z"], QUICK),
+    )?;
     let mut trees = std::collections::BTreeMap::new();
     for record in entries.split("\0\0") {
         let mut fields = record.split('\0');
         let Some(path) = fields.next().and_then(|s| s.strip_prefix("worktree ")) else {
             continue;
         };
-        let root = Path::new(path);
-        if fields.clone().any(|s| s.starts_with("prunable")) {
-            continue;
-        }
+        let prunable = fields.clone().any(|s| s.starts_with("prunable"));
         let Some(branch) = fields.find_map(|s| s.strip_prefix("branch refs/heads/")) else {
             continue;
         };
@@ -90,38 +89,29 @@ async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, S
         if only.is_some_and(|wanted| branch != wanted)
             || branch.encode_utf16().count() > 512
             || branch.contains('\u{fffd}')
-            || path.contains('\u{fffd}')
-            || !checkout(&home, root, &common).await
         {
             continue;
         }
-        if let Some(inside) = inside(root, Path::new(&prefix)).await {
-            if inside
-                .to_str()
-                .is_none_or(|p| p.encode_utf16().count() > 8192)
-            {
-                continue;
-            }
-            // A symbolic branch can be valid before its first commit.
-            if line(root, &["symbolic-ref", "--quiet", "HEAD"]).await
-                != Ok(format!("refs/heads/{branch}"))
-            {
-                continue;
-            }
-            // Git can force the same branch into two directories. A
-            // branch-only request cannot safely select either of them.
-            trees
-                .entry(branch)
-                .and_modify(|dir| *dir = None)
-                .or_insert(Some((path, inside)));
-        }
+        // Count every registered use, including the main checkout and
+        // external paths. Git permits duplicates with --force.
+        trees
+            .entry(branch)
+            .and_modify(|dir| *dir = None)
+            .or_insert((!prunable).then_some(path));
     }
     let mut entries = Vec::new();
-    for (branch, path) in trees {
-        let Some((root, path)) = path else {
+    for (branch, root) in trees {
+        let Some(root) = root else { continue };
+        let path = Path::new(root);
+        if root.contains('\u{fffd}') || !checkout(&home, path, &common).await {
+            continue;
+        }
+        // Porcelain reports symbolic branches, including unborn ones.
+        // Selection::check verifies HEAD when committing a choice.
+        let Some(inside) = inside(path, Path::new(&prefix)).await else {
             continue;
         };
-        let Some(cwd) = path.to_str() else {
+        let Some(cwd) = inside.to_str().filter(|p| p.encode_utf16().count() <= 8192) else {
             continue;
         };
         if let Ok(dir) = identity(cwd).await {
@@ -790,6 +780,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["custom/path", "feat/test"]
         );
+        let primary = line(&root, &["symbolic-ref", "--short", "HEAD"])
+            .await
+            .unwrap();
+        let duplicate = ".weft/worktrees/duplicate-main";
+        run(&["worktree", "add", "--force", duplicate, &primary]);
+        assert!(list(cwd)
+            .await
+            .unwrap()
+            .iter()
+            .all(|entry| entry.branch != primary));
+        assert!(resolve(cwd, &primary).await.is_err());
+        run(&["worktree", "remove", duplicate]);
         let marker = root.join(".weft/worktrees/my-tree/.git");
         let admin = administration(&root.join(".weft/worktrees/my-tree")).unwrap();
         for file in [&marker, &admin.join("gitdir")] {
