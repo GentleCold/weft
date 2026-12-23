@@ -102,9 +102,14 @@ test("draft hints track real input, merged stashes and offline clears without re
   receive({ type: "draft", origin: "remote", text: "shared", attachments: [] }, "b");
   assert.equal(draftMarks().b.draft, true);
   receive({ type: "draft", origin: "sent", text: "", attachments: [] }, "b");
-  restoreDraftMarks({ b: { owner: "machine", draft: true, stashes: 0, local: 0 } });
+  setDraft("b", "local edit on a known revision");
+  restoreDraftMarks({
+    a: { owner: "machine", draft: true, stashes: 2, local: 0 },
+    b: { owner: "machine", draft: false, stashes: 2, local: 0 },
+  });
   flush();
-  assert.equal(draftMarks().b, undefined);
+  assert.equal(draftMarks().a, undefined);
+  assert.deepEqual(draftMarks().b, { owner: "machine", draft: true, stashes: 2, local: 0 });
 });
 
 for (const next of ["", "newer"]) {

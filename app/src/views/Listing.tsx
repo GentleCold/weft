@@ -35,10 +35,10 @@ export function Listing(props: {
 }): JSX.Element {
   const [term, setTerm] = createSignal("");
   // A visit to the same line still needs to reveal it after a manual scroll.
-  type Cursor = { line: number; column: number; mode: "jump" | "move" | "click" };
+  type Cursor = { line: number; column: number; mode: "target" | "jump" | "move" | "click" };
   const [cursor, point] = createSignal<Cursor | undefined>((previous) => {
     const target = props.target;
-    return target?.line ? { line: target.line, column: target.symbol?.column ?? 0, mode: "jump" } : previous;
+    return target?.line ? { line: target.line, column: target.symbol?.column ?? 0, mode: "target" } : previous;
   });
   const mark = () => cursor()?.line;
   const column = () => cursor()?.column ?? 0;
@@ -255,21 +255,21 @@ export function Listing(props: {
     return () => cancelAnimationFrame(frame);
   });
   createEffect(
-    () => props.text && (cursor() ?? (props.line && { mode: "jump" as const })),
+    () => props.text && (cursor() ?? (props.line && { mode: "target" as const })),
     (target) => {
       if (!target || target.mode === "click") return;
       const { mode } = target;
       const frame = requestAnimationFrame(() => {
         // A search started during decoding supersedes the original line
         // jump. Check after deferred writes, without replaying on close.
-        if (mode === "jump" && find.needle()) return;
+        if (mode === "target" && find.needle()) return;
         const mark = listing.querySelector<HTMLElement>(".viewer-mark");
         const room = listing.closest<HTMLElement>(".dock-scroll");
         if (!mark || !room) return;
         const outer = room.getBoundingClientRect();
         const box = mark.getBoundingClientRect();
         const offset = box.top - outer.top;
-        if (mode === "jump") room.scrollTop += offset - room.clientHeight * .3;
+        if (mode !== "move") room.scrollTop += offset - room.clientHeight * .3;
         else if (offset < 62) room.scrollTop += offset - 62;
         else if (box.bottom > outer.bottom - 22) room.scrollTop += box.bottom - outer.bottom + 22;
         const cursor = mark.querySelector("i")?.getBoundingClientRect();

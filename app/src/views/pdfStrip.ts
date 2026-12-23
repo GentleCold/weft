@@ -8,6 +8,7 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
   let page = 0;
   let fraction = 0;
   let left = 0;
+  let requested: number | undefined;
   let jump: ((index: number) => void) | undefined;
 
   function open(book: Reader, width: number) {
@@ -35,7 +36,11 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
     let origin = 0;
     const offset = () => origin + area.scrollTop;
     const total = () => top(book.pages) + gap;
+    // An estimated short last page can clamp scrollTop. Keep positioning
+    // the requested page as nearby dimensions resolve, until the reader moves.
+    let placed = 0;
     const locate = () => {
+      if (Math.abs(area.scrollTop - placed) > 1) requested = undefined;
       let lo = 0, hi = book.pages;
       while (lo + 1 < hi) {
         const mid = Math.floor((lo + hi) / 2);
@@ -46,10 +51,10 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
       fraction = Math.max(0, offset() - top(page)) / (height(page) + gap);
       left = area.scrollLeft / width;
       const bottom = offset() > 0 && offset() + area.clientHeight >= total() - 1;
-      showPage(bottom ? book.pages - 1 : page);
+      showPage(requested ?? (bottom ? book.pages - 1 : page));
     };
     const position = () => {
-      const y = top(page) + fraction * (height(page) + gap);
+      const y = requested === undefined ? top(page) + fraction * (height(page) + gap) : top(requested);
       const bounds = documentWindow(total(), y);
       origin = bounds.origin;
       strip.style.height = bounds.height + "px";
@@ -58,6 +63,7 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
         node.style.height = height(index) + "px";
       }
       area.scrollTop = y - origin;
+      placed = area.scrollTop;
       area.scrollLeft = width * left;
     };
     const remove = (index: number) => {
@@ -113,8 +119,7 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
       if (!slots.has(first)) add(first);
     };
     jump = (index) => {
-      page = index;
-      fraction = 0;
+      requested = index;
       position();
       refresh();
     };

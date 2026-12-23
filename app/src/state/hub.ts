@@ -453,9 +453,9 @@ export async function resume(): Promise<void> {
   setHub((draft) => { draft.pairing = pairing; });
   connect(pairing, await clientVersion);
   void readLists<Lists>().then((lists) => {
-    if (!lists || !link) return;
-    if (lists.marks) restoreDraftMarks(lists.marks);
-    if (untrack(() => hub.loaded)) return;
+    if (!link) return;
+    restoreDraftMarks(lists?.marks ?? {});
+    if (!lists || untrack(() => hub.loaded)) return;
     for (const machine of lists.machines) machine.online = false;
     lists.sessions.forEach(observeArchive);
     setHub((draft) => fill(draft, lists));

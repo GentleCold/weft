@@ -164,20 +164,30 @@ export type DraftMarks = Record<string, DraftMark>;
 const [draftMarks, setDraftMarks] = createSignal<DraftMarks>({});
 export { draftMarks };
 
+// The cached directory races the first live draft and tray reads. They
+// settle independently, including empty results that leave no mark.
+let freshTrays: Set<string> | undefined = new Set();
 export function restoreDraftMarks(saved: DraftMarks) {
+  const fresh = freshTrays;
+  freshTrays = undefined;
   setDraftMarks((current) => {
     const next = { ...current };
     for (const [id, mark] of Object.entries(saved)) {
       const held = tracks.get(id);
-      if (held && (held.draftBase !== undefined || held.owner && held.owner !== mark.owner)) continue;
-      const draft = held?.unsentDraft != null ? !!current[id]?.draft : mark.draft;
-      if (draft || mark.stashes) next[id] = { ...mark, draft };
+      const owner = draftMachine(id) ?? current[id]?.owner;
+      if (owner && owner !== mark.owner) continue;
+      const updated = held?.draftBase !== undefined || held?.unsentDraft != null;
+      const draft = updated ? !!current[id]?.draft : mark.draft;
+      const counts = fresh?.has(id) ? current[id] : mark;
+      const { stashes = 0, local = 0 } = counts ?? {};
+      if (draft || stashes) next[id] = { owner: mark.owner, draft, stashes, local };
     }
     return next;
   });
 }
 
 export function markComposer(id: string, owner: string, change: { draft?: boolean; synced?: number; local?: number }) {
+  if (change.synced !== undefined) freshTrays?.add(id);
   setDraftMarks((marks) => {
     const old = marks[id]?.owner === owner ? marks[id] : undefined;
     const draft = change.draft ?? old?.draft ?? false;
