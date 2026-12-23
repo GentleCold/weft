@@ -195,8 +195,9 @@ function Patch(props: DiffProps): JSX.Element {
   // leave the viewport alone. Only a find action moves it.
   let selection: Range | undefined;
   createEffect(() => find.opened() && find.request(), (action) => {
-    const hit = action && untrack(current);
-    if (!hit || !find.pending()) return;
+    if (!action || !find.pending()) return;
+    const hit = untrack(current);
+    if (!hit) return find.consume();
     mount(hit.row);
     let frame: number;
     const scroll = () => {

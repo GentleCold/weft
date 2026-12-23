@@ -30,11 +30,14 @@ function findText(text: string, term: string) {
 }
 
 export function Listing(props: {
-  text: string; path: string; sessionId: string; line?: number; commit?: string;
+  text: string | undefined; path: string; sessionId: string; line?: number; commit?: string;
   target?: Extract<Viewing, { kind: "file" }>;
 }): JSX.Element {
   const [term, setTerm] = createSignal("");
-  const [displayed, setDisplayed] = createSignal(untrack(() => props.text));
+  // Until the first decode completes a find request still has work to do.
+  // An empty decoded file, like any other miss, completes that request.
+  const [decoded, setDecoded] = createSignal(untrack(() => props.text));
+  const displayed = () => decoded() ?? "";
   // A visit to the same line still needs to reveal it after a manual scroll.
   type Cursor = { line: number; column: number; mode: "target" | "jump" | "move" | "click" };
   const [cursor, point] = createSignal<Cursor | undefined>((previous) => {
@@ -51,7 +54,10 @@ export function Listing(props: {
   const [miss, setMiss] = createSignal<SymbolPosition>();
   const gesture = symbolGesture();
   const find = findBar(() => matches()?.count ?? 0, () => clear(), () => listing.focus({ preventScroll: true }));
-  const matches = createMemo(() => find.needle() ? findText(displayed(), find.needle()) : null);
+  const matches = createMemo(() => {
+    const text = decoded();
+    return find.needle() && text !== undefined ? findText(text, find.needle()) : null;
+  });
   let request = 0;
   let origin = 1;
   let lookup: AbortController | undefined;
@@ -239,10 +245,11 @@ export function Listing(props: {
     document.addEventListener("selectionchange", changed);
     return () => document.removeEventListener("selectionchange", changed);
   };
-  createEffect(() => props.text, (value) => whenUnselected(() => { setDisplayed(value); }));
+  createEffect(() => props.text, (value) => whenUnselected(() => { setDecoded(value); }));
   createEffect(code, (html) => whenUnselected(() => { source.innerHTML = html; }));
   createEffect(() => matches() && [find.request(), find.position(), matches()] as const, (target) => {
     if (!target) return;
+    if (!target[2]?.count) return find.consume();
     const frame = requestAnimationFrame(() => {
       const room = listing.closest<HTMLElement>(".dock-scroll");
       const active = listing.querySelectorAll("mark")[target[1]];

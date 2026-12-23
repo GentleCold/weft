@@ -478,7 +478,7 @@ function FileBody(props: FileTab & {
     return "binary";
   });
   createEffect(kind, value => { if (value !== "document") props.run(false); });
-  const [text, setText] = createSignal("");
+  const [text, setText] = createSignal<string>();
   const limit = () => kind() === "markdown" ? PROSE_LIMIT : TEXT_LIMIT;
   createEffect(
     () => kind() === "text" || kind() === "markdown" ? props.file.blob?.slice(0, limit()) : null,
@@ -515,7 +515,7 @@ function FileBody(props: FileTab & {
         </Match>
         <Match when={kind() === "markdown"}>
           <div class="viewer-prose">
-            <Markdown text={fileProse(text())} final sessionId={props.sessionId} />
+            <Markdown text={fileProse(text() ?? "")} final sessionId={props.sessionId} />
             <Show when={props.file.size > PROSE_LIMIT}><p class="hint">{t.viewer.cut}</p></Show>
           </div>
         </Match>
