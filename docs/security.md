@@ -167,6 +167,10 @@ the provider's usage before manually repeating an uncertain request.
 - A main turn may move only its own thread to a registered local project
   or an existing branch under that repository's `.weft/worktrees`.
   Discovery and reuse never create a checkout or install links.
+  Files-only transfers check a linked source against its registered
+  project. For plain folders from older installations the local operator
+  can confirm the exact path and directory identity with the daemon stopped.
+  This updates only the local receipt and never grants another machine access.
   Automatic checkout removal requires Weft's private creation inventory.
   The machine remembers private CLI paths relative to the repository
   while a grouped checkout still exists, so removing it does not expose

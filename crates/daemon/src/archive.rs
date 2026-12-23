@@ -371,7 +371,7 @@ mod links;
 pub(crate) use layout::Layout;
 mod receipt;
 pub use receipt::{committed, matches, proof, release, Inventory};
-pub(crate) use receipt::{installed, restored_checkouts};
+pub(crate) use receipt::{confirm_checkout, installed, restored_checkouts};
 mod native;
 mod runs;
 mod thread;
@@ -587,7 +587,21 @@ pub fn pack(
             _ if plain.contains(root) && !root.join(".git").try_exists()? => {
                 snapshot::Source::Plain
             }
-            None => snapshot::Source::Project,
+            None => {
+                // With no thread history, the picker can name a worktree
+                // directly. Its own Git bundle still needs the parent check.
+                if selection.is_some_and(<[_]>::is_empty) {
+                    for spec in config
+                        .sessions
+                        .values()
+                        .filter(|s| s.worktree.is_some() && roots.contains(&s.cwd))
+                    {
+                        let parent = crate::workspace::expand_home(&spec.root).canonicalize()?;
+                        snapshot::check_checkout(root, &parent)?;
+                    }
+                }
+                snapshot::Source::Project
+            }
             Some(tree) => snapshot::Source::Checkout {
                 parent: &source.paths[tree.parent],
                 parent_has_git: repositories[tree.parent],

@@ -151,6 +151,8 @@ weft create --harness agy --account --title 'Review'
 
 用 `weft switch --list` 查看 `.weft/worktrees` 下已有的分支，包括 `.weft/worktrees/feat/search` 等多级路径和没有活跃话题的工作树。分支名在项目中必须唯一，长度最多为 512 个 UTF-16 单元。用 `weft switch --worktree feat/search` 将当前话题切到该工作树，用 `weft switch --root` 回到项目目录。可以加 `--project 名称或ID` 指定本机其他已登记项目，单独使用时切到该项目目录。客户端新建或切换话题时也能选择这些分支。Hub 与 daemon 均需升级到 0.1.33 或以上。复用后若降级该机器的 daemon，永久删除会暂停，重新升级后恢复。
 
+0.1.33 之前恢复的普通工作目录缺少身份记录。再次复制前，请先检查文件并确认目录仍属于原项目。服务空闲时停止服务，使用相同的数据目录在本机运行 `weftd confirm-checkout /path/to/project/.weft/worktrees/topic`，然后启动服务。该命令仅为旧安装记录目录身份。不要确认已经被替换的文件夹，也不要移除 Git 元数据来通过确认。
+
 命令返回待切换时，当前进程的工作目录保持不变。本轮成功结束且话题空闲后才切换。中断、失败、有排队消息或后台任务时取消切换，继续前请核对工作位置。历史保留在原话题里。换目录后下一轮使用原账号和引擎开启新的原生会话。
 
 Agent 使用 `weft create` 新建空白话题。本机默认使用当前引擎、账号、模型和思考强度，可用 `--harness codex|claude|agy` 选择引擎，`--account` 使用本机登录账号，`--provider` 指定供应商名称或 ID，`--model` 和 `--effort` 指定模型和思考强度。切换引擎时沿用本机上次在客户端为该引擎选定的配置，尚未选择时用本机登录账号。Agent 创建话题不会改写默认选择。添加 `--worktree BRANCH` 使用独立工作树。新话题不复制消息和原生检查点。

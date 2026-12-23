@@ -226,6 +226,53 @@ pub(super) fn local_layout(
     Ok(serde_json::to_string(&local)?)
 }
 
+// The offline operator, never a path from a remote request, identifies
+// a plain folder installed before receipts carried directory identities.
+pub(crate) fn confirm_checkout(data: &Path, path: &Path) -> Result<()> {
+    ensure!(path.is_absolute(), "choose the full checkout directory");
+    let (dir, id) = super::directory(
+        path.to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid directory"))?,
+    )?;
+    let project = dir
+        .ancestors()
+        .nth(3)
+        .ok_or_else(|| anyhow::anyhow!("invalid checkout path"))?;
+    ensure!(
+        dir.parent() == Some(&project.join(".weft/worktrees"))
+            && !dir.join(".git").try_exists()?
+            && !dir.starts_with(data.canonicalize()?),
+        "choose a plain checkout from an older restore"
+    );
+    let db =
+        Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut query = db.prepare(
+        "SELECT rowid, layout FROM archive_receipts WHERE layout IS NOT NULL AND json_type(layout,'$.plain') IS NULL"
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let mut local: serde_json::Value = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        let layout: super::Layout = serde_json::from_value(local.clone())?;
+        if !layout
+            .paths(project, true)
+            .unwrap_or_default()
+            .contains(&dir)
+            && !layout
+                .paths(project.parent().unwrap_or(project), false)?
+                .contains(&dir)
+        {
+            continue;
+        }
+        local["confirmed"][dir.to_str().unwrap()] = serde_json::to_value(id)?;
+        db.execute(
+            "UPDATE archive_receipts SET layout=?1 WHERE rowid=?2",
+            rusqlite::params![serde_json::to_string(&local)?, row.get::<_, i64>(0)?],
+        )?;
+        return Ok(());
+    }
+    anyhow::bail!("no older installation receipt matches this checkout")
+}
+
 pub(crate) fn restored_checkouts(
     data: &Path,
     candidates: &[(PathBuf, super::FileId)],
@@ -238,16 +285,18 @@ pub(crate) fn restored_checkouts(
     // Older layouts have no installation path. A thread ID can outlive
     // its original project, so it cannot establish directory ownership.
     let mut receipts = db.prepare(
-        "SELECT json_extract(layout, '$.plain') FROM archive_receipts
-         WHERE json_type(layout, '$.plain') = 'object'",
+        "SELECT coalesce(json_extract(layout, '$.plain'), json_extract(layout, '$.confirmed'))
+         FROM archive_receipts WHERE layout IS NOT NULL",
     )?;
     let candidates: BTreeMap<_, _> = candidates.iter().map(|(path, id)| (path, id)).collect();
     let mut rows = receipts.query([])?;
     while let Some(row) = rows.next()? {
-        let dirs: BTreeMap<PathBuf, super::FileId> =
-            serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        let Some(record) = row.get::<_, Option<String>>(0)? else {
+            continue;
+        };
+        let dirs: BTreeMap<PathBuf, super::FileId> = serde_json::from_str(&record)?;
         for (path, expected) in dirs {
-            if candidates.get(&path) == Some(&&expected) {
+            if candidates.get(&path).copied() == Some(&expected) {
                 found.insert(path);
             }
         }
@@ -303,6 +352,7 @@ async fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<(
         ],
     )?;
     assert!(scan()?.is_empty());
+    assert!(confirm_checkout(&root, tree).is_err());
     Ok(())
 }
 
@@ -340,8 +390,8 @@ async fn files_only_copy_of_a_restored_checkout_keeps_its_draft() -> Result<()> 
             "INSERT INTO archive_receipts(digest,required,layout) VALUES ('test','{}',?1)",
             [local_layout(&layout, &paths, &paths)?],
         )?;
-        let config = crate::session::Config {
-            data_dir: data,
+        let mut config = crate::session::Config {
+            data_dir: data.clone(),
             ..Default::default()
         };
         let roots = [tree.to_string_lossy().into_owned()];
@@ -349,6 +399,52 @@ async fn files_only_copy_of_a_restored_checkout_keeps_its_draft() -> Result<()> 
             super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None)?;
         assert_eq!(stats.files, 1);
         assert!(!stats.git);
+        config.sessions.insert(
+            "test".into(),
+            serde_json::from_value(serde_json::json!({
+                "id":"test", "run_id":"run", "project_id":"project", "preset_id":"preset",
+                "root":project, "cwd":tree, "worktree":"draft", "archived":false
+            }))?,
+        );
+        db.execute(
+            "UPDATE archive_receipts SET layout=?1",
+            [serde_json::to_string(&layout)?],
+        )?;
+        assert!(super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None).is_err());
+        confirm_checkout(&data, tree)?;
+        assert_eq!(
+            super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None)?
+                .0
+                .files,
+            1
+        );
+        std::fs::rename(tree, dir.join("old"))?;
+        let foreign = dir.join("other");
+        std::fs::create_dir(&foreign)?;
+        for args in [
+            vec!["init", "-q", "--template="],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "base",
+                "--allow-empty",
+            ],
+            vec!["worktree", "add", "-b", "draft", tree.to_str().unwrap()],
+        ] {
+            ensure!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(&foreign)
+                .output()?
+                .status
+                .success());
+        }
+        assert!(super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None).is_err());
         Ok(())
     })
     .await?

@@ -83,6 +83,8 @@ enum Command {
     },
     /// Verify a new custom hostname for the same Hub, keeping this device identity.
     BindDomain { domain: String },
+    /// Confirm a verified plain checkout restored by an older release on this machine.
+    ConfirmCheckout { directory: PathBuf },
     /// Install the latest signed daemon and exit.
     Update,
 }
@@ -127,6 +129,16 @@ async fn main() -> anyhow::Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         lock.try_lock()
             .context("stop the running daemon before opening this installation")?;
+    }
+
+    if let Some(Command::ConfirmCheckout { directory }) = args.command {
+        anyhow::ensure!(
+            args.relay.is_none() && args.invite.is_none(),
+            "use confirm-checkout without pairing options"
+        );
+        archive::confirm_checkout(&data_dir, &directory)?;
+        println!("Confirmed the local checkout directory.");
+        return Ok(());
     }
 
     if let Some(Command::BindDomain { domain }) = args.command {

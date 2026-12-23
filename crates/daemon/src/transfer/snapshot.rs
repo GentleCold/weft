@@ -553,6 +553,32 @@ fn history(
     Ok(Some(bytes))
 }
 
+pub(super) fn verify_checkout(repository: Option<&Path>, parent: &Path) -> Result<()> {
+    let repo = repository.context("checkout metadata is missing")?;
+    ensure!(
+        repo.join(".git").is_file() && !parent.starts_with(repo),
+        "checkout repository changed"
+    );
+    // A historical path can be reused by a different repository.
+    // Reciprocal worktree markers alone only prove its own identity.
+    let common = |cwd: &Path| -> Result<PathBuf> {
+        let output = git(
+            cwd,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        Ok(Path::new(git_line(std::str::from_utf8(&output.stdout)?)).canonicalize()?)
+    };
+    ensure!(
+        common(repo)? == common(parent)?,
+        "checkout repository changed"
+    );
+    Ok(())
+}
+
+pub(crate) fn check_checkout(root: &Path, parent: &Path) -> Result<()> {
+    verify_checkout(repository(root)?, parent)
+}
+
 pub(crate) enum Source<'a> {
     Project,
     Checkout {
@@ -589,24 +615,7 @@ pub(crate) fn pack(
         _ => repository(root)?,
     };
     if let Source::Checkout { parent, .. } = &source {
-        let repo = repository.context("checkout metadata is missing")?;
-        ensure!(
-            repo.join(".git").is_file() && !parent.starts_with(repo),
-            "checkout repository changed"
-        );
-        // A historical path can be reused by a different repository.
-        // Reciprocal worktree markers alone only prove its own identity.
-        let common = |cwd: &Path| -> Result<PathBuf> {
-            let output = git(
-                cwd,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?;
-            Ok(Path::new(git_line(std::str::from_utf8(&output.stdout)?)).canonicalize()?)
-        };
-        ensure!(
-            common(repo)? == common(parent)?,
-            "checkout repository changed"
-        );
+        verify_checkout(repository, parent)?;
     }
     let mut stats = Stats {
         files: 0,
