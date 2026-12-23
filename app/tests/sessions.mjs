@@ -18,7 +18,10 @@ const vite = await createServer({
       if (id.endsWith("/lib/link.ts")) return "export const createLink = events => events.meeting.open(events)";
       if (id.endsWith("/state/hub.ts")) return "export const targetOf = () => undefined";
       if (id.endsWith("/state/pairing.ts")) return "export const profileKey = key => key";
-      if (id.endsWith("/state/edits.ts")) return "export const saveEdit = async () => {}, removeEdit = saveEdit";
+      if (id.endsWith("/state/edits.ts")) return `
+        export const saveEdit = async () => {}, removeEdit = saveEdit;
+        export const readEdits = async (restore, read) => restore(await read());
+      `;
       if (id.endsWith("/lib/cache.ts")) return `
         export const onClearDownloads = () => {}, readSession = async () => {}, writeSession = async () => "saved";
         export const acceptHistory = readSession, rejectHistory = readSession;
@@ -33,7 +36,7 @@ globalThis.BroadcastChannel = undefined;
 globalThis.document = new EventTarget();
 globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({}), setInterval: () => {} });
 const {
-  draftMarks, markComposer, restoreDraftMarks, resolveDraft,
+  discardLocalDraft, draftMarks, markComposer, restoreDraftMarks, restoreEdits, resolveDraft,
   content, watch, unwatch, setDraft, resumeDraft, preloadRecent, rewind, prompt, closeAll, respond, liveIndex, interrupt,
 } = await vite.ssrLoadModule("/src/state/sessions.ts");
 const { pastPrompts } = await vite.ssrLoadModule("/src/lib/history.ts");
@@ -131,6 +134,18 @@ test("draft hints track real input, merged stashes and offline clears without re
   assert.equal(draftMarks().empty, undefined);
   assert.equal(draftMarks().a, undefined);
   assert.deepEqual(draftMarks().b, { owner: "machine", draft: true, stashes: 2, pending: [], synced: ["r1", "r2"] });
+});
+
+test("discarding a restored draft without a live machine keeps only its stash count", async (t) => {
+  await fixture(t);
+  const id = "detached";
+  await restoreEdits(async () => ({ id, owner: "away", text: "pending", files: [], waiting: [] }));
+  markComposer(id, "away", { synced: ["stash"] });
+  flush();
+  assert.equal(draftMarks()[id].draft, true);
+  discardLocalDraft(id);
+  flush();
+  assert.deepEqual(draftMarks()[id], { owner: "away", draft: false, stashes: 1, pending: [], synced: ["stash"] });
 });
 
 test("an approved move rebinds the local draft without moving the previous machine's tray", async (t) => {

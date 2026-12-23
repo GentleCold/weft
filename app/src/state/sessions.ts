@@ -2246,10 +2246,10 @@ export function discardLocalDraft(id: string) {
   const held = tracks.get(id);
   if (!held || held.unsentDraft === null || reachable(id)) return;
   window.clearTimeout(held.draftTimer);
-  settleDraft(id, held);
   held.conflict = undefined;
   dropPending(id);
   showDraft(id, "", []);
+  settleDraft(id, held);
   if (held.machineId) closeIfDone(id, held);
   else releaseView(id, held);
 }

@@ -8,6 +8,7 @@ import { createEffect, createMemo, createSignal, createStore, merge, reconcile, 
 
 import {
   asset, assetScope, catalogCache, clearCache, deleteCache, onClearDownloads, pendingWork, readLists, writeLists,
+  readDraftMarks, writeDraftMark,
 } from "../lib/cache";
 import { orderedPins, pinOrders, updatePins } from "../lib/directory";
 import { deviceReader } from "../lib/credentials";
@@ -452,10 +453,13 @@ export async function resume(): Promise<void> {
   }
   setHub((draft) => { draft.pairing = pairing; });
   connect(pairing, await clientVersion);
-  void readLists<Lists>().then((lists) => {
+  void readDraftMarks<DraftMarks[string]>().then((marks) => {
     if (!link) return;
-    restoreDraftMarks(lists?.marks ?? {});
-    if (!lists || untrack(() => hub.loaded)) return;
+    cachedMarks = marks;
+    restoreDraftMarks(marks);
+  });
+  void readLists<Lists>().then((lists) => {
+    if (!link || !lists || untrack(() => hub.loaded)) return;
     for (const machine of lists.machines) machine.online = false;
     lists.sessions.forEach(observeArchive);
     setHub((draft) => fill(draft, lists));
@@ -463,10 +467,17 @@ export async function resume(): Promise<void> {
 }
 
 /** What a snapshot of the hub holds. */
-type Lists = Pick<HubState, "machines" | "projects" | "presets" | "sessions"> & { marks?: DraftMarks };
+type Lists = Pick<HubState, "machines" | "projects" | "presets" | "sessions">;
 
+let cachedMarks: DraftMarks | undefined;
 export function followDraftMarks() {
-  createEffect(draftMarks, () => { if (hub.loaded) keepSoon(); });
+  createEffect(draftMarks, (marks) => {
+    if (!cachedMarks) return;
+    for (const id of new Set([...Object.keys(cachedMarks), ...Object.keys(marks)])) {
+      if (marks[id] !== cachedMarks[id]) void writeDraftMark(id, marks[id]);
+    }
+    cachedMarks = marks;
+  });
 }
 
 // Purge ids have already been consumed by the cache cleanup. They can
@@ -513,8 +524,7 @@ function keepLists() {
   window.clearTimeout(keepTimer);
   keepTimer = undefined;
   const { machines, projects, presets, sessions } = snapshot(raw);
-  const marks = Object.fromEntries(Object.entries(draftMarks()).filter(([id]) => roster().has(id)));
-  void writeLists({ machines, projects, presets, sessions, marks } satisfies Lists);
+  void writeLists({ machines, projects, presets, sessions } satisfies Lists);
 }
 
 window.addEventListener("pagehide", keepLists);
@@ -813,6 +823,7 @@ function disconnect(): void {
   link?.close();
   link = undefined;
   requests.abandon();
+  cachedMarks = undefined;
   closeAll();
 }
 

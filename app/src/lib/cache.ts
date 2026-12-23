@@ -16,7 +16,7 @@ const NAME = profileKey("weft");
 const VERSION = 9;
 const OUTGOING = "outgoing";
 const EDITS = "edits";
-/** One record: the hub's lists. */
+/** The hub's lists at key 0, encrypted composer hints by session id. */
 const LISTS = "lists";
 /** A session's `Kept`, by session id. */
 const SESSIONS = "sessions";
@@ -170,7 +170,7 @@ export async function catalogCache(purged: Set<string>, live?: Set<string>) {
   for (const id of purged) generations.set(id, { id, generation: -1 });
   try {
     const db = await database();
-    const stores = [LIFETIMES, SESSIONS, ITEMS, ASSETS, SIZES, REVIEWS];
+    const stores = [LIFETIMES, LISTS, SESSIONS, ITEMS, ASSETS, SIZES, REVIEWS];
     const tx = db.transaction(purged.size ? stores : [LIFETIMES], "readwrite");
     const guard = tx.objectStore(LIFETIMES);
     const one = (live?.size ?? 0) + purged.size === 1
@@ -192,6 +192,7 @@ export async function catalogCache(purged: Set<string>, live?: Set<string>) {
     for (const [id, generation] of remove) {
       generations.set(id, { id, generation });
       guard.put({ id, generation });
+      tx.objectStore(LISTS).delete(id);
       tx.objectStore(SESSIONS).delete(id);
       tx.objectStore(ITEMS).delete(itemsFrom(id, -1));
       tx.objectStore(REVIEWS).delete(IDBKeyRange.bound([id], [id, []]));
@@ -367,6 +368,49 @@ export async function writeLists(lists: unknown): Promise<void> {
     await finished(tx);
   } catch {
     // Not kept: the hub sends them again.
+  }
+}
+
+// A directory refresh in one window must not overwrite another window's
+// edits. Bind each hint to its own thread and keep list writes independent.
+export async function readDraftMarks<T>(): Promise<Record<string, T>> {
+  try {
+    const db = await database();
+    const store = db.transaction(LISTS).objectStore(LISTS);
+    const range = IDBKeyRange.lowerBound("");
+    const [keys, rows] = await Promise.all([settled(store.getAllKeys(range)), settled<Sealed[]>(store.getAll(range))]);
+    const marks: Record<string, T> = {};
+    if (!keys.length) return marks;
+    const cipher = await cacheCipher(NAME, LISTS);
+    await batches(keys.map((key, i) => [String(key), rows[i]] as const), async ([id, data]) => {
+      try { marks[id] = await cipher.read<T>(id, data); } catch { /* Refresh on open. */ }
+    });
+    return marks;
+  } catch {
+    return {};
+  }
+}
+
+const markWrites = new Map<string, symbol>();
+export async function writeDraftMark(id: string, mark: unknown) {
+  const expected = lifetime(id);
+  if (expected < 0) return;
+  const token = Symbol();
+  markWrites.set(id, token);
+  const generation = epoch;
+  try {
+    const db = await database();
+    const data = mark ? await (await cacheCipher(NAME, LISTS)).write(id, mark) : undefined;
+    if (generation !== epoch || markWrites.get(id) !== token || retiring) return;
+    const tx = db.transaction([LISTS, LIFETIMES], "readwrite");
+    if (!await writable(tx, id, expected)) return;
+    if (data) tx.objectStore(LISTS).put(data, id);
+    else tx.objectStore(LISTS).delete(id);
+    await finished(tx);
+  } catch {
+    // Opening the composer restores its hint.
+  } finally {
+    if (markWrites.get(id) === token) markWrites.delete(id);
   }
 }
 
@@ -907,12 +951,12 @@ export async function cacheUsage() {
   const db = await database();
   const tx = db.transaction([LISTS, SESSIONS, SIZES]);
   const [lists, kept, files] = await Promise.all([
-    settled<Sealed | undefined>(tx.objectStore(LISTS).get(0)),
+    settled<Sealed[]>(tx.objectStore(LISTS).getAll()),
     settled<Kept[]>(tx.objectStore(SESSIONS).getAll()),
     settled<AssetSize[]>(tx.objectStore(SIZES).getAll()),
   ]);
   const sum = (rows: { bytes: number }[]) => rows.reduce((n, row) => n + row.bytes, 0);
-  return { history: (lists?.byteLength ?? 0) + sum(kept), assets: sum(files) };
+  return { history: lists.reduce((n, row) => n + row.byteLength, 0) + sum(kept), assets: sum(files) };
 }
 
 const invalidations = new Set<() => void>();

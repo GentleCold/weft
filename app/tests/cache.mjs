@@ -81,7 +81,7 @@ test("an unknown schema is never rewritten", async () => {
 
 test("reopening retains encrypted data, unsent work, attachments and reviews", async () => {
   const stores = {
-    lists: [Uint8Array.of(1)],
+    lists: [Uint8Array.of(1), Uint8Array.of(2, 3)],
     sessions: [{ id: "thread", protocol: 9, bytes: 2 }],
     items: [{ data: Uint8Array.of(2, 3) }],
     outgoing: [{ key: "pending", sealed: "message" }, { key: ["pending", 0], bytes: Uint8Array.of(4) }],
@@ -94,7 +94,7 @@ test("reopening retains encrypted data, unsent work, attachments and reviews", a
   const expected = structuredClone(stores);
   const usage = await openCache(9, stores);
   assert.deepEqual(stores, expected);
-  assert.deepEqual(usage, { history: 3, assets: 1 });
+  assert.deepEqual(usage, { history: 5, assets: 1 });
 });
 
 test("startup shares one device key read, including denial, without caching it for writes", async () => {
