@@ -33,7 +33,7 @@ export function findBar(
     setText(value);
     reveal({ index: 0 });
   };
-  const open = (initial?: string, caret?: [number | null, number | null]) => {
+  const open = (initial?: string) => {
     prepare();
     if (initial !== undefined) change(initial);
     else if (!opened()) reveal({ index: request().index });
@@ -42,8 +42,7 @@ export function findBar(
     requestAnimationFrame(() => {
       if (current() && field?.isConnected && field.getClientRects().length) {
         field.focus();
-        if (caret) field.setSelectionRange(...caret);
-        else field.select();
+        field.select();
       }
     });
   };
@@ -63,12 +62,7 @@ export function findBar(
       field.setSelectionRange(old.selectionStart, old.selectionEnd);
     });
     return <>
-      <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={() => {
-        const input = document.activeElement;
-        if (input instanceof HTMLInputElement && input.classList.contains("pending-find") && input.value) {
-          open(input.value, [input.selectionStart, input.selectionEnd]);
-        } else open();
-      }}>
+      <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={() => open()}>
         <Icon name="search" />
       </button>
       <Show when={opened()}>
@@ -84,7 +78,8 @@ export function findBar(
               step(event.shiftKey ? -1 : 1);
             }
           }}>
-          <input ref={field} type="text" aria-label={t.git.find} placeholder={t.git.find} maxlength={256}
+          <input class="find-field" ref={field} type="text" aria-label={t.git.find} placeholder={t.git.find}
+            maxlength={256}
             onFocus={() => { state.editing = field; }}
             onBlur={() => {
               // Removing a focused input can fire blur before it is detached.

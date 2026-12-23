@@ -102,7 +102,9 @@ function Deferred(props: { active: boolean; sessionId: string; path: string; sou
   return (
     <Show when={load.data()} fallback={
       <Show when={load.problem()} fallback={<BusyDots />}>
-        {(error) => <p class="hint">{error()} <button type="button" class="link" onClick={load.reload}>{t.attach.retry}</button></p>}
+        {(error) => <p class="hint" data-no-find>{error()}
+          <button type="button" class="link" onClick={load.reload}>{t.attach.retry}</button>
+        </p>}
       </Show>
     }>
       {(data) => <Patch active={props.active} diff={{ path: props.path, patch: data().patch }} />}

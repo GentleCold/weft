@@ -275,8 +275,9 @@ function FilePatch(props: {
   return (
     <div class="dock-scroll viewer-diffs" ref={room} onScroll={() => { top = room.scrollTop; }}
       onPointerDown={props.pan} tabindex="0" aria-label={t.viewer.pan}>
-      <Show when={load.problem()}>{(error) => <p class="hint problem">{error()} <button class="link" type="button"
-        onClick={load.reload}>{t.attach.retry}</button></p>}</Show>
+      <Show when={load.problem()}>{(error) => <p class="hint problem" data-no-find>{error()}
+        <button class="link" type="button" onClick={load.reload}>{t.attach.retry}</button>
+      </p>}</Show>
       <Show when={snapshot()} keyed fallback={!load.problem() && <p class="hint"><BusyDots /> {path}</p>}>
         {(diff) => <>
           <Show when={diff.truncated}><p class="hint">{t.git.clipped}</p></Show>

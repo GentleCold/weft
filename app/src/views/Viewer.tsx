@@ -112,6 +112,7 @@ export function findInReader(reader: HTMLElement) {
   const controller = new AbortController();
   const { signal } = controller;
   const pending = reader.querySelector<HTMLInputElement>(".pending-find")!;
+  let opening: HTMLButtonElement | undefined;
   let switched = false;
   let composing = false;
   const attempt = () => {
@@ -132,7 +133,24 @@ export function findInReader(reader: HTMLElement) {
     }
     const button = target.querySelector<HTMLButtonElement>(".code-find");
     if (button?.getClientRects().length) {
-      button.click();
+      if (pending.hidden) {
+        button.click();
+        return true;
+      }
+      // Wait for Solid to mount the real field before releasing the keyboard.
+      const input = button.parentElement?.querySelector<HTMLInputElement>(".find-field");
+      if (!input) {
+        if (opening !== button) {
+          opening = button;
+          button.click();
+        }
+        return false;
+      }
+      const { value, selectionStart, selectionEnd } = pending;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(selectionStart, selectionEnd);
       return true;
     }
     const source = target.querySelector<HTMLButtonElement>(".viewer-file .show-source");
@@ -301,7 +319,7 @@ export function Viewer(props: { covered: boolean }): JSX.Element {
                     )}
                   </Match>
                 </Switch>
-                <span class="find-unavailable hint" role="status" hidden>{t.git.findUnavailable}</span>
+                <span class="find-unavailable" role="status" hidden>{t.git.findUnavailable}</span>
                 <Show when={one.kind !== "terminal" && one.kind !== "git" && one} keyed>
                   {(source) => <Review source={source} active={visible()} />}
                 </Show>
@@ -370,7 +388,9 @@ function HistoricalFile(props: FileTab & { active: boolean; commit: string; targ
     query(props.sessionId, { kind: "git_blob", path: props.path, commit: props.commit }, "source", signal),
     { active: () => props.active });
   return (
-    <Show when={source.data()} fallback={<p class="hint">{source.problem() || t.chat.loading}</p>}>
+    <Show when={source.data()} fallback={
+      <p class="hint" data-no-find={!!source.problem() || undefined}>{source.problem() || t.chat.loading}</p>
+    }>
       {(loaded) => (
         <>
           <div class="dock-scroll viewer-file" data-kind="text" onPointerDown={pan} aria-label={t.viewer.pan}>
