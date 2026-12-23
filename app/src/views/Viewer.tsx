@@ -110,7 +110,9 @@ export function findInReader(reader: HTMLElement) {
   let switched = false;
   const attempt = () => {
     if (!current() || modal() || !reader.matches(".focused") || !target.isConnected) return true;
-    const tree = target.querySelector<HTMLInputElement>(".snapshot input[type=search]");
+    const tree = target.querySelector<HTMLInputElement>(
+      ".snapshot input[type=search], .patch-browser:not([hidden]) .patch-away ~ .patch-files input[type=search]",
+    );
     if (tree) {
       tree.focus();
       tree.select();

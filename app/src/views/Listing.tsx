@@ -209,9 +209,13 @@ export function Listing(props: {
   createEffect(() => props.text && props.target, (target) => {
     if (!target || !target.line || listing.closest("[hidden]")) return;
     clear();
-    find.close();
+    // A line target can predate the reader's find request while the
+    // file is still decoding. Only a fresh navigation owns the field.
     const focus = mayFocusViewer();
-    if (focus) listing.focus({ preventScroll: true });
+    if (focus) {
+      find.close();
+      listing.focus({ preventScroll: true });
+    }
     const symbol = untrack(() => takeSymbol(target));
     if (symbol && focus) untrack(() => search(symbol.name, symbol.line, symbol.column, true));
   });
