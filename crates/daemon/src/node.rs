@@ -146,6 +146,7 @@ impl Node {
         let node = self.clone();
         tokio::spawn(async move {
             let mut checked = HashSet::new();
+            let mut removals = HashSet::new();
             while changes.changed().await.is_ok() {
                 let current = changes.borrow_and_update().clone();
                 let snapshot = current.clone();
@@ -158,12 +159,19 @@ impl Node {
                 ) {
                     tracing::warn!("could not save private CLI paths");
                 }
-                node.reconcile(&room, &current, &mut checked).await;
+                node.reconcile(&room, &current, &mut checked, &mut removals)
+                    .await;
             }
         });
     }
 
-    async fn reconcile(&self, room: &str, next: &Config, checked: &mut HashSet<String>) {
+    async fn reconcile(
+        &self,
+        room: &str,
+        next: &Config,
+        checked: &mut HashSet<String>,
+        removed: &mut HashSet<(String, String)>,
+    ) {
         const FORMAT: u64 = 1;
         let path = self.data_dir.join(format!("sessions-{room}.json"));
         let restored = tokio::fs::read(&path).await.ok().and_then(|bytes| {
@@ -180,7 +188,7 @@ impl Node {
             .filter(|id| !checked.contains(*id) && !next.sessions.contains_key(*id))
             .collect();
         let changed = remembered != next.sessions;
-        if !changed && pending.is_empty() {
+        if !changed && pending.is_empty() && removed.is_empty() {
             return;
         }
         remembered.extend(next.sessions.clone());
@@ -208,7 +216,6 @@ impl Node {
         } else {
             Default::default()
         };
-        let mut removed = HashSet::new();
         let still_purged = |id: &str| {
             let current = self.config.borrow();
             current.purged.contains(id) && !current.sessions.contains_key(id)
@@ -285,8 +292,14 @@ impl Node {
     }
 
     pub(crate) async fn retire_checkout(&self, cwd: &str, branch: String) {
-        self.remove_checkouts([(cwd.to_owned(), branch)], HashSet::new())
-            .await;
+        let mut changes = self.config.subscribe();
+        let mut removed = HashSet::from([(cwd.to_owned(), branch)]);
+        loop {
+            self.remove_checkouts(&mut removed, HashSet::new()).await;
+            if removed.is_empty() || changes.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     // Every linked checkout shares its repository's Git common directory.
@@ -305,20 +318,20 @@ impl Node {
     // checkout lock between removals so interactive reuse can proceed.
     async fn remove_checkouts(
         &self,
-        removed: impl IntoIterator<Item = (String, String)>,
+        removed: &mut HashSet<(String, String)>,
         active: HashSet<PathBuf>,
     ) {
         let mut changes = self.config.subscribe();
         let mut checked = None;
         let mut paths = HashSet::new();
-        for (cwd, branch) in removed {
-            let cwd = workspace::expand_home(&cwd);
+        for (path, branch) in std::mem::take(removed) {
+            let cwd = workspace::expand_home(&path);
             let Ok(repo) = worktree::repository(&cwd).await else {
                 continue;
             };
             let lock = self.checkout_lock(repo);
             loop {
-                let guard = lock.write().await;
+                let _guard = lock.write().await;
                 let current = changes.borrow_and_update().clone();
                 let projects: Vec<_> = current
                     .reserved_worktrees
@@ -329,13 +342,10 @@ impl Node {
                     .map(|(project, _)| project.clone())
                     .collect();
                 if worktree::reserved(&cwd, &projects).await {
-                    // A rejected move releases this checkout. A committed
-                    // move publishes a new configuration with the location.
-                    drop(guard);
-                    if changes.changed().await.is_err() {
-                        return;
-                    }
-                    continue;
+                    // Revisit this checkout on the next configuration. A
+                    // pending transfer must not hold up unrelated purges.
+                    removed.insert((path, branch));
+                    break;
                 }
                 // A complete run can fit inside a wait or an earlier removal.
                 if checked

@@ -326,9 +326,10 @@ async fn connection(
                             last.retain(|id, _| config.sessions.contains_key(id));
                             for id in ids {
                                 // A session that has not reported is not running.
-                                let report = match last.get_mut(&id) {
-                                    Some(report) => status_frame(report)?,
-                                    None => frame(&DaemonToHub::SessionStatus {
+                                if let Some(report) = last.get_mut(&id) {
+                                    send_status(&mut wire.tx, report).await?;
+                                } else {
+                                    wire.tx.send(&frame(&DaemonToHub::SessionStatus {
                                         location: None,
                                         events: outcomes.get(&id).cloned(),
                                         id,
@@ -336,9 +337,8 @@ async fn connection(
                                         background: false,
                                         through: None,
                                         question_seq: None,
-                                    })?,
-                                };
-                                wire.tx.send(&report).await?;
+                                    })?).await?;
+                                }
                             }
                         }
                         HubToDaemon::ConfirmDeletion { request_id, challenge } => {
@@ -456,7 +456,7 @@ async fn connection(
                 Some(report) = status.recv() => {
                     let mut latest = last.entry(report.id.clone()).insert_entry(report);
                     if synced {
-                        wire.tx.send(&status_frame(latest.get_mut())?).await?;
+                        send_status(&mut wire.tx, latest.get_mut()).await?;
                     }
                 }
                 _ = ping.tick() => {
@@ -474,16 +474,20 @@ async fn connection(
     }
 }
 
-fn status_frame(report: &mut Status) -> anyhow::Result<String> {
-    frame(&DaemonToHub::SessionStatus {
-        location: report.location.take(),
+async fn send_status(tx: &mut relay::ControlWriter, report: &mut Status) -> anyhow::Result<()> {
+    let text = frame(&DaemonToHub::SessionStatus {
+        location: report.location.clone(),
         id: report.id.clone(),
         events: report.events.clone(),
         state: report.state,
         background: report.background,
         through: Some(report.through),
         question_seq: report.question_seq,
-    })
+    })?;
+    // Reconnect replays this status if the write fails or is cancelled.
+    tx.send(&text).await?;
+    report.location = None;
+    Ok(())
 }
 
 fn frame(message: &DaemonToHub) -> anyhow::Result<String> {
