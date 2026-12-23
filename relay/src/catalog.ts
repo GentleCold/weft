@@ -747,6 +747,14 @@ export class Catalog {
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }
 
+  hasCheckoutBinding(session: Session) {
+    for (const row of this.sessions.values()) {
+      if (row.project_id === session.project_id && row.cwd === session.cwd && row.worktree &&
+          row.worktree === session.worktree && !row.archived && !row.needs_access) return true;
+    }
+    return false;
+  }
+
   // Only a committed client choice seeds later threads. A fresh context
   // keeps the original thread's settings without changing the user's default.
   async commitChoice(session: Session, { tune, locationOnly, existing }: {

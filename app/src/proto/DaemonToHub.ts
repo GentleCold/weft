@@ -16,4 +16,12 @@ question_seq: number | null,
 /**
  * Absent when reconnecting without an open session on this daemon.
  */
-through: number | null, } | { "type": "deletion_ready", challenge: string, live: boolean, } | { "type": "archive_ready", request_id: string, idle: boolean, } | { "type": "run_prepared", request_id: string, cwd: string | null, } | { "type": "updating", request_id: string, } | { "type": "worktree_made", request_id: string, cwd: string | null, } | { "type": "session_copied", request_id: string, target: string, ok: boolean, };
+through: number | null, } | { "type": "deletion_ready", challenge: string, live: boolean, } | { "type": "archive_ready", request_id: string, idle: boolean, } | { "type": "run_prepared", request_id: string, cwd: string | null,
+/**
+ * A plain installation needs a live binding at publication.
+ */
+restored?: boolean, } | { "type": "updating", request_id: string, } | { "type": "worktree_made", request_id: string, cwd: string | null,
+/**
+ * A plain installation needs a live binding at publication.
+ */
+restored?: boolean, } | { "type": "session_copied", request_id: string, target: string, ok: boolean, };

@@ -407,7 +407,7 @@ impl Node {
 
     // If cleanup won, recheck Git only after removal. Otherwise the
     // reservation protects the checkout until the Hub publishes a decision.
-    pub async fn existing_worktree(
+    async fn existing_worktree(
         &self,
         project_id: &str,
         cwd: &str,
@@ -443,6 +443,55 @@ impl Node {
             return Err("Invalid worktree destination.".into());
         }
         Ok((tree.cwd, selected))
+    }
+
+    // Re-read the current binding after asynchronous checkout preparation.
+    // The Hub also checks its authoritative catalog before publication.
+    fn checked_destination(
+        &self,
+        project_id: &str,
+        root: &str,
+        cwd: String,
+        branch: Option<&str>,
+        selected: Option<&worktree::Selection>,
+    ) -> Result<(String, bool), String> {
+        let Some(tree) = selected else {
+            return Ok((cwd, false));
+        };
+        let config = self.config();
+        if !config
+            .projects
+            .iter()
+            .any(|p| p.id == project_id && p.cwd == root)
+            || tree.restored()
+                && !config.sessions.values().any(|s| {
+                    s.project_id == project_id
+                        && s.cwd == cwd
+                        && s.worktree.as_deref() == branch
+                        && !s.archived
+                        && !s.needs_access
+                })
+        {
+            return Err("The selected checkout is no longer available.".into());
+        }
+        Ok((cwd, tree.restored()))
+    }
+
+    pub async fn make_worktree(
+        &self,
+        project_id: &str,
+        root: &str,
+        branch: &str,
+        existing: Option<&str>,
+    ) -> Result<(String, bool), String> {
+        let Some(stamp) = existing else {
+            return Ok((worktree::prepare(root, branch).await?, false));
+        };
+        let (cwd, tree) = self
+            .existing_worktree(project_id, root, branch, stamp)
+            .await?;
+        tree.confirm(root, &cwd, branch).await?;
+        self.checked_destination(project_id, root, cwd, Some(branch), Some(&tree))
     }
 
     /// What the hub last told this machine.
@@ -492,7 +541,7 @@ impl Node {
         checkout: bool,
         existing: Option<String>,
         ticket: Option<String>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, bool), String> {
         let config = self.config();
         let current = config.available_session(id, true)?;
         if next.archived || next.id != id || current.run_id != run_id {
@@ -537,12 +586,19 @@ impl Node {
             .await
             .and_then(|value| value)
         };
-        if result.is_err() && checkout {
-            if let Some(branch) = next.worktree {
+        if let Err(error) = result {
+            if let Some(branch) = next.worktree.filter(|_| checkout) {
                 self.retire_checkout(next.cwd, branch);
             }
+            return Err(error);
         }
-        result
+        self.checked_destination(
+            &next.project_id,
+            &next.root,
+            result?,
+            next.worktree.as_deref(),
+            selected.as_ref(),
+        )
     }
 
     /// Import an independent snapshot of a CLI conversation into the project.

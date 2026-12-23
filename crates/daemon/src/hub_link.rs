@@ -16,7 +16,6 @@ use weft_proto::{Cli, DaemonToHub, HubToDaemon, SessionState, PROTOCOL_VERSION};
 use crate::node::Node;
 use crate::session::Status;
 use crate::store::Target;
-use crate::worktree;
 
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// The hub answers every ping, so this much silence means the link is dead.
@@ -38,6 +37,13 @@ pub struct Identity {
 // The Hub deduplicates results by its random request id.
 type Activity = tokio::sync::RwLockReadGuard<'static, ()>;
 type Answer = (DaemonToHub, Option<Activity>);
+
+fn destination(result: Result<(String, bool), String>) -> (Option<String>, Option<bool>) {
+    match result {
+        Ok((cwd, restored)) => (Some(cwd), restored.then_some(true)),
+        Err(_) => (None, None),
+    }
+}
 
 // Acquire before spawning. An updater that has committed to a restart
 // cannot run a new checkout or copy, even if it is still connected.
@@ -377,20 +383,17 @@ async fn connection(
                             node.config().preparing.lock().unwrap().insert(next.run_id.clone());
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
-                                let cwd = node.prepare_run(&id, &run_id, *next, checkout,
-                                    existing, ticket).await.ok();
-                                DaemonToHub::RunPrepared { request_id, cwd }
+                                let (cwd, restored) = destination(node.prepare_run(&id, &run_id, *next, checkout,
+                                    existing, ticket).await);
+                                DaemonToHub::RunPrepared { request_id, cwd, restored }
                             });
                         }
                         HubToDaemon::MakeWorktree { request_id, project_id, cwd, branch, existing } => {
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
-                                let cwd = if let Some(stamp) = existing {
-                                    node.existing_worktree(project_id.as_deref().unwrap_or_default(), &cwd, &branch, &stamp).await.ok().map(|(cwd, _)| cwd)
-                                } else {
-                                    worktree::prepare(&cwd, &branch).await.ok()
-                                };
-                                DaemonToHub::WorktreeMade { request_id, cwd }
+                                let (cwd, restored) = destination(node.make_worktree(project_id.as_deref().unwrap_or_default(),
+                                    &cwd, &branch, existing.as_deref()).await);
+                                DaemonToHub::WorktreeMade { request_id, cwd, restored }
                             });
                         }
                         HubToDaemon::DiscardCopy { request_id, target } => {

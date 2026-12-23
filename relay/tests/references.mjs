@@ -775,6 +775,19 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
 });
 
+test("a restored checkout still needs a live binding when preparation completes", () => {
+  const { hub, parent } = catalog();
+  const tree = { ...parent, worktree: "draft", cwd: "/example/.weft/worktrees/draft" };
+  const target = { ...tree, id: "b".repeat(32) };
+  const bound = (changes) => {
+    hub.sessions.set(parent.id, { ...tree, ...changes });
+    return hub.hasCheckoutBinding(target);
+  };
+  assert.equal(bound({}), true);
+  for (const change of [{ archived: "old" }, { needs_access: true }, { cwd: "/other" },
+    { project_id: "other" }, { worktree: "renamed" }]) assert.equal(bound(change), false);
+});
+
 test("project imports bind shared checkouts to one validated location", async () => {
   const { hub, machine, parent, project, preset } = catalog();
   hub.machines.get(machine).project_order = [];

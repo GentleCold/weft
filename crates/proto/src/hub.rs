@@ -552,6 +552,10 @@ pub enum DaemonToHub {
     RunPrepared {
         request_id: String,
         cwd: Option<String>,
+        /// A plain installation needs a live binding at publication.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        restored: Option<bool>,
     },
     /// The machine is updating and did not start this operation.
     Updating {
@@ -561,6 +565,10 @@ pub enum DaemonToHub {
     WorktreeMade {
         request_id: String,
         cwd: Option<String>,
+        /// A plain installation needs a live binding at publication.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        restored: Option<bool>,
     },
     /// The result of a copy or import.
     SessionCopied {

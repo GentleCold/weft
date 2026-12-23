@@ -943,6 +943,10 @@ export class CloudHub extends DurableObject<Env> {
       if (!m.cwd || typeof m.cwd !== "string" || m.cwd.length > 8192) error = "no worktree was made";
       else session.cwd = m.cwd;
     }
+    if ((m.type === "run_prepared" || m.type === "worktree_made") && m.restored &&
+        (!job.existing || !this.catalog.hasCheckoutBinding(session))) {
+      error = "the restored checkout is no longer available";
+    }
     if (this.catalog.owner(session) !== machine || !this.catalog.projects.has(session.project_id)) {
       error = "session destination no longer exists";
     }

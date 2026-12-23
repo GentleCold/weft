@@ -269,9 +269,7 @@ impl Selection {
     // The project alias, branch registrations and Git markers can change
     // while waiting for the writer. Recheck only the selected checkout.
     pub async fn confirm(&self, project: &str, cwd: &str, branch: &str) -> Result<(), String> {
-        if identity(project).await? != self.project || identity(cwd).await? != self.directory {
-            return Err("The selected directory changed.".into());
-        }
+        self.check_paths(project, cwd).await?;
         let matches = if let Some(git) = &self.git {
             let root = git.root.clone();
             let admin = tokio::task::spawn_blocking(move || administration(&root))
@@ -300,11 +298,20 @@ impl Selection {
         } else {
             restored_folder(&self.project.path, cwd).await
         };
-        if matches {
-            Ok(())
-        } else {
-            Err("The selected checkout changed.".into())
+        if !matches {
+            return Err("The selected checkout changed.".into());
         }
+        // Git only identifies the checkout, not a project subdirectory
+        // that might have been replaced while those processes ran.
+        self.check_paths(project, cwd).await
+    }
+
+    pub async fn check_paths(&self, project: &str, cwd: &str) -> Result<(), String> {
+        let (root, target) = tokio::try_join!(identity(project), identity(cwd))?;
+        if root != self.project || target != self.directory {
+            return Err("The selected directory changed.".into());
+        }
+        Ok(())
     }
 }
 
@@ -1029,6 +1036,14 @@ mod tests {
         let selection = Selection::check(cwd, &selected, false).await.unwrap();
         assert_eq!(selection.directory, original);
         selection.confirm(cwd, target, "feat/test").await.unwrap();
+        for dir in [&tree, &project] {
+            let saved = dir.with_file_name("saved");
+            std::fs::rename(dir, &saved).unwrap();
+            std::fs::create_dir(dir).unwrap();
+            assert!(selection.check_paths(cwd, target).await.is_err());
+            std::fs::remove_dir(dir).unwrap();
+            std::fs::rename(saved, dir).unwrap();
+        }
         #[cfg(unix)]
         {
             let alias = root.join("project-link");

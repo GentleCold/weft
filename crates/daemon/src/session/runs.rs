@@ -229,7 +229,9 @@ impl Session {
         {
             return Err("finish the turn, questions and queue before switching".into());
         }
-        if !tokio::fs::metadata(crate::workspace::expand_home(&next.cwd))
+        if let Some(tree) = &selected {
+            tree.check_paths(&next.root, &next.cwd).await?;
+        } else if !tokio::fs::metadata(crate::workspace::expand_home(&next.cwd))
             .await
             .is_ok_and(|m| m.is_dir())
         {
