@@ -731,6 +731,9 @@ pub enum HubToDaemon {
     MakeWorktree {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        project_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         existing: Option<String>,
         request_id: String,
         cwd: String,

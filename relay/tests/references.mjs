@@ -765,7 +765,7 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   assert.throws(() => hub.start({ ...create, reuse: { ...create.reuse, branch: "" } }, "request"));
   assert.throws(() => hub.start({ ...create, reuse: { branch: "feat/test" } }, "request"));
   assert.deepEqual(hub.start(create, "request").command, {
-    type: "make_worktree", request_id: "request", branch: "feat/test", cwd: parent.cwd, existing: create.reuse.stamp,
+    type: "make_worktree", request_id: "request", project_id: project, branch: "feat/test", cwd: parent.cwd, existing: create.reuse.stamp,
   });
   const edit = { ...create, type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0 };
   const change = hub.start(edit, "request");

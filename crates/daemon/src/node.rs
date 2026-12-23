@@ -375,11 +375,17 @@ impl Node {
     // reservation protects the checkout until the Hub publishes a decision.
     pub async fn existing_worktree(
         &self,
+        project_id: &str,
         cwd: &str,
         branch: &str,
         stamp: &str,
     ) -> Result<(String, worktree::Selection), String> {
-        if !self.config().projects.iter().any(|p| p.cwd == cwd) {
+        if !self
+            .config()
+            .projects
+            .iter()
+            .any(|p| p.id == project_id && p.cwd == cwd)
+        {
             return Err("Unknown project.".into());
         }
         // A plain installation can have neither Git nor a repository.
@@ -391,7 +397,7 @@ impl Node {
         let project = current
             .projects
             .iter()
-            .find(|p| p.cwd == cwd)
+            .find(|p| p.id == project_id && p.cwd == cwd)
             .ok_or("Unknown project.")?;
         current
             .reserved_worktrees
@@ -460,16 +466,13 @@ impl Node {
         }
         let mut selected = None;
         if let Some(stamp) = existing {
-            if checkout
-                || !config
-                    .projects
-                    .iter()
-                    .any(|p| p.id == next.project_id && p.cwd == next.root)
-            {
+            if checkout {
                 return Err("Invalid worktree destination.".into());
             }
             let branch = next.worktree.as_deref().ok_or("missing branch")?;
-            let (cwd, directory) = self.existing_worktree(&next.root, branch, &stamp).await?;
+            let (cwd, directory) = self
+                .existing_worktree(&next.project_id, &next.root, branch, &stamp)
+                .await?;
             next.cwd = cwd;
             selected = Some(directory);
         } else if checkout {

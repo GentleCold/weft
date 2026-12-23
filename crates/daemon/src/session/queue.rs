@@ -365,6 +365,7 @@ impl Session {
             .await?;
         if enqueued {
             // Recalling or steering this prompt must not revive a switch.
+            self.queue_revision += 1;
             self.location = None;
         }
         if enqueued || removed.is_some() {

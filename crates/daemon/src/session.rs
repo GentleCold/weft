@@ -557,6 +557,8 @@ struct Session {
     blocking: HashSet<usize>,
     submitting: HashMap<String, input::Submission>,
     catalog_turn: Option<watch::Sender<()>>,
+    queue_revision: u64,
+    location_checks: proposal::Checks,
     location: Option<proposal::Location>,
     remote_jobs: HashMap<String, oneshot::Sender<()>>,
     remote_turn: Option<String>,
@@ -707,6 +709,8 @@ pub fn spawn(id: String, shared: Shared, checked: Arc<AtomicU64>) -> Task {
             blocking: HashSet::new(),
             submitting: HashMap::new(),
             catalog_turn: None,
+            queue_revision: 0,
+            location_checks: Default::default(),
             location: None,
             remote_jobs: HashMap::new(),
             remote_turn: None,
@@ -842,6 +846,8 @@ impl Session {
                 _ = tokio::time::sleep_until(guide.unwrap_or(wake)), if guide.is_some() => {
                     if self.writable().is_ok() { self.steer().await; }
                 }
+                Some(check) = futures_util::StreamExt::next(&mut self.location_checks),
+                    if !self.location_checks.is_empty() => self.finish_check(check),
                 cmd = cmds.recv() => match cmd {
                     Some((issued, cmd)) => {
                         if !self.check_archives().await { break; }

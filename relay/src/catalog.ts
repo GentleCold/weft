@@ -924,7 +924,7 @@ export class Catalog {
     const command: Preparation | null = source ? { type: "copy_session", request_id, source: source.id, target, through }
       : m.type === "import_session" ? { type: "import_session", request_id, target, cwd: p.cwd,
           preset_id: b.id, cli_session: field(m.cli_session, 8192), title: session.title }
-      : branch ? { type: "make_worktree", request_id, cwd: p.cwd, branch, existing } : null;
+      : branch ? { type: "make_worktree", request_id, project_id: p.id, cwd: p.cwd, branch, existing } : null;
     return { machine: machine.id, session, command };
   }
 }
