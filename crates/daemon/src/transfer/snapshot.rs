@@ -329,6 +329,21 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
         )?;
         super::exclusions::remember(&dir, [home])?;
         git(&root, &["worktree", "remove", group])?;
+        fs::create_dir(&orphan)?;
+        fs::write(orphan.join("unrelated.txt"), "not a checkout")?;
+        assert!(pack(
+            &orphan,
+            &dir,
+            &mut tempfile::tempfile()?,
+            &before,
+            Source::Checkout {
+                parent: &root,
+                parent_has_git: true
+            }
+        )
+        .is_err());
+        fs::remove_file(orphan.join("unrelated.txt"))?;
+        fs::remove_dir(&orphan)?;
         commit(&copy)?;
         let replaced = root.join(group);
         git(
@@ -573,7 +588,12 @@ pub(crate) fn pack(
         Source::Plain => None,
         _ => repository(root)?,
     };
-    if let (Some(repo), Source::Checkout { parent, .. }) = (repository, &source) {
+    if let Source::Checkout { parent, .. } = &source {
+        let repo = repository.context("checkout metadata is missing")?;
+        ensure!(
+            repo.join(".git").is_file() && !parent.starts_with(repo),
+            "checkout repository changed"
+        );
         // A historical path can be reused by a different repository.
         // Reciprocal worktree markers alone only prove its own identity.
         let common = |cwd: &Path| -> Result<PathBuf> {

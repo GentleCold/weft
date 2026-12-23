@@ -272,20 +272,10 @@ impl Session {
                 {
                     return Err("The selected directory changed.".into());
                 }
-                self.writable()?;
             }
             self.location = None;
         }
-        if let Some(checkout) = selected {
-            checkout
-                .confirm(
-                    &next.root,
-                    &next.cwd,
-                    next.worktree.as_deref().ok_or("missing branch")?,
-                )
-                .await?;
-            self.writable()?;
-        }
+        self.writable()?;
         let preset = config
             .presets
             .get(&old.preset_id)

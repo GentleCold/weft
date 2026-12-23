@@ -56,25 +56,14 @@ pub async fn list(directory: &str) -> Result<Vec<GitWorktree>, String> {
     scan(directory, None).await
 }
 
-async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, String> {
-    let project = crate::workspace::expand_home(directory);
-    let top = match line(&project, &["rev-parse", "--show-toplevel"]).await {
-        Ok(top) => PathBuf::from(top),
-        Err(e) if e.contains("not a git repository") => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let mut home = top;
-    for part in HOME {
-        home.push(part);
-        if !plain_directory(&home).await {
-            return Ok(Vec::new());
-        }
-    }
-    let (prefix, common, entries) = tokio::try_join!(
-        line(&project, &["rev-parse", "--show-prefix"]),
-        repository(&project),
-        git(&project, &["worktree", "list", "--porcelain", "-z"], QUICK),
-    )?;
+async fn inventory(project: &Path) -> Result<String, String> {
+    git(project, &["worktree", "list", "--porcelain", "-z"], QUICK).await
+}
+
+fn unique_branches<'a>(
+    entries: &'a str,
+    only: Option<&str>,
+) -> std::collections::BTreeMap<&'a str, Option<&'a str>> {
     let mut trees = std::collections::BTreeMap::new();
     for record in entries.split("\0\0") {
         let mut fields = record.split('\0');
@@ -99,6 +88,29 @@ async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, S
             .and_modify(|dir| *dir = None)
             .or_insert((!prunable).then_some(path));
     }
+    trees
+}
+
+async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, String> {
+    let project = crate::workspace::expand_home(directory);
+    let top = match line(&project, &["rev-parse", "--show-toplevel"]).await {
+        Ok(top) => PathBuf::from(top),
+        Err(e) if e.contains("not a git repository") => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut home = top;
+    for part in HOME {
+        home.push(part);
+        if !plain_directory(&home).await {
+            return Ok(Vec::new());
+        }
+    }
+    let (prefix, common, entries) = tokio::try_join!(
+        line(&project, &["rev-parse", "--show-prefix"]),
+        repository(&project),
+        inventory(&project),
+    )?;
+    let trees = unique_branches(&entries, only);
     let mut entries = Vec::new();
     for (branch, root) in trees {
         let Some(root) = root else { continue };
@@ -251,8 +263,8 @@ impl Selection {
         self.git.is_none()
     }
 
-    // The project alias and Git markers can change while waiting for
-    // the writer. Recheck ownership and HEAD without rescanning the list.
+    // The project alias, branch registrations and Git markers can change
+    // while waiting for the writer. Recheck only the selected checkout.
     pub async fn confirm(&self, project: &str, cwd: &str, branch: &str) -> Result<(), String> {
         if identity(project).await? != self.project || identity(cwd).await? != self.directory {
             return Err("The selected directory changed.".into());
@@ -263,12 +275,22 @@ impl Selection {
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
-            let (project, checkout, head) = tokio::try_join!(
+            let (entries, project, checkout, head) = tokio::try_join!(
+                inventory(&self.project.path),
                 repository(&self.project.path),
                 repository(&self.directory.path),
                 line(&self.directory.path, &["symbolic-ref", "--quiet", "HEAD"]),
             )?;
-            project == git.common
+            let registered = unique_branches(&entries, Some(branch))
+                .get(branch)
+                .copied()
+                .flatten()
+                .ok_or("The branch is no longer unique in this repository.")?;
+            tokio::fs::canonicalize(registered)
+                .await
+                .map_err(|e| e.to_string())?
+                == git.root
+                && project == git.common
                 && checkout == git.common
                 && admin.parent() == Some(&git.common.join("worktrees"))
                 && head == format!("refs/heads/{branch}")
@@ -943,6 +965,9 @@ mod tests {
             std::os::unix::fs::symlink(&root, alias).unwrap();
             assert!(linked.confirm(alias, target, "feat/test").await.is_err());
         }
+        run(&["worktree", "add", "--force", "duplicate", "feat/test"]);
+        assert!(selection.confirm(cwd, target, "feat/test").await.is_err());
+        run(&["worktree", "remove", "duplicate"]);
         let git_dir = project.join(".git");
         run(&["-C", cwd, "init", "--template="]);
         assert!(selection.confirm(cwd, target, "feat/test").await.is_err());

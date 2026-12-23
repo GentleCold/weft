@@ -320,6 +320,32 @@ pub enum Cmd {
 type PromptReply = oneshot::Sender<Result<Receipt, String>>;
 
 impl Cmd {
+    // Poll Git beside the session loop. Only the writer may inspect the
+    // ticket, current run, archive revision and queue after the check.
+    async fn confirm_checkout(mut self, issued: u64) -> Option<(u64, Self)> {
+        let Self::PrepareRun {
+            next,
+            selected: Some(tree),
+            reply,
+            ..
+        } = &mut self
+        else {
+            unreachable!()
+        };
+        let branch = next.worktree.as_deref().unwrap_or_default();
+        let result = tokio::select! {
+            _ = reply.closed() => return None,
+            result = tree.confirm(&next.root, &next.cwd, branch) => result,
+        };
+        if let Err(error) = result {
+            if let Self::PrepareRun { reply, .. } = self {
+                let _ = reply.send(Err(error));
+            }
+            return None;
+        }
+        Some((issued, self))
+    }
+
     // Only a transcript change can advance the cursor. Keep cold opens
     // and edits to the composer independent of the history writer.
     fn needs_versions(&self) -> bool {
@@ -809,6 +835,7 @@ impl Session {
     }
 
     async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<(u64, Cmd)>) {
+        let mut checks = futures_util::stream::FuturesUnordered::new();
         let mut config = self.shared.config.clone();
         while self.persist().await && self.exists() {
             self.items.trim(|at, id| {
@@ -849,13 +876,19 @@ impl Session {
                 Some(check) = futures_util::StreamExt::next(&mut self.location_checks),
                     if !self.location_checks.is_empty() => self.finish_check(check),
                 cmd = cmds.recv() => match cmd {
+                    Some((issued, cmd @ Cmd::PrepareRun { selected: Some(_), .. })) => {
+                        checks.push(cmd.confirm_checkout(issued));
+                    }
                     Some((issued, cmd)) => {
-                        if !self.check_archives().await { break; }
-                        self.issued = self.issued.min(issued);
-                        self.command(cmd).await;
+                        if !self.dispatch_command(issued, cmd).await { break; }
                     }
                     None => break,
                 },
+                Some(checked) = futures_util::StreamExt::next(&mut checks), if !checks.is_empty() => {
+                    if let Some((issued, cmd)) = checked {
+                        if !self.dispatch_command(issued, cmd).await { break; }
+                    }
+                }
                 Some(event) = next_event(&mut self.agent) => {
                     if self.writable().is_ok() { self.agent_event(event).await; }
                 }
@@ -877,7 +910,7 @@ impl Session {
                     }
                     let unwatched = self.live.idle() && self.drafts.as_ref().is_none_or(|tx| tx.receiver_count() == 0);
                     if self.agent.is_none() && unwatched && self.last_active.elapsed() > IDLE_CHECK
-                        && self.claude_writer.is_none()
+                        && self.claude_writer.is_none() && checks.is_empty()
                         && !self.location.as_mut().is_some_and(proposal::Location::waiting) {
                         break;
                     }
@@ -943,6 +976,15 @@ impl Session {
                 Err("Could not read this conversation.".into())
             }
         }
+    }
+
+    async fn dispatch_command(&mut self, issued: u64, cmd: Cmd) -> bool {
+        if !self.check_archives().await {
+            return false;
+        }
+        self.issued = self.issued.min(issued);
+        self.command(cmd).await;
+        true
     }
 
     async fn command(&mut self, mut cmd: Cmd) {
