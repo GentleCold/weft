@@ -578,13 +578,20 @@ pub fn pack(
         )?;
         stats.files += 1;
     }
+    let plain = restored_checkouts(data, &before)?;
     let mut repositories = Vec::new();
     for (index, root) in source.paths.iter().enumerate() {
         let mut temp = tempfile::tempfile_in(data)?;
-        let linked = source.layout.folders[index]
-            .as_ref()
-            .map(|tree| repositories[tree.parent]);
-        let project = snapshot::pack(root, data, &mut temp, &exclusions, linked)?;
+        let kind = match &source.layout.folders[index] {
+            None => snapshot::Source::Project,
+            Some(_) if plain.contains(root) && !root.join(".git").try_exists()? => {
+                snapshot::Source::Plain
+            }
+            Some(tree) => snapshot::Source::Checkout {
+                parent_has_git: repositories[tree.parent],
+            },
+        };
+        let project = snapshot::pack(root, data, &mut temp, &exclusions, kind)?;
         repositories.push(project.git);
         stats.files += project.files;
         stats.git |= project.git;

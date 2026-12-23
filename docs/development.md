@@ -66,7 +66,11 @@ Hub that advertises thread switching. If a checkout was renamed, the project lay
 bind multiple source threads to one folder regardless of their recorded
 branch names. Copied directories without Git metadata require a live binding
 and a local installation receipt. The daemon verifies the folder again
-when a client submits the choice. New receipts identify plain checkouts by path and filesystem identity.
+when a client submits the choice. Plain checkouts require a receipt with
+the installed path and filesystem identity. Earlier receipts still support
+installation checks but cannot establish plain checkout ownership for reuse.
+When copying again, enumerate a verified plain checkout independently of
+the parent repository's Git excludes. Keep the usual private file exclusions.
 The Hub preserves reservations for a project's
 branch across reconnects.
 Cleanup checks them under the same per-repository lock as checkout validation. A move

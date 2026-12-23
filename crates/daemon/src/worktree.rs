@@ -350,7 +350,6 @@ pub async fn choices(
     // stale thread reference with the same name or path.
     let trees = entries.as_deref().unwrap_or_default();
     let branches: std::collections::HashSet<_> = trees.iter().map(|s| s.branch.as_str()).collect();
-    let mut candidates = Vec::new();
     let mut bindings = std::collections::BTreeMap::new();
     for s in config.sessions.values() {
         let Some(branch) = s.worktree.as_deref() else {
@@ -364,36 +363,38 @@ pub async fn choices(
             && !trees.iter().any(|t| Path::new(&t.cwd).starts_with(&s.cwd))
             && restored_folder(&root, &s.cwd).await
         {
-            candidates.push((s.id.clone(), s.cwd.clone()));
             bindings
-                .entry(&s.cwd)
+                .entry(s.cwd.as_str())
                 .and_modify(|name: &mut &str| *name = branch.min(*name))
                 .or_insert(branch);
         }
     }
-    let confirmed = if candidates.is_empty() {
-        Vec::new()
+    let confirmed = if bindings.is_empty() {
+        Default::default()
     } else {
         let data = config.data_dir.clone();
+        let candidates: Vec<_> = bindings.keys().map(|path| path.to_string()).collect();
         tokio::task::spawn_blocking(move || {
-            crate::archive::restored_checkouts(&data, &root, candidates)
+            let dirs = crate::archive::directories(&candidates)?;
+            crate::archive::restored_checkouts(&data, &dirs)
         })
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?
     };
     let mut restored = Vec::new();
-    for cwd in confirmed {
-        let branch = bindings[&cwd];
-        let stamp = identity(&cwd).await?.choice_stamp(branch, true)?;
+    for (cwd, branch) in bindings {
+        if !confirmed.contains(Path::new(cwd)) {
+            continue;
+        }
+        let stamp = identity(cwd).await?.choice_stamp(branch, true)?;
         restored.push(GitWorktree {
-            root: cwd.clone(),
+            root: cwd.to_owned(),
             branch: branch.to_owned(),
-            cwd,
+            cwd: cwd.to_owned(),
             stamp,
         });
     }
-    restored.sort_by(|a, b| a.cwd.cmp(&b.cwd));
     // Plain snapshots also work without Git installed.
     let entries = match entries {
         Err(_) if !restored.is_empty() => Vec::new(),

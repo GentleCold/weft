@@ -285,27 +285,74 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
         git(&orphan, &["checkout", "--orphan", "first"])?;
         fs::write(orphan.join("draft.txt"), "work in progress")?;
         let before = super::exclusions::remember(&dir, [])?;
+        let mut first = tempfile::tempfile()?;
         let draft = pack(
             &orphan,
             &dir,
-            &mut tempfile::tempfile()?,
+            &mut first,
             &before,
-            Some(true),
+            Source::Checkout {
+                parent_has_git: true,
+            },
         )?;
         assert!(!draft.git && draft.files == 1);
+        let copy = root.with_file_name("copy");
+        fs::create_dir(&copy)?;
+        git(&copy, &["init", "--template="])?;
+        fs::create_dir_all(copy.join(".git/info"))?;
+        fs::write(copy.join(".git/info/exclude"), ".weft/\n")?;
+        let restored = copy.join(".weft/worktrees/first");
+        fs::create_dir_all(&restored)?;
+        first.rewind()?;
+        extract(
+            &mut first,
+            &restored,
+            &HashSet::new(),
+            Some(&copy),
+            &restored,
+        )?;
+        let mut second = tempfile::tempfile()?;
+        let copied = pack(&restored, &dir, &mut second, &before, Source::Plain)?;
+        assert!(!copied.git && copied.files == 1);
+        let result = root.with_file_name("second");
+        fs::create_dir(&result)?;
+        second.rewind()?;
+        extract(&mut second, &result, &HashSet::new(), None, &result)?;
+        assert_eq!(
+            fs::read_to_string(result.join("draft.txt"))?,
+            "work in progress"
+        );
         git(
             &root,
             &["worktree", "remove", "--force", ".weft/worktrees/new"],
         )?;
         super::exclusions::remember(&dir, [home])?;
         git(&root, &["worktree", "remove", group])?;
-        assert!(pack(&root, &dir, &mut tempfile::tempfile()?, &before, None)?.git);
+        assert!(
+            pack(
+                &root,
+                &dir,
+                &mut tempfile::tempfile()?,
+                &before,
+                Source::Project
+            )?
+            .git
+        );
         let paths = super::exclusions::remember(&dir, [])?;
         assert!(!paths
             .project(&root)?
             .contains(Path::new("search/private-home")));
         assert!(paths.project(&root)?.contains(Path::new("private-home")));
-        assert!(!pack(&root, &dir, &mut tempfile::tempfile()?, &paths, None)?.git);
+        assert!(
+            !pack(
+                &root,
+                &dir,
+                &mut tempfile::tempfile()?,
+                &paths,
+                Source::Project
+            )?
+            .git
+        );
         Ok(())
     })
     .await?
@@ -459,12 +506,18 @@ fn history(
     Ok(Some(bytes))
 }
 
+pub(crate) enum Source {
+    Project,
+    Checkout { parent_has_git: bool },
+    Plain,
+}
+
 pub(crate) fn pack(
     root: &Path,
     data: &Path,
     file: &mut File,
     exclusions: &super::exclusions::Paths,
-    checkout: Option<bool>,
+    source: Source,
 ) -> Result<Stats> {
     ensure!(
         !root
@@ -479,7 +532,12 @@ pub(crate) fn pack(
     );
     let mut homes = exclusions.project(root)?;
     let mut out = BufWriter::new(file);
-    let repository = repository(root)?;
+    // Restored files from an unborn branch have no Git metadata.
+    // The enclosing repository excludes the entire worktree directory.
+    let repository = match source {
+        Source::Plain => None,
+        _ => repository(root)?,
+    };
     let mut stats = Stats {
         files: 0,
         skipped: 0,
@@ -503,7 +561,7 @@ pub(crate) fn pack(
                     .any(|part| homes.contains(part)))
     };
     if stats.git {
-        if let Some(parent_has_git) = checkout {
+        if let Source::Checkout { parent_has_git } = source {
             // All linked checkouts borrow the one validated pack. Never
             // export another object store from a path inside a project.
             // An orphan checkout has files but no commit to link yet.

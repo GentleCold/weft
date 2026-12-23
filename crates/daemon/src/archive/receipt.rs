@@ -228,43 +228,31 @@ pub(super) fn local_layout(
 
 pub(crate) fn restored_checkouts(
     data: &Path,
-    root: &Path,
-    candidates: Vec<(String, String)>,
-) -> Result<Vec<String>> {
-    let db = Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut receipts = db.prepare(
-        "SELECT json_extract(layout, '$.plain'),
-         CASE WHEN json_type(layout, '$.plain') IS NULL THEN layout END,
-         CASE WHEN json_type(layout, '$.plain') IS NULL THEN json_extract(required, '$.history.lengths') END
-         FROM archive_receipts WHERE layout IS NOT NULL"
-    )?;
-    let mut rows = receipts.query([])?;
+    candidates: &[(PathBuf, super::FileId)],
+) -> Result<HashSet<PathBuf>> {
     let mut found = HashSet::new();
+    if candidates.is_empty() {
+        return Ok(found);
+    }
+    let db = Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // Older layouts have no installation path. A thread ID can outlive
+    // its original project, so it cannot establish directory ownership.
+    let mut receipts = db.prepare(
+        "SELECT json_extract(layout, '$.plain') FROM archive_receipts
+         WHERE json_type(layout, '$.plain') = 'object'",
+    )?;
+    let candidates: BTreeMap<_, _> = candidates.iter().map(|(path, id)| (path, id)).collect();
+    let mut rows = receipts.query([])?;
     while let Some(row) = rows.next()? {
-        if let Some(plain) = row.get::<_, Option<String>>(0)? {
-            let dirs: BTreeMap<String, super::FileId> = serde_json::from_str(&plain)?;
-            for (_, cwd) in &candidates {
-                if let Some(expected) = dirs.get(cwd) {
-                    if super::directory(cwd).is_ok_and(|(_, id)| id == *expected) {
-                        found.insert(cwd.clone());
-                    }
-                }
-            }
-            continue;
-        }
-        // Earlier installations recorded the incoming thread IDs and
-        // the exact folder layout, but no per-checkout file identity.
-        let layout: super::Layout = serde_json::from_str(&row.get::<_, String>(1)?)?;
-        let ids: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-        let paths = layout.paths(root, true).unwrap_or_default();
-        let restored = layout.paths(root.parent().unwrap_or(root), false)?;
-        for (id, cwd) in &candidates {
-            if ids.get(id).is_some() && paths.iter().chain(&restored).any(|p| p == Path::new(cwd)) {
-                found.insert(cwd.clone());
+        let dirs: BTreeMap<PathBuf, super::FileId> =
+            serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        for (path, expected) in dirs {
+            if candidates.get(&path) == Some(&&expected) {
+                found.insert(path);
             }
         }
     }
-    Ok(found.into_iter().collect())
+    Ok(found)
 }
 
 #[test]
@@ -285,11 +273,11 @@ fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<()> {
     let tree = &paths[1];
     std::fs::create_dir_all(tree)?;
     let cwd = tree.to_string_lossy().to_string();
-    let scan = || restored_checkouts(&root, &root, vec![("example".into(), cwd.clone())]);
+    let scan = || restored_checkouts(&root, &[super::directory(&cwd)?]);
     assert!(scan()?.is_empty());
     let receipt = local_layout(&layout, &paths, &paths)?;
     db.execute("INSERT INTO archive_receipts VALUES (?1, '{}')", [receipt])?;
-    assert_eq!(scan()?.as_slice(), std::slice::from_ref(&cwd));
+    assert!(scan()?.contains(tree));
     std::fs::rename(tree, root.join("moved"))?;
     std::fs::create_dir(tree)?;
     assert!(scan()?.is_empty());
@@ -300,7 +288,7 @@ fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<()> {
             r#"{"history":{"lengths":{"example":[1,0,true]}}}"#.to_owned(),
         ],
     )?;
-    assert_eq!(scan()?, [cwd]);
+    assert!(scan()?.is_empty());
     Ok(())
 }
 
