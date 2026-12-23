@@ -277,7 +277,26 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
         fs::write(home.join("sample"), b"private fixture")?;
         git(&tree, &["add", "private-home/sample"])?;
         commit(&tree)?;
+        let orphan = root.join(".weft/worktrees/new");
+        git(
+            &root,
+            &["worktree", "add", "--detach", ".weft/worktrees/new"],
+        )?;
+        git(&orphan, &["checkout", "--orphan", "first"])?;
+        fs::write(orphan.join("draft.txt"), "work in progress")?;
         let before = super::exclusions::remember(&dir, [])?;
+        let draft = pack(
+            &orphan,
+            &dir,
+            &mut tempfile::tempfile()?,
+            &before,
+            Some(true),
+        )?;
+        assert!(!draft.git && draft.files == 1);
+        git(
+            &root,
+            &["worktree", "remove", "--force", ".weft/worktrees/new"],
+        )?;
         super::exclusions::remember(&dir, [home])?;
         git(&root, &["worktree", "remove", group])?;
         assert!(pack(&root, &dir, &mut tempfile::tempfile()?, &before, None)?.git);
@@ -487,7 +506,13 @@ pub(crate) fn pack(
         if let Some(parent_has_git) = checkout {
             // All linked checkouts borrow the one validated pack. Never
             // export another object store from a path inside a project.
-            if parent_has_git && root.join(".git").is_file() {
+            // An orphan checkout has files but no commit to link yet.
+            if parent_has_git
+                && root.join(".git").is_file()
+                && !git(root, &["rev-parse", "--revs-only", "HEAD^{commit}"])?
+                    .stdout
+                    .is_empty()
+            {
                 let branch = current_branch(root)?;
                 let head = revision(root, "HEAD^{commit}")?;
                 header(&mut out, &Record::Checkout { branch, head })?;
@@ -731,7 +756,8 @@ fn relocate(parent: &Path, root: &Path, destination: &Path) -> Result<()> {
     let marker = root.join(".git");
     let contents = fs::read_to_string(&marker)?;
     let pointer = Path::new(
-        git_line(&contents)
+        contents
+            .trim_end_matches(['\r', '\n'])
             .strip_prefix("gitdir: ")
             .context("invalid Git link")?,
     );

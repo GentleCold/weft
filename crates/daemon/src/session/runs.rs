@@ -248,7 +248,7 @@ impl Session {
         if self.meta.creation.is_some() {
             return Err("Thread registration is still pending.".into());
         }
-        let destination = if let Some(ticket) = ticket {
+        if let Some(ticket) = ticket {
             let location = self.location.take().ok_or("The requesting turn expired.")?;
             let request = location.request;
             if request.ticket != ticket
@@ -259,18 +259,26 @@ impl Session {
             {
                 return Err("The requested location changed.".into());
             }
-            Some(crate::worktree::Selection {
-                directory: location.directory,
-                restored: false,
-            })
-        } else {
-            selected
-        };
-        if let Some(selection) = destination {
-            // HEAD can change while the request waits for the writer
-            // without changing the directory identity.
-            selection
-                .verify(&next.root, &next.cwd, next.worktree.as_deref())
+            if let Some(checkout) = &selected {
+                if checkout.directory != location.directory || checkout.restored {
+                    return Err("The selected checkout changed.".into());
+                }
+            } else {
+                if next.worktree.is_some()
+                    || crate::worktree::identity(&next.cwd).await? != location.directory
+                {
+                    return Err("The selected directory changed.".into());
+                }
+                self.writable()?;
+            }
+        }
+        if let Some(checkout) = selected {
+            checkout
+                .confirm(
+                    &next.root,
+                    &next.cwd,
+                    next.worktree.as_deref().ok_or("missing branch")?,
+                )
                 .await?;
             self.writable()?;
         }

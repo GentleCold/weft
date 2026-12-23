@@ -131,7 +131,7 @@ async fn scan(directory: &str, only: Option<&str>) -> Result<Vec<GitWorktree>, S
 // of a linked worktree to point to each other. Resolve relative links
 // from their respective directories, including Git's relative worktrees.
 pub(crate) fn administration(root: &Path) -> anyhow::Result<PathBuf> {
-    use crate::workspace::{git_line, linked};
+    use crate::workspace::linked;
     use anyhow::{ensure, Context};
     use std::fs;
     let read = |path: &Path| -> anyhow::Result<String> {
@@ -146,14 +146,16 @@ pub(crate) fn administration(root: &Path) -> anyhow::Result<PathBuf> {
     let line = read(&marker)?;
     let dir = root
         .join(
-            git_line(&line)
+            line.trim_end_matches(['\r', '\n'])
                 .strip_prefix("gitdir: ")
                 .context("invalid Git marker")?,
         )
         .canonicalize()?;
     let back = read(&dir.join("gitdir"))?;
     ensure!(
-        dir.join(git_line(&back)).canonicalize()? == marker.canonicalize()?,
+        dir.join(back.trim_end_matches(['\r', '\n']))
+            .canonicalize()?
+            == marker.canonicalize()?,
         "Git worktree belongs to a different directory"
     );
     Ok(dir)
@@ -215,6 +217,7 @@ pub async fn existing(directory: &str, branch: &str) -> Result<(String, Identity
 pub struct Selection {
     pub directory: Identity,
     pub restored: bool,
+    checkout: PathBuf,
 }
 
 impl Selection {
@@ -223,33 +226,39 @@ impl Selection {
         if directory.choice_stamp(&tree.branch, restored)? != tree.stamp {
             return Err("The checkout changed. Review the destination first.".into());
         }
-        let selected = Self {
+        if !restored {
+            verify(root, &tree.cwd, Some(&tree.branch), &directory).await?;
+        } else if !restored_folder(&identity(root).await?.path, &tree.cwd).await {
+            return Err("The restored directory changed.".into());
+        }
+        Ok(Self {
             directory,
             restored,
-        };
-        selected.verify(root, &tree.cwd, Some(&tree.branch)).await?;
-        Ok(selected)
+            checkout: PathBuf::from(&tree.root),
+        })
     }
 
-    pub async fn verify(
-        &self,
-        project: &str,
-        cwd: &str,
-        branch: Option<&str>,
-    ) -> Result<(), String> {
-        if self.restored {
-            let root = identity(project).await?;
-            if !restored_folder(&root.path, cwd).await {
-                return Err("The restored directory changed.".into());
-            }
+    // Repository discovery and validation finished outside the session.
+    // Only the selected directory and HEAD need a final writer-side check.
+    pub async fn confirm(&self, project: &str, cwd: &str, branch: &str) -> Result<(), String> {
+        if identity(cwd).await? != self.directory {
+            return Err("The selected directory changed.".into());
         }
-        verify(
-            project,
-            cwd,
-            branch.filter(|_| !self.restored),
-            &self.directory,
-        )
-        .await
+        let matches = if self.restored {
+            restored_folder(&identity(project).await?.path, cwd).await
+        } else {
+            let checkout = self.checkout.clone();
+            tokio::task::spawn_blocking(move || administration(&checkout).is_ok())
+                .await
+                .unwrap_or(false)
+                && line(&self.directory.path, &["symbolic-ref", "--quiet", "HEAD"]).await?
+                    == format!("refs/heads/{branch}")
+        };
+        if matches {
+            Ok(())
+        } else {
+            Err("The selected checkout changed.".into())
+        }
     }
 }
 
@@ -741,6 +750,15 @@ mod tests {
             ["custom/path", "feat/test"]
         );
         let marker = root.join(".weft/worktrees/my-tree/.git");
+        let admin = administration(&root.join(".weft/worktrees/my-tree")).unwrap();
+        for file in [&marker, &admin.join("gitdir")] {
+            let line = std::fs::read_to_string(file).unwrap();
+            std::fs::write(file, format!("{}\r\n", line.trim_end_matches(['\r', '\n']))).unwrap();
+        }
+        assert_eq!(
+            administration(&root.join(".weft/worktrees/my-tree")).unwrap(),
+            admin
+        );
         let original = std::fs::read(&marker).unwrap();
         std::fs::copy(root.join(".weft/worktrees/feat-test/.git"), &marker).unwrap();
         assert_eq!(list(cwd).await.unwrap().len(), 1);
