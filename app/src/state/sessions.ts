@@ -2339,6 +2339,9 @@ export function resolveDraft(sessionId: string, local: boolean): void {
   setContent((state) => { state.views[sessionId].conflict = undefined; });
   if (local) {
     held.editOwner = undefined;
+    // A text-only acknowledgement settles without updating the composer.
+    // Rebind its draft as soon as the author approves the move.
+    if (held.moving && held.unsentDraft) showDraft(sessionId, held.unsentDraft, undefined, false);
     held.moving = false;
     resumeFiles(sessionId, held, attachments);
     sendDraft(sessionId, held);

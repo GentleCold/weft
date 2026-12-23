@@ -33,7 +33,7 @@ globalThis.BroadcastChannel = undefined;
 globalThis.document = new EventTarget();
 globalThis.window = Object.assign(new EventTarget(), { matchMedia: () => ({}), setInterval: () => {} });
 const {
-  draftMarks, markComposer, restoreDraftMarks,
+  draftMarks, markComposer, restoreDraftMarks, resolveDraft,
   content, watch, unwatch, setDraft, resumeDraft, preloadRecent, rewind, prompt, closeAll, respond, liveIndex, interrupt,
 } = await vite.ssrLoadModule("/src/state/sessions.ts");
 const { pastPrompts } = await vite.ssrLoadModule("/src/lib/history.ts");
@@ -131,6 +131,25 @@ test("draft hints track real input, merged stashes and offline clears without re
   assert.equal(draftMarks().empty, undefined);
   assert.equal(draftMarks().a, undefined);
   assert.deepEqual(draftMarks().b, { owner: "machine", draft: true, stashes: 2, pending: [], synced: ["r1", "r2"] });
+});
+
+test("an approved move rebinds the local draft without moving the previous machine's tray", async (t) => {
+  const { target, receive } = await fixture(t);
+  setDraft("a", "pending");
+  markComposer("a", "machine", { synced: ["stash"] });
+  flush();
+  let next;
+  watch("a", { ...target, machineId: "new", meeting: {
+    open(events) { next = events; return target.meeting.open(events); },
+  } }, false);
+  next.onStatus("online");
+  await tick();
+  receive({ type: "draft", origin: "new", text: "remote", attachments: [] });
+  assert.equal(draftMarks().a.owner, "machine");
+  assert.equal(content.views.a.conflict.moved, true);
+  resolveDraft("a", true);
+  flush();
+  assert.deepEqual(draftMarks().a, { owner: "new", draft: true, stashes: 0, pending: [], synced: [] });
 });
 
 for (const next of ["", "newer"]) {
