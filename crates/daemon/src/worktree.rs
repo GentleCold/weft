@@ -410,7 +410,6 @@ pub async fn choices(
             && !s.needs_access
             && only.is_none_or(|wanted| wanted == branch)
             && !branches.contains(branch)
-            && plain_folder(&root, &s.cwd).await
         {
             bindings
                 .entry(s.cwd.as_str())
@@ -418,11 +417,16 @@ pub async fn choices(
                 .or_insert(branch);
         }
     }
-    let confirmed = if bindings.is_empty() {
+    let mut candidates = Vec::new();
+    for &cwd in bindings.keys() {
+        if plain_folder(&root, cwd).await {
+            candidates.push(cwd.to_owned());
+        }
+    }
+    let confirmed = if candidates.is_empty() {
         Default::default()
     } else {
         let data = config.data_dir.clone();
-        let candidates: Vec<_> = bindings.keys().map(|path| path.to_string()).collect();
         tokio::task::spawn_blocking(move || {
             let dirs = crate::archive::directories(&candidates)?;
             crate::archive::restored_checkouts(&data, &dirs)

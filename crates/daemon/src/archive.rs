@@ -600,7 +600,7 @@ pub fn pack(
             }
         }
     }
-    let mut repositories = Vec::new();
+    let mut repositories: Vec<Option<tempfile::TempDir>> = Vec::new();
     for (index, root) in source.paths.iter().enumerate() {
         let mut temp = tempfile::tempfile_in(data)?;
         let kind = match &source.layout.folders[index] {
@@ -611,11 +611,11 @@ pub fn pack(
             None => snapshot::Source::Project,
             Some(tree) => snapshot::Source::Checkout {
                 parent: &source.paths[tree.parent],
-                parent_has_git: repositories[tree.parent],
+                frozen: repositories[tree.parent].as_ref().map(|dir| dir.path()),
             },
         };
-        let project = snapshot::pack(root, data, &mut temp, &exclusions, kind)?;
-        repositories.push(project.git);
+        let (project, frozen) = snapshot::pack(root, data, &mut temp, &exclusions, kind)?;
+        repositories.push(frozen);
         stats.files += project.files;
         stats.git |= project.git;
         omitted = omitted.saturating_add(project.skipped);

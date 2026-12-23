@@ -277,6 +277,36 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
         fs::write(home.join("sample"), b"private fixture")?;
         git(&tree, &["add", "private-home/sample"])?;
         commit(&tree)?;
+        git(&tree, &["checkout", "--detach"])?;
+        let before = super::exclusions::remember(&dir, [])?;
+        let (_, frozen) = pack(
+            &root,
+            &dir,
+            &mut tempfile::tempfile()?,
+            &before,
+            Source::Project,
+        )?;
+        let frozen = frozen.context("missing parent repository")?;
+        let checkout = || -> Result<_> {
+            pack(
+                &tree,
+                &dir,
+                &mut tempfile::tempfile()?,
+                &before,
+                Source::Checkout {
+                    parent: &root,
+                    frozen: Some(frozen.path()),
+                },
+            )
+        };
+        assert!(checkout()?.0.git);
+        commit(&tree)?;
+        assert!(checkout()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("checkout commit missing"));
+        git(&tree, &["checkout", "example"])?;
         let orphan = root.join(".weft/worktrees/new");
         git(
             &root,
@@ -284,16 +314,15 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
         )?;
         git(&orphan, &["checkout", "--orphan", "first"])?;
         fs::write(orphan.join("draft.txt"), "work in progress")?;
-        let before = super::exclusions::remember(&dir, [])?;
         let mut first = tempfile::tempfile()?;
-        let draft = pack(
+        let (draft, _) = pack(
             &orphan,
             &dir,
             &mut first,
             &before,
             Source::Checkout {
                 parent: &root,
-                parent_has_git: true,
+                frozen: Some(&root),
             },
         )?;
         assert!(!draft.git && draft.files == 1);
@@ -313,7 +342,7 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
             &restored,
         )?;
         let mut second = tempfile::tempfile()?;
-        let copied = pack(&restored, &dir, &mut second, &before, Source::Plain)?;
+        let (copied, _) = pack(&restored, &dir, &mut second, &before, Source::Plain)?;
         assert!(!copied.git && copied.files == 1);
         commit(&copy)?;
         let child = ".weft/worktrees/first/nested";
@@ -344,7 +373,7 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
             &before,
             Source::Checkout {
                 parent: &root,
-                parent_has_git: true
+                frozen: Some(&root)
             }
         )
         .is_err());
@@ -370,7 +399,7 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
             &before,
             Source::Checkout {
                 parent: &root,
-                parent_has_git: true
+                frozen: Some(&root)
             }
         )
         .err()
@@ -389,6 +418,7 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
                 &before,
                 Source::Project
             )?
+            .0
             .git
         );
         let paths = super::exclusions::remember(&dir, [])?;
@@ -404,6 +434,7 @@ async fn removed_grouped_checkout_keeps_its_private_git_paths() -> Result<()> {
                 &paths,
                 Source::Project
             )?
+            .0
             .git
         );
         Ok(())
@@ -536,7 +567,7 @@ fn history(
     data: &Path,
     include: &impl Fn(&str) -> bool,
     out: &mut impl Write,
-) -> Result<Option<u64>> {
+) -> Result<Option<(u64, tempfile::TempDir)>> {
     let frozen = tempfile::tempdir_in(data)?;
     // Inspection failures, including Git's time and output limits, leave
     // the working files available without emitting a repository record.
@@ -556,7 +587,29 @@ fn history(
     bundle.rewind()?;
     header(out, &Record::Repository { branch, bytes })?;
     copy(&mut bundle, out, bytes)?;
-    Ok(Some(bytes))
+    Ok(Some((bytes, frozen)))
+}
+
+// The frozen repository borrows the source object store. Object existence
+// alone cannot establish that the bundle actually includes a detached HEAD.
+fn bundled(frozen: &Path, branch: Option<&str>, head: &str) -> Result<bool> {
+    if let Some(name) = branch {
+        ensure!(name.starts_with("refs/heads/"), "invalid checkout branch");
+        return Ok(revision(frozen, name)? == head);
+    }
+    let remaining = git(
+        frozen,
+        &[
+            "rev-list",
+            "--max-count=1",
+            head,
+            "--not",
+            "--branches",
+            "--tags",
+            "HEAD",
+        ],
+    )?;
+    Ok(remaining.stdout.is_empty())
 }
 
 pub(super) fn verify_checkout(repository: Option<&Path>, parent: &Path) -> Result<()> {
@@ -589,7 +642,7 @@ pub(crate) enum Source<'a> {
     Project,
     Checkout {
         parent: &'a Path,
-        parent_has_git: bool,
+        frozen: Option<&'a Path>,
     },
     Plain,
 }
@@ -600,7 +653,7 @@ pub(crate) fn pack(
     file: &mut File,
     exclusions: &super::exclusions::Paths,
     source: Source<'_>,
-) -> Result<Stats> {
+) -> Result<(Stats, Option<tempfile::TempDir>)> {
     ensure!(
         !root
             .iter()
@@ -659,26 +712,31 @@ pub(crate) fn pack(
                     .ancestors()
                     .any(|part| homes.contains(part)))
     };
+    let mut repository_refs = None;
     if stats.git {
-        if let Source::Checkout { parent_has_git, .. } = source {
+        if let Source::Checkout { frozen, .. } = source {
             // All linked checkouts borrow the one validated pack. Never
             // export another object store from a path inside a project.
             // An orphan checkout has files but no commit to link yet.
-            if parent_has_git
-                && root.join(".git").is_file()
+            let linked = root.join(".git").is_file()
                 && !git(root, &["rev-parse", "--revs-only", "HEAD^{commit}"])?
                     .stdout
-                    .is_empty()
-            {
+                    .is_empty();
+            if let Some(parent) = frozen.filter(|_| linked) {
                 let branch = current_branch(root)?;
                 let head = revision(root, "HEAD^{commit}")?;
+                ensure!(
+                    bundled(parent, branch.as_deref(), &head)?,
+                    "checkout commit missing from snapshot; save it on a branch and retry"
+                );
                 header(&mut out, &Record::Checkout { branch, head })?;
             } else {
                 stats.git = false;
                 stats.skipped += 1;
             }
-        } else if let Some(bytes) = history(root, data, &include, &mut out)? {
+        } else if let Some((bytes, frozen)) = history(root, data, &include, &mut out)? {
             size = bytes;
+            repository_refs = Some(frozen);
         } else {
             stats.git = false;
             stats.skipped += 1;
@@ -816,7 +874,7 @@ pub(crate) fn pack(
     }
     header(&mut out, &Record::End)?;
     out.flush()?;
-    Ok(stats)
+    Ok((stats, repository_refs))
 }
 
 fn copy(input: &mut impl Read, out: &mut impl Write, bytes: u64) -> Result<()> {
