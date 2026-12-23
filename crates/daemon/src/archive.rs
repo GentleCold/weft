@@ -579,6 +579,27 @@ pub fn pack(
         stats.files += 1;
     }
     let plain = restored_checkouts(data, &before)?;
+    if selection.is_some_and(<[_]>::is_empty) {
+        // Verify the recorded location before accepting a canonical path,
+        // including one which resolves to a different installed checkout.
+        for spec in config
+            .sessions
+            .values()
+            .filter(|s| s.worktree.is_some() && roots.contains(&s.cwd))
+        {
+            let parent = crate::workspace::expand_home(&spec.root).canonicalize()?;
+            let recorded = crate::workspace::expand_home(&spec.cwd);
+            let root = &source.paths[source.layout.at(&spec.cwd)?];
+            let projects = HashMap::from([(parent.clone(), 0)]);
+            ensure!(
+                layout::owner(&recorded, root, &projects)? == Some(0),
+                "checkout repository changed"
+            );
+            if !plain.contains(root) || root.join(".git").try_exists()? {
+                snapshot::check_checkout(root, &parent)?;
+            }
+        }
+    }
     let mut repositories = Vec::new();
     for (index, root) in source.paths.iter().enumerate() {
         let mut temp = tempfile::tempfile_in(data)?;
@@ -587,21 +608,7 @@ pub fn pack(
             _ if plain.contains(root) && !root.join(".git").try_exists()? => {
                 snapshot::Source::Plain
             }
-            None => {
-                // With no thread history, the picker can name a worktree
-                // directly. Its own Git bundle still needs the parent check.
-                if selection.is_some_and(<[_]>::is_empty) {
-                    for spec in config
-                        .sessions
-                        .values()
-                        .filter(|s| s.worktree.is_some() && roots.contains(&s.cwd))
-                    {
-                        let parent = crate::workspace::expand_home(&spec.root).canonicalize()?;
-                        snapshot::check_checkout(root, &parent)?;
-                    }
-                }
-                snapshot::Source::Project
-            }
+            None => snapshot::Source::Project,
             Some(tree) => snapshot::Source::Checkout {
                 parent: &source.paths[tree.parent],
                 parent_has_git: repositories[tree.parent],

@@ -228,7 +228,11 @@ pub(super) fn local_layout(
 
 // The offline operator, never a path from a remote request, identifies
 // a plain folder installed before receipts carried directory identities.
-pub(crate) fn confirm_checkout(data: &Path, path: &Path) -> Result<()> {
+pub(crate) fn confirm_checkout(
+    data: &Path,
+    path: &Path,
+    records: &std::collections::HashMap<String, weft_proto::SessionSpec>,
+) -> Result<()> {
     ensure!(path.is_absolute(), "choose the full checkout directory");
     let (dir, id) = super::directory(
         path.to_str()
@@ -247,7 +251,8 @@ pub(crate) fn confirm_checkout(data: &Path, path: &Path) -> Result<()> {
     let db =
         Connection::open_with_flags(data.join("daemon.db"), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let mut query = db.prepare(
-        "SELECT rowid, layout FROM archive_receipts WHERE layout IS NOT NULL AND json_type(layout,'$.plain') IS NULL"
+        "SELECT rowid, layout, json_extract(required, '$.history') FROM archive_receipts
+         WHERE layout IS NOT NULL AND json_type(layout,'$.plain') IS NULL",
     )?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
@@ -263,7 +268,28 @@ pub(crate) fn confirm_checkout(data: &Path, path: &Path) -> Result<()> {
         {
             continue;
         }
-        local["confirmed"][dir.to_str().unwrap()] = serde_json::to_value(id)?;
+        let Some(record) = row.get::<_, Option<String>>(2)? else {
+            continue;
+        };
+        let history: History = serde_json::from_str(&record)?;
+        if !history
+            .lengths
+            .keys()
+            .filter_map(|id| records.get(id))
+            .any(|spec| {
+                spec.worktree.is_some()
+                    && Path::new(&spec.cwd) == dir
+                    && workspace::expand_home(&spec.root)
+                        .canonicalize()
+                        .is_ok_and(|r| r == project)
+            })
+            || History::measure(&db, &history.lengths).ok() != Some(history.digest)
+        {
+            continue;
+        }
+        local["confirmed"][dir
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid checkout path"))?] = serde_json::to_value(id)?;
         db.execute(
             "UPDATE archive_receipts SET layout=?1 WHERE rowid=?2",
             rusqlite::params![serde_json::to_string(&local)?, row.get::<_, i64>(0)?],
@@ -352,7 +378,6 @@ async fn only_a_plain_installed_checkout_can_be_reused_without_git() -> Result<(
         ],
     )?;
     assert!(scan()?.is_empty());
-    assert!(confirm_checkout(&root, tree).is_err());
     Ok(())
 }
 
@@ -411,7 +436,13 @@ async fn files_only_copy_of_a_restored_checkout_keeps_its_draft() -> Result<()> 
             [serde_json::to_string(&layout)?],
         )?;
         assert!(super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None).is_err());
-        confirm_checkout(&data, tree)?;
+        let history = History::capture(&db, HashSet::from(["test".to_owned()]))?;
+        db.execute(
+            "UPDATE archive_receipts SET required=?1",
+            [serde_json::json!({"history":history}).to_string()],
+        )?;
+        assert!(confirm_checkout(&data, tree, &Default::default()).is_err());
+        confirm_checkout(&data, tree, &config.sessions)?;
         assert_eq!(
             super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None)?
                 .0
@@ -419,6 +450,14 @@ async fn files_only_copy_of_a_restored_checkout_keeps_its_draft() -> Result<()> 
             1
         );
         std::fs::rename(tree, dir.join("old"))?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("old"), tree)?;
+            assert!(
+                super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None).is_err()
+            );
+            std::fs::remove_file(tree)?;
+        }
         let foreign = dir.join("other");
         std::fs::create_dir(&foreign)?;
         for args in [

@@ -136,7 +136,11 @@ async fn main() -> anyhow::Result<()> {
             args.relay.is_none() && args.invite.is_none(),
             "use confirm-checkout without pairing options"
         );
-        archive::confirm_checkout(&data_dir, &directory)?;
+        let saved = sealed::read::<Saved>(&data_dir, "identity.enc")?
+            .context("use the paired installation")?;
+        let meeting = Meeting::new(&saved.relay, &relay::hex(&saved.private));
+        let records = node::recorded_sessions(&data_dir, &meeting.room)?;
+        archive::confirm_checkout(&data_dir, &directory, &records)?;
         println!("Confirmed the local checkout directory.");
         return Ok(());
     }

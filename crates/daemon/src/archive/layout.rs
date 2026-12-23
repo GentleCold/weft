@@ -43,7 +43,7 @@ pub(super) struct Source {
 
 // Weft may be opened on a subdirectory of the original repository.
 // The same suffix follows the worktree name on disk.
-fn owner(
+pub(super) fn owner(
     recorded: &Path,
     resolved: &Path,
     projects: &HashMap<PathBuf, usize>,

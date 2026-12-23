@@ -26,6 +26,13 @@ pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) ->
         .map_err(|_| anyhow::anyhow!("private paths unavailable"))?;
     let mut saved: HashSet<PathBuf> = crate::sealed::read(data, FILE)?.unwrap_or_default();
     let mut grouped: HashSet<PathBuf> = crate::sealed::read(data, GROUPED)?.unwrap_or_default();
+    // Once a path has been treated as flat, Git history can contain
+    // its old relative name even if a deeper checkout now occupies it.
+    let flat: HashSet<_> = saved
+        .iter()
+        .map(|p| folded(p))
+        .filter(|p| !grouped.contains(p))
+        .collect();
     let before = saved.len();
     let classified = grouped.len();
     for path in paths {
@@ -38,7 +45,10 @@ pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) ->
                 saved.insert(resolve_home(repo)?.join(relative));
                 let rest = home.strip_prefix(repo.join(".weft/worktrees"))?;
                 if rest.components().count() > relative.components().count() + 1 {
-                    grouped.insert(folded(home));
+                    let key = folded(home);
+                    if !flat.contains(&key) {
+                        grouped.insert(key);
+                    }
                 }
             }
         }
@@ -56,6 +66,22 @@ pub(crate) fn remember(data: &Path, paths: impl IntoIterator<Item = PathBuf>) ->
         saved: saved.iter().map(|p| folded(p)).collect(),
         grouped,
     })
+}
+
+#[test]
+fn regrouping_keeps_the_original_flat_exclusion() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let checkout = root.join(".weft/worktrees/topic/private");
+    let home = checkout.join("home");
+    std::fs::create_dir_all(&home)?;
+    crate::sealed::write(&root, FILE, &HashSet::from([home.clone()]))?;
+    std::fs::write(checkout.join(".git"), "gitdir: example")?;
+    remember(&root, [home])?;
+    let paths = remember(&root, [])?.project(&root)?;
+    assert!(paths.contains(Path::new("private/home")));
+    assert!(paths.contains(Path::new("home")));
+    Ok(())
 }
 
 fn overrides() -> impl Iterator<Item = &'static str> {

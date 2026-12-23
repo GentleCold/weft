@@ -40,6 +40,20 @@ pub struct Node {
     cleanup: tokio::sync::Notify,
 }
 
+type Records = HashMap<String, SessionSpec>;
+const FORMAT: u64 = 1;
+
+fn journal(data: &std::path::Path, room: &str) -> PathBuf {
+    data.join(format!("sessions-{room}.json"))
+}
+
+pub(crate) fn recorded_sessions(data: &std::path::Path, room: &str) -> anyhow::Result<Records> {
+    let (version, sessions): (u64, Records) =
+        serde_json::from_slice(&std::fs::read(journal(data, room))?)?;
+    anyhow::ensure!(version == FORMAT, "unrecognized session journal");
+    Ok(sessions)
+}
+
 impl Node {
     pub fn new(
         store: Store,
@@ -182,8 +196,7 @@ impl Node {
         checked: &mut HashSet<String>,
         removed: &mut HashSet<(String, String)>,
     ) {
-        const FORMAT: u64 = 1;
-        let path = self.data_dir.join(format!("sessions-{room}.json"));
+        let path = journal(&self.data_dir, room);
         let restored = tokio::fs::read(&path).await.ok().and_then(|bytes| {
             serde_json::from_slice::<(u64, HashMap<String, SessionSpec>)>(&bytes).ok()
         });
