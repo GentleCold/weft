@@ -57,7 +57,7 @@ pub(crate) async fn read(
                             resolved = crate::worktree::selected(
                                 project,
                                 config,
-                                &tree.stamp,
+                                &weft_proto::WorktreeSource::Existing(tree.clone()),
                                 &tree.branch,
                             )
                             .await

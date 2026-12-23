@@ -10,6 +10,7 @@ import type { RemoteTicket } from "./RemoteTicket";
 import type { SessionSpec } from "./SessionSpec";
 import type { ThreadLink } from "./ThreadLink";
 import type { ThreadSelection } from "./ThreadSelection";
+import type { WorktreeSource } from "./WorktreeSource";
 
 export type HubToDaemon = { "type": "providers_checked", request_id: string, ok: boolean, } | { "type": "remote_claimed", job: string, challenge: string, } | { "type": "inspect_remote", job: string, challenge: string, project: ProjectLocation, } | { "type": "remote_peers", machine: string, machines: Array<PeerMachine>, } | { "type": "remote_route", ticket: RemoteTicket, scope: RemoteScope | null, peer: Endpoint, } | { "type": "remote_closed", job: string, reason: string, } | { "type": "links_retired", scopes: Array<string>, } | { "type": "thread_events", marks: { [key in string]: EventMarks }, } | { "type": "thread_routes",
 /**
@@ -44,7 +45,7 @@ projects: Array<ProjectLocation>, sessions: Array<SessionSpec>,
 /**
  * Launch with the local forwarding address. Only Access chooses its destination.
  */
-via: boolean, } | { "type": "confirm_deletion", request_id: string, challenge: string, } | { "type": "thread_deletion", request_id: string, error: string | null, } | { "type": "prepare_archive", request_id: string, id: string, } | { "type": "archive_settled", request_id: string, } | { "type": "discard_copy", request_id: string, target: string, } | { "type": "prepare_run", request_id: string, id: string, run_id: string, next: SessionSpec, checkout: boolean, existing?: string, ticket?: string, } | { "type": "make_worktree", project_id?: string, existing?: string, request_id: string, cwd: string, branch: string, } | { "type": "copy_session",
+via: boolean, } | { "type": "confirm_deletion", request_id: string, challenge: string, } | { "type": "thread_deletion", request_id: string, error: string | null, } | { "type": "prepare_archive", request_id: string, id: string, } | { "type": "archive_settled", request_id: string, } | { "type": "discard_copy", request_id: string, target: string, } | { "type": "prepare_run", request_id: string, id: string, run_id: string, next: SessionSpec, checkout: boolean, existing?: WorktreeSource, ticket?: string, } | { "type": "make_worktree", project_id?: string, existing?: WorktreeSource, request_id: string, cwd: string, branch: string, } | { "type": "copy_session",
 /**
  * Index and sequence of a completed response. Fork at the end of its turn.
  */

@@ -747,8 +747,10 @@ export class Catalog {
       ...projects, ...presets, ...sessions], defaults, previous?.id);
   }
 
-  hasCheckoutBinding(session: Session) {
+  hasCheckoutBinding(session: Session, source?: ThreadRevision) {
     for (const row of this.sessions.values()) {
+      if (source && (source.id !== row.id || source.run_id !== row.run_id ||
+          source.archive_seen !== (row.archive_revision ?? 0))) continue;
       if (row.project_id === session.project_id && row.cwd === session.cwd && row.worktree &&
           row.worktree === session.worktree && !row.archived && !row.needs_access) return true;
     }
@@ -872,7 +874,8 @@ export class Catalog {
     check(project.id !== old.project_id || worktree || old.worktree || project.cwd !== old.cwd);
     const session = { ...old, run_id: random(), project_id: project.id, cwd: project.cwd, worktree };
     const command: Preparation = { type: "prepare_run", request_id, id, run_id: old.run_id,
-      next: this.spec(session), checkout: false, existing: worktree ? key(move.stamp!) : undefined, ticket: key(move.ticket) };
+      next: this.spec(session), checkout: false, ticket: key(move.ticket),
+      existing: worktree ? { branch: worktree, stamp: key(move.stamp!) } : undefined };
     return { session, command };
   }
 
@@ -888,7 +891,6 @@ export class Catalog {
     const choice = m.type === "create_session" || m.type === "continue_session" ? m : null;
     const reuse = choice?.reuse;
     const discovered = reuse && "branch" in reuse ? reuse : undefined;
-    const existing = discovered ? key(discovered.stamp) : undefined;
     if (discovered) {
       // Older daemons ignore extra fields and could mistake reuse for creation.
       check(machine.worktree_discovery === true);
@@ -902,6 +904,12 @@ export class Catalog {
     const checkout = reuse && !("branch" in reuse) ? this.observed(reuse) : undefined;
     check(!checkout || !branch && checkout.project_id === p.id && checkout.worktree &&
       !checkout.archived && !checkout.needs_access);
+    // Older clients name the donor thread. Keep its revision through both
+    // phases and ask capable daemons to validate the actual checkout.
+    const donor = checkout && machine.worktree_discovery && !(m.type === "continue_session" && m.id === checkout.id)
+      ? { id: checkout.id, run_id: checkout.run_id, archive_seen: checkout.archive_revision ?? 0 } : undefined;
+    const existing = discovered ? { branch: discovered.branch, stamp: key(discovered.stamp) } : donor;
+    const cwd = existing ? p.cwd : checkout?.cwd ?? p.cwd;
     if (m.type === "continue_session") {
       const old = this.observed(m);
       check(!active(old) && !old.needs_access && this.owner(old) === machine.id);
@@ -909,14 +917,14 @@ export class Catalog {
       const session = { ...old, run_id: target, provider_id, model, project_id: p.id, preset_id: b.id,
         effort: b.cli === "agy" ? selection.effort :
           m.effort ?? (this.presets.get(old.preset_id)?.cli === b.cli ? old.effort : effort),
-        cwd: checkout?.cwd ?? p.cwd, worktree: checkout?.worktree ?? branch };
+        cwd, worktree: checkout?.worktree ?? branch };
       return { machine: machine.id, session, command: { type: "prepare_run", request_id, id: old.id,
         run_id: old.run_id, next: this.spec(session), checkout: !!branch && !existing, existing } };
     }
     // A native conversation can resolve to a different CLI default model.
     const importingDefault = m.type === "import_session" && b.cli === "agy" && !model;
     const session: Session = {
-      id: target, avatar: this.avatar(p.id, target), run_id: target, provider_id, model, project_id: p.id, preset_id: b.id, cwd: source?.cwd ?? checkout?.cwd ?? p.cwd,
+      id: target, avatar: this.avatar(p.id, target), run_id: target, provider_id, model, project_id: p.id, preset_id: b.id, cwd: source?.cwd ?? cwd,
       worktree: source ? source.worktree : checkout?.worktree ?? branch, forked_from: source?.id ?? null,
       named: source?.named ?? false, title: source?.named ? source.title : "",
       pinned: false, archived: null, needs_access: source?.needs_access ?? false, state: "idle", unread: false,
@@ -932,7 +940,8 @@ export class Catalog {
     const command: Preparation | null = source ? { type: "copy_session", request_id, source: source.id, target, through }
       : m.type === "import_session" ? { type: "import_session", request_id, target, cwd: p.cwd,
           preset_id: b.id, cli_session: field(m.cli_session, 8192), title: session.title }
-      : branch ? { type: "make_worktree", request_id, project_id: p.id, cwd: p.cwd, branch, existing } : null;
+      : session.worktree && (branch || donor) ? { type: "make_worktree", request_id,
+          project_id: p.id, cwd: p.cwd, branch: session.worktree, existing } : null;
     return { machine: machine.id, session, command };
   }
 }

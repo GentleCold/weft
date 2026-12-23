@@ -318,12 +318,25 @@ impl Selection {
 pub async fn selected(
     project: &weft_proto::ProjectLocation,
     config: &crate::session::Config,
-    stamp: &str,
+    source: &weft_proto::WorktreeSource,
     branch: &str,
 ) -> Result<(GitWorktree, Selection), String> {
+    use weft_proto::WorktreeSource;
+    let matches = |tree: &GitWorktree| match source {
+        WorktreeSource::Existing(choice) => choice.branch == branch && tree.stamp == choice.stamp,
+        WorktreeSource::Thread(revision) => {
+            config.available_session(&revision.id, true).is_ok_and(|s| {
+                s.run_id == revision.run_id
+                    && s.archive_revision == revision.archive_seen
+                    && s.project_id == project.id
+                    && s.worktree.as_deref() == Some(branch)
+                    && Path::new(&s.cwd) == Path::new(&tree.cwd)
+            })
+        }
+    };
     let (entries, restored) = choices(project, config, Some(branch)).await?;
     for (trees, plain) in [(entries, false), (restored, true)] {
-        if let Some(tree) = trees.into_iter().find(|tree| tree.stamp == stamp) {
+        if let Some(tree) = trees.into_iter().find(matches) {
             let selected = Selection::check(&project.cwd, &tree, plain).await?;
             return Ok((tree, selected));
         }
@@ -458,6 +471,20 @@ pub(crate) async fn restored_folder(root: &Path, cwd: &str) -> bool {
             .iter()
             .any(|path| path.starts_with(&directory.path))
     })
+}
+
+// A previous direct checkout may now only contain nested checkouts.
+// Detach that obsolete run location. Never skip a live replacement.
+pub(crate) async fn historical_group(project: &Path, path: &Path) -> Result<bool, String> {
+    if path.parent() != Some(&project.join(".weft/worktrees"))
+        || tokio::fs::try_exists(path.join(".git"))
+            .await
+            .map_err(|e| e.to_string())?
+    {
+        return Ok(false);
+    }
+    let roots = registered_roots(project, None).await?;
+    Ok(!roots.iter().any(|p| p == path) && roots.iter().any(|p| p.starts_with(path)))
 }
 
 async fn registered_roots(root: &Path, cached: Option<&str>) -> Result<Vec<PathBuf>, String> {
@@ -1064,9 +1091,11 @@ mod tests {
         std::fs::create_dir(&plain).unwrap();
         let plain = plain.to_str().unwrap();
         assert!(restored_folder(&root, plain).await);
+        assert!(!historical_group(&root, Path::new(plain)).await.unwrap());
         let child = ".weft/worktrees/plain/child";
         run(&["worktree", "add", "-b", "child", child]);
         assert!(!restored_folder(&root, plain).await);
+        assert!(historical_group(&root, Path::new(plain)).await.unwrap());
         run(&["-C", child, "checkout", "--detach"]);
         let (visible, raw) = scan(root.to_str().unwrap(), Some("child")).await.unwrap();
         assert!(visible.is_empty());

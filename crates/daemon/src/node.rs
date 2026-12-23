@@ -412,7 +412,7 @@ impl Node {
         project_id: &str,
         cwd: &str,
         branch: &str,
-        stamp: &str,
+        source: &weft_proto::WorktreeSource,
     ) -> Result<(String, worktree::Selection), String> {
         if !self
             .config()
@@ -438,7 +438,7 @@ impl Node {
             .lock()
             .unwrap()
             .insert((cwd.to_owned(), branch.to_owned()));
-        let (tree, selected) = worktree::selected(project, &current, stamp, branch).await?;
+        let (tree, selected) = worktree::selected(project, &current, source, branch).await?;
         if tree.branch != branch || guard.is_none() && !selected.restored() {
             return Err("Invalid worktree destination.".into());
         }
@@ -482,13 +482,13 @@ impl Node {
         project_id: &str,
         root: &str,
         branch: &str,
-        existing: Option<&str>,
+        existing: Option<&weft_proto::WorktreeSource>,
     ) -> Result<(String, bool), String> {
-        let Some(stamp) = existing else {
+        let Some(source) = existing else {
             return Ok((worktree::prepare(root, branch).await?, false));
         };
         let (cwd, tree) = self
-            .existing_worktree(project_id, root, branch, stamp)
+            .existing_worktree(project_id, root, branch, source)
             .await?;
         tree.confirm(root, &cwd, branch).await?;
         self.checked_destination(project_id, root, cwd, Some(branch), Some(&tree))
@@ -539,7 +539,7 @@ impl Node {
         run_id: &str,
         mut next: SessionSpec,
         checkout: bool,
-        existing: Option<String>,
+        existing: Option<weft_proto::WorktreeSource>,
         ticket: Option<String>,
     ) -> Result<(String, bool), String> {
         let config = self.config();
@@ -548,13 +548,13 @@ impl Node {
             return Err("The thread changed. Review its current workspace first.".into());
         }
         let mut selected = None;
-        if let Some(stamp) = existing {
+        if let Some(source) = existing {
             if checkout {
                 return Err("Invalid worktree destination.".into());
             }
             let branch = next.worktree.as_deref().ok_or("missing branch")?;
             let (cwd, directory) = self
-                .existing_worktree(&next.project_id, &next.root, branch, &stamp)
+                .existing_worktree(&next.project_id, &next.root, branch, &source)
                 .await?;
             next.cwd = cwd;
             selected = Some(directory);

@@ -735,7 +735,7 @@ pub enum HubToDaemon {
         checkout: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        existing: Option<String>,
+        existing: Option<WorktreeSource>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         ticket: Option<String>,
@@ -748,7 +748,7 @@ pub enum HubToDaemon {
         project_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
-        existing: Option<String>,
+        existing: Option<WorktreeSource>,
         request_id: String,
         cwd: String,
         branch: String,

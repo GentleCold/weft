@@ -187,6 +187,13 @@ impl Source {
                 // single project never grants access to that other checkout.
                 continue;
             };
+            if !current.contains(&cwd)
+                && tokio::runtime::Handle::current()
+                    .block_on(crate::worktree::historical_group(&paths[parent], &path))
+                    .map_err(anyhow::Error::msg)?
+            {
+                continue;
+            }
             let pos = if let Some(&at) = known.get(&path) {
                 at
             } else {

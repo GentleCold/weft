@@ -392,7 +392,7 @@ async fn connection(
                             let node = node.clone();
                             prepare(answer, request_id, move |request_id| async move {
                                 let (cwd, restored) = destination(node.make_worktree(project_id.as_deref().unwrap_or_default(),
-                                    &cwd, &branch, existing.as_deref()).await);
+                                    &cwd, &branch, existing.as_ref()).await);
                                 DaemonToHub::WorktreeMade { request_id, cwd, restored }
                             });
                         }

@@ -765,14 +765,36 @@ test("Git discovery opens a branch without requesting a new checkout or needing 
   assert.throws(() => hub.start({ ...create, reuse: { ...create.reuse, branch: "" } }, "request"));
   assert.throws(() => hub.start({ ...create, reuse: { branch: "feat/test" } }, "request"));
   assert.deepEqual(hub.start(create, "request").command, {
-    type: "make_worktree", request_id: "request", project_id: project, branch: "feat/test", cwd: parent.cwd, existing: create.reuse.stamp,
+    type: "make_worktree", request_id: "request", project_id: project, branch: "feat/test", cwd: parent.cwd, existing: create.reuse,
   });
   const edit = { ...create, type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0 };
   const change = hub.start(edit, "request");
-  assert.equal(change.command.existing, create.reuse.stamp);
+  assert.deepEqual(change.command.existing, create.reuse);
   assert.equal(change.command.checkout, false);
   assert.equal(change.command.next.worktree, "feat/test");
   assert.equal(hub.start({ ...edit, reuse: null, worktree: "feat/test" }, "request").command.checkout, true);
+});
+
+test("legacy cross-thread choices use discovery when available and retain the donor revision", () => {
+  const { hub, machine, project, preset, parent } = catalog();
+  const donor = { ...parent, id: "f".repeat(32), worktree: "topic", cwd: "/example/.weft/worktrees/topic" };
+  const reuse = { id: donor.id, run_id: donor.run_id, archive_seen: 0 };
+  hub.sessions.set(donor.id, donor);
+  const create = { type: "create_session", preset_id: preset, project_id: project, model: "sample",
+    worktree: null, reuse };
+  assert.equal(hub.start(create, "request").command, null);
+  hub.machines.get(machine).worktree_discovery = true;
+  const edit = { ...create, type: "continue_session", id: parent.id, run_id: parent.run_id, archive_seen: 0 };
+  for (const request of [create, edit]) {
+    const { command, session } = hub.start(request, "request");
+    assert.deepEqual(command.existing, reuse);
+    assert.equal(session.cwd, parent.cwd);
+    assert.equal(session.worktree, donor.worktree);
+  }
+  assert.equal(hub.start({ ...edit, ...reuse }, "request").command.existing, undefined);
+  assert.ok(hub.hasCheckoutBinding(donor, reuse));
+  hub.sessions.set(donor.id, { ...donor, run_id: "e".repeat(32) });
+  assert.ok(!hub.hasCheckoutBinding(donor, reuse));
 });
 
 test("a restored checkout still needs a live binding when preparation completes", () => {
@@ -871,7 +893,7 @@ test("turn-end location changes preserve the current selection and require the o
   assert.notEqual(session.run_id, parent.run_id);
   assert.equal(command.ticket, move.ticket);
   assert.equal(command.checkout, false);
-  assert.equal(command.existing, move.stamp);
+  assert.deepEqual(command.existing, { branch: move.worktree, stamp: move.stamp });
   assert.throws(() => change({ stamp: null }));
   assert.throws(() => hub.relocate("f".repeat(32), parent.id, move, "request"));
   assert.throws(() => change({ archive_seen: 1 }));

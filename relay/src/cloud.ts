@@ -2,7 +2,7 @@
 import { DurableObject } from "cloudflare:workers";
 import qr from "qrcode-generator";
 import type {
-  ClientToHub, CloudReply, CloudRequest, DaemonToHub, HubHandshake, HubToClient, HubToDaemon, Release, Session,
+  ClientToHub, CloudReply, CloudRequest, DaemonToHub, HubHandshake, HubToClient, HubToDaemon, Release, Session, ThreadRevision,
 } from "../../app/src/proto";
 import { PROTOCOL_VERSION } from "../../app/src/proto/constants";
 import { Access, verifyProof, verifySignature } from "./access";
@@ -78,7 +78,7 @@ interface Waiting {
   machine: string;
   session: Session;
   previous?: string;
-  existing?: boolean;
+  existing?: boolean | ThreadRevision;
   locationOnly?: boolean;
   switchThrough?: number;
   expires: number;
@@ -753,7 +753,8 @@ export class CloudHub extends DurableObject<Env> {
           job.previous !== previous || job.machine !== machine) throw new Error("already switching");
       this.untrack(prior[0]);
     } else if (this.waiting.size >= 32) throw new Error("machine offline or busy");
-    const existing = "existing" in command && !!command.existing || undefined;
+    const source = "existing" in command && command.existing;
+    const existing = source && ("id" in source ? source : true) || undefined;
     // A tune can land while either a UI or CLI checkout is being verified.
     const locationOnly = previous && this.catalog.sessions.get(session.id)?.effort === session.effort || undefined;
     this.track(id, { machine, session, previous, existing, locationOnly, switchThrough,
@@ -943,9 +944,10 @@ export class CloudHub extends DurableObject<Env> {
       if (!m.cwd || typeof m.cwd !== "string" || m.cwd.length > 8192) error = "no worktree was made";
       else session.cwd = m.cwd;
     }
-    if ((m.type === "run_prepared" || m.type === "worktree_made") && m.restored &&
-        (!job.existing || !this.catalog.hasCheckoutBinding(session))) {
-      error = "the restored checkout is no longer available";
+    const donor = typeof job.existing === "object" ? job.existing : undefined;
+    if ((m.type === "run_prepared" || m.type === "worktree_made") && (m.restored || donor) &&
+        (!job.existing || !this.catalog.hasCheckoutBinding(session, donor))) {
+      error = "the shared checkout is no longer available";
     }
     if (this.catalog.owner(session) !== machine || !this.catalog.projects.has(session.project_id)) {
       error = "session destination no longer exists";
@@ -953,7 +955,7 @@ export class CloudHub extends DurableObject<Env> {
     if (!error) {
       try {
         if (copied) await this.catalog.commit([session]);
-        else await this.catalog.commitChoice(session, { locationOnly: job.locationOnly, existing: job.existing });
+        else await this.catalog.commitChoice(session, { locationOnly: job.locationOnly, existing: !!job.existing });
       } catch (failure) {
         // A committed local copy can be replayed after reconnect.
         if (copied) this.machine(machine)?.close(1011, "copy registration unavailable");

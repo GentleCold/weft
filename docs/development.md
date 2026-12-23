@@ -51,7 +51,10 @@ From 0.1.33, clients query the daemon for local Git worktrees by registered
 project ID. The daemon advertises `worktree_discovery` at registration and
 the Hub advertises the matching feature to clients. Reuse accepts a thread revision or a discovered branch
 with a stamp identifying the selected directory and branch. Older
-Hubs reject a branch in place of a revision. The daemon resolves and verifies
+Hubs reject a branch in place of a revision. With discovery, a revision
+from an older client must still match the source thread and checkout at
+preparation and publication. Keeping the current thread's own location does
+not require a lookup. The daemon resolves and verifies
 the checkout again before use. A live main turn can request a location change
 on its own thread. Only a successful, idle turn reports that request to the
 Hub. The Hub checks owner and revision and uses the usual two-phase run
