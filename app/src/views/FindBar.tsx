@@ -1,7 +1,6 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, flush, onSettled, Show } from "solid-js";
 
 import { HIT_LIMIT } from "../lib/find";
-import { currentVisit } from "../state/ui";
 import { t } from "../strings";
 import { Icon, IconButton } from "./ui";
 
@@ -33,18 +32,19 @@ export function findBar(
     setText(value);
     reveal({ index: 0 });
   };
-  const open = (initial?: string) => {
+  const open = (initial?: string, waiting?: HTMLInputElement | null) => {
     prepare();
     if (initial !== undefined) change(initial);
     else if (!opened()) reveal({ index: request().index });
     show(true);
-    const current = currentVisit();
-    requestAnimationFrame(() => {
-      if (current() && field?.isConnected && field.getClientRects().length) {
-        field.focus();
-        field.select();
-      }
-    });
+    // Commit before returning to the keyboard. This also lets a slow reader
+    // hand off the latest selection without an unfocused animation frame.
+    flush();
+    if (!field?.isConnected || !field.getClientRects().length) return;
+    const caret = waiting?.value ? [waiting.selectionStart, waiting.selectionEnd] as const : undefined;
+    field.focus({ preventScroll: true });
+    if (caret) field.setSelectionRange(...caret);
+    else field.select();
   };
   const close = () => { state.editing = undefined; show(false); };
   const dismiss = () => { close(); restore(); };
@@ -62,7 +62,10 @@ export function findBar(
       field.setSelectionRange(old.selectionStart, old.selectionEnd);
     });
     return <>
-      <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={() => open()}>
+      <button class="code-find" type="button" title={t.git.find} aria-label={t.git.find} onClick={(e) => {
+        const waiting = e.currentTarget.closest(".dock-view")?.querySelector<HTMLInputElement>(".pending-find:focus");
+        open(waiting?.value || undefined, waiting);
+      }}>
         <Icon name="search" />
       </button>
       <Show when={opened()}>
@@ -78,7 +81,7 @@ export function findBar(
               step(event.shiftKey ? -1 : 1);
             }
           }}>
-          <input class="find-field" ref={field} type="text" aria-label={t.git.find} placeholder={t.git.find}
+          <input ref={field} type="text" aria-label={t.git.find} placeholder={t.git.find}
             maxlength={256}
             onFocus={() => { state.editing = field; }}
             onBlur={() => {

@@ -112,7 +112,6 @@ export function findInReader(reader: HTMLElement) {
   const controller = new AbortController();
   const { signal } = controller;
   const pending = reader.querySelector<HTMLInputElement>(".pending-find")!;
-  let opening: HTMLButtonElement | undefined;
   let switched = false;
   let composing = false;
   const attempt = () => {
@@ -133,24 +132,7 @@ export function findInReader(reader: HTMLElement) {
     }
     const button = target.querySelector<HTMLButtonElement>(".code-find");
     if (button?.getClientRects().length) {
-      if (pending.hidden) {
-        button.click();
-        return true;
-      }
-      // Wait for Solid to mount the real field before releasing the keyboard.
-      const input = button.parentElement?.querySelector<HTMLInputElement>(".find-field");
-      if (!input) {
-        if (opening !== button) {
-          opening = button;
-          button.click();
-        }
-        return false;
-      }
-      const { value, selectionStart, selectionEnd } = pending;
-      input.value = value;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.focus({ preventScroll: true });
-      input.setSelectionRange(selectionStart, selectionEnd);
+      button.click();
       return true;
     }
     const source = target.querySelector<HTMLButtonElement>(".viewer-file .show-source");
