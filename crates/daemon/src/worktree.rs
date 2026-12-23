@@ -322,21 +322,33 @@ pub async fn selected(
     branch: &str,
 ) -> Result<(GitWorktree, Selection), String> {
     use weft_proto::WorktreeSource;
-    let matches = |tree: &GitWorktree| match source {
-        WorktreeSource::Existing(choice) => choice.branch == branch && tree.stamp == choice.stamp,
+    // Git uses ordinary paths even when a restored Windows thread
+    // records a verbatim path. Compare the canonical directory identity
+    // with discovery, including the checkout type and branch.
+    let donor = match source {
         WorktreeSource::Thread(revision) => {
-            config.available_session(&revision.id, true).is_ok_and(|s| {
-                s.run_id == revision.run_id
-                    && s.archive_revision == revision.archive_seen
-                    && s.project_id == project.id
-                    && s.worktree.as_deref() == Some(branch)
-                    && Path::new(&s.cwd) == Path::new(&tree.cwd)
-            })
+            let s = config.available_session(&revision.id, true)?;
+            if s.run_id != revision.run_id
+                || s.archive_revision != revision.archive_seen
+                || s.project_id != project.id
+                || s.worktree.as_deref() != Some(branch)
+            {
+                return Err("The source thread changed.".into());
+            }
+            Some(identity(&s.cwd).await?)
         }
+        WorktreeSource::Existing(_) => None,
     };
     let (entries, restored) = choices(project, config, Some(branch)).await?;
     for (trees, plain) in [(entries, false), (restored, true)] {
-        if let Some(tree) = trees.into_iter().find(matches) {
+        let stamp = match (source, &donor) {
+            (WorktreeSource::Existing(choice), _) if choice.branch == branch => {
+                choice.stamp.clone()
+            }
+            (_, Some(dir)) => dir.choice_stamp(branch, plain)?,
+            _ => break,
+        };
+        if let Some(tree) = trees.into_iter().find(|tree| tree.stamp == stamp) {
             let selected = Selection::check(&project.cwd, &tree, plain).await?;
             return Ok((tree, selected));
         }
@@ -1055,6 +1067,30 @@ mod tests {
         let path = resolve(cwd, "feat/test").await.unwrap();
         assert_eq!(std::fs::canonicalize(path).unwrap(), tree);
         let target = tree.to_str().unwrap();
+        // The donor keeps its canonical path (verbatim on Windows);
+        // Git reports its own spelling in the worktree inventory.
+        let project_ref = weft_proto::ProjectLocation {
+            id: "project".into(),
+            name: "Test".into(),
+            cwd: cwd.into(),
+        };
+        let mut config = crate::session::Config::default();
+        let donor = weft_proto::WorktreeSource::Thread(weft_proto::ThreadRevision {
+            id: "source".into(),
+            run_id: "run".into(),
+            archive_seen: 0,
+        });
+        config.sessions.insert("source".into(), serde_json::from_value(serde_json::json!({
+            "id":"source", "run_id":"run", "project_id":"project", "preset_id":"preset",
+            "root":project, "cwd":tree.canonicalize().unwrap(), "worktree":"feat/test", "archived":false
+        })).unwrap());
+        assert!(selected(&project_ref, &config, &donor, "feat/test")
+            .await
+            .is_ok());
+        config.sessions.get_mut("source").unwrap().cwd = cwd.into();
+        assert!(selected(&project_ref, &config, &donor, "feat/test")
+            .await
+            .is_err());
         let original = identity(target).await.unwrap();
         let selected = list(cwd)
             .await
