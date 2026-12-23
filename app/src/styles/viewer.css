@@ -634,3 +634,4 @@ button.diff-no { color: var(--link); padding-block: 0; }
 .diff-text::highlight(weft-match) { background: var(--yellow); color: var(--ink); }
 .diff-text::highlight(weft-current) { background: var(--orange); color: var(--ink); }
 .diff-text[data-match] { background: var(--yellow); }
+.find-unavailable { flex: none; padding: 6px 12px; text-align: center; }

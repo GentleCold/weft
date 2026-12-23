@@ -110,6 +110,7 @@ export function findInReader(reader: HTMLElement) {
   let switched = false;
   const attempt = () => {
     if (!current() || modal() || !reader.matches(".focused") || !target.isConnected) return true;
+    if (list && visiblePatch(list) !== target) return true;
     const tree = target.querySelector<HTMLInputElement>(
       ".snapshot input[type=search], .patch-browser:not([hidden]) .patch-away ~ .patch-files input[type=search]",
     );
@@ -128,14 +129,24 @@ export function findInReader(reader: HTMLElement) {
       switched = true;
       source.click();
     }
-    return !!target.querySelector(".viewer-file:not([data-kind=text]):not(:has(.show-source)), .file-transfer[role=alert]");
+    if (source) return false;
+    const unavailable = target.querySelector(
+      ".viewer-file:not([data-kind=text]), .file-transfer[role=alert], [data-no-find]",
+    );
+    if (!unavailable) return false;
+    const hint = reader.querySelector<HTMLElement>(".find-unavailable")!;
+    hint.hidden = false;
+    window.setTimeout(() => { hint.hidden = true; }, 3000);
+    return true;
   };
   const stop = () => {
     observer.disconnect();
+    list?.removeEventListener("wheel", stop);
     window.clearTimeout(timer);
   };
   const observer = new MutationObserver(() => { if (attempt()) stop(); });
   const timer = window.setTimeout(stop, 30_000);
+  list?.addEventListener("wheel", stop, { passive: true });
   observer.observe(target, { childList: true, subtree: true });
   if (attempt()) stop();
   return stop;
@@ -262,6 +273,7 @@ export function Viewer(props: { covered: boolean }): JSX.Element {
                     )}
                   </Match>
                 </Switch>
+                <span class="find-unavailable hint" role="status" hidden>{t.git.findUnavailable}</span>
                 <Show when={one.kind !== "terminal" && one.kind !== "git" && one} keyed>
                   {(source) => <Review source={source} active={visible()} />}
                 </Show>
@@ -388,8 +400,10 @@ function FileView(props: FileTab & { active: boolean; name: string; target?: Fil
             </button>
           </div>}
         </Match>
-        <Match when={file()} keyed>
-          {(loaded) => <FileBody {...props} file={loaded} running={running()} run={run}
+        {/* Keep the source reader and its find field through cache revalidation.
+            Preview resources below still belong to one immutable blob. */}
+        <Match when={file()}>
+          {(loaded) => <FileBody {...props} file={loaded()} running={running()} run={run}
             enlarge={(image) => showPicture(props.sessionId, picture(), image, props.siblings)} />}
         </Match>
       </Switch>
@@ -454,12 +468,12 @@ function FileBody(props: FileTab & {
         </button>
       </Show>
       <Switch>
-        <Match when={kind() === "document"}>
-          <DocumentView active={props.active} blob={props.file.blob!} suffix={suffix()}
-            running={props.running} run={props.run} />
+        <Match when={kind() === "document" && props.file.blob} keyed>
+          {(blob) => <DocumentView active={props.active} blob={blob} suffix={suffix()}
+            running={props.running} run={props.run} />}
         </Match>
-        <Match when={kind() === "video"}>
-          <LocalVideo active={props.active} url={props.file.url!} name={props.name} />
+        <Match when={kind() === "video" && props.file.url} keyed>
+          {(url) => <LocalVideo active={props.active} url={url} name={props.name} />}
         </Match>
         <Match when={kind() === "image"}>
           <div class="viewer-image">

@@ -989,6 +989,7 @@ export const t = {
       review_unrelated: "这两个分支没有共同的提交，无法比较。",
       review_missing: "找不到上次审阅的提交，请查看分支净变化。",
     } as Record<string, string>,
+    findUnavailable: "当前预览不支持文本查找",
     find: "在文件中查找", previous: "上一个匹配", next: "下一个匹配", closeFind: "关闭文件查找",
     files: "差异目录", filter: "筛选改动文件", noMatches: "无匹配", symbols: "符号", semantic: "语言服务",
     syntax: "语法与名称匹配", split: "并排对比", unified: "统一视图",

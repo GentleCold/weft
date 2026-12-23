@@ -6,12 +6,14 @@ import { t } from "../strings";
 import { Icon, IconButton } from "./ui";
 
 /** One find bar per reader. The reader owns matching and scrolling. */
-export function findBar(count: () => number, prepare: () => void, restore: () => void) {
+export function findBar(
+  count: () => number, prepare: () => void, restore: () => void, anchored?: () => number,
+) {
   const [opened, show] = createSignal(false);
   const [text, setText] = createSignal("");
   // Even the sole match can be off-screen when the reader presses Enter.
   const [request, reveal] = createSignal({ index: 0 });
-  const position = () => Math.min(request().index, Math.max(0, count() - 1));
+  const position = () => Math.min(anchored?.() ?? request().index, Math.max(0, count() - 1));
   let field!: HTMLInputElement;
   const change = (value: string) => {
     setText(value);

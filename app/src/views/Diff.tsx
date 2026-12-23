@@ -161,10 +161,24 @@ function Patch(props: DiffProps): JSX.Element {
   const page = () => Math.max(0, Math.min(pages() - 1, Math.floor(offset() / pageSize)));
   const start = () => page() * pageSize;
   const visible = createMemo(() => rows().slice(start(), start() + pageSize));
-  const find = findBar(() => matches().length, () => navigation?.clear(), () => figure.focus({ preventScroll: true }));
+  const find = findBar(() => matches().length, () => navigation?.clear(),
+    () => figure.focus({ preventScroll: true }), () => anchor().index);
   const navigation = review && diffNavigation(review, () => figure, active, find.open);
   if (navigation) createEffect(() => props.split, navigation.clear);
   const matches = createMemo(() => patchHits(rows(), find.needle()));
+  // Paired rows and expanded context reuse their source line objects.
+  // Keep the same occurrence when preceding matches are added or reordered.
+  type Anchor = { action: { index: number }; index: number; line?: DiffLine; start?: number };
+  const anchor = createMemo<Anchor>((prior) => {
+    const action = find.request();
+    const list = matches();
+    const source = (hit: PatchHit) => hit.right ? rows()[hit.row].right : rows()[hit.row].left;
+    const kept = prior?.action === action && prior.line
+      ? list.findIndex((hit) => hit.start === prior.start && source(hit) === prior.line) : -1;
+    const index = kept >= 0 ? kept : Math.min(action.index, Math.max(0, list.length - 1));
+    const hit = list[index];
+    return { action, index, line: hit && source(hit), start: hit?.start };
+  });
   const current = createMemo(() => matches()[find.position()]);
   // Rebuilding ranges after expanding context or restoring a tab must
   // leave the viewport alone. Only a find action moves it.

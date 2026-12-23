@@ -201,7 +201,7 @@ export function GitViewer(props: { source: Git; pan: (event: PointerEvent) => vo
               <pre class="commit-message">{message()}</pre>
             </details>
           )}</Show>
-          <Show when={path()} keyed fallback={<p class="hint">{list.busy() ? t.chat.loading : t.viewer.noChanges}</p>}>
+          <Show when={path()} keyed fallback={<p class="hint" data-no-find={!list.busy() || undefined}>{list.busy() ? t.chat.loading : t.viewer.noChanges}</p>}>
             {(file) => <FilePatch sessionId={sessionId} path={file} commit={commit} read={patch(file)} split={split()}
               active={props.active && !tree()} pan={props.pan} open={open} stamp={checked().get(file)}
               expected={!list.busy() && !list.problem() ? revisions().get(file) : undefined} mark={(stamp) => mark(file, stamp)} />}
@@ -267,7 +267,7 @@ function FilePatch(props: {
       <Show when={snapshot()} keyed fallback={!load.problem() && <p class="hint"><BusyDots /> {path}</p>}>
         {(diff) => <>
           <Show when={diff.truncated}><p class="hint">{t.git.clipped}</p></Show>
-          <Show when={diff.patch || diff.truncated} fallback={<p class="hint">{t.git.changedOnly}</p>}>
+          <Show when={diff.patch || diff.truncated} fallback={<p class="hint" data-no-find>{t.git.changedOnly}</p>}>
             <Diff diff={{ path, patch: diff.patch }} split={props.split} onOpen={() => open(undefined, diff.deleted)}
               git={{ sessionId, path, commit, diff, open: props.open }} active={props.active}
               onLine={open} reviewed={valid()}
