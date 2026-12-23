@@ -135,7 +135,6 @@ export function Workbench(): JSX.Element {
   focusLayer(":scope > .dock", viewerLayer, createMemo(() => !!viewing()));
   focusLayer(":scope > .panel", panelLayer);
   onSettled(() => {
-    let cancelFind: (() => void) | undefined;
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented) return;
       if (modal()) {
@@ -177,7 +176,6 @@ export function Workbench(): JSX.Element {
         event.target.select();
         return;
       }
-      cancelFind?.();
       // On desktop an expanded reader covers the chats, but the directory
       // and a docked panel can still be used beside it.
       if (area === "list") {
@@ -192,7 +190,7 @@ export function Workbench(): JSX.Element {
       }
       if (viewerLayer() || (area === "viewer" && viewing())) {
         const reader = root.querySelector<HTMLElement>(".dock-view.focused:not([hidden])");
-        if (reader && viewing()?.kind !== "terminal") cancelFind = findInReader(reader);
+        if (reader && viewing()?.kind !== "terminal") findInReader(reader);
         return;
       }
       setDialog({ kind: "search", sessionId: session ?? undefined });
@@ -206,7 +204,6 @@ export function Workbench(): JSX.Element {
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keydown", dismiss);
     return () => {
-      cancelFind?.();
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keydown", dismiss);
     };

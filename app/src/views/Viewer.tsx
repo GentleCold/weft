@@ -161,21 +161,20 @@ export function findInReader(reader: HTMLElement) {
   const observer = new MutationObserver(resume);
   list?.addEventListener("wheel", stop, { passive: true });
   observer.observe(target, { childList: true, subtree: true, attributeFilter: ["data-patch-path", "data-no-find"] });
-  if (attempt()) stop();
-  else {
-    // Capture typing immediately, even when the previous focus was a composer.
-    pending.hidden = false;
-    pending.focus({ preventScroll: true });
-    pending.addEventListener("blur", stop, { signal });
-    pending.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      event.preventDefault();
-      stop();
-    }, { signal });
-    pending.addEventListener("compositionstart", () => { composing = true; }, { signal });
-    pending.addEventListener("compositionend", () => { composing = false; queueMicrotask(resume); }, { signal });
-  }
-  return stop;
+  if (attempt()) return stop();
+  // Keep the observer and its cancellation local to the reader. Focus
+  // leaves the pending field on handoff, tab changes or a new search.
+  pending.hidden = false;
+  pending.focus({ preventScroll: true });
+  if (document.activeElement !== pending) return stop();
+  pending.addEventListener("blur", stop, { signal });
+  pending.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
+    stop();
+  }, { signal });
+  pending.addEventListener("compositionstart", () => { composing = true; }, { signal });
+  pending.addEventListener("compositionend", () => { composing = false; queueMicrotask(resume); }, { signal });
 }
 
 function visiblePatch(list: HTMLElement) {

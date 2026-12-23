@@ -141,21 +141,23 @@ export function createTray(id: string) {
 
 async function readTray(id: string, owner: string | undefined, current: () => boolean, signal?: AbortSignal) {
   const pending = (await listStashes(id)).filter((row) => row.owner === owner);
+  const valid = () => current() && owner === (draftMachine(id) ?? targetOf(id)?.machineId);
+  if (!valid()) throw new Error("machine changed");
+  // A local save survives a failed preview request. Show it while the
+  // remote tray is pending and keep the last successful synchronized count.
+  const keys = pending.map(stashKey);
+  if (owner) markComposer(id, owner, { pending: keys });
   const online = owner && targetOf(id)?.machineId === owner && content.daemons[owner] === "online";
   const remote = online ? await previews(id, signal) : [];
-  if (!current() || owner !== (draftMachine(id) ?? targetOf(id)?.machineId)) throw new Error("machine changed");
+  if (!valid()) throw new Error("machine changed");
   const saved = new Set(remote.map((entry) => entry.key));
-  const entries = [
+  if (owner && online) markComposer(id, owner, { pending: keys, synced: [...saved] });
+  return [
     ...pending.filter((row) => !saved.has(stashKey(row))).map((row) => ({
       owner, key: stashKey(row), at: row.at, text: row.text.slice(0, 300), files: row.parts.length, local: row,
     })),
     ...remote.map((entry) => ({ ...entry, owner, local: undefined })),
   ];
-  if (owner) {
-    const keys = pending.map(stashKey);
-    markComposer(id, owner, online ? { pending: keys, synced: [...saved] } : { pending: keys });
-  }
-  return entries;
 }
 
 export type TrayEntry = Awaited<ReturnType<typeof readTray>>[number];
