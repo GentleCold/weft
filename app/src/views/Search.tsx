@@ -181,6 +181,8 @@ export function Search(props: { onClose: () => void; sessionId?: string }): JSX.
   createEffect(online, (available) => {
     if (searched === available) return;
     searched = available;
+    // A reconnect must not replace older pages the reader has loaded.
+    if (thread && (!available || untrack(found))) return;
     const needle = untrack(text).trim();
     if (untrack(scope) === "messages" && needle === last.text && longEnough(needle)) run(needle, "messages");
   });

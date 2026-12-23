@@ -134,6 +134,7 @@ export function Workbench(): JSX.Element {
   focusLayer(":scope > .dock", viewerLayer, createMemo(() => !!viewing()));
   focusLayer(":scope > .panel", panelLayer);
   onSettled(() => {
+    let cancelFind: (() => void) | undefined;
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented) return;
       if (modal()) {
@@ -171,7 +172,15 @@ export function Workbench(): JSX.Element {
         field?.select();
         return !!field;
       };
-      if (panelLayer() || (area === "panel" && panel() && !viewerLayer())) {
+      cancelFind?.();
+      // On desktop an expanded reader covers the chats, but the directory
+      // and a docked panel can still be used beside it.
+      const directory = narrow() ? !covered() && !panelLayer() && pane() === "list" : area === "list";
+      if (directory) {
+        if (!focusFilter(".archive-filter input")) setDialog({ kind: "search" });
+        return;
+      }
+      if (panelLayer() || (area === "panel" && panel() && !covered())) {
         if (!focusFilter(".panel input[type=search]") && session) {
           setDialog({ kind: "search", sessionId: session });
         }
@@ -179,12 +188,10 @@ export function Workbench(): JSX.Element {
       }
       if (viewerLayer() || (area === "viewer" && viewing())) {
         const reader = root.querySelector<HTMLElement>(".dock-view.focused:not([hidden])");
-        if (reader) findInReader(reader);
+        if (reader && viewing()?.kind !== "terminal") cancelFind = findInReader(reader);
         return;
       }
-      const directory = narrow() ? pane() === "list" : area === "list";
-      if (directory && focusFilter(".archive-filter input")) return;
-      setDialog({ kind: "search", sessionId: directory ? undefined : session ?? undefined });
+      setDialog({ kind: "search", sessionId: session ?? undefined });
     };
     // Escape belongs to a focused picker or filter before its drawer.
     const dismiss = (event: KeyboardEvent) => {
@@ -195,6 +202,7 @@ export function Workbench(): JSX.Element {
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keydown", dismiss);
     return () => {
+      cancelFind?.();
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keydown", dismiss);
     };

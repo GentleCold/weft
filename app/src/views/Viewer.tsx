@@ -100,29 +100,52 @@ function FileTools(props: { file: FileTab }) {
 
 const hasJumps = () => viewing()?.kind !== "terminal" && (historySize().back > 0 || historySize().forward > 0);
 
-/** A turn can show several patches in a single scrolling reader. */
+/** Pin the request to the visible patch, including its loading placeholder.
+ * Never open a different file just because its data arrived earlier. */
 export function findInReader(reader: HTMLElement) {
-  const tree = reader.querySelector<HTMLInputElement>(".snapshot input[type=search]");
-  if (tree) {
-    tree.focus();
-    return tree.select();
-  }
-  const scope = reader.getBoundingClientRect();
-  const patches = Array.from(reader.querySelectorAll<HTMLElement>(".viewer-diffs .diff")).filter((patch) => {
+  const current = currentVisit();
+  const list = reader.querySelector<HTMLElement>(".turn-patches");
+  const target = list ? visiblePatch(list) : reader;
+  if (!target) return;
+  let switched = false;
+  const attempt = () => {
+    if (!current() || modal() || !reader.matches(".focused") || !target.isConnected) return true;
+    const tree = target.querySelector<HTMLInputElement>(".snapshot input[type=search]");
+    if (tree) {
+      tree.focus();
+      tree.select();
+      return true;
+    }
+    const button = target.querySelector<HTMLButtonElement>(".code-find");
+    if (button?.getClientRects().length) {
+      button.click();
+      return true;
+    }
+    const source = target.querySelector<HTMLButtonElement>(".viewer-file .show-source");
+    if (source && !switched) {
+      switched = true;
+      source.click();
+    }
+    return !!target.querySelector(".viewer-file:not([data-kind=text]):not(:has(.show-source)), .file-transfer[role=alert]");
+  };
+  const stop = () => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+  };
+  const observer = new MutationObserver(() => { if (attempt()) stop(); });
+  const timer = window.setTimeout(stop, 30_000);
+  observer.observe(target, { childList: true, subtree: true });
+  if (attempt()) stop();
+  return stop;
+}
+
+function visiblePatch(list: HTMLElement) {
+  const scope = list.getBoundingClientRect();
+  const visible = Array.from(list.children).filter((patch) => {
     const box = patch.getBoundingClientRect();
     return box.bottom > scope.top && box.top < scope.bottom;
   });
-  const current = patches.find((patch) => patch.contains(document.activeElement)) ?? patches[0] ?? reader;
-  const button = current.querySelector<HTMLButtonElement>(".code-find");
-  if (button?.getClientRects().length) return button.click();
-  const source = reader.querySelector<HTMLButtonElement>(".viewer-file .show-source");
-  if (source) {
-    const current = currentVisit();
-    source.click();
-    requestAnimationFrame(() => {
-      if (current() && !modal()) reader.querySelector<HTMLButtonElement>(".code-find")?.click();
-    });
-  }
+  return visible.find((patch) => patch.contains(document.activeElement)) ?? visible[0];
 }
 
 export function Viewer(props: { covered: boolean }): JSX.Element {
@@ -285,9 +308,9 @@ function pan(event: PointerEvent): void {
 
 function DiffList(props: { active: boolean; sessionId: string; diffs: FileDiff[] }): JSX.Element {
   return (
-    <div class="dock-scroll viewer-diffs" onPointerDown={pan} aria-label={t.viewer.pan}>
+    <div class="dock-scroll viewer-diffs turn-patches" onPointerDown={pan} aria-label={t.viewer.pan}>
       <For each={props.diffs} fallback={<p class="hint">{t.viewer.noChanges}</p>}>
-        {(diff) => <Diff active={props.active} diff={diff} sessionId={props.sessionId} />}
+        {(diff) => <div><Diff active={props.active} diff={diff} sessionId={props.sessionId} /></div>}
       </For>
     </div>
   );

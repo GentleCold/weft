@@ -95,7 +95,7 @@
   .viewer-diffs {
     padding-inline: 0;
   }
-  .viewer-diffs > .diff {
+  .viewer-diffs .diff {
     border-inline: 0;
   }
   .viewer-prose {

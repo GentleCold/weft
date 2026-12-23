@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 
 import { HIT_LIMIT } from "../lib/find";
+import { currentVisit } from "../state/ui";
 import { t } from "../strings";
 import { Icon, IconButton } from "./ui";
 
@@ -20,8 +21,9 @@ export function findBar(count: () => number, prepare: () => void, restore: () =>
     prepare();
     if (initial !== undefined) change(initial);
     show(true);
+    const current = currentVisit();
     requestAnimationFrame(() => {
-      if (field?.isConnected && field.getClientRects().length) {
+      if (current() && field?.isConnected && field.getClientRects().length) {
         field.focus();
         field.select();
       }
