@@ -374,8 +374,8 @@ confirm it still belongs to the project before copying it again. Stop
 the daemon when idle and run
 `weftd confirm-checkout /path/to/project/.weft/worktrees/topic` locally
 with the same data directory, then start the daemon. This records the
-directory identity only when the installation receipt, saved thread
-location and original history still match. Never confirm a replacement
+directory identity only when the installation receipt, the saved location
+of the current or an earlier run and the original history still match. Never confirm a replacement
 folder or remove Git metadata to make it eligible.
 
 A pending switch leaves the running process in place. It takes effect only

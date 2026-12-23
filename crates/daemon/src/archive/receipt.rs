@@ -287,19 +287,44 @@ pub(crate) fn confirm_checkout(
             continue;
         };
         let history: History = serde_json::from_str(&record)?;
-        if !history
-            .lengths
-            .keys()
-            .filter_map(|id| records.get(id))
-            .any(|spec| {
-                spec.worktree.is_some()
-                    && Path::new(&spec.cwd) == dir
-                    && workspace::expand_home(&spec.root)
-                        .canonicalize()
-                        .is_ok_and(|r| r == project)
-            })
-            || History::measure(&db, &history.lengths).ok() != Some(history.digest)
-        {
+        let matches = |root: &str, cwd: &str, branch: Option<&str>| {
+            branch.is_some()
+                && Path::new(cwd) == dir
+                && workspace::expand_home(root)
+                    .canonicalize()
+                    .is_ok_and(|r| r == project)
+        };
+        let mut bound = false;
+        for (thread, &(_, _, persisted)) in &history.lengths {
+            let Some(spec) = records.get(thread) else {
+                continue;
+            };
+            if matches(&spec.root, &spec.cwd, spec.worktree.as_deref()) {
+                bound = true;
+                break;
+            }
+            // A restored thread can already be back at the project root.
+            // Use only runs that were persisted in the installed history.
+            if persisted {
+                let timeline: crate::session::runs::Timeline = db.query_row(
+                    "SELECT timeline FROM sessions WHERE id=?1",
+                    [thread],
+                    |row| crate::store::json_field(row, 0),
+                )?;
+                if timeline.parts.iter().any(|part| {
+                    let loc = &part.location;
+                    matches(&loc.root, &loc.cwd, loc.worktree.as_deref())
+                }) || timeline
+                    .empty
+                    .iter()
+                    .any(|(cwd, branch)| matches(&spec.root, cwd, Some(branch)))
+                {
+                    bound = true;
+                    break;
+                }
+            }
+        }
+        if !bound || History::measure(&db, &history.lengths).ok() != Some(history.digest) {
             continue;
         }
         if local
@@ -456,13 +481,24 @@ async fn files_only_copy_of_a_restored_checkout_keeps_its_draft() -> Result<()> 
             [serde_json::to_string(&layout)?],
         )?;
         assert!(super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None).is_err());
+        let timeline = serde_json::json!({"parts":[{"location":{
+            "end":1,"cli":"codex","model":null,"root":project,"cwd":tree,"worktree":"draft"
+        }}]});
+        db.execute(
+            "INSERT INTO sessions(id,timeline) VALUES ('test',?1)",
+            [timeline.to_string()],
+        )?;
         let history = History::capture(&db, HashSet::from(["test".to_owned()]))?;
         db.execute(
             "UPDATE archive_receipts SET required=?1",
             [serde_json::json!({"history":history}).to_string()],
         )?;
         assert!(confirm_checkout(&data, tree, &Default::default()).is_err());
-        confirm_checkout(&data, tree, &config.sessions)?;
+        let mut previous = config.sessions.clone();
+        let source = previous.get_mut("test").unwrap();
+        source.cwd = source.root.clone();
+        source.worktree = None;
+        confirm_checkout(&data, tree, &previous)?;
         confirm_checkout(&data, tree, &config.sessions)?;
         assert_eq!(
             super::pack(&config, &mut tempfile::tempfile()?, Some(&[]), &roots, None)?
