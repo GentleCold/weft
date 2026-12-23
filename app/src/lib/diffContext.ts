@@ -9,6 +9,30 @@ export interface DiffRow {
   hidden?: number;
 }
 
+export interface DiffOffsets {
+  items: DiffRow[];
+  tops: number[];
+}
+
+// Resolving the EOF gap can replace the row array without changing any
+// source lines. Carry measured heights across refreshes of the same blocks.
+export function diffOffsets(items: DiffRow[], size: number, previous?: DiffOffsets): DiffOffsets {
+  const tops = [0];
+  const same = (index: number) => {
+    const before = previous?.items[index];
+    const row = items[index];
+    return before && before.left === row.left && before.right === row.right && before.gap === row.gap;
+  };
+  for (let i = 0; i < items.length; i += size) {
+    const end = Math.min(i + size, items.length);
+    const block = i / size;
+    const kept = previous && same(i) && same(end - 1) && Math.min(i + size, previous.items.length) === end;
+    const height = kept ? previous.tops[block + 1] - previous.tops[block] : (end - i) * 20;
+    tops.push(tops[block] + height);
+  }
+  return { items, tops };
+}
+
 export interface Expansion {
   top: DiffRow[];
   bottom: DiffRow[];

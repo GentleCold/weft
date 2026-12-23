@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 
-import type { DiffRow } from "../lib/diffContext";
+import { diffOffsets, type DiffOffsets, type DiffRow } from "../lib/diffContext";
 import { lowerBound } from "../lib/list";
 
 // Keep one flat set of sibling rows for native selections and review quotes.
@@ -18,13 +18,10 @@ export function diffWindow(rows: () => DiffRow[], active: () => boolean, element
     const block = Math.floor(index / size);
     setRange({ first: Math.max(0, block - 1), end: block + 2 });
   };
-  const offsets = createMemo(() => {
-    const count = rows().length;
-    return Array.from({ length: blocks() + 1 }, (_, i) => Math.min(i * size, count) * 20);
-  });
+  const offsets = createMemo<DiffOffsets>((previous) => diffOffsets(rows(), size, previous));
   let bottom: number | undefined;
   let anchor: { row: Element; top: number; scroll: number } | undefined;
-  createEffect(() => active() && [offsets(), first(), visible()] as const, (state) => {
+  createEffect(() => active() && [offsets().tops, first(), visible()] as const, (state) => {
     if (!state) return;
     const [tops, from, shown] = state;
     const lines = element();

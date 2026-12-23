@@ -56,7 +56,7 @@
 .document-slide img { width: 100%; height: 100%; object-fit: contain; }
 .document-slide table { width: 100%; }
 
-.pdf-strip { position: relative; margin-inline: auto; overflow-anchor: none; }
+.pdf-strip { position: relative; overflow: clip; margin-inline: auto; overflow-anchor: none; }
 .pdf-strip > div {
   display: grid; position: absolute; width: 100%; place-content: center; justify-items: center;
   background: white; outline: 1px solid var(--soft); color: var(--muted);

@@ -77,19 +77,28 @@ export function followStashes() {
         const target = targetOf(id);
         if (!s || s.archived || s.needs_access || !target?.online) continue;
         if (content.daemons[target.machineId] !== "online") connectMachine(target);
-        else await flushStashes(id);
+        else if (await flushStashes(id) && current) {
+          // The composer can be closed when an offline save goes through.
+          // Refresh both counts from the same deduplicated tray.
+          const owner = target.machineId;
+          await readTray(id, owner, () => current && targetOf(id)?.machineId === owner).catch(() => {});
+        }
       }
     }).catch(() => {}); // The tray surfaces storage errors and allows retry.
     return () => { current = false; };
   });
 }
 
-export async function tray(id: string, signal: AbortSignal) {
+export function tray(id: string, signal: AbortSignal) {
   const owner = draftMachine(id);
+  return readTray(id, owner, () => !signal.aborted && owner === draftMachine(id), signal);
+}
+
+async function readTray(id: string, owner: string | undefined, current: () => boolean, signal?: AbortSignal) {
   const pending = (await listStashes(id)).filter((row) => row.owner === owner);
   const online = owner && targetOf(id)?.machineId === owner && content.daemons[owner] === "online";
   const remote = online ? await previews(id, signal) : [];
-  if (owner !== draftMachine(id)) throw new Error("machine changed");
+  if (!current()) throw new Error("machine changed");
   const saved = new Set(remote.map((entry) => entry.key));
   const entries = [
     ...pending.filter((row) => !saved.has(stashKey(row))).map((row) => ({
@@ -97,7 +106,7 @@ export async function tray(id: string, signal: AbortSignal) {
     })),
     ...remote.map((entry) => ({ ...entry, owner, local: undefined })),
   ];
-  if (owner && !signal.aborted) {
+  if (owner) {
     markComposer(id, owner, { local: entries.length - remote.length, synced: online ? remote.length : undefined });
   }
   return entries;

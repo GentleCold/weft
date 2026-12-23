@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HIT_LIMIT, patchHits, threadPage } from "../src/lib/find.ts";
+import { diffOffsets } from "../src/lib/diffContext.ts";
 import { parseDiff, splitRows } from "../src/lib/diff.ts";
 import { symbolGesture } from "../src/lib/symbols.ts";
 
@@ -50,4 +51,27 @@ test("older thread matches resume before the last visible ordinal, including spa
   } while (before !== undefined);
   assert.deepEqual(hits.map((hit) => hit.item_id), all.map((row) => row.id).reverse());
   assert.ok(hits.every((hit) => hit.session_id === "selected" && hit.excerpt === "old"));
+});
+
+test("large document jumps remain inside a bounded physical scroll range", async () => {
+  const { documentWindow, SCROLL_LIMIT } = await import("../src/lib/documents.ts");
+  const total = 48_000_000;
+  assert.deepEqual(documentWindow(1000, 800), { height: 1000, origin: 0 });
+  for (const offset of [0, 8456102, 35555222, total - 500]) {
+    const { origin, height } = documentWindow(total, offset);
+    assert.equal(height, SCROLL_LIMIT);
+    assert.ok(origin >= 0 && origin + height <= total);
+    assert.ok(offset >= origin && offset + 500 <= origin + height);
+  }
+});
+
+test("resolving a trailing context gap retains measured padding in a long wrapped diff", () => {
+  const gap = { before: 1, after: 1 };
+  const rows = [{ gap }, ...Array.from({ length: 8 }, () => ({ left: { text: "wrapped" } }))];
+  const old = diffOffsets([...rows, { gap: { before: 9, after: 9 } }], 4);
+  old.tops = [0, 230, 482, 540];
+  const next = diffOffsets([{ gap, hidden: 1 }, ...rows.slice(1)], 4, old);
+  assert.deepEqual(next.tops, [0, 230, 482, 502]);
+  const split = rows.map((row) => ({ ...row, right: row.left }));
+  assert.deepEqual(diffOffsets(split, 4, old).tops, [0, 80, 160, 180]);
 });

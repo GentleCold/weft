@@ -183,10 +183,20 @@ function Patch(props: DiffProps): JSX.Element {
     const hit = action && untrack(current);
     if (!hit) return;
     mount(hit.row);
-    const frame = requestAnimationFrame(() => {
+    let frame: number;
+    const scroll = () => {
+      const chosen = current();
+      if (!chosen || !active() || find.request() !== action) return;
+      // Expanding context or changing sides can move the same match
+      // between the request and this frame.
+      if (chosen.row < start() || chosen.row >= start() + visible().length) {
+        mount(chosen.row);
+        frame = requestAnimationFrame(scroll);
+        return;
+      }
       const room = figure.closest<HTMLElement>(".dock-scroll");
       const lines = figure.querySelector<HTMLElement>(".diff-lines");
-      if (!room || !lines || !selection || current() !== hit || !active()) return;
+      if (!room || !lines || !selection) return;
       const box = selection.getBoundingClientRect();
       const head = figure.querySelector("figcaption")!.offsetHeight;
       const outer = room.getBoundingClientRect();
@@ -195,7 +205,8 @@ function Patch(props: DiffProps): JSX.Element {
       if (box.left < viewport.left || box.right > viewport.right) {
         lines.scrollLeft += box.left - viewport.left - viewport.width * .4;
       }
-    });
+    };
+    frame = requestAnimationFrame(scroll);
     return () => cancelAnimationFrame(frame);
   });
   // Highlight with ranges so line selection, quoting and symbol lookup

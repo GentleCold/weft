@@ -1,4 +1,4 @@
-import type { Reader } from "../lib/documents";
+import { documentWindow, SCROLL_LIMIT, type Reader } from "../lib/documents";
 import { t } from "../strings";
 
 // Retain only page dimensions and a reading position across zoom and tab
@@ -32,26 +32,32 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
       for (const [i, delta] of corrections) if (i < index) offset += delta;
       return offset;
     };
+    let origin = 0;
+    const offset = () => origin + area.scrollTop;
+    const total = () => top(book.pages) + gap;
     const locate = () => {
       let lo = 0, hi = book.pages;
       while (lo + 1 < hi) {
         const mid = Math.floor((lo + hi) / 2);
-        if (top(mid) <= area.scrollTop + gap / 2) lo = mid;
+        if (top(mid) <= offset() + gap / 2) lo = mid;
         else hi = mid;
       }
       page = lo;
-      fraction = Math.max(0, area.scrollTop - top(page)) / (height(page) + gap);
+      fraction = Math.max(0, offset() - top(page)) / (height(page) + gap);
       left = area.scrollLeft / width;
-      const bottom = area.scrollTop > 0 && area.scrollTop + area.clientHeight >= area.scrollHeight - 1;
+      const bottom = offset() > 0 && offset() + area.clientHeight >= total() - 1;
       showPage(bottom ? book.pages - 1 : page);
     };
     const position = () => {
-      strip.style.height = (top(book.pages) + gap) + "px";
+      const y = top(page) + fraction * (height(page) + gap);
+      const bounds = documentWindow(total(), y);
+      origin = bounds.origin;
+      strip.style.height = bounds.height + "px";
       for (const [index, { node }] of slots) {
-        node.style.top = top(index) + gap + "px";
+        node.style.top = top(index) - origin + gap + "px";
         node.style.height = height(index) + "px";
       }
-      area.scrollTop = top(page) + fraction * (height(page) + gap);
+      area.scrollTop = y - origin;
       area.scrollLeft = width * left;
     };
     const remove = (index: number) => {
@@ -66,7 +72,7 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
       const job = new AbortController();
       const node = document.createElement("div");
       node.dataset.page = String(index + 1);
-      node.style.top = top(index) + gap + "px";
+      node.style.top = top(index) - origin + gap + "px";
       node.style.height = height(index) + "px";
       node.textContent = t.chat.loading;
       strip.append(node);
@@ -96,8 +102,10 @@ export function pdfStrip(area: HTMLElement, showPage: (page: number) => void) {
     const refresh = () => {
       if (!area.clientHeight) return;
       locate();
+      if ((origin > 0 && area.scrollTop < SCROLL_LIMIT / 4) ||
+          (origin + SCROLL_LIMIT < total() && area.scrollTop > SCROLL_LIMIT * .75)) position();
       let end = page + 1;
-      while (end < book.pages && top(end) < area.scrollTop + area.clientHeight) end++;
+      while (end < book.pages && top(end) < offset() + area.clientHeight) end++;
       const first = Math.max(0, page - 1);
       const last = Math.min(end + 1, book.pages);
       for (const index of slots.keys()) if (index < first || index >= last) remove(index);

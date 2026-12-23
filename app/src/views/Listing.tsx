@@ -260,6 +260,9 @@ export function Listing(props: {
       if (!target || target.mode === "click") return;
       const { mode } = target;
       const frame = requestAnimationFrame(() => {
+        // A search started during decoding supersedes the original line
+        // jump. Check after deferred writes, without replaying on close.
+        if (mode === "jump" && find.needle()) return;
         const mark = listing.querySelector<HTMLElement>(".viewer-mark");
         const room = listing.closest<HTMLElement>(".dock-scroll");
         if (!mark || !room) return;
