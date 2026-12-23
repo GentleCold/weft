@@ -3,6 +3,12 @@
 What changed in each Weft release, newest first.
 
 
+## 0.1.34 - 2026-12-23
+
+### Features
+
+- **viewer**: Scope find, fix symbol jumps and scroll through diffs and PDFs
+
 ## 0.1.33 - 2026-12-23
 
 ### Features
